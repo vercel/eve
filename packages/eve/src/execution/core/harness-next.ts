@@ -11,6 +11,7 @@ import {
   stepDraft,
 } from "#definitions/harness/stack.js";
 import { workingTaskIds } from "#execution/core/background-tasks.js";
+import { MODEL_ONLY_NEXT_STAGE } from "#execution/core/default-harness.js";
 import { enforceBudget, humanInputContext, parkBatch } from "#execution/hitl/intake.js";
 import { toAiSdkMessage } from "#execution/model-port/message-codec.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
@@ -88,7 +89,14 @@ export async function runNextStage(
   const nextLayers = hasStage(stack, "next")
     ? stack.layers.flatMap((layer, index) => {
         const fn = layer.definition?.next;
-        return typeof fn === "function" ? [{ fn, key: `${layer.label}:${index}` }] : [];
+        if (typeof fn !== "function") return [];
+        if (
+          input.reason !== "model" &&
+          (fn as { readonly [MODEL_ONLY_NEXT_STAGE]?: true })[MODEL_ONLY_NEXT_STAGE] === true
+        ) {
+          return [];
+        }
+        return [{ fn, key: `${layer.label}:${index}` }];
       })
     : [];
   const workingTasks = workingTaskIds(store.session());

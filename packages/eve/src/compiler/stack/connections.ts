@@ -42,10 +42,12 @@ export function connectionLayer(resolver: ResolvedDynamicDefinition<"connection"
     {
       id: `connection:${resolver.extensionNamespace ?? ""}:${resolver.slug}`,
       label: resolver.logicalPath,
+      ...(resolver.lifetime !== undefined && { lifetime: resolver.lifetime }),
     },
-    async (evaluation) => {
-      const resolved = namedEntries(resolver, await evaluate(evaluation), CONNECTIONS).map(
-        ({ entry: value, name }) =>
+    (evaluation) => evaluate(evaluation),
+    {
+      finalize: (raw, ctx) => {
+        const resolved = namedEntries(resolver, raw, CONNECTIONS).map(({ entry: value, name }) =>
           resolveDynamicConnectionValue(value, {
             connectionName: name,
             exportName: resolver.exportName,
@@ -53,12 +55,13 @@ export function connectionLayer(resolver: ResolvedDynamicDefinition<"connection"
             sourceId: resolver.sourceId,
             sourceKind: "module",
           }),
-      );
-      assertOwnsNoEntries(evaluation.ctx, resolved, resolver);
-      if (resolved.length === 0) return null;
-      return { live: resolved, value: resolved.map(target) };
+        );
+        assertOwnsNoEntries(ctx, resolved, resolver);
+        if (resolved.length === 0) return null;
+        return { live: resolved, value: resolved.map(target) };
+      },
+      tools: (lower) => lower,
     },
-    { tools: (lower) => lower },
   );
 }
 

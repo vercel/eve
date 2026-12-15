@@ -60,7 +60,7 @@ Because eve runs dynamic functions before every model call, they see a steering 
 
 ### Execution order
 
-Hooks finish first, then model selection, then instructions, connections, subagents, tools, and skills. Don't depend on the order in which files run; each definition computes its own value.
+Hooks finish first, then model selection. Next, eve evaluates dynamic connections, subagents, tools, and skills concurrently, then validates and installs their results in definition order (connections before subagents and tools). After tools settle, dynamic instructions and memory recalls run concurrently. Don't depend on the order in which files run; each definition computes its own value.
 
 Because hooks finish first, [state](/docs/concepts/state) a `turn.started` hook writes is what the turn's dynamic functions read, from its first model call on. See [Hooks](/docs/guides/hooks#execution-order).
 

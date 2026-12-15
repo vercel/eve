@@ -1,6 +1,6 @@
 import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
-import { dynamicEvaluate, type DynamicModelContext } from "#dynamic/definition.js";
+import { dynamicEvaluate, dynamicLifetime, type DynamicModelContext } from "#dynamic/definition.js";
 import { pendingApprovalsNote } from "#harness/hitl/approval-prompt.js";
 import { isMockModel } from "#internal/mock-model-identity.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
@@ -209,8 +209,13 @@ export async function loadDynamicModelLayer(
     scope: { graph: bundle.graph, nodeId: bundle.nodeId },
   });
   const choose = authoredEvaluate(dynamicEvaluate(definition));
+  const lifetime = dynamicLifetime(definition);
   return dynamicSlotLayer(
-    { id: "model:agent", label: `${dynamicModel.logicalPath}#model` },
+    {
+      id: "model:agent",
+      label: `${dynamicModel.logicalPath}#model`,
+      ...(lifetime !== undefined && { lifetime }),
+    },
     async (evaluation) => {
       const result = await choose(evaluation);
       try {

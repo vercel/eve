@@ -49,6 +49,7 @@ import {
   slotsOf,
   type InternalContext,
 } from "#definitions/cached-slot.js";
+import type { DynamicLifetime } from "#shared/dynamic-sentinel.js";
 import type { HarnessLayer, HarnessStack, ToolEntry } from "#definitions/harness/stack.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { namedEntries, type EntryKind } from "#definitions/named.js";
@@ -93,9 +94,14 @@ export function toolsLayer(
 ): HarnessLayer {
   const id = `tool:${source.extensionNamespace ?? ""}:${source.slug}`;
   return dynamicSlotLayer(
-    { id, label: source.logicalPath },
-    async (evaluation) => contributeTools(source, await evaluate(evaluation), evaluation.ctx),
     {
+      id,
+      label: source.logicalPath,
+      ...(source.lifetime !== undefined && { lifetime: source.lifetime }),
+    },
+    (evaluation) => evaluate(evaluation),
+    {
+      finalize: (raw, ctx) => contributeTools(source, raw, ctx),
       tools: (lower, kept, run) => {
         const declarations = Array.isArray(kept?.value) ? kept.value : [];
         const versionOf = entryVersions(run.container, id);
@@ -135,6 +141,7 @@ export function toolEntries(
 
 export interface ToolSource {
   readonly extensionNamespace?: string;
+  readonly lifetime?: DynamicLifetime;
   readonly logicalPath: string;
   readonly slug: string;
 }

@@ -3,6 +3,8 @@ import { sessionHarness } from "#definitions/agent.js";
 import { evaluateValues } from "#testing/definition-session.js";
 import {
   DefinitionFailedError,
+  evaluateStepValues,
+  stackOf,
   stepCatalog,
   stepModel,
   type HarnessStack,
@@ -12,7 +14,14 @@ import { defineHarness } from "#shared/harness-definition.js";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { ChannelInstrumentationKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import {
+  AuthKey,
+  ChannelInstrumentationKey,
+  SessionIdKey,
+  SessionKey,
+  SteeredByKey,
+  TurnDeliveryIdsKey,
+} from "#context/keys.js";
 import { resolveApprovalPolicy, type ApprovalContext } from "#approval/definition.js";
 import { evaluateApproval, type ApprovalMemory } from "#approval/evaluation.js";
 import type { ApprovalDecision } from "#approval/status.js";
@@ -28,8 +37,12 @@ import { captureLogRecords } from "#testing/log-records.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { foldLine } from "#protocol/session-projection/fold.js";
 import type { HookContext } from "#definitions/authoring/hook.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { defineMemory } from "#public/memory/index.js";
+import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
+import { agentContentsOf, fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { toolResultFrom } from "#tools/result.js";
 import {
   ChannelKey,
   compiledBundleOf,
@@ -38,7 +51,12 @@ import {
 import { defineTool } from "#tools/definition.js";
 import { runApprovedCalls } from "#execution/hitl/approved-calls.js";
 import { takeTurnFailure } from "#compiler/stack/intents.js";
-import { announcedNext, dynamicTools } from "#testing/definition-session.js";
+import {
+  announcedNext,
+  beforeModelCall,
+  definitionSession,
+  dynamicTools,
+} from "#testing/definition-session.js";
 import {
   MEMOS_CAP,
   forgetSessionLive,
@@ -962,5 +980,549 @@ describe("runEffects", () => {
       expect(readDefinitionsState(ignored).sessionEnd).toBeUndefined();
       expect(takeTurnFailure(ignored)).toContain("boom");
     });
+  });
+});
+
+describe("concurrent contribution evaluation", () => {
+  it("evaluates dynamic connections and tools concurrently in definition order while preserving connection-before-tool validation", async () => {
+    const started: string[] = [];
+    const allStarted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let moved = false;
+
+    const waitBoth = async (label: string) => {
+      started.push(label);
+      if (started.length === 4) allStarted.resolve();
+      await release.promise;
+    };
+
+    const { ctx, registry } = definitionSession({
+      connections: [
+        {
+          evaluate: async () => {
+            await waitBoth("conn:first");
+            return {
+              [moved ? "jira" : "linear"]: defineMcpClientConnection({
+                description: "First.",
+                url: "https://first.example",
+              }),
+            };
+          },
+          slug: "first",
+        },
+        {
+          evaluate: async () => {
+            await waitBoth("conn:second");
+            return {
+              github: defineMcpClientConnection({
+                description: "Second.",
+                url: "https://second.example",
+              }),
+            };
+          },
+          slug: "second",
+        },
+      ],
+      tools: [
+        {
+          evaluate: async () => {
+            await waitBoth("tool:alpha");
+            return moved
+              ? { linear__search: countTool("released") }
+              : { shared: countTool("first") };
+          },
+          slug: "alpha",
+        },
+        {
+          evaluate: async () => {
+            await waitBoth("tool:beta");
+            return { shared: countTool("second") };
+          },
+          slug: "beta",
+        },
+      ],
+    });
+
+    const firstEval = beforeModelCall(ctx);
+    await allStarted.promise;
+    expect(started).toEqual(["conn:first", "conn:second", "tool:alpha", "tool:beta"]);
+    release.resolve();
+    await firstEval;
+
+    expect(registry.getConnections().map(({ connectionName }) => connectionName)).toEqual([
+      "linear",
+      "github",
+    ]);
+    expect((await dynamicTools(ctx)).map((t) => [t.name, t.description])).toEqual([
+      ["shared", "Count first."],
+    ]);
+
+    moved = true;
+    await beforeModelCall(ctx);
+    expect(registry.getConnections().map(({ connectionName }) => connectionName)).toEqual([
+      "jira",
+      "github",
+    ]);
+    expect((await dynamicTools(ctx)).map((t) => t.name)).toEqual(["linear__search", "shared"]);
+  });
+
+  it("waits for concurrent tool siblings to settle, throws the first failure in definition order, and skips committing later siblings", async () => {
+    const first = Promise.withResolvers<unknown>();
+    const second = Promise.withResolvers<unknown>();
+    const thirdGate = Promise.withResolvers<void>();
+    let thirdSettled = false;
+    const thirdTool = countTool("third");
+
+    const { ctx } = definitionSession({
+      tools: [
+        { evaluate: () => first.promise, slug: "first" },
+        { evaluate: () => second.promise, slug: "second" },
+        {
+          evaluate: async () => {
+            await thirdGate.promise;
+            thirdSettled = true;
+            return { third_only: thirdTool };
+          },
+          slug: "third",
+        },
+      ],
+    });
+
+    const pending = beforeModelCall(ctx);
+    let settledEarly = false;
+    void pending.catch(() => {
+      settledEarly = true;
+    });
+    second.reject(new Error("second failed first in time"));
+    first.reject(new Error("first failed in definition order"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settledEarly).toBe(false);
+
+    thirdGate.resolve();
+    await expect(pending).rejects.toThrow("first failed in definition order");
+    expect(thirdSettled).toBe(true);
+    expect(slotsOf(ctx, "tool")).toEqual([]);
+    expect(
+      toolResultFrom(
+        { callId: "c1", kind: "tool", name: "third_only", output: null, state: "completed" },
+        thirdTool,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("evaluates dynamic instructions and memory slots concurrently and overlaps system with context", async () => {
+    const started: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    const enter = async (label: string) => {
+      started.push(label);
+      if (started.length === 4) gate.resolve();
+      await gate.promise;
+    };
+
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, `session-concurrent-${Math.random()}`);
+    ctx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: ctx.get(SessionIdKey),
+    } as never);
+    const memorySlot = (slot: string) => ({
+      ...defineMemory({
+        namespace: `test-${slot}`,
+        provider: {
+          recall: {
+            "turn.started": async () => {
+              await enter(`memory:${slot}`);
+              return { messages: [{ content: `Recalled ${slot}.`, id: slot }] };
+            },
+          },
+        },
+        scope: "test",
+      }),
+      exportName: "default",
+      kind: "memory" as const,
+      logicalPath: `memory/${slot}.ts`,
+      slot,
+      sourceId: `memory/${slot}.ts`,
+      sourceKind: "module" as const,
+    });
+    ctx.set(
+      SessionAgentKey,
+      fromCompiledBundle({
+        graph: { nodesByNodeId: new Map() },
+        nodeId: "root",
+        resolvedAgent: {
+          channels: [],
+          metadata: { appRoot: "/test" },
+          definitions: [
+            {
+              evaluate: async () => {
+                await enter("instructions:first");
+                return defineInstructions({ content: "First." });
+              },
+              kind: "instructions",
+              logicalPath: "instructions/first.ts",
+              slug: "first",
+              sourceId: "instructions/first.ts",
+            },
+            {
+              evaluate: async () => {
+                await enter("instructions:second");
+                return defineInstructions({ content: "Second." });
+              },
+              kind: "instructions",
+              logicalPath: "instructions/second.ts",
+              slug: "second",
+              sourceId: "instructions/second.ts",
+            },
+            memorySlot("personal"),
+            memorySlot("team"),
+          ],
+        },
+        subagentRegistry: { dynamicResolvers: [], preparedTools: [], subagentsByName: new Map() },
+        toolRegistry: { toolsByName: new Map() },
+        turnAgent: { id: "agent" },
+      } as never),
+    );
+    turnRunning(ctx);
+    await commit(ctx, { written: written(1, "turn.started", { turnId: "turn-1" }) });
+    await beforeCall(ctx, [user("hi")]);
+
+    expect(started.filter((entry) => entry.startsWith("instructions:"))).toEqual([
+      "instructions:first",
+      "instructions:second",
+    ]);
+    expect(started.filter((entry) => entry.startsWith("memory:"))).toEqual([
+      "memory:personal",
+      "memory:team",
+    ]);
+    expect(slotsOf(ctx, "memory").map(({ id }) => id)).toEqual([
+      "memory:personal:recall",
+      "memory:team:recall",
+    ]);
+  });
+
+  it("does not prepare inner dynamic tools when an outer harness tools layer skips below()", async () => {
+    let ran = 0;
+    const { ctx } = definitionSession({
+      tools: [
+        {
+          evaluate: () => {
+            ran += 1;
+            return countTool("inner");
+          },
+          slug: "inner",
+        },
+      ],
+    });
+    const bundle = compiledBundleOf(ctx)!;
+    const contents = await agentContentsOf(bundle);
+    const harness = buildAgentStack({
+      ...contents,
+      harness: stackOf([{ harness: defineHarness({ tools: () => ({}) }), label: "override" }]),
+    });
+
+    await contextStorage.run(ctx, () =>
+      evaluateStepValues(
+        {
+          config: { harness },
+          ctx,
+          finalReplyOnly: false,
+          session: { rootSessionId: ctx.get(SessionIdKey)! },
+        },
+        { conversation: [] },
+      ),
+    );
+
+    expect(ran).toBe(0);
+  });
+});
+
+describe('lifetime: "turn"', () => {
+  const fold = (ctx: ContextContainer, facts: readonly object[]) => {
+    const projection = initialSessionProjection();
+    for (const [index, fact] of facts.entries()) {
+      foldLine(
+        projection.view,
+        { at: `2026-01-01T00:00:0${index}.000Z`, facts: [fact as never] },
+        projection.view.position,
+      );
+    }
+    enterSessionProjectionAt(ctx, projection);
+  };
+
+  const startTurn = (turnId: string, deliveryId: string) => [
+    { data: { deliveryId }, type: "delivery.admitted" },
+    { data: { cause: { deliveryId }, follows: null, turnId }, type: "turn.started" },
+    { data: { deliveryId, turnId }, type: "delivery.consumed" },
+  ];
+
+  it("reuses live tools, null-gated tools, and dynamic connections across steps of a running turn", async () => {
+    let enabledRuns = 0;
+    let gatedOffRuns = 0;
+    let connRuns = 0;
+    let stepRuns = 0;
+
+    const { ctx, registry } = definitionSession({
+      connections: [
+        {
+          evaluate: () => {
+            connRuns += 1;
+            return defineMcpClientConnection({
+              description: "Linear.",
+              url: "https://linear.example",
+            });
+          },
+          lifetime: "turn",
+          slug: "linear",
+        },
+      ],
+      tools: [
+        {
+          evaluate: () => {
+            enabledRuns += 1;
+            return countTool(enabledRuns);
+          },
+          lifetime: "turn",
+          slug: "enabled",
+        },
+        {
+          evaluate: () => {
+            gatedOffRuns += 1;
+            return null;
+          },
+          lifetime: "turn",
+          slug: "gated_off",
+        },
+        {
+          evaluate: () => {
+            stepRuns += 1;
+            return countTool(stepRuns);
+          },
+          slug: "per_step",
+        },
+      ],
+    });
+
+    await beforeModelCall(ctx);
+    await beforeModelCall(ctx);
+    expect([enabledRuns, gatedOffRuns, connRuns, stepRuns]).toEqual([2, 2, 2, 2]);
+
+    fold(ctx, startTurn("turn-1", "d_1"));
+    ctx.set(TurnDeliveryIdsKey, ["d_1"]);
+
+    await beforeModelCall(ctx);
+    const connAfterStep1 = registry.getConnections()[0];
+    expect([enabledRuns, gatedOffRuns, connRuns, stepRuns]).toEqual([3, 3, 3, 3]);
+
+    await beforeModelCall(ctx);
+    expect([enabledRuns, gatedOffRuns, connRuns, stepRuns]).toEqual([3, 3, 3, 4]);
+    expect(registry.getConnections()[0]).toBe(connAfterStep1);
+    expect((await dynamicTools(ctx)).map((t) => [t.name, t.description])).toEqual([
+      ["enabled", "Count 3."],
+      ["per_step", "Count 4."],
+    ]);
+  });
+
+  it("re-evaluates turn-lifetime definitions on new turn, steering, auth change, sign-in, compaction, and deployment revision, but not ordinary approval", async () => {
+    let runs = 0;
+    let gatedRuns = 0;
+    const { ctx } = definitionSession({
+      tools: [
+        {
+          evaluate: () => {
+            runs += 1;
+            return countTool(runs);
+          },
+          lifetime: "turn",
+          slug: "gated",
+        },
+        {
+          evaluate: () => {
+            gatedRuns += 1;
+            return null;
+          },
+          lifetime: "turn",
+          slug: "disabled",
+        },
+      ],
+    });
+
+    const base = startTurn("turn-1", "d_1");
+    fold(ctx, base);
+    ctx.set(TurnDeliveryIdsKey, ["d_1"]);
+    await beforeModelCall(ctx);
+    expect([runs, gatedRuns]).toEqual([1, 1]);
+
+    const withApproval = [
+      ...base,
+      {
+        data: {
+          interactionId: "int_approval",
+          request: { kind: "approval", prompt: "Allow?" },
+          subject: { callId: "call_1" },
+        },
+        type: "interaction.opened",
+      },
+      {
+        data: { interactionId: "int_approval", outcome: "accepted" },
+        type: "interaction.settled",
+      },
+    ];
+    fold(ctx, withApproval);
+    await beforeModelCall(ctx);
+    expect([runs, gatedRuns]).toEqual([1, 1]);
+
+    const withSteering = [
+      ...withApproval,
+      { data: { deliveryId: "d_steer" }, type: "delivery.admitted" },
+      { data: { deliveryId: "d_steer", turnId: "turn-1" }, type: "delivery.consumed" },
+    ];
+    fold(ctx, withSteering);
+    ctx.set(TurnDeliveryIdsKey, ["d_1", "d_steer"]);
+    await beforeModelCall(ctx);
+    expect([runs, gatedRuns]).toEqual([2, 2]);
+    await beforeModelCall(ctx);
+    expect([runs, gatedRuns]).toEqual([2, 2]);
+
+    ctx.set(AuthKey, {
+      attributes: { plan: "enterprise" },
+      authenticator: "test",
+      issuer: "test",
+      principalId: "alice",
+      principalType: "user",
+    });
+    await beforeModelCall(ctx);
+    expect([runs, gatedRuns]).toEqual([3, 3]);
+
+    ctx.set(SteeredByKey, [
+      {
+        attributes: {},
+        authenticator: "test",
+        issuer: "test",
+        principalId: "bob",
+        principalType: "user",
+      },
+    ]);
+    await beforeModelCall(ctx);
+    expect([runs, gatedRuns]).toEqual([4, 4]);
+
+    const withSignIn = [
+      ...withSteering,
+      {
+        data: {
+          interactionId: "int_signin",
+          request: {
+            kind: "sign-in",
+            prompt: "Sign in",
+            signIn: { name: "linear" },
+          },
+          subject: { callId: "call_2" },
+        },
+        type: "interaction.opened",
+      },
+      {
+        data: { interactionId: "int_signin", outcome: "accepted" },
+        type: "interaction.settled",
+      },
+    ];
+    fold(ctx, withSignIn);
+    await beforeModelCall(ctx);
+    expect([runs, gatedRuns]).toEqual([5, 5]);
+
+    const withCompaction = [
+      ...withSignIn,
+      {
+        data: { changeId: "chg_1", kind: "compaction", turnId: "turn-1" },
+        type: "context.started",
+      },
+      {
+        data: { changeId: "chg_1", kind: "compaction", outcome: "completed" },
+        type: "context.settled",
+      },
+    ];
+    fold(ctx, withCompaction);
+    await beforeModelCall(ctx);
+    expect([runs, gatedRuns]).toEqual([6, 6]);
+
+    await contextStorage.run(ctx, () => restoreDefinitions(ctx, { revision: "rev-2" }));
+    await beforeModelCall(ctx);
+    expect([runs, gatedRuns]).toEqual([7, 7]);
+
+    fold(ctx, [
+      ...withCompaction,
+      { data: { outcome: "completed", turnId: "turn-1" }, type: "turn.settled" },
+      ...startTurn("turn-2", "d_2"),
+    ]);
+    ctx.set(TurnDeliveryIdsKey, ["d_2"]);
+    await beforeModelCall(ctx);
+    expect([runs, gatedRuns]).toEqual([8, 8]);
+  });
+
+  it("rebuilds live turn-lifetime tools once on a cold process without re-running null-gated tools", async () => {
+    let enabledRuns = 0;
+    let gatedOffRuns = 0;
+    const { ctx } = definitionSession({
+      tools: [
+        {
+          evaluate: () => {
+            enabledRuns += 1;
+            return countTool("live");
+          },
+          lifetime: "turn",
+          slug: "enabled",
+        },
+        {
+          evaluate: () => {
+            gatedOffRuns += 1;
+            return null;
+          },
+          lifetime: "turn",
+          slug: "gated_off",
+        },
+      ],
+    });
+
+    fold(ctx, startTurn("turn-1", "d_1"));
+    ctx.set(TurnDeliveryIdsKey, ["d_1"]);
+    await beforeModelCall(ctx);
+    expect([enabledRuns, gatedOffRuns]).toEqual([1, 1]);
+
+    forgetSessionLive(ctx.get(SessionIdKey)!);
+    await contextStorage.run(ctx, () => restoreDefinitions(ctx));
+    expect([enabledRuns, gatedOffRuns]).toEqual([2, 1]);
+
+    await beforeModelCall(ctx);
+    expect([enabledRuns, gatedOffRuns]).toEqual([2, 1]);
+    expect((await dynamicTools(ctx)).map((t) => t.name)).toEqual(["enabled"]);
+  });
+
+  it("invalidates turn-lifetime tools when a dynamic model switches models mid-turn", async () => {
+    let modelChoice = "openai/gpt-5.4";
+    const seenModels: string[] = [];
+    const { ctx } = definitionSession({
+      dynamicModel: () => modelChoice,
+      tools: [
+        {
+          evaluate: (dynCtx) => {
+            seenModels.push(dynCtx.model.id);
+            return countTool(dynCtx.model.id);
+          },
+          lifetime: "turn",
+          slug: "model_aware",
+        },
+      ],
+    });
+
+    fold(ctx, startTurn("turn-1", "d_1"));
+    ctx.set(TurnDeliveryIdsKey, ["d_1"]);
+    await beforeModelCall(ctx);
+    await beforeModelCall(ctx);
+    expect(seenModels).toEqual(["openai/gpt-5.4"]);
+
+    modelChoice = "openai/gpt-5.4-mini";
+    await beforeModelCall(ctx);
+    await beforeModelCall(ctx);
+    expect(seenModels).toEqual(["openai/gpt-5.4", "openai/gpt-5.4-mini"]);
   });
 });

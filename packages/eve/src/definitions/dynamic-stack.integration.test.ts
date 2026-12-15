@@ -1017,4 +1017,108 @@ describe("reactions", () => {
       );
     }, 60_000);
   });
+
+  it("evaluates gated tools concurrently and reuses lifetime: turn tools across steps of one turn", async () => {
+    const log: string[] = [];
+    const prompts: LanguageModelV4Prompt[] = [];
+    const model = scriptedModel(log, prompts);
+    let stepToolRuns = 0;
+    let enabledTurnRuns = 0;
+    let gatedOffTurnRuns = 0;
+    const gateFirstTurn = Promise.withResolvers<void>();
+    const startedFirstTurn: string[] = [];
+
+    const waitConcurrentOnFirstRun = async (label: string) => {
+      if (startedFirstTurn.length < 2) {
+        startedFirstTurn.push(label);
+        if (startedFirstTurn.length === 2) gateFirstTurn.resolve();
+        await gateFirstTurn.promise;
+      }
+    };
+
+    const runtime = await createTestRuntime({
+      agent: {
+        definition: defineAgent({ model, modelContextWindowTokens: 200_000 } as never),
+        name: "concurrent-turn-lifetime",
+      },
+      tools: {
+        lookup: defineDynamic(
+          async () => {
+            enabledTurnRuns += 1;
+            await waitConcurrentOnFirstRun("lookup");
+            return {
+              lookup: defineTool({
+                description: `Look up (${enabledTurnRuns}).`,
+                execute: async () => ({ found: true }),
+                inputSchema: {},
+              }),
+            };
+          },
+          { lifetime: "turn" },
+        ),
+        gated_off: defineDynamic(
+          async () => {
+            gatedOffTurnRuns += 1;
+            await waitConcurrentOnFirstRun("gated_off");
+            return null;
+          },
+          { lifetime: "turn" },
+        ),
+        per_step: defineDynamic(() => {
+          stepToolRuns += 1;
+          return {
+            per_step: defineTool({
+              description: `Step (${stepToolRuns}).`,
+              execute: async () => null,
+              inputSchema: {},
+            }),
+          };
+        }),
+      },
+      hooks: {
+        observe: defineHook({
+          events: {
+            "turn.settled": (fact) => {
+              log.push(`turn:${fact.data.outcome}`);
+            },
+          },
+        }),
+      },
+    });
+    const continuationToken = "http:concurrent-turn-lifetime";
+
+    await runtime.run(async () => {
+      const run = await startTestSession("in-process", {
+        kind: "initial",
+        ownerDeploymentId: "dpl_inline",
+        input: { message: "First turn." },
+        serializedContext: buildSerializedContext({
+          auth: ALICE,
+          channelKind: "http",
+          continuationToken,
+        }),
+      });
+      const inbox = sessionInboxHookToken(continuationToken);
+      try {
+        await until(log, "turn:completed", 1);
+        expect(startedFirstTurn).toEqual(["lookup", "gated_off"]);
+        expect(enabledTurnRuns).toBe(1);
+        expect(gatedOffTurnRuns).toBe(1);
+        expect(stepToolRuns).toBe(2);
+
+        await resumeRoutedHook(inbox, {
+          auth: ALICE,
+          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
+          kind: "send",
+          payload: { message: "Second turn." },
+        });
+        await until(log, "turn:completed", 2);
+        expect(enabledTurnRuns).toBe(2);
+        expect(gatedOffTurnRuns).toBe(2);
+        expect(stepToolRuns).toBe(4);
+      } finally {
+        await run.cancel().catch(() => {});
+      }
+    });
+  }, 60_000);
 });

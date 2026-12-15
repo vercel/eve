@@ -12,6 +12,7 @@ import {
 import {
   assertDynamicSentinelKeys,
   dynamicEvaluate,
+  dynamicLifetime,
   isDynamicSentinel,
 } from "#dynamic/definition.js";
 import { normalizeApproval } from "#internal/authored-definition/approval.js";
@@ -201,12 +202,16 @@ export function resolveDynamicSourceFromValue(
   definition: ModuleSourceRef,
   value: unknown,
   kind: string,
-): Pick<ResolvedDynamicSource, "evaluate"> {
+): Pick<ResolvedDynamicSource, "evaluate" | "lifetime"> {
   const subject = `the ${kind} export "${definition.exportName ?? "default"}" from "${definition.logicalPath}"`;
   if (!isDynamicSentinel(value))
     throw new Error(`Expected ${subject} to be created by defineDynamic().`);
   assertDynamicSentinelKeys(value, `The ${subject.slice("the ".length)}:`);
-  return { evaluate: dynamicEvaluate(value) as ResolvedDynamicSource["evaluate"] };
+  const lifetime = dynamicLifetime(value);
+  return {
+    evaluate: dynamicEvaluate(value) as ResolvedDynamicSource["evaluate"],
+    ...(lifetime !== undefined && { lifetime }),
+  };
 }
 
 function tryDynamic<K extends DynamicDefinitionKind>(
@@ -221,11 +226,13 @@ function tryDynamic<K extends DynamicDefinitionKind>(
     value,
     `Expected the ${kind} export "${source.exportName ?? "default"}" from "${source.logicalPath}" to match the public eve shape.`,
   );
+  const lifetime = dynamicLifetime(value);
   return {
     ...sourceRefOf(source),
     evaluate: dynamicEvaluate(value) as ResolvedDynamicDefinition<K>["evaluate"],
     ...(owner.kind === "extension" && { extensionNamespace: owner.namespace }),
     kind,
+    ...(lifetime !== undefined && { lifetime }),
     slug,
   };
 }

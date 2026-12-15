@@ -8,7 +8,9 @@ export {
 export type {
   DynamicContext,
   DynamicKey,
+  DynamicLifetime,
   DynamicModelContext,
+  DynamicOptions,
   DynamicSentinel,
   DynamicTurn,
   Memo,

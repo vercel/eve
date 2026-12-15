@@ -10,7 +10,9 @@ export {
 } from "#definitions/authoring/model.js";
 export type {
   DynamicKey,
+  DynamicLifetime,
   DynamicModelContext,
+  DynamicOptions,
   DynamicSentinel,
   DynamicTurn,
   Memo,

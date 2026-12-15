@@ -19,6 +19,8 @@ const compactionPolicy = defineHarness({
   },
 });
 
+export const MODEL_ONLY_NEXT_STAGE: unique symbol = Symbol.for("eve.harness.next.model-only");
+
 const MAX_LENGTH_CONTINUATIONS = 3;
 const MAX_MISSING_FINAL_OUTPUT_RETRIES = 2;
 const LENGTH_CONTINUATION_PROMPT =
@@ -30,8 +32,8 @@ const canRetrySettle = (ctx: HarnessNextContext, action: HarnessAction): boolean
   ctx.lastStep?.endedTurn !== true &&
   ctx.lastStep?.deliveredFinalOutput !== true;
 
-const missingFinalOutput = defineHarness({
-  async next(ctx, below) {
+const missingFinalOutputNext = Object.assign(
+  async (ctx: HarnessNextContext, below: () => Promise<HarnessAction>): Promise<HarnessAction> => {
     const action = await below();
     if (
       !canRetrySettle(ctx, action) ||
@@ -52,10 +54,13 @@ const missingFinalOutput = defineHarness({
       },
     };
   },
-});
+  { [MODEL_ONLY_NEXT_STAGE]: true as const },
+);
 
-const lengthContinuation = defineHarness({
-  async next(ctx, below) {
+const missingFinalOutput = defineHarness({ next: missingFinalOutputNext });
+
+const lengthContinuationNext = Object.assign(
+  async (ctx: HarnessNextContext, below: () => Promise<HarnessAction>): Promise<HarnessAction> => {
     const action = await below();
     if (!canRetrySettle(ctx, action) || ctx.lastStep?.finishReason !== "length") return action;
     let count = 0;
@@ -69,7 +74,10 @@ const lengthContinuation = defineHarness({
       ? { model: { message: LENGTH_CONTINUATION_PROMPT } }
       : action;
   },
-});
+  { [MODEL_ONLY_NEXT_STAGE]: true as const },
+);
+
+const lengthContinuation = defineHarness({ next: lengthContinuationNext });
 
 export const defaultEveHarness: Harness = defineHarness({
   use: [...defaultRecoveryLayers, missingFinalOutput, lengthContinuation, compactionPolicy],

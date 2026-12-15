@@ -9,7 +9,9 @@ export { defineDynamic, type DynamicSkillResult } from "#definitions/authoring/s
 export type {
   DynamicContext,
   DynamicKey,
+  DynamicLifetime,
   DynamicModelContext,
+  DynamicOptions,
   DynamicSentinel,
   DynamicTurn,
   Memo,

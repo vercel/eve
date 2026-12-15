@@ -3,11 +3,11 @@ title: "Dynamic Capabilities"
 description: "Compute models, subagents, connections, tools, skills, and instructions from the session with defineDynamic."
 ---
 
-`defineDynamic(fn)` builds a model, subagent, connection, tool, skill, or instructions from the caller, the conversation, or external data. The function returns the definition, or `null` to leave it out. Import `defineDynamic` from `eve` or from the entry point of what you define, such as `eve/tools`.
+`defineDynamic(fn, options?)` builds a model, subagent, connection, tool, skill, or instructions from the caller, the conversation, or external data. The function returns the definition, or `null` to leave it out. Import `defineDynamic` from `eve` or from the entry point of what you define, such as `eve/tools`.
 
-eve runs the function before every ordinary model call, including when a turn continues after steering, a sign-in, or an approval. It doesn't run for compaction's summary call or `auto()`'s routing call. Introspection reads the values it last returned.
+By default (`{ lifetime: "step" }`), eve runs the function before every ordinary model call, including when a turn continues after steering, a sign-in, or an approval. Pass `{ lifetime: "turn" }` to run the function once per turn and reuse its result across steps of the same turn. Dynamic functions don't run for compaction's summary call or `auto()`'s routing call. Introspection reads the values they last returned.
 
-Because the function runs before every model call, not once per turn, a turn with 20 model calls runs it 20 times. Wrap every network request, database query, API call, and sandbox read in [`ctx.memo`](#context-and-memoization). Outside a memo, each of those calls adds its latency to every model call and counts against the service's rate limits every time. Choose the memo key for how long the result should stay fixed; see [Choose a lifetime](#choose-a-lifetime).
+With the default `"step"` lifetime, a turn with 20 model calls runs the function 20 times. Wrap every network request, database query, API call, and sandbox read in [`ctx.memo`](#context-and-memoization), or pass `{ lifetime: "turn" }` when the result only depends on turn-level inputs. Outside a memo, each external call adds its latency and counts against rate limits whenever the function runs. Choose the lifetime or memo key for how long the result should stay fixed; see [Choose a lifetime](#choose-a-lifetime).
 
 The module's top-level code runs at build time and at runtime, so keep caller-specific work inside the function. See [Authored module lifecycle](/docs/reference/typescript-api#authored-module-lifecycle).
 
@@ -60,6 +60,28 @@ export default defineDynamic(async (ctx) => {
 After a cold start, eve runs the function again. The memo returns the saved tables without querying the database, and ordinary code rebuilds the tools and their callbacks.
 
 ### Choose a lifetime
+
+Pass `{ lifetime: "turn" }` as the second argument to `defineDynamic` to skip re-running the function on later steps of the same turn:
+
+```ts title="agent/tools/billing.ts"
+import { defineDynamic, defineTool } from "eve/tools";
+import { hasBillingAccess } from "../lib/access";
+
+export default defineDynamic(
+  async (ctx) => {
+    const userId = ctx.session.auth.current?.principalId;
+    if (!userId || !(await hasBillingAccess(userId))) return null;
+    return defineTool({
+      description: "Read billing status.",
+      inputSchema: {},
+      execute: async () => ({ status: "active" }),
+    });
+  },
+  { lifetime: "turn" },
+);
+```
+
+A `"turn"` definition re-evaluates on a new turn, or mid-turn when the selected model, caller identity, steering deliveries, completed sign-ins, compaction, clear, or deployment changes. Use the default `"step"` lifetime when the definition depends on intra-turn tool calls or state updates. On a cold process mid-turn, `"turn"` definitions that return live callbacks (such as tools or connections) still rebuild those callbacks once, while `null` results and plain data reuse their saved slot; wrap external I/O in `ctx.memo(ctx.turn?.id ?? null, fn)` if cold rebuilds must also skip it.
 
 | Key                    | Observation runs                            |
 | ---------------------- | ------------------------------------------- |

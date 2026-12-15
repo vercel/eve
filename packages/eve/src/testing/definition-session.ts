@@ -4,6 +4,7 @@ import { ConnectionRegistryKey } from "#context/keys.js";
 import {
   defineDynamic,
   type DynamicContext,
+  type DynamicLifetime,
   type DynamicModelContext,
 } from "#dynamic/definition.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
@@ -46,6 +47,12 @@ const MODEL_METADATA = createModelMetadata({
           { contextWindowTokens: 400_000, provider: "openai", providerModelId: "gpt-5.4" },
         ],
       },
+      {
+        slug: "openai/gpt-5.4-mini",
+        providers: [
+          { contextWindowTokens: 400_000, provider: "openai", providerModelId: "gpt-5.4-mini" },
+        ],
+      },
     ],
     providerAliases: {},
   },
@@ -54,12 +61,14 @@ const MODEL_METADATA = createModelMetadata({
 
 export interface DynamicSource {
   readonly evaluate: Evaluate;
+  readonly lifetime?: DynamicLifetime;
   readonly slug: string;
   readonly extensionNamespace?: string;
 }
 
 export interface DynamicSubagentSource {
   readonly evaluate: Evaluate;
+  readonly lifetime?: DynamicLifetime;
   readonly name: string;
   readonly tool?: false;
 }

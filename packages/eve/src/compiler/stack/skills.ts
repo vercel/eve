@@ -131,19 +131,25 @@ export function skillLayer(resolver: ResolvedDynamicDefinition<"skill">): Harnes
   const id = skillId(resolver);
   const evaluate = authoredEvaluate(resolver.evaluate);
   return dynamicSlotLayer(
-    { id, install: syncDynamicSkillFiles, label: resolver.logicalPath },
-    async (evaluation) => {
-      const skills = namedEntries(resolver, await evaluate(evaluation), SKILLS).map(
-        ({ entry, name }) => normalizeSkillPackage({ ...(entry as SkillPackageDefinition), name }),
-      );
-      if (skills.length === 0) return null;
-      const withFiles = skills.filter((skill) => skill.files.length > 1);
-      return {
-        value: parseJsonValue(skills.map(toDurableSkill)),
-        ...(withFiles.length > 0 && { live: withFiles }),
-      };
-    },
     {
+      id,
+      install: syncDynamicSkillFiles,
+      label: resolver.logicalPath,
+      ...(resolver.lifetime !== undefined && { lifetime: resolver.lifetime }),
+    },
+    (evaluation) => evaluate(evaluation),
+    {
+      finalize: (raw) => {
+        const skills = namedEntries(resolver, raw, SKILLS).map(({ entry, name }) =>
+          normalizeSkillPackage({ ...(entry as SkillPackageDefinition), name }),
+        );
+        if (skills.length === 0) return null;
+        const withFiles = skills.filter((skill) => skill.files.length > 1);
+        return {
+          value: parseJsonValue(skills.map(toDurableSkill)),
+          ...(withFiles.length > 0 && { live: withFiles }),
+        };
+      },
       tools: (lower, kept, run) => {
         const skillRoot = modelSkillRootOf(run.container);
         const hasSandbox = run.container.get(SandboxKey) !== undefined;

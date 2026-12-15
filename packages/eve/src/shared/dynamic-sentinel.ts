@@ -3,6 +3,33 @@ import type { SessionFrame } from "#dynamic/session-frame.js";
 import type { HistoryMessage as ModelMessage } from "#shared/history-message.js";
 
 export const DYNAMIC_SENTINEL: unique symbol = Symbol.for("eve.dynamic");
+export const DYNAMIC_LIFETIME: unique symbol = Symbol.for("eve.dynamic.lifetime");
+
+/**
+ * How often eve re-evaluates a `defineDynamic()` function during a turn.
+ *
+ * - `"step"` (default): runs before every model call.
+ * - `"turn"`: runs once per turn and reuses the result across steps of the same turn,
+ *   re-evaluating if the turn ends or if turn-level inputs change (model, caller auth,
+ *   steering, sign-in settlement, compaction, clear, or deployment).
+ */
+export type DynamicLifetime = "step" | "turn";
+
+/** Options for {@link defineDynamic}. */
+export interface DynamicOptions {
+  /**
+   * How long eve reuses a resolved value before re-running the function.
+   *
+   * Set `"turn"` when the definition depends only on turn-level inputs (caller auth,
+   * tenant or feature flags, channel, turn input, or selected model) rather than intra-turn
+   * tool calls or state updates. On a cold process mid-turn, definitions with live callbacks
+   * (such as tools or connections) still rebuild their callbacks once; wrap external I/O in
+   * `ctx.memo(ctx.turn?.id ?? null, fn)` if cold rebuilds must also avoid that I/O.
+   *
+   * @default "step"
+   */
+  readonly lifetime?: DynamicLifetime;
+}
 
 /**
  * One run of a memo or a hook handler. A retry of the same run, after a process failed
@@ -85,6 +112,7 @@ export function isBrandedToolEntry(value: unknown): boolean {
 /** An opaque `defineDynamic()` value. Only `defineDynamic()` produces one. */
 export interface DynamicSentinel<TResult = unknown, TContext = DynamicContext> {
   readonly [DYNAMIC_SENTINEL]: (ctx: TContext) => TResult | Promise<TResult>;
+  readonly [DYNAMIC_LIFETIME]?: DynamicLifetime;
 }
 
 export function hasDynamicSentinel(value: unknown): boolean {

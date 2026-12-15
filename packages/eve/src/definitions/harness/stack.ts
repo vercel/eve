@@ -239,6 +239,10 @@ export type HarnessLayer = {
   readonly staticTools?: ReadonlyMap<string, ToolEntry>;
   readonly slotIds?: readonly string[];
   readonly install?: (ctx: ContextContainer) => Promise<void>;
+  readonly prepareTools?: (run: InternalLayerRun) => Promise<unknown>;
+  readonly prepareSystem?: (run: InternalLayerRun) => Promise<unknown>;
+  readonly prepareContext?: (run: InternalLayerRun) => Promise<unknown>;
+  readonly prepareAnnouncements?: (run: InternalLayerRun) => Promise<unknown>;
   readonly resolveModel?: Resolver<ModelChoice | undefined>;
   readonly resolveTools?: Resolver<ToolTable>;
   readonly resolveSystem?: Resolver<readonly Section[]>;
@@ -1101,6 +1105,17 @@ const makeWhere = (
   },
 });
 
+function invokePrepare(
+  prepare: (run: InternalLayerRun) => Promise<unknown>,
+  run: InternalLayerRun,
+): Promise<unknown> {
+  try {
+    return Promise.resolve(prepare(run));
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+
 export function harnessStepDraft(
   stack: HarnessStack,
   input: RunInput & { readonly model?: HarnessModelSnapshot },
@@ -1109,23 +1124,45 @@ export function harnessStepDraft(
   const resolvedModel = input.model ?? modelSnapshotOf(currentModel(input.container));
   const runStageLayers = <T>(
     empty: T,
-    key:
-      | "resolveTools"
-      | "resolveSystem"
-      | "resolveContext"
-      | "resolveTurnContext"
-      | "resolveAnnouncements",
+    getResolver: (layer: HarnessLayer) => Resolver<T> | undefined,
+    getPrepare:
+      | ((layer: HarnessLayer) => ((run: InternalLayerRun) => Promise<unknown>) | undefined)
+      | undefined,
     makeRun: () => Promise<InternalLayerRun>,
   ): (() => Promise<T>) =>
     once(async () => {
       const resolved = await makeRun();
-      return await runOnion<Resolver<T>, undefined, T>(
-        stack.layers.flatMap((layer) => {
-          const fn = layer[key] as Resolver<T> | undefined;
-          return fn === undefined ? [] : [fn];
-        }),
+      const stageLayers = stack.layers.flatMap((layer) => {
+        const fn = getResolver(layer);
+        return fn === undefined ? [] : [{ fn, layer, prepare: getPrepare?.(layer) }];
+      });
+      const batched = new Set<number>();
+      return await runOnion<(typeof stageLayers)[number], undefined, T>(
+        stageLayers,
         undefined,
-        (fn, _, below) => fn(resolved, () => below()),
+        async ({ fn, prepare }, _, below, index) => {
+          if (prepare === undefined || batched.has(index)) {
+            return await fn(resolved, () => below());
+          }
+          let end = index;
+          while (end < stageLayers.length && stageLayers[end]!.layer.definition === undefined) {
+            batched.add(end);
+            end += 1;
+          }
+          const pending: Promise<unknown>[] = [];
+          for (let j = end - 1; j >= index; j -= 1) {
+            const sibling = stageLayers[j]!.prepare;
+            if (sibling === undefined) continue;
+            const promise = invokePrepare(sibling, resolved);
+            promise.catch(() => {});
+            pending.push(promise);
+          }
+          try {
+            return await fn(resolved, () => below());
+          } finally {
+            await Promise.allSettled(pending);
+          }
+        },
         () => empty,
       );
     });
@@ -1135,23 +1172,34 @@ export function harnessStepDraft(
     system,
     tools,
   });
-  const loadTools = runStageLayers<ToolTable>(EMPTY_TOOLS, "resolveTools", async () =>
-    baseRun(EMPTY_TOOLS, []),
+  const loadTools = runStageLayers<ToolTable>(
+    EMPTY_TOOLS,
+    (layer) => layer.resolveTools,
+    (layer) => layer.prepareTools,
+    async () => baseRun(EMPTY_TOOLS, []),
   );
-  const loadSystem = runStageLayers<readonly Section[]>([], "resolveSystem", async () =>
-    baseRun(await loadTools(), []),
+  const loadSystem = runStageLayers<readonly Section[]>(
+    [],
+    (layer) => layer.resolveSystem,
+    (layer) => layer.prepareSystem,
+    async () => baseRun(await loadTools(), []),
   );
-  const loadContext = runStageLayers<readonly AnchoredEntry[]>([], "resolveContext", async () =>
-    baseRun(await loadTools(), await loadSystem()),
+  const loadContext = runStageLayers<readonly AnchoredEntry[]>(
+    [],
+    (layer) => layer.resolveContext,
+    (layer) => layer.prepareContext,
+    async () => baseRun(await loadTools(), []),
   );
   const loadTurnContext = runStageLayers<readonly EveModelMessage[]>(
     [],
-    "resolveTurnContext",
+    (layer) => layer.resolveTurnContext,
+    undefined,
     async () => baseRun(await loadTools(), await loadSystem()),
   );
   const loadAnnouncements = runStageLayers<Readonly<Record<string, Announcement>>>(
     {},
-    "resolveAnnouncements",
+    (layer) => layer.resolveAnnouncements,
+    (layer) => layer.prepareAnnouncements,
     async () => baseRun(await loadTools(), []),
   );
   return {
@@ -1218,8 +1266,7 @@ export async function evaluateStepValues(
   if (options?.keepModel !== true) await chooseModel(stack, container, input);
   const draft = harnessStepDraft(stack, input);
   await draft.tools();
-  await draft.system();
-  const tasks: Promise<unknown>[] = [draft.context(), draft.announcements()];
+  const tasks: Promise<unknown>[] = [draft.system(), draft.context(), draft.announcements()];
   const turnContextTask = options?.evaluateTurnContext !== false ? draft.turnContext() : undefined;
   if (turnContextTask !== undefined) tasks.push(turnContextTask);
   for (const r of await Promise.allSettled(tasks)) {

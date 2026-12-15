@@ -1,7 +1,9 @@
 [
   "DynamicContext",
   "DynamicKey",
+  "DynamicLifetime",
   "DynamicModelContext",
+  "DynamicOptions",
   "DynamicSentinel",
   "DynamicSkillResult",
   "DynamicTurn",

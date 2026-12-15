@@ -45,6 +45,7 @@ import type { MemoryDefinition } from "#memory/index.js";
 export type { MemoryDefinition };
 import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
+import type { DynamicLifetime } from "#shared/dynamic-sentinel.js";
 
 export type {
   CoreConnectionDescriptor,
@@ -137,6 +138,7 @@ export type DynamicEvaluateFn = (ctx: never) => unknown;
 
 export interface ResolvedDynamicSource extends Readonly<ModuleSourceRef> {
   readonly evaluate: DynamicEvaluateFn;
+  readonly lifetime?: DynamicLifetime;
 }
 
 export interface ResolvedChannelDefinition extends ResolvedModuleSourceRef {

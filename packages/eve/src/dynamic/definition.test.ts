@@ -7,7 +7,12 @@ import { defineAgent, defineDynamic as defineDynamicAgent } from "#definitions/a
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { defineDynamic as defineDynamicTools, defineTool } from "#public/tools/index.js";
-import { assertDynamicSentinelKeys, dynamicEvaluate, isDynamicSentinel } from "./definition.js";
+import {
+  assertDynamicSentinelKeys,
+  dynamicEvaluate,
+  dynamicLifetime,
+  isDynamicSentinel,
+} from "./definition.js";
 
 const tool = defineTool({ description: "Echo.", execute: async () => null, inputSchema: {} });
 
@@ -18,7 +23,39 @@ describe("defineDynamic", () => {
 
     expect(isDynamicSentinel(dynamic)).toBe(true);
     expect(dynamicEvaluate(dynamic)).toBe(fn);
+    expect(dynamicLifetime(dynamic)).toBeUndefined();
     expect(Object.keys(dynamic)).toEqual([]);
+  });
+
+  it("records lifetime options without exposing enumerable keys and validates invalid options", () => {
+    const turnTool = defineDynamicTools(() => tool, { lifetime: "turn" });
+    const stepTool = defineDynamicTools(() => tool, { lifetime: "step" });
+    const turnConnection = defineDynamicConnections(() => null, { lifetime: "turn" });
+    const turnModel = defineDynamicModel(() => "a/b", { lifetime: "turn" });
+    const turnSubagent = defineDynamicAgent(() => null, { lifetime: "turn" });
+
+    expect(dynamicLifetime(turnTool)).toBe("turn");
+    expect(dynamicLifetime(stepTool)).toBeUndefined();
+    expect(dynamicLifetime(turnConnection)).toBe("turn");
+    expect(dynamicLifetime(turnModel)).toBe("turn");
+    expect(dynamicLifetime(turnSubagent)).toBe("turn");
+    expect(Object.keys(turnTool)).toEqual([]);
+    expect(() =>
+      assertDynamicSentinelKeys(turnSubagent, "subagents/finance/agent.ts:"),
+    ).not.toThrow();
+
+    expect(() =>
+      // @ts-expect-error: lifetime must be "step" or "turn".
+      defineDynamicTools(() => tool, { lifetime: "session" }),
+    ).toThrow('option "lifetime" must be "step" or "turn"');
+    expect(() =>
+      // @ts-expect-error: unknown options are rejected.
+      defineDynamicTools(() => tool, { cache: true }),
+    ).toThrow("unknown option(s): cache");
+    expect(() =>
+      // @ts-expect-error: options must be an object.
+      defineDynamicTools(() => tool, "turn"),
+    ).toThrow("options must be an object");
   });
 
   it("does not accept a hand-written sentinel shape", () => {

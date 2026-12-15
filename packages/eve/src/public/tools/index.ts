@@ -19,7 +19,9 @@ export { offloadContent, type OffloadContentOptions } from "#tools/offload-conte
 export type {
   DynamicContext,
   DynamicKey,
+  DynamicLifetime,
   DynamicModelContext,
+  DynamicOptions,
   DynamicSentinel,
   DynamicTurn,
   Memo,

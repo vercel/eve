@@ -73,7 +73,7 @@ import {
 import { hookLayer } from "#compiler/stack/hooks.js";
 import { dynamicInstructionsLayer } from "#compiler/stack/instructions.js";
 import { skillLayer } from "#compiler/stack/skills.js";
-import { dynamicEvaluate, isDynamicSentinel } from "#dynamic/definition.js";
+import { dynamicEvaluate, dynamicLifetime, isDynamicSentinel } from "#dynamic/definition.js";
 import {
   bindCoreAgentStepLifecycle,
   coreAgentStepLifecycleOf,
@@ -906,10 +906,12 @@ function buildInlineSkillLayers(
       const entry = skills[index]!;
       if (isDynamicSentinel(entry)) {
         const slug = `skill_${index}`;
+        const lifetime = dynamicLifetime(entry);
         const resolver: ResolvedDynamicDefinition<"skill"> = {
           evaluate: dynamicEvaluate(entry) as ResolvedDynamicDefinition<"skill">["evaluate"],
           exportName: "default",
           kind: "skill",
+          ...(lifetime !== undefined && { lifetime }),
           logicalPath: `skills/${slug}.ts`,
           slug,
           sourceId: `inline:${agentName}:skill:${slug}`,
@@ -928,10 +930,12 @@ function buildInlineSkillLayers(
   } else {
     for (const [name, entry] of Object.entries(skills)) {
       if (isDynamicSentinel(entry)) {
+        const lifetime = dynamicLifetime(entry);
         const resolver: ResolvedDynamicDefinition<"skill"> = {
           evaluate: dynamicEvaluate(entry) as ResolvedDynamicDefinition<"skill">["evaluate"],
           exportName: "default",
           kind: "skill",
+          ...(lifetime !== undefined && { lifetime }),
           logicalPath: `skills/${name}.ts`,
           slug: name,
           sourceId: `inline:${agentName}:skill:${name}`,
@@ -974,6 +978,7 @@ function buildInlineInstructionLayers(
     if (isDynamicSentinel(entry)) {
       const slug = `instructions_${index}`;
       const rawEvaluate = dynamicEvaluate(entry);
+      const lifetime = dynamicLifetime(entry);
       const resolver: ResolvedDynamicDefinition<"instructions"> = {
         evaluate: (async (ctx: never) => {
           const result = await rawEvaluate(ctx);
@@ -985,6 +990,7 @@ function buildInlineInstructionLayers(
         }) as ResolvedDynamicDefinition<"instructions">["evaluate"],
         exportName: "default",
         kind: "instructions",
+        ...(lifetime !== undefined && { lifetime }),
         logicalPath: `instructions/${slug}.ts`,
         slug,
         sourceId: `inline:${agentName}:instructions:${slug}`,
@@ -1091,12 +1097,17 @@ function buildInlineDynamicModelLayer(
 ): HarnessLayer | undefined {
   if (!isDynamicModelDefinition(def.model)) return undefined;
   const choose = authoredEvaluate(dynamicEvaluate(def.model));
+  const lifetime = dynamicLifetime(def.model);
   const defaults = {
     contextWindowTokens: def.modelContextWindowTokens,
     reasoning: def.reasoning,
   };
   return dynamicSlotLayer(
-    { id: "model:agent", label: `${agentName}#model` },
+    {
+      id: "model:agent",
+      label: `${agentName}#model`,
+      ...(lifetime !== undefined && { lifetime }),
+    },
     async (evaluation) => {
       const result = await choose(evaluation);
       try {
