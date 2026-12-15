@@ -110,8 +110,16 @@ describe("textCompaction()", () => {
   });
 
   it.each([
-    { finishReason: "length", hint: /spent its whole output budget on reasoning/ },
-    { finishReason: "stop", hint: /\(finish reason: stop\)\.$/ },
+    {
+      finishReason: "length",
+      hint: /used its whole output budget before writing any text/,
+      feedback: "You ran out of output tokens",
+    },
+    {
+      finishReason: "stop",
+      hint: /\(finish reason: stop\)\.$/,
+      feedback: "Your reply had no summary text",
+    },
   ])(
     "asks again, then names the finish reason when the summary stays empty ($finishReason)",
     async (empty) => {
@@ -121,9 +129,7 @@ describe("textCompaction()", () => {
       await expect(compact(longHistory, ctx)).rejects.toThrow(empty.hint);
 
       expect(call.mock.calls).toHaveLength(3);
-      expect(JSON.stringify(call.mock.calls[1]![0].messages.at(-1))).toContain(
-        "Your summary was empty or cut off",
-      );
+      expect(JSON.stringify(call.mock.calls[1]![0].messages.at(-1))).toContain(empty.feedback);
     },
   );
 
@@ -156,21 +162,19 @@ describe("textCompaction()", () => {
     expect(() => textCompaction({ maxSummaryTokens: 0 })).toThrow(/maxSummaryTokens/);
   });
 
-  it.each(["text-limit", "length"])(
-    "asks again when a summary is cut off (%s)",
-    async (finishReason) => {
-      const { call, ctx } = context("automatic");
-      call.mockResolvedValueOnce({ finishReason, messages: [], text: "Cut" });
+  it.each([
+    { feedback: "Your summary passed the limit and was cut off", finishReason: "text-limit" },
+    { feedback: "You ran out of output tokens before finishing", finishReason: "length" },
+  ])("asks again when a summary is cut off ($finishReason)", async ({ feedback, finishReason }) => {
+    const { call, ctx } = context("automatic");
+    call.mockResolvedValueOnce({ finishReason, messages: [], text: "Cut" });
 
-      const kept = await compact(longHistory, ctx);
+    const kept = await compact(longHistory, ctx);
 
-      expect(call.mock.calls).toHaveLength(2);
-      expect(JSON.stringify(call.mock.calls[1]![0].messages.at(-1))).toContain(
-        "Your summary was empty or cut off",
-      );
-      expect(kept.slice(0, 1)).toEqual(checkpointHead("SUMMARY"));
-    },
-  );
+    expect(call.mock.calls).toHaveLength(2);
+    expect(JSON.stringify(call.mock.calls[1]![0].messages.at(-1))).toContain(feedback);
+    expect(kept.slice(0, 1)).toEqual(checkpointHead("SUMMARY"));
+  });
 
   it("keeps the cut-off summary when every attempt passes the limit", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});

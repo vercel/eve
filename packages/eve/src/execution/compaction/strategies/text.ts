@@ -38,14 +38,20 @@ function emptySummaryError(finishReason: string): Error {
   const stopped = `The compaction model returned an empty summary (finish reason: ${finishReason}).`;
   return new Error(
     finishReason === "length"
-      ? `${stopped} It spent its whole output budget on reasoning. Lower the compaction model's reasoning effort.`
+      ? `${stopped} It used its whole output budget before writing any text, often on reasoning. Lower the compaction model's reasoning effort.`
       : stopped,
   );
 }
 
-function summaryFeedback(limit: number): StoredHistoryMessage {
+function summaryFeedback(finishReason: string, limit: number): StoredHistoryMessage {
+  const cause =
+    finishReason === "text-limit"
+      ? "Your summary passed the limit and was cut off."
+      : finishReason === "length"
+        ? "You ran out of output tokens before finishing the summary."
+        : "Your reply had no summary text.";
   return {
-    content: `Your summary was empty or cut off. Write the handoff summary again, as plain text under ${limit} tokens, with little reasoning.`,
+    content: `${cause} Write the handoff summary again, as plain text under ${limit} tokens, with little reasoning.`,
     kind: "context.compaction",
     role: "user",
   } as StoredHistoryMessage;
@@ -147,11 +153,12 @@ export function textCompaction(
       },
       async (prompt) => {
         const request = prompt.messages as StoredHistoryMessage[];
-        let retry = false;
+        let retryAfter: string | undefined;
         for (let attempt = 1; ; attempt += 1) {
           const { finishReason, text } = await ctx.call({
             maxTextTokens: limit,
-            messages: retry ? [...request, summaryFeedback(limit)] : request,
+            messages:
+              retryAfter === undefined ? request : [...request, summaryFeedback(retryAfter, limit)],
             model: options.model,
             system: system(prompt),
           });
@@ -164,7 +171,7 @@ export function textCompaction(
             });
             return text;
           }
-          retry = true;
+          retryAfter = finishReason;
         }
       },
       forced,

@@ -962,7 +962,7 @@ describe("compaction summary call", () => {
     expect(JSON.stringify(result.session.history)).not.toContain("context.compaction");
     expect(model.doStreamCalls).toHaveLength(3);
     expect(JSON.stringify(model.doStreamCalls[2]!.prompt)).toContain(
-      "Your summary was empty or cut off",
+      "Your reply had no summary text",
     );
     expect(sessionUsage(result.session)).toMatchObject({ inputTokens: 360 });
   });
