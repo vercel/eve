@@ -85,9 +85,24 @@ To have Next.js start the built agent processes and provide the browser-facing p
 The Workflow world holds every session's history. Back it up with the rest of your application data:
 
 - **Local world:** stop `eve start` and copy the `.eve/.workflow-data` directory, or copy its live `world.db` with SQLite's `.backup` command.
-- **Postgres world:** back up the database. The Postgres world keeps the records of finished runs until you delete them.
+- **Postgres world:** back up the database. With [encryption](./workflow-worlds#encrypt-run-data), keep each root key for as long as you keep backups that need it.
 
 eve can ask the world to delete a run's inputs, outputs, and stream contents when the run ends. See [Run data retention](../../agent-config#run-data-retention) for the default policy and the override.
+
+### Expire Postgres run data
+
+The Postgres world keeps finished runs until you turn on retention, available in `@workflow/world-postgres` 5.6.0 and later. Both settings are off by default and count days from when a run finished:
+
+| Variable                                    | Deletes                                                                                                                        |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `WORKFLOW_POSTGRES_DATA_RETENTION_DAYS`     | A finished run's inputs, outputs, errors, event payloads, and stream contents. The run stays listed and reads back as expired. |
+| `WORKFLOW_POSTGRES_METADATA_RETENTION_DAYS` | A finished run and all of its records. A tombstone with the run's ID stays.                                                    |
+
+A sweep enforces them every 5 minutes. Set the same values on every process that shares the database and `WORKFLOW_POSTGRES_JOB_PREFIX`, including workers you keep for older deployments. The period also applies to runs that finished before you turned retention on, so the first sweeps can delete a backlog. Turn on metadata retention only when every one of those processes runs 5.6.0 or later, because earlier versions ignore tombstones.
+
+Retention never deletes an unfinished run. A session's first run holds its stream and stays open until the session ends, so an open session's history stays readable. After the session ends, by default after 30 idle days under [`sessionTimeoutMs`](../../agent-config#runtime-limits), its history becomes unreadable once data retention passes. Runs that finish while the session stays open, such as subagent sessions and workflow tool runs, count from their own finish.
+
+These settings set the World's default period for eve's [run data retention](../../agent-config#run-data-retention). At `retention: 0`, payloads are deleted when each run ends, and metadata retention still decides how long the records stay. See [Retention](https://workflow-sdk.dev/worlds/postgres-configuration#retention) in the Workflow SDK docs.
 
 ## Troubleshoot a self-hosted agent
 

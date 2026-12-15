@@ -78,7 +78,24 @@ The package reads these optional variables:
 
 Graphile Worker recommends a pool size of at least the worker concurrency plus 2. With the default concurrency, set `WORKFLOW_POSTGRES_MAX_POOL_SIZE=52`, and size the database's connection limit for every replica's pool. See the [package README](https://www.npmjs.com/package/@workflow/world-postgres) for the full list.
 
-The Postgres world stores workflow inputs, outputs, and stream contents in the database without encryption, and it keeps the records of finished runs until you delete them. Protect database access and backups, and see [Manage run data](./self-hosted-operations#manage-run-data) for retention.
+The Postgres world keeps finished runs until you turn on its retention settings. See [Manage run data](./self-hosted-operations#manage-run-data).
+
+### Encrypt run data
+
+Without encryption keys, the Postgres world stores workflow inputs, outputs, hook payloads, and stream contents in readable form. Protect database access and backups. With `@workflow/world-postgres` 5.6.0 or later, set `WORKFLOW_POSTGRES_ENCRYPTION_KEYS` to a JSON list of root keys to encrypt this data:
+
+```bash
+WORKFLOW_POSTGRES_ENCRYPTION_KEYS='[{ "id": "k1", "from": "2027-01-15T00:00:00Z", "key": "<base64 32-byte root key>" }]'
+```
+
+Generate a root key with `openssl rand -base64 32`, and store the whole value as a secret. eve creates the world without options, so the package reads this variable. Each run derives its own key from the root key and its run ID. Runs created before the first `from` stay unencrypted, so open sessions keep working. Run attributes, such as eve's session title, stay readable.
+
+A process without the list fails every encrypted run it picks up. Give the same list to every process that reads runs:
+
+- Every replica of every deployment, including the workers you keep for older deployments with [deployment routing](./postgres-multi-deployment). A draining deployment still starts runs for its open sessions, such as subagent sessions and session timeout timers.
+- The Workflow CLI and web UI, if they should decrypt.
+
+Set `from` to a time after all of those processes have loaded the list, such as a day after the deploy. A deployment built with an earlier package version can't load the list, so set `from` after you retire it. See [Encrypting Postgres World data](https://workflow-sdk.dev/worlds/postgres-encryption) for key sources, rotation, and rollback.
 
 ## Use another world
 
