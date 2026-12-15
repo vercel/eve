@@ -30,6 +30,7 @@ test("changeset summaries keep their details after one opening sentence", () => 
     ["docs(feature): Add a guide", "feature"],
     ["docs(bugfix): Correct a guide", "bugfix"],
     ["chore: Update tooling", "internal"],
+    ["ci(eve): Run smoke checks", "internal"],
   ]) {
     assert.equal(classifyTitle(title), category);
   }
