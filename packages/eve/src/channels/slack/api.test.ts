@@ -1087,6 +1087,89 @@ describe("SlackThread.refresh", () => {
     expect(second.recentMessages.some((m) => m.ts === "40.0" || m.ts === "41.0")).toBe(false);
   });
 
+  it("keeps the fresh cursor window when a deletion-triggered backfill fails", async () => {
+    const logs = captureLogRecords();
+    const threadCache = createSlackThreadCache();
+    const all = Array.from({ length: 80 }, (_, offset) => ({
+      text: `msg ${offset + 1}`,
+      ts: `${offset + 1}.0`,
+      user: "U01",
+    }));
+    const deleted = new Set<string>();
+    let backfillMode: "none" | "fail-page-1" | "fail-page-2" = "none";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        const contentType = init?.headers ? new Headers(init.headers).get("content-type") : null;
+        const body = decodeSlackApiBody(init?.body, contentType) as Record<string, unknown>;
+        const live = all.filter((entry) => !deleted.has(entry.ts));
+        if (typeof body.oldest === "string") {
+          const oldest = Number(body.oldest);
+          return Response.json({
+            messages: live.filter((entry) => Number(entry.ts) >= oldest),
+            ok: true,
+            response_metadata: { next_cursor: "" },
+          });
+        }
+        if (backfillMode === "fail-page-1") {
+          throw new Error("backfill page 1 failed");
+        }
+        if (backfillMode === "fail-page-2") {
+          if (body.cursor === "page-2") {
+            throw new Error("backfill page 2 failed");
+          }
+          return Response.json({
+            messages: live.slice(0, 20),
+            ok: true,
+            response_metadata: { next_cursor: "page-2" },
+          });
+        }
+        return Response.json({
+          messages: live,
+          ok: true,
+          response_metadata: { next_cursor: "" },
+        });
+      }),
+    );
+
+    const makeThread = () =>
+      buildSlackBinding({
+        botToken: "xoxb-test",
+        channelId: "C01",
+        threadCache,
+        threadTs: "1.0",
+        teamId: "T01",
+      }).thread;
+
+    const reused = makeThread();
+    await reused.refresh();
+    expect(reused.recentMessages).toHaveLength(50);
+
+    deleted.add("50.0");
+    deleted.add("51.0");
+    backfillMode = "fail-page-1";
+    await reused.refresh();
+    expect(reused.recentMessages).toHaveLength(48);
+    expect(reused.recentMessages.some((m) => m.ts === "50.0" || m.ts === "51.0")).toBe(false);
+    expect(reused.recentMessages.at(-1)?.ts).toBe("80.0");
+
+    backfillMode = "none";
+    await makeThread().refresh();
+    deleted.add("52.0");
+    backfillMode = "fail-page-2";
+    const cold = makeThread();
+    await cold.refresh();
+    expect(cold.recentMessages).toHaveLength(49);
+    expect(cold.recentMessages.some((m) => m.ts === "52.0")).toBe(false);
+    expect(cold.recentMessages.at(-1)?.ts).toBe("80.0");
+    expect(logs.records).toContainEqual(
+      expect.objectContaining({
+        level: "error",
+        message: "refresh backfill threw — keeping cursor window",
+      }),
+    );
+  });
+
   it("never regresses windowStartTs or undoes edits when a slow refresh finishes late", async () => {
     let now = 1_000;
     const threadCache = createSlackThreadCache({ now: () => now, ttlMs: 5_000 });
@@ -1213,9 +1296,7 @@ describe("SlackThread.listParticipants", () => {
         const body = decodeSlackApiBody(init?.body, contentType) as Record<string, unknown>;
         const oldest = typeof body.oldest === "string" ? Number(body.oldest) : undefined;
         const messages =
-          oldest === undefined
-            ? all
-            : [all[0]!, ...all.filter((entry) => Number(entry.ts) >= oldest)];
+          oldest === undefined ? all : all.filter((entry) => Number(entry.ts) >= oldest);
         return Response.json({
           messages,
           ok: true,

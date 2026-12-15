@@ -421,10 +421,15 @@ const THREAD_MAX_PAGES = 12;
 const THREAD_CACHE_MAX_ENTRIES = 200;
 const THREAD_CACHE_TTL_MS = 10 * 60 * 1000;
 
+export interface SlackThreadCacheEntry {
+  readonly starterUser?: string;
+  readonly windowStartTs: string;
+}
+
 export interface SlackThreadCache {
   delete(key: string): void;
-  get(key: string): string | undefined;
-  set(key: string, windowStartTs: string): void;
+  get(key: string): SlackThreadCacheEntry | undefined;
+  set(key: string, entry: SlackThreadCacheEntry): void;
 }
 
 export function slackThreadCacheKey(
@@ -443,7 +448,10 @@ export function createSlackThreadCache(options?: {
   const maxEntries = options?.maxEntries ?? THREAD_CACHE_MAX_ENTRIES;
   const ttlMs = options?.ttlMs ?? THREAD_CACHE_TTL_MS;
   const now = options?.now ?? (() => Date.now());
-  const entries = new Map<string, { readonly expiresAt: number; readonly windowStartTs: string }>();
+  const entries = new Map<
+    string,
+    { readonly entry: SlackThreadCacheEntry; readonly expiresAt: number }
+  >();
 
   return {
     delete(key) {
@@ -458,14 +466,14 @@ export function createSlackThreadCache(options?: {
       }
       entries.delete(key);
       entries.set(key, hit);
-      return hit.windowStartTs;
+      return hit.entry;
     },
-    set(key, windowStartTs) {
+    set(key, entry) {
       const existing = entries.get(key);
       if (
         existing !== undefined &&
         existing.expiresAt > now() &&
-        compareSlackTs(windowStartTs, existing.windowStartTs) <= 0
+        compareSlackTs(entry.windowStartTs, existing.entry.windowStartTs) <= 0
       ) {
         return;
       }
@@ -474,7 +482,14 @@ export function createSlackThreadCache(options?: {
         const oldest = entries.keys().next().value;
         if (oldest !== undefined) entries.delete(oldest);
       }
-      entries.set(key, { expiresAt: now() + ttlMs, windowStartTs });
+      const starterUser = entry.starterUser ?? existing?.entry.starterUser;
+      entries.set(key, {
+        entry: {
+          ...(starterUser !== undefined && { starterUser }),
+          windowStartTs: entry.windowStartTs,
+        },
+        expiresAt: now() + ttlMs,
+      });
     },
   };
 }
@@ -684,7 +699,8 @@ export function buildSlackBinding(input: {
         input.channelId,
         currentThreadTs,
       );
-      const cachedStartTs = input.threadCache?.get(cacheKey);
+      const cached = input.threadCache?.get(cacheKey);
+      const cachedStartTs = cached?.windowStartTs;
       try {
         let fetched = await fetchThreadPages({
           allowPartial: true,
@@ -695,16 +711,25 @@ export function buildSlackBinding(input: {
         if (fetched === undefined) return;
         if (cachedStartTs !== undefined && fetched.messages.length < THREAD_REFRESH_LIMIT) {
           input.threadCache?.delete(cacheKey);
-          fetched = await fetchThreadPages({
-            allowPartial: true,
-            keepPartialOnError: messages.length === 0,
-            size: THREAD_REFRESH_LIMIT,
-          });
-          if (fetched === undefined) return;
+          try {
+            const backfill = await fetchThreadPages({
+              allowPartial: false,
+              keepPartialOnError: false,
+              size: THREAD_REFRESH_LIMIT,
+            });
+            if (backfill !== undefined && backfill.complete && !backfill.hadError) {
+              fetched = backfill;
+            }
+          } catch (error) {
+            logError(log, "refresh backfill threw — keeping cursor window", error, {
+              channelId: input.channelId,
+            });
+          }
         }
         messages = fetched.messages;
-        if (fetched.starterUser !== undefined) {
-          threadStarterUser = fetched.starterUser;
+        const resolvedStarter = fetched.starterUser ?? cached?.starterUser;
+        if (resolvedStarter !== undefined) {
+          threadStarterUser = resolvedStarter;
         }
         if (
           fetched.complete &&
@@ -715,7 +740,10 @@ export function buildSlackBinding(input: {
         ) {
           const windowStartTs = fetched.messages[0]?.ts;
           if (windowStartTs !== undefined && windowStartTs.length > 0) {
-            input.threadCache.set(cacheKey, windowStartTs);
+            input.threadCache.set(cacheKey, {
+              ...(resolvedStarter !== undefined && { starterUser: resolvedStarter }),
+              windowStartTs,
+            });
           }
         }
       } catch (error) {
