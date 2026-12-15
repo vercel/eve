@@ -366,6 +366,8 @@ export function createAgentOtelInstrumentation(
         result: { ...event, content: recordOutputs ? event.content : undefined },
       });
     else if (isTurnCancellation(event.error)) await operation.complete({ outcome: "cancelled" });
+    else if (event.error === undefined && event.errorType !== undefined)
+      await operation.complete({ outcome: "failed", errorType: event.errorType });
     else await operation.fail(event.error);
   };
 
