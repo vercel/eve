@@ -95,7 +95,6 @@ export interface FencedActorConfig {
   readonly tools: HarnessToolMap;
   readonly continuations?: readonly ContinuationDriver[];
   readonly externalUsage?: KernelConfig["externalUsage"];
-  readonly refreshPromptCache?: KernelConfig["refreshPromptCache"];
   readonly hostPorts?: HostPorts;
   readonly capabilities?: SessionCapabilities;
   readonly leaseMs?: number;

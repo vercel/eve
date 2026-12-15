@@ -10,7 +10,12 @@ import {
 
 import { hasNativeAsyncContext } from "#context/container.js";
 import type { ContextAccessor } from "#context/key.js";
-import { AgentSessionRuntimeOverridesKey, AuthKey, HistoryStateKey } from "#context/keys.js";
+import {
+  AgentSessionRuntimeOverridesKey,
+  AuthKey,
+  type HistoryState,
+  HistoryStateKey,
+} from "#context/keys.js";
 import { harnessContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
 import {
   DefinitionFailedError,
@@ -115,7 +120,6 @@ import { CALL_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextRunId } from "#protocol/session-projection.js";
-import type { PromptCacheState } from "#kernel/session-state.js";
 
 import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
@@ -159,6 +163,7 @@ import {
   prepareStepRequest,
   stepProviderOptions,
   stripDisabledProviderToolOptions,
+  syncPromptCacheAnnouncement,
   type RequestMessages,
   withTrailingUserNote,
 } from "./request.js";
@@ -297,7 +302,6 @@ export interface ModelResponse {
   readonly endsTurnTools: EndsTurnTools;
   readonly modelId: string;
   readonly profile: ModelProfile;
-  readonly promptCache?: PromptCacheState;
   readonly promptMessages: readonly HarnessModelMessage[];
   readonly requestEnvelopeTokens?: number;
   readonly result: HarnessStepResult;
@@ -411,9 +415,13 @@ export async function runModelStep(
   };
   let activeRenew: CredentialedModel["renew"] = renewCredential;
   let succeededModel: AttemptModelTarget = baseTarget;
-  let succeededPromptCache: PromptCacheState | undefined;
+  let succeededRequest: RequestMessages | undefined;
   let succeededSnapshot: NextStageSnapshot | undefined;
   let succeededCatalog: StepCatalog = catalog;
+  let preCacheTtl: "5m" | "1h" | undefined;
+  let preCacheHistory: readonly HarnessModelMessage[] = prompt.messages;
+  let preCacheState: HistoryState = runtime.ctx.get(HistoryStateKey) ?? {};
+  let preCacheNote: HarnessModelMessage | undefined;
 
   const takeUnkeptUsage = () => {
     const usage = unkeptUsage;
@@ -474,11 +482,26 @@ export async function runModelStep(
           keepValidSkillReloadNotice(catalog, m),
         ),
     });
+    preCacheTtl = cacheAwareWaitTtl(
+      baseTarget,
+      stepProviderOptions(profile, reference.providerOptions),
+    );
+    preCacheHistory = messages.record;
+    preCacheState = messages.historyState;
+    const [view, announced, note] = syncPromptCacheAnnouncement(
+      messages.view,
+      call.currentInput,
+      messages.record,
+      messages.historyState,
+      undefined,
+      preCacheTtl,
+    );
+    preCacheNote = note;
 
     request = {
-      history: messages.record,
-      historyState: messages.historyState,
-      nonSystemMessages: messages.view,
+      history: announced.record,
+      historyState: announced.historyState,
+      nonSystemMessages: view,
     };
   };
   const prepare = async (
@@ -881,6 +904,7 @@ export async function runModelStep(
   }
 
   let stepResult: StepResult;
+  const committedRequest = succeededRequest ?? request;
   try {
     await recordUsage({ tools: catalog.advertised.size });
     generation.check();
@@ -888,13 +912,12 @@ export async function runModelStep(
       catalog: succeededCatalog,
       durableModelPromptMessageCount:
         prompt.clientContext === undefined || prompt.clientContext.messages.length === 0
-          ? request.history.length
+          ? committedRequest.history.length
           : undefined,
       endsTurnTools: endsTurnTools(succeededCatalog, runtime.endsTurn),
       modelId: succeededModel.reference.id,
       profile: succeededModel.profile,
-      ...(succeededPromptCache !== undefined && { promptCache: succeededPromptCache }),
-      promptMessages: request.history,
+      promptMessages: committedRequest.history,
       requestEnvelopeTokens,
       result,
       snapshot: succeededSnapshot ?? {
@@ -918,7 +941,7 @@ export async function runModelStep(
     if (generation.interrupted) return await steered();
     throw error;
   }
-  runtime.ctx.set(HistoryStateKey, request.historyState);
+  runtime.ctx.set(HistoryStateKey, committedRequest.historyState);
   return stepResult;
 
   async function runAttempt(
@@ -1066,8 +1089,23 @@ export async function runModelStep(
         removed,
       );
     }
-    const attemptStepOptions = stepProviderOptions(active.profile, effectiveProviderOptions);
-    const attemptCacheTtl = cacheAwareWaitTtl(active, attemptStepOptions);
+    const attemptTtl = cacheAwareWaitTtl(
+      active,
+      stepProviderOptions(active.profile, effectiveProviderOptions),
+    );
+    let attemptRequest = request;
+    if (attemptTtl !== preCacheTtl) {
+      const [nextMessages, next] = syncPromptCacheAnnouncement(
+        callMessages,
+        new Set(turnMessages),
+        preCacheHistory,
+        preCacheState,
+        preCacheNote,
+        attemptTtl,
+      );
+      callMessages = nextMessages;
+      attemptRequest = { ...request, history: next.record, historyState: next.historyState };
+    }
     if (shapeRequest) {
       if (active.profile.anthropicCache) {
         effectiveTools = applyLastToolCacheBreakpoint(
@@ -1112,12 +1150,6 @@ export async function runModelStep(
         : buildGatewayAttributionHeaders(active.profile, runtime.config.runtimeIdentity);
     const auth = runtime.ctx.get(AuthKey) ?? null;
     const session = store.session();
-    const stepReasoning =
-      runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
-      active.reference.reasoning ??
-      agentSettings(runtime).reasoning;
-    const attemptReasoning = effectiveReasoning ?? stepReasoning;
-    const attemptStartedAtMs = runtime.config.now?.() ?? Date.now();
     let modelCallId: string | undefined;
     try {
       const streamResult = streamModelAttempt(
@@ -1165,7 +1197,10 @@ export async function runModelStep(
               providerOptions: effectiveProviderOptions,
               session,
             }),
-          reasoning: stepReasoning,
+          reasoning:
+            runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
+            active.reference.reasoning ??
+            agentSettings(runtime).reasoning,
           runtimeContext,
           telemetry: attemptInstrumentation?.telemetry,
           tools: effectiveTools,
@@ -1322,18 +1357,7 @@ export async function runModelStep(
           stepResult,
         });
         succeededModel = active;
-        succeededPromptCache =
-          attemptCacheTtl === undefined || request.history.length === 0
-            ? undefined
-            : {
-                cachedAtMs: attemptStartedAtMs,
-                modelId: active.reference.id,
-                prefixMessageCount: request.history.length,
-                provider: active.profile.provider,
-                ...(attemptReasoning !== undefined && { reasoning: attemptReasoning }),
-                refreshes: 0,
-                ttl: attemptCacheTtl,
-              };
+        succeededRequest = attemptRequest;
         succeededCatalog = attemptCatalog;
         succeededSnapshot = {
           instructions: activeInitialInstructions,

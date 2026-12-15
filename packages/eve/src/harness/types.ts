@@ -255,10 +255,6 @@ export interface KernelConfig {
     runtime: import("#execution/core/step-session.js").StepRuntime,
     store: import("#execution/core/step-session.js").SessionStore,
   ) => Promise<StepResult>;
-  readonly refreshPromptCache?: (
-    runtime: import("#execution/core/step-session.js").StepRuntime,
-    store: import("#execution/core/step-session.js").SessionStore,
-  ) => Promise<StepResult>;
   readonly controlDelivery?: ControlDelivery;
   readonly deferCallerSteeredClear?: boolean;
   readonly eagerToolExecution?: boolean;

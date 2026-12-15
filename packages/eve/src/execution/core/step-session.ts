@@ -51,7 +51,6 @@ import type {
 import { hasWakingTurnInput } from "#shared/client-context.js";
 import { createErrorId, createLogger } from "#context/logging.js";
 import { sessionWait, type SessionWait, type WaitFacts } from "#kernel/wait.js";
-import { promptCacheWakeAt } from "#kernel/session-state.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { toErrorMessage } from "#shared/errors.js";
 
@@ -190,12 +189,7 @@ export function parkSession(
     (wait.continuation !== undefined || hasQueuedTurnInput(store.view()))
   )
     return { outcome: { kind: "continue" }, session: store.session() };
-  const activeWorkWait =
-    wait.kind === "waiting" &&
-    runtime.config.refreshPromptCache !== undefined &&
-    wait.reasons.some((reason) => reason !== "person");
-  const cacheWakeAt = activeWorkWait ? promptCacheWakeAt(store.session().state) : undefined;
-  const due = [wakeAt, wait.kind === "waiting" ? wait.wakeAt : undefined, cacheWakeAt].filter(
+  const due = [wakeAt, wait.kind === "waiting" ? wait.wakeAt : undefined].filter(
     (at) => at !== undefined,
   );
   const earliest = due.length === 0 ? undefined : Math.min(...due);

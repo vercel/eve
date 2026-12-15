@@ -63,7 +63,6 @@ import {
   type KernelSnapshot,
 } from "#kernel/decide.js";
 import { earliestWakeAt } from "#kernel/continuation.js";
-import { promptCacheState, promptCacheWakeAt } from "#kernel/session-state.js";
 import { dueContinuations } from "#kernel/wait.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 
@@ -77,10 +76,9 @@ class MissingContinuationDriverError extends Error {
 export async function clearSession(runtime: StepRuntime, store: SessionStore): Promise<StepResult> {
   const delivery = controlDeliveryFor(store.view(), runtime.config.controlDelivery);
   await store.apply(controlled(delivery, "clear", (cause) => clear(store.view(), { cause })));
-  const cleared = clearTaskResults(store.session());
   return {
     outcome: { kind: "idle" },
-    session: { ...cleared, state: promptCacheState.write(cleared.state, undefined) },
+    session: clearTaskResults(store.session()),
   };
 }
 
@@ -214,17 +212,6 @@ async function driveKernel(
   const beforeTurn = snapshot(hasWakingTurnInput(received) || hasQueuedTurnInput(store.view()));
   if (parksBeforeTurn(beforeTurn, decided.approved.length)) {
     await store.apply(queueInput(store.view(), compactInput(received)));
-    const wait = waitOf(runtime, store);
-    const cacheAt = promptCacheWakeAt(store.session().state);
-    if (
-      runtime.config.refreshPromptCache !== undefined &&
-      wait.kind === "waiting" &&
-      wait.reasons.some((reason) => reason !== "person") &&
-      cacheAt !== undefined &&
-      cacheAt <= (runtime.config.now?.() ?? Date.now())
-    ) {
-      await runtime.config.refreshPromptCache(runtime, store);
-    }
     return parkSession(runtime, store, earliestWakeAt(beforeTurn.continuations));
   }
   const turn = await prepareTurnInput(store, received, {

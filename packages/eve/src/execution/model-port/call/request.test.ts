@@ -1,15 +1,19 @@
 import type { ModelMessage, SystemModelMessage } from "ai";
 import { describe, expect, it } from "vitest";
+import { announce } from "#definitions/messages.js";
 
 import {
   CONTINUATION_MESSAGE,
   createFrameworkUserMessage,
+  createUserMessage,
   TOOL_RESULT_BOUNDARY,
 } from "#harness/messages.js";
-import { promptCacheRefreshAfterMs } from "#kernel/session-state.js";
 import {
   cacheAwareWaitTtl,
   modelInstructions,
+  PROMPT_CACHE_ANNOUNCEMENT_KEY,
+  promptCacheAnnouncement,
+  syncPromptCacheAnnouncement,
   withToolResultBoundary,
   withTrailingUserNote,
 } from "./request.js";
@@ -32,7 +36,7 @@ const marker = (ttl: "5m" | "1h") => ({
 const autoCaching = { gateway: { caching: "auto" } };
 
 describe("cache-aware waits", () => {
-  it("disables keepalive without a supported cache or the opt-in", () => {
+  it("disables announcements without a supported cache or the opt-in", () => {
     for (const [t, options] of [
       [target(other), autoCaching],
       [{ profile: gatewayAuto, reference: {} }, autoCaching],
@@ -43,7 +47,7 @@ describe("cache-aware waits", () => {
     }
   });
 
-  it("disables keepalive on Gateway unless automatic caching is active", () => {
+  it("disables announcements on Gateway unless automatic caching is active", () => {
     for (const options of [
       undefined,
       {},
@@ -55,12 +59,101 @@ describe("cache-aware waits", () => {
     }
   });
 
-  it("resolves effective TTL and refresh interval for Gateway auto and direct Anthropic caches", () => {
+  it("resolves effective TTL for Gateway auto and direct Anthropic caches", () => {
     expect(cacheAwareWaitTtl(target(gatewayAuto), autoCaching)).toBe("5m");
     expect(cacheAwareWaitTtl(target(direct("5m")), undefined)).toBe("5m");
     expect(cacheAwareWaitTtl(target(direct("1h")), undefined)).toBe("1h");
-    expect(promptCacheRefreshAfterMs("5m")).toBe(240_000);
-    expect(promptCacheRefreshAfterMs("1h")).toBe(3_000_000);
+  });
+
+  it("emits user-scoped context announcements only when model prompt-cache state changes", () => {
+    const turn1 = createUserMessage("user", "first");
+    const off = announce(
+      { historyState: {}, record: [turn1] },
+      new Set([turn1]),
+      promptCacheAnnouncement(undefined),
+    );
+    expect(off.record).toEqual([turn1]);
+    expect(off.historyState).toEqual({});
+
+    const on5m = announce(
+      { historyState: off.historyState, record: [turn1] },
+      new Set([turn1]),
+      promptCacheAnnouncement("5m"),
+    );
+    expect(on5m.record).toHaveLength(2);
+    expect(on5m.record[0]).toMatchObject({ kind: "context.state", role: "user" });
+    expect(String(on5m.record[0]!.content)).toContain("5m");
+    expect(String(on5m.record[0]!.content)).toContain("240s");
+    expect(String(on5m.record[0]!.content)).not.toContain("eve__task_wait");
+    expect(on5m.historyState.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY]).toBe("5m");
+
+    const turn2 = createUserMessage("user", "second");
+    const still5m = announce(
+      { historyState: on5m.historyState, record: [...on5m.record, turn2] },
+      new Set([turn2]),
+      promptCacheAnnouncement("5m"),
+    );
+    expect(still5m.record).toHaveLength(3);
+
+    const turn3 = createUserMessage("user", "third");
+    const switched1h = announce(
+      { historyState: still5m.historyState, record: [...still5m.record, turn3] },
+      new Set([turn3]),
+      promptCacheAnnouncement("1h"),
+    );
+    expect(switched1h.record).toHaveLength(5);
+    expect(String(switched1h.record[3]!.content)).toContain("1h");
+    expect(String(switched1h.record[3]!.content)).toContain("3000s");
+
+    const turn4 = createUserMessage("user", "fourth");
+    const switchedOff = announce(
+      { historyState: switched1h.historyState, record: [...switched1h.record, turn4] },
+      new Set([turn4]),
+      promptCacheAnnouncement(undefined),
+    );
+    expect(switchedOff.record).toHaveLength(7);
+    expect(String(switchedOff.record[5]!.content)).toContain("no longer uses the 1h wait budget");
+    expect(switchedOff.historyState.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY]).toBe("");
+
+    const turn5 = createUserMessage("user", "fifth");
+    const staysOff = announce(
+      { historyState: switchedOff.historyState, record: [...switchedOff.record, turn5] },
+      new Set([turn5]),
+      promptCacheAnnouncement(undefined),
+    );
+    expect(staysOff.record).toHaveLength(8);
+  });
+
+  it("syncs call messages when effective caching changes after request shaping", () => {
+    const turn1 = createUserMessage("user", "first");
+    const initial = announce(
+      { historyState: {}, record: [turn1] },
+      new Set([turn1]),
+      promptCacheAnnouncement("5m"),
+    );
+    const [removedMessages, removedState] = syncPromptCacheAnnouncement(
+      initial.record,
+      new Set([turn1]),
+      [turn1],
+      {},
+      initial.record[0],
+      undefined,
+    );
+    expect(removedMessages).toEqual([turn1]);
+    expect(removedState.record).toEqual([turn1]);
+    expect(removedState.historyState).toEqual({});
+
+    const [addedMessages, addedState] = syncPromptCacheAnnouncement(
+      [turn1],
+      new Set([turn1]),
+      [turn1],
+      {},
+      undefined,
+      "5m",
+    );
+    expect(addedMessages).toHaveLength(2);
+    expect(String(addedMessages[0]!.content)).toContain("240s");
+    expect(addedState.historyState.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY]).toBe("5m");
   });
 });
 

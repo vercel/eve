@@ -18,6 +18,8 @@ import {
   omitGatewayAutoCaching,
 } from "#execution/model-port/prompt-cache.js";
 import { resolveCallProviderOptions } from "#execution/model-port/provider-safety.js";
+import { announce } from "#definitions/messages.js";
+import type { Announcement } from "#harness/announcements.js";
 import {
   CONTINUATION_MESSAGE,
   createFrameworkUserMessage,
@@ -118,10 +120,10 @@ export function prepareStepRequest(input: {
 
 export interface CacheWaitTarget {
   readonly profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">;
-  readonly reference: {
-    readonly promptCache?: { readonly experimentalCacheAwareWaits?: boolean };
-  };
+  readonly reference: { readonly promptCache?: { readonly experimentalCacheAwareWaits?: boolean } };
 }
+
+export const PROMPT_CACHE_ANNOUNCEMENT_KEY = "eve.promptCache";
 
 export function cacheAwareWaitTtl(
   { profile, reference }: CacheWaitTarget,
@@ -135,6 +137,61 @@ export function cacheAwareWaitTtl(
           ? "5m"
           : undefined))
     : undefined;
+}
+
+export function promptCacheAnnouncement(
+  ttl: "5m" | "1h" | undefined,
+): Readonly<Record<string, Announcement>> {
+  return {
+    [PROMPT_CACHE_ANNOUNCEMENT_KEY]: {
+      initial: "",
+      kind: "context.state",
+      render: (prev) =>
+        ttl !== undefined
+          ? `Prompt cache: unchanged prefixes stay warm ~${ttl} after a model call (waits/tools do not refresh it). For large contexts, keep waits, sleeps, or polls <=${ttl === "1h" ? 3000 : 240}s to hit cache; never shorten requested delays.`
+          : prev
+            ? `Prompt cache: active model no longer uses the ${prev} wait budget; do not shorten waits or split sleeps.`
+            : undefined,
+      value: ttl ?? "",
+    },
+  };
+}
+
+export function syncPromptCacheAnnouncement(
+  callMessages: readonly ModelMessage[],
+  currentInput: ReadonlySet<HarnessModelMessage>,
+  preHistory: readonly HarnessModelMessage[],
+  preHistoryState: HistoryState,
+  previousNote: HarnessModelMessage | undefined,
+  ttl: "5m" | "1h" | undefined,
+): readonly [
+  ModelMessage[],
+  { readonly historyState: HistoryState; readonly record: readonly HarnessModelMessage[] },
+  HarnessModelMessage | undefined,
+] {
+  const next = announce(
+    { historyState: preHistoryState, record: preHistory },
+    currentInput,
+    promptCacheAnnouncement(ttl),
+  );
+  const note =
+    next.record.length > preHistory.length
+      ? next.record.find((m) => !preHistory.includes(m))
+      : undefined;
+  const out = [...callMessages];
+  if (previousNote !== undefined) {
+    const i = out.findLastIndex((m) => m.role === "user" && m.content === previousNote.content);
+    if (i !== -1) out.splice(i, 1);
+  }
+  if (note !== undefined) {
+    const first = [...currentInput][0];
+    const i =
+      first === undefined
+        ? out.length
+        : out.findLastIndex((m) => m.role === first.role && m.content === first.content);
+    out.splice(i === -1 ? out.length : i, 0, note);
+  }
+  return [out, next, note];
 }
 
 export type InstructionEntry = string | InstructionBlock;

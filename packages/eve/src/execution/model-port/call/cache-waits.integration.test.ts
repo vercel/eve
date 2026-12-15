@@ -1,69 +1,58 @@
-// @linux-only: model request preparation and runtime cache keepalive
-import { MockLanguageModelV4 } from "ai/test";
+// @linux-only: model-coupled prompt-cache context announcements
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
-import { createTestKernel } from "#testing/kernel.js";
-import { defineHarness, type Harness } from "#shared/harness-definition.js";
-import type { JsonObject } from "#shared/json.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { HistoryStateKey } from "#context/keys.js";
+import { foldPublication } from "#harness/session-machine/current.js";
 import type { Batch } from "#harness/session-machine/state.js";
 import { batchPendingTaskToolCalls } from "#harness/session-machine/suspended-steps.js";
-import { MAX_PROMPT_CACHE_KEEPALIVE_REFRESHES, promptCacheState } from "#kernel/session-state.js";
-import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
-import { createTask, readTaskTable, writeTaskTable } from "#execution/core/background-tasks.js";
-import { refreshPromptCache } from "#execution/session/prompt-cache-keepalive.js";
+import type { HarnessSession } from "#harness/types.js";
+import { defineHarness, type Harness } from "#shared/harness-definition.js";
+import type { JsonObject } from "#shared/json.js";
+import { createTestKernel } from "#testing/kernel.js";
 import { taskWaitTool } from "#tools/provided/task-wait.js";
-import { defineJsonSchema } from "#tools/schema.js";
-import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { PROMPT_CACHE_ANNOUNCEMENT_KEY } from "./request.js";
 
-type StreamSpec =
-  | {
-      readonly kind: "tool";
-      readonly callId: string;
-      readonly name: string;
-      readonly input: string;
-    }
-  | { readonly kind: "text"; readonly text: string }
-  | { readonly kind: "error"; readonly message: string };
-
-function scriptedModel(
-  spec: { readonly provider?: string; readonly modelId?: string },
-  responses: readonly StreamSpec[],
+function mockModel(
+  spec: {
+    readonly fail?: boolean;
+    readonly modelId?: string;
+    readonly provider?: string;
+    readonly toolCall?: { readonly callId: string; readonly input: string; readonly name: string };
+  } = {},
 ) {
-  const calls: LanguageModelV4CallOptions[] = [];
-  let index = 0;
+  const prompts: LanguageModelV4CallOptions["prompt"][] = [];
   const model = new MockLanguageModelV4({
     provider: spec.provider ?? "gateway.language-model",
     modelId: spec.modelId ?? "anthropic/claude-sonnet-4-5",
     doStream: async (options) => {
-      calls.push(options);
-      const next = responses[Math.min(index++, responses.length - 1)]!;
-      if (next.kind === "error") {
-        throw new Error(next.message);
-      }
+      prompts.push(options.prompt);
+      if (spec.fail) throw new Error("primary failed");
       return {
         stream: new ReadableStream({
           start(controller) {
             controller.enqueue({ type: "stream-start", warnings: [] });
-            if (next.kind === "tool") {
+            if (spec.toolCall !== undefined) {
               controller.enqueue({
                 type: "tool-call",
-                toolCallId: next.callId,
-                toolName: next.name,
-                input: next.input,
+                toolCallId: spec.toolCall.callId,
+                toolName: spec.toolCall.name,
+                input: spec.toolCall.input,
               });
             } else {
               controller.enqueue({ type: "text-start", id: "t1" });
-              controller.enqueue({ type: "text-delta", id: "t1", delta: next.text });
+              controller.enqueue({ type: "text-delta", id: "t1", delta: "ok" });
               controller.enqueue({ type: "text-end", id: "t1" });
             }
             controller.enqueue({
               type: "finish",
               finishReason: {
-                unified: next.kind === "tool" ? "tool-calls" : "stop",
+                unified: spec.toolCall !== undefined ? "tool-calls" : "stop",
                 raw: undefined,
               },
               usage: {
-                inputTokens: { total: 10, cacheRead: 8, cacheWrite: 0, noCache: 2 },
+                inputTokens: { total: 10, cacheRead: 0, cacheWrite: 0, noCache: 10 },
                 outputTokens: { total: 1, text: 1, reasoning: 0 },
               },
             });
@@ -73,367 +62,256 @@ function scriptedModel(
       };
     },
   });
-  return { calls, model };
+  return { model, prompts };
 }
 
-const pauseTool: HarnessToolDefinition = {
-  description: "Wait via a non-task_wait durable continuation.",
-  inputSchema: defineJsonSchema({
-    type: "object",
-    properties: { seconds: { type: "number" } },
-    required: ["seconds"],
-    additionalProperties: false,
-  }),
-  name: "custom_sleep",
-};
-
-function sleepingDriver(wakeAt: number): ContinuationDriver {
-  return {
-    kind: "custom-sleep",
-    start(input) {
-      if (input.toolName !== pauseTool.name) return undefined;
-      return {
-        callId: input.callId,
-        kind: "custom-sleep",
-        onSteer: "cancel",
-        state: { wakeAt },
-        version: 1,
-        waiting: { wakeAt },
-      };
-    },
-    inspect(_runtime, store) {
-      return (store.view().turn.continuations ?? [])
-        .filter((entry) => entry.kind === "custom-sleep")
-        .map(({ callId, kind, onSteer, version, waiting }) => ({
-          callId,
-          kind,
-          onSteer,
-          version,
-          ...(waiting !== undefined && { waiting }),
-        }));
-    },
-    async resume(_runtime, store) {
-      return { outcome: { kind: "waiting", wakeAt }, session: store.session() };
-    },
-    async cancel() {},
-  };
+function userTexts(prompt: LanguageModelV4CallOptions["prompt"]): string[] {
+  return prompt
+    .filter((message) => message.role === "user")
+    .map((message) =>
+      message.content
+        .map((part) => (part.type === "text" ? part.text : ""))
+        .join("")
+        .trim(),
+    );
 }
 
-describe("runtime cache keepalive coupled with model state", () => {
-  it("records prompt cache state on opt-in and leaves eve__task_wait inputs untouched", async () => {
-    const startAt = 1_700_000_000_000;
-    const { model } = scriptedModel({}, [
-      { kind: "tool", callId: "wait1", name: taskWaitTool.name, input: '{"timeoutSeconds":540}' },
-    ]);
+function systemTexts(prompt: LanguageModelV4CallOptions["prompt"]): string[] {
+  return prompt
+    .filter((message) => message.role === "system")
+    .map((message) => (typeof message.content === "string" ? message.content : ""));
+}
 
-    const run = (enabled: boolean, requestOptions?: Record<string, JsonObject>) =>
-      createTestKernel({
-        agent: {
-          ...(requestOptions !== undefined && {
-            harness: defineHarness({
-              request: async (_ctx, below) => ({
-                ...(await below()),
-                providerOptions: requestOptions,
-              }),
-            }),
-          }),
-          model: {
-            id: model.modelId,
-            promptCache: { experimentalCacheAwareWaits: enabled },
+describe("model-coupled prompt-cache context announcements", () => {
+  it("emits user-scoped context messages on mid-session model changes without touching system prompts", async () => {
+    const anthropic5m = mockModel({ modelId: "anthropic/claude-sonnet-4-5" });
+    const gemini = mockModel({ modelId: "google/gemini-4-neon" });
+    const anthropic1h = mockModel({
+      modelId: "claude-opus-5-5",
+      provider: "anthropic.messages",
+    });
+
+    let active: "anthropic-5m" | "gemini" | "anthropic-1h" = "anthropic-5m";
+    const dynamicModel: Harness = defineHarness({
+      model: () => {
+        if (active === "gemini") return { model: "google/gemini-4-neon" };
+        if (active === "anthropic-1h") {
+          return {
+            model: "claude-opus-5-5",
+            modelOptions: {
+              promptCache: { anthropic: { ttl: "1h" }, experimentalCacheAwareWaits: true },
+            },
+          };
+        }
+        return {
+          model: "anthropic/claude-sonnet-4-5",
+          modelOptions: { promptCache: { experimentalCacheAwareWaits: true } },
+        };
+      },
+    });
+
+    const ctx = new ContextContainer();
+    const runTurn = async (session: HarnessSession, message: string) =>
+      await contextStorage.run(ctx, () =>
+        createTestKernel({
+          agent: {
+            harness: dynamicModel,
+            instructions: "Base rules.",
+            model: { id: "anthropic/claude-sonnet-4-5" },
           },
-        },
-        now: () => startAt,
-        resolveModel: async () => model,
-        tools: new Map([[taskWaitTool.name, taskWaitTool]]),
-      })(
-        { compaction: {}, continuationToken: "http:test", history: [], sessionId: "wait" },
-        { message: "Check progress" },
+          ctx,
+          handleEvent: async (publication) => {
+            foldPublication(ctx, publication);
+          },
+          resolveModel: async (ref) => {
+            if (ref.id === "google/gemini-4-neon") return gemini.model;
+            if (ref.id === "claude-opus-5-5") return anthropic1h.model;
+            return anthropic5m.model;
+          },
+          tools: new Map(),
+        })(session, { message }),
       );
 
-    const enabledResult = await run(true);
-    const turnState = enabledResult.session.state?.["eve.harness.turnState"] as
-      | { batches: Batch[] }
-      | undefined;
-    const batches = turnState?.batches ?? [];
-    expect(
-      batches
-        .flatMap(batchPendingTaskToolCalls)
-        .map((call) => (call as { timeoutMs?: number }).timeoutMs),
-    ).toEqual([540_000]);
-    expect(promptCacheState.read(enabledResult.session.state)).toEqual({
-      cachedAtMs: startAt,
-      modelId: "anthropic/claude-sonnet-4-5",
-      prefixMessageCount: 1,
-      provider: "anthropic",
-      refreshes: 0,
-      ttl: "5m",
-    });
-
-    const disabledResult = await run(false);
-    expect(promptCacheState.read(disabledResult.session.state)).toBeUndefined();
-
-    const cachingOffResult = await run(true, { gateway: { caching: "none" } });
-    expect(promptCacheState.read(cachingOffResult.session.state)).toBeUndefined();
-  });
-
-  it("refreshes the cached prefix before expiry during non-task_wait durable continuations", async () => {
-    let now = 1_700_000_000_000;
-    const { calls, model } = scriptedModel({}, [
-      { kind: "tool", callId: "s1", name: pauseTool.name, input: '{"seconds":600}' },
-      { kind: "text", text: "." },
-    ]);
-
-    const step = createTestKernel({
-      agent: {
-        model: {
-          id: model.modelId,
-          promptCache: { experimentalCacheAwareWaits: true },
-        },
-      },
-      continuations: [sleepingDriver(now + 600_000)],
-      now: () => now,
-      resolveModel: async () => model,
-      tools: new Map([[pauseTool.name, pauseTool]]),
-    });
-
-    const first = await step(
-      { compaction: {}, continuationToken: "http:test", history: [], sessionId: "sleep-wait" },
-      { message: "Sleep 10 minutes" },
-    );
-    expect(first.outcome).toEqual({ kind: "waiting", wakeAt: now + 240_000 });
-    expect(calls).toHaveLength(1);
-
-    now += 240_000;
-    const refreshed = await step(first.session);
-    expect(calls).toHaveLength(2);
-    expect(calls[1]!.maxOutputTokens).toBe(1);
-    expect(refreshed.session.history).toEqual(first.session.history);
-    expect(promptCacheState.read(refreshed.session.state)).toMatchObject({
-      cachedAtMs: now,
-      modelId: "anthropic/claude-sonnet-4-5",
-      refreshes: 1,
-      ttl: "5m",
-    });
-    expect(refreshed.outcome).toEqual({ kind: "waiting", wakeAt: now + 240_000 });
-  });
-
-  it("refreshes the prefix before the assistant reply during implicit task holds", async () => {
-    let now = 1_700_000_000_000;
-    const { calls, model } = scriptedModel({}, [
-      { kind: "text", text: "Started background work; I will report back." },
-      { kind: "text", text: "." },
-    ]);
-    const created = createTask(readTaskTable(undefined), {
-      callId: "bg1",
-      kind: "tool",
-      name: "worker",
-      resumable: false,
-      turnId: "turn_0",
-    });
-    const initial = {
+    let session: HarnessSession = {
       compaction: {},
       continuationToken: "http:test",
       history: [],
-      sessionId: "task-hold",
-      ...writeTaskTable({}, created.table),
+      sessionId: "model-switch",
     };
 
-    const step = createTestKernel({
-      agent: {
-        model: {
-          id: model.modelId,
-          promptCache: { experimentalCacheAwareWaits: true },
-        },
-      },
-      now: () => now,
-      resolveModel: async () => model,
-      tools: new Map(),
-    });
+    session = (await runTurn(session, "Turn 1")).session;
+    expect(systemTexts(anthropic5m.prompts[0]!)).toEqual(["Base rules."]);
+    expect(userTexts(anthropic5m.prompts[0]!)).toEqual([expect.stringContaining("~5m"), "Turn 1"]);
+    expect(ctx.get(HistoryStateKey)?.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY]).toBe("5m");
 
-    const held = await step(initial, { message: "Kick off the job" });
-    expect(held.outcome).toEqual({
-      kind: "waiting",
-      hold: { kind: "tasks", taskIds: [created.taskId] },
-    });
-    expect(held.session.history.at(-1)?.role).toBe("assistant");
-    expect(promptCacheState.read(held.session.state)?.prefixMessageCount).toBe(
-      held.session.history.length - 1,
-    );
-
-    now += 240_000;
-    const refreshed = await createTestKernel({
-      agent: {
-        model: {
-          id: model.modelId,
-          promptCache: { experimentalCacheAwareWaits: true },
-        },
-      },
-      control: refreshPromptCache,
-      now: () => now,
-      resolveModel: async () => model,
-      tools: new Map(),
-    })(held.session);
-
-    expect(calls).toHaveLength(2);
-    expect(calls[1]!.maxOutputTokens).toBe(1);
-    expect(calls[1]!.prompt.at(-1)?.role).not.toBe("assistant");
-    expect(refreshed.session.history).toEqual(held.session.history);
-    expect(promptCacheState.read(refreshed.session.state)?.refreshes).toBe(1);
-  });
-
-  it("skips keepalive and clears state when the model switches mid-session while paused", async () => {
-    let now = 1_700_000_000_000;
-    let activeModelId = "anthropic/claude-sonnet-4-5";
-    const anthropic = scriptedModel({ modelId: "anthropic/claude-sonnet-4-5" }, [
-      { kind: "tool", callId: "s1", name: pauseTool.name, input: '{"seconds":600}' },
-      { kind: "text", text: "." },
-    ]);
-    const gemini = scriptedModel({ modelId: "google/gemini-4-neon" }, [
-      { kind: "text", text: "." },
+    session = (await runTurn(session, "Turn 2")).session;
+    expect(userTexts(anthropic5m.prompts[1]!)).toEqual([
+      expect.stringContaining("~5m"),
+      "Turn 1",
+      "Turn 2",
     ]);
 
-    const dynamicModelHarness: Harness = defineHarness({
-      model: () => ({
-        model: activeModelId,
-        ...(activeModelId.startsWith("anthropic/") && {
-          modelOptions: { promptCache: { experimentalCacheAwareWaits: true } },
-        }),
-      }),
-    });
+    active = "gemini";
+    session = (await runTurn(session, "Turn 3")).session;
+    expect(userTexts(gemini.prompts[0]!)).toEqual([
+      expect.stringContaining("~5m"),
+      "Turn 1",
+      "Turn 2",
+      expect.stringContaining("no longer uses the 5m wait budget"),
+      "Turn 3",
+    ]);
+    expect(ctx.get(HistoryStateKey)?.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY]).toBe("");
 
-    const step = createTestKernel({
-      agent: {
-        harness: dynamicModelHarness,
-        model: { id: "anthropic/claude-sonnet-4-5" },
-      },
-      continuations: [sleepingDriver(now + 600_000)],
-      now: () => now,
-      resolveModel: async (ref) =>
-        ref.id === "google/gemini-4-neon" ? gemini.model : anthropic.model,
-      tools: new Map([[pauseTool.name, pauseTool]]),
-    });
+    session = (await runTurn(session, "Turn 4")).session;
+    expect(userTexts(gemini.prompts[1]!)).toEqual([
+      expect.stringContaining("~5m"),
+      "Turn 1",
+      "Turn 2",
+      expect.stringContaining("no longer uses the 5m wait budget"),
+      "Turn 3",
+      "Turn 4",
+    ]);
 
-    const parked = await step(
-      { compaction: {}, continuationToken: "http:test", history: [], sessionId: "switch" },
-      { message: "Wait 10 minutes" },
-    );
-    expect(parked.outcome).toEqual({ kind: "waiting", wakeAt: now + 240_000 });
-    expect(anthropic.calls).toHaveLength(1);
-
-    activeModelId = "google/gemini-4-neon";
-    now += 240_000;
-    const afterSwitch = await step(parked.session);
-
-    expect(anthropic.calls).toHaveLength(1);
-    expect(gemini.calls).toHaveLength(0);
-    expect(promptCacheState.read(afterSwitch.session.state)).toBeUndefined();
-    expect(afterSwitch.outcome).toEqual({ kind: "waiting", wakeAt: 1_700_000_000_000 + 600_000 });
+    active = "anthropic-1h";
+    session = (await runTurn(session, "Turn 5")).session;
+    expect(userTexts(anthropic1h.prompts[0]!)).toEqual([
+      expect.stringContaining("~5m"),
+      "Turn 1",
+      "Turn 2",
+      expect.stringContaining("no longer uses the 5m wait budget"),
+      "Turn 3",
+      "Turn 4",
+      expect.stringContaining("~1h"),
+      "Turn 5",
+    ]);
+    expect(ctx.get(HistoryStateKey)?.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY]).toBe("1h");
   });
 
-  it("stops refreshing after reaching the refresh cap and tolerates keepalive failures", async () => {
-    let now = 1_700_000_000_000;
-    const { calls, model } = scriptedModel(
-      { provider: "anthropic.messages", modelId: "claude-sonnet-4-5" },
-      [
-        { kind: "tool", callId: "s1", name: pauseTool.name, input: '{"seconds":7200}' },
-        { kind: "error", message: "provider transient failure" },
-      ],
-    );
-
-    const step = createTestKernel({
-      agent: {
-        model: {
-          id: model.modelId,
-          promptCache: { anthropic: { ttl: "1h" }, experimentalCacheAwareWaits: true },
-        },
-      },
-      continuations: [sleepingDriver(now + 7_200_000)],
-      now: () => now,
-      resolveModel: async () => model,
-      tools: new Map([[pauseTool.name, pauseTool]]),
-    });
-
-    const parked = await step(
-      { compaction: {}, continuationToken: "http:test", history: [], sessionId: "cap" },
-      { message: "Sleep 2 hours" },
-    );
-    expect(parked.outcome).toEqual({ kind: "waiting", wakeAt: now + 3_000_000 });
-    expect(promptCacheState.read(parked.session.state)?.ttl).toBe("1h");
-
-    const cappedSession = {
-      ...parked.session,
-      state: promptCacheState.write(parked.session.state, {
-        ...promptCacheState.read(parked.session.state)!,
-        refreshes: MAX_PROMPT_CACHE_KEEPALIVE_REFRESHES,
-      }),
+  it("respects request-stage gateway caching overrides", async () => {
+    const run = async (input: {
+      readonly referenceOptions?: Record<string, JsonObject>;
+      readonly requestOptions?: Record<string, JsonObject>;
+    }) => {
+      const anthropic = mockModel();
+      const ctx = new ContextContainer();
+      await contextStorage.run(ctx, () =>
+        createTestKernel({
+          agent: {
+            ...(input.requestOptions !== undefined && {
+              harness: defineHarness({
+                request: async (_ctx, below) => ({
+                  ...(await below()),
+                  providerOptions: input.requestOptions,
+                }),
+              }),
+            }),
+            model: {
+              id: anthropic.model.modelId,
+              promptCache: { experimentalCacheAwareWaits: true },
+              ...(input.referenceOptions !== undefined && {
+                providerOptions: input.referenceOptions,
+              }),
+            },
+          },
+          ctx,
+          handleEvent: async (publication) => {
+            foldPublication(ctx, publication);
+          },
+          resolveModel: async () => anthropic.model,
+          tools: new Map(),
+        })(
+          { compaction: {}, continuationToken: "http:test", history: [], sessionId: "req-stage" },
+          { message: "Check" },
+        ),
+      );
+      return {
+        announced: ctx.get(HistoryStateKey)?.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY],
+        users: userTexts(anthropic.prompts[0]!),
+      };
     };
-    const afterCap = await step(cappedSession);
-    expect(calls).toHaveLength(1);
-    expect(afterCap.outcome).toEqual({ kind: "waiting", wakeAt: 1_700_000_000_000 + 7_200_000 });
 
-    now += 3_000_000;
-    const afterFailure = await step(parked.session);
-    expect(calls).toHaveLength(2);
-    expect(promptCacheState.read(afterFailure.session.state)).toBeUndefined();
-    expect(afterFailure.outcome).toEqual({
-      kind: "waiting",
-      wakeAt: 1_700_000_000_000 + 7_200_000,
+    expect(await run({ requestOptions: { gateway: { caching: "none" } } })).toEqual({
+      announced: undefined,
+      users: ["Check"],
+    });
+
+    expect(
+      await run({
+        referenceOptions: { gateway: { caching: "none" } },
+        requestOptions: { gateway: { caching: "auto" } },
+      }),
+    ).toEqual({
+      announced: "5m",
+      users: [expect.stringContaining("240s"), "Check"],
     });
   });
 
-  it("skips keepalive when reasoning effort or request-stage caching changes mid-session", async () => {
-    let now = 1_700_000_000_000;
-    let caching: "auto" | "none" = "auto";
-    let reasoning: "high" | "low" = "high";
-    const { calls, model } = scriptedModel({}, [
-      { kind: "tool", callId: "s1", name: pauseTool.name, input: '{"seconds":600}' },
-      { kind: "text", text: "." },
-    ]);
+  it("drops the Anthropic announcement when a call-stage fallback switches models mid-step", async () => {
+    const primary = mockModel({ fail: true, modelId: "anthropic/claude-sonnet-4-5" });
+    const fallback = mockModel({ modelId: "openai/gpt-5" });
+    const ctx = new ContextContainer();
 
-    const makeStep = () =>
+    await contextStorage.run(ctx, () =>
       createTestKernel({
         agent: {
           harness: defineHarness({
-            model: () => ({
-              model: model.modelId,
-              modelOptions: { promptCache: { experimentalCacheAwareWaits: true } },
-              reasoning,
-            }),
-            request: async (_ctx, below) => ({
-              ...(await below()),
-              providerOptions: { gateway: { caching } },
-            }),
+            call: async (_ctx, below) => {
+              try {
+                return await below();
+              } catch {
+                return await below({ model: "openai/gpt-5" });
+              }
+            },
           }),
-          model: { id: model.modelId },
+          model: {
+            id: "anthropic/claude-sonnet-4-5",
+            promptCache: { experimentalCacheAwareWaits: true },
+          },
         },
-        continuations: [sleepingDriver(now + 600_000)],
-        now: () => now,
-        resolveModel: async () => model,
-        tools: new Map([[pauseTool.name, pauseTool]]),
-      });
-
-    const parked = await makeStep()(
-      {
-        compaction: {},
-        continuationToken: "http:test",
-        history: [],
-        sessionId: "reasoning-change",
-      },
-      { message: "Wait 10 minutes" },
+        ctx,
+        handleEvent: async (publication) => {
+          foldPublication(ctx, publication);
+        },
+        resolveModel: async (ref) => (ref.id === "openai/gpt-5" ? fallback.model : primary.model),
+        tools: new Map(),
+      })(
+        { compaction: {}, continuationToken: "http:test", history: [], sessionId: "fallback" },
+        { message: "Hello" },
+      ),
     );
-    expect(promptCacheState.read(parked.session.state)?.reasoning).toBe("high");
-    expect(calls).toHaveLength(1);
 
-    reasoning = "low";
-    now += 240_000;
-    const afterReasoningChange = await makeStep()(parked.session);
-    expect(calls).toHaveLength(1);
-    expect(promptCacheState.read(afterReasoningChange.session.state)).toBeUndefined();
+    expect(userTexts(fallback.prompts[0]!)).toEqual(["Hello"]);
+    expect(
+      ctx.get(HistoryStateKey)?.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY],
+    ).toBeUndefined();
+  });
 
-    reasoning = "high";
-    caching = "none";
-    const afterCachingOff = await makeStep()(parked.session);
-    expect(calls).toHaveLength(1);
-    expect(promptCacheState.read(afterCachingOff.session.state)).toBeUndefined();
+  it("leaves eve__task_wait inputs and timers unchanged", async () => {
+    const anthropic = mockModel({
+      toolCall: { callId: "wait1", input: '{"timeoutSeconds":540}', name: taskWaitTool.name },
+    });
+    const result = await createTestKernel({
+      agent: {
+        model: {
+          id: anthropic.model.modelId,
+          promptCache: { experimentalCacheAwareWaits: true },
+        },
+      },
+      resolveModel: async () => anthropic.model,
+      tools: new Map([[taskWaitTool.name, taskWaitTool]]),
+    })(
+      { compaction: {}, continuationToken: "http:test", history: [], sessionId: "wait-untouched" },
+      { message: "Wait" },
+    );
+
+    const turnState = result.session.state?.["eve.harness.turnState"] as
+      | { batches: Batch[] }
+      | undefined;
+    expect(
+      (turnState?.batches ?? [])
+        .flatMap(batchPendingTaskToolCalls)
+        .map((call) => (call as { timeoutMs?: number }).timeoutMs),
+    ).toEqual([540_000]);
+    expect(userTexts(anthropic.prompts[0]!)).toEqual([expect.stringContaining("240s"), "Wait"]);
   });
 });

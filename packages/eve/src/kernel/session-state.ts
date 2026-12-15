@@ -1,7 +1,6 @@
 export const SESSION_STATE_KEYS = {
   nextTaskHold: "eve.harness.nextTaskHold",
   hitlRequests: "eve.runtime.hitl.requests",
-  promptCache: "eve.harness.promptCache",
   reportedSessionUsage: "eve.harness.reportedSessionUsage",
   sessionProjection: "eve.harness.sessionProjection",
   turnClientContext: "eve.harness.turnClientContext",
@@ -37,31 +36,6 @@ export const nextTaskHold = sessionStateSlot<{
   readonly taskIds: readonly string[];
   readonly woke?: true;
 }>(SESSION_STATE_KEYS.nextTaskHold);
-
-export interface PromptCacheState {
-  readonly cachedAtMs: number;
-  readonly modelId: string;
-  readonly prefixMessageCount: number;
-  readonly provider: string;
-  readonly reasoning?: string;
-  readonly refreshes: number;
-  readonly ttl: "5m" | "1h";
-}
-
-export const MAX_PROMPT_CACHE_KEEPALIVE_REFRESHES = 12;
-
-export const promptCacheState = sessionStateSlot<PromptCacheState>(SESSION_STATE_KEYS.promptCache);
-
-export function promptCacheRefreshAfterMs(ttl: "5m" | "1h"): number {
-  return ttl === "1h" ? 3_000_000 : 240_000;
-}
-
-export function promptCacheWakeAt(state: StateMap | undefined): number | undefined {
-  const entry = promptCacheState.read(state);
-  return entry === undefined || entry.refreshes >= MAX_PROMPT_CACHE_KEEPALIVE_REFRESHES
-    ? undefined
-    : entry.cachedAtMs + promptCacheRefreshAfterMs(entry.ttl);
-}
 
 export const MAX_TURN_INTERRUPTIONS = 3;
 

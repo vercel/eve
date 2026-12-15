@@ -11,7 +11,6 @@ import { admitControl, settleDelivery } from "#harness/session-machine/deliverie
 import { controlDeliveryFor } from "#harness/session-machine/transitions.js";
 import type { StepResult } from "#harness/types.js";
 import { createLogger, logError } from "#context/logging.js";
-import { promptCacheState } from "#kernel/session-state.js";
 import { nextChangeId, nextRunId } from "#protocol/session-projection.js";
 
 const log = createLogger("harness.tool-loop");
@@ -55,7 +54,7 @@ export async function compactHistory(
     });
     const turnReference = resolvedModel.choice.reference;
     const compaction = compactionConfig(store.session().compaction, turnReference);
-    const compacted = await decideHistory(runtime, store, {
+    await decideHistory(runtime, store, {
       compaction,
       betweenTurns: true,
       change,
@@ -72,13 +71,6 @@ export async function compactHistory(
         compaction.requestEnvelopeTokens,
       ),
     });
-    if (compacted !== undefined) {
-      const current = store.session();
-      store.setSession({
-        ...current,
-        state: promptCacheState.write(current.state, undefined),
-      });
-    }
   } catch (error) {
     outcome = "failed";
     logError(log, "manual session compaction failed", error, {

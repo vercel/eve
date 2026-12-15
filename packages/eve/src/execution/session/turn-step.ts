@@ -138,7 +138,6 @@ import {
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import { clearSession, createKernel } from "#execution/core/kernel-host.js";
 import { compactHistory } from "#execution/compaction/control.js";
-import { refreshPromptCache } from "#execution/session/prompt-cache-keepalive.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   buildRuntimeIdentity,
@@ -741,9 +740,7 @@ async function runSessionStepBody(
             ? clearSession
             : input.input?.control === "compact"
               ? compactHistory
-              : input.input?.control === "refresh-prompt-cache"
-                ? refreshPromptCache
-                : undefined,
+              : undefined,
         continuations: defaultContinuationDrivers(),
         controlDelivery: input.input?.controlDelivery,
         ctx,
@@ -833,11 +830,7 @@ async function runSessionStepBody(
                 void writePendingUsage(pendingAttributes, host);
                 void ensureInstrumentationFlush(pendingFlush);
               }
-              await publisher.finish({
-                announce:
-                  input.input?.control !== "refresh-prompt-cache" &&
-                  stoppedForPerson(harnessResult),
-              });
+              await publisher.finish({ announce: stoppedForPerson(harnessResult) });
               return harnessResult;
             },
             { drain: publisher.drain },

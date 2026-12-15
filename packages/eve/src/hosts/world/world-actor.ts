@@ -1,6 +1,5 @@
 import { createActorSliceDriver, type ActorSliceCommit } from "#hosts/fenced/actor-slice-driver.js";
 import { createActorPublisher } from "#hosts/fenced/actor-publisher.js";
-import { refreshPromptCache } from "#execution/session/prompt-cache-keepalive.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { HarnessSession, HarnessStepInput, SettledTurn, StepOutcome } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
@@ -1197,7 +1196,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     const scheduler = wakeScheduler(run, lease, settlement);
     const stream = sliceStream(run, lease, scheduler);
     const driver = createActorSliceDriver(
-      { ...config, refreshPromptCache: config.refreshPromptCache ?? refreshPromptCache },
+      config,
       run,
       stream,
       run.leaseLost.signal,

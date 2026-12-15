@@ -59,7 +59,7 @@ import {
   findBlockingWorkflowToolRun,
   isInboxToolResultFromRecordedWorkflowToolRun,
 } from "#execution/core/workflow-tool-runs.js";
-import { nextTaskHold, promptCacheWakeAt } from "#kernel/session-state.js";
+import { nextTaskHold } from "#kernel/session-state.js";
 import { resolveRuntimeActionResultsForCallIds } from "#shared/action-results.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
@@ -115,8 +115,6 @@ function wakeTaskHold(state: DurableSessionState): DurableSessionState {
     },
   };
 }
-
-const CACHE_KEEPALIVE_TIMER_ID = "__eve_prompt_cache_keepalive__";
 
 type TaskWake = { readonly taskWake: true; readonly input: TurnStepPayload | undefined };
 
@@ -320,8 +318,6 @@ export class SessionExecution {
         : undefined;
     const calls = paused.on === "calls" ? await this.startCallWait(paused) : undefined;
     let interrupted = false;
-    let keepaliveDisabled = false;
-    let keepalive: { readonly at: number; readonly timer: Promise<string> } | undefined;
     while (true) {
       if (
         turn.signal.aborted ||
@@ -348,23 +344,7 @@ export class SessionExecution {
       const runtimeResults = await calls?.ready(interrupted);
       if (runtimeResults !== undefined) return this.withSteering(turn, { runtimeResults });
 
-      const keepaliveAt =
-        !interrupted && !keepaliveDisabled && (paused.on === "calls" || paused.on === "tasks")
-          ? promptCacheWakeAt(this.input.cursor.sessionState.snapshot.session.state)
-          : undefined;
-      if (keepaliveAt === undefined) {
-        keepalive = undefined;
-      } else if (keepalive?.at !== keepaliveAt) {
-        keepalive = {
-          at: keepaliveAt,
-          timer: this.input.host.until(keepaliveAt).then(() => CACHE_KEEPALIVE_TIMER_ID),
-        };
-      }
-      const timers =
-        keepalive === undefined
-          ? (calls?.timers() ?? [])
-          : [...(calls?.timers() ?? []), keepalive.timer];
-      const next = await turn.nextRuntimeEvent(timers);
+      const next = await turn.nextRuntimeEvent(calls?.timers() ?? []);
       if (next === "cancelled") return next;
       switch (next.kind) {
         case "steering":
@@ -372,20 +352,6 @@ export class SessionExecution {
           interrupted = true;
           continue;
         case "timeout":
-          if (next.callId === CACHE_KEEPALIVE_TIMER_ID) {
-            const firedAt = keepalive?.at;
-            keepalive = undefined;
-            if (!interrupted && !turn.signal.aborted) {
-              const refreshed = await this.refreshPromptCache(turn);
-              if (
-                !refreshed ||
-                promptCacheWakeAt(this.input.cursor.sessionState.snapshot.session.state) === firedAt
-              ) {
-                keepaliveDisabled = true;
-              }
-            }
-            continue;
-          }
           calls?.timedOut(next.callId);
           continue;
         case "runtime-action-result":
@@ -399,22 +365,6 @@ export class SessionExecution {
         case "input":
           continue;
       }
-    }
-  }
-
-  private async refreshPromptCache(turn: ActiveTurn): Promise<boolean> {
-    try {
-      await this.input.cursor.advanceWithHistory((state) =>
-        this.input.host.runTurnStep({
-          ...state,
-          abortSignal: turn.signal,
-          input: { control: "refresh-prompt-cache" },
-          steeringSignal: turn.steeringSignal,
-        }),
-      );
-      return true;
-    } catch {
-      return false;
     }
   }
 

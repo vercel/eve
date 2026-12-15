@@ -20,7 +20,6 @@ import {
   getTurnClientContextState,
   setTurnClientContextState,
 } from "#harness/turn-client-context.js";
-import { promptCacheState } from "#kernel/session-state.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { TurnInput } from "./intake.js";
 
@@ -213,8 +212,5 @@ export function compactPrompt(
     nextSession = setTurnClientContextState(nextSession, prompt.clientContext);
   }
   prompt.messages = messages;
-  return {
-    ...nextSession,
-    state: promptCacheState.write(nextSession.state, undefined),
-  };
+  return nextSession;
 }

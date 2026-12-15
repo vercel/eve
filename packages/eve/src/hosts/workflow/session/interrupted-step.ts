@@ -145,7 +145,7 @@ export async function recoverInterruptedStep(input: {
   readonly stepInput: HarnessStepInput | undefined;
   readonly admission: Commit;
   readonly control?: {
-    readonly kind: "clear" | "compact" | "refresh-prompt-cache";
+    readonly kind: "clear" | "compact";
     readonly delivery?: ControlDelivery;
   };
   readonly failed?: { readonly error: { readonly name?: string }; readonly stopped?: true };
@@ -208,9 +208,6 @@ export async function recoverInterruptedStep(input: {
       session = saveTransition(session, clearedByAttempt(view()));
     }
     const { delivery, kind } = input.control;
-    if (kind === "refresh-prompt-cache") {
-      return finish({ outcome: { kind: "idle" }, session });
-    }
     const status =
       delivery === undefined
         ? undefined
