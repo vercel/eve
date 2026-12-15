@@ -16,7 +16,8 @@ import { createLogger, logError } from "#context/logging.js";
 import { isObject } from "#shared/guards.js";
 import { cardToBlocks, cardToFallbackText } from "#channels/slack/blocks.js";
 import { resolveSlackInboundMrkdwn } from "#channels/slack/inbound-content.js";
-import { setSlackCodeChannelStatus, slackThreadTsParam } from "#channels/slack/code-channel.js";
+import { slackThreadTsParam } from "#channels/slack/code-channel.js";
+import { setSlackSessionStatus } from "#channels/slack/session-status.js";
 import { truncateTypingStatus } from "#channels/slack/limits.js";
 import { slackMrkdwnToGfm } from "#channels/slack/mrkdwn.js";
 import {
@@ -670,7 +671,12 @@ export function buildSlackBinding(input: {
     async startTyping(status) {
       if (!input.channelId) return;
       if (codeChannel) {
-        await setSlackCodeChannelStatus(request, input.channelId, status ? "processing" : "active");
+        await setSlackSessionStatus(
+          request,
+          { channelId: input.channelId, codeChannel: true },
+          status ? "processing" : "active",
+          { teamId: input.teamId },
+        );
         return;
       }
       if (!currentThreadTs) return;

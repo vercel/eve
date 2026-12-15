@@ -195,6 +195,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
       followReplyThread(channel.state, payload);
       followTriggeringMessage(channel.state, payload);
       followQuietTurn(channel.state, payload);
+      followAgentSessionStatus(channel.state, payload);
       return withUndeliveredReplyNote(channel.state, payload, "Slack");
     },
 
@@ -276,6 +277,15 @@ function followQuietTurn(state: SlackChannelState, payload: ChannelDelivery<unkn
   const quiet = (payload.state as Partial<SlackChannelState> | undefined)?.quiet === true;
   state.pendingQuietTurn = quiet && state.pendingQuietTurn !== false;
   if (!quiet) state.quietStatus = null;
+}
+
+function followAgentSessionStatus(
+  state: SlackChannelState,
+  payload: ChannelDelivery<SlackChannelState>,
+): void {
+  if (payload.message === undefined) return;
+  const stamped = payload.state?.agentSessionStatus;
+  if (stamped !== undefined) state.agentSessionStatus = stamped;
 }
 
 function followTriggeringMessage(

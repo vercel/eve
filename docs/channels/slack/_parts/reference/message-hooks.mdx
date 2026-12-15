@@ -10,14 +10,15 @@ A message hook decides whether a Slack message starts a turn:
 - Add `guidance` to tell the model how to treat this one message.
 - Add `turnPolicy` to set how this one message treats a running turn. `{ mode: "steer", principal: "retain" }` lets it join a turn that belongs to someone else. See [Control overlapping turns](#control-overlapping-turns).
 
-| Incoming event                    | Handler order                                                                   |
-| --------------------------------- | ------------------------------------------------------------------------------- |
-| App mention                       | `onAppMention` → `onMessage` → `onEvent` → built-in mention default             |
-| Direct message                    | `onDirectMessage` → `onMessage` → `onEvent` → built-in DM default               |
-| Un-mentioned code channel message | `onMessage` → `onAppMention` → `onEvent` → built-in default                     |
-| Other Slack message               | `onMessage` → `onEvent` → ignore                                                |
-| Edited message                    | `onMessageEdited` → `onEvent` → the hook a new message of the same kind reaches |
-| Other Events API event            | `onEvent` → ignore                                                              |
+| Incoming event                              | Handler order                                                                   |
+| ------------------------------------------- | ------------------------------------------------------------------------------- |
+| App mention                                 | `onAppMention` → `onMessage` → `onEvent` → built-in mention default             |
+| Direct message                              | `onDirectMessage` → `onMessage` → `onEvent` → built-in DM default               |
+| Un-mentioned code channel message           | `onMessage` → `onAppMention` → `onEvent` → built-in default                     |
+| Other Slack message                         | `onMessage` → `onEvent` → ignore                                                |
+| Edited message                              | `onMessageEdited` → `onEvent` → the hook a new message of the same kind reaches |
+| Native Stop click (`agent_session_stopped`) | `onStop` → built-in stop default                                                |
+| Other Events API event                      | `onEvent` → ignore                                                              |
 
 Only the first defined handler runs. A hook that returns `null` drops the message instead of passing it down the table.
 

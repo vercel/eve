@@ -36,6 +36,7 @@ import type {
   SlackMessage,
   SlackMessageEdit,
 } from "#channels/slack/inbound.js";
+import type { SlackAgentSessionStatus } from "#channels/slack/session-status.js";
 import type { SlackThreadStatus } from "#channels/slack/thread-status.js";
 import type { SlackUsersOption } from "#channels/slack/user-info.js";
 import type { LoadThreadContextMessagesOptions } from "#channels/slack/thread.js";
@@ -211,6 +212,12 @@ export interface SlackChannelState extends UndeliveredReplyState {
    * @internal
    */
   threadStatus?: SlackThreadStatus | null;
+  /**
+   * The Slack Agent Session lifecycle status (`processing`, `suspended`, or
+   * `unsupported`) eve last set for the current turn.
+   * @internal
+   */
+  agentSessionStatus?: SlackAgentSessionStatus | null;
   /**
    * Stamped on the delivery of an edit or a message whose hook returned
    * `status: "deferred"`, so `deliver` can tell it from one that shows status.
@@ -609,6 +616,47 @@ export interface SlackAnswerContext extends SlackContext {
 }
 
 /**
+ * Decoded Slack `agent_session_stopped` event delivered when a person clicks
+ * Slack's native Stop button on a processing agent session.
+ */
+export interface SlackStopEvent {
+  /** Slack channel id of the stopped session. */
+  readonly channelId: string;
+  /**
+   * Slack thread root `ts` of the stopped session. Empty in a code channel,
+   * whose one session spans all of its threads.
+   */
+  readonly threadTs: string;
+  /** Slack user id of the person who clicked Stop, when Slack included one. */
+  readonly userId: string | undefined;
+  /** Slack workspace id carried on the Events API envelope, when present. */
+  readonly teamId: string | undefined;
+  /** Workspace whose app installation received the event, when present. */
+  readonly installationTeamId?: string;
+  /** Slack event timestamp (`event_ts`), when present. */
+  readonly eventTs: string | undefined;
+  /**
+   * Timestamps of in-progress streaming messages Slack stopped in response to
+   * the click. Empty when no stream was active.
+   */
+  readonly streamingMessageTs: readonly string[];
+  /** Raw inner `agent_session_stopped` payload from Slack. */
+  readonly raw: Record<string, unknown>;
+}
+
+/** Context handed to `slackChannel({ onStop })` before eve cancels the active turn. */
+export interface SlackStopContext extends SlackContext {
+  /**
+   * Auth derived from the Slack user who clicked Stop, or `null` when Slack
+   * did not include a user id.
+   */
+  readonly defaultAuth: SessionAuthContext | null;
+}
+
+/** Result of a Slack stop admission hook (`onStop`). Return `null` to ignore the stop. */
+export type SlackStopResult = { readonly auth: SessionAuthContext | null } | null;
+
+/**
  * One action from a Slack interactive payload, such as a button click or select choice, passed to
  * `onInteraction`.
  */
@@ -970,10 +1018,12 @@ export interface SlackChannelConfig {
   /**
    * Fallback handler for signed Slack Events API callbacks. An authored
    * `onAppMention`, `onDirectMessage`, or `onMessageEdited` takes precedence
-   * for events accepted by that specialized handler; otherwise the raw event
-   * arrives here. When neither a specialized handler nor `onEvent` is
-   * authored, mentions, DMs, and message edits retain their built-in defaults
-   * and other event types are ignored.
+   * for events accepted by that specialized handler; `agent_session_stopped`
+   * events targeting a thread or code channel go to `onStop` (or eve's
+   * built-in stop handler); otherwise the raw event arrives here. When neither
+   * a specialized handler nor `onEvent` is authored, mentions, DMs, and
+   * message edits retain their built-in defaults and other event types are
+   * ignored.
    *
    * The handler owns control flow. Call `ctx.send(...)` zero, one, or many
    * times to start turns on Slack, and use `ctx.waitUntil(...)` for detached
@@ -1062,6 +1112,19 @@ export interface SlackChannelConfig {
     ctx: SlackAnswerContext,
     submission: SlackAnswerSubmission,
   ): SlackAnswerResult | Promise<SlackAnswerResult>;
+
+  /**
+   * Authorizes a Slack native Stop click (`agent_session_stopped`) before eve
+   * cancels the session's active turn. Return `{ auth }` to cancel the turn
+   * (attributing the cancellation to `auth`), or `null` to ignore the click
+   * and leave the turn running. Thrown errors are logged and treated as
+   * rejection.
+   *
+   * When this hook is omitted, eve cancels the session's active turn with
+   * `ctx.defaultAuth` and clears the Slack session status, regardless of other
+   * authored handlers.
+   */
+  onStop?(ctx: SlackStopContext, event: SlackStopEvent): SlackStopResult | Promise<SlackStopResult>;
 
   /**
    * Renderers that wrap eve's default Slack rendering, outermost first. Omit

@@ -29,7 +29,7 @@ export function defineSlackAppManifest(input: {
           ? (["users:read.email"] as const)
           : []),
       ];
-      const manifest = {
+      const baseManifest = {
         $type: SLACK_APP_MANIFEST_TYPE,
         display_information: { name },
         features: {
@@ -56,16 +56,31 @@ export function defineSlackAppManifest(input: {
           token_rotation_enabled: false,
         },
       } satisfies AppsManifestCreateArguments["manifest"];
+      const manifest = withAgentSessionEvents(baseManifest);
       return input.codeChannels === true ? withCodeChannels(manifest) : manifest;
     },
   };
 }
 
-function withCodeChannels(manifest: {
+interface SlackManifestShape {
   readonly features: object;
   readonly oauth_config: { readonly scopes: { readonly bot: readonly string[] } };
   readonly settings: { readonly event_subscriptions: { readonly bot_events: readonly string[] } };
-}): JsonObject {
+}
+
+function withAgentSessionEvents(manifest: SlackManifestShape): SlackManifestShape & JsonObject {
+  return {
+    ...manifest,
+    settings: {
+      ...manifest.settings,
+      event_subscriptions: {
+        bot_events: ["agent_session_stopped", ...manifest.settings.event_subscriptions.bot_events],
+      },
+    },
+  } as SlackManifestShape & JsonObject;
+}
+
+function withCodeChannels(manifest: SlackManifestShape): JsonObject {
   return {
     ...manifest,
     features: { ...manifest.features, code_channels: { enabled: true } },
@@ -84,11 +99,7 @@ function withCodeChannels(manifest: {
     settings: {
       ...manifest.settings,
       event_subscriptions: {
-        bot_events: [
-          ...manifest.settings.event_subscriptions.bot_events,
-          "agent_session_stopped",
-          "message.session",
-        ],
+        bot_events: [...manifest.settings.event_subscriptions.bot_events, "message.session"],
       },
     },
   } as JsonObject;

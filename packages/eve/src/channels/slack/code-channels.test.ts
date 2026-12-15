@@ -613,7 +613,9 @@ describe("slackChannel() code channels", () => {
 
     const { cancel, send } = await firePost(channel, buildSignedRequest({ body }));
 
-    expect(cancel).toHaveBeenCalledWith("code:C_CODE_STOP", undefined);
+    expect(cancel).toHaveBeenCalledWith("code:C_CODE_STOP", {
+      auth: expect.objectContaining({ principalId: "slack:T01:U1" }),
+    });
     expect(send).not.toHaveBeenCalled();
   });
 
@@ -677,12 +679,14 @@ describe("slackChannel() code channels", () => {
     const redelivered = await firePost(channel, buildSignedRequest({ body }));
 
     await vi.waitFor(() =>
-      expect(first.cancel).toHaveBeenCalledWith("code:C_CODE_THREAD_STOP", undefined),
+      expect(first.cancel).toHaveBeenCalledWith("code:C_CODE_THREAD_STOP", {
+        auth: expect.objectContaining({ principalId: "slack:T01:U1" }),
+      }),
     );
     expect(redelivered.cancel).not.toHaveBeenCalled();
   });
 
-  it("leaves a stop in an ordinary thread to onEvent with codeChannels", async () => {
+  it("cancels an ordinary thread's turn even when codeChannels is enabled", async () => {
     useCodeChannels([]);
     const onEvent = vi.fn();
     const channel = slackChannel({
@@ -699,8 +703,12 @@ describe("slackChannel() code channels", () => {
 
     const { cancel } = await firePost(channel, buildSignedRequest({ body }));
 
-    await vi.waitFor(() => expect(onEvent).toHaveBeenCalled());
-    expect(cancel).not.toHaveBeenCalled();
+    await vi.waitFor(() =>
+      expect(cancel).toHaveBeenCalledWith("C_THREAD_STOP:1700000000.000100", {
+        auth: expect.objectContaining({ principalId: "slack:T01:U1" }),
+      }),
+    );
+    expect(onEvent).not.toHaveBeenCalled();
   });
 
   it("suspends the session status while a turn waits on input", async () => {
