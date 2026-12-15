@@ -53,6 +53,8 @@ branch.
    > to verify callers and existing utilities. Do not edit files. Return the
    > structured simplification report.
 
+   Record the PR's head SHA as `<last-simplified-sha>`.
+
 While both subagents run, you can already collect PR comments (step 3).
 
 Triage findings from both subagents together against the code before you edit,
@@ -124,30 +126,38 @@ needs a product or design decision only the user can make, ask the user.
 ## 4. Commit, push, reply, resolve
 
 1. Combine the correctness fixes, accepted simplifications, and comment fixes
-   from steps 2 and 3. Rerun the fast checks and the narrowest tests that cover
-   the changed paths.
-   - **Post-simplification correctness check:** If an accepted simplification
-     substantially reshaped implementation logic (beyond dead-code removal or
-     minor deduplication), run one fresh-context correctness review against the
-     local working-tree diff before committing and pushing—tell the subagent to
-     read `git diff "$(git merge-base origin/<base> HEAD)"` (typically
-     `origin/main`) plus any untracked files from `git status --short` (and
-     `gh pr view <n>` for context), not `gh pr diff <n>`, since both the remote
-     PR head and `roboeve[bot]` only saw the pre-simplification code.
-   - **Post-fix simplification gate:** Before committing, measure the diff
-     against the commit the last simplifier pass saw (`git diff --numstat`) and
-     against `$(git merge-base origin/<base> HEAD)`. If correctness, security,
-     or comment fixes (including fixes added after a post-simplification
-     correctness check) added more than ~100 production LOC, more than ~150 test
-     LOC, a new test file, or duplicated test harnesses, run one fresh-context
-     `pr-simplify` pass in report-only mode against the local working-tree diff
-     and apply accepted reductions before pushing.
-2. Commit with `git commit -s` and push. Add new commits instead of amending or
-   force-pushing, so reply SHAs stay valid. PRs are squash-merged and `main`
-   does not require branches to be up to date, so do not rebase only to catch
-   up. If `gh pr view <n> --json mergeable` reports `CONFLICTING`, merge
-   `origin/main` into the branch with `git merge --signoff origin/main`. Rebase
-   or force-push only when the user asks or to repair signing or DCO.
+   from steps 2 and 3.
+   - **Post-fix simplification gate:** Before running final checks, measure
+     cumulative changes since `<last-simplified-sha>` with
+     `git diff --numstat <last-simplified-sha>` plus untracked files from
+     `git status --short` (and check whole-PR weight against
+     `$(git merge-base origin/<base> HEAD)`). If correctness, security, or
+     comment fixes since `<last-simplified-sha>` added more than ~100
+     production LOC, more than ~150 test LOC, a new test file, or duplicated
+     test harnesses, run one fresh-context `pr-simplify` pass in report-only
+     mode against the local working-tree diff
+     (`git diff "$(git merge-base origin/<base> HEAD)"` plus untracked files)
+     and apply accepted reductions.
+   - Rerun the fast checks and the narrowest tests that cover the changed paths.
+   - **Post-simplification correctness check:** If any accepted simplification
+     (from step 2 or the gate above) substantially reshaped implementation logic
+     (beyond dead-code removal or minor deduplication), run one fresh-context
+     correctness review against the local working-tree diff before committing
+     and pushing—tell the subagent to read
+     `git diff "$(git merge-base origin/<base> HEAD)"` (typically `origin/main`)
+     plus any untracked files from `git status --short` (and `gh pr view <n>`
+     for context), not `gh pr diff <n>`, since both the remote PR head and
+     `roboeve[bot]` only saw the pre-simplification code. If that review yields
+     further fixes, re-check the simplification gate above if cumulative
+     additions cross its thresholds, then rerun checks before committing.
+2. Commit with `git commit -s` and push. Update `<last-simplified-sha>` to the
+   new head SHA whenever this round ran step 2's simplification pass or the
+   step 4.1 gate. Add new commits instead of amending or force-pushing, so
+   reply SHAs stay valid. PRs are squash-merged and `main` does not require
+   branches to be up to date, so do not rebase only to catch up. If
+   `gh pr view <n> --json mergeable` reports `CONFLICTING`, merge `origin/main`
+   into the branch with `git merge --signoff origin/main`. Rebase or force-push
+   only when the user asks or to repair signing or DCO.
 3. If the fixes or simplifications changed behavior or architecture that the PR
    body describes, update the body with `gh-pr-description`.
 4. Reply in each thread after the fix is on the remote. Keep replies short and
@@ -241,9 +251,9 @@ when all of these are true for the latest head commit:
 - There are no unresolved review threads, except ones that wait on a human
   decision.
 - No new comments arrived since your last pass.
-- A final `git diff --numstat "$(git merge-base origin/<base> HEAD)"..HEAD`
-  check confirms no post-simplification round left unreviewed bloat or
-  duplicated test harnesses.
+- `git diff --numstat <last-simplified-sha>..HEAD` is below the step 4.1
+  thresholds (if later commits pushed cumulative additions over a threshold,
+  run the step 4.1 simplification gate and push again before stopping).
 
 ## 7. Merge
 

@@ -113,7 +113,7 @@ consolidate the rest.
 1. Inspect the target diff and measure where the lines live first:
    - For a pushed PR with no local unpushed edits: `gh pr view <n>`,
      `gh pr diff <n>`, and
-     `git diff --numstat "$(git merge-base origin/<base> HEAD)"..HEAD`.
+     `gh pr view <n> --json files --jq '.files[] | [.additions, .deletions, .path] | @tsv'`.
    - For a local branch, unpushed commits, or uncommitted working-tree edits:
      `git diff --numstat "$(git merge-base origin/<base> HEAD)"` and
      `git diff "$(git merge-base origin/<base> HEAD)"` (typically `origin/main`)
@@ -126,8 +126,10 @@ consolidate the rest.
    existing repo callers or sibling utilities.
 3. Do not edit files.
 4. Report in this structure:
-   - **Diff profile**: total `origin/<base>...HEAD` additions/deletions split by
-     production, test, and docs LOC, plus the top line-contributing files.
+   - **Diff profile**: additions/deletions for the exact diff inspected in
+     step 1 (including uncommitted edits and untracked files in local mode),
+     split by production, test, and docs LOC, plus the top line-contributing
+     files.
    - **Target outcomes**: a short bullet list of the observable behaviors and
      invariants the PR must preserve.
    - **Findings**, ordered by impact (`high`, `medium`, `low`), tagged as
@@ -220,7 +222,8 @@ through `pr-shepherd`:
    - Simplifications applied, grouped by design simplification, unified paths,
      dead code removed, and low-value tests or test harnesses consolidated,
      with both the pass's net production vs test LOC delta and the resulting
-     total `origin/<base>...HEAD` production, test, and docs LOC breakdown.
+     working-tree total against `$(git merge-base origin/<base> HEAD)` (plus
+     untracked files), split by production, test, and docs LOC.
    - Notable findings skipped or deferred to follow-up, and why.
    - Exact verification commands and outcomes (including any post-simplification
      correctness check).
