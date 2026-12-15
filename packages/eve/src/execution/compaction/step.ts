@@ -291,7 +291,6 @@ async function decideHistory(
     let called: Awaited<ReturnType<typeof run>>;
     try {
       called = await run({
-        maxTextTokens: request.maxTextTokens,
         messages: await hydrateSandboxAttachments(request.messages as HarnessModelMessage[]),
         promptCache: request.promptCache,
         providerOptions: request.providerOptions,
@@ -540,7 +539,6 @@ async function compactionModel(
 }
 
 interface ModelRequest {
-  readonly maxTextTokens?: number | undefined;
   readonly messages: ModelMessage[];
   readonly tools?: ToolSet;
   readonly system: RequestInstructions;
@@ -617,16 +615,12 @@ async function modelExecutor(
       session,
     }) as Parameters<typeof streamText>[0]["providerOptions"];
     let strippedImages = false;
-    const estimatedInputTokens =
-      estimateTokens(prompt.system ?? "") + estimateTokens(prompt.messages);
     for (;;) {
       const maxOutputTokens = resolveMaxOutputTokens(
         reference?.contextWindowTokens,
-        estimatedInputTokens,
+        estimateTokens(prompt.system ?? "") + estimateTokens(prompt.messages),
         maxOutputTokensOverride,
-        prompt.maxTextTokens === undefined
-          ? undefined
-          : prompt.maxTextTokens + SUMMARY_REASONING_ALLOWANCE_TOKENS,
+        COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
       );
       try {
         return await runModelCallWithRetries(
@@ -634,7 +628,9 @@ async function modelExecutor(
             streamCompactionCall({
               ...call,
               ...rest,
-              estimatedInputTokens,
+              ...(profile.nativeCompaction?.isTrigger(providerOptions) !== true && {
+                reasoning: "none" as const,
+              }),
               ...(maxOutputTokens !== undefined && { maxOutputTokens }),
               ...prepareNativeCompactionRequest(profile, {
                 messages: strippedImages ? stripInlineImages(rest.messages) : rest.messages,
@@ -724,8 +720,8 @@ export function compactedTurnInput<Message extends ModelMessage>(
   return messages.findLast((message) => isUserModelMessage(message) && message.kind === "user");
 }
 
+const COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS = 8_192;
 const COMPACTION_SUMMARY_TIMEOUT_MS = 10 * 60_000;
-const SUMMARY_REASONING_ALLOWANCE_TOKENS = 32_768;
 
 async function streamCompactionCall(
   input: Omit<ModelRequest, "providerOptions"> &
@@ -736,22 +732,18 @@ async function streamCompactionCall(
       | "model"
       | "onLanguageModelCallEnd"
       | "providerOptions"
+      | "reasoning"
       | "telemetry"
-    > & { readonly estimatedInputTokens: number; readonly maxOutputTokens?: number },
+    > & { readonly maxOutputTokens?: number },
 ): Promise<{
   readonly finishReason: string;
   readonly messages: ModelMessage[];
   readonly text: string;
   readonly usage: TokenUsageDelta | undefined;
 }> {
-  const { abortSignal, estimatedInputTokens, maxOutputTokens, maxTextTokens, ...rest } = input;
-  const overBudget = new AbortController();
+  const { maxOutputTokens, ...rest } = input;
   const result = streamText({
     ...rest,
-    abortSignal:
-      abortSignal === undefined
-        ? overBudget.signal
-        : AbortSignal.any([abortSignal, overBudget.signal]),
     ...(maxOutputTokens !== undefined && { maxOutputTokens }),
     onError: () => {},
     timeout: {
@@ -759,23 +751,8 @@ async function streamCompactionCall(
       firstChunkMs: COMPACTION_SUMMARY_TIMEOUT_MS,
     },
   });
-  let streamed = "";
-  let textBytes = 0;
   for await (const part of result.fullStream) {
     if (part.type === "error") throw normalizeModelStreamError(part.error);
-    if (part.type !== "text-delta" || maxTextTokens === undefined) continue;
-    streamed += part.text;
-    textBytes += Buffer.byteLength(part.text);
-    const textTokens = Math.ceil(textBytes / 4);
-    if (textTokens > maxTextTokens) {
-      overBudget.abort();
-      return {
-        finishReason: "text-limit",
-        messages: [{ content: [{ text: streamed, type: "text" }], role: "assistant" }],
-        text: streamed,
-        usage: { inputTokens: estimatedInputTokens, outputTokens: textTokens },
-      };
-    }
   }
   const [text, finishReason, usage, providerMetadata, response] = await Promise.all([
     result.text,
