@@ -789,8 +789,13 @@ jobs:
           node ./scripts/nitro-bundle-report-budget.mjs "${budget_args[@]}"
 
   review-evidence:
-    name: eve-review-evidence-v1-${{ github.event.pull_request.number }}-${{ github.event.pull_request.base.sha }}
     needs: [gate, analyze]
+    # GitHub also publishes skipped jobs. A label or duplicate run must not shadow the measured check.
+    name: >-
+      ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' &&
+      needs.gate.outputs.duplicate == 'false' &&
+      format('eve-review-evidence-v1-{0}-{1}', github.event.pull_request.number, github.event.pull_request.base.sha) ||
+      'Review evidence (not evaluated)' }}
     if: >-
       ${{ !cancelled() && github.event_name == 'pull_request' &&
       github.event.pull_request.base.ref == 'main' &&
