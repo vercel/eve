@@ -14,8 +14,7 @@ Looking for another channel? See [`eve-support-agent-template`](../eve-support-a
 2. Click **Deploy with Vercel** above. The setup flow connects your Telegram bot (`TELEGRAM_CONNECTOR` with webhook triggers at `/eve/v1/telegram`), provisions a private Vercel Blob store (`BLOB_READ_WRITE_TOKEN`), and prompts for:
    - `DASHBOARD_SECRET` — password for `/dashboard` (HTTP Basic Auth with any username)
    - `ORDER_WEBHOOK_SECRET` — secret for `POST /eve/v1/orders/events`
-     Optionally set `TELEGRAM_BOT_USERNAME` if you also plan to mention the bot in Telegram groups.
-3. Open `https://<your-deployment>/dashboard` alongside Telegram and message your bot:
+3. Open `https://<your-deployment>/dashboard` alongside Telegram and send a private DM to your bot (the bot answers private 1:1 chats only so verified order context stays isolated per customer):
    > What's the status of my order? My order ID is FM-1042 for maya@example.com.
 4. Change `FM-1042`'s shipping status to **Delivered** in `/dashboard` to trigger a proactive Telegram update, test policy-gated cancels/returns, or report a damaged order to escalate and take over as a human specialist.
 
