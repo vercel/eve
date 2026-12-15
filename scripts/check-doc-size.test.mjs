@@ -53,6 +53,14 @@ test("rejects files exceeding maxBytes", () => {
   );
 });
 
+test("counts UTF-8 bytes rather than characters", () => {
+  withFixture({ "docs/plain.md": "cafe", "docs/accent.md": "café" }, (dir) => {
+    const { failures } = checkDocSizes({ docsDir: join(dir, "docs"), maxBytes: 4 });
+    assert.equal(failures.length, 1);
+    assert.equal(failures[0].file, "accent.md");
+  });
+});
+
 test("normalizes CRLF line endings so Windows checkouts measure the same byte size", () => {
   const lines = Array.from({ length: 20 }, () => "123456789");
   const lf = `${lines.join("\n")}\n`;
