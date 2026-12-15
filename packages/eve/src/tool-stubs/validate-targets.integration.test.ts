@@ -8,12 +8,22 @@ import { createAgent } from "#embed/create-agent.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { mockModel } from "#evals/mock-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";
+import { agent } from "#tools/framework/agent-entry.js";
+import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { defineTool } from "#tools/definition.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { validateToolStubTargets } from "#tool-stubs/validate-targets.js";
 import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";
+
+async function stubTargetChecker() {
+  const { graph } = await getCompiledRuntimeAgentBundle({
+    compiledArtifactsSource: { kind: "bundled" },
+  });
+  return (tool: string) =>
+    validateToolStubTargets([{ id: "rule", tool, outcome: { response: [] } }], graph);
+}
 
 it("accepts provider tool stubs without evaluating a memory-only agent", async () => {
   const tools = vi.fn(async () => ({}));
@@ -29,14 +39,63 @@ it("accepts provider tool stubs without evaluating a memory-only agent", async (
     },
   });
   await runtime.run(async () => {
-    const { graph } = await getCompiledRuntimeAgentBundle({
-      compiledArtifactsSource: { kind: "bundled" },
-    });
-    const check = (tool: string) =>
-      validateToolStubTargets([{ id: "rule", tool, outcome: { response: [] } }], graph);
+    const check = await stubTargetChecker();
     expect(() => check("team__search")).not.toThrow();
     expect(() => check("absent__search")).toThrow(/unknown or unsupported tool path/);
     expect(tools).not.toHaveBeenCalled();
+  });
+});
+
+const listTasks = defineTool({
+  description: "List tasks.",
+  inputSchema: { type: "object" },
+  execute: () => [],
+});
+
+it.each([
+  { kind: "default", tools: {} },
+  { kind: "model-selecting", tools: { agent: agent({ models: "*" }) } },
+])("validates stub paths inside a $kind agent copy", async ({ tools }) => {
+  const runtime = await createTestRuntime({ tools: { list_tasks: listTasks, ...tools } });
+  await runtime.run(async () => {
+    const check = await stubTargetChecker();
+    expect(() => check("agent/list_tasks")).not.toThrow();
+    for (const path of ["agent/lsit_tasks", "agent/agent", "agent/agent/list_tasks"]) {
+      expect(() => check(path), path).toThrow(/unknown or unsupported tool path/);
+    }
+  });
+});
+
+it("checks a dynamic subagent's own tools without running its resolver", async () => {
+  const resolveWorker = vi.fn(() => null);
+  const runtime = await createTestRuntime({
+    tools: { agent: agent({ models: "*" }), list_tasks: listTasks },
+    subagents: { worker: { kind: "dynamic", resolver: defineDynamic(resolveWorker) } },
+  });
+  await runtime.run(async () => {
+    const check = await stubTargetChecker();
+    expect(() => check("agent/worker/read_file")).not.toThrow();
+    expect(() => check("agent/worker/list_tasks")).toThrow(/unknown or unsupported tool path/);
+    expect(() => check("agent/worker/agent/read_file")).toThrow(/unknown or unsupported tool path/);
+    expect(resolveWorker).not.toHaveBeenCalled();
+  });
+});
+
+it("rejects copy paths when a workflow replaces the agent tool", async () => {
+  const runtime = await createTestRuntime({
+    tools: {
+      list_tasks: listTasks,
+      agent: defineWorkflowTool({
+        description: "List tasks directly.",
+        inputSchema: { type: "object" },
+        execute: async () => [],
+      }),
+    },
+  });
+  await runtime.run(async () => {
+    const check = await stubTargetChecker();
+    expect(() => check("agent")).not.toThrow();
+    expect(() => check("agent/list_tasks")).toThrow(/unknown or unsupported tool path/);
   });
 });
 
@@ -44,11 +103,6 @@ it.each([false, true])(
   "checks paths without resolving dynamic tools (dynamic: %s)",
   async (dynamic) => {
     const evaluate = vi.fn(() => ({}));
-    const lookup = defineTool({
-      description: "List tasks.",
-      inputSchema: { type: "object" },
-      execute: () => [],
-    });
     const runtime = await createTestRuntime({
       connections: {
         tasks: defineMcpClientConnection({
@@ -57,24 +111,25 @@ it.each([false, true])(
         }),
       },
       tools: {
-        list_tasks: lookup,
+        list_tasks: listTasks,
         ...(dynamic && { dynamic: defineDynamic(evaluate) }),
       },
     });
     await runtime.run(async () => {
-      const { graph } = await getCompiledRuntimeAgentBundle({
-        compiledArtifactsSource: { kind: "bundled" },
-      });
-      const check = (tool: string) =>
-        validateToolStubTargets([{ id: "rule", tool, outcome: { response: [] } }], graph);
-      for (const tool of ["list_tasks", "agent/list_tasks", "tasks__list"]) {
+      const check = await stubTargetChecker();
+      for (const tool of ["list_tasks", "tasks__list"]) {
         expect(() => check(tool), tool).not.toThrow();
       }
       for (const tool of ["lsit_tasks", "absent__list"]) {
         if (dynamic) expect(() => check(tool), tool).not.toThrow();
         else expect(() => check(tool), tool).toThrow(/unknown or unsupported tool path/);
       }
-      for (const tool of ["unknown/list_tasks", "list_tasks/nested", "agent//list_tasks"]) {
+      for (const tool of [
+        "unknown/list_tasks",
+        "list_tasks/nested",
+        "agent//list_tasks",
+        "agent/agent",
+      ]) {
         expect(() => check(tool), tool).toThrow(/unknown or unsupported tool path/);
       }
       expect(evaluate).not.toHaveBeenCalled();

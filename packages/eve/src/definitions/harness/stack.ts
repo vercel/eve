@@ -15,7 +15,7 @@ import {
 import { announce, placeAnchored } from "#definitions/messages.js";
 import type { CatalogSkill, Route, StepCatalog } from "#shared/step-catalog.js";
 import type { Announcement } from "#harness/announcements.js";
-import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
@@ -1244,13 +1244,7 @@ export function stepCatalogFromTable(table: ToolTable, subagent: boolean): StepC
   return buildCoreStepCatalog(
     new Map(
       [...table.entries]
-        .filter(
-          ([, e]) =>
-            !subagent ||
-            (e.definition.rootOnly !== true &&
-              e.definition.availableInSubagents !== false &&
-              e.definition.behavior?.availability.includes("root-session") !== true),
-        )
+        .filter(([, e]) => !subagent || !isRootOnlyTool(e.definition))
         .map(([name, e]) => [name, e.definition]),
     ),
   );

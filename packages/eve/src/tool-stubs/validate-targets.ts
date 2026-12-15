@@ -1,7 +1,11 @@
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import { isRootOnlyTool } from "#harness/execute-tool.js";
+import type { ResolvedAgentGraphBundle, ResolvedRuntimeAgentNode } from "#runtime/graph.js";
+import type { PreparedRuntimeTool } from "#runtime/sessions/turn.js";
+import { findRegisteredRuntimeTool } from "#runtime/tools/registry.js";
 import { declared } from "#runtime/types.js";
 import { scheduleCollectionToolSlot } from "#shared/schedule-collection-tools.js";
 import type { ToolStub } from "#tool-stubs/types.js";
+import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
 
 export class InvalidToolStubTargetError extends Error {}
 
@@ -23,6 +27,7 @@ function hasToolPath(graph: ResolvedAgentGraphBundle, path: readonly string[]): 
   let node = graph.root;
   for (const [index, name] of path.entries()) {
     const tool = node.turnAgent.tools.find((tool) => tool.name === name);
+    if (index > 0 && tool !== undefined && isRootOnlyTool(tool)) return false;
     if (index === path.length - 1) {
       if (tool !== undefined) return tool.behavior?.handling?.kind !== "provider-tool";
       return (
@@ -48,15 +53,33 @@ function hasToolPath(graph: ResolvedAgentGraphBundle, path: readonly string[]): 
             )))
       );
     }
-    if (tool === undefined)
-      return node.subagentRegistry.dynamicResolvers.some((resolver) => resolver.name === name);
-    const handling = tool.behavior?.handling;
-    if (
-      handling?.kind !== "dispatch" ||
-      (handling.target.kind !== "subagent-call" && handling.target.kind !== "self-agent-call")
-    )
-      return false;
-    node = graph.nodesByNodeId.get(handling.target.nodeId)!;
+    const childId = stubChildNodeId(node, name, tool);
+    if (childId === undefined) return false;
+    const child = graph.nodesByNodeId.get(childId);
+    if (child === undefined) return false;
+    node = child;
   }
   return false;
+}
+
+function stubChildNodeId(
+  node: ResolvedRuntimeAgentNode,
+  name: string,
+  tool: PreparedRuntimeTool | undefined,
+): string | undefined {
+  if (tool === undefined) {
+    return node.subagentRegistry.dynamicResolvers.find((entry) => entry.name === name)?.nodeId;
+  }
+  const handling = tool.behavior?.handling;
+  if (handling?.kind !== "dispatch") return undefined;
+  const { target } = handling;
+  if (target.kind === "subagent-call" || target.kind === "self-agent-call") return target.nodeId;
+  if (
+    target.kind === "workflow-tool-call" &&
+    name === AGENT_TOOL_NAME &&
+    findRegisteredRuntimeTool(node.toolRegistry, name)?.definition.agentToolModels !== undefined
+  ) {
+    return node.nodeId;
+  }
+  return undefined;
 }
