@@ -6,7 +6,7 @@ import { parseConsoleRecord } from "./console-records.js";
 const execute = promisify(execFile);
 
 describe("dev console severity preload", () => {
-  it("captures complete warnings from the child and inherited worker preloads", async () => {
+  it("captures log levels and multiline warnings from the child and its worker", async () => {
     const preload = new URL("../../../dist/src/cli/dev/console-records-preload.js", import.meta.url)
       .href;
     const { stderr } = await execute(process.execPath, [
