@@ -17,19 +17,11 @@ import {
   type AgentToolExposure,
 } from "#shared/agent-definition.js";
 
-export type {
-  DynamicSubagentAgentConfig,
-  DynamicSubagentModelReference,
+export {
+  assertDynamicSubagentConfigSelected,
+  type DynamicSubagentAgentConfig,
+  type DynamicSubagentModelReference,
 } from "#shared/dynamic-agent-config.js";
-
-export function assertDynamicSubagentConfigSelected(
-  configResolver: boolean | undefined,
-  config: unknown,
-): void {
-  if (configResolver === true && config === undefined) {
-    throw new Error("Dynamic subagent execution requires a selected concrete agent config.");
-  }
-}
 
 export async function normalizeDynamicSubagentAgentConfig(input: {
   readonly modelMetadata: () => Promise<ModelMetadata>;

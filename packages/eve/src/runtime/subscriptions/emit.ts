@@ -1,12 +1,6 @@
 import { installedDurableHost } from "#execution/hosts.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import {
-  checkEventInput,
-  closestEventsHint,
-  readEventCatalog,
-} from "#runtime/subscriptions/event-definitions.js";
-import { channelEventKey } from "#runtime/subscriptions/keys.js";
 import type {
   ChannelSubscriptionsDefinition,
   EmitChannelEventFn,
@@ -18,6 +12,11 @@ export function createEmitChannelEventFn(
   compiledArtifactsSource: () => RuntimeCompiledArtifactsSource,
 ): EmitChannelEventFn {
   return async (event, input, occurrence) => {
+    const [{ checkEventInput, closestEventsHint, readEventCatalog }, { channelEventKey }] =
+      await Promise.all([
+        import("#runtime/subscriptions/event-definitions.js"),
+        import("#runtime/subscriptions/keys.js"),
+      ]);
     const events = catalog === undefined ? [] : await readEventCatalog(catalog);
     const definition = events.find((candidate) => candidate.name === event);
     if (definition === undefined)

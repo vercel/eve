@@ -1,3 +1,5 @@
+import "#runtime/register-eve-host.js";
+
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 

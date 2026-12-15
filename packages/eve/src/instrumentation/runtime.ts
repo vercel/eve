@@ -18,10 +18,9 @@ import {
   ensureOtelIntegration,
   getRegisteredTelemetryIntegrations,
 } from "#instrumentation/ai-sdk-telemetry.js";
-import {
-  createAiSdkHookBridge,
-  type UnfilteredModelCallEnd,
-  type UnfilteredModelCallStart,
+import type {
+  UnfilteredModelCallEnd,
+  UnfilteredModelCallStart,
 } from "#instrumentation/ai-sdk-hook-bridge.js";
 import {
   attemptScopeOf,
@@ -29,13 +28,12 @@ import {
 } from "#instrumentation/native-events.js";
 import type { HandleEventFn, SessionInstrumentation, StepInstrumentation } from "#harness/types.js";
 import { recordErrorOnSpan } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
-import "#runtime/register-eve-host.js";
 import { prepareTurnTraceContext } from "#instrumentation/prepare-trace-context.js";
 import type {
   OtelHarnessSettings,
   RuntimeContextResolver,
 } from "#instrumentation/tracing/eve/otel-declaration.js";
-import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
+import type { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
 import { contextStorage, type ContextContainer } from "#context/container.js";
 import {
   createMemoryInstrumentation,
@@ -151,7 +149,6 @@ export function bindInstrumentationRuntime(
   const captureExecutionRuntime = () => {
     const otelSettings = runtime.otelSettings;
     const ownsAgentSpans = runtime.ownsAgentSpans === true;
-    if (otelSettings !== undefined && !ownsAgentSpans) ensureOtelIntegration();
     return {
       ownsAgentSpans,
       otelSettings,
@@ -206,6 +203,10 @@ export function bindInstrumentationRuntime(
         const policyContext = readSessionContext();
         const hooks = bindHooks(policyContext);
         const settings = executionRuntime.otelSettings;
+        if (settings !== undefined && !executionRuntime.ownsAgentSpans) {
+          await ensureOtelIntegration();
+        }
+        const { createAiSdkHookBridge } = await import("#instrumentation/ai-sdk-hook-bridge.js");
         const decision = resolveInstrumentationTraceDecision(
           settings,
           boundSession.agentName,

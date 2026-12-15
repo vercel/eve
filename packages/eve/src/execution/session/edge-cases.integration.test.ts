@@ -88,7 +88,7 @@ async function hearInstrumentation(agentName: string): Promise<InstrumentationEv
       events: Object.fromEntries(HEARD_TYPES.map((type) => [type, record])),
     }),
   });
-  finalizeInstrumentationProviders({ serviceName: agentName });
+  await finalizeInstrumentationProviders({ serviceName: agentName });
   return heard;
 }
 

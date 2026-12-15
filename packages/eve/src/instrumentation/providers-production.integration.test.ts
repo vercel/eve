@@ -24,7 +24,7 @@ describe("instrumentation provider production defaults", () => {
       value: localTraces(),
     });
 
-    const runtime = finalizeInstrumentationProviders({ serviceName: "weather" });
+    const runtime = await finalizeInstrumentationProviders({ serviceName: "weather" });
     await runtime.forceFlush();
     await runtime.shutdown();
 

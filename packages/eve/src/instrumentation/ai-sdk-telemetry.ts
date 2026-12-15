@@ -1,21 +1,30 @@
-import { OpenTelemetry } from "#compiled/@ai-sdk/otel/index.js";
-import { registerTelemetry, type Telemetry } from "ai";
+import type { Telemetry } from "ai";
 import { createLogger } from "#context/logging.js";
 
 const log = createLogger("harness.ai-sdk-telemetry");
-let registered = false;
+let registrationPromise: Promise<void> | undefined;
 let eveOtelIntegration: Telemetry | undefined;
 let errorSafeEveOtelIntegration: Telemetry | undefined;
 let warnedMissingEveOtelIntegration = false;
 
-export function ensureOtelIntegration(): void {
-  if (registered) {
-    return;
-  }
-  registered = true;
-  eveOtelIntegration = new OpenTelemetry({ runtimeContext: true });
-  errorSafeEveOtelIntegration = telemetryWithoutErrorContent(eveOtelIntegration);
-  registerTelemetry(eveOtelIntegration);
+export async function ensureOtelIntegration(): Promise<void> {
+  if (eveOtelIntegration !== undefined) return;
+  registrationPromise ??= Promise.all([
+    import("#compiled/@ai-sdk/otel/index.js"),
+    import("ai"),
+  ]).then(
+    ([{ OpenTelemetry }, { registerTelemetry }]) => {
+      if (eveOtelIntegration !== undefined) return;
+      eveOtelIntegration = new OpenTelemetry({ runtimeContext: true });
+      errorSafeEveOtelIntegration = telemetryWithoutErrorContent(eveOtelIntegration);
+      registerTelemetry(eveOtelIntegration);
+    },
+    (error) => {
+      registrationPromise = undefined;
+      throw error;
+    },
+  );
+  await registrationPromise;
 }
 
 export function getRegisteredTelemetryIntegrations(options?: {
