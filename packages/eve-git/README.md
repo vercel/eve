@@ -23,7 +23,11 @@ To broker GitHub access through Connect instead, configure `github` with `connec
 
 An optional `attribution(ctx)` callback returns the `{ name, email }` co-author for the current turn, or `null`. `git__gh` appends its `Co-authored-by` trailer to `gh-signed-commit` messages and to `gh pr create` bodies passed with `--body` or `--body-file`.
 
+On GitHub.com, `git__pr` checks the PR's artifact list through `gh api` before sharing verification evidence. This needs no extra eve configuration or CLI extension. A list response (even `[]`) confirms read access, not write permission. If the check or upload fails, the agent keeps the published PR. See [GitHub's preview requirements](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts).
+
 ## Validate
+
+The scenario tests use `jq` to run the skill's API filters against local responses.
 
 ```sh
 pnpm --filter @eve/git typecheck

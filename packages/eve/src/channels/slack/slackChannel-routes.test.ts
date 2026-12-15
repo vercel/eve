@@ -1447,12 +1447,16 @@ describe("slackChannel message status and guidance", () => {
       scope: { runId: "r1", turnId: "t1" },
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(operations()).toEqual(["assistant.threads.setStatus"]);
+    expect(operations()).toEqual(["agents.sessions.setStatus", "assistant.threads.setStatus"]);
     slack.resolve();
     await replied;
     await Promise.all(background);
 
-    expect(operations()).toEqual(["assistant.threads.setStatus", "chat.postMessage"]);
+    expect(operations()).toEqual([
+      "agents.sessions.setStatus",
+      "assistant.threads.setStatus",
+      "chat.postMessage",
+    ]);
   });
 
   it("overlaps chat.getPermalink with an in-flight status write when completing without deltas", async () => {

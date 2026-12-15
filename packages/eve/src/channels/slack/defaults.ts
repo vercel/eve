@@ -540,6 +540,13 @@ export const defaultEvents: SlackChannelInternalEvents = {
     showStatusBehindTurn(ctx, () => ({ text }));
   },
 
+  "call.started"(_event, ctx) {
+    const { channel } = ctx;
+    if (channel.state.agentSessionStatus?.status !== "suspended") return;
+    const text = channel.state.threadStatus?.text ?? "Working...";
+    showStatusBehindTurn(ctx, () => ({ force: true, text }));
+  },
+
   "call.progress"({ data }, ctx) {
     const { channel } = ctx;
     const label = data.label;
@@ -598,17 +605,14 @@ export const defaultEvents: SlackChannelInternalEvents = {
   },
 
   async "turn.settled"({ data }, { channel }) {
-    await statusWritesSettled(channel, { dropPending: true });
-    if (data.outcome !== "failed") {
-      await clearStatus(channel);
-      return;
-    }
-    if (channel.state.codeChannel === true) await clearStatus(channel);
-    const notice = failureNotice(data, "turn", SLACK_FAILURE_NOTICE);
+    const notice =
+      data.outcome === "failed" ? failureNotice(data, "turn", SLACK_FAILURE_NOTICE) : undefined;
+    await clearStatus(channel, { clearTyping: notice === undefined });
     if (notice !== undefined) await channel.thread.post(notice);
   },
 
   async "session.ended"({ data }, { channel }) {
+    if (channel.state.agentSessionStatus != null) await clearStatus(channel);
     const notice = failureNotice(
       data,
       {
