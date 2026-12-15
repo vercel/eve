@@ -7,6 +7,7 @@ on:
     branches: [main]
     paths:
       - ".github/actions/sandbox-image/**"
+      - ".github/scripts/eve-review-evidence.mjs"
       - ".github/workflows/bundle-analysis.yml"
       - ".nvmrc"
       - "apps/docs/lib/evals/eve-benchmark.json"
@@ -42,6 +43,7 @@ on:
       - labeled
     paths:
       - ".github/actions/sandbox-image/**"
+      - ".github/scripts/eve-review-evidence.mjs"
       - ".github/workflows/bundle-analysis.yml"
       - ".nvmrc"
       - "apps/docs/lib/evals/eve-benchmark.json"
@@ -475,6 +477,8 @@ jobs:
       issues: write
       pull-requests: write
     runs-on: ubuntu-latest
+    outputs:
+      review_evidence_eligible: ${{ steps.review_evidence.outcome == 'success' && steps.review_evidence.outputs.eligible == 'true' && 'true' || 'false' }}
     env:
       BUNDLE_WARNING_ACK_LABEL: acknowledge-bundle-warning
 
@@ -490,6 +494,7 @@ jobs:
             echo "acknowledge_only=true" >> "$GITHUB_OUTPUT"
             echo "acknowledged=true" >> "$GITHUB_OUTPUT"
             echo "Bundle warning acknowledged by label; skipping regeneration." >> "$GITHUB_STEP_SUMMARY"
+            echo "Automated review evidence: not eligible (acknowledge-only rerun)." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "acknowledge_only=false" >> "$GITHUB_OUTPUT"
             if [ "$EVENT_ACTION" != "synchronize" ] && [ "$PR_HAS_ACK_LABEL" = "true" ]; then
@@ -705,6 +710,17 @@ jobs:
           ANALYSIS_REPORT_MARKDOWN: ${{ runner.temp }}/weather-agent-analysis-report.md
         run: cat "$ANALYSIS_REPORT_MARKDOWN" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Evaluate review evidence
+        id: review_evidence
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' }}
+        continue-on-error: true
+        env:
+          BASELINE_BUILD_PROFILE: ${{ runner.temp }}/bundle-analysis-base/sandbox-build-profile-base.json
+          BASELINE_REPORT_JSON: ${{ runner.temp }}/bundle-analysis-base/weather-agent-bundle-report-base.json
+          BUILD_PROFILE: ${{ github.workspace }}/e2e/fixtures/agent-tools-sandbox/.eve/bundle-analysis-profile.json
+          HEAD_REPORT_JSON: ${{ runner.temp }}/head/weather-agent-bundle-report-head.json
+        run: node ./.github/scripts/eve-review-evidence.mjs
+
       - name: Upload bundle report artifact
         if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -771,3 +787,13 @@ jobs:
           fi
 
           node ./scripts/nitro-bundle-report-budget.mjs "${budget_args[@]}"
+
+  review-evidence:
+    name: eve-review-evidence-v1-${{ github.event.pull_request.number }}-${{ github.event.pull_request.base.sha }}
+    needs: [gate, analyze]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.fork == false && github.event.pull_request.head.repo.full_name == github.repository && (github.event.action == 'opened' || github.event.action == 'reopened' || github.event.action == 'synchronize') && needs.gate.result == 'success' && needs.gate.outputs.duplicate == 'false' && needs.analyze.result == 'success' && needs.analyze.outputs.review_evidence_eligible == 'true' }}
+    permissions: {}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record review evidence
+        run: echo "Review evidence verified for PR bundle and build-timing criteria."
