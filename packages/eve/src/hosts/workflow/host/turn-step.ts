@@ -7,6 +7,7 @@ import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { workflowToolStubs } from "#hosts/workflow/host/tool-stubs.js";
 import { setEveAttributes } from "#hosts/workflow/runtime/emit-attributes.js";
+import { withConfirmedFailureWrites } from "#hosts/workflow/runtime/session-stream.js";
 
 function workflowStepHost(): SessionStepHost {
   let callbackBaseUrl: string | undefined;
@@ -38,5 +39,12 @@ export async function turnStep(input: TurnStepInput): Promise<TurnStepResult> {
       },
     );
   }
-  return await turnStepOn(workflowStepHost())(input);
+  const run = turnStepOn(workflowStepHost());
+  if (input.recover === undefined || input.recover.stopped || input.input?.control !== undefined)
+    return await run(input);
+  return await withConfirmedFailureWrites(
+    input.sessionState.sessionId,
+    input.sessionWritable,
+    (sessionWritable) => run({ ...input, sessionWritable }),
+  );
 }
