@@ -84,7 +84,7 @@ The resolver runs before every model call and tool call. Besides the session and
 
 A scope's `key` says where its skills are stored and must be unique per owner. `label` is how the model and approval cards name who the skills are for. `shared` marks a scope many people use, which the default approval rule treats more carefully; non-shared scopes are also withheld from per-turn prompt and skill projection while another person's message steers the turn. `readOnly` lists and loads skills but refuses changes, and `loadPrefix` keeps the scope's load names apart from other scopes'.
 
-To project only a subset of a scope's live skills on a turn — for example, only shared skills the current caller authored or consented to — pass `filter` on the scope. Lifecycle checks (name uniqueness, limits, `list`, and `read`) still see the scope's full catalog. Pair `filter` with `cacheKey` whenever the projected subset varies by caller or within a turn (such as mid-turn consent), so turn memoization stays keyed apart from storage `key`.
+To project only a subset of a scope's live skills on a turn — for example, only shared skills the current caller authored or consented to — pass `filter` on the scope. `filter` runs after the turn's skill snapshot is memoized, so mid-turn consent changes take effect immediately without reloading storage or pulling newly saved skills into the current turn, while lifecycle checks (name uniqueness, limits, `list`, and `read`) still see the scope's full catalog.
 
 ## Turn it on per session
 

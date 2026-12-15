@@ -479,3 +479,26 @@ test("publishing a draft preserves newer host metadata on the head", async () =>
     externalId: "ext-2",
   });
 });
+
+test("a text-only edit after head retagging preserves the head's tags when there is no pending draft", async () => {
+  const repository = memoryRepository();
+  const skills = new SkillLifecycle({ repository });
+
+  const v1 = await skills.save(
+    alice,
+    { name: "triage", description: ROUTING, markdown: "v1", tags: ["ops"] },
+    { savedBy },
+  );
+  await repository.updateHead(alice, { id: v1.skill.id, tags: ["oncall"] });
+
+  const v2 = await skills.save(
+    alice,
+    { name: "triage", description: ROUTING, markdown: "v2" },
+    { savedBy },
+  );
+  assert.deepEqual(v2.skill.tags, ["oncall"]);
+
+  const published = await skills.publish(alice, "triage", 2);
+  assert.deepEqual(published.skill.tags, ["oncall"]);
+  assert.deepEqual((await repository.getHead(alice, "triage"))?.tags, ["oncall"]);
+});

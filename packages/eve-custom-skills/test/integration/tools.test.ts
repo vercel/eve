@@ -717,7 +717,8 @@ test("when another person steers the turn, personal skills are withheld from pro
   assert.doesNotMatch(String(step2Always?.content), /Be terse\./);
   assert.match(String(step2Always?.content), /Always use bullets\./);
 
-  // Step 3 (same turn): steering clears — personal skills return.
+  // Step 3 (same turn, even across a cold worker): steering clears — personal skills return from memo without re-reading storage.
+  mount({ storage: inMemory() });
   const step3Custom = await resolveCustom(withAuth(base));
   const step3Always = await resolveAlwaysOn(withAuth(alwaysBase));
   assert.deepEqual(Object.keys(step3Custom ?? {}).sort(), ["channel_deploy", "deploy"]);
@@ -740,90 +741,16 @@ test("when another person steers the turn, personal skills are withheld from pro
   );
 });
 
-test("scope.filter and scope.cacheKey support per-caller and mid-turn consent filtering without hiding skills from lifecycle tools", async () => {
-  const storage = inMemory();
-  const accepted = new Set<string>();
-  let consentRevision = 0;
-
-  extension({
-    storage,
-    scopes: (ctx: SkillScopeContext) => {
-      const callerId = ctx.session.auth.current?.principalId ?? "anon";
-      return [
-        {
-          name: "channel",
-          key: "space:slack:T1:C1",
-          cacheKey: `${callerId}:r${consentRevision}`,
-          label: "everyone in this channel",
-          shared: true,
-          loadPrefix: "channel",
-          filter: (skill) =>
-            skill.savedBy.principalId === callerId || accepted.has(`${skill.id}:${skill.version}`),
-        },
-      ];
+test("scope.filter applies per-caller and mid-turn consent on the memoized snapshot without pulling newly saved skills into the current turn", async () => {
+  const inner = inMemory();
+  let reads = 0;
+  const storage: MemoryDocumentBackend = {
+    async read(input) {
+      reads += 1;
+      return inner.read(input);
     },
-  });
-
-  // Alice creates two channel skills (one always-on, one on-demand).
-  const createdOnDemand = await run(
-    create,
-    { ...deploy, scope: "channel" },
-    context({ approvedBy: alice }),
-  );
-  const createdAlways = await run(
-    create,
-    {
-      name: "channel-replies",
-      description: "Reply concisely.",
-      instructions: "Keep replies under 3 bullets.",
-      applicationMode: "always",
-      scope: "channel",
-    },
-    context({ approvedBy: alice }),
-  );
-  assert.equal(createdOnDemand.success, true);
-  assert.equal(createdAlways.success, true);
-
-  const memoFor = createMemoStore();
-  const forCaller = (
-    caller: typeof alice,
-    memo: ReturnType<typeof memoFor>,
-    turnId = "turn-1",
-  ) => ({
-    session: { id: "session-1", auth: { current: caller, initiator: caller } },
-    conversation: inChannel,
-    turn: { id: turnId },
-    memo,
-  });
-
-  // Alice (author) sees both skills.
-  const aliceCustom = await resolveCustom(forCaller(alice, memoFor("alice-custom")));
-  const aliceAlways = await resolveAlwaysOn(forCaller(alice, memoFor("alice-always")));
-  assert.deepEqual(Object.keys(aliceCustom ?? {}), ["channel_deploy"]);
-  assert.match(String(aliceAlways?.content), /Keep replies under 3 bullets\./);
-
-  // Bob hasn't accepted either skill: nothing is projected, yet lifecycle `list` still sees the full catalog.
-  const bobCustomMemo = memoFor("bob-custom");
-  const bobAlwaysMemo = memoFor("bob-always");
-  assert.equal(await resolveCustom(forCaller(bob, bobCustomMemo)), null);
-  assert.equal(await resolveAlwaysOn(forCaller(bob, bobAlwaysMemo)), null);
-  const bobList = await run(list, { scope: "channel" }, context({ caller: bob }));
-  assert.equal(bobList.count, 2);
-
-  // Mid-turn (same turn-1!), Bob accepts the skills and consentRevision bumps cacheKey.
-  accepted.add(`${String(createdOnDemand.id)}:${String(createdOnDemand.version)}`);
-  accepted.add(`${String(createdAlways.id)}:${String(createdAlways.version)}`);
-  consentRevision += 1;
-
-  const bobCustomAfter = await resolveCustom(forCaller(bob, bobCustomMemo));
-  const bobAlwaysAfter = await resolveAlwaysOn(forCaller(bob, bobAlwaysMemo));
-  assert.deepEqual(Object.keys(bobCustomAfter ?? {}), ["channel_deploy"]);
-  assert.match(String(bobAlwaysAfter?.content), /Keep replies under 3 bullets\./);
-});
-
-test("refreshing one scope's cacheKey mid-turn does not invalidate unrelated scopes or pull newly saved skills into the current turn", async () => {
-  const storage = inMemory();
-  let consentRevision = 0;
+    write: inner.write,
+  };
   const accepted = new Set<string>();
 
   const configure = () =>
@@ -841,7 +768,6 @@ test("refreshing one scope's cacheKey mid-turn does not invalidate unrelated sco
           {
             name: "channel",
             key: "space:slack:T1:C1",
-            cacheKey: `${callerId}:r${consentRevision}`,
             label: "everyone in this channel",
             shared: true,
             loadPrefix: "channel",
@@ -854,7 +780,12 @@ test("refreshing one scope's cacheKey mid-turn does not invalidate unrelated sco
     });
   configure();
 
-  const channelSkill = await run(
+  const aliceOnDemand = await run(
+    create,
+    { ...deploy, scope: "channel" },
+    context({ approvedBy: alice }),
+  );
+  const aliceAlways = await run(
     create,
     {
       name: "channel-replies",
@@ -867,43 +798,119 @@ test("refreshing one scope's cacheKey mid-turn does not invalidate unrelated sco
   );
 
   const memoFor = createMemoStore();
-  const alwaysMemo = memoFor("bob-always");
-  const customMemo = memoFor("bob-custom");
-  const bobTurn = (memo: ReturnType<typeof memoFor>, turnId = "turn-1") => ({
-    session: { id: "session-1", auth: { current: bob, initiator: bob } },
+  const forCaller = (
+    caller: typeof alice,
+    memo: ReturnType<typeof memoFor>,
+    turnId = "turn-1",
+  ) => ({
+    session: { id: "session-1", auth: { current: caller, initiator: caller } },
     conversation: inChannel,
     turn: { id: turnId },
     memo,
   });
 
-  // Step 1 (turn-1): Bob has no personal skills and hasn't accepted Alice's channel skill.
-  assert.equal(await resolveAlwaysOn(bobTurn(alwaysMemo)), null);
-  assert.equal(await resolveCustom(bobTurn(customMemo)), null);
+  // Alice (author) sees both channel skills.
+  assert.deepEqual(Object.keys((await resolveCustom(forCaller(alice, memoFor("alice-c")))) ?? {}), [
+    "channel_deploy",
+  ]);
+  assert.match(
+    String((await resolveAlwaysOn(forCaller(alice, memoFor("alice-a"))))?.content),
+    /Keep replies under 3 bullets\./,
+  );
 
-  // Mid-turn: Bob saves a brand-new personal always-on skill AND accepts the channel skill.
+  // Step 1 (turn-1): Bob hasn't accepted Alice's channel skills, yet `list` still sees the full catalog.
+  const bobCustomMemo = memoFor("bob-custom");
+  const bobAlwaysMemo = memoFor("bob-always");
+  assert.equal(await resolveCustom(forCaller(bob, bobCustomMemo)), null);
+  assert.equal(await resolveAlwaysOn(forCaller(bob, bobAlwaysMemo)), null);
+  assert.equal((await run(list, { scope: "channel" }, context({ caller: bob }))).count, 2);
+
+  // Mid-turn: Bob accepts Alice's existing skills AND creates new personal + channel skills in the same turn.
+  accepted.add(`${String(aliceOnDemand.id)}:${String(aliceOnDemand.version)}`);
+  accepted.add(`${String(aliceAlways.id)}:${String(aliceAlways.version)}`);
   await run(
     create,
     {
-      name: "bob-style",
+      name: "bob-personal",
       description: "Speak like a pirate.",
       instructions: "Arr, matey.",
       applicationMode: "always",
     },
     context({ caller: bob }),
   );
-  accepted.add(`${String(channelSkill.id)}:${String(channelSkill.version)}`);
-  consentRevision += 1;
+  await run(
+    create,
+    {
+      name: "bob-channel",
+      description: "Use emojis.",
+      instructions: "Add a rocket emoji.",
+      applicationMode: "always",
+      scope: "channel",
+    },
+    context({ caller: bob, approvedBy: bob }),
+  );
 
-  // Step 2 (same turn-1, even across a cold worker): channel refreshes, personal stays memoized until turn-2.
+  // Step 2 (same turn-1, even across a cold worker): 0 storage reads; Alice's accepted skills activate while neither newly saved skill leaks into turn-1.
   configure();
-  const step2Always = await resolveAlwaysOn(bobTurn(alwaysMemo));
+  reads = 0;
+  const step2Custom = await resolveCustom(forCaller(bob, bobCustomMemo));
+  const step2Always = await resolveAlwaysOn(forCaller(bob, bobAlwaysMemo));
+  assert.equal(reads, 0);
+  assert.deepEqual(Object.keys(step2Custom ?? {}), ["channel_deploy"]);
   assert.match(String(step2Always?.content), /Keep replies under 3 bullets\./);
   assert.doesNotMatch(String(step2Always?.content), /Arr, matey\./);
+  assert.doesNotMatch(String(step2Always?.content), /Add a rocket emoji\./);
 
-  // Turn 2 picks up Bob's new personal skill as promised ("takes effect from the next message").
-  const turn2Always = await resolveAlwaysOn(bobTurn(alwaysMemo, "turn-2"));
+  // Turn 2 picks up both newly saved skills as promised ("takes effect from the next message").
+  const turn2Always = await resolveAlwaysOn(forCaller(bob, bobAlwaysMemo, "turn-2"));
   assert.match(String(turn2Always?.content), /Keep replies under 3 bullets\./);
   assert.match(String(turn2Always?.content), /Arr, matey\./);
+  assert.match(String(turn2Always?.content), /Add a rocket emoji\./);
+});
+
+test("multi-scope snapshots exceeding the aggregate memo budget fall back without exceeding eve's 4 MB cap", async () => {
+  const storage = inMemory();
+  const sixScopes = Array.from({ length: 6 }, (_, index) => ({
+    name: `scope-${index}`,
+    key: `scope:${index}`,
+    label: `scope ${index}`,
+    shared: true,
+    loadPrefix: `s${index}`,
+  }));
+  extension({ storage, scopes: () => sixScopes, approval: { request: () => "allow" } });
+
+  const bigBody = "x".repeat(20_000);
+  for (const scope of sixScopes) {
+    for (let index = 0; index < 36; index += 1) {
+      await run(
+        create,
+        {
+          name: `skill-${index}`,
+          description: ROUTING,
+          instructions: bigBody,
+          applicationMode: "on-demand",
+          scope: scope.name,
+        },
+        context({ approvedBy: alice }),
+      );
+    }
+  }
+
+  let totalMemoBytes = 0;
+  const cappedMemo = async <T>(
+    _key: unknown,
+    fn: (occurrence: unknown) => T | Promise<T>,
+  ): Promise<T> => {
+    const value = await fn({ abortSignal: new AbortController().signal, idempotencyKey: "k" });
+    const bytes = Buffer.byteLength(JSON.stringify(value));
+    totalMemoBytes += bytes;
+    assert.ok(totalMemoBytes <= 4 * 1024 * 1024, `memo exceeded 4 MB: ${totalMemoBytes}`);
+    return value;
+  };
+
+  const loaded = await resolveCustom(dynamicContext({ id: "turn-big" }, cappedMemo));
+  assert.equal(Object.keys(loaded ?? {}).length, 6 * 36);
+  assert.ok(totalMemoBytes < 1024);
 });
 
 test("tools surface normalized tags on create, list, and read while keeping host metadata out of tool output", async () => {

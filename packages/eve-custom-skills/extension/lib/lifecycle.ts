@@ -280,7 +280,12 @@ export class SkillLifecycle {
         latestRecord = records[latestIndex] ?? null;
       }
     }
-    const tags = normalizedTags ?? latestRecord?.tags ?? existing?.tags;
+    const hasPendingDraft = existing !== null && existing.liveVersion !== existing.latestVersion;
+    const tags =
+      normalizedTags ??
+      (hasPendingDraft
+        ? (latestRecord?.tags ?? existing.tags)
+        : (existing?.tags ?? liveRecord?.tags));
     return {
       id: existing?.id ?? null,
       name,

@@ -391,7 +391,6 @@ test("document repository persists optional tags and metadata and ignores epheme
   const skills = new SkillLifecycle({ repository });
   const filteredScope: SkillScope = {
     ...channel,
-    cacheKey: "alice:v1",
     filter: () => true,
   };
   const saved = await skills.save(
@@ -450,9 +449,8 @@ test("document repository persists optional tags and metadata and ignores epheme
   assert.equal(cleared.tags, undefined);
   assert.equal(cleared.metadata, undefined);
 
-  // Ephemeral cacheKey and filter are not persisted into index.json.
+  // Ephemeral filter is not persisted into index.json.
   const [indexed] = (await reader.listScopes?.()) ?? [];
   assert.ok(indexed);
-  assert.equal("cacheKey" in indexed, false);
   assert.equal("filter" in indexed, false);
 });
