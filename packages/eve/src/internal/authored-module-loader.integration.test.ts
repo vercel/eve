@@ -1174,6 +1174,37 @@ export const result = true;
     }
   });
 
+  it.each([
+    [
+      "a missing optional require",
+      'try { module.exports = require("cardinal"); } catch { module.exports = "fallback"; }',
+      "fallback",
+    ],
+    ["a store-only transitive require", 'module.exports = require("store-only");', "installed"],
+  ])("handles %s from CommonJS in an app-local pnpm store", async (_, source, expected) => {
+    const store = "app/node_modules/.pnpm/driver@1.0.0/node_modules";
+    const { appRoot: workspace } = await createApp({
+      name: "app-local-pnpm-store",
+      files: {
+        "app/package.json": JSON.stringify({ type: "module" }),
+        "app/agent/tool.ts": 'export { result } from "workspace-db";',
+        "db/package.json": JSON.stringify({ name: "workspace-db", exports: "./index.ts" }),
+        "db/index.ts": 'import driver from "driver"; export const result = driver;',
+        [`${store}/driver/package.json`]: JSON.stringify({ name: "driver", type: "commonjs" }),
+        [`${store}/driver/index.js`]: source,
+        [`${store}/store-only/index.js`]: 'module.exports = "installed";',
+      },
+    });
+    const app = join(workspace, "app");
+    const db = join(workspace, "db");
+    await symlink(db, join(app, "node_modules", "workspace-db"), "junction");
+    await mkdir(join(db, "node_modules"));
+    await symlink(join(workspace, store, "driver"), join(db, "node_modules", "driver"), "junction");
+
+    const namespace = await loadAuthoredModuleNamespace(join(app, "agent", "tool.ts"));
+    expect(namespace.result).toBe(expected);
+  });
+
   async function createStoreSiblingInstall(input: {
     readonly appRoot: string;
     readonly storeRoot: string;
