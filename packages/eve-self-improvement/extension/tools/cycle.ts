@@ -24,7 +24,7 @@ export default defineTool({
       status: "delegated",
       agent: `${next.prefix}coordinator`,
       instruction:
-        "Delegate to this coordinator to resume the stored experiment. It uses the step tool to enforce every gate. Its final result, not this start receipt, determines the outcome.",
+        "Delegate to this coordinator via eve__tool (find its schema with eve__search if needed) to resume the stored experiment. It uses the step tool to enforce every gate. Its final result, not this start receipt, determines the outcome.",
     };
   },
 });
