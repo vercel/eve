@@ -73,6 +73,21 @@ export function stripDisabledProviderToolOptions(
   return copy;
 }
 
+/** The provider options a step sends: gateway auto caching is added unless the profile marks its own cache breakpoints. */
+export function stepProviderOptions(
+  profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
+  providerOptions: Readonly<Record<string, unknown>> | undefined,
+): Record<string, JsonObject> | undefined {
+  if (profile.gateway && profile.anthropicCache === undefined) {
+    return mergeGatewayAutoCaching(providerOptions, profile.provider) as Record<string, JsonObject>;
+  }
+  if (providerOptions === undefined) return undefined;
+  return (profile.gateway ? omitGatewayAutoCaching(providerOptions) : providerOptions) as Record<
+    string,
+    JsonObject
+  >;
+}
+
 export function prepareStepRequest(input: {
   readonly agentTag?: string;
   readonly auth?: SessionAuthContext | null;
@@ -97,15 +112,9 @@ export function prepareStepRequest(input: {
     providerOptions: input.providerOptions,
     session: input.session,
   });
-  if (profile.gateway && profile.anthropicCache === undefined) {
-    result.providerOptions = mergeGatewayAutoCaching(
-      providerOptions,
-      profile.provider,
-    ) as NonNullable<typeof result.providerOptions>;
-  } else if (providerOptions !== undefined) {
-    result.providerOptions = (
-      profile.gateway ? omitGatewayAutoCaching(providerOptions) : providerOptions
-    ) as NonNullable<typeof result.providerOptions>;
+  const stepOptions = stepProviderOptions(profile, providerOptions);
+  if (stepOptions !== undefined) {
+    result.providerOptions = stepOptions as NonNullable<typeof result.providerOptions>;
   }
 
   return result;
@@ -114,7 +123,7 @@ export function prepareStepRequest(input: {
 export function cacheWaitGuidance(
   profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
   enabled: boolean | undefined,
-  providerOptions: Record<string, JsonObject> | undefined,
+  providerOptions: Readonly<Record<string, unknown>> | undefined,
   tools: object,
 ): string | undefined {
   if (!enabled || !Object.hasOwn(tools, TASK_WAIT_TOOL_NAME)) return undefined;
@@ -122,7 +131,7 @@ export function cacheWaitGuidance(
     profile.anthropicCache?.ttl ??
     (profile.gateway &&
     profile.provider === "anthropic" &&
-    (providerOptions?.gateway?.caching ?? "auto") === "auto"
+    (providerOptions?.gateway as { caching?: unknown } | undefined)?.caching === "auto"
       ? "5m"
       : undefined);
   if (!ttl) return undefined;

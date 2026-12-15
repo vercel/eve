@@ -20,6 +20,7 @@ const direct = (ttl: "5m" | "1h") =>
   ({ anthropicCache: { ttl }, gateway: false, provider: "anthropic" }) as const;
 
 const waitTool = { [TASK_WAIT_TOOL_NAME]: {} };
+const autoCaching = { gateway: { caching: "auto" } };
 
 const marker = (ttl: "5m" | "1h") => ({
   anthropic: { cacheControl: { type: "ephemeral", ...(ttl === "1h" && { ttl }) } },
@@ -29,19 +30,20 @@ const marker = (ttl: "5m" | "1h") => ({
 describe("cache-aware waits", () => {
   it("does not advertise an unsupported, disabled or unknown cache, or a missing wait tool", () => {
     expect(cacheWaitGuidance(other, true, undefined, waitTool)).toBeUndefined();
-    expect(cacheWaitGuidance(gatewayAuto, undefined, undefined, waitTool)).toBeUndefined();
-    expect(cacheWaitGuidance(gatewayAuto, false, undefined, waitTool)).toBeUndefined();
+    expect(cacheWaitGuidance(gatewayAuto, undefined, autoCaching, waitTool)).toBeUndefined();
+    expect(cacheWaitGuidance(gatewayAuto, false, autoCaching, waitTool)).toBeUndefined();
+    expect(cacheWaitGuidance(gatewayAuto, true, undefined, waitTool)).toBeUndefined();
     expect(
       cacheWaitGuidance(gatewayAuto, true, { gateway: { caching: "off" } }, waitTool),
     ).toBeUndefined();
     expect(
-      cacheWaitGuidance({ ...gatewayAuto, provider: "vercel" }, true, undefined, waitTool),
+      cacheWaitGuidance({ ...gatewayAuto, provider: "vercel" }, true, autoCaching, waitTool),
     ).toBeUndefined();
-    expect(cacheWaitGuidance(gatewayAuto, true, undefined, {})).toBeUndefined();
+    expect(cacheWaitGuidance(gatewayAuto, true, autoCaching, {})).toBeUndefined();
   });
   it("keeps the cached instruction prefix and derives a stable wait budget from the model", () => {
     for (const profile of [gatewayAuto, direct("5m"), direct("1h")]) {
-      const waitGuidance = cacheWaitGuidance(profile, true, undefined, waitTool);
+      const waitGuidance = cacheWaitGuidance(profile, true, autoCaching, waitTool);
       expect(waitGuidance).toContain(
         profile.anthropicCache?.ttl === "1h" ? "timeoutSeconds=3000" : "timeoutSeconds=240",
       );

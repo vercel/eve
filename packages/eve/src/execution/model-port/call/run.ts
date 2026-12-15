@@ -156,6 +156,7 @@ import {
   cacheWaitGuidance,
   modelInstructions,
   prepareStepRequest,
+  stepProviderOptions,
   stripDisabledProviderToolOptions,
   type RequestMessages,
   withTrailingUserNote,
@@ -486,7 +487,7 @@ export async function runModelStep(
     cacheWaitGuidance(
       active.profile,
       active.reference.promptCache?.experimentalCacheAwareWaits,
-      providerOptions,
+      stepProviderOptions(active.profile, providerOptions),
       tools,
     );
   const prepare = async (

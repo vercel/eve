@@ -132,6 +132,7 @@ describe("cache-aware waits in compaction calls", () => {
 
   async function compactionCall(input: {
     readonly promptCache: "turn" | undefined;
+    readonly referenceOptions?: Gateway;
     readonly standalone: boolean;
   }) {
     const model = mockModel();
@@ -143,6 +144,7 @@ describe("cache-aware waits in compaction calls", () => {
           contextWindowTokens: 4_000,
           id: model.modelId,
           promptCache: { experimentalCacheAwareWaits: true },
+          ...(input.referenceOptions !== undefined && { providerOptions: input.referenceOptions }),
         },
         thresholdPercent: 1,
       },
@@ -166,11 +168,27 @@ describe("cache-aware waits in compaction calls", () => {
 
   for (const standalone of [false, true]) {
     const where = standalone ? "standalone" : "in-turn";
-    it(`${where}: a call that shares the turn's cache carries the advice with the aware schema`, async () => {
-      expect(sent(await compactionCall({ promptCache: "turn", standalone }))).toEqual(ADVISED);
+    it(`${where}: a call sharing the turn's cache without explicit auto caching sends none and carries no advice`, async () => {
+      const call = await compactionCall({ promptCache: "turn", standalone });
+      expect((call?.providerOptions as Gateway | undefined)?.gateway?.caching).toBeUndefined();
+      expect(sent(call)).toEqual(PLAIN);
+    });
+    it(`${where}: a call sharing the turn's cache with explicit auto caching carries the advice with the aware schema`, async () => {
+      const call = await compactionCall({
+        promptCache: "turn",
+        referenceOptions: { gateway: { caching: "auto" } },
+        standalone,
+      });
+      expect((call?.providerOptions as Gateway | undefined)?.gateway?.caching).toBe("auto");
+      expect(sent(call)).toEqual(ADVISED);
     });
     it(`${where}: a call with caching off carries neither the advice nor the aware schema`, async () => {
-      expect(sent(await compactionCall({ promptCache: undefined, standalone }))).toEqual(PLAIN);
+      const call = await compactionCall({
+        promptCache: undefined,
+        referenceOptions: { gateway: { caching: "auto" } },
+        standalone,
+      });
+      expect(sent(call)).toEqual(PLAIN);
     });
   }
 });
