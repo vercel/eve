@@ -16,6 +16,8 @@ import {
   bundleAuthoredAgentEntryForGeneration,
   bundleAuthoredModuleCode,
   bundleAuthoredModuleForGeneration,
+  bundleAuthoredRuntimeEntriesForGeneration,
+  COMPILED_AGENT_ENTRY_FILE_NAME,
   loadAuthoredModuleNamespace,
 } from "#internal/authored-module-loader.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
@@ -1865,6 +1867,36 @@ export const result = true;
       description: "Legacy tool.",
       execute: expect.any(Function),
     });
+  });
+
+  it("bundles a flat agent with path aliases from its own package", async () => {
+    const { agentRoot, appRoot } = await createAppRoot("eve-flat-agent-", {
+      files: {
+        "instructions.md": "Read notes.",
+        "lib/note.ts": 'export const note = "app note";',
+        "tools/lookup.ts": `import { note } from "@/note";
+export default { description: "Read a note.", execute: () => note };`,
+        "tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "@/*": ["./lib/*"] } } }),
+      },
+    });
+    await rm(agentRoot, { recursive: true });
+    const compiled = await compileAgent({ startPath: appRoot });
+    const { chunks } = await bundleAuthoredRuntimeEntriesForGeneration({
+      agentEntryPath: compiled.paths.agentEntryPath,
+      appRoot,
+      graph: compiled.graph,
+      hostMetadata: compiled.hostMetadata,
+    });
+    for (const [name, code] of Object.entries(chunks)) {
+      await writeFile(join(compiled.paths.compileDirectoryPath, name), code);
+    }
+    const entryPath = join(compiled.paths.compileDirectoryPath, COMPILED_AGENT_ENTRY_FILE_NAME);
+    const entry = (await import(pathToFileURL(entryPath).href)) as {
+      createAgentEntry(data: unknown): BundledAgentEntry;
+    };
+    const graph = await entry.createAgentEntry(createAgentEntryData(compiled)).buildGraph();
+    const tool = graph.root.agent.tools.find((tool) => tool.name === "lookup");
+    expect(await tool?.execute?.({}, {} as never)).toBe("app note");
   });
 
   it("resolves transpiled CommonJS authored modules from the runtime agent entry", async () => {
