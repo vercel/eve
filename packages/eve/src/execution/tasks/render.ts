@@ -2,11 +2,35 @@ import type { AwaitingTask, TaskCancelResult, TaskWaitResult } from "#protocol/t
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { formatDuration } from "#shared/format-duration.js";
+import { defineJsonSchema } from "#tools/schema.js";
 
 export const TASK_WAIT_DESCRIPTION = `Wait silently until a running task produces a <task_result>, a new message arrives, or timeoutSeconds pass (never stops a task). Call sparingly—only when withholding a reply while waiting; otherwise reply now and results still arrive automatically.`;
 
-export const TASK_WAIT_TIMEOUT_DESCRIPTION =
-  "Optional max wait in seconds (default 1800, no upper limit). Omit unless waiting >30m; don't poll with short timeouts.";
+const TASK_WAIT_TIMEOUT_PREFIX = "Optional max wait in seconds (default 1800, no upper limit). ";
+
+export const TASK_WAIT_TIMEOUT_DESCRIPTION = `${TASK_WAIT_TIMEOUT_PREFIX}Omit unless waiting >30m; don't poll with short timeouts.`;
+
+const TASK_WAIT_CACHE_AWARE_TIMEOUT_DESCRIPTION = `${TASK_WAIT_TIMEOUT_PREFIX}Follow the prompt cache guidance; don't poll rapidly.`;
+
+export interface TaskWaitInput {
+  readonly timeoutSeconds?: number;
+}
+
+export function taskWaitInputSchema(cacheAware: boolean) {
+  return defineJsonSchema<TaskWaitInput>({
+    type: "object",
+    properties: {
+      timeoutSeconds: {
+        type: "integer",
+        minimum: 1,
+        description: cacheAware
+          ? TASK_WAIT_CACHE_AWARE_TIMEOUT_DESCRIPTION
+          : TASK_WAIT_TIMEOUT_DESCRIPTION,
+      },
+    },
+    additionalProperties: false,
+  });
+}
 
 export const TASK_CANCEL_DESCRIPTION =
   "Stop a task's current work (any already-finished result still arrives). Ends agent/one-shot tasks; resumable tasks stay callable by taskId.";

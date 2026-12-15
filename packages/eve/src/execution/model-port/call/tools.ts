@@ -10,7 +10,7 @@ import { applyLastToolCacheBreakpoint } from "#execution/model-port/prompt-cache
 import { buildToolSetWithProviderTools } from "#harness/tools.js";
 import type { HarnessTool } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
-import { cacheAwareTaskWaitTool, taskWaitTool } from "#tools/provided/task-wait.js";
+import { taskWaitInputSchema } from "#execution/tasks/render.js";
 import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { toModelSchema } from "#tools/schema.js";
 
@@ -62,10 +62,12 @@ export async function prepareModelTools(input: {
 export function withTaskWaitSchema(tools: ToolSet, cacheAware: boolean): ToolSet {
   const wait = tools[TASK_WAIT_TOOL_NAME];
   if (wait === undefined) return tools;
-  const { inputSchema } = cacheAware ? cacheAwareTaskWaitTool : taskWaitTool;
   return {
     ...tools,
-    [TASK_WAIT_TOOL_NAME]: { ...wait, inputSchema: toModelSchema(inputSchema, "input") },
+    [TASK_WAIT_TOOL_NAME]: {
+      ...wait,
+      inputSchema: toModelSchema(taskWaitInputSchema(cacheAware), "input"),
+    },
   };
 }
 

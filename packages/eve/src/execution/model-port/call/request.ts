@@ -73,7 +73,6 @@ export function stripDisabledProviderToolOptions(
   return copy;
 }
 
-/** The provider options a step sends: gateway auto caching is added unless the profile marks its own cache breakpoints. */
 export function stepProviderOptions(
   profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
   providerOptions: Readonly<Record<string, unknown>> | undefined,
@@ -136,7 +135,7 @@ export function cacheWaitGuidance(
       : undefined);
   if (!ttl) return undefined;
   const budget = ttl === "5m" ? 240 : 3000;
-  return `Prompt cache: unchanged prefixes normally expire ${ttl} after the last matching model request. Hits refresh them; tool activity and child requests do not reliably refresh your history. Allow for generation and tool time. For a large context and a bounded wait likely to cross expiry, consider eve__task_wait timeoutSeconds=${budget} or less, or a similar sleep interval if a check is needed. Each wake costs another model call. Prefer one event-driven wait for unknown or very long jobs. Never shorten a requested delay, poll rapidly, or send progress just to keep the cache warm.`;
+  return `Prompt cache: prefixes expire ${ttl} after the last model request. If a wait may cross expiry, consider eve__task_wait timeoutSeconds=${budget} or less. Each wake costs a model call; prefer one event-driven wait for long jobs. Never shorten a requested delay, poll rapidly, or send progress just to keep it warm.`;
 }
 
 export type InstructionEntry = string | InstructionBlock;
