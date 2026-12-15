@@ -102,7 +102,7 @@ const summaryStream = (): StreamResult =>
     },
   ]);
 
-const finish = (unified: "stop" | "tool-calls", inputTokens = 50): StreamPart => ({
+const finish = (unified: "stop" | "tool-calls" | "length", inputTokens = 50): StreamPart => ({
   finishReason: { raw: undefined, unified },
   type: "finish",
   usage: {
@@ -407,6 +407,43 @@ describe("compaction summary call", () => {
     const usage = sessionUsage(result.session);
     expect(usage.inputTokens).toBeGreaterThan(0);
     expect(usage.outputTokens).toBe(Math.ceil(Buffer.byteLength(results[0]!.text) / 4));
+  });
+
+  it("writes a usable checkpoint when the summary model reasons past the old 8,192-token cap", async () => {
+    const reasoningTokens = 12_000;
+    const model = new MockLanguageModelV4({
+      doStream: async ({ maxOutputTokens = Infinity }) => {
+        const reasoned = Math.min(maxOutputTokens, reasoningTokens);
+        const thinking: StreamPart[] = [
+          { id: "thinking", type: "reasoning-start" },
+          { delta: "x".repeat(reasoned * 4), id: "thinking", type: "reasoning-delta" },
+          { id: "thinking", type: "reasoning-end" },
+        ];
+        return streamOf([
+          { type: "stream-start", warnings: [] },
+          ...thinking,
+          ...(maxOutputTokens <= reasoningTokens
+            ? [finish("length")]
+            : [
+                { id: "summary", type: "text-start" } as const,
+                {
+                  delta: "Alice asked for the quarterly report.",
+                  id: "summary",
+                  type: "text-delta",
+                } as const,
+                { id: "summary", type: "text-end" } as const,
+                finish("stop"),
+              ]),
+        ]);
+      },
+    });
+
+    const result = await compactWith(model, async () => {}, defaultCompaction());
+
+    expect(model.doStreamCalls).toHaveLength(1);
+    expect(result.session.history).toContainEqual(
+      checkpointOf("Alice asked for the quarterly report.")[0],
+    );
   });
 
   it("keeps the turn model's reasoning setting on a summary call", async () => {
@@ -925,7 +962,7 @@ describe("compaction summary call", () => {
     expect(JSON.stringify(result.session.history)).not.toContain("context.compaction");
     expect(model.doStreamCalls).toHaveLength(3);
     expect(JSON.stringify(model.doStreamCalls[2]!.prompt)).toContain(
-      "Your reply had no summary text.",
+      "Your summary was empty or cut off",
     );
     expect(sessionUsage(result.session)).toMatchObject({ inputTokens: 360 });
   });

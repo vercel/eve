@@ -38,19 +38,17 @@ function emptySummaryError(finishReason: string): Error {
   const stopped = `The compaction model returned an empty summary (finish reason: ${finishReason}).`;
   return new Error(
     finishReason === "length"
-      ? `${stopped} It used its whole output token budget before writing any text, usually on reasoning. Lower the compaction model's reasoning effort, or use a model with more room for output.`
+      ? `${stopped} It spent its whole output budget on reasoning. Lower the compaction model's reasoning effort.`
       : stopped,
   );
 }
 
-function summaryFeedback(finishReason: string, limit: number): StoredHistoryMessage {
-  const content =
-    finishReason === "text-limit"
-      ? `Your summary passed the ${limit}-token limit and was cut off. Write the handoff summary again, under ${limit} tokens.`
-      : finishReason === "length"
-        ? `You ran out of output tokens before finishing the summary, usually from long reasoning. Think briefly, then write the handoff summary, under ${limit} tokens.`
-        : `Your reply had no summary text. Write the handoff summary now, as plain text under ${limit} tokens.`;
-  return { content, kind: "context.compaction", role: "user" } as StoredHistoryMessage;
+function summaryFeedback(limit: number): StoredHistoryMessage {
+  return {
+    content: `Your summary was empty or cut off. Write the handoff summary again, as plain text under ${limit} tokens, with little reasoning.`,
+    kind: "context.compaction",
+    role: "user",
+  } as StoredHistoryMessage;
 }
 
 function defaultSummaryTokens(threshold: number, window: number | undefined): number {
@@ -107,9 +105,7 @@ export function textCompaction(
     throw new Error(`"placement" must be "top" or "bottom", not ${JSON.stringify(placement)}.`);
   }
   if (options.maxSummaryTokens !== undefined && !(options.maxSummaryTokens >= 1)) {
-    throw new Error(
-      `maxSummaryTokens is the most tokens a summary may take, at least 1, and ${options.maxSummaryTokens} is not.`,
-    );
+    throw new Error(`"maxSummaryTokens" must be at least 1, not ${options.maxSummaryTokens}.`);
   }
 
   const compactWithin = async (
@@ -151,12 +147,11 @@ export function textCompaction(
       },
       async (prompt) => {
         const request = prompt.messages as StoredHistoryMessage[];
-        let retryAfter: string | undefined;
+        let retry = false;
         for (let attempt = 1; ; attempt += 1) {
           const { finishReason, text } = await ctx.call({
             maxTextTokens: limit,
-            messages:
-              retryAfter === undefined ? request : [...request, summaryFeedback(retryAfter, limit)],
+            messages: retry ? [...request, summaryFeedback(limit)] : request,
             model: options.model,
             system: system(prompt),
           });
@@ -164,15 +159,12 @@ export function textCompaction(
           if (!empty && finishReason !== "text-limit" && finishReason !== "length") return text;
           if (attempt === SUMMARY_ATTEMPTS) {
             if (empty) throw emptySummaryError(finishReason);
-            log.warn(
-              `The summary was still cut off (finish reason: ${finishReason}), so eve keeps it as it is.`,
-              {
-                sessionId: ctx.session.id,
-              },
-            );
+            log.warn(`The summary stayed cut off (${finishReason}), so eve keeps it.`, {
+              sessionId: ctx.session.id,
+            });
             return text;
           }
-          retryAfter = finishReason;
+          retry = true;
         }
       },
       forced,

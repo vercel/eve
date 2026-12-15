@@ -286,11 +286,9 @@ export async function createDirectModelCaller(
           { ...(reasoning !== undefined && { reasoning }) },
           {
             abortSignal:
-              textLimit === undefined
-                ? config.abortSignal
-                : config.abortSignal === undefined
-                  ? overBudget.signal
-                  : AbortSignal.any([config.abortSignal, overBudget.signal]),
+              config.abortSignal === undefined
+                ? overBudget.signal
+                : AbortSignal.any([config.abortSignal, overBudget.signal]),
             headers: activeHeaders,
             ...(maxOutputTokens !== undefined && { maxOutputTokens }),
             messages,
