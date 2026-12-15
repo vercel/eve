@@ -6,6 +6,7 @@ import {
   type CoreActorRuntime,
 } from "#embed/core-subagents.js";
 import { storedProjection } from "#harness/session-machine/view.js";
+import { compiledAgentActorBindings } from "./session-agent-actor.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import {
   createActorLineStore,
@@ -110,7 +111,7 @@ function wrapEncrypted(
   return storage;
 }
 
-function buildActorRuntime(
+async function buildActorRuntime(
   agentInput: RuntimeAgentInput,
   storage: SessionStorage,
   lines: ActorLineStore,
@@ -118,15 +119,15 @@ function buildActorRuntime(
   options: StorageStrategyOptions,
   liveness?: OwnerLivenessHandle,
   agentKey?: string,
-): CoreActorRuntime {
+): Promise<CoreActorRuntime> {
   const loaded = getLoadedAgentInternals(agentInput);
   if (loaded !== undefined) {
+    const bindings = await compiledAgentActorBindings(loaded.sessionAgent, init.hostPorts);
     const fenced = createFencedActorRuntime({
-      agent: loaded.sessionAgent,
+      ...bindings,
       capabilities: init.capabilities,
       ...(init.channelHost !== undefined && { channelHost: init.channelHost }),
       handoverReserveMs: options.handoverReserveMs,
-      hostPorts: init.hostPorts,
       isOwnerAlive: liveness?.isOwnerAlive,
       leaseMs: options.leaseMs,
       lines,
@@ -137,7 +138,6 @@ function buildActorRuntime(
       resolveModel: composeModelResolver(loaded.resolveModel, init.resolveModel),
       shutdownSignal: options.shutdownSignal,
       storage,
-      tools: new Map(),
     });
     return withSubagentTasks(fenced, {
       now: init.now,

@@ -17,6 +17,7 @@ import { eveGlobal } from "#shared/eve-global.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";
 import { REACTIONS_STATE_KEY, type Continuation, type SessionEndRequest } from "./continuation.js";
 import { sessionFrameOf } from "./frame.js";
+import { sessionHarness } from "#definitions/agent.js";
 import {
   chooseModel,
   DefinitionFailedError,
@@ -27,7 +28,6 @@ import {
   invalidateHarnessCaches,
   liveSessionKeyOf,
   recordBlockingFailure,
-  sessionHarness,
   touchLiveSession,
   type CommitInput,
   type Effect,
@@ -442,9 +442,13 @@ export function cachedSlot(
   return pending;
 }
 
-export async function runEffects(ctx: ContextContainer, input: RunEffectsInput): Promise<void> {
+export async function runEffects(
+  ctx: ContextContainer,
+  input: RunEffectsInput,
+  resolvedStack?: HarnessStack,
+): Promise<void> {
   if (input.written.length === 0) return;
-  const stack = await sessionHarness(ctx);
+  const stack = resolvedStack ?? (await sessionHarness(ctx));
   writeDefinitionsState(
     ctx,
     bindOpeningCancel(withLatest(readDefinitionsState(ctx), input.written), input.written),
@@ -512,9 +516,9 @@ export async function restoreStack(
   await draft.system();
 }
 
-export async function installStack(ctx: ContextContainer): Promise<void> {
-  const stack = await sessionHarness(ctx);
-  for (const install of new Set([...stack.layers].reverse().map((l) => l.install)))
+export async function installStack(ctx: ContextContainer, stack?: HarnessStack): Promise<void> {
+  const active = stack ?? (await sessionHarness(ctx));
+  for (const install of new Set([...active.layers].reverse().map((l) => l.install)))
     await install?.(ctx);
 }
 

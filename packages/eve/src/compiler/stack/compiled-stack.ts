@@ -40,7 +40,7 @@ import {
 } from "#definitions/harness/stack.js";
 import { instructionsLayer, workspaceLayer } from "./instructions.js";
 import { skillsLayer } from "./skills.js";
-import { authoredStaticToolsLayer, staticToolsLayer } from "./tools.js";
+import { staticToolsLayer } from "./tools.js";
 
 export async function resolveEveDynamicModel(
   result: PublicAgentDynamicModelResult,
@@ -278,7 +278,7 @@ export function buildAgentStack(contents: AgentLayers): HarnessStack {
       ...[...contents.tools].reverse(),
       ...[...files.memory].reverse(),
       ...[...files.dynamicSubagents].reverse(),
-      harness.naked ? authoredStaticToolsLayer : staticToolsLayer,
+      staticToolsLayer,
       ...[...contents.connections].reverse(),
       ...[...contents.instructions].reverse(),
       instructionsLayer,

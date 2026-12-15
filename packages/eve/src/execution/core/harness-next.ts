@@ -7,7 +7,6 @@ import {
   modelSnapshotOf,
   once,
   runOnion,
-  sessionHarness,
   stepCatalog,
   stepDraft,
 } from "#definitions/harness/stack.js";
@@ -85,7 +84,7 @@ export async function runNextStage(
   store: SessionStore,
   input: RunNextInput,
 ): Promise<StepResult> {
-  const stack = await sessionHarness(runtime.ctx);
+  const stack = runtime.config.harness;
   const nextLayers = hasStage(stack, "next")
     ? stack.layers.flatMap((layer, index) => {
         const fn = layer.definition?.next;

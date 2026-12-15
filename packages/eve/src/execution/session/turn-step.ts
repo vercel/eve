@@ -122,6 +122,7 @@ import { getAdapterKind } from "#channel/adapter.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 import { eventsOf } from "#harness/publication.js";
 import { createTurnEventHandler } from "#execution/session/turn-event-handler.js";
+import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import {
   forgetSessionLive,
   installStack as installDefinitions,
@@ -724,6 +725,7 @@ async function runSessionStepBody(
       nodeId: bundle.nodeId,
     });
     const typedAnswers = !hasDelegatedSessionContext(input.serializedContext);
+    const harness = withCompiledStaticTools(await agent.harness(), nodeTools);
 
     const runHarnessStep = async (
       lifecycleSession: HarnessSession,
@@ -744,11 +746,17 @@ async function runSessionStepBody(
         continuations: defaultContinuationDrivers(),
         controlDelivery: input.input?.controlDelivery,
         ctx,
+        defaultSettings: {
+          compactionModel: agent.settings.compaction?.model,
+          reasoning: agent.settings.reasoning,
+          thresholdPercent: agent.settings.compaction?.thresholdPercent,
+        },
         deferCallerSteeredClear,
         eagerToolExecution: agent.settings.eagerToolExecution === true,
         environment: process.env.NODE_ENV ?? "unknown",
         eveVersion: resolveInstalledPackageInfo().version,
         handleEvent,
+        harness,
         instrumentation: instrumentation?.prepareExecution(),
         resolveModel,
         runtimeIdentity,
@@ -759,7 +767,6 @@ async function runSessionStepBody(
         },
         signInCompletions,
         steeringSignal: input.steeringSignal,
-        tools: nodeTools,
         typedAnswers,
       });
       return await step(lifecycleSession, stepInput);

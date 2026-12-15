@@ -57,11 +57,9 @@ describe("FencedActor with node:sqlite persistence", () => {
       const storage1 = createSqliteStorage(dbPath);
       const core1 = makeAgent();
       const actor1 = createFencedActorRuntime({
-        agent: core1.agent,
+        ...core1,
         capabilities: { requestInput: true },
-        resolveModel: core1.resolveModel,
         storage: storage1,
-        tools: core1.tools,
       });
 
       const first = await actor1.deliver("sess-sqlite-1", { message: "Record visit" });
@@ -72,11 +70,9 @@ describe("FencedActor with node:sqlite persistence", () => {
       const storage2 = createSqliteStorage(dbPath);
       const core2 = makeAgent();
       const actor2 = createFencedActorRuntime({
-        agent: core2.agent,
+        ...core2,
         capabilities: { requestInput: true },
-        resolveModel: core2.resolveModel,
         storage: storage2,
-        tools: core2.tools,
       });
 
       const second = await actor2.deliver("sess-sqlite-1", {

@@ -5,9 +5,9 @@ import type { ContinuationDriver } from "#execution/core/continuation-driver.js"
 import type { HostPorts } from "#context/core-host.js";
 import { createActorSliceDriver, type ActorSliceCommit } from "#hosts/fenced/actor-slice-driver.js";
 import { createActorPublisher } from "#hosts/fenced/actor-publisher.js";
+import type { HarnessStack } from "#definitions/harness/stack.js";
 import type {
   HarnessStepInput,
-  HarnessToolMap,
   KernelConfig,
   SessionPublication,
   SettledTurn,
@@ -18,7 +18,7 @@ import { storedProjection } from "#harness/session-machine/view.js";
 import { encodeLineBytes } from "#protocol/session-events/envelope.js";
 import { linesOf } from "#protocol/session-lines.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { SessionUsageLimit } from "#shared/agent-definition.js";
 import { bytesToBase64 } from "#shared/bytes.js";
 import {
   activeChannelKeyOf,
@@ -90,9 +90,13 @@ const log = createLogger("execution.fenced-actor");
 
 export interface FencedActorConfig {
   readonly storage: SessionStorage;
-  readonly agent: SessionAgent;
+  readonly harness: HarnessStack;
+  readonly actorName?: string;
+  readonly cacheScope?: string;
+  readonly defaultSettings?: KernelConfig["defaultSettings"];
+  readonly eagerToolExecution?: boolean;
   readonly resolveModel: KernelConfig["resolveModel"];
-  readonly tools: HarnessToolMap;
+  readonly sessionUsageLimit?: SessionUsageLimit;
   readonly continuations?: readonly ContinuationDriver[];
   readonly externalUsage?: KernelConfig["externalUsage"];
   readonly hostPorts?: HostPorts;
@@ -176,6 +180,7 @@ interface Claim {
 }
 
 export function createFencedActorRuntime(config: FencedActorConfig): FencedActorRuntime {
+  const actorName = config.actorName;
   const leaseMs = config.leaseMs ?? DEFAULT_LEASE_MS;
   const handoverReserveMs = config.handoverReserveMs ?? 5_000;
   const maxStepsPerTurn = config.maxStepsPerTurn ?? DEFAULT_MAX_STEPS_PER_TURN;
@@ -210,18 +215,18 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
   const assertOwnedActor = (sessionId: string, existing: SessionRecord | undefined) => {
     if (
       existing?.actorName !== undefined &&
-      config.agent.name !== undefined &&
-      existing.actorName !== config.agent.name
+      actorName !== undefined &&
+      existing.actorName !== actorName
     ) {
       throw new Error(
-        `Session "${sessionId}" belongs to actor "${existing.actorName}", not "${config.agent.name}".`,
+        `Session "${sessionId}" belongs to actor "${existing.actorName}", not "${actorName}".`,
       );
     }
   };
 
   const initialRecord = (sessionId: string, ts: number) =>
     createInitialSessionRecord(sessionId, ts, {
-      actorName: config.agent.name,
+      actorName,
       rootSessionId: config.rootSessionIdOf?.(sessionId),
     });
 

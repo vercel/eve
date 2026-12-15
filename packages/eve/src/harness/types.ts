@@ -268,9 +268,11 @@ export interface KernelConfig {
     store: import("#execution/core/step-session.js").SessionStore,
   ) => Promise<StepResult>;
   readonly controlDelivery?: ControlDelivery;
+  readonly defaultSettings?: import("#execution/core/effective-agent-config.js").AgentSettings;
   readonly deferCallerSteeredClear?: boolean;
   readonly eagerToolExecution?: boolean;
   readonly handleEvent?: HandleEventFn;
+  readonly harness: import("#definitions/harness/stack.js").HarnessStack;
   readonly hostPorts?: import("#context/core-host.js").HostPorts;
   readonly instrumentation?: SessionInstrumentation;
   readonly setAttributes?: (attributes: Record<string, EveAttributeValue>) => Promise<void>;
@@ -278,5 +280,4 @@ export interface KernelConfig {
   readonly typedAnswers?: boolean;
   readonly resolveModel: (reference: RuntimeModelReference) => Promise<RuntimeModel>;
   readonly runtimeIdentity?: RuntimeIdentity;
-  readonly tools: HarnessToolMap;
 }

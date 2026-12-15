@@ -21,7 +21,6 @@ import { recordLateSpend } from "#harness/session-machine/runs.js";
 import { receive } from "#harness/session-machine/transitions.js";
 import type { HarnessSession, HarnessStepInput, SessionPublication } from "#harness/types.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
 
 const ALICE = {
@@ -52,7 +51,6 @@ async function createIntakeHarness(options: {
     model: "openai/gpt-5.4",
   });
   ctx.set(SessionIdKey, "sess-intake");
-  ctx.set(SessionAgentKey, core.agent);
   ctx.set(AuthKey, options.responder ?? ALICE);
   ctx.set(SessionKey, {
     auth: { current: options.responder ?? ALICE, initiator: options.requester ?? ALICE },
@@ -119,11 +117,11 @@ async function createIntakeHarness(options: {
     config: {
       capabilities: { requestInput: false },
       ctx,
+      harness: core.harness,
       resolveModel: core.resolveModel,
       ...(options.sessionUsageLimit !== undefined && {
         sessionUsageLimit: options.sessionUsageLimit,
       }),
-      tools: core.tools,
       typedAnswers: options.typedAnswers,
     },
     ctx,

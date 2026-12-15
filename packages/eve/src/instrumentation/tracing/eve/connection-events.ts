@@ -17,7 +17,7 @@ import { SessionIdKey } from "#context/keys.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
 import { createLogger, logError } from "#context/logging.js";
-import { sessionAgent } from "#definitions/agent.js";
+import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { resolveTracePolicy } from "#shared/trace-policy.js";
 import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import { markAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
@@ -209,7 +209,7 @@ export function sideSpanHost(
     saved?.decision ??
     resolveTracePolicy(settings.tracePolicy, {
       ...session.conversation,
-      agentName: sessionAgent(ctx).name ?? "eve",
+      agentName: ctx.get(SessionAgentKey)?.name ?? "eve",
     });
   const active = activeTraceOperation();
   const reference = requestTraceContext ?? active?.reference ?? saved?.context;

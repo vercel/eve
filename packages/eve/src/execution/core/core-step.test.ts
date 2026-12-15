@@ -1,23 +1,28 @@
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
+import { contextStorage } from "#context/container.js";
+import { stackOf } from "#definitions/harness/stack.js";
 import { createCoreAgent } from "#embed/core-agent.js";
+import { createCoreSession } from "#embed/core-session.js";
 import { attachClientContext } from "#shared/client-context.js";
 import {
   AnswerRespondersKey,
   runCoreStep,
   stripResponderSteerInput,
 } from "#execution/core/core-step.js";
+import { defaultEveHarness } from "#execution/core/default-harness.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import { storedProjection } from "#harness/session-machine/view.js";
+import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { defineTool } from "#tools/definition.js";
 
 describe("runCoreStep", () => {
-  it("runs a multi-step turn with approval pause, context serialization, and defineState persistence", async () => {
+  it("runs a multi-step turn with provideTools approval pause, context serialization, and defineState persistence", async () => {
     const counter = defineState<number>("core-step-counter", () => 0);
     let deployRuns = 0;
     const { model } = createScriptedModel([
@@ -28,23 +33,23 @@ describe("runCoreStep", () => {
     const core = createCoreAgent({
       harness: defineHarness({
         instructions: async (_ctx, below) => [...(await below()), `count=${counter.get()}`],
+        provideTools: {
+          deploy: defineTool({
+            approval: () => "user-approval",
+            description: "Deploy target.",
+            execute: async ({ target }) => {
+              deployRuns += 1;
+              counter.update((n) => n + 1);
+              return { deployed: target, count: counter.get() };
+            },
+            inputSchema: z.object({ target: z.string() }),
+          }),
+        },
       }),
       instructions: "Deploy helper.",
       model,
       modelContextWindowTokens: 128_000,
       name: "core-deploy",
-      tools: {
-        deploy: defineTool({
-          approval: () => "user-approval",
-          description: "Deploy target.",
-          execute: async ({ target }) => {
-            deployRuns += 1;
-            counter.update((n) => n + 1);
-            return { deployed: target, count: counter.get() };
-          },
-          inputSchema: z.object({ target: z.string() }),
-        }),
-      },
     });
 
     const initialSession: HarnessSession = {
@@ -55,12 +60,12 @@ describe("runCoreStep", () => {
     };
 
     const first = await runCoreStep({
-      agent: core.agent,
+      cacheScope: core.cacheScope,
       capabilities: { requestInput: true },
+      harness: core.harness,
       input: { message: "Deploy prod" },
       resolveModel: core.resolveModel,
       session: initialSession,
-      tools: core.tools,
     });
 
     expect(first.outcome).toEqual({ kind: "waiting", hold: { kind: "request" } });
@@ -70,8 +75,9 @@ describe("runCoreStep", () => {
     const interactionId = open[0]!.interactionId;
 
     const second = await runCoreStep({
-      agent: core.agent,
+      cacheScope: core.cacheScope,
       capabilities: { requestInput: true },
+      harness: core.harness,
       input: {
         answers: [
           {
@@ -86,7 +92,6 @@ describe("runCoreStep", () => {
       resolveModel: core.resolveModel,
       serializedContext: first.serializedContext,
       session: first.session,
-      tools: core.tools,
     });
 
     expect(deployRuns).toBe(1);
@@ -122,7 +127,9 @@ describe("runCoreStep", () => {
       },
     });
     const first = await runCoreStep({
-      ...core,
+      cacheScope: core.cacheScope,
+      harness: core.harness,
+      resolveModel: core.resolveModel,
       session: { compaction: {}, continuationToken: "s", history: [], sessionId: "s" },
       input: { auth: alice, message: "Start" },
     });
@@ -130,7 +137,9 @@ describe("runCoreStep", () => {
       .interactionId;
     const respond = (prior: typeof first, auth: typeof alice) =>
       runCoreStep({
-        ...core,
+        cacheScope: core.cacheScope,
+        harness: core.harness,
+        resolveModel: core.resolveModel,
         session: prior.session,
         serializedContext: prior.serializedContext,
         input: attachClientContext(
@@ -160,6 +169,119 @@ describe("runCoreStep", () => {
     const prompt = JSON.stringify(scripted.calls.at(-1)?.prompt);
     expect(prompt).toContain("note from alice");
     expect(prompt).not.toMatch(/note from bob|foreign (client )?context/);
+  });
+
+  it("runs text and tool turns from a minimal defineHarness stack without SessionAgent or agentTools", async () => {
+    const resolvedModelIds: string[] = [];
+    let sawSessionAgent: unknown = "unset";
+    const scripted = createScriptedModel([
+      "Hello without SessionAgent.",
+      { toolCall: { id: "add-1", input: { a: 19, b: 23 }, name: "add" } },
+      "Sum is 42.",
+    ]);
+    const harness = stackOf([
+      {
+        harness: defineHarness({
+          instructions: () => ["Answer tersely."],
+          model: () => "demo/scripted",
+          provideTools: {
+            add: defineTool({
+              description: "Add two numbers.",
+              execute: async ({ a, b }) => {
+                sawSessionAgent = contextStorage.getStore()?.get(SessionAgentKey);
+                return { sum: a + b };
+              },
+              inputSchema: z.object({ a: z.number(), b: z.number() }),
+            }),
+          },
+        }),
+        label: "minimal",
+      },
+      { harness: defaultEveHarness, implicit: true, label: "eve" },
+    ]);
+    const resolveModel = async (reference: { readonly id: string }) => {
+      resolvedModelIds.push(reference.id);
+      return scripted.model;
+    };
+
+    const initialSession: HarnessSession = {
+      compaction: {},
+      continuationToken: "harness:minimal",
+      history: [],
+      sessionId: "harness-minimal-session",
+    };
+
+    const textTurn = await runCoreStep({
+      cacheScope: "minimal",
+      harness,
+      input: { message: "Say hi" },
+      resolveModel,
+      session: initialSession,
+    });
+    expect(textTurn.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Hello without SessionAgent." },
+    });
+    expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain("Answer tersely.");
+
+    const toolTurn = await runCoreStep({
+      cacheScope: "minimal",
+      harness,
+      input: { message: "Add 19 and 23" },
+      resolveModel,
+      serializedContext: textTurn.serializedContext,
+      session: textTurn.session,
+    });
+    expect(toolTurn.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Sum is 42." },
+    });
+    expect(sawSessionAgent).toBeUndefined();
+    expect(resolvedModelIds).toEqual(["demo/scripted", "demo/scripted", "demo/scripted"]);
+    expect(JSON.stringify(scripted.calls[2]?.prompt)).toContain("42");
+  });
+
+  it("preserves configured reasoning across a call-stage model switch in createCoreSession", async () => {
+    const fallback = createScriptedModel(["Fallback reply.", "Explicit override reply."]);
+    const observed: { readonly modelId: string; readonly reasoning: unknown }[] = [];
+    let explicitOverride: "low" | undefined;
+    const innerObserver = defineHarness({
+      call: async (callCtx, below) => {
+        observed.push({ modelId: callCtx.model.id, reasoning: callCtx.request.reasoning });
+        return await below();
+      },
+    });
+    const outerSwitch = defineHarness({
+      call: async (_callCtx, below) =>
+        await below({
+          model: "demo/fallback",
+          ...(explicitOverride !== undefined && { reasoning: explicitOverride }),
+        }),
+    });
+    const session = createCoreSession({
+      agent: {
+        harness: defineHarness({ use: [outerSwitch, innerObserver] }),
+        model: "demo/primary",
+        name: "core-session-fallback-reasoning",
+        reasoning: "high",
+        resolveModel: async () => fallback.model,
+      },
+    });
+
+    const first = await session.send("Use fallback with default reasoning");
+    expect(first.status).toBe("idle");
+    expect(first.settledTurn).toEqual({ output: "Fallback reply." });
+
+    explicitOverride = "low";
+    const second = await session.send("Use fallback with explicit override");
+    expect(second.status).toBe("idle");
+    expect(second.settledTurn).toEqual({ output: "Explicit override reply." });
+
+    expect(observed).toEqual([
+      { modelId: "demo/fallback", reasoning: "high" },
+      { modelId: "demo/fallback", reasoning: "low" },
+    ]);
+    session.close();
   });
 });
 

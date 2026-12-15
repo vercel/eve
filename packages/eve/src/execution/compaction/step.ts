@@ -21,7 +21,6 @@ import {
   modelSnapshotOf,
   once,
   runOnion,
-  sessionHarness,
   stepDraft,
   takeBlockingFailure,
 } from "#definitions/harness/stack.js";
@@ -195,7 +194,7 @@ export async function decideHistory(
   let responseModelId: string | undefined;
   let runOpen = false;
   const turnModel = once(input.turnModel);
-  const stack = await sessionHarness(runtime.ctx);
+  const stack = runtime.config.harness;
   if (!hasStage(stack, "compact")) {
     if (input.overflow === true) {
       throw new CompactionOverLimitError(

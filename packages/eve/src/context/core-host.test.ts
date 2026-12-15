@@ -115,7 +115,8 @@ describe("scoped HostPorts isolation", () => {
         sessionId: `sess-${id}`,
       };
       return runCoreStep({
-        agent: core.agent,
+        cacheScope: core.cacheScope,
+        harness: core.harness,
         hostPorts: {
           attachments: {
             hydrateSandboxAttachments: async (messages) => {
@@ -135,7 +136,6 @@ describe("scoped HostPorts isolation", () => {
         input: { message: "hi" },
         resolveModel: core.resolveModel,
         session,
-        tools: core.tools,
       });
     };
 

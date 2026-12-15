@@ -3,6 +3,7 @@ import { z } from "#compiled/zod/index.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
+import { EMPTY_STACK } from "#definitions/harness/stack.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { resolveCoreHost } from "#context/core-host.js";
 import { createTask, readTaskTable, writeTaskTable } from "#execution/core/background-tasks.js";
@@ -19,7 +20,6 @@ import { storedProjection, turnPosition } from "#harness/session-machine/view.js
 import type { HarnessSession } from "#harness/types.js";
 import { withPublished } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -54,16 +54,15 @@ function setupHarnessTurn(
     harness === undefined
       ? undefined
       : createCoreAgent({ harness, model: "openai/gpt-5.4", tools: options.tools });
-  if (core !== undefined) ctx.set(SessionAgentKey, core.agent);
   enterSessionProjection(ctx, current.state);
 
   const runtime: StepRuntime = {
     config: {
       ctx,
+      harness: core?.harness ?? EMPTY_STACK,
       resolveModel: async () => {
         throw new Error("unused");
       },
-      tools: core?.tools ?? new Map(),
     },
     consumeDeferCallerSteeredClear: () => false,
     ctx,
