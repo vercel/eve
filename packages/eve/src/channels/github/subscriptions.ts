@@ -14,7 +14,8 @@ import {
 } from "#channels/github/inbound.js";
 import { z } from "zod";
 import { GITHUB_WEBHOOK_SCOPES, type GitHubWebhookScope } from "#channels/github/webhook-scopes.js";
-import { withoutPullRequestNumber } from "#channels/github/status-pulls.js";
+import { resolveStatusPulls, statusGroup } from "#channels/github/status-pulls.js";
+import { SCOPE_RESOLUTION, type ResolvableChannelEvent } from "#shared/channel-subscriptions.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type {
@@ -81,7 +82,11 @@ function scopeDescription(scope: GitHubWebhookScope): string {
 
 export function githubEventDefinitions(
   only?: readonly string[],
-): readonly ChannelEventDefinition[] {
+  request: {
+    readonly api?: GitHubApiOptions;
+    readonly credentials?: GitHubChannelCredentials;
+  } = {},
+): readonly ResolvableChannelEvent[] {
   const names =
     only === undefined
       ? GITHUB_EVENTS
@@ -102,7 +107,15 @@ export function githubEventDefinitions(
       name,
       description: `The GitHub \`${event}\` webhook${action === undefined ? "" : ` with action \`${action}\``}. ${scopeDescription(scope)}`,
       inputSchema: inputSchema(scope),
-      ...(scope.commitHead && { matchScope: withoutPullRequestNumber }),
+      ...(scope.commitHead && {
+        [SCOPE_RESOLUTION]: {
+          group: statusGroup,
+          async resolve(data: JsonObject) {
+            const scopes = await resolveStatusPulls(request, data);
+            return { scopes, data: { ...data, numbers: scopes.map((scope) => scope.number) } };
+          },
+        },
+      }),
     };
   });
 }
@@ -244,10 +257,22 @@ export async function emitGitHubWebhook(input: {
   readonly emit: EmitChannelEventFn;
 }): Promise<void> {
   const header = input.headers.get("x-github-event")?.trim();
-  if (header && !input.declaredEvents.some((declared) => declared.name.split(".")[0] === header))
+  const watchesStatuses = input.declaredEvents.some((event) => event.name === "status");
+  if (
+    header &&
+    !(header === "pull_request" && watchesStatuses) &&
+    !input.declaredEvents.some((declared) => declared.name.split(".")[0] === header)
+  )
     return;
   const occurrence = parseGitHubWebhookOccurrence(input);
   if (occurrence === null) return;
+  if (watchesStatuses && occurrence.name === "pull_request.closed") {
+    const payload = occurrence.data.payload;
+    const pull = isObject(payload) ? payload.pull_request : undefined;
+    const scope = occurrence.scopes.find((scope) => scope.number !== undefined);
+    if (scope && isObject(pull) && pull.merged === true)
+      await input.emit("status", scope, { id: occurrence.id, data: { merged: true } });
+  }
   if (!input.declaredEvents.some((declared) => declared.name === occurrence.name)) return;
   if (occurrence.authored && (await isOwnApp(occurrence, input.appSlug))) return;
   const scopes = input.requireRepo

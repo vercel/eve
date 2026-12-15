@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { SubscriptionRetryError } from "#shared/channel-subscriptions.js";
+import { SCOPE_RESOLUTION, SubscriptionRetryError } from "#shared/channel-subscriptions.js";
 import { RetryableError } from "#hosts/workflow/retryable-error.js";
 
 import type { SessionAuthContext } from "#channel/types.js";
@@ -221,12 +221,17 @@ it("runs onEvent inside the subscriber's context", async () => {
   expect(seen).toEqual(subscriberAuth);
 });
 
-it("schedules a durable retry for a throttled delivery without sending a message", async () => {
+it("retries a throttled shared scope lookup without dispatching a subscriber", async () => {
   const retryAfter = new Date(Date.now() + 90_000);
-  useSubscriptions(() => {
-    throw new SubscriptionRetryError("Throttled", retryAfter);
+  const resolve = vi.fn().mockRejectedValue(new SubscriptionRetryError("Throttled", retryAfter));
+  const catalog = [{ name: "status", [SCOPE_RESOLUTION]: { resolve } }];
+  mocks.bundles.set("/virtual", {
+    resolvedAgent: { channels: [{ name: "github", definition: { catalog } }] },
   });
-  const result = dispatchSubscriptionStep(delivery("e1"));
+  const result = dispatchSubscriptionStep({
+    channelName: "github",
+    event: { id: "e1", origin: origin(), data: {}, resolveEvent: "status" },
+  });
   await expect(result).rejects.toBeInstanceOf(RetryableError);
   await expect(result).rejects.toMatchObject({ retryAfter });
   expect(mocks.send).not.toHaveBeenCalled();

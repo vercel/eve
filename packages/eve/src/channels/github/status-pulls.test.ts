@@ -1,82 +1,66 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { filterStatusByPullRequest } from "#channels/github/status-pulls.js";
-import type { ChannelOnEvent } from "#shared/channel-subscriptions.js";
+import { resolveStatusPulls } from "#channels/github/status-pulls.js";
 import type { JsonObject } from "#shared/json.js";
 
 const SHA = "a".repeat(40);
-
-const pull = (overrides: { state?: string; repo?: string; sha?: string } = {}) => ({
-  number: 42,
-  state: overrides.state ?? "open",
-  base: { repo: { full_name: overrides.repo ?? "Vercel/Eve" } },
-  head: { sha: overrides.sha ?? SHA },
+const pageUrl = (page: number) =>
+  `https://api.github.com/repos/Vercel/Eve/commits/${SHA}/pulls?per_page=100&page=${page}`;
+const scope = (number: number) => ({ owner: "vercel", repo: "eve", number });
+const pull = (o: { number?: number; state?: string; repo?: string; sha?: string } = {}) => ({
+  number: o.number ?? 42,
+  state: o.state ?? "open",
+  base: { repo: { full_name: o.repo ?? "Vercel/Eve" } },
+  head: { sha: o.sha ?? SHA },
 });
+const closed = (n: number, start: number) =>
+  Array.from({ length: n }, (_, i) => pull({ number: start + i, state: "closed" }));
 
-function run(input: {
-  readonly respond?: () => Response;
-  readonly event?: string;
-  readonly subscription?: JsonObject;
-  readonly repository?: string;
-}) {
-  const fetchMock = vi.fn<typeof fetch>(async () => input.respond?.() ?? Response.json(pull()));
-  const onEvent = vi.fn<ChannelOnEvent>(() => "message");
-  const filtered = filterStatusByPullRequest(onEvent, {
-    api: { fetch: fetchMock },
-    credentials: { installationToken: "ghs_test" },
-  });
-  const decision = filtered({
-    auth: null,
-    sessionId: "s1",
-    event: {
-      id: "delivery-1",
-      name: input.event ?? "status",
-      data: {
-        delivery: "delivery-1",
-        owner: "vercel",
-        repository: input.repository ?? "Vercel/Eve",
-        numbers: [],
-        sender: "ci",
-        payload: { sha: SHA, state: "success", installation: { id: 55 } },
-      },
+function run(respond: () => Response = () => Response.json([pull()]), data?: JsonObject) {
+  const fetchMock = vi.fn<typeof fetch>(async () => respond());
+  const result = resolveStatusPulls(
+    { api: { fetch: fetchMock }, credentials: { installationToken: "ghs_test" } },
+    data ?? {
+      delivery: "delivery-1",
+      owner: "vercel",
+      repository: "Vercel/Eve",
+      numbers: [],
+      sender: "ci",
+      payload: { sha: SHA, state: "success", installation: { id: 55 } },
     },
-    subscription: {
-      id: "sub-1",
-      channelName: "github",
-      event: input.event ?? "status",
-      input: input.subscription ?? { owner: "vercel", repo: "eve", number: 42 },
-    },
-  });
-  return { decision, fetchMock, onEvent };
+  );
+  return { result, fetchMock };
 }
 
-describe("filterStatusByPullRequest", () => {
-  it("delivers a status to a pull request's subscription while the pull request is open at that commit", async () => {
-    const { decision, fetchMock, onEvent } = run({});
-    await expect(decision).resolves.toBe("message");
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      "https://api.github.com/repos/Vercel/Eve/pulls/42",
-    ]);
-    expect(onEvent.mock.calls[0]![0].event.data).toMatchObject({ numbers: [42] });
+describe("resolveStatusPulls", () => {
+  it("filters open matching pulls, lowercases scopes, paginates full pages, and deduplicates", async () => {
+    const pages = [
+      [
+        pull({ number: 42 }),
+        pull({ number: 42 }),
+        pull({ number: 43, repo: "vercel/eve" }),
+        pull({ number: 44, state: "closed" }),
+        pull({ number: 45, sha: "b".repeat(40) }),
+        pull({ number: 46, repo: "other/eve" }),
+        ...closed(94, 100),
+      ],
+      [pull({ number: 43 }), pull({ number: 47 })],
+    ];
+    let index = 0;
+    const { result, fetchMock } = run(() => Response.json(pages[index++] ?? []));
+    await expect(result).resolves.toEqual([scope(42), scope(43), scope(47)]);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([pageUrl(1), pageUrl(2)]);
   });
 
-  it.each([
-    ["its head moved to another commit", { sha: "b".repeat(40) }],
-    ["it is closed", { state: "closed" }],
-    ["it targets another repository", { repo: "other/eve" }],
-  ])("drops a status for a pull request when %s", async (_reason, overrides) => {
-    const { decision, onEvent } = run({ respond: () => Response.json(pull(overrides)) });
-    await expect(decision).resolves.toBeNull();
-    expect(onEvent).not.toHaveBeenCalled();
-  });
-
-  it("retires a merged pull request even when the status is for another commit", async () => {
-    const { decision, onEvent } = run({
-      respond: () =>
-        Response.json({ ...pull({ state: "closed", sha: "b".repeat(40) }), merged: true }),
-    });
-    await expect(decision).resolves.toEqual({ retire: true });
-    expect(onEvent).not.toHaveBeenCalled();
+  it("caps pagination at 5 full pages", async () => {
+    let page = 0;
+    const { result, fetchMock } = run(() =>
+      Response.json(
+        ++page <= 5 ? [pull({ number: page }), ...closed(99, page * 1000)] : [pull({ number: 6 })],
+      ),
+    );
+    await expect(result).resolves.toEqual([1, 2, 3, 4, 5].map(scope));
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([1, 2, 3, 4, 5].map(pageUrl));
   });
 
   it.each([
@@ -85,64 +69,43 @@ describe("filterStatusByPullRequest", () => {
     [403, {}, "You have exceeded a secondary rate limit.", null],
     [429, { "retry-after": "15" }, "Too Many Requests", 15],
   ] as const)(
-    "retries throttled reads (%i, %j) after GitHub's delay or a fallback",
+    "retries throttled lookups (%i, %j) after GitHub's delay or a fallback",
     async (status, headers, message, seconds) => {
       const now = 1700000000000;
       vi.useFakeTimers({ now });
       try {
-        const { decision, onEvent } = run({
-          respond: () => Response.json({ message }, { status, headers }),
-        });
-        await expect(decision).rejects.toMatchObject({
+        const { result } = run(() => Response.json({ message }, { status, headers }));
+        await expect(result).rejects.toMatchObject({
           retryAfter: seconds === null ? null : new Date(now + seconds * 1000),
         });
-        expect(onEvent).not.toHaveBeenCalled();
       } finally {
         vi.useRealTimers();
       }
     },
   );
 
-  it.each([403, 404])(
-    "drops a status with a warning when GitHub answers %i for the pull request",
-    async (status) => {
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      try {
-        const { decision, onEvent } = run({
-          respond: () => Response.json({ message: "Not Found" }, { status }),
-        });
-        await expect(decision).resolves.toBeNull();
-        expect(onEvent).not.toHaveBeenCalled();
-      } finally {
-        warn.mockRestore();
-      }
-    },
-  );
-
-  it("fails the delivery so it is retried when GitHub errors", async () => {
-    const { decision, onEvent } = run({
-      respond: () => Response.json({ message: "Server Error" }, { status: 500 }),
-    });
-    await expect(decision).rejects.toThrow("HTTP 500");
-    expect(onEvent).not.toHaveBeenCalled();
+  it.each([403, 404])("returns no scopes when GitHub answers %i", async (status) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { result } = run(() => Response.json({ message: "Not Found" }, { status }));
+      await expect(result).resolves.toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
-  it.each([
-    ["a repository's status subscription", "status", { owner: "vercel", repo: "eve" }],
-    ["a pull request's check suite subscription", "check_suite", { owner: "vercel", number: 42 }],
-  ])("passes %s through without reading the pull request", async (_name, event, subscription) => {
-    const { decision, fetchMock } = run({ event, subscription });
-    await expect(decision).resolves.toBe("message");
+  it("rejects when GitHub answers 500", async () => {
+    const { result } = run(() => Response.json({ message: "Server Error" }, { status: 500 }));
+    await expect(result).rejects.toThrow("HTTP 500");
+  });
+
+  it.each<[string, JsonObject]>([
+    ["invalid repository", { repository: "vercel/..", payload: { sha: SHA } }],
+    ["invalid sha", { repository: "Vercel/Eve", payload: { sha: "not-a-sha" } }],
+    ["missing fields", {}],
+  ])("returns no scopes without calling GitHub for %s", async (_name, data) => {
+    const { result, fetchMock } = run(undefined, data);
+    await expect(result).resolves.toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("reads the pull request of a repository whose owner has an underscore", async () => {
-    const { decision, fetchMock } = run({
-      repository: "mona_octo/web",
-      subscription: { owner: "mona_octo", repo: "web", number: 42 },
-      respond: () => Response.json(pull({ repo: "mona_octo/web" })),
-    });
-    await expect(decision).resolves.toBe("message");
-    expect(fetchMock.mock.calls[0]![0]).toBe("https://api.github.com/repos/mona_octo/web/pulls/42");
   });
 });

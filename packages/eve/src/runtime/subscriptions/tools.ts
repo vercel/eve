@@ -5,7 +5,11 @@ import { AuthKey, SessionIdKey, SessionTraceSeedKey } from "#context/keys.js";
 import { installedDurableHost } from "#execution/hosts.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
 import { principalOf } from "#execution/session/principal.js";
-import { channelEventKey, channelSubscriptionId } from "#runtime/subscriptions/keys.js";
+import {
+  channelEventKey,
+  channelSubscriptionId,
+  resolutionKey,
+} from "#runtime/subscriptions/keys.js";
 import {
   heldByCaller,
   type ChannelSubscriptionSource,
@@ -14,9 +18,10 @@ import {
 } from "#runtime/subscriptions/state.js";
 import { requireCompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
-import type {
-  ChannelOnSubscribe,
-  ChannelSubscriptionsDefinition,
+import {
+  SCOPE_RESOLUTION,
+  type ChannelOnSubscribe,
+  type ChannelSubscriptionsDefinition,
 } from "#shared/channel-subscriptions.js";
 import { isObject } from "#shared/guards.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
@@ -192,22 +197,16 @@ export async function subscribeToChannel(
   }
   const bundle = requireCompiledBundle(sessionCtx);
   const { agentId } = bundle.compiledArtifactsSource;
-  const inputKey = channelEventKey(event, subscriptionInput, agentId);
-  const key =
-    definition.matchScope === undefined
-      ? inputKey
-      : channelEventKey(
-          event,
-          await checked(definition.matchScope(structuredClone(subscriptionInput))),
-          agentId,
-        );
+  const key = channelEventKey(event, subscriptionInput, agentId);
+  const group = definition[SCOPE_RESOLUTION]?.group(subscriptionInput, "subscribe");
   const binding: SubscriptionBinding = {
-    id: channelSubscriptionId({ channelName, key: inputKey, sessionId, executionPrincipal }),
+    id: channelSubscriptionId({ channelName, key, sessionId, executionPrincipal }),
     source: {
       kind: "channel",
       name: channelName,
       event,
       key,
+      ...(group && { resolutionKey: resolutionKey(event, group, agentId) }),
       input: structuredClone(subscriptionInput),
       ttlMs: input.ttlMs,
     },

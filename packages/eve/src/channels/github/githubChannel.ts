@@ -268,7 +268,10 @@ export function githubChannel(config: GitHubChannelConfig = {}): GitHubChannel {
   const subscriptionEvents =
     subscriptionsOnEvent === undefined
       ? undefined
-      : githubEventDefinitions(config.experimental?.subscriptions?.events);
+      : githubEventDefinitions(config.experimental?.subscriptions?.events, {
+          api: config.api,
+          credentials: config.credentials,
+        });
   const dispatchOptions = { botName };
   const mergedEvents: GitHubChannelEvents = {
     ...createDefaultEvents({
@@ -286,10 +289,7 @@ export function githubChannel(config: GitHubChannelConfig = {}): GitHubChannel {
     experimental: subscriptionsOnEvent &&
       subscriptionEvents && {
         subscriptions: {
-          onEvent: filterStatusByPullRequest(subscriptionsOnEvent, {
-            api: config.api,
-            credentials: config.credentials,
-          }),
+          onEvent: filterStatusByPullRequest(subscriptionsOnEvent),
           onSubscribe: async (subscriber) => {
             const grant = await config.experimental?.subscriptions?.onSubscribe?.(subscriber);
             await requireAppReceivesWebhook({

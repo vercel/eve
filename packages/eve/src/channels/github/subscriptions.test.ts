@@ -237,10 +237,9 @@ describe("GitHub channel subscriptions", () => {
         });
         const scopes = emit.mock.calls.flatMap(([, emitted]) => [emitted].flat());
         const widest = scopes.at(-1);
-        const fields = Object.fromEntries(
-          Object.keys(jsonSchemaOf(definition).properties).map((key) => [key, key]),
+        const offered = Object.keys(jsonSchemaOf(definition).properties).filter(
+          (key) => definition.name !== "status" || key !== "number",
         );
-        const offered = Object.keys(definition.matchScope?.(fields) ?? fields);
         expect(Object.keys(widest ?? {}), definition.name).toEqual(offered);
         for (const emitted of scopes) await checkEventInput(definition, emitted);
       }
@@ -570,15 +569,6 @@ describe("GitHub channel subscriptions", () => {
       ["status", { owner: "vercel", repo: "eve" }],
     ]);
     expect(emit.mock.calls[0]![2].data).toMatchObject({ numbers: [] });
-  });
-
-  it("matches a pull request's status subscription under its repository scope", () => {
-    const [status] = githubEventDefinitions(["status"]);
-    expect(status?.matchScope?.({ owner: "vercel", repo: "eve", number: 42 })).toEqual({
-      owner: "vercel",
-      repo: "eve",
-    });
-    expect(githubEventDefinitions(["check_suite"])[0]?.matchScope).toBeUndefined();
   });
 
   it("emits nothing for a ping", async () => {
