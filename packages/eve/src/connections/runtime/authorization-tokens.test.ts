@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
-import { serializeContext } from "#context/serialize.js";
+import { serializeContext } from "#runtime/sessions/serialize-context.js";
 import {
   ConnectionAuthorizationTokensKey,
   evictCachedToken,

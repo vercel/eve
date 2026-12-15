@@ -1,4 +1,3 @@
-import { adoptLegacyStateLayout } from "#backcompat/state-layout/adopt-legacy-state-layout.js";
 import {
   hydrateSandboxAttachments,
   stageAttachmentsToSandbox,
@@ -26,7 +25,6 @@ import { buildApprovalResponseAuth } from "#execution/tool-auth.js";
 import { handleAuthorizationError } from "#connections/runtime/scoped-authorization.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { registerStreamContractChecker } from "#protocol/session-events/checker.js";
-import * as runtimeContextKeys from "#runtime/sessions/runtime-context-keys.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { eveLoggingTelemetrySink } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
 
@@ -63,10 +61,6 @@ export function ensureEveCoreHostRegistered(): void {
       credentialedModel: (resolved) => credentialedModel(resolved as never),
       credentialFailureMessage,
       prepareModelSignIn,
-    },
-    sessionAgentResolver: {
-      adoptLegacyStateLayout,
-      resolveSessionAgent: (reference) => runtimeContextKeys.resolveSessionAgent(reference),
     },
     telemetry: {
       ...eveLoggingTelemetrySink,

@@ -1,6 +1,6 @@
 import { ContextContainer } from "#context/container.js";
 import { AuthKey, SessionIdKey, SessionTraceSeedKey } from "#context/keys.js";
-import { serializeContext } from "#context/serialize.js";
+import { serializeContext } from "#runtime/sessions/serialize-context.js";
 import { subscriptionWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
 import {
   resolveCurrentWorkflowDeploymentId,

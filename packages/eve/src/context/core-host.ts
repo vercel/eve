@@ -21,8 +21,7 @@ import type {
   SessionPublication,
   SignInCompletions,
 } from "#harness/types.js";
-import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
-import type { SessionAgent, SessionAgentReference } from "#runtime/sessions/session-agent.js";
+import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type {
   ScopedAuthorization,
   ScopedAuthorizationRequiredError,
@@ -87,14 +86,6 @@ export interface ModelCredentialsPort {
   prepareModelSignIn(error: ScopedAuthorizationRequiredError): Promise<AuthorizationSignal>;
 }
 
-export interface SessionAgentResolver {
-  resolveSessionAgent(reference: SessionAgentReference): Promise<SessionAgent>;
-  adoptLegacyStateLayout(
-    data: Record<string, unknown>,
-    bundle: CompiledBundle,
-  ): Promise<Record<string, unknown>>;
-}
-
 export interface AuthorizationPort {
   settleEndingSignIns(
     ctx: ContextReader,
@@ -147,7 +138,6 @@ export interface CoreHost {
   readonly attachments?: AttachmentStager;
   readonly webSearchProvider?: WebSearchProviderPort;
   readonly modelCredentials?: ModelCredentialsPort;
-  readonly sessionAgentResolver?: SessionAgentResolver;
   readonly authorization?: AuthorizationPort;
   readonly stepLifecycle?: StepLifecyclePort;
 }
