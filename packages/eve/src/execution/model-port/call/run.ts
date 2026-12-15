@@ -10,12 +10,7 @@ import {
 
 import { hasNativeAsyncContext } from "#context/container.js";
 import type { ContextAccessor } from "#context/key.js";
-import {
-  AgentSessionRuntimeOverridesKey,
-  AuthKey,
-  type HistoryState,
-  HistoryStateKey,
-} from "#context/keys.js";
+import { AgentSessionRuntimeOverridesKey, AuthKey, HistoryStateKey } from "#context/keys.js";
 import { harnessContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
 import {
   DefinitionFailedError,
@@ -158,12 +153,9 @@ import {
   withGatewayTraceContext,
 } from "./model.js";
 import {
-  cacheAwareWaitTtl,
   modelInstructions,
   prepareStepRequest,
-  stepProviderOptions,
   stripDisabledProviderToolOptions,
-  syncPromptCacheAnnouncement,
   type RequestMessages,
   withTrailingUserNote,
 } from "./request.js";
@@ -415,13 +407,8 @@ export async function runModelStep(
   };
   let activeRenew: CredentialedModel["renew"] = renewCredential;
   let succeededModel: AttemptModelTarget = baseTarget;
-  let succeededRequest: RequestMessages | undefined;
   let succeededSnapshot: NextStageSnapshot | undefined;
   let succeededCatalog: StepCatalog = catalog;
-  let preCacheTtl: "5m" | "1h" | undefined;
-  let preCacheHistory: readonly HarnessModelMessage[] = prompt.messages;
-  let preCacheState: HistoryState = runtime.ctx.get(HistoryStateKey) ?? {};
-  let preCacheNote: HarnessModelMessage | undefined;
 
   const takeUnkeptUsage = () => {
     const usage = unkeptUsage;
@@ -482,26 +469,11 @@ export async function runModelStep(
           keepValidSkillReloadNotice(catalog, m),
         ),
     });
-    preCacheTtl = cacheAwareWaitTtl(
-      baseTarget,
-      stepProviderOptions(profile, reference.providerOptions),
-    );
-    preCacheHistory = messages.record;
-    preCacheState = messages.historyState;
-    const [view, announced, note] = syncPromptCacheAnnouncement(
-      messages.view,
-      call.currentInput,
-      messages.record,
-      messages.historyState,
-      undefined,
-      preCacheTtl,
-    );
-    preCacheNote = note;
 
     request = {
-      history: announced.record,
-      historyState: announced.historyState,
-      nonSystemMessages: view,
+      history: messages.record,
+      historyState: messages.historyState,
+      nonSystemMessages: messages.view,
     };
   };
   const prepare = async (
@@ -904,7 +876,6 @@ export async function runModelStep(
   }
 
   let stepResult: StepResult;
-  const committedRequest = succeededRequest ?? request;
   try {
     await recordUsage({ tools: catalog.advertised.size });
     generation.check();
@@ -912,12 +883,12 @@ export async function runModelStep(
       catalog: succeededCatalog,
       durableModelPromptMessageCount:
         prompt.clientContext === undefined || prompt.clientContext.messages.length === 0
-          ? committedRequest.history.length
+          ? request.history.length
           : undefined,
       endsTurnTools: endsTurnTools(succeededCatalog, runtime.endsTurn),
       modelId: succeededModel.reference.id,
       profile: succeededModel.profile,
-      promptMessages: committedRequest.history,
+      promptMessages: request.history,
       requestEnvelopeTokens,
       result,
       snapshot: succeededSnapshot ?? {
@@ -941,7 +912,7 @@ export async function runModelStep(
     if (generation.interrupted) return await steered();
     throw error;
   }
-  runtime.ctx.set(HistoryStateKey, committedRequest.historyState);
+  runtime.ctx.set(HistoryStateKey, request.historyState);
   return stepResult;
 
   async function runAttempt(
@@ -1088,23 +1059,6 @@ export async function runModelStep(
         effectiveProviderOptions,
         removed,
       );
-    }
-    const attemptTtl = cacheAwareWaitTtl(
-      active,
-      stepProviderOptions(active.profile, effectiveProviderOptions),
-    );
-    let attemptRequest = request;
-    if (attemptTtl !== preCacheTtl) {
-      const [nextMessages, next] = syncPromptCacheAnnouncement(
-        callMessages,
-        new Set(turnMessages),
-        preCacheHistory,
-        preCacheState,
-        preCacheNote,
-        attemptTtl,
-      );
-      callMessages = nextMessages;
-      attemptRequest = { ...request, history: next.record, historyState: next.historyState };
     }
     if (shapeRequest) {
       if (active.profile.anthropicCache) {
@@ -1357,7 +1311,6 @@ export async function runModelStep(
           stepResult,
         });
         succeededModel = active;
-        succeededRequest = attemptRequest;
         succeededCatalog = attemptCatalog;
         succeededSnapshot = {
           instructions: activeInitialInstructions,
