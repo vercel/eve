@@ -1,9 +1,14 @@
 import { isRootOnlyTool } from "#harness/execute-tool.js";
+import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import type { ResolvedAgentGraphBundle, ResolvedRuntimeAgentNode } from "#runtime/graph.js";
 import { findStaticAgentTarget } from "#runtime/subagents/registry.js";
 import { declared } from "#runtime/types.js";
-import { TOOL_SLUG_PATTERN } from "#shared/grammar.js";
-import { scheduleCollectionToolSlot } from "#shared/schedule-collection-tools.js";
+import { connectionToolName } from "#shared/connection-ownership.js";
+import { CONNECTION_SLUG_PATTERN, TOOL_SLUG_PATTERN } from "#shared/grammar.js";
+import {
+  isScheduleCollectionTool,
+  scheduleCollectionToolSlot,
+} from "#shared/schedule-collection-tools.js";
 import type { ToolStub } from "#tool-stubs/types.js";
 
 export class InvalidToolStubTargetError extends Error {}
@@ -48,26 +53,43 @@ function hasStubTool(node: ResolvedRuntimeAgentNode, name: string, inSubagent: b
     (resolver) => resolver.name === name,
   );
   if (subagent !== undefined) return subagent.tool !== false;
+  if (eveNamespaceReservation(name) !== undefined) return false;
+  for (const connection of node.agent.connections) {
+    const prefix = connectionToolName(connection.connectionName, "");
+    if (name.startsWith(prefix)) return name.length > prefix.length;
+  }
+  for (const resolver of declared(node.agent, "connection")) {
+    const prefix = connectionToolName(resolver.slug, "");
+    if (name.startsWith(prefix) && name.length > prefix.length) return true;
+    const local = unqualifiedName(name, resolver.extensionNamespace);
+    const separator = local.indexOf("__");
+    if (
+      separator > 0 &&
+      separator + 2 < local.length &&
+      CONNECTION_SLUG_PATTERN.test(local.slice(0, separator))
+    )
+      return true;
+  }
+  if (!TOOL_SLUG_PATTERN.test(name)) return false;
   return (
-    (TOOL_SLUG_PATTERN.test(name) &&
-      declared(node.agent, "tool").some(
-        (resolver) =>
-          resolver.slug === name ||
-          resolver.extensionNamespace === undefined ||
-          name.startsWith(`${resolver.extensionNamespace}__`),
-      )) ||
+    declared(node.agent, "tool").some(
+      (resolver) =>
+        resolver.slug === name ||
+        TOOL_SLUG_PATTERN.test(unqualifiedName(name, resolver.extensionNamespace)),
+    ) ||
     declared(node.agent, "memory").some(
       (memory) => memory.offersTools === true && name.startsWith(`${memory.slot}__`),
     ) ||
     declared(node.agent, "schedules").some(
       (collection) =>
         collection.offersTools === true &&
-        name.startsWith(`${scheduleCollectionToolSlot(collection)}__`),
-    ) ||
-    (name.includes("__") &&
-      (declared(node.agent, "connection").length > 0 ||
-        node.agent.connections.some((connection) =>
-          name.startsWith(`${connection.connectionName}__`),
-        )))
+        isScheduleCollectionTool(scheduleCollectionToolSlot(collection), name),
+    )
   );
+}
+
+function unqualifiedName(name: string, namespace: string | undefined): string {
+  if (namespace === undefined) return name;
+  const prefix = `${namespace}__`;
+  return name.startsWith(prefix) ? name.slice(prefix.length) : "";
 }
