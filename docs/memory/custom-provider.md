@@ -1,6 +1,11 @@
 ---
 title: "Build a Memory Provider"
 description: "Implement the recall, capture, and tools contract so any store or memory service can back an eve memory slot."
+related:
+  - /docs/memory
+  - /docs/memory/file
+  - /docs/guides/dynamic-capabilities
+  - /docs/concepts/default-harness
 ---
 
 A memory provider is an object with a `recall` handler and optional `capture`
@@ -223,10 +228,3 @@ provider:
 | Scope tuple                            | 16 components     |
 | Combined canonical namespace and scope | 4,096 bytes       |
 | Recall message `id`                    | 1,024 UTF-8 bytes |
-
-## What to read next
-
-- [Memory overview](/docs/memory): slots, scope, and namespace.
-- [File memory](./file): the built-in provider as a reference implementation.
-- [Dynamic capabilities](../guides/dynamic-capabilities): provider tools run as dynamic tools; see how eve evaluates them.
-- [Default harness](../concepts/default-harness): compaction in the built-in loop.

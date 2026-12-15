@@ -5,6 +5,7 @@
     "types": ["node"]
   },
   "include": [
+    "channel/web/agent/channels/eve.ts",
     "channels/**/*.ts",
     "schedules/**/*.ts",
     "connections/**/*.ts",

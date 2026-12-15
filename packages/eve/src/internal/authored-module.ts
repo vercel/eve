@@ -1,4 +1,4 @@
-import type { ModuleDefinitionExport } from "#public/definitions/source.js";
+import type { ModuleDefinitionExport } from "#definitions/authoring/source.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import type { AgentModelOptionsDefinition, AgentToolExposure } from "#shared/agent-definition.js";

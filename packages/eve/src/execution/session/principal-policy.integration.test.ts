@@ -7,22 +7,18 @@ import {
   ConnectionAuthorizationRequiredError,
   isConnectionAuthorizationFailedError,
 } from "#connections/errors.js";
-import { workflowEntry } from "#execution/session/entry.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { resumeRoutedHook } from "#execution/hosts.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext, withTimeout } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents, filterEventsByType } from "#internal/testing/events.js";
-import { startSessionOwner } from "#internal/testing/workflow-test-helpers.js";
-import { resumeHook } from "#internal/workflow/runtime.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineChannel, POST } from "#public/definitions/channel.js";
-import { defineDynamic } from "#public/definitions/model.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
+import { defineDynamic } from "#definitions/authoring/model.js";
 import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";
 import { byPrincipal } from "#public/memory/scope.js";
 import type { AuthorizationDefinition } from "#shared/connection-types.js";
@@ -100,6 +96,7 @@ type Stage = Awaited<ReturnType<ReturnType<typeof captureTurnEvents>["nextTurn"]
 
 interface SessionRun {
   readonly commandInbox: string;
+  readonly flushDeliveries: () => Promise<void>;
   readonly next: (label: string) => Promise<Stage>;
   readonly nextUntil: (
     label: string,
@@ -107,6 +104,7 @@ interface SessionRun {
   ) => Promise<Stage>;
   readonly release: () => void;
   readonly send: (auth: User, message: string, principalPolicy?: PrincipalPolicy) => Promise<void>;
+  readonly waitForTurnStepIdle: () => Promise<void>;
 }
 
 interface SteeringRun extends SessionRun {
@@ -128,7 +126,7 @@ async function answerAs(
   approver: User | null,
   interactionId: string,
 ): Promise<void> {
-  await resumeHook(commandInbox, {
+  await resumeRoutedHook(commandInbox, {
     auth: approver,
     kind: "send",
     delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
@@ -167,17 +165,15 @@ async function withSession(
   const continuationToken = `${channelKind}:${name}`;
 
   await runtime.run(async () => {
-    const run = await startSessionOwner(workflowEntry, [
-      {
-        kind: "initial",
-        ownerDeploymentId: "dpl_inline",
-        input: { message: input.message },
-        serializedContext: {
-          ...buildSerializedContext({ auth: ALICE, channelKind, continuationToken }),
-          "eve.capabilities": { requestInput: true },
-        },
+    const run = await startInProcessTestSession({
+      kind: "initial",
+      ownerDeploymentId: "dpl_inline",
+      input: { message: input.message },
+      serializedContext: {
+        ...buildSerializedContext({ auth: ALICE, channelKind, continuationToken }),
+        "eve.capabilities": { requestInput: true },
       },
-    ]);
+    });
     const stream = captureTurnEvents(run);
     const next = async (label: string) => {
       return await withTimeout(stream.nextTurn(), label);
@@ -188,11 +184,12 @@ async function withSession(
     try {
       await body({
         commandInbox: sessionInboxHookToken(sessionCommandHookToken(run.runId)),
+        flushDeliveries: () => run.flushDeliveries(),
         next,
         nextUntil,
         release: input.release ?? (() => {}),
         async send(auth, message, principalPolicy) {
-          await resumeHook(sessionInboxHookToken(continuationToken), {
+          await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
             auth,
             kind: "send",
             delivery: createChannelDeliveryMetadata({ channelKind, channelName: "test" }),
@@ -200,6 +197,7 @@ async function withSession(
             ...(principalPolicy !== undefined && { principalPolicy }),
           });
         },
+        waitForTurnStepIdle: () => withTimeout(run.waitForTurnStepIdle(), "turnStep idle"),
       });
     } finally {
       stream.dispose();
@@ -930,11 +928,13 @@ describe("principal policy", () => {
   it("another person's message waits while the caller's sign-in is open", async () => {
     await withSignInRun(async (run) => {
       const paused = await run.nextUntil("sign-in hold", (event) => event.type === "turn.paused");
+      await run.waitForTurnStepIdle();
       const signIn = filterEventsByType(paused, "interaction.opened").find(
         (event) => event.data.request.kind === "sign-in",
       )!;
       await run.send(BOB, "Actually include everyone.", "retain");
-      await resumeHook(run.commandInbox, {
+      await run.flushDeliveries();
+      await resumeRoutedHook(run.commandInbox, {
         kind: "authorization-callback",
         payloads: [
           {
@@ -1058,12 +1058,14 @@ describe("principal policy", () => {
   it("a message sent while an approval is open ends a later wait", async () => {
     await withApprovalTaskRun(async (run) => {
       const paused = await run.next("publish_notes approval");
+      await run.waitForTurnStepIdle();
       const approval = filterEventsByType(paused, "interaction.opened").find(
         (event) => event.data.request.kind === "approval",
       )!;
       const turnId = filterEventsByType(paused, "turn.started")[0]!.data.turnId;
 
       await run.send(BOB, "Bob joins.", "retain");
+      await run.flushDeliveries();
       await run.answer(ALICE, approval.data.interactionId);
       const read = await run.nextUntil(
         "bob's message read in the wait",
@@ -1088,5 +1090,66 @@ describe("principal policy", () => {
       expect(settled[0]?.data.outcome).toBe("completed");
       expect(filterEventsByType([...paused, ...read, ...ended], "turn.started")).toHaveLength(1);
     });
+  }, 60_000);
+
+  it("invalidates live dynamic definition cache entries on the Workflow host when the principal changes", async () => {
+    const evaluatedPrincipals: (string | null)[] = [];
+    let modelCalls = 0;
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async () => {
+          modelCalls += 1;
+          return textStreamResult(`reply-${modelCalls}`);
+        },
+      }),
+    );
+
+    const runtime = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          model: defineDynamic((ctx) => {
+            evaluatedPrincipals.push(ctx.session.auth.current?.principalId ?? null);
+            return {
+              model,
+              modelContextWindowTokens: 200_000,
+            };
+          }),
+        }),
+        name: "principal-live-cache",
+      },
+    });
+    const continuationToken = "http:principal-live-cache";
+
+    await runtime.run(async () => {
+      const run = await startInProcessTestSession({
+        input: { message: "Alice turn 1" },
+        kind: "initial",
+        ownerDeploymentId: "dpl_inline",
+        serializedContext: {
+          ...buildSerializedContext({ auth: ALICE, channelKind: "http", continuationToken }),
+          "eve.capabilities": { requestInput: true },
+        },
+      });
+      const stream = captureTurnEvents(run);
+      try {
+        await withTimeout(stream.nextTurn(), "turn 1 settled");
+        await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
+          auth: BOB,
+          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
+          kind: "send",
+          payload: { message: "Bob turn 2" },
+        });
+        await withTimeout(stream.nextTurn(), "turn 2 settled");
+      } finally {
+        stream.dispose();
+        await run.cancel().catch(() => {});
+      }
+    });
+
+    expect(evaluatedPrincipals).toContain(ALICE.principalId);
+    expect(evaluatedPrincipals).toContain(BOB.principalId);
+    expect(evaluatedPrincipals.indexOf(BOB.principalId)).toBeGreaterThan(
+      evaluatedPrincipals.indexOf(ALICE.principalId),
+    );
   }, 60_000);
 });

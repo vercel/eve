@@ -67,6 +67,30 @@ function done(callId: string, output: unknown, owner = run0): SessionEvent {
   } as SessionEvent;
 }
 
+it("excludes input-rejected calls but counts calls that fail after starting", () => {
+  const events = stream([
+    {
+      data: {
+        callId: "invalid",
+        capability: { kind: "tool", name: "read_note" },
+        inputError: { code: "INVALID_TOOL_INPUT", message: "Expected a path." },
+        owner: { runId: run0.runId },
+      },
+      scope: run0,
+      type: "call.requested",
+    },
+    { data: { callId: "invalid", outcome: "failed" }, scope: run0, type: "call.settled" },
+    call("failed", "tool", "read_note"),
+    { data: { callId: "failed" }, scope: run0, type: "call.started" },
+    { data: { callId: "failed", outcome: "failed" }, scope: run0, type: "call.settled" },
+  ]);
+
+  expect(deriveRunFacts(events)).toMatchObject({
+    toolCallCount: 1,
+    toolCalls: [{ callId: "failed", name: "read_note", status: "failed" }],
+  });
+});
+
 const firstTurn: SessionEvent[] = [
   { data: {}, type: "session.started" },
   {

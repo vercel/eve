@@ -4,17 +4,19 @@ import { dirname, join, relative } from "node:path";
 
 import type { NitroEventHandler } from "nitro/types";
 
-import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
+import { isBuiltInHealthHandler } from "#eve-channel/support.js";
 import { normalizeRoutePattern } from "#compiler/channel-route-plan.js";
-import type { CompiledAgentManifest } from "#compiler/manifest.js";
-import type { ChannelRouteMethod } from "#public/definitions/channel.js";
+import type { ChannelRoutePlan } from "#shared/host-metadata.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import { declared } from "#runtime/types.js";
+import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
 import {
   EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
   EVE_DEV_SESSION_ROUTE_PATH,
 } from "#protocol/routes.js";
 import { connectionEventRoute } from "#runtime/subscriptions/path.js";
 import { createVercelScheduleName } from "#internal/nitro/host/vercel-schedule-name.js";
-import type { ScheduleRegistration } from "#runtime/schedules/register.js";
+import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
 import {
@@ -31,10 +33,10 @@ import type { ProductionNitroArtifactsConfig } from "#internal/nitro/routes/runt
 import {
   EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH,
   hasVercelScheduleCollections,
-} from "#internal/schedules/consumer-route.js";
-import type { WorkflowArtifacts } from "#internal/workflow-bundle/builder.js";
-import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-bundle/flow-route.js";
-import { deriveEveWorkflowQueuePrefix } from "#internal/workflow/queue-namespace.js";
+} from "#schedules/internal/consumer-route.js";
+import type { WorkflowArtifacts } from "#internal/workflow-build/builder.js";
+import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
+import { deriveEveWorkflowQueuePrefix } from "#hosts/workflow/queue.js";
 
 export type HostRouteVercelFunction = "schedule-queue" | "workflow-queue";
 
@@ -43,14 +45,14 @@ type HostRoute =
       readonly kind: "channel";
       readonly method: ChannelRouteMethod;
       readonly path: string;
-      readonly cors?: NormalizedChannelCorsOptions;
+      readonly builtInHealth?: boolean;
+      readonly channelName?: string;
       readonly allow?: readonly string[];
     }
   | {
       readonly kind: "channel-preflight";
       readonly method: "OPTIONS";
       readonly path: string;
-      readonly cors: NormalizedChannelCorsOptions;
     }
   | {
       readonly kind: "connection-event";
@@ -84,12 +86,8 @@ export interface HostRouteTable {
 }
 
 interface HostRouteTableInput {
-  readonly manifest: Pick<CompiledAgentManifest, "channelRoutes"> & {
-    readonly config: Pick<CompiledAgentManifest["config"], "name" | "experimental">;
-    readonly connections?: ReadonlyArray<
-      Pick<CompiledAgentManifest["connections"][number], "connectionName" | "experimental_events">
-    >;
-  } & Partial<Pick<CompiledAgentManifest, "scheduleCollections">>;
+  readonly channelRoutes: ChannelRoutePlan;
+  readonly graph: Pick<ResolvedAgentGraphBundle, "root">;
   readonly mode: "development" | "production";
   readonly scheduleRegistrations: readonly ScheduleRegistration[];
   readonly vercel: boolean;
@@ -97,24 +95,38 @@ interface HostRouteTableInput {
 }
 
 export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable {
-  const { manifest } = input;
+  const { channelRoutes, graph } = input;
+  const rootAgent = graph.root.agent;
+  const agentName = rootAgent.config?.name ?? "agent";
   const development = input.mode === "development";
+  const builtInHealthKeys = new Set(
+    (Array.isArray(graph.root.channels) ? graph.root.channels : [])
+      .filter(
+        (channel) =>
+          (channel.method.toUpperCase() === "GET" || channel.method.toUpperCase() === "HEAD") &&
+          isBuiltInHealthHandler(channel.handler),
+      )
+      .map((channel) => `${channel.method.toUpperCase()} ${channel.urlPath}`),
+  );
   const routes: HostRoute[] = [
-    ...manifest.channelRoutes.effective.map((route): HostRoute => ({
-      cors: route.cors,
-      kind: "channel",
-      method: route.method,
-      path: route.urlPath,
-    })),
-    ...manifest.channelRoutes.preflight.map((route): HostRoute => ({
-      cors: route.cors,
+    ...channelRoutes.effective.map((route): HostRoute => {
+      const routeKey = `${route.method} ${route.urlPath}`;
+      const builtInHealth = route.cors === undefined && builtInHealthKeys.has(routeKey);
+      return {
+        ...(builtInHealth && { builtInHealth: true, channelName: route.name }),
+        kind: "channel",
+        method: route.method,
+        path: route.urlPath,
+      };
+    }),
+    ...channelRoutes.preflight.map((route): HostRoute => ({
       kind: "channel-preflight",
       method: "OPTIONS",
       path: route.urlPath,
     })),
   ];
-  for (const connection of manifest.connections ?? []) {
-    if (connection.experimental_events !== true) continue;
+  for (const connection of rootAgent.connections) {
+    if (connection.experimental_events === undefined) continue;
     const path = connectionEventRoute(connection.connectionName);
     if (routes.some((route) => route.path === path))
       throw new Error(`Connection event receiver conflicts with an existing route: ${path}`);
@@ -139,7 +151,10 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
       },
     );
   }
-  if (!development && input.vercel && hasVercelScheduleCollections(manifest)) {
+  const scheduleCollections = declared(rootAgent, "schedules").map((c) => ({
+    providerKind: c.definition.provider.kind,
+  }));
+  if (!development && input.vercel && hasVercelScheduleCollections({ scheduleCollections })) {
     routes.push({
       kind: "schedule-consumer",
       method: "POST",
@@ -153,14 +168,14 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
     path: staticVercelFunctionPath(EVE_WORKFLOW_FLOW_ROUTE_PATH),
     vercelFunction: "workflow-queue",
     ...(hasDirectWorkflowQueue(input) && {
-      directQueuePrefix: deriveEveWorkflowQueuePrefix(manifest.config.name),
+      directQueuePrefix: deriveEveWorkflowQueuePrefix(agentName),
     }),
   });
 
   const scheduleTasks = (development ? [] : input.scheduleRegistrations).map((task) => ({
     ...task,
     nitroTaskName: createVercelScheduleName({
-      agentName: input.vercelService ? manifest.config.name : undefined,
+      agentName: input.vercelService ? agentName : undefined,
       scheduleId: task.scheduleId,
     }),
   }));
@@ -185,7 +200,7 @@ function assertUniqueScheduleNames(tasks: readonly HostScheduleTask[]): void {
 }
 
 function hasDirectWorkflowQueue(input: HostRouteTableInput): boolean {
-  const configuredWorld = input.manifest.config.experimental?.workflow?.world;
+  const configuredWorld = input.graph.root.agent.config?.experimental?.workflow?.world;
   return input.mode === "production" && !input.vercel && configuredWorld !== undefined;
 }
 
@@ -286,7 +301,10 @@ export async function renderHostRoutes(
           name,
           renderChannelHandler({
             allow: route.allow,
-            cors: route.cors,
+            ...(route.builtInHealth === true && {
+              builtInHealth: true,
+              ...(route.channelName !== undefined && { channelName: route.channelName }),
+            }),
             routeKey,
             ...(websocketRouteKey !== undefined && { websocketRouteKey }),
           }),
@@ -297,7 +315,7 @@ export async function renderHostRoutes(
       case "channel-preflight":
         addVirtualHandler(
           `channel/OPTIONS ${route.path}`,
-          renderChannelPreflightHandler({ cors: route.cors }),
+          renderChannelPreflightHandler({ urlPath: route.path }),
           { method: "OPTIONS", route: route.path },
         );
         break;

@@ -1,6 +1,9 @@
 import { z } from "#compiled/zod/index.js";
 import { isAgentReasoningDefinition, isRuntimeLanguageModel } from "#internal/runtime-model.js";
-import type { AgentReasoningDefinition, AgentStaticModelDefinition } from "#public/index.js";
+import type {
+  AgentReasoningDefinition,
+  AgentStaticModelDefinition,
+} from "#definitions/authoring/agent.js";
 
 import { DEPLOYED_OPTION_MOVED_MESSAGE } from "../config.js";
 

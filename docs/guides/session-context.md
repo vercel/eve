@@ -1,6 +1,10 @@
 ---
 title: "Session Context"
 description: "Use ctx.session and runtime accessors inside eve-managed execution."
+related:
+  - /docs/concepts/state
+  - /docs/sandbox
+  - /docs/concepts/sessions-runs-and-streaming
 ---
 
 The runtime `ctx` is the object eve passes to tool executors, hook handlers, channel event handlers, and connection auth and header resolvers. Use it to read the current session and reach resources for the code that is running.
@@ -91,9 +95,3 @@ Declare reusable definitions and state handles at module scope, but call their c
 ## How it works
 
 eve sets up session data and per-step resources before your code runs. They stay available across asynchronous work in the same call chain. eve saves state changes at the end of the step.
-
-## What to read next
-
-- [State](../concepts/state): typed values that belong to one session.
-- [Sandbox](../sandbox): runtime filesystem and process access.
-- [Sessions, runs, and streaming](../concepts/sessions-runs-and-streaming): how sessions and their events work.

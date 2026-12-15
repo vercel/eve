@@ -1,0 +1,15 @@
+{
+  "tool": "Get Minimal Exchange Amount",
+  "arguments": {
+    "fromCurrency": "Bitcoin",
+    "fromNetwork": "BTC",
+    "toCurrency": "Ethereum",
+    "toNetwork": "ETH"
+  },
+  "optionalArguments": {
+    "flow": "standard"
+  },
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["flow", "fromCurrency", "fromNetwork", "toCurrency", "toNetwork"]
+}

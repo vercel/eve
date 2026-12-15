@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
-import { applyValueDelta, diffValue } from "#shared/value-delta.js";
+import { applyValueDelta, diffValue } from "#execution/session/value-delta.js";
 
 function deeplyFrozen(value: unknown): boolean {
   if (value === null || typeof value !== "object") return true;

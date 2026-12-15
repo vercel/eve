@@ -5,49 +5,49 @@ import { writeTaskTable } from "#execution/tasks/table.js";
 import {
   reportChildSessionTeardownFailureStep,
   terminateChildSessionsStep,
-} from "#execution/terminate-child-sessions-step.js";
+} from "#hosts/workflow/runtime/terminate-child-sessions-step.js";
 import { takeSessionUsageDelta } from "#harness/session-usage.js";
-import { withSessionUsage } from "#internal/testing/session-usage.js";
-import { registerWorkflowToolRun } from "#execution/tools/workflow/runs.js";
+import { withSessionUsage } from "#testing/session-usage.js";
+import { registerWorkflowToolRun } from "#execution/core/workflow-tool-runs.js";
 import type { HarnessSession } from "#harness/types.js";
-import { closeSessionStreamStep } from "#execution/close-session-stream-step.js";
-import { emitTerminalSessionCompletionStep } from "#execution/terminal-session-completion-step.js";
-import { emitTerminalSessionFailureStep } from "#execution/terminal-session-failure-step.js";
+import { closeSessionStreamStep } from "#hosts/workflow/runtime/close-session-stream-step.js";
+import { emitTerminalSessionCompletionStep } from "#hosts/workflow/runtime/terminal-session-completion-step.js";
+import { emitTerminalSessionFailureStep } from "#hosts/workflow/runtime/terminal-session-failure-step.js";
 import {
   notifyCancelledTaskCallerStep,
   notifyTurnCallerStep,
-} from "#subagents/parent-notification.js";
+} from "#hosts/workflow/subagents/parent-notification.js";
 import {
   reportSessionSubscriptionRetireFailureStep,
   retireSessionSubscriptionsStep,
-} from "#runtime/subscriptions/steps.js";
+} from "#hosts/workflow/subscriptions/steps.js";
 import {
   endSessionSandboxStep,
   reportSessionSandboxCleanupFailureStep,
-} from "#execution/session/end-sandbox-step.js";
+} from "#hosts/workflow/session/end-sandbox-step.js";
 
-vi.mock("#execution/close-session-stream-step.js", () => ({
+vi.mock("#hosts/workflow/runtime/close-session-stream-step.js", () => ({
   closeSessionStreamStep: vi.fn(),
 }));
-vi.mock("#execution/terminate-child-sessions-step.js", () => ({
+vi.mock("#hosts/workflow/runtime/terminate-child-sessions-step.js", () => ({
   reportChildSessionTeardownFailureStep: vi.fn(async () => {}),
   terminateChildSessionsStep: vi.fn(async () => {}),
 }));
-vi.mock("#execution/session/end-sandbox-step.js", () => ({
+vi.mock("#hosts/workflow/session/end-sandbox-step.js", () => ({
   endSessionSandboxStep: vi.fn(),
   reportSessionSandboxCleanupFailureStep: vi.fn(async () => {}),
 }));
-vi.mock("#runtime/subscriptions/steps.js", () => ({
+vi.mock("#hosts/workflow/subscriptions/steps.js", () => ({
   reportSessionSubscriptionRetireFailureStep: vi.fn(async () => {}),
   retireSessionSubscriptionsStep: vi.fn(async () => {}),
 }));
-vi.mock("#execution/terminal-session-completion-step.js", () => ({
+vi.mock("#hosts/workflow/runtime/terminal-session-completion-step.js", () => ({
   emitTerminalSessionCompletionStep: vi.fn(),
 }));
-vi.mock("#execution/terminal-session-failure-step.js", () => ({
+vi.mock("#hosts/workflow/runtime/terminal-session-failure-step.js", () => ({
   emitTerminalSessionFailureStep: vi.fn(),
 }));
-vi.mock("#subagents/parent-notification.js", () => ({
+vi.mock("#hosts/workflow/subagents/parent-notification.js", () => ({
   notifyCancelledTaskCallerStep: vi.fn(),
   notifyTurnCallerStep: vi.fn(),
 }));

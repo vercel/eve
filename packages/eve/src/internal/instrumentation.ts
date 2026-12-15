@@ -1,4 +1,4 @@
-import { type Logger, formatError } from "#internal/logging.js";
+import { type Logger, formatError } from "#context/logging.js";
 import { isPlainRecord, isThenable } from "#shared/guards.js";
 import { parseJsonObject } from "#shared/json.js";
 export {

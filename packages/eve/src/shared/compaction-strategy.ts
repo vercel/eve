@@ -1,5 +1,6 @@
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
+import type { SandboxSession } from "#shared/sandbox-session.js";
 
 export const DEFAULT_COMPACTION_THRESHOLD = 0.9;
 
@@ -49,6 +50,15 @@ export interface CompactionContext {
    */
   readonly fixedTokens: number;
   readonly session: { readonly id: string };
+  /**
+   * The session's sandbox if it is already open, or `undefined` when the agent has no sandbox or
+   * it has not started. A strategy can write what it drops to a file there and point the summary
+   * at it. `{ start: true }` starts a sandbox that is not open yet, which can take seconds. Absent
+   * when eve has no session to open one for.
+   */
+  readonly getSandbox?: (options?: {
+    readonly start?: boolean;
+  }) => Promise<SandboxSession | undefined>;
   /**
    * The session model: the AI SDK's `provider` and `modelId` (`"openai.responses"` for OpenAI's
    * Responses API called directly, `"gateway"` for a model routed through AI Gateway), and its
@@ -104,6 +114,7 @@ export function compactionStrategy(value: unknown, field: string): CompactionStr
 }
 
 export interface NativeCompaction {
+  readonly isEnabled?: () => Promise<boolean>;
   compact(
     ctx: CompactionContext,
     fraction: number,
@@ -114,26 +125,34 @@ export interface NativeCompaction {
 }
 
 interface CompactionInternals {
+  readonly defaultThreshold?: number;
   readonly estimateRatio: number;
+  readonly getSandbox?: CompactionContext["getSandbox"];
   readonly nativeCompaction: NativeCompaction | undefined;
   readonly recompacting: boolean;
   readonly summaryRatio: number;
 }
 
-const INTERNALS = new WeakMap<CompactionContext, CompactionInternals>();
+const INTERNALS = new WeakMap<object, CompactionInternals>();
 
-export function withCompactionInternals(
-  ctx: CompactionContext,
+export function withCompactionInternals<T extends object>(
+  ctx: T,
   internals: {
+    readonly defaultThreshold?: number;
     readonly estimateRatio?: number;
+    readonly getSandbox?: CompactionContext["getSandbox"];
     readonly nativeCompaction?: NativeCompaction;
     readonly recompacting: boolean;
     readonly summaryRatio?: number;
   },
-): CompactionContext {
+): T {
   const estimateRatio = internals.estimateRatio ?? 1;
   INTERNALS.set(ctx, {
+    ...(internals.defaultThreshold !== undefined && {
+      defaultThreshold: internals.defaultThreshold,
+    }),
     estimateRatio,
+    ...(internals.getSandbox !== undefined && { getSandbox: internals.getSandbox }),
     nativeCompaction: internals.nativeCompaction,
     recompacting: internals.recompacting,
     summaryRatio: internals.summaryRatio ?? estimateRatio,
@@ -141,15 +160,39 @@ export function withCompactionInternals(
   return ctx;
 }
 
-export function nativeCompactionOf(ctx: CompactionContext): NativeCompaction | undefined {
+export function deriveCompactionContext(
+  ctx: CompactionContext,
+  changes: Partial<Pick<CompactionContext, "fixedTokens" | "history">>,
+): CompactionContext {
+  const derived = { ...ctx, ...changes };
+  const internals = INTERNALS.get(ctx);
+  if (internals !== undefined) INTERNALS.set(derived, internals);
+  return derived;
+}
+
+export function defaultCompactionThresholdOf(ctx: object): number | undefined {
+  return INTERNALS.get(ctx)?.defaultThreshold;
+}
+
+export function getSandboxOf(ctx: object): CompactionContext["getSandbox"] {
+  return INTERNALS.get(ctx)?.getSandbox;
+}
+
+export function copyCompactionInternals<T extends object>(from: object, to: T): T {
+  const internals = INTERNALS.get(from);
+  if (internals !== undefined) INTERNALS.set(to, internals);
+  return to;
+}
+
+export function nativeCompactionOf(ctx: object): NativeCompaction | undefined {
   return INTERNALS.get(ctx)?.nativeCompaction;
 }
 
-export function isRecompacting(ctx: CompactionContext): boolean {
+export function isRecompacting(ctx: object): boolean {
   return INTERNALS.get(ctx)?.recompacting === true;
 }
 
-export function estimateRatioOf(ctx: CompactionContext): number {
+export function estimateRatioOf(ctx: object): number {
   return INTERNALS.get(ctx)?.estimateRatio ?? 1;
 }
 
@@ -165,6 +208,6 @@ export class CompactionOverflowError extends Error {
   }
 }
 
-export function summaryRatioOf(ctx: CompactionContext): number {
+export function summaryRatioOf(ctx: object): number {
   return INTERNALS.get(ctx)?.summaryRatio ?? 1;
 }

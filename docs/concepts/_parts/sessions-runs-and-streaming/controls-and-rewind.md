@@ -18,7 +18,7 @@ curl -X POST http://127.0.0.1:2000/eve/v1/session/<sessionId> \
 
 Message sends default to `turnPolicy: "steer"`: the new message joins the running turn instead of waiting for it. [Message delivery and steering](/docs/concepts/execution-model-and-durability#message-delivery-and-steering) explains when it applies.
 
-A steering message aborts the [`ctx.abortSignal`](/docs/tools/workflows#stop-early-for-a-new-message) of each `execute` workflow tool call the turn is waiting on. The call's questions end `withdrawn`, `sleep` and `ask_question` stop early, and the call ends with what its body returns. Steering ends an `eve__task_wait` but never interrupts a task, and a task's questions stay open.
+A steering message aborts the [`ctx.abortSignal`](/docs/tools/workflows#stop-early-for-a-new-message) of each `execute` workflow tool call the turn is waiting on. The call's questions end `withdrawn`, `sleep` and `ask_question` stop early, and the call ends with what its body returns. Steering ends an `eve__task_wait` without interrupting working tasks, except that a non-matching message from the turn's person stops a subagent task waiting on an unanswered prompt and withdraws its prompt.
 
 By default, only the turn's own caller steers it; another caller's message waits for the turn to end. `turnPolicy: { mode: "steer", principal: "retain" }` lets another signed-in person's message join the running turn, which retains its caller. See [A turn runs as one principal](/docs/concepts/security-model#a-turn-runs-as-one-principal). Channels and TypeScript `Session.send(...)` calls can pass `turnPolicy: "queue"` to let the active turn finish first. Structured `answers` answer the requests they name.
 

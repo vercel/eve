@@ -1,0 +1,9 @@
+{
+  "id": "33-schedule-scope-null-denial",
+  "invariant": "Dynamic schedule operations refuse execution when the scope resolver returns null.",
+  "file": "packages/eve/src/schedules/runtime/collection-client.ts",
+  "find": "    const scope =\n      definition.scope === undefined\n        ? byPrincipal(context)\n        : await definition.scope({ ...context, operation });\n    if (scope === null) throw new Error(`Schedule ${operation} is not available in this context.`);",
+  "replace": "    const scope =\n      (definition.scope === undefined\n        ? byPrincipal(context)\n        : await definition.scope({ ...context, operation })) ?? \"default\";",
+  "test": "src/schedules/runtime/collection-client.test.ts",
+  "filter": "caller isolation and scope \\(scheduled: false\\)"
+}

@@ -430,6 +430,102 @@ describe("normalizeProviderToolHistory", () => {
     expect(awaitsProviderToolResult(normalized.messages)).toBe(false);
   });
 
+  const secondSearchCall = {
+    ...mixedSearchCall,
+    toolCallId: "srvtoolu_02",
+    input: { query: "follow-up" },
+  } as const;
+  const secondSearchResult = { ...mixedSearchResult, toolCallId: "srvtoolu_02" } as const;
+  const secondLocalCall = {
+    type: "tool-call",
+    toolCallId: "toolu_02",
+    toolName: "bash",
+    input: { command: "python3 -c 'print(2)'" },
+  } as const;
+  const twoLocalResults: ModelMessage = {
+    role: "tool",
+    content: [
+      ...mixedLocalResult.content,
+      {
+        type: "tool-result",
+        toolCallId: "toolu_02",
+        toolName: "bash",
+        output: { type: "json", value: { stdout: "2\n" } },
+      },
+    ],
+  };
+
+  it.each([
+    {
+      name: "keeps a local tool call with its result when Gateway Anthropic searches twice afterward",
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            mixedLocalCall,
+            mixedSearchCall,
+            mixedSearchResult,
+            mixedReasoning,
+            secondSearchCall,
+            secondSearchResult,
+          ],
+        },
+        mixedLocalResult,
+      ] as ModelMessage[],
+      expected: [
+        {
+          role: "assistant",
+          content: [
+            mixedLocalCall,
+            mixedSearchCall,
+            mixedSearchResult,
+            mixedReasoning,
+            secondSearchCall,
+            secondSearchResult,
+          ],
+        },
+        mixedLocalResult,
+      ] as ModelMessage[],
+    },
+    {
+      name: "splits before the first local call on Gateway Anthropic, then keeps subsequent searches and local calls together",
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            mixedSearchCall,
+            mixedSearchResult,
+            mixedLocalCall,
+            secondSearchCall,
+            secondSearchResult,
+            secondLocalCall,
+          ],
+        },
+        twoLocalResults,
+      ] as ModelMessage[],
+      expected: [
+        { role: "assistant", content: [mixedSearchCall, mixedSearchResult] },
+        {
+          role: "assistant",
+          content: [mixedLocalCall, secondSearchCall, secondSearchResult, secondLocalCall],
+        },
+        twoLocalResults,
+      ] as ModelMessage[],
+    },
+  ])("$name", ({ expected, messages }) => {
+    const normalized = normalizeProviderToolHistory({
+      messages,
+      profile: { gateway: true, provider: "anthropic" },
+      providerExecutedOutcomeIds: new Set([
+        mixedSearchCall.toolCallId,
+        secondSearchCall.toolCallId,
+      ]),
+    });
+
+    expect(normalized.messages).toEqual(expected);
+    expect(awaitsProviderToolResult(normalized.messages)).toBe(false);
+  });
+
   it("still tracks deferred provider calls across split trailing assistant messages", () => {
     const normalized = normalizeProviderToolHistory({
       messages: [

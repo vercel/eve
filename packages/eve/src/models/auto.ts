@@ -9,7 +9,7 @@ import {
 } from "#dynamic/definition.js";
 import { turnInputText } from "#definitions/turn.js";
 import { isDefinedModel } from "#models/definition.js";
-import { createLogger, formatError } from "#internal/logging.js";
+import { createLogger, formatError } from "#context/logging.js";
 import {
   isModelOptions,
   isModelSelection,

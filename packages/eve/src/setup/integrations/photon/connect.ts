@@ -1,32 +1,16 @@
 import type { ChannelSetupLog } from "#setup/cli/index.js";
-import { createPromptCommandOutput, withPhase } from "#setup/cli/index.js";
-import { replaceConnectTrigger } from "#setup/connect-provisioning.js";
-import type { VercelProjectReference } from "#setup/project-resolution.js";
 import {
-  runVercel,
-  runVercelCaptureStdout,
-  type RunVercelCaptureResult,
-} from "#setup/primitives/run-vercel.js";
-import { z } from "#compiled/zod/index.js";
+  createConnectConnector,
+  type ConnectConnectorDeps,
+  type ConnectConnectorRef,
+} from "#setup/connect-provisioning.js";
+import type { VercelProjectReference } from "#setup/project-resolution.js";
 
-const PHOTON_CONNECT_SERVICE = "photon";
-const PHOTON_CONNECTOR_TYPE = "photon";
 const PHOTON_TRIGGER_PATH = "/eve/v1/photon";
 
 interface PhotonProjectCredentials {
   projectId: string;
   projectSecret: string;
-}
-
-interface PhotonConnectorRef {
-  id: string;
-  uid: string;
-  webhookUrl?: string;
-}
-
-interface ProvisionPhotonConnectorDeps {
-  runVercel: typeof runVercel;
-  runVercelCaptureStdout: typeof runVercelCaptureStdout;
 }
 
 interface ProvisionPhotonConnectorOptions {
@@ -36,104 +20,27 @@ interface ProvisionPhotonConnectorOptions {
   projectRoot: string;
   slug: string;
   signal?: AbortSignal;
-  deps?: ProvisionPhotonConnectorDeps;
+  deps?: ConnectConnectorDeps;
 }
 
-const PhotonConnectorRefSchema = z.object({
-  id: z.string().min(1),
-  uid: z.string().min(1),
-  supportedSubjectTypes: z.array(z.string()).refine((types) => types.includes("app")),
-});
-
-export function parseCreatedPhotonConnector(stdout: string): PhotonConnectorRef | undefined {
-  try {
-    const parsed = PhotonConnectorRefSchema.safeParse(JSON.parse(stdout));
-    return parsed.success ? { id: parsed.data.id, uid: parsed.data.uid } : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function createData(credentials: PhotonProjectCredentials): string {
-  return JSON.stringify({
-    projectId: credentials.projectId.trim(),
-    projectSecret: credentials.projectSecret.trim(),
-  });
-}
-
-function requireCreatedConnector(result: RunVercelCaptureResult): PhotonConnectorRef {
-  if (!result.ok) {
-    const detail = [result.stderr, result.stdout]
-      .map((output) => output?.trim())
-      .find((output): output is string => output !== undefined && output.length > 0);
-    throw new Error(
-      detail ? `Photon connector creation failed:\n${detail}` : "Photon connector creation failed.",
-    );
-  }
-  const connector = parseCreatedPhotonConnector(result.stdout);
-  if (connector === undefined) {
-    throw new Error("Vercel returned an invalid Photon connector after creation.");
-  }
-  return connector;
-}
-
-export async function provisionPhotonConnector(
+export function provisionPhotonConnector(
   options: ProvisionPhotonConnectorOptions,
-): Promise<PhotonConnectorRef> {
-  const deps = options.deps ?? { runVercel, runVercelCaptureStdout };
-  const onOutput = createPromptCommandOutput(options.log);
-  const result = await withPhase(options.log, "Creating Photon connector...", () =>
-    deps.runVercelCaptureStdout(
-      [
-        "connect",
-        "create",
-        PHOTON_CONNECT_SERVICE,
-        "--connector-type",
-        PHOTON_CONNECTOR_TYPE,
-        "--data",
-        "@-",
-        "--name",
-        options.slug,
-        "--triggers",
-        "-F",
-        "json",
-        "--scope",
-        options.project.orgId,
-      ],
-      {
-        cwd: options.projectRoot,
-        nonInteractive: true,
-        onOutput,
-        signal: options.signal,
-        stdin: createData(options.credentials),
-      },
-    ),
-  );
-  options.signal?.throwIfAborted();
-  const connector = requireCreatedConnector(result);
-
-  const attachment = await withPhase(options.log, "Connecting Photon credentials...", () =>
-    replaceConnectTrigger({
-      connectorUid: connector.uid,
-      projectRoot: options.projectRoot,
-      projectId: options.project.projectId,
-      orgId: options.project.orgId,
-      environment: "production",
-      triggerPath: PHOTON_TRIGGER_PATH,
-      onOutput,
-      signal: options.signal,
-      deps,
+): Promise<ConnectConnectorRef> {
+  return createConnectConnector({
+    service: "photon",
+    label: "Photon",
+    name: options.slug,
+    connectorType: "photon",
+    stdin: JSON.stringify({
+      projectId: options.credentials.projectId.trim(),
+      projectSecret: options.credentials.projectSecret.trim(),
     }),
-  );
-  options.signal?.throwIfAborted();
-  if (attachment.state !== "attached") {
-    const command = `vercel connect attach ${connector.uid} --project ${options.project.projectId} --environment production --triggers --trigger-path ${PHOTON_TRIGGER_PATH} --yes --scope ${options.project.orgId}`;
-    throw new Error(
-      attachment.state === "detach-failed"
-        ? `Photon connector was created, but its default trigger destination could not be removed. Run \`vercel connect detach ${connector.uid} --project ${options.project.projectId} --yes --scope ${options.project.orgId}\`, then \`${command}\`.`
-        : `Photon connector was created, but its credentials could not be attached. Run \`${command}\`.`,
-    );
-  }
-
-  return connector;
+    triggerPath: PHOTON_TRIGGER_PATH,
+    attachPhase: "Connecting Photon credentials...",
+    log: options.log,
+    project: options.project,
+    projectRoot: options.projectRoot,
+    signal: options.signal,
+    deps: options.deps,
+  });
 }

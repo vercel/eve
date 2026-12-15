@@ -3,7 +3,7 @@ import {
   resolveEveEvaluationRunId,
 } from "#internal/application/dev-environment.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import type { InstrumentationSetupContext } from "#public/instrumentation/provider.js";
+import type { InstrumentationSetupContext } from "#instrumentation/provider.js";
 
 /** @internal */
 export function createInstrumentationSetupContext(agentName: string): InstrumentationSetupContext {

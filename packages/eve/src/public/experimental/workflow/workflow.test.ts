@@ -1,9 +1,9 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 
 import { RateLimitMaxWaitError as SdkRateLimitMaxWaitError } from "#compiled/@workflow/errors/index.js";
-import * as sdk from "#internal/workflow/index.js";
+import * as sdk from "#hosts/workflow/runtime/index.js";
 
-import * as experimentalWorkflow from "./index.ts";
+import * as experimentalWorkflow from "../../../hosts/workflow/runtime/rate-limit.ts";
 
 describe("eve/experimental/workflow", () => {
   it("re-exports the SDK rateLimit and RateLimitMaxWaitError values", () => {

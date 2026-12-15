@@ -8,11 +8,13 @@ import { loadAgentRoster, type AgentRoster } from "#execution/agent-sessions/ros
 import type { SubagentStartTarget } from "#execution/agent-sessions/target.js";
 import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
 import type { AgentSessionModelSelection } from "#tools/workflow-definition.js";
+import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SubagentParentContext } from "#subagents/invocation.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
 import { buildSubagentRunInput } from "#subagents/tool.js";
-import { resolveConversationId } from "#shared/conversation-identity.js";
+import { resolveConversationId } from "#context/conversation-identity.js";
+import { scopeContinuationToken } from "#execution/request-agent.js";
 import { stubToolPath } from "#tool-stubs/target.js";
 
 export type AgentSessionAddress =
@@ -61,6 +63,7 @@ export type AgentSessionOpenInput = AgentSessionMessage & {
   readonly key: string;
   readonly model?: AgentSessionModelSelection;
   readonly name: string;
+  readonly reasoning?: AgentReasoningDefinition;
   readonly toolName?: string;
 };
 
@@ -170,9 +173,15 @@ export function prepareLocalAgentSession(
     };
   }
   const deliveryId = `agent-session:${input.key}:initial`;
+  const runtime = roster.childRuntime(target, input.runtimeOverrides);
+  const servedAgent = runtime.compiledArtifactsSource?.agentId;
+  const addressedToken =
+    servedAgent === undefined
+      ? childContinuationToken
+      : scopeContinuationToken(childContinuationToken, servedAgent);
   return {
     address: (sessionId) => ({
-      continuationToken: childContinuationToken,
+      continuationToken: addressedToken,
       kind: "local",
       name: action.name,
       nodeId: action.nodeId,
@@ -185,7 +194,7 @@ export function prepareLocalAgentSession(
       delivery: { channelKind: "subagent", channelName: "subagent", deliveryId },
       toolStubs: childToolStubs,
     },
-    runtime: roster.childRuntime(target, input.runtimeOverrides),
+    runtime,
   };
 }
 
@@ -203,15 +212,29 @@ export async function resolveAgentSessionStart(
     action,
     context.parent.rootSessionId === context.parent.sessionId,
   );
-  if (input.model !== undefined && target.kind === "remote") {
-    throw new NonRetryableError(
-      `ctx.agent("${input.name}", { model }) cannot override a remote agent's model. Configure the model on the receiving agent.`,
-    );
+  if (target.kind === "remote") {
+    if (input.model !== undefined) {
+      throw new NonRetryableError(
+        `ctx.agent("${input.name}", { model }) cannot override a remote agent's model. Configure the model on the receiving agent.`,
+      );
+    }
+    if (input.reasoning !== undefined) {
+      throw new NonRetryableError(
+        `ctx.agent("${input.name}", { reasoning }) cannot override a remote agent's reasoning effort. Configure reasoning on the receiving agent.`,
+      );
+    }
   }
   const runtimeOverrides =
-    input.model === undefined
+    input.model === undefined && input.reasoning === undefined
       ? undefined
-      : await roster.runtimeOverrides(input.name, input.model, input.toolName);
+      : await roster.runtimeOverrides(
+          input.name,
+          {
+            ...(input.model !== undefined && { model: input.model }),
+            ...(input.reasoning !== undefined && { reasoning: input.reasoning }),
+          },
+          input.toolName,
+        );
   return {
     agentName: action.name,
     auth: input.auth,

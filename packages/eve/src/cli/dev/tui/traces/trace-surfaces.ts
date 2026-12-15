@@ -1,4 +1,4 @@
-import type { RgbColor } from "../terminal-background.js";
+import type { RgbColor } from "../terminal/key-stream.js";
 
 export interface TraceViewerSurfaces {
   readonly header: string;

@@ -4,17 +4,17 @@ import { afterEach, expect, it, vi } from "vitest";
 import { SessionIdKey } from "#context/keys.js";
 import type { DeliverHookPayload, SubagentInteractionHookPayload } from "#channel/types.js";
 import { readDurableSession, type DurableSessionState } from "#execution/durable-session-store.js";
-import { routeProxiedDeliverStep } from "#execution/proxied-deliver-step.js";
+import { ingestDeliveryStep } from "#hosts/workflow/session/ingest-delivery-step.js";
 import { restoreSessionStep } from "#execution/publish-session-events.js";
 import { applySessionStateDelta } from "#execution/session/state-delta.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
-import { withPublished } from "#internal/testing/session-machine.js";
-import { createTestSessionState } from "#internal/testing/session-state.js";
-import { emitProxiedSubagentEvent } from "#subagents/event-proxy-step.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
+import { withPublished } from "#testing/session-machine.js";
+import { createTestSessionState } from "#testing/session-state.js";
+import { emitProxiedSubagentEvent } from "#hosts/workflow/subagents/event-proxy-step.js";
 
 vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -72,7 +72,7 @@ async function forwardingParent() {
       kind: "deliver",
       payloads: queued.map(([, optionId]) => ({ answers: [{ interactionId, optionId }] })),
     };
-    const { stateDelta } = await routeProxiedDeliverStep({ ...step, delivery });
+    const { stateDelta } = await ingestDeliveryStep({ ...step, delivery });
     const { serializedContext, sessionState } = applySessionStateDelta(
       { ...step, history: [] },
       stateDelta,

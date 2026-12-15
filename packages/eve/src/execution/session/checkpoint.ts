@@ -3,7 +3,7 @@ import type { DurableSessionState } from "#execution/durable-session-store.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
 
-export const SESSION_CHECKPOINT_VERSION = 19;
+export const SESSION_CHECKPOINT_VERSION = 20;
 
 export interface SessionCheckpoint {
   readonly admittedDeliveryKeys: readonly string[];

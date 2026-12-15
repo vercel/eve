@@ -14,7 +14,7 @@ import {
   toOutputSchema,
 } from "#tools/schema.js";
 import { serializeModelInputSchema } from "#tools/schema.js";
-import { callableJsonSchema } from "#internal/testing/callable-schema.js";
+import { callableJsonSchema } from "#testing/callable-schema.js";
 
 const AI_SDK_SCHEMA = Symbol.for("vercel.ai.schema");
 
@@ -462,6 +462,27 @@ describe("toModelSchema", () => {
     expect(toModelSchema(native, "input")).toBe(native);
     expect(toModelSchema(lazy, "input")).toBe(lazy);
     expect(toModelSchema(undefined, "output")).toBeUndefined();
+  });
+
+  it("reuses the lowered model schema across calls for the same source and direction", async () => {
+    const emitInput = vi.fn(() => ({ properties: { query: { type: "string" } }, type: "object" }));
+    const source = {
+      "~standard": {
+        jsonSchema: { input: emitInput, output: () => ({ type: "object" }) },
+        validate: (value: unknown) => ({ value }),
+        vendor: "test",
+        version: 1 as const,
+      },
+    };
+
+    const first = toModelSchema(source, "input");
+    const second = toModelSchema(source, "input");
+    const output = toModelSchema(source, "output");
+
+    expect(second).toBe(first);
+    expect(output).not.toBe(first);
+    expect(await asSchema(first).jsonSchema).toEqual(await asSchema(second).jsonSchema);
+    expect(emitInput).toHaveBeenCalledTimes(1);
   });
 });
 

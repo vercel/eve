@@ -1033,6 +1033,41 @@
       ]
     },
     {
+      "name": "connection/attio",
+      "type": "registry:item",
+      "title": "Attio",
+      "description": "Search and update CRM records, lists, notes, and tasks through Attio's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "attio",
+              "attio",
+              "attio",
+              "--connection-method",
+              "mcp"
+            ]
+          },
+          "requires": ">=0.55.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/attio.ts",
+          "type": "registry:file",
+          "target": "agent/connections/attio.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/bitly",
       "type": "registry:item",
       "title": "Bitly",
@@ -1099,6 +1134,41 @@
       ]
     },
     {
+      "name": "connection/brightdata",
+      "type": "registry:item",
+      "title": "Bright Data",
+      "description": "Search the web and fetch page content through Bright Data's hosted MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "brightdata",
+              "brightdata",
+              "brightdata",
+              "--connection-method",
+              "mcp"
+            ]
+          },
+          "requires": ">=0.55.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/brightdata.ts",
+          "type": "registry:file",
+          "target": "agent/connections/brightdata.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/candid",
       "type": "registry:item",
       "title": "Candid",
@@ -1161,6 +1231,39 @@
           "path": "registry/connections/clickhouse.ts",
           "type": "registry:file",
           "target": "agent/connections/clickhouse.ts"
+        }
+      ]
+    },
+    {
+      "name": "connection/cloudflare",
+      "type": "registry:item",
+      "title": "Cloudflare",
+      "description": "Search and call the Cloudflare API and developer docs through Cloudflare's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "cloudflare",
+              "mcp.cloudflare.com/mcp",
+              "cloudflare"
+            ]
+          },
+          "requires": ">=0.55.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/cloudflare.ts",
+          "type": "registry:file",
+          "target": "agent/connections/cloudflare.ts"
         }
       ]
     },
@@ -1430,6 +1533,107 @@
       ]
     },
     {
+      "name": "connection/fireflies",
+      "type": "registry:item",
+      "title": "Fireflies",
+      "description": "Search meetings and read transcripts, summaries, and action items through Fireflies' MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "fireflies",
+              "fireflies",
+              "fireflies",
+              "--connection-method",
+              "mcp"
+            ]
+          },
+          "requires": ">=0.55.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/fireflies.ts",
+          "type": "registry:file",
+          "target": "agent/connections/fireflies.ts"
+        }
+      ]
+    },
+    {
+      "name": "connection/fly",
+      "type": "registry:item",
+      "title": "Fly.io",
+      "description": "Manage Sprites, apps, Machines, and Managed Postgres through Fly.io's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "fly",
+              "mcp.fly.io",
+              "fly"
+            ]
+          },
+          "requires": ">=0.29.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/fly.ts",
+          "type": "registry:file",
+          "target": "agent/connections/fly.ts"
+        }
+      ]
+    },
+    {
+      "name": "connection/gitlab",
+      "type": "registry:item",
+      "title": "GitLab",
+      "description": "Work with GitLab projects, issues, merge requests, and pipelines through GitLab's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "gitlab",
+              "gitlab.com/api/v4/mcp",
+              "gitlab"
+            ]
+          },
+          "requires": ">=0.79.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/gitlab.ts",
+          "type": "registry:file",
+          "target": "agent/connections/gitlab.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/hugging-face",
       "type": "registry:item",
       "title": "Hugging Face",
@@ -1459,6 +1663,39 @@
           "path": "registry/connections/hugging-face.ts",
           "type": "registry:file",
           "target": "agent/connections/hugging-face.ts"
+        }
+      ]
+    },
+    {
+      "name": "connection/incident-io",
+      "type": "registry:item",
+      "title": "incident.io",
+      "description": "Query incidents, alerts, and on-call, and manage incident response through incident.io's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "incident-io",
+              "mcp.incident.io/mcp",
+              "incident-io"
+            ]
+          },
+          "requires": ">=0.55.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/incident-io.ts",
+          "type": "registry:file",
+          "target": "agent/connections/incident-io.ts"
         }
       ]
     },
@@ -1494,6 +1731,74 @@
           "path": "registry/connections/inkbox.ts",
           "type": "registry:file",
           "target": "agent/connections/inkbox.ts"
+        }
+      ]
+    },
+    {
+      "name": "connection/jira",
+      "type": "registry:item",
+      "title": "Jira",
+      "description": "Search, read, and update Jira work items and Confluence pages through Atlassian's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "jira",
+              "mcp.atlassian.com/v2/mcp",
+              "jira"
+            ]
+          },
+          "requires": ">=0.29.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/jira.ts",
+          "type": "registry:file",
+          "target": "agent/connections/jira.ts"
+        }
+      ]
+    },
+    {
+      "name": "connection/keenable",
+      "type": "registry:item",
+      "title": "Keenable",
+      "description": "Search the web and fetch pages as clean markdown through Keenable's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "keenable",
+              "keenable",
+              "keenable",
+              "--connection-method",
+              "mcp"
+            ]
+          },
+          "requires": ">=0.55.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/keenable.ts",
+          "type": "registry:file",
+          "target": "agent/connections/keenable.ts"
         }
       ]
     },
@@ -1830,6 +2135,22 @@
       ]
     },
     {
+      "name": "connection/parallel",
+      "type": "registry:item",
+      "title": "Parallel",
+      "description": "Search the web and fetch page content through Parallel's hosted MCP server.",
+      "envVars": {
+        "PARALLEL_API_KEY": ""
+      },
+      "files": [
+        {
+          "path": "registry/connections/parallel.ts",
+          "type": "registry:file",
+          "target": "agent/connections/parallel.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/planetscale",
       "type": "registry:item",
       "title": "PlanetScale",
@@ -1962,6 +2283,41 @@
       ]
     },
     {
+      "name": "connection/resend",
+      "type": "registry:item",
+      "title": "Resend",
+      "description": "Send email and manage domains, contacts, broadcasts, and inboxes through Resend's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "resend",
+              "resend",
+              "resend",
+              "--connection-method",
+              "mcp"
+            ]
+          },
+          "requires": ">=0.55.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/resend.ts",
+          "type": "registry:file",
+          "target": "agent/connections/resend.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/sanity",
       "type": "registry:item",
       "title": "Sanity",
@@ -1993,6 +2349,41 @@
           "path": "registry/connections/sanity.ts",
           "type": "registry:file",
           "target": "agent/connections/sanity.ts"
+        }
+      ]
+    },
+    {
+      "name": "connection/search1api",
+      "type": "registry:item",
+      "title": "Search1API",
+      "description": "Search the live web and news, crawl pages, map sites, and track trending topics.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "search1api",
+              "search1api",
+              "search1api",
+              "--connection-method",
+              "mcp"
+            ]
+          },
+          "requires": ">=0.55.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/search1api.ts",
+          "type": "registry:file",
+          "target": "agent/connections/search1api.ts"
         }
       ]
     },
@@ -2087,6 +2478,39 @@
           "path": "registry/connections/shopify.ts",
           "type": "registry:file",
           "target": "agent/connections/shopify.ts"
+        }
+      ]
+    },
+    {
+      "name": "connection/specstream",
+      "type": "registry:item",
+      "title": "SpecStream",
+      "description": "Search the live web and read pages as markdown through SpecStream's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "specstream",
+              "specstream",
+              "specstream"
+            ]
+          },
+          "requires": ">=0.29.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/specstream.ts",
+          "type": "registry:file",
+          "target": "agent/connections/specstream.ts"
         }
       ]
     },
@@ -2305,6 +2729,39 @@
           "path": "registry/connections/tinybird.ts",
           "type": "registry:file",
           "target": "agent/connections/tinybird.ts"
+        }
+      ]
+    },
+    {
+      "name": "connection/tinyfish",
+      "type": "registry:item",
+      "title": "TinyFish",
+      "description": "Search the web, fetch content, and run browser automation through TinyFish's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "tinyfish",
+              "tinyfish",
+              "tinyfish"
+            ]
+          },
+          "requires": ">=0.29.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/tinyfish.ts",
+          "type": "registry:file",
+          "target": "agent/connections/tinyfish.ts"
         }
       ]
     },
@@ -2542,7 +2999,7 @@
         "clsx@2.1.1",
         "lucide-react@1.84.0",
         "nanoid@6.0.2",
-        "next@16.4.6",
+        "next@16.5.1",
         "radix-ui@1.8.1",
         "react@19.3.1",
         "react-dom@19.3.1",
@@ -2954,6 +3411,85 @@
           "path": "registry/channel/web-tanstack/vite.config.ts",
           "type": "registry:file",
           "target": "apps/web/vite.config.ts"
+        }
+      ]
+    },
+    {
+      "name": "channel/web-sign-in-with-vercel",
+      "type": "registry:item",
+      "title": "Web Chat (Sign in with Vercel)",
+      "description": "The Sign in with Vercel authentication variant of channel/web. Installed by eve init and eve integration setup web when Sign in with Vercel is enabled.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "setup",
+              "web"
+            ]
+          },
+          "docs": "/docs/channels/eve#web-chat-with-sign-in-with-vercel",
+          "implementation": "native",
+          "hidden": true,
+          "requires": ">=0.66.1"
+        }
+      },
+      "dependencies": [
+        "better-auth@1.7.21"
+      ],
+      "files": [
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/agent/channels/eve.ts",
+          "type": "registry:file",
+          "target": "agent/channels/eve.ts"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/_components/authenticated-agent-chat.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/_components/authenticated-agent-chat.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/_components/web-chat-auth.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/_components/web-chat-auth.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/api/auth/[...all]/route.ts",
+          "type": "registry:file",
+          "target": "apps/web/app/api/auth/[...all]/route.ts"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/layout.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/layout.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/page.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/page.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/s/[sessionId]/page.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/s/[sessionId]/page.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/s/page.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/s/page.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/lib/auth-client.ts",
+          "type": "registry:file",
+          "target": "apps/web/lib/auth-client.ts"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/lib/auth.ts",
+          "type": "registry:file",
+          "target": "apps/web/lib/auth.ts"
         }
       ]
     },
@@ -3925,6 +4461,64 @@
           "path": "registry/instrumentation/oodle.ts",
           "type": "registry:file",
           "target": "agent/instrumentation/oodle.ts"
+        }
+      ]
+    },
+    {
+      "name": "instrumentation/langfuse",
+      "type": "registry:item",
+      "title": "Langfuse",
+      "description": "Export agent traces to Langfuse over OpenTelemetry.",
+      "dependencies": [
+        "@vercel/otel"
+      ],
+      "envVars": {
+        "LANGFUSE_SECRET_KEY": "",
+        "LANGFUSE_PROJECT_ID": ""
+      },
+      "files": [
+        {
+          "path": "registry/instrumentation/langfuse.ts",
+          "type": "registry:file",
+          "target": "agent/instrumentation/langfuse.ts"
+        }
+      ]
+    },
+    {
+      "name": "instrumentation/langsmith",
+      "type": "registry:item",
+      "title": "LangSmith",
+      "description": "Send OpenTelemetry agent traces to LangSmith.",
+      "dependencies": [
+        "@vercel/otel"
+      ],
+      "envVars": {
+        "LANGSMITH_API_KEY": ""
+      },
+      "files": [
+        {
+          "path": "registry/instrumentation/langsmith.ts",
+          "type": "registry:file",
+          "target": "agent/instrumentation/langsmith.ts"
+        }
+      ]
+    },
+    {
+      "name": "instrumentation/laminar",
+      "type": "registry:item",
+      "title": "Laminar",
+      "description": "Export OpenTelemetry agent traces to Laminar.",
+      "dependencies": [
+        "@vercel/otel"
+      ],
+      "envVars": {
+        "LMNR_PROJECT_API_KEY": ""
+      },
+      "files": [
+        {
+          "path": "registry/instrumentation/laminar.ts",
+          "type": "registry:file",
+          "target": "agent/instrumentation/laminar.ts"
         }
       ]
     },

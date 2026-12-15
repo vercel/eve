@@ -51,7 +51,7 @@ export function registerAcpCommand(options: RegisterAcpCommandOptions): void {
       "\nWithout a URL, eve supervises a local development server. Pass --url to bridge an existing agent.\nACP does not grant the agent access to the client's workspace or terminal.\n",
     )
     .action(async (commandOptions: AcpCliOptions) => {
-      const target = resolveDevelopmentUrlTarget(commandOptions, undefined);
+      const target = resolveDevelopmentUrlTarget(commandOptions);
       await loadDevelopmentEnvironmentFiles(options.applicationContext.root);
       const lifecycle = installShutdownSignal({ exitAfterMs: FORCED_EXIT_BACKSTOP_MS });
 

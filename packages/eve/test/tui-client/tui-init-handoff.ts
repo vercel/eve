@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { spawnInPseudoTerminal } from "./lib/pty.ts";
 import { theme } from "./lib/theme.ts";
-import { MockScreen } from "../../dist/src/cli/dev/tui/test/index.js";
+import { MockScreen } from "../../src/testing/tui/mock-terminal.ts";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const packageRoot = resolve(root, "..", "..");

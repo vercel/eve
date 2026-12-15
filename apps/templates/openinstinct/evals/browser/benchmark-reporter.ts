@@ -193,6 +193,17 @@ export async function reportBrowserBenchmarkActivity(
   }));
 }
 
+function isHookTraceEvent(
+  event: SessionStreamEvent
+): event is Exclude<
+  SessionStreamEvent,
+  { readonly type: "child.sent" | "data.emitted" }
+> {
+  return (
+    event.type !== "child.sent" && (event.type as string) !== "data.emitted"
+  );
+}
+
 async function writeLiveTrace(
   taskName: string,
   sessionId: string,
@@ -210,8 +221,8 @@ async function writeLiveTrace(
     `${JSON.stringify(
       {
         events: events.flatMap((event) =>
-          // Hooks never receive child.sent, so the trace timeline skips it.
-          event.type === "child.sent"
+          // Hooks never receive child.sent or data.emitted, so the trace timeline skips them.
+          !isHookTraceEvent(event)
             ? []
             : traceTimelineRows(event, {
                 now: new Date(event.meta.at),

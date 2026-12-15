@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { effectScope } from "vue";
 
 import type { ConversationState } from "#client/conversation-state.js";
-import { testTurnFacts } from "#internal/testing/events.js";
+import { testTurnFacts } from "#testing/events.js";
 import {
   EVE_MESSAGE_STREAM_VERSION,
   EVE_STREAM_TAIL_INDEX_HEADER,
@@ -24,10 +24,10 @@ import {
   useEveAgent as useReactAgent,
   type UseEveAgentOptions,
   type UseEveAgentReturn,
-} from "#react/use-eve-agent.js";
-import { useEveAgent as useSolidAgent } from "#solid/use-eve-agent.js";
-import { useEveAgent as useSvelteAgent } from "#svelte/use-eve-agent.js";
-import { useEveAgent as useVueAgent } from "#vue/use-eve-agent.js";
+} from "#client/frameworks/react/use-eve-agent.js";
+import { useEveAgent as useSolidAgent } from "#client/frameworks/solid/use-eve-agent.js";
+import { useEveAgent as useSvelteAgent } from "#client/frameworks/svelte/use-eve-agent.js";
+import { useEveAgent as useVueAgent } from "#client/frameworks/vue/use-eve-agent.js";
 
 const SOLID_DIST = join(
   dirname(createRequire(import.meta.url).resolve("solid-js/package.json")),
@@ -38,7 +38,7 @@ async function loadSolidBuild(file: "server.js" | "server.dev.js" | "solid.js" |
   vi.resetModules();
   vi.doMock("solid-js", () => import(join(SOLID_DIST, file)));
   const solid = await import("solid-js");
-  const { useEveAgent } = await import("#solid/use-eve-agent.js");
+  const { useEveAgent } = await import("#client/frameworks/solid/use-eve-agent.js");
   vi.doUnmock("solid-js");
   expect("createDeepProxy" in solid).toBe(file.startsWith("server"));
   expect(solid.DEV !== undefined).toBe(file.endsWith(".dev.js"));

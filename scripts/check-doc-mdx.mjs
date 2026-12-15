@@ -8,33 +8,23 @@
  * through to the build. This compiles each `.md` / `.mdx` file the same way the
  * site does (markdown vs MDX by extension) and fails on the first parse error.
  *
- * `@mdx-js/mdx` is a transitive dependency (via fumadocs-mdx) and is not
- * importable by bare specifier from the repo root, so resolve it from the pnpm
- * store by globbing for the installed version.
+ * `@mdx-js/mdx` is a devDependency of `apps/docs` and is not importable by bare
+ * specifier from the repo root, so resolve it from `apps/docs/package.json`.
  */
 import { readFileSync, readdirSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const repoRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const docsDir = `${repoRoot}/docs`;
 
-function findMdxPackage() {
-  const store = `${repoRoot}/node_modules/.pnpm`;
-  let match;
-  try {
-    match = readdirSync(store).find((d) => d.startsWith("@mdx-js+mdx@"));
-  } catch {
-    return null;
-  }
-  if (!match) return null;
-  return `${store}/${match}/node_modules/@mdx-js/mdx/index.js`;
-}
-
-const mdxPath = findMdxPackage();
-if (!mdxPath) {
+let mdxPath;
+try {
+  mdxPath = createRequire(resolve(repoRoot, "apps/docs/package.json")).resolve("@mdx-js/mdx");
+} catch {
   process.stderr.write(
-    "[docs:mdx] could not resolve @mdx-js/mdx from the pnpm store; run `pnpm install`.\n",
+    "[docs:mdx] could not resolve @mdx-js/mdx from apps/docs; run `pnpm install`.\n",
   );
   process.exit(1);
 }

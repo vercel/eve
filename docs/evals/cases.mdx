@@ -1,6 +1,10 @@
 ---
 title: "Cases"
 description: "Author single-turn and multi-turn evals with test(t), and fan one file out over a dataset."
+related:
+  - /docs/evals/assertions
+  - /docs/evals/judge
+  - /docs/guides/client/messages
 ---
 
 A case is one `async test(t)` function that sends messages to the agent and records [assertions](./assertions) as it goes. A case can send one message or several, answer approvals, or run once per row of a [dataset](#datasets-exporting-an-array). Each eval file exports one case, or an array of cases.
@@ -278,9 +282,3 @@ export default rows.map((row) =>
 ```
 
 `loadYaml` reads YAML 1.2 values, so an unquoted date such as `2024-01-02` loads as a string. `<<` merge keys work, so rows can share defaults through an anchor. Use the loaders in evals, not in runtime agent code.
-
-## What to read next
-
-- [Assertions](./assertions): assert on what the eval did
-- [Judge](./judge): grade quality with an LLM judge
-- [TypeScript client](../guides/client/messages): the send/turn protocol eval sessions build on

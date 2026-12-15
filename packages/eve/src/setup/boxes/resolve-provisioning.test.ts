@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { captureVercel, type VercelCaptureResult } from "#setup/primitives/index.js";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 
 import { headlessAsker, interactiveAsker } from "../ask.js";
 import type { ProjectResolution } from "../project-resolution.js";

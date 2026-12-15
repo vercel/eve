@@ -5,7 +5,7 @@ import {
   EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
   EXTENSION_COMPATIBILITY_MANIFEST_KIND,
   EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
-} from "#compiler/extension-compatibility.js";
+} from "#shared/extension-compatibility.js";
 import {
   locateExtensionMount,
   locateExtensionMountPackage,

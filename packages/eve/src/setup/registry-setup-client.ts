@@ -1,5 +1,6 @@
 import { InteractionRequired, InvalidAnswerError } from "./ask.js";
 import { searchActionQuery } from "./cli/select-state.js";
+import { HeadlessPromptError } from "./headless.js";
 import { setupPrerequisiteOf } from "./integrations/shared/prerequisite.js";
 import type {
   EditableSelectOptions,
@@ -36,8 +37,9 @@ function send(process: SetupProcess, message: RegistrySetupChildMessage): void {
   process.send(message);
 }
 
-function registrySetupBlocker(
+export function registrySetupBlocker(
   error: unknown,
+  options?: { command?: string },
 ): import("./registry-setup-protocol.js").RegistrySetupBlocker | undefined {
   if (error instanceof InteractionRequired) {
     return { status: "input_required", question: setupQuestionToWire(error.question) };
@@ -50,7 +52,21 @@ function registrySetupBlocker(
     };
   }
   const prerequisite = setupPrerequisiteOf(error);
-  return prerequisite === undefined ? undefined : { status: "prerequisite_required", prerequisite };
+  if (prerequisite !== undefined) {
+    return { status: "prerequisite_required", prerequisite };
+  }
+  if (error instanceof HeadlessPromptError) {
+    return {
+      status: "prerequisite_required",
+      prerequisite: {
+        kind: "command",
+        code: "interactive-prompt",
+        message: error.message,
+        command: options?.command ?? "eve add",
+      },
+    };
+  }
+  return undefined;
 }
 
 function registrySetupError(error: unknown): { message: string; details?: readonly string[] } {

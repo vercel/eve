@@ -1,7 +1,7 @@
 import { instrumentationScope } from "#instrumentation/scope.js";
 import { describe, expect, it } from "vitest";
 
-import { withInstrumentationDecision } from "#instrumentation/content.js";
+import { withInstrumentationDecision } from "#instrumentation/content-policy.js";
 import type {
   InstrumentationInteractionOpenedEvent,
   InstrumentationInteractionSettledEvent,

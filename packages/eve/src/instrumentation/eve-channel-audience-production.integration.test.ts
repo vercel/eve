@@ -14,7 +14,7 @@ import {
   registerInstrumentationProvider,
   seedInstrumentationProviders,
 } from "#instrumentation/providers.js";
-import { none } from "#public/channels/auth.js";
+import { none } from "#channels/auth.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
 import { buildConversationContext } from "#channel/conversation-context.js";
 
@@ -43,7 +43,7 @@ describe("eve channel production audience", () => {
         },
       }),
     });
-    const runtime = finalizeInstrumentationProviders({ serviceName: "weather" });
+    const runtime = await finalizeInstrumentationProviders({ serviceName: "weather" });
     const channel = eveChannel({ auth: none() });
     if (!isCompiledChannel(channel)) throw new Error("Expected a compiled eve channel.");
 

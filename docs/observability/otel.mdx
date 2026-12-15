@@ -1,6 +1,10 @@
 ---
 title: "OpenTelemetry"
 description: "Configure OpenTelemetry destinations, content capture, and third-party exports."
+related:
+  - /docs/observability/instrumentation
+  - /docs/observability/agent-runs
+  - /docs/guides/dev-tui
 ---
 
 eve emits OpenTelemetry traces for agent turns, and `eve dev` records them locally by default. Configure OpenTelemetry with files under `agent/instrumentation/`: `otel()` for process-wide settings, and `otelIntegration()` for each third-party destination.
@@ -30,6 +34,11 @@ The same capture decision sets the session's default [Workflow run-data retentio
 - Dropping the trace or excluding either direction deletes stored payloads and streams when the run ends.
 
 So under the default policy, completed private and unknown-audience transcripts are unreadable outside development. Set `experimental.workflow.retention: "default"` on the agent to keep completed sessions regardless of tracing. Destination `exportPolicy` filters don't change Workflow retention, and Workflow deletion doesn't delete exported traces.
+
+The same decision also controls AI Gateway transcripts on gateway-routed model calls (turns, compaction, and `decide()` / `auto()`):
+
+- Allowing both inputs and outputs leaves `providerOptions.gateway.transcripts` unset, so AI Gateway's own setting applies.
+- Dropping the trace or excluding inputs or outputs sends `providerOptions.gateway.transcripts: false` and disables matching AI SDK telemetry content capture. This ceiling overrides any authored `providerOptions.gateway.transcripts` value, applies even when OpenTelemetry is disabled (using the default audience policy), and propagates to local subagents and remote agents through `eve.audience` baggage. Direct provider model instances aren't modified.
 
 ## Add an OpenTelemetry destination
 
@@ -83,7 +92,7 @@ export default localTraces({
 | `attribute` | `{ emit: false }`                                                | Remove the attribute.                  |
 | `attribute` | `{ replace: true, value }`                                       | Change the attribute's value.          |
 
-A redaction decision implies emission and needs at least one direction.
+A redaction decision implies emission and needs at least one direction. When a span starts inside a session, `span` also receives `session` with the session's `id` and caller `auth` (absent outside a session).
 
 ## Local traces
 
@@ -232,9 +241,3 @@ When a session moves to a new workflow run, after a deployment change or [compac
 Join the two runs with `eve.session.id` and `eve.handoff.attempt_key`. `workflow.run.id` identifies the run that emitted the event, and submission events also include `eve.handoff.destination_run_id`. Counts and part indexes describe the transfer without message content. Step retries can repeat events, so tell them apart by step ID and `eve.handoff.step_attempt` instead of counting events.
 
 The new run records `eve.handoff.applied_at_ms` on Workflow's replay-stable clock (`eve.handoff.applied_at_clock: workflow`). That value is logical event time, not host time. The event's own timestamp is when the next turn step exports it, so the new run emits no event until a later turn step runs. An abandoned handover emits no success event.
-
-## What to read next
-
-- [Instrumentation](/docs/observability/instrumentation): handle eve lifecycle events.
-- [Agent Runs](./agent-runs): configure Vercel's built-in trace destination.
-- [Local development](../guides/dev-tui): inspect local traces in the TUI.

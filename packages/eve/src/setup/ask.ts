@@ -211,6 +211,17 @@ function coerceManyAnswer<T>(question: MultiSelectQuestion<T>, raw: unknown): T[
   for (const option of question.options) {
     if (option.locked === true && !values.includes(option.value)) values.push(option.value);
   }
+  if (question.requireSelection === true && values.length === 0) {
+    const ids = question.options
+      .filter((option) => !option.disabled)
+      .map((option) => option.id)
+      .join(", ");
+    const hint = ids.length === 0 ? "" : ` Expected at least one of: ${ids}.`;
+    throw new InvalidAnswerError(
+      question,
+      `Invalid answer for "${question.key}": select at least one option.${hint}`,
+    );
+  }
   return values;
 }
 
@@ -418,30 +429,6 @@ export function withAnswers(
       if (question.key in answers) {
         const value = coerceManyAnswer(question, answers[question.key]);
         return announce(events, question.key, value, "answer");
-      }
-      return inner.askMany(question);
-    },
-  });
-}
-
-export function withRequired(keys: readonly string[]): AskerDecorator {
-  return (inner) => ({
-    async ask<T>(question: Question<T>): Promise<T> {
-      if (!question.required && keys.includes(question.key)) {
-        return inner.ask({ ...question, required: true });
-      }
-      return inner.ask(question);
-    },
-    async askEditable<T>(question: EditableSelectQuestion<T>): Promise<EditableSelectAnswer<T>> {
-      return inner.askEditable(
-        !question.required && keys.includes(question.key)
-          ? { ...question, required: true }
-          : question,
-      );
-    },
-    async askMany<T>(question: MultiSelectQuestion<T>): Promise<T[]> {
-      if (!question.required && keys.includes(question.key)) {
-        return inner.askMany({ ...question, required: true });
       }
       return inner.askMany(question);
     },

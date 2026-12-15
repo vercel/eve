@@ -2,9 +2,11 @@ import { getPublicPath } from "@vercel/geistdocs/config";
 import { MobileDocsBar } from "@vercel/geistdocs/mobile-docs-bar";
 import { createDocsPage, createPageActions } from "@vercel/geistdocs/pages/docs";
 import type { MDXComponents } from "mdx/types";
+import type { ReactNode } from "react";
 import { EditOnGithubAction } from "@/components/geistdocs/edit-on-github";
 import { JsonLd } from "@/components/geistdocs/json-ld";
 import { getMDXComponents } from "@/components/geistdocs/mdx-components";
+import { DocsReadMore } from "@/components/geistdocs/read-more-section";
 import { canonicalAlternates } from "@/lib/geistdocs/canonical";
 import { config } from "@/lib/geistdocs/config";
 import { defaultLanguage } from "@/lib/geistdocs/languages";
@@ -55,8 +57,16 @@ const docsPage = createDocsPage({
     getExtraActions: ({ page }) =>
       page.path ? [<EditOnGithubAction key="edit-source" path={page.path} />] : [],
   }),
-  mdx: ({ link }) => {
-    const components: MDXComponents = link ? { a: link } : {};
+  mdx: ({ link, page, source }) => {
+    const components: MDXComponents = {
+      wrapper: ({ children }: { children?: ReactNode }) => (
+        <>
+          {children}
+          <DocsReadMore page={page} source={source} />
+        </>
+      ),
+    };
+    if (link) components.a = link;
     return getMDXComponents(components);
   },
   metadata: ({ metadata, page }) => {

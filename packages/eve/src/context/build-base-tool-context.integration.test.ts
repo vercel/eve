@@ -2,8 +2,8 @@
 import { describe, expect, it } from "vitest";
 
 import { buildBaseToolContext } from "#context/build-base-tool-context.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { VercelSandbox } from "#public/sandbox/vercel.js";
 
 describe("buildBaseToolContext – getSandbox abort binding", () => {

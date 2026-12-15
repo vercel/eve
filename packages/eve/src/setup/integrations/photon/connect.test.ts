@@ -1,54 +1,9 @@
 import { describe, expect, test, vi } from "vitest";
 
-import type { ChannelSetupLog } from "#setup/cli/index.js";
-import { parseCreatedPhotonConnector, provisionPhotonConnector } from "./connect.js";
-
-function log(): ChannelSetupLog {
-  return {
-    message: vi.fn(),
-    info: vi.fn(),
-    success: vi.fn(),
-    warning: vi.fn(),
-    error: vi.fn(),
-    commandOutput: vi.fn(),
-  };
-}
+import { createFakePrompter } from "#testing/fake-prompter.js";
+import { provisionPhotonConnector } from "./connect.js";
 
 describe("Photon Connect provisioning", () => {
-  test("parses an app-scoped connector", () => {
-    expect(
-      parseCreatedPhotonConnector(
-        JSON.stringify({
-          id: "scl_photon",
-          uid: "photon/imessage0",
-          supportedSubjectTypes: ["app"],
-        }),
-      ),
-    ).toEqual({ id: "scl_photon", uid: "photon/imessage0" });
-  });
-
-  test("includes Vercel stderr when connector creation fails", async () => {
-    await expect(
-      provisionPhotonConnector({
-        credentials: { projectId: "project-id", projectSecret: "project-secret" },
-        log: log(),
-        project: { orgId: "team_123", projectId: "prj_123" },
-        projectRoot: "/tmp/imessage0",
-        slug: "imessage0",
-        deps: {
-          runVercel: vi.fn(),
-          runVercelCaptureStdout: vi.fn(async () => ({
-            ok: false,
-            stdout: "",
-            stderr: 'Error: A connector named "imessage0" already exists.',
-          })),
-        },
-      }),
-    ).rejects.toThrow(
-      'Photon connector creation failed:\nError: A connector named "imessage0" already exists.',
-    );
-  });
-
   test("creates a native connector, detaches, then attaches the routed trigger", async () => {
     const runVercelCaptureStdout = vi.fn().mockResolvedValueOnce({
       ok: true as const,
@@ -63,7 +18,7 @@ describe("Photon Connect provisioning", () => {
     await expect(
       provisionPhotonConnector({
         credentials: { projectId: "project-id", projectSecret: "project-secret" },
-        log: log(),
+        log: createFakePrompter().prompter.log,
         project: { orgId: "team_123", projectId: "prj_123" },
         projectRoot: "/tmp/imessage0",
         slug: "imessage0",
@@ -76,12 +31,12 @@ describe("Photon Connect provisioning", () => {
         "connect",
         "create",
         "photon",
+        "--name",
+        "imessage0",
         "--connector-type",
         "photon",
         "--data",
         "@-",
-        "--name",
-        "imessage0",
         "--triggers",
         "-F",
         "json",
@@ -129,18 +84,6 @@ describe("Photon Connect provisioning", () => {
     );
   });
 
-  test("rejects empty connector identifiers", () => {
-    expect(
-      parseCreatedPhotonConnector(
-        JSON.stringify({
-          id: "",
-          uid: "photon/imessage0",
-          supportedSubjectTypes: ["app"],
-        }),
-      ),
-    ).toBeUndefined();
-  });
-
   test("fails closed when the default trigger destination cannot be removed", async () => {
     const runVercelCaptureStdout = vi.fn().mockResolvedValue({
       ok: true as const,
@@ -155,7 +98,7 @@ describe("Photon Connect provisioning", () => {
     await expect(
       provisionPhotonConnector({
         credentials: { projectId: "project-id", projectSecret: "project-secret" },
-        log: log(),
+        log: createFakePrompter().prompter.log,
         project: { orgId: "team_123", projectId: "prj_123" },
         projectRoot: "/tmp/imessage0",
         slug: "imessage0",

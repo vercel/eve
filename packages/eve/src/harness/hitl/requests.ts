@@ -1,3 +1,4 @@
+import { SESSION_STATE_KEYS } from "#kernel/session-state.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import { signInInteractionId } from "#harness/interaction-facts.js";
 import type { SessionStateMap } from "#harness/types.js";
@@ -7,7 +8,7 @@ import type { PendingResponder } from "./responders.js";
 import { parseRelay, type Relay } from "./relays.js";
 import { resolveActiveAuthorizationChallenges } from "./sign-ins.js";
 
-const REQUESTS_KEY = "eve.runtime.hitl.requests";
+const REQUESTS_KEY = SESSION_STATE_KEYS.hitlRequests;
 
 export interface HitlState {
   readonly signIns: readonly AuthorizationChallenge[];

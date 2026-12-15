@@ -11,7 +11,7 @@ import { relayedInteractionEvents } from "#execution/hitl/interaction-relay.js";
 import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import { currentView } from "#harness/session-machine/current.js";
 import { postSessionCallbackRequest } from "#execution/session-callback-request.js";
-import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 
 export async function forwardSessionInput(
   ctx: ContextContainer,

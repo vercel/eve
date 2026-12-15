@@ -44,26 +44,28 @@ export default defineTool({
 });
 ```
 
-- Slack links the new channel in the original thread and invites the person who asked. A private conversation opens a private code channel.
+- `openCodeChannel()` returns `{ status: "opened", channelId, sessionId }`: the new code channel's Slack id and its session's id. Store `channelId` to find the work from the channel later.
+- Slack links the new channel in the original thread and invites the person who asked. A DM, group DM, or private channel opens a private code channel.
 - Omit `name` to let Slack name the channel from the message.
 - Outside Slack or inside a code channel, `openCodeChannel()` returns `{ status: "unavailable", reason }` and the model continues in the thread.
 - When Slack refuses, such as for a Slack Connect conversation, disabled code channels, or a missing scope, it throws Slack's error for the model to relay.
 - Like every [`ctx.to()`](/docs/tools#start-channel-sessions-ctxto), it works only in a tool on the root agent.
 
-For full control, skip the helper and send to the Slack channel with a `codeChannel` target. `codeChannel` takes the origin message's `originTs`, its thread's `originThreadTs`, and an optional `name`. Pass `history` to start the session with earlier messages:
+For full control, skip the helper and send to the Slack channel with a `codeChannel` target. `codeChannel` takes the origin message's `originTs`, its thread's `originThreadTs`, and an optional `name`. Pass `history` to start the session with earlier messages. The send resolves to a `SlackDelivery`, whose `channelId` is the new code channel's id:
 
 ```ts
 const { channelId, threadTs } = ctx.channel.metadata;
 if (typeof channelId !== "string" || typeof threadTs !== "string") {
   return { status: "unavailable" };
 }
-await ctx
+const opened = await ctx
   // Opens the channel from the thread's root message.
   .to(slack, { channelId, codeChannel: { originThreadTs: threadTs, originTs: threadTs } })
   .send(task, {
     auth: ctx.session.auth.current,
     idempotencyKey: `${ctx.session.id}:${ctx.callId}`,
   });
+return { channelId: opened.channelId, sessionId: opened.sessionId };
 ```
 
 A route, schedule, or `onEvent` handler can open a code channel the same way, from any message the app can see.

@@ -1,11 +1,16 @@
 import { createHash } from "node:crypto";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import type { Plugin } from "rolldown";
 
-import { extensionOverridePaths } from "#compiler/extension-mount-bindings.js";
-import type { CompiledAgentManifest } from "#compiler/manifest.js";
-import { createCompiledModuleMapSource } from "#compiler/module-map.js";
+import {
+  collectRootChannelModuleBindings,
+  createAgentEntrySource,
+  createChannelsEntrySource,
+} from "#compiler/agent-entry.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
+import { extensionOverridePaths, type HostBuildMetadata } from "#shared/host-metadata.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import {
   createAuthoredModuleBuildOptions,
   evaluatedBundleSourcemap,
@@ -48,13 +53,13 @@ import { normalizeEsmImportSpecifier } from "#internal/application/import-specif
 import { resolvePackageSourceFilePath } from "#internal/application/package.js";
 import { buildSingleRolldownChunk, buildWithRolldown } from "#internal/bundler/rolldown.js";
 import { createNodeEsmCompatBannerPlugin } from "#internal/node-esm-compat-banner.js";
-import type { AuthoredWorkflowModules } from "#internal/workflow-bundle/builder-support.js";
-import { prepareAuthoredWorkflowDirectives } from "#internal/workflow-bundle/authored-workflow-directives.js";
+import type { AuthoredWorkflowModules } from "#internal/workflow-build/builder-support.js";
+import { prepareAuthoredWorkflowDirectives } from "#internal/workflow-build/authored-workflow-directives.js";
 import {
   applyWorkflowTransform,
   isAuthoredApplicationModule,
   type WorkflowManifest,
-} from "#internal/workflow-bundle/workflow-builders.js";
+} from "#internal/workflow-build/workflow-builders.js";
 
 export const AUTHORED_BUNDLED_MODULE_EXTENSION = /\.[cm]?[jt]sx?$/;
 export const AUTHORED_MODULE_BUNDLE_DIRECTORY_PATH = join(
@@ -218,13 +223,17 @@ export async function bundleAuthoredModuleCode(
 
 export async function bundleAuthoredModuleForGeneration(
   modulePath: string,
-  options: AuthoredModuleLoadOptions & { readonly hostBundle?: GenerationHostBundle } = {},
+  options: AuthoredModuleLoadOptions & {
+    readonly hostBundle?: GenerationHostBundle;
+    readonly portable?: boolean;
+  } = {},
 ): Promise<string> {
   return await buildAuthoredModuleBundle(modulePath, options, {
     packageBoundaryPlugin: createGenerationPackageBoundaryPlugin({
       externalDependencies: normalizeExternalDependencies(options.externalDependencies),
       packageRoot: resolveAuthoredPackageRoot(modulePath),
       hostBundle: options.hostBundle,
+      portable: options.portable,
     }),
     plugins: [createAuthoredDirectiveGuardPlugin()],
     sourcemap: false,
@@ -304,77 +313,100 @@ export async function bundleExtensionDistributionGraph(input: {
   }
 }
 
-export interface AuthoredModuleMapBundle {
+export const COMPILED_AGENT_ENTRY_FILE_NAME = "compiled-artifacts-agent-entry.mjs";
+export const COMPILED_CHANNELS_ENTRY_FILE_NAME = "compiled-artifacts-channels-entry.mjs";
+
+export interface AuthoredAgentEntryBundle {
   readonly authoredWorkflowModules: AuthoredWorkflowModules;
   readonly code: string;
 }
 
-export async function bundleAuthoredModuleMapForGeneration(input: {
+export interface AuthoredRuntimeEntryChunks {
+  readonly authoredWorkflowModules: AuthoredWorkflowModules;
+  readonly chunks: Readonly<Record<string, string>>;
+}
+
+interface GenerationEntryBuildInput {
   readonly appRoot: string;
-  readonly manifest: CompiledAgentManifest;
-  readonly moduleMapPath: string;
-  readonly resolveExternalPaths?: boolean;
+  readonly externalImports: readonly string[];
   readonly hostBundle?: GenerationHostBundle;
-}): Promise<AuthoredModuleMapBundle> {
-  const packageRoot = resolveAuthoredPackageRoot(input.manifest.agentRoot);
-  const programmaticLoaderImportSpecifier = resolvePackageSourceFilePath(
-    "src/internal/programmatic-source-loader.ts",
+  readonly hostMetadata: HostBuildMetadata;
+  readonly portable?: boolean;
+  readonly resolveExternalPaths?: boolean;
+  readonly virtualEntries: ReadonlyMap<string, string>;
+}
+
+function createGenerationEntryBuildOptions(input: GenerationEntryBuildInput) {
+  const packageRoot = resolveAuthoredPackageRoot(input.hostMetadata.agentRoot);
+  const externalDependencies = normalizeExternalDependencies(
+    input.hostMetadata.externalDependencies,
   );
-  const externalDependencies = normalizeExternalDependencies([
-    ...(input.manifest.config.build?.externalDependencies ?? []),
-    ...input.manifest.subagents.flatMap((subagent) =>
-      subagent.configResolver === undefined
-        ? (subagent.agent.config.build?.externalDependencies ?? [])
-        : [],
-    ),
-  ]);
-  const moduleMapSource = createCompiledModuleMapSource({
-    manifest: input.manifest,
-    moduleMapPath: input.moduleMapPath,
-    programmaticLoaderImportSpecifier,
-  });
-  const extensionMounts = [
-    input.manifest,
-    ...input.manifest.subagents.map((subagent) => subagent.agent),
-  ].flatMap((node) => node.extensionMounts);
-  const extensionScopePlugin = createExtensionScopePlugin(
-    [input.manifest, ...input.manifest.subagents.map((subagent) => subagent.agent)].flatMap(
-      (node) =>
-        node.extensionMounts.map((mount) => ({
+  const extensionMounts = input.hostMetadata.extensionMounts;
+  const workflowSources = new AuthoredWorkflowSourceRecorder();
+  const buildOptions = createAuthoredModuleBuildOptions({
+    packageBoundaryPlugin: createGenerationPackageBoundaryPlugin({
+      externalDependencies,
+      packageRoot,
+      extensionSpecifiers: new Set(extensionMounts.map((mount) => mount.specifier)),
+      portable: input.portable,
+      resolveExternalPaths: input.resolveExternalPaths,
+      hostBundle: input.hostBundle,
+    }),
+    packageRoot,
+    plugins: [
+      createVirtualGenerationEntryPlugin(input.virtualEntries),
+      createExternalRuntimeImportPlugin(input.externalImports),
+      createAuthoredWorkflowDirectivePlugin({
+        appRoot: input.appRoot,
+        extensionMounts,
+        recorder: workflowSources,
+      }),
+      createExtensionMountPlugin(extensionMounts, extensionOverridePaths(input.hostMetadata)),
+      createExtensionScopePlugin(
+        extensionMounts.map((mount) => ({
           mountId: mount.mountId,
           sourceRoot: mount.sourceRoot,
         })),
-    ),
-  );
-  const workflowSources = new AuthoredWorkflowSourceRecorder();
+      ),
+    ],
+  });
+  return { buildOptions, workflowSources };
+}
+
+export async function bundleAuthoredAgentEntryForGeneration(input: {
+  readonly agentEntryPath: string;
+  readonly appRoot: string;
+  readonly data?: "factory" | "inline";
+  readonly graph: ResolvedAgentGraphBundle;
+  readonly hostBundle?: GenerationHostBundle;
+  readonly hostMetadata: HostBuildMetadata;
+  readonly portable?: boolean;
+  readonly resolveExternalPaths?: boolean;
+}): Promise<AuthoredAgentEntryBundle> {
+  const programmaticLoaderImportSpecifier = input.portable
+    ? "eve/internal/programmatic-source-loader"
+    : resolvePackageSourceFilePath("src/public/internal/programmatic-source-loader.ts");
+  const agentEntrySource = createAgentEntrySource({
+    agentEntryPath: input.agentEntryPath,
+    data: input.portable ? "inline" : (input.data ?? "inline"),
+    graph: input.graph,
+    hostMetadata: input.hostMetadata,
+    programmaticLoaderImportSpecifier,
+  });
+  const { buildOptions, workflowSources } = createGenerationEntryBuildOptions({
+    appRoot: input.appRoot,
+    externalImports: [programmaticLoaderImportSpecifier],
+    hostBundle: input.hostBundle,
+    hostMetadata: input.hostMetadata,
+    portable: input.portable,
+    resolveExternalPaths: input.resolveExternalPaths,
+    virtualEntries: new Map([[input.agentEntryPath, agentEntrySource]]),
+  });
 
   try {
-    const chunk = await buildSingleRolldownChunk("authored module map", {
-      ...createAuthoredModuleBuildOptions({
-        packageBoundaryPlugin: createGenerationPackageBoundaryPlugin({
-          externalDependencies,
-          packageRoot,
-          extensionSpecifiers: new Set(extensionMounts.map((mount) => mount.specifier)),
-          resolveExternalPaths: input.resolveExternalPaths,
-          hostBundle: input.hostBundle,
-        }),
-        packageRoot,
-        plugins: [
-          createVirtualGenerationModuleMapPlugin({
-            id: input.moduleMapPath,
-            source: moduleMapSource,
-          }),
-          createExternalRuntimeImportPlugin(programmaticLoaderImportSpecifier),
-          createAuthoredWorkflowDirectivePlugin({
-            appRoot: input.appRoot,
-            extensionMounts,
-            recorder: workflowSources,
-          }),
-          createExtensionMountPlugin(extensionMounts, extensionOverridePaths(input.manifest)),
-          extensionScopePlugin,
-        ],
-      }),
-      input: input.moduleMapPath,
+    const chunk = await buildSingleRolldownChunk("authored agent entry", {
+      ...buildOptions,
+      input: input.agentEntryPath,
       output: {
         comments: false,
         format: "esm",
@@ -386,18 +418,104 @@ export async function bundleAuthoredModuleMapForGeneration(input: {
       code: chunk.code,
     };
   } catch (error) {
-    throw createAuthoredModuleBundleError(input.moduleMapPath, error);
+    throw createAuthoredModuleBundleError(input.agentEntryPath, error);
   }
 }
 
-function createExternalRuntimeImportPlugin(importSpecifier: string): Plugin {
-  const normalizedImportSpecifier = normalizeEsmImportSpecifier(importSpecifier);
+export async function bundleAuthoredRuntimeEntriesForGeneration(input: {
+  readonly agentEntryPath: string;
+  readonly appRoot: string;
+  readonly graph: ResolvedAgentGraphBundle;
+  readonly hostBundle?: GenerationHostBundle;
+  readonly hostMetadata: HostBuildMetadata;
+  readonly resolveExternalPaths?: boolean;
+}): Promise<AuthoredRuntimeEntryChunks> {
+  const programmaticLoaderImportSpecifier = resolvePackageSourceFilePath(
+    "src/public/internal/programmatic-source-loader.ts",
+  );
+  const channelsLoaderImportSpecifier = resolvePackageSourceFilePath(
+    "src/internal/nitro/host/bundled-channels-loader.ts",
+  );
+  const programmaticSourceRegistryImportSpecifier = resolvePackageSourceFilePath(
+    "src/framework/sources/registry.ts",
+  );
+  const agentEntryPath = resolve(input.agentEntryPath);
+  const channelsEntryPath = join(dirname(agentEntryPath), COMPILED_CHANNELS_ENTRY_FILE_NAME);
+  const rootMeta = input.hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID];
+  const sharedRootSourceIds =
+    rootMeta === undefined
+      ? new Set<string>()
+      : new Set(collectRootChannelModuleBindings(rootMeta).map((m) => m.sourceId));
+  const agentEntrySource = createAgentEntrySource({
+    agentEntryPath,
+    data: "factory",
+    graph: input.graph,
+    hostMetadata: input.hostMetadata,
+    programmaticLoaderImportSpecifier,
+    sharedRootModules: {
+      importSpecifier: `./${COMPILED_CHANNELS_ENTRY_FILE_NAME}`,
+      sourceIds: sharedRootSourceIds,
+    },
+  });
+  const channelsEntrySource = createChannelsEntrySource({
+    agentEntryPath: channelsEntryPath,
+    channelsLoaderImportSpecifier,
+    hostMetadata: input.hostMetadata,
+    programmaticSourceRegistryImportSpecifier,
+  });
+  const { buildOptions, workflowSources } = createGenerationEntryBuildOptions({
+    appRoot: input.appRoot,
+    externalImports: [
+      programmaticLoaderImportSpecifier,
+      channelsLoaderImportSpecifier,
+      programmaticSourceRegistryImportSpecifier,
+    ],
+    hostBundle: input.hostBundle,
+    hostMetadata: input.hostMetadata,
+    resolveExternalPaths: input.resolveExternalPaths,
+    virtualEntries: new Map([
+      [agentEntryPath, agentEntrySource],
+      [channelsEntryPath, channelsEntrySource],
+    ]),
+  });
+
+  try {
+    const output = await buildWithRolldown({
+      ...buildOptions,
+      input: {
+        "compiled-artifacts-agent-entry": agentEntryPath,
+        "compiled-artifacts-channels-entry": channelsEntryPath,
+      },
+      output: {
+        chunkFileNames: "compiled-artifacts-shared-[hash].mjs",
+        comments: false,
+        entryFileNames: "[name].mjs",
+        format: "esm",
+        sourcemap: false,
+      },
+      write: false,
+    });
+    const chunks: Record<string, string> = {};
+    for (const item of output.output) {
+      if (item.type === "chunk") {
+        chunks[item.fileName] = item.code;
+      }
+    }
+    return {
+      authoredWorkflowModules: workflowSources.modules(),
+      chunks,
+    };
+  } catch (error) {
+    throw createAuthoredModuleBundleError(input.agentEntryPath, error);
+  }
+}
+
+function createExternalRuntimeImportPlugin(importSpecifiers: readonly string[]): Plugin {
+  const externalIds = new Set(importSpecifiers.map(normalizeEsmImportSpecifier));
   return {
     name: "eve-external-runtime-import",
     resolveId(id: string) {
-      return id === normalizedImportSpecifier
-        ? { external: true, id: normalizedImportSpecifier }
-        : undefined;
+      return externalIds.has(id) ? { external: true, id } : undefined;
     },
   };
 }
@@ -421,17 +539,20 @@ class AuthoredWorkflowSourceRecorder {
   }
 }
 
-function createVirtualGenerationModuleMapPlugin(input: {
-  readonly id: string;
-  readonly source: string;
-}): Plugin {
+function createVirtualGenerationEntryPlugin(entries: ReadonlyMap<string, string>): Plugin {
   return {
-    name: "eve-generation-module-map",
-    resolveId(id: string) {
-      return id === input.id ? id : undefined;
+    name: "eve-generation-agent-entry",
+    resolveId(id: string, importer?: string) {
+      if (entries.has(id)) return id;
+      if (importer !== undefined && id.startsWith(".")) {
+        const resolved = resolve(dirname(importer), id);
+        if (entries.has(resolved)) return resolved;
+      }
+      return undefined;
     },
     load(id: string) {
-      return id === input.id ? { code: input.source, moduleType: "js" as const } : undefined;
+      const source = entries.get(id);
+      return source === undefined ? undefined : { code: source, moduleType: "js" as const };
     },
   };
 }

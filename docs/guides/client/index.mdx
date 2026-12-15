@@ -1,6 +1,10 @@
 ---
 title: "Client SDK"
 description: "Call an eve agent from TypeScript with Client, sessions, auth, and health checks."
+related:
+  - /docs/channels/eve
+  - /docs/concepts/sessions-runs-and-streaming
+  - /docs/guides/frontend
 ---
 
 The `eve/client` entrypoint is the typed TypeScript client for eve's default HTTP API. It replaces a hand-written POST and NDJSON (newline-delimited JSON) stream loop in scripts, server-to-server integrations, tests, evals, backend jobs, and custom UIs.
@@ -214,9 +218,3 @@ Read more about working with sessions:
 - [Continuations](/docs/guides/client/continuations): persist and resume sessions
 - [Streaming](/docs/guides/client/streaming): render events as they arrive
 - [Output schema](/docs/guides/client/output-schema): request structured results
-
-## What to read next
-
-- [eve channel](/docs/channels/eve): the HTTP API this client calls
-- [Sessions, runs & streaming](/docs/concepts/sessions-runs-and-streaming): the raw HTTP contract
-- [Frontend](/docs/guides/frontend): browser UI with `useEveAgent`

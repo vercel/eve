@@ -3,7 +3,7 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import { askedCall } from "#protocol/session-projection/reader.js";
 import { relayEvent } from "#channel/relay-event.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import { interactionBatches } from "#protocol/session-projection/selectors.js";
+import { interactionBatches } from "#protocol/session-projection/ui-selectors.js";
 
 export function relayedInteractionEvents(
   view: SessionView,

@@ -1,5 +1,5 @@
 import { NonRetryableError } from "#shared/run-errors.js";
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import type { SessionCommand, SessionCommandResult } from "#channel/types.js";
 import {
   cancelRemoteSessionTurn,
@@ -12,6 +12,7 @@ import {
   localAgentSendCommand,
   prepareLocalAgentSession,
   resolveAgentSessionStart,
+  type AgentSessionSendInput,
   type LocalAgentSession,
   type OpenedAgentSession,
   type PreparedLocalAgentSession,
@@ -19,8 +20,8 @@ import {
 } from "#execution/agent-sessions/start.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type { RunAgentSessions } from "#execution/run-host.js";
-import { createLogger, logError } from "#internal/logging.js";
-import { agentDelegation } from "#tracing/eve/delegation.js";
+import { createLogger, logError } from "#context/logging.js";
+import { agentDelegation } from "#instrumentation/tracing/eve/delegation.js";
 
 const log = createLogger("execution.agent-sessions");
 
@@ -43,7 +44,11 @@ export interface RemoteAgentAccess {
 export interface AgentSessionsHost {
   readonly local: LocalAgentSessions;
   readonly remote: RemoteAgentAccess | undefined;
-  deliveryId(kind: "cancel" | "reset" | "send", sessionId: string): string;
+  deliveryId(
+    kind: "cancel" | "reset" | "send",
+    sessionId: string,
+    send?: AgentSessionSendInput,
+  ): string;
 }
 
 export function agentSessionsOver(host: AgentSessionsHost): RunAgentSessions {
@@ -93,7 +98,7 @@ export function agentSessionsOver(host: AgentSessionsHost): RunAgentSessions {
     },
     async send(input) {
       const { address } = input;
-      const deliveryId = host.deliveryId("send", address.sessionId);
+      const deliveryId = host.deliveryId("send", address.sessionId, input);
       if (address.kind === "remote") {
         return await sendRemoteSessionMessage({ ...input, address }, deliveryId);
       }

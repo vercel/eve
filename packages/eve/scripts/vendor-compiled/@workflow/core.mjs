@@ -152,6 +152,7 @@ function stubCoreQuickJSEntrypoint() {
     load(id) {
       if (id !== CORE_QUICKJS_ENTRYPOINT_STUB_ID) return null;
       return [
+        "export const quickjsWasiVersion = undefined;",
         "export async function runWorkflowWithQuickJS() {",
         '  throw new Error("Unsupported in eve: QuickJS workflow VM. ' +
           'eve uses the Node.js workflow VM.");',

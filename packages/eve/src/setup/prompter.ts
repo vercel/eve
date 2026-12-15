@@ -54,25 +54,6 @@ export interface SelectMetadata {
   value: string;
 }
 
-export class PlannerNavigationError extends Error {
-  readonly direction: "back" | "forward";
-  readonly values: readonly PrompterValue[];
-
-  constructor(direction: "back" | "forward", values: readonly PrompterValue[]) {
-    super(`Planner requested ${direction} navigation.`);
-    this.name = "PlannerNavigationError";
-    this.direction = direction;
-    this.values = values;
-  }
-}
-
-export interface PlannerNavigation {
-  kind: "planner";
-  activeStep: number;
-  firstNavigableStep?: number;
-  steps: readonly { label: string; count?: number; complete?: boolean }[];
-}
-
 export interface SelectCommonOptions<T extends PrompterValue> {
   message: string;
   description?: string;
@@ -84,7 +65,6 @@ export interface SelectCommonOptions<T extends PrompterValue> {
   required?: boolean;
   hintLayout?: "stacked" | "inline";
   notices?: readonly SelectNotice[];
-  navigation?: PlannerNavigation;
 }
 
 export interface SearchAction<T extends PrompterValue> {
@@ -158,8 +138,6 @@ export interface Prompter {
     headline: string;
     facts: readonly { label: string; value: string }[];
   }): void;
-
-  withInheritedStdio?<T>(task: () => Promise<T>): Promise<T>;
 
   withExclusiveTerminal?<T>(task: () => Promise<T>): Promise<T>;
 

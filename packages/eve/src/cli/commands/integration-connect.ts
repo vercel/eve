@@ -11,7 +11,6 @@ import {
   type EnsureVercelProjectDeps,
 } from "#setup/flows/ensure-vercel-project.js";
 import { createHeadlessPrompter } from "#setup/headless.js";
-import { setupPrerequisiteOf } from "#setup/integrations/shared/prerequisite.js";
 import { resolveIntegrationVercelProject } from "#setup/integrations/shared/vercel-project.js";
 import { readProjectLink } from "#setup/project-resolution.js";
 import { createPrompter, type Prompter } from "#setup/prompter.js";
@@ -21,7 +20,7 @@ import { updateConnectionConnectorUid } from "#setup/scaffold/update/update-conn
 import { WizardCancelledError } from "#setup/step.js";
 
 import type { RegistryCommandLogger } from "./registry.js";
-import { serializeHeadlessSetupEvent } from "./setup-headless.js";
+import { serializeHeadlessSetupEvent, setupFailureEvent } from "./setup-headless.js";
 
 export interface IntegrationConnectOptions {
   creationType?: string;
@@ -157,17 +156,14 @@ export async function runIntegrationConnectCommand(
   } catch (error) {
     client?.fail(error);
     if (client !== undefined) return;
-    const prerequisite = setupPrerequisiteOf(error);
-    if (options.nonInteractive && prerequisite !== undefined) {
-      logger.error(
-        serializeHeadlessSetupEvent({
-          version: 1,
-          type: "blocked",
-          status: "prerequisite_required",
-          prerequisite,
-        }),
-      );
-      process.exitCode = 2;
+    if (options.nonInteractive) {
+      const failure = setupFailureEvent(error, {
+        kind: "integration",
+        item: slug,
+        command: `eve integration connect ${slug} ${service}`,
+      });
+      logger.error(serializeHeadlessSetupEvent(failure.event));
+      process.exitCode = failure.exitCode;
       return;
     }
     logger.error(error instanceof Error ? error.message : String(error));

@@ -1,6 +1,9 @@
 ---
 title: "Remote Agents"
 description: "Call another eve deployment as a subagent with defineRemoteAgent: the same tool call as a local subagent, with outbound auth and durable callbacks."
+related:
+  - /docs/subagents
+  - /docs/guides/auth-and-route-protection
 ---
 
 A remote agent is a separately deployed eve agent that your agent calls as a subagent. Define one with `defineRemoteAgent` in a file under `agent/subagents/`. The tool name comes from the file path, so `agent/subagents/weather.ts` is the `weather` tool.
@@ -179,8 +182,3 @@ The request must include a callback and a valid sampled `traceparent`; `trustedF
 The receiver combines the forwarded limit with its own trace policy. Each hop can capture less content but can't restore what an earlier hop removed. A missing, malformed, unsampled, or untrusted value falls back to metadata-only tracing.
 
 [How Remote Dispatch and Callbacks Work](./_parts/remote-agents/dispatch-and-callbacks.md "eve:include")
-
-## What to read next
-
-- Local delegation and the isolation boundary → [Subagents](../subagents)
-- Securing the receiving deployment → [Auth & route protection](./auth-and-route-protection)

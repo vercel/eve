@@ -9,7 +9,7 @@ import {
   readRouteChannelName,
   readRouteSessionCreator,
   readSkillFileSource,
-} from "#internal/nitro/routes/channel-route-context.js";
+} from "#channel/route-context.js";
 
 function runtimeWith(createSession: Runtime["createSession"]): Runtime {
   return new Proxy<Runtime>(Object.create(null), {
@@ -102,5 +102,6 @@ describe("createChannelRouteArgs", () => {
     expect(args.params).toEqual({ sessionId: "s_1" });
     expect(readSkillFileSource(args)).toBeUndefined();
     expect(readRemoteAgentStreamHeadersResolver(args)).toBeUndefined();
+    expect(Object.keys(args).filter((key) => key.startsWith("__eve"))).toEqual([]);
   });
 });

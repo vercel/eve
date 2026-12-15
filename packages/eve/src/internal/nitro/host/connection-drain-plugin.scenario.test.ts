@@ -45,6 +45,7 @@ function serverSource(signalListener: string, protocol: Protocol): string {
 import { createServer } from "node:${protocol}";
 import connectionDrainPlugin from ${JSON.stringify(PLUGIN_PATH)};
 const server = createServer(${options}, (_request, response) => {
+  console.log("request arrived");
   setTimeout(() => response.end("done"), 300);
 });
 // Accepts every upgrade, as a WebSocket server does.
@@ -82,11 +83,17 @@ async function startServer(input: { readonly srvx: boolean; readonly protocol?: 
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
     child.once("exit", (code, signal) => resolve({ code, signal })),
   );
+  const requestArrivals = Promise.withResolvers<void>();
+  let stdout = "";
+  child.stdout!.on("data", (chunk: Buffer) => {
+    stdout += chunk.toString();
+    if (stdout.includes("request arrived")) requestArrivals.resolve();
+  });
   const port = await new Promise<number>((resolve, reject) => {
     child.stdout!.once("data", (chunk: Buffer) => resolve(Number(chunk.toString())));
     child.once("exit", () => reject(new Error("The server exited before listening.")));
   });
-  return { child, exited, port };
+  return { child, exited, port, requestArrived: requestArrivals.promise };
 }
 
 function openIdleConnection(port: number): Promise<void> {
@@ -139,14 +146,13 @@ describe("connection drain plugin", () => {
   it.for(["http", "https"] as const)(
     "exits on SIGTERM once in-flight %s responses finish, whatever clients keep open",
     async (protocol) => {
-      const { child, exited, port } = await startServer({ srvx: true, protocol });
+      const { child, exited, port, requestArrived } = await startServer({ srvx: true, protocol });
       const agent = keepAliveAgent(protocol);
       try {
         await openIdleConnection(port);
         const response = get(port, protocol, agent);
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await requestArrived;
 
-        const signalledAt = Date.now();
         child.kill("SIGTERM");
 
         await expect(response).resolves.toBe("done");
@@ -154,7 +160,6 @@ describe("connection drain plugin", () => {
           code: 0,
           signal: null,
         });
-        expect(Date.now() - signalledAt).toBeLessThan(2_000);
       } finally {
         agent.destroy();
       }

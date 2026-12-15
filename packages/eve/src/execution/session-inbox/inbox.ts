@@ -1,4 +1,4 @@
-import type { SessionPrewarmPayload } from "#execution/session-prewarm.js";
+import type { SessionPrewarmPayload } from "#execution/session-inbox/prewarm-payload.js";
 import type { DeliverPayload, HookPayload, SessionCommand } from "#channel/types.js";
 import type {
   WorkflowToolRunMessage,
@@ -139,9 +139,9 @@ export function createSessionInbox<Hook extends InboxHook>(
     | undefined;
   let handoverObservation: SessionHandoverObservation | undefined;
   const lateParts = new Map<string, Set<number>>();
+  const takenOverTokens = new Set<string>();
   const blockedWaiters = new Set<() => void>();
   const arrivalWaiters = new Set<() => void>();
-  let takenOver = false;
   let stopped = false;
 
   const notify = (): void => {
@@ -249,8 +249,11 @@ export function createSessionInbox<Hook extends InboxHook>(
     } catch (error) {
       if (source.stopping || source.replaced) return;
       if (transport.isTakenOver(error)) {
-        sources.splice(sources.indexOf(source), 1);
-        takenOver = true;
+        const index = sources.indexOf(source);
+        if (index >= 0) sources.splice(index, 1);
+        takenOverTokens.add(source.token);
+        for (const resolve of arrivalWaiters) resolve();
+        arrivalWaiters.clear();
       } else {
         failure = { error };
       }
@@ -264,7 +267,7 @@ export function createSessionInbox<Hook extends InboxHook>(
     const released = sources.splice(0);
     handover = undefined;
     lateParts.clear();
-    takenOver = false;
+    takenOverTokens.clear();
     stopped = true;
     for (const source of released) source.stopping = true;
     notify();
@@ -281,6 +284,7 @@ export function createSessionInbox<Hook extends InboxHook>(
     const force = options.force === true;
     const existing = sources.find((source) => source.token === token);
     if (existing !== undefined && !force) return await existing.registered;
+    if (!force && takenOverTokens.has(token)) return;
     if (existing === undefined && sources.length >= 256)
       throw new Error("A session may claim at most 256 addresses.");
     const source: Source<Hook> = {
@@ -301,7 +305,7 @@ export function createSessionInbox<Hook extends InboxHook>(
       const confirm = () => transport.confirm(source.hook);
       source.registered = options.confirmAfter?.then(confirm, confirm) ?? confirm();
       await source.registered;
-      takenOver = false;
+      takenOverTokens.delete(token);
       void pump(source);
     } catch (error) {
       if (existing === undefined || existing.closed) {
@@ -347,7 +351,7 @@ export function createSessionInbox<Hook extends InboxHook>(
       return new Promise((resolve) => arrivalWaiters.add(resolve));
     },
     get takenOver() {
-      return takenOver && sources.length === 0;
+      return takenOverTokens.size > 0 && sources.length === 0;
     },
     claimSessionHook,
     async claimSessionHooks(tokens, options = {}) {
@@ -365,7 +369,7 @@ export function createSessionInbox<Hook extends InboxHook>(
     },
     async whenTakenOver(signal) {
       signal?.addEventListener("abort", notify, { once: true });
-      while (sources.length > 0 || !takenOver) {
+      while (sources.length > 0 || takenOverTokens.size === 0) {
         throwIfFailed();
         if (stopped) throw new Error("The session inbox was disposed before a takeover.");
         if (signal?.aborted === true) throw signal.reason;

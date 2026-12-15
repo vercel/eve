@@ -1,16 +1,21 @@
 // @linux-only: connection event route logic
-import { eventTracing } from "#internal/testing/event-tracing.js";
+import { eventTracing } from "#testing/event-tracing.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { handleConnectionEventRequest } from "#internal/nitro/routes/connection-events.js";
 
-const { verify, deliver, load } = vi.hoisted(() => ({
+const { verify, deliver, load, installedHost, installWorkflowHost } = vi.hoisted(() => ({
   verify: vi.fn(),
   deliver: vi.fn(),
   load: vi.fn(),
+  installedHost: vi.fn(),
+  installWorkflowHost: vi.fn(),
 }));
 vi.mock("#execution/hosts.js", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  installedDurableHost: () => ({ subscriptions: { deliver } }),
+  installedDurableHost: () => installedHost(),
+}));
+vi.mock("#internal/nitro/routes/runtime-stack.js", () => ({
+  installWorkflowHost,
 }));
 vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
   getCompiledRuntimeAgentBundle: load,
@@ -35,6 +40,7 @@ function request() {
   });
 }
 beforeEach(() => {
+  installedHost.mockReturnValue({ subscriptions: { deliver } });
   verify.mockResolvedValue(envelope);
   deliver.mockResolvedValue(true);
   load.mockResolvedValue({
@@ -179,4 +185,18 @@ it("keeps unverified identifiers and error content out of request spans while pr
     logging.mockRestore();
     await tracing.close();
   }
+});
+
+it("installs the workflow host on a cold production server before delivering a connection event", async () => {
+  let installed = false;
+  installedHost.mockImplementation(() => (installed ? { subscriptions: { deliver } } : undefined));
+  installWorkflowHost.mockImplementation(() => {
+    installed = true;
+  });
+
+  const response = await handleConnectionEventRequest(input, request());
+
+  expect(response.status).toBe(202);
+  expect(installWorkflowHost).toHaveBeenCalledOnce();
+  expect(deliver).toHaveBeenCalledOnce();
 });

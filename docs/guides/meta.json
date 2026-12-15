@@ -2,6 +2,7 @@
   "title": "Guides",
   "pages": [
     "deployment",
+    "portable-bundles",
     "auth-and-route-protection",
     "hooks",
     "session-context",

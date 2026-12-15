@@ -23,8 +23,22 @@ test(
     });
     const ctx = { session: { id: "live-desktop" }, getSandbox: async () => sandbox };
 
-    const launched = await tools.launch.execute({ app: "gnome-calculator", activate: true }, ctx);
+    let launched;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        launched = await tools.launch.execute({ app: "gnome-calculator" }, ctx);
+        break;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (attempt >= 3 || !message.includes("focus could not be read")) throw error;
+        await tools.wait.execute({ condition: "time", ms: 1_000 }, ctx);
+      }
+    }
     assert.equal(launched.app, "gnome-calculator");
+    await tools.wait.execute(
+      { condition: "window", target: "Calculator", app: "gnome-calculator" },
+      ctx,
+    );
 
     const press = async (name) => {
       const found = await tools.find.execute(

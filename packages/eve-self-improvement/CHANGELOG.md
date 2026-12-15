@@ -1,5 +1,86 @@
 # @eve/self-improvement
 
+## 0.5.1
+
+Released 2026-12-14 · [Compare with 0.5.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.5.0...%40eve%2Fself-improvement%400.5.1)
+
+### Bug Fixes
+
+- Have authorized self-improvement runs open tested draft PRs for reproducible gaps in evidence collection without asking for separate permission.
+  When missing information prevents diagnosis, the analyst can target the gap itself, such as a missing failure category. The same privacy, verification and release policies apply. Sparse traffic alone still does not justify a PR. ([#7783](https://github.com/vercel/eve/pull/7783))
+
+### Dependencies
+
+- Updated eve to 1.13.0.
+
+## 0.5.0
+
+Released 2026-12-13 · [Compare with 0.4.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.4.0...%40eve%2Fself-improvement%400.5.0)
+
+### Features
+
+- Categorize failed tool calls by default, so findings say what kind of failure happened without host classification code.
+  Every failed or degraded call now gets an `errorCategory` inferred from its shell exit code, HTTP status or error text, an `httpStatus` when the text names one, an `errorShape` HMAC that groups unknown errors without storing their text, and a `failure` signature that ties the category to the command, such as `gh run view:not_found` or `weather.forecast:rate_limit`. Values from `telemetry.classify` still win, except an `errorCategory` of `other`, which counts as unset. A cycle adds an evidence reason when a quarter or more of the window's failures have no category, listing the most common unknown shapes. ([#7619](https://github.com/vercel/eve/pull/7619))
+- Give the analyst a per-signature breakdown of a finding's failures, and report a trace finding's principals from the window's observations.
+  Each failure signature now lists its failures, sessions, principals, unrecovered count and prior-window failures, so a finding shows whether one command and error category is spreading or rising. Trace-derived findings no longer report zero principals when observations show who was affected. ([#7635](https://github.com/vercel/eve/pull/7635))
+
+### Bug Fixes
+
+- Keep command signatures consistent with inferred error categories and show which tools account for uncategorized failures.
+  The analyst now sees the most common unknown failure groups across the window, including exit codes, statuses and keyed shapes when available. Calls with no usable error text are counted separately from observations that predate that signal. A standard `:other` placeholder now follows the resolved category in both current and prior windows without replacing custom signatures. ([#7754](https://github.com/vercel/eve/pull/7754))
+- Harden sandbox network policy leases, pre-read size limits, and command timeouts in `@eve/self-improvement` and `@eve/agent-browser`, pin `@eve/video` manifest protocols and catalog-driven capabilities, replace unsafe casts and regex claim settlement in `@eve/board`, and embed built-in computer-use and git scripts as raw asset imports. ([#7695](https://github.com/vercel/eve/pull/7695))
+
+### Dependencies
+
+- Updated eve to 1.12.0.
+
+## 0.4.0
+
+Released 2026-12-10 · [Compare with 0.3.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.3.0...%40eve%2Fself-improvement%400.4.0)
+
+### Features
+
+- Write each telemetry flush as one batch instead of one record per tool call, so a busy agent no longer writes two Blob objects for every call.
+  `Storage` now requires `observeMany()`. The Blob store groups a flush by UTC hour and writes one object and one index marker per group, and the Postgres store inserts a flush with one statement. A failed flush is reported as one unit. Earlier single-observation Blob objects are no longer read. A window now reads up to 50,000 observations from at most 10,000 stored objects, newest first. ([#7509](https://github.com/vercel/eve/pull/7509))
+- Pass a failed call's error message to `telemetry.classify`, and count only trace turns that started inside the analyzed window.
+  `ToolCallFacts.error` now carries `message`, so a host can derive a content-free category, such as a provider's rate-limit or missing-scope error, when a tool reports only a generic code like `ACTION_RESULT_FAILED`. The message is never stored. Trace aggregates used to count every turn in each run's session, including turns before the window, which inflated trace findings beside the window's own observations. ([#7578](https://github.com/vercel/eve/pull/7578))
+- Remove the built-in daily schedule and the `cron` and `timezone` options, so nothing runs until an authorized person asks.
+  After an ad-hoc run, the agent offers to set up a recurring personal schedule and, in chat channels like Slack, asks where results should go. `doctor` replaces the scheduled-occurrence and schedule-configuration checks with `last completed cycle`, which reports how long ago a cycle completed and fails in ship mode after 48 hours without one, and the app schedule identity can no longer start or continue cycles.
+  Expired telemetry is purged at most hourly while observations are written, so retention holds without a schedule. Every cycle's own session and its delegated work are excluded from the next window's evidence. ([#7399](https://github.com/vercel/eve/pull/7399))
+
+### Bug Fixes
+
+- Accept an analyst's `no-action` decision whatever the length of its reason, and name single-observation objects from before batching when they are skipped.
+  The analyst is now told to keep each reply field under 4,000 characters. A `no-action` reason longer than that used to fail validation and fall through to the hypothesis schema, so the cycle was interrupted with an error about missing `hypothesis`, `change` and `regression` fields. The reason is now stored truncated to 4,000 characters, and an invalid `no-action` reply names its own problem. ([#7528](https://github.com/vercel/eve/pull/7528))
+- Read the newest 10,000 observations in a window instead of the oldest, and report why turn telemetry is incomplete.
+  When a window holds more observations than the cap, the evidence now names how many were read and the oldest time covered. When observation reads fail, it counts each failure by error type (for example `BlobServiceRateLimited`, `missing body`, or `unmatched body`), and the Blob store logs one content-free warning with those counts and the read duration. ([#7498](https://github.com/vercel/eve/pull/7498))
+- Read Agent Runs traces through the public `agent-runs` endpoint with `trace=1`, so trace aggregates no longer fail with HTTP 404 on every run.
+  A trace too large to return whole (HTTP 413) is read by turn through its turn index and chunks instead of being counted as failed, and a rate-limited or unavailable read (HTTP 429 or 503) is retried once within the trace deadline. ([#7495](https://github.com/vercel/eve/pull/7495))
+
+### Dependencies
+
+- Updated eve to 1.11.0.
+
+## 0.3.0
+
+Released 2026-12-07 · [Compare with 0.2.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.2.0...%40eve%2Fself-improvement%400.3.0)
+
+### Features
+
+- Let hosts decide who may run self-improvement, so no person's identity has to be committed to source.
+  A new `authorize` callback replaces the single `owner` check for `self-improvement__cycle`, `status`, and `doctor`, in any conversation the host allows, and `owner` is now optional. `self-improvement__cycle` takes an `hours` window (default 24, up to the observation retention or 168), and reports include the analyzed `window`. Delegated coordinator, analyst, and maintainer sessions continue only for the person whose request started the cycle, the configured owner, or the app schedule.
+  `EVE_SELF_IMPROVEMENT_HMAC_SECRET` is now optional: without it or `privacy.hmacSecret`, the private store generates a random pseudonymization key on first use and keeps it with the ledger. `self-improvement__doctor` takes `checkout` for the repository checkout check; `sandbox` remains a deprecated alias.
+  While another participant's message is steering the caller's turn, `self-improvement__cycle`, `status`, `doctor`, and delegated sessions refuse without asking `authorize`. ([#7361](https://github.com/vercel/eve/pull/7361))
+- Give self-improvement richer, content-free evidence so the analyst can tell an agent bug from expected tool behavior.
+  Observations now keep a failed call's error class and code when they are short identifiers (never its message), content-free attributes such as a numeric `exitCode` and short `status`, and a `degraded` flag when a call returns a failure result such as a non-zero exit code; degraded calls count as failures and are written immediately. A new `telemetry.classify` option lets hosts add their own bounded attributes, such as a subcommand or error category, per tool.
+  A new opt-in `telemetry.traces` option reads the Agent Runs trace of recent runs with the configured Vercel credential and keeps only content-free aggregates: run, turn and tool-call statuses, error codes, finish reasons, step counts, tool-call bursts, decision outcomes, session-limit stops, durations, and token usage and cache hit ratio. Messages, reasoning, and tool inputs and outputs are discarded as each trace is read. Trace aggregates add findings, travel with the experiment, and appear in reports and `doctor`.
+  Tool calls in delegated subagent sessions are now observed with pseudonymous parent and root sessions, while the self-improvement coordinator, analyst, and maintainer exclude their own calls from analysis. Observations that cannot be written leave a `gap` record, so reports say when counts are lower bounds.
+  Each selected finding stores a pseudonymous roll-up with the experiment (counts and breakdowns only, no individual calls or timestamps; Agent Runs stays the durable record), and the analyst also receives an overview of every tool, turn outcomes, declined calls, and Agent Runs statuses. The analyst can close a finding with `{"decision":"no-action"}` instead of the run ending as `interrupted`, and `self-improvement__doctor` failures now name the failing step and the provider's HTTP status. Doctor's GitHub check now accepts a GitHub App installation token that reports `push: false` when the installation covers the configured repository. ([#7395](https://github.com/vercel/eve/pull/7395))
+
+### Dependencies
+
+- Updated eve to 1.10.0.
+
 ## 0.2.0
 
 Released 2026-12-03 · [Compare with 0.1.3](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.1.3...%40eve%2Fself-improvement%400.2.0)

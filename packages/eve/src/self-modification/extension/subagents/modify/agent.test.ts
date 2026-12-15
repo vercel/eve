@@ -1,6 +1,6 @@
 import { AuthKey, type SessionAuthContext } from "#context/keys.js";
-import { readDynamicSubagentSelections } from "#definitions/subagents.js";
-import { beforeModelCall, definitionSession } from "#internal/testing/definition-session.js";
+import { readDynamicSubagentSelections } from "#compiler/stack/subagents.js";
+import { beforeModelCall, definitionSession } from "#testing/definition-session.js";
 import { dynamicEvaluate } from "#dynamic/definition.js";
 import { installLocalDevCapabilityEnvironment } from "#runtime/local-dev-capability.js";
 import { afterEach, describe, expect, it } from "vitest";

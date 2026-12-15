@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 
 import { modelMetadataSchema, type ModelMetadata } from "#internal/model-catalog.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/artifact-paths.js";
+import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/bundled-artifacts.js";
 import { readBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
 
 export async function loadModelMetadata(

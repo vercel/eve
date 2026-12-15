@@ -1,4 +1,4 @@
-import { connectionToolName } from "#connections/ownership.js";
+import { connectionToolName } from "#shared/connection-ownership.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ConnectionToolMetadata } from "#shared/connection-types.js";

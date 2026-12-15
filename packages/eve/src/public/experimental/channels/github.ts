@@ -1,1 +1,1 @@
-export { describeGitHubEvent } from "#public/channels/github/subscriptions.js";
+export { describeGitHubEvent } from "#channels/github/subscriptions.js";

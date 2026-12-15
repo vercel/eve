@@ -13,6 +13,7 @@ export interface SteeringTurn {
 }
 
 export interface SteeringOptions {
+  readonly heldOnPersonSequences?: ReadonlySet<number>;
   readonly heldSince?: number;
   readonly paused?: boolean;
 }
@@ -23,6 +24,7 @@ export interface AdmissionDelivery {
   readonly deliveryMetadata?: readonly { readonly channelKind: string }[];
   readonly payloads: readonly { readonly answers?: unknown; readonly message?: unknown }[];
   readonly principalPolicy?: TurnPrincipalPolicy;
+  readonly reply?: true;
   readonly turnPolicy?: "steer" | "queue";
 }
 
@@ -38,6 +40,7 @@ export function isSteeringDelivery(
   if (delivery.deliveryMetadata?.some(({ channelKind }) => isEventChannelKind(channelKind))) {
     return false;
   }
+  if (delivery.reply === true) return false;
   const paused = options?.paused === true || options?.heldOnPerson === true;
   const joinsAnotherTurn =
     delivery.principalPolicy === "retain" &&
@@ -50,6 +53,45 @@ export function isSteeringDelivery(
       principalOf(delivery.auth) === turn.principal ||
       (!paused && joinsAnotherTurn))
   );
+}
+
+export function activeStepAdmission(
+  entry: Pick<AdmissionDelivery, "auth" | "principalPolicy" | "turnPolicy"> & {
+    readonly answers?: readonly { readonly interactionId: string }[];
+    readonly clientContext?: readonly unknown[];
+    readonly context?: readonly unknown[];
+    readonly history?: readonly unknown[];
+    readonly message?: unknown;
+    readonly outputSchema?: unknown;
+    readonly runtimeActionResults?: readonly unknown[];
+  },
+  turnAuth: PrincipalAuth | null | undefined,
+  open: readonly { readonly interactionId: string }[],
+  clientContext: readonly string[] | undefined,
+): "steer" | "answer" | "queue" {
+  const { auth, principalPolicy, turnPolicy, answers } = entry;
+  if (
+    isSteeringDelivery(
+      { auth, principalPolicy, turnPolicy, payloads: [] },
+      { callerCallId: undefined, principal: principalOf(turnAuth) },
+      { paused: open.length > 0 },
+    )
+  )
+    return "steer";
+  if (
+    entry.message !== undefined ||
+    entry.context?.length ||
+    entry.history?.length ||
+    entry.clientContext?.length ||
+    clientContext?.length
+  )
+    return "queue";
+  if (entry.runtimeActionResults?.length) return "answer";
+  if (!answers?.length) return "queue";
+  return entry.outputSchema === undefined ||
+    answers.some((answer) => open.some((request) => request.interactionId === answer.interactionId))
+    ? "answer"
+    : "queue";
 }
 
 export function isSteeringMessage(
@@ -68,9 +110,10 @@ export function isSteeringMessage(
 export function canCoalesceFollowup(
   firstPrincipal: string,
   activeCallId: string | undefined,
-  next: Pick<AdmissionDelivery, "auth" | "caller">,
+  next: Pick<AdmissionDelivery, "auth" | "caller" | "reply">,
 ): boolean {
   if (firstPrincipal === ANONYMOUS_PRINCIPAL) return false;
+  if (next.reply === true) return false;
   if (principalOf(next.auth) !== firstPrincipal) return false;
   return (
     activeCallId === undefined || next.caller === undefined || next.caller.callId === activeCallId
@@ -121,4 +164,11 @@ export function classifyRepeatedStaleAnswers(input: {
     )
     .map(({ deliveryId }) => deliveryId);
   return { action: "ignore", ignoredDeliveryIds };
+}
+
+export function isSessionLimitContinuationRequestId(requestId: string): boolean {
+  return (
+    /:limit:(?:usage|input|output):\d+$/u.test(requestId) ||
+    /:limit:token-cost:\d+(?:\.\d+)?(?:e[+-]?\d+)?$/iu.test(requestId)
+  );
 }

@@ -1,29 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { ChannelSetupLog } from "#setup/cli/index.js";
-import { parseCreatedTelegramConnector, provisionTelegramConnector } from "./connect.js";
-
-function log(): ChannelSetupLog {
-  return {
-    message: vi.fn(),
-    info: vi.fn(),
-    success: vi.fn(),
-    warning: vi.fn(),
-    error: vi.fn(),
-    commandOutput: vi.fn(),
-  };
-}
+import { createFakePrompter } from "#testing/fake-prompter.js";
+import { provisionTelegramConnector } from "./connect.js";
 
 const createdConnector = { id: "scl_telegram", uid: "telegram/agent" };
 
 describe("Telegram Connect provisioning", () => {
-  it("parses the created connector", () => {
-    expect(parseCreatedTelegramConnector(JSON.stringify(createdConnector))).toEqual(
-      createdConnector,
-    );
-    expect(parseCreatedTelegramConnector("not json")).toBeUndefined();
-  });
-
   it("creates an API-key connector with triggers without exposing the token in argv", async () => {
     const runVercelCaptureStdout = vi.fn(async (_argv: string[], _options: { stdin?: string }) => ({
       ok: true as const,
@@ -35,7 +17,7 @@ describe("Telegram Connect provisioning", () => {
     await expect(
       provisionTelegramConnector({
         botToken: "123456:secret-token",
-        log: log(),
+        log: createFakePrompter().prompter.log,
         project: { orgId: "team_123", projectId: "prj_123" },
         projectRoot: "/project",
         slug: "agent",
@@ -73,7 +55,7 @@ describe("Telegram Connect provisioning", () => {
     await expect(
       provisionTelegramConnector({
         botToken: "123456:secret-token",
-        log: log(),
+        log: createFakePrompter().prompter.log,
         project: { orgId: "team_123", projectId: "prj_123" },
         projectRoot: "/project",
         slug: "agent",
@@ -92,7 +74,7 @@ describe("Telegram Connect provisioning", () => {
 
     const error = await provisionTelegramConnector({
       botToken: "123456:secret-token",
-      log: log(),
+      log: createFakePrompter().prompter.log,
       project: { orgId: "team_123", projectId: "prj_123" },
       projectRoot: "/project",
       slug: "agent",

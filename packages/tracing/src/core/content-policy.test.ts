@@ -119,4 +119,26 @@ describe("withoutDeclinedContent", () => {
       withoutDeclinedContent(searched, { recordInputs: true, recordOutputs: false }),
     ).toBeUndefined();
   });
+  it("redacts the AI SDK prompt, transcription, and decision content attributes", () => {
+    const span = {
+      "ai.decision.answers": '["yes"]',
+      "ai.decision.questions": '["Continue?"]',
+      "ai.decision.state": '{"draft":"private"}',
+      "ai.operationId": "ai.streamText.doStream",
+      "ai.prompt.messages": '[{"role":"user","content":"private"}]',
+      "ai.request.text": "private text to speak",
+    };
+
+    expect(withoutDeclinedContent(span, { recordInputs: false, recordOutputs: true })).toEqual({
+      "ai.decision.answers": '["yes"]',
+      "ai.operationId": "ai.streamText.doStream",
+    });
+    expect(withoutDeclinedContent(span, { recordInputs: true, recordOutputs: false })).toEqual({
+      "ai.decision.questions": '["Continue?"]',
+      "ai.decision.state": '{"draft":"private"}',
+      "ai.operationId": "ai.streamText.doStream",
+      "ai.prompt.messages": '[{"role":"user","content":"private"}]',
+      "ai.request.text": "private text to speak",
+    });
+  });
 });

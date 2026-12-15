@@ -7,21 +7,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import {
-  textStreamResult,
-  toolCallStreamResult,
-  usage,
-} from "#internal/testing/approval-resume.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { readStoredTurnState } from "#internal/testing/session-test-helpers.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { textStreamResult, toolCallStreamResult, usage } from "#testing/approval-resume.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { readStoredTurnState } from "#testing/session-test-helpers.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineInstructions } from "#public/instructions/index.js";
 import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";
 import { defineSkill } from "#public/skills/index.js";
-import { defineDynamic as defineDynamicConnection } from "#public/definitions/connections/dynamic.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
+import { defineDynamic as defineDynamicConnection } from "#definitions/authoring/connections/dynamic.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";

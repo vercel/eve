@@ -1,7 +1,7 @@
 // @linux-only: exercises HostSandbox write_file and POSIX file watching
 import { writeFile } from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { context, propagation, trace } from "@opentelemetry/api";
@@ -14,9 +14,11 @@ import {
   type AgentTUIAgentHeader,
   type AgentTUIRenderer,
 } from "#cli/dev/tui/runner.js";
+import { installedInProcessRuntime, installedSubscriptionOwners } from "#execution/hosts.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult } from "#internal/testing/approval-resume.js";
-import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+import { textStreamResult } from "#testing/approval-resume.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
+import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 const MODEL_GLOBAL = "__eveInProcessDevModel";
 
@@ -47,6 +49,12 @@ describe("in-process eve dev + SessionHandle TUI", () => {
       files: {
         "agent/agent.ts": AGENT_TS,
         "agent/instructions.md": "Initial dev instructions.\n",
+        "agent/sandbox.ts": `import { defineSandbox } from "eve/sandbox";
+import { HostSandbox } from "eve/sandbox/host";
+
+export const environment = HostSandbox.environment();
+export default defineSandbox(() => environment.open());
+`,
       },
     });
 
@@ -69,10 +77,21 @@ describe("in-process eve dev + SessionHandle TUI", () => {
     );
     (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = model;
 
-    const dev = await startInProcessDev({ appRoot: app.appRoot });
+    const instructionsPath = resolve(join(app.agentRoot, "instructions.md"));
+    const reloaded = Promise.withResolvers<{ error?: unknown }>();
+    const dev = await startInProcessDev({
+      appRoot: app.appRoot,
+      onError: (error) => reloaded.resolve({ error }),
+      onReload: ({ changedPath }) => {
+        if (changedPath !== undefined && resolve(changedPath) === instructionsPath) {
+          reloaded.resolve({});
+        }
+      },
+    });
     const renderedSnapshots: string[] = [];
     const replyV1 = Promise.withResolvers<void>();
     const replyV2 = Promise.withResolvers<void>();
+    const errors: string[] = [];
     let turnIndex = 0;
     let exit = false;
     const renderer: AgentTUIRenderer = {
@@ -83,8 +102,11 @@ describe("in-process eve dev + SessionHandle TUI", () => {
         if (current === 0) return { text: "First turn", type: "submit" };
         if (current === 1) {
           await replyV1.promise;
-          await writeFile(join(app.agentRoot, "instructions.md"), "Updated dev instructions.\n");
-          await dev.watched.reload("instructions.md");
+          if (exit) return undefined;
+          await writeFile(instructionsPath, "Updated dev instructions.\n");
+          const { error } = await reloaded.promise;
+          if (error !== undefined) throw error;
+          if (exit) return undefined;
           return { text: "Second turn", type: "submit" };
         }
         await replyV2.promise;
@@ -94,10 +116,20 @@ describe("in-process eve dev + SessionHandle TUI", () => {
       renderConversation: (view) => {
         const serialized = JSON.stringify(view);
         renderedSnapshots.push(serialized);
+        const { session, turns } = view.data.view;
+        const turnId = session.latestTurnId;
+        if (turnId === undefined || turns[turnId]?.status !== "settled") return;
         if (serialized.includes("Reply v1")) replyV1.resolve();
         if (serialized.includes("Reply v2")) replyV2.resolve();
       },
-      renderError: () => {},
+      renderError: (title, detail) => {
+        const message = `${title}: ${detail}`;
+        errors.push(message);
+        exit = true;
+        replyV1.resolve();
+        replyV2.resolve();
+        reloaded.resolve({ error: new Error(message) });
+      },
       renderNotice: () => {},
     };
 
@@ -108,6 +140,7 @@ describe("in-process eve dev + SessionHandle TUI", () => {
       });
       await runner.run();
 
+      expect(errors).toEqual([]);
       expect(seenSystem).toHaveLength(2);
       expect(seenSystem[0]).toContain("Initial dev instructions.");
       expect(seenSystem[1]).toContain("Updated dev instructions.");
@@ -116,8 +149,9 @@ describe("in-process eve dev + SessionHandle TUI", () => {
       expect(allRendered).toContain("Reply v2");
     } finally {
       await dev.close();
+      delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
     }
-  });
+  }, 60_000);
 
   it("lets an agent add a new tool mid-session and call it immediately on the next turn", async () => {
     const app = await createAppRoot("eve-in-process-self-mod-", {
@@ -150,12 +184,19 @@ export default defineTool({
 });
 `;
     const toolOutputs: string[] = [];
-    let callCount = 0;
-    const { toolCallStreamResult } = await import("#internal/testing/approval-resume.js");
+    const { toolCallStreamResult } = await import("#testing/approval-resume.js");
+    const hasToolResultAfterLastUser = (prompt: LanguageModelV4CallOptions["prompt"]): boolean => {
+      let lastUser = -1;
+      let lastTool = -1;
+      for (let i = 0; i < prompt.length; i += 1) {
+        if (prompt[i]!.role === "user") lastUser = i;
+        if (prompt[i]!.role === "tool") lastTool = i;
+      }
+      return lastTool > lastUser;
+    };
     const model = markMockModel(
       new MockLanguageModelV4({
         doStream: async (options: LanguageModelV4CallOptions) => {
-          callCount += 1;
           const results = options.prompt.flatMap((message) =>
             message.role === "tool"
               ? message.content.flatMap((part) =>
@@ -163,22 +204,22 @@ export default defineTool({
                 )
               : [],
           );
-          if (callCount === 1) {
-            return toolCallStreamResult({
-              input: JSON.stringify({
-                content: newToolSource,
-                path: join(app.agentRoot, "tools/weather.ts"),
-              }),
-              toolCallId: "call-write",
-              toolName: "write_file",
-            });
-          }
-          if (callCount === 2) {
+          const hasWeather = (options.tools ?? []).some((tool) => tool.name === "weather");
+          const toolRanThisTurn = hasToolResultAfterLastUser(options.prompt);
+          if (!hasWeather) {
+            if (!toolRanThisTurn) {
+              return toolCallStreamResult({
+                input: JSON.stringify({
+                  content: newToolSource,
+                  path: join(app.agentRoot, "tools/weather.ts"),
+                }),
+                toolCallId: "call-write",
+                toolName: "write_file",
+              });
+            }
             return textStreamResult("Added weather tool.");
           }
-          if (callCount === 3) {
-            const hasWeather = (options.tools ?? []).some((tool) => tool.name === "weather");
-            if (!hasWeather) return textStreamResult("Weather tool missing.");
+          if (!toolRanThisTurn) {
             return toolCallStreamResult({
               input: "{}",
               toolCallId: "call-weather",
@@ -209,9 +250,11 @@ export default defineTool({
       expect(toolOutputs[0]).toContain("sunny");
       expect(toolOutputs[0]).toContain("72");
     } finally {
+      await (await session.end().catch(() => undefined))?.result().catch(() => {});
       await dev.close();
+      delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
     }
-  });
+  }, 60_000);
 
   it("mounts EveTUIRunner before background compilation finishes, queues an early prompt, and populates agentInfo", async () => {
     const app = await createAppRoot("eve-in-process-async-boot-", {
@@ -283,8 +326,9 @@ export default defineTool({
       expect(renderedSnapshots.join("\n")).toContain("Async boot reply");
     } finally {
       await server.close();
+      delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
     }
-  });
+  }, 60_000);
 
   it("resolves start() immediately and rejects server.ready on an initial compile failure", async () => {
     const app = await createAppRoot("eve-in-process-async-compile-err-", {
@@ -428,4 +472,55 @@ export default defineTool({
       else process.env.PORT = previousPort;
     }
   });
+
+  it("registers lazy runtime and subscription owners and serves early health checks before the first session", async () => {
+    const app = await createAppRoot("eve-in-process-dev-server-", {
+      files: {
+        "agent/agent.ts": AGENT_TS,
+        "agent/instructions.md": "Minimal dev instructions.\n",
+      },
+    });
+
+    const server = createInProcessDevelopmentServer(app.appRoot, {
+      interactiveClient: true,
+      port: 0,
+    });
+    try {
+      const started = await server.start();
+      const health = await fetch(`${started.url}/eve/v1/health`);
+      expect(health.status).toBe(200);
+      await server.ready;
+
+      const runtime = installedInProcessRuntime();
+      expect(runtime).toBeDefined();
+      const spreadRuntime = { ...runtime };
+      expect(typeof spreadRuntime.dispatchSession).toBe("function");
+      expect("getStreamTailInfo" in runtime!).toBe(false);
+
+      const subscriptions = installedSubscriptionOwners();
+      expect(subscriptions).toBeDefined();
+      const source = createDiskRuntimeCompiledArtifactsSource(app.appRoot);
+      const occurrence = {
+        data: {},
+        id: "delivery-1",
+      };
+      await expect(subscriptions!.find("missing")).resolves.toBeUndefined();
+      await expect(
+        subscriptions!.deliver(
+          "missing",
+          { kind: "connection", name: "linear" },
+          occurrence,
+          source,
+        ),
+      ).resolves.toBe(false);
+      await expect(subscriptions!.emit("slack", ["key-1"], occurrence, source)).resolves.toBe(
+        false,
+      );
+      await expect(subscriptions!.retire("missing")).resolves.toBe(false);
+    } finally {
+      await server.close();
+    }
+    expect(installedInProcessRuntime()).toBeUndefined();
+    expect(installedSubscriptionOwners()).toBeUndefined();
+  }, 60_000);
 });

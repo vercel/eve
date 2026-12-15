@@ -1,5 +1,6 @@
 import { jsonSchema, type JSONSchema7, type ToolSet } from "ai";
 
+import { builtinProviderTools } from "#execution/model-port/builtin-provider-tools.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import {
   WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA,
@@ -64,7 +65,7 @@ function resolveNativeWebSearchBackend(profile: ModelProfile): NativeWebSearchBa
   return profile.provider as NativeWebSearchBackend;
 }
 
-type NativeWebSearchBackend = "anthropic" | "google" | "openai";
+type NativeWebSearchBackend = keyof typeof builtinProviderTools;
 
 const NATIVE_WEB_SEARCH_BACKENDS: ReadonlySet<string> = new Set<NativeWebSearchBackend>([
   "anthropic",
@@ -84,21 +85,6 @@ export async function resolveWebSearchProviderTool(
       const { gateway } = await import("ai");
       return gateway.tools.takoSearch();
     }
-    case "openai": {
-      const { openai } = await import("#compiled/@ai-sdk/openai/index.js");
-      return attachWebSearchOutputSchema(openai.tools.webSearch({}) as ToolSet[string], backend);
-    }
-    case "anthropic": {
-      const { anthropic } = await import("#compiled/@ai-sdk/anthropic/index.js");
-      return attachWebSearchOutputSchema(
-        anthropic.tools.webSearch_20250305() as ToolSet[string],
-        backend,
-      );
-    }
-    case "google": {
-      const { google } = await import("#compiled/@ai-sdk/google/index.js");
-      return attachWebSearchOutputSchema(google.tools.googleSearch({}) as ToolSet[string], backend);
-    }
     case "exa": {
       const { gateway } = await import("ai");
       return attachWebSearchOutputSchema(
@@ -116,6 +102,10 @@ export async function resolveWebSearchProviderTool(
         backend,
       );
     }
+    case "openai":
+    case "anthropic":
+    case "google":
+      return await builtinProviderTools[backend]();
   }
 }
 

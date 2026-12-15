@@ -1,6 +1,11 @@
 ---
 title: "Instrumentation"
 description: "Configure lifecycle instrumentation, handle runtime events, and control the content each destination receives."
+related:
+  - /docs/observability/otel
+  - /docs/observability/agent-runs
+  - /docs/guides/dev-tui
+  - /docs/guides/hooks
 ---
 
 An instrumentation file is a file under `agent/instrumentation/` that receives eve runtime events, such as a tool call starting or a turn ending. To export traces instead, use the [built-in OpenTelemetry APIs](./otel).
@@ -123,7 +128,7 @@ The channel sets the audience once, when it creates the session. The audience co
 
 Some tools read AI SDK telemetry directly instead of eve events. Examples are Sentry's AI SDK integration and integrations added with `registerTelemetry()` from `ai`. These tools get content from the model call itself.
 
-A model call, including a `decide()` call, includes prompts and responses when the process-wide `otel(...)` policy or any file's `tracePolicy` allows them. Without `otel(...)`, eve applies the default rules in the table above.
+A model call, including a `decide()` call, includes prompts and responses when the process-wide `otel(...)` policy allows them. Without `otel(...)`, eve applies the default rules in the table above. An individual `defineInstrumentation(...)` file's `tracePolicy` controls only that file's eve event handlers and does not change AI SDK telemetry capture or AI Gateway transcripts.
 
 Every AI SDK telemetry integration in the process receives the same model call content. To keep content from one integration, use that integration's own settings to drop it.
 
@@ -166,10 +171,3 @@ async function sendAuditRecord(record: unknown): Promise<void> {
 ```
 
 When the destination needs no content in one direction, set `recordInputs: false` or `recordOutputs: false` instead.
-
-## What to read next
-
-- [OpenTelemetry](/docs/observability/otel): configure process-wide settings and third-party destinations.
-- [Agent Runs](/docs/observability/agent-runs): configure Vercel's built-in trace destination.
-- [Local development](../guides/dev-tui): inspect local traces in the TUI
-- [Hooks](../guides/hooks): react to runtime events outside the instrumentation lifecycle

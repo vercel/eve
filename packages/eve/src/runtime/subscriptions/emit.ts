@@ -1,12 +1,6 @@
 import { installedDurableHost } from "#execution/hosts.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import {
-  checkEventInput,
-  closestEventsHint,
-  readEventCatalog,
-} from "#runtime/subscriptions/event-definitions.js";
-import { channelEventKey } from "#runtime/subscriptions/keys.js";
 import type {
   ChannelSubscriptionsDefinition,
   EmitChannelEventFn,
@@ -18,13 +12,20 @@ export function createEmitChannelEventFn(
   compiledArtifactsSource: () => RuntimeCompiledArtifactsSource,
 ): EmitChannelEventFn {
   return async (event, input, occurrence) => {
+    const [{ checkEventInput, closestEventsHint, readEventCatalog }, { channelEventKey }] =
+      await Promise.all([
+        import("#runtime/subscriptions/event-definitions.js"),
+        import("#runtime/subscriptions/keys.js"),
+      ]);
     const events = catalog === undefined ? [] : await readEventCatalog(catalog);
     const definition = events.find((candidate) => candidate.name === event);
     if (definition === undefined)
       throw new Error(
         `Channel "${channelName}" does not declare the event "${event}", so nobody could subscribe to it.${closestEventsHint(event, events)}`,
       );
-    const scope = await checkEventInput(definition, input);
+    const scopes = await Promise.all(
+      (Array.isArray(input) ? input : [input]).map((one) => checkEventInput(definition, one)),
+    );
     const owners =
       installedDurableHost()?.subscriptions ??
       ((globalThis as Record<PropertyKey, unknown>)[Symbol.for("eve.in-process-subscriptions")] as
@@ -32,11 +33,12 @@ export function createEmitChannelEventFn(
         | undefined);
     if (owners === undefined)
       throw new Error("Subscriptions are not supported on this host. Run from a deployed agent.");
+    const source = compiledArtifactsSource();
     return owners.emit(
       channelName,
-      channelEventKey(event, scope),
+      scopes.map((scope) => channelEventKey(event, scope, source.agentId)),
       occurrence,
-      compiledArtifactsSource(),
+      source,
     );
   };
 }

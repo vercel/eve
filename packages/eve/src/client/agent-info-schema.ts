@@ -1,5 +1,5 @@
 import { z } from "#compiled/zod/index.js";
-import { mountIdSchema } from "#shared/extension-mount.js";
+import { mountIdSchema } from "#client/extension-mount.js";
 
 export const AGENT_INFO_VERSION = 5;
 

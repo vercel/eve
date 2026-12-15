@@ -15,7 +15,7 @@ import {
   type InstrumentationModelStartedEvent,
   type InstrumentationContextRunner,
 } from "#instrumentation/lifecycle.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 const scope: InstrumentationScope = instrumentationScope(
   {

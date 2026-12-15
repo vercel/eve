@@ -1,0 +1,55 @@
+import { createHmac } from "node:crypto";
+
+import { resolveGitHubWebhookSecret, type GitHubWebhookSecret } from "#channels/github/auth.js";
+import { constantTimeCompare, readVerifiedWebhookBody } from "#channel/webhook-verify.js";
+
+/**
+ * Caller-supplied inbound webhook verifier. Use it as an alternative to HMAC
+ * verification. For example, Connect supplies a verifier that authenticates
+ * Connect-forwarded webhooks with Vercel OIDC instead of GitHub's webhook
+ * secret.
+ *
+ * Contract (matches the other channels' `webhookVerifier`):
+ *
+ * - **Throw / reject** → the channel responds 401 to GitHub.
+ * - **Return a falsy value** (`null` / `undefined` / `false` / `""` / `0`)
+ *   → the channel responds 401 to GitHub. This lets verifiers signal
+ *   rejection without throwing. For example, Connect's `vercelOidc()` returns
+ *   `null` on a failed OIDC check.
+ * - **Return a truthy non-string value** → verification accepted.
+ * - **Return a string** → verification accepted, and the string replaces
+ *   the raw body for downstream parsing.
+ */
+export type GitHubWebhookVerifier = (request: Request, body: string) => unknown | Promise<unknown>;
+
+interface GitHubVerifyOptions {
+  readonly webhookSecret?: GitHubWebhookSecret;
+  readonly webhookVerifier?: GitHubWebhookVerifier;
+}
+
+export async function verifyGitHubRequest(
+  request: Request,
+  options: GitHubVerifyOptions,
+): Promise<string> {
+  const { body, verified } = await readVerifiedWebhookBody(
+    request,
+    options.webhookVerifier,
+    "githubChannel: inbound webhook verifier rejected the request.",
+  );
+  if (verified) return body;
+
+  const secret = await resolveGitHubWebhookSecret(options.webhookSecret);
+  const signatureHeader = request.headers.get("x-hub-signature-256") ?? "";
+  if (!signatureHeader) {
+    throw new Error("githubChannel: inbound request missing X-Hub-Signature-256.");
+  }
+  const expected = signGitHubWebhookBody(body, secret);
+  if (!constantTimeCompare(expected, signatureHeader)) {
+    throw new Error("githubChannel: inbound request signature mismatch.");
+  }
+  return body;
+}
+
+export function signGitHubWebhookBody(body: string, secret: string): string {
+  return `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
+}

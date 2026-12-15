@@ -219,7 +219,7 @@ test("signed commit advances HEAD without rewriting the worktree", async () => {
     await writeFile(script, GH_SIGNED_COMMIT_SOURCE);
     await writeFile(
       preload,
-      `globalThis.fetch = async (url, init) => {\n  if (String(url).endsWith("/graphql")) {\n    require("node:fs").writeFileSync(process.env.COMMIT_REQUEST, init.body);\n    return Response.json({ data: { createCommitOnBranch: { commit: { oid: process.env.NEW_HEAD } } } });\n  }\n  return Response.json({ object: { sha: process.env.OLD_HEAD } });\n};\n`,
+      `globalThis.fetch = async (url, init) => {\n  if (String(url).endsWith("/graphql")) {\n    const payload = JSON.parse(init.body);\n    if (String(payload.query).includes("ResolveBranch")) {\n      return Response.json({ data: { repository: { branch: { target: { oid: process.env.OLD_HEAD } } } } });\n    }\n    require("node:fs").writeFileSync(process.env.COMMIT_REQUEST, init.body);\n    return Response.json({ data: { createCommitOnBranch: { commit: { oid: process.env.NEW_HEAD } } } });\n  }\n  return Response.json({ object: { sha: process.env.OLD_HEAD } });\n};\n`,
     );
     const { stdout } = await execFileAsync(
       process.execPath,
@@ -258,9 +258,13 @@ test("signed commit advances HEAD without rewriting the worktree", async () => {
 
 function assertSignedCommitSourceOrder() {
   const guard = GH_SIGNED_COMMIT_SOURCE.indexOf("ensureNoUnstagedTrackedChanges();");
-  const firstRemoteRead = GH_SIGNED_COMMIT_SOURCE.indexOf("await branchHead(options.branch)");
+  const firstRemoteRead = GH_SIGNED_COMMIT_SOURCE.indexOf(
+    "await resolveBranchAndBase(options.branch, options.base)",
+  );
   const graphql = GH_SIGNED_COMMIT_SOURCE.indexOf('fetch(api + "/graphql"');
-  const fetch = GH_SIGNED_COMMIT_SOURCE.indexOf('git("fetch", "origin", options.branch)');
+  const fetch = GH_SIGNED_COMMIT_SOURCE.indexOf(
+    'git("fetch", "--no-tags", "origin", options.branch)',
+  );
   assert.ok(guard >= 0 && guard < firstRemoteRead && firstRemoteRead < graphql && graphql < fetch);
   assert.match(GH_SIGNED_COMMIT_SOURCE, /git\("reset", "--soft", "FETCH_HEAD"\)/u);
   assert.doesNotMatch(GH_SIGNED_COMMIT_SOURCE, /git\("reset", "--hard"/u);

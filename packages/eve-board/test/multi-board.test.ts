@@ -459,7 +459,8 @@ test("per-board registration paths, async authorize, instructions, and schema va
     }),
     true,
   );
-  assert.equal(parses({ boards: {} }), true);
+  assert.equal(parses({ boards: {} }), false);
+  assert.equal(parses({ boards: { infra: {} } }), true);
   assert.equal(parses({ boards: { "*": true } }), true);
   assert.equal(parses({ boards: { "*": { can: ["read"] }, security: { can: "all" } } }), true);
   assert.equal(parses({ boards: { "*": false, infra: {} } }), true);

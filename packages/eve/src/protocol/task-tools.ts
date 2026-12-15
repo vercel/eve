@@ -1,5 +1,6 @@
 import type { FactOf } from "#protocol/session-events/facts.js";
 
+export const TASK_ID_INPUT = "taskId";
 export const TASK_WAIT_TOOL_NAME = "eve__task_wait";
 export const TASK_CANCEL_TOOL_NAME = "eve__task_cancel";
 

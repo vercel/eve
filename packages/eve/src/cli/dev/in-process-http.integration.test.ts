@@ -5,8 +5,8 @@ import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
 import { Client } from "#client/index.js";
 import { createAgent } from "#embed/create-agent.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult } from "#internal/testing/approval-resume.js";
-import { defineChannel, WS } from "#public/definitions/channel.js";
+import { textStreamResult } from "#testing/approval-resume.js";
+import { defineChannel, WS } from "#definitions/authoring/channel.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 
 describe("in-process HTTP dev server", () => {

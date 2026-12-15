@@ -29,15 +29,15 @@ import {
 } from "#instrumentation/runtime.js";
 import { decide } from "#public/ai/index.js";
 import { decideFor } from "#ai/decide.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 import type { TraceCapturePolicy } from "#shared/trace-policy.js";
-import { createAgentOtelInstrumentation } from "#tracing/eve/agent-otel-provider.js";
-import { ContextAgentTraceStateStore } from "#tracing/eve/agent-trace-context-store.js";
+import { createAgentOtelInstrumentation } from "#instrumentation/tracing/eve/agent-otel-provider.js";
+import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import { AgentSpanIdGenerator, otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
 import { withCapture } from "#compiled/@vercel/agent-runs/otel.js";
-import { traceSessionIdFromContext } from "#tracing/eve/conversation-context.js";
-import { InMemoryAgentTraceStateStore } from "#internal/testing/in-memory-agent-trace-state-store.js";
-import type { AgentTraceStateStore } from "#tracing/eve/agent-trace-state.js";
+import { traceSessionIdFromContext } from "#instrumentation/tracing/eve/conversation-context.js";
+import { InMemoryAgentTraceStateStore } from "#testing/in-memory-agent-trace-state-store.js";
+import type { AgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-state.js";
 
 const questions = {
   team: {
@@ -150,7 +150,7 @@ afterEach(async () => {
 
 describe("decide tracing", () => {
   it("emits one decision span under the active tool and parents provider work to it", async () => {
-    ensureOtelIntegration();
+    await ensureOtelIntegration();
     const model = new Experimental_DecisionMockModelV4({
       doDecide: async () => {
         trace.getTracer("test.provider").startSpan("decision request").end();
@@ -467,13 +467,13 @@ describe("decide AI SDK integration content", () => {
   };
 
   it.each([
-    ["declared", "no file allows", [], false],
-    ["declared", "a file allows", [allowsContent], true],
-    ["undeclared", "no file allows", [], false],
-    ["undeclared", "a file allows", [allowsContent], true],
+    ["declared", "no file allows", []],
+    ["declared", "a file allows", [allowsContent]],
+    ["undeclared", "no file allows", []],
+    ["undeclared", "a file allows", [allowsContent]],
   ] as const)(
-    "with OpenTelemetry %s, follows whether %s private content",
-    async (otel, _files, authored, recordsContent) => {
+    "with OpenTelemetry %s, keeps AI SDK private content off even when %s content in an authored provider",
+    async (otel, _files, authored) => {
       const seen: { recordInputs?: boolean; recordOutputs?: boolean }[] = [];
       vi.stubGlobal("AI_SDK_TELEMETRY_INTEGRATIONS", [
         {
@@ -488,9 +488,28 @@ describe("decide AI SDK integration content", () => {
 
       expect(seen).toHaveLength(1);
       expect(seen[0]).toMatchObject({
-        recordInputs: recordsContent,
-        recordOutputs: recordsContent,
+        recordInputs: false,
+        recordOutputs: false,
       });
     },
   );
+
+  it("opens AI SDK private content when otel tracePolicy allows it", async () => {
+    const seen: { recordInputs?: boolean; recordOutputs?: boolean }[] = [];
+    vi.stubGlobal("AI_SDK_TELEMETRY_INTEGRATIONS", [
+      {
+        experimental_onDecisionModelCallStart: (event: (typeof seen)[number]) => seen.push(event),
+      },
+    ]);
+    runtime = useRuntime(() => ({ emit: true, recordInputs: true, recordOutputs: true }));
+    const model = new Experimental_DecisionMockModelV4({ doDecide: async () => answer });
+
+    await inSession(() => decide({ model, questions, state }));
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      recordInputs: true,
+      recordOutputs: true,
+    });
+  });
 });

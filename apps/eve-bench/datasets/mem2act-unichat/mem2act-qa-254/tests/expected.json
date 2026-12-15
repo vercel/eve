@@ -1,0 +1,10 @@
+{
+  "tool": "getMentalHealthAssessment",
+  "arguments": {
+    "patient_id": "12345"
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["patient_id"]
+}

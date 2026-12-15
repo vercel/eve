@@ -1,6 +1,11 @@
 ---
 title: "Instructions"
 description: "Add system context or durable user context with instructions.md or instructions.ts."
+related:
+  - /docs/tools
+  - /docs/concepts/context-control
+  - /docs/skills
+  - /docs/memory
 ---
 
 Instructions are text you write for the model in `agent/instructions.md` or `agent/instructions.ts`. Use system-role instructions for the agent's identity and standing rules. Use user-role instructions for application context that belongs in the conversation history, such as an imported brief or retrieved memory.
@@ -86,10 +91,3 @@ Keep instructions short and stable. Put long or situational procedures in [skill
 As the deployer, it is your responsibility to ensure your agent complies with applicable laws.
 
 Where an eve agent communicates with people, law may require you to disclose that they are interacting with an automated AI system. eve doesn't add this disclosure; configure it in your instructions or channel responses.
-
-## What to read next
-
-- [Tools](./tools): typed actions, the next capability to add
-- [Context control](./concepts/context-control): all the levers for what the model sees
-- [Skills](./skills): on-demand procedures, the counterpart to always-on instructions
-- [Memory](./memory): provider-backed context that outlives a session, recalled before each turn

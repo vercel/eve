@@ -47,6 +47,16 @@
         }
       },
       {
+        "name": "check:templates:lockfile",
+        "env": {
+          "EVE_TELEMETRY_DISABLED": {
+            "constant": {
+              "value": "1"
+            }
+          }
+        }
+      },
+      {
         "name": "check:templates:1",
         "env": {
           "EVE_TELEMETRY_DISABLED": {
@@ -98,6 +108,46 @@
       },
       {
         "name": "check:templates:6",
+        "env": {
+          "EVE_TELEMETRY_DISABLED": {
+            "constant": {
+              "value": "1"
+            }
+          }
+        }
+      },
+      {
+        "name": "check:templates:7",
+        "env": {
+          "EVE_TELEMETRY_DISABLED": {
+            "constant": {
+              "value": "1"
+            }
+          }
+        }
+      },
+      {
+        "name": "check:templates:8",
+        "env": {
+          "EVE_TELEMETRY_DISABLED": {
+            "constant": {
+              "value": "1"
+            }
+          }
+        }
+      },
+      {
+        "name": "check:templates:9",
+        "env": {
+          "EVE_TELEMETRY_DISABLED": {
+            "constant": {
+              "value": "1"
+            }
+          }
+        }
+      },
+      {
+        "name": "check:templates:10",
         "env": {
           "EVE_TELEMETRY_DISABLED": {
             "constant": {

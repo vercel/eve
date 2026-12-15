@@ -5,10 +5,10 @@ import { SessionIdKey } from "#context/keys.js";
 import { createDurableSessionState, readDurableSession } from "#execution/durable-session-store.js";
 import { prepareActionDispatch } from "#execution/coordination-dispatch-shared.js";
 import { hydrateDurableSession } from "#execution/session.js";
-import { createTestSessionState } from "#internal/testing/session-state.js";
-import { withPublished } from "#internal/testing/session-machine.js";
-import { DefinitionsStateKey } from "#definitions/state.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { createTestSessionState } from "#testing/session-state.js";
+import { withPublished } from "#testing/session-machine.js";
+import { DefinitionsStateKey } from "#definitions/cached-slot.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 
 it("binds dynamic remote credentials to the dispatch checkpoint's parent view", async () => {

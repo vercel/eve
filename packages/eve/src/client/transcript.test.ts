@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { transcriptOf } from "#client/transcript.js";
-import { stampTestEvent } from "#internal/testing/events.js";
+import { stampTestEvent } from "#testing/events.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 

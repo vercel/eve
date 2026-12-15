@@ -1,3 +1,5 @@
+import { parseJsonValue, type JsonValue } from "#shared/json.js";
+
 type ToolOutputSerializationBoundary = "action.result" | "execute" | "toModelOutput";
 
 export class ToolOutputSerializationError extends TypeError {
@@ -63,4 +65,18 @@ export function withToolOutputSerializationError<T>(
       toolName: input.toolName,
     });
   }
+}
+
+export function normalizeToolJsonOutput(input: {
+  readonly boundary: "execute" | "toModelOutput";
+  readonly output: unknown;
+  readonly toolCallId?: string;
+  readonly toolName: string;
+}): JsonValue {
+  const candidate = input.output === undefined ? null : input.output;
+
+  return withToolOutputSerializationError(input, () => {
+    parseJsonValue(candidate);
+    return candidate as JsonValue;
+  });
 }

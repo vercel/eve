@@ -1,13 +1,12 @@
-import type { CompiledWorkspaceResourceRoot } from "#compiler/manifest.js";
-import type { ResolvedSandboxDefinition } from "#runtime/types.js";
+import type { ResolvedSandboxDefinition, WorkspaceResourceRoot } from "#runtime/types.js";
 
 export interface RuntimeRegisteredSandbox {
   readonly definition: ResolvedSandboxDefinition;
-  readonly workspaceResourceRoot: CompiledWorkspaceResourceRoot;
+  readonly workspaceResourceRoot: WorkspaceResourceRoot;
   readonly inheritance?: {
     readonly definition: ResolvedSandboxDefinition;
     readonly nodeId: string;
-    readonly workspaceResourceRoot: CompiledWorkspaceResourceRoot;
+    readonly workspaceResourceRoot: WorkspaceResourceRoot;
   };
 }
 
@@ -23,7 +22,7 @@ export interface RuntimeSandboxRegistry {
 
 export function createRuntimeSandboxRegistry(input: {
   readonly sandbox: ResolvedSandboxDefinition;
-  readonly workspaceResourceRoot: CompiledWorkspaceResourceRoot;
+  readonly workspaceResourceRoot: WorkspaceResourceRoot;
 }): RuntimeSandboxRegistry {
   const definition = input.sandbox;
   if (

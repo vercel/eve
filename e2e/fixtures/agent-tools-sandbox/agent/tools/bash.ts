@@ -8,7 +8,7 @@ import { createBashTool } from "eve/internal/tools/bash";
  * and avoids tripping the HITL machinery already exercised by
  * `tool-approval.ts` / `tool-denial.ts`.
  *
- * `yieldSeconds: 10` keeps the background-promotion eval fast while leaving
+ * `yieldSeconds: 7` keeps the background-promotion eval fast while leaving
  * headroom for short commands such as the 5s curl check in `open-network-policy`.
  *
  * Wrapping the framework's `bash` definition in `defineTool({...})`
@@ -17,6 +17,6 @@ import { createBashTool } from "eve/internal/tools/bash";
  * check.
  */
 export default defineTool({
-  ...createBashTool({ yieldSeconds: 10 }),
+  ...createBashTool({ yieldSeconds: 7 }),
   approval: never(),
 });

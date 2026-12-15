@@ -7,19 +7,21 @@ import {
   SessionTraceSeedKey,
   type SessionTraceSeed,
 } from "#context/keys.js";
-import type { EveAttributeValue } from "#runtime/attributes/normalize.js";
+import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import { isNonEmptyString } from "#shared/guards.js";
-import { shouldCaptureInstrumentationContent } from "#shared/instrumentation-content.js";
-import type { InstrumentationDecision } from "#shared/instrumentation-decision.js";
+import { shouldCaptureInstrumentationContent } from "#shared/trace-policy.js";
+import type { InstrumentationDecision } from "#shared/trace-policy.js";
 import {
   ConversationContextKey,
   normalizeConversationContext,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 import { EVE_MESSAGE_STREAM_VERSION } from "#protocol/session-http.js";
 import { isSampledTrace } from "#shared/trace-policy.js";
-import { resolveForwardedTraceSeed } from "#shared/forwarded-trace-policy.js";
+import { resolveForwardedTraceSeed } from "#shared/trace-policy.js";
 
 export const EVE_PREWARM_ATTRIBUTE = "$eve.prewarm";
+
+export const EVE_DIRECT_REPLY_ATTRIBUTE = "$eve.direct_reply";
 
 export const EVE_VERSION_ATTRIBUTE = "$eve.version";
 

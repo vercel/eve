@@ -1,5 +1,5 @@
 {
   "title": "Evals",
   "defaultOpen": false,
-  "pages": ["cases", "assertions", "tool-stubs", "judge", "targets", "reporters", "running"]
+  "pages": ["cases", "assertions", "tool-stubs", "judge", "targets", "reporters", "running", "ci"]
 }

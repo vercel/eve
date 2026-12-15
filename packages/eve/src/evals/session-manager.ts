@@ -1,4 +1,4 @@
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { createClientError } from "#client/client-error.js";
 import { getDeliveryReceipt } from "#client/delivery.js";
 import { messageForRequest } from "#client/file-parts.js";

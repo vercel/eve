@@ -143,7 +143,7 @@ export default defineTool({
 });
 ```
 
-eve leaves a deferred tool out of the tool list and doesn't name it in context. The model finds it with [`eve__search`](/docs/concepts/built-in-tools#eve__search-eve__tool-and-eve__skill) and calls it with `eve__tool({ name: "export_report", input })`. Approvals, `endsTurn`, `toModelOutput`, hooks, and stream events then see `export_report`, as for a direct call.
+eve leaves a deferred tool out of the tool list and doesn't name it in context, except to announce a [dynamic entry](/docs/guides/dynamic-capabilities#dynamic-tools) added mid-session. The model finds it with [`eve__search`](/docs/concepts/built-in-tools#eve__search-eve__tool-and-eve__skill) and calls it with `eve__tool({ name: "export_report", input })`. Approvals, `endsTurn`, `toModelOutput`, hooks, and stream events then see `export_report`, as for a direct call.
 
 The option works with `defineTool`, `defineWorkflowTool`, and dynamic tool entries. To defer an agent, set [`tool: "deferred"`](/docs/subagents#declared-subagents) on its `defineAgent` definition.
 

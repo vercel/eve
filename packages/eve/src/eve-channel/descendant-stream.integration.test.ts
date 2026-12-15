@@ -6,9 +6,9 @@ import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { InternalSession } from "#channel/session.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import { eveChannel } from "#eve-channel/index.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
-import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operations.js";
-import { attachRemoteAgentStreamHeadersResolver } from "#internal/nitro/routes/channel-route-context.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
+import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
+import { attachRemoteAgentStreamHeadersResolver } from "#channel/route-context.js";
 import {
   createEveSessionStreamRoutePath,
   createEveSubagentStreamRoutePath,
@@ -19,11 +19,23 @@ import {
 import { EVE_MESSAGE_STREAM_CONTENT_TYPE } from "#protocol/session-http.js";
 import { EVE_OBSERVATION_KEY_HEADER } from "#protocol/descendant-observation.js";
 import { eventsOfLine, linesOf } from "#protocol/session-lines.js";
-import { convertLegacyEvents } from "#execution/v26-history.js";
-import { KITCHEN_SINK } from "#execution/v26-history.fixtures.js";
+import { convertLegacyEvents } from "#backcompat/v26/history.js";
+import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { RemoteChildBinding } from "#execution/child-binding.js";
+import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
+
+const ALICE_MEMBER = sessionMembersAttribute({
+  auth: { authenticator: "test", principalId: "alice", principalType: "user", attributes: {} },
+});
+
+vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#hosts/workflow/runtime/runtime.js")>()),
+  getWorld: async () => ({
+    runs: { get: async () => ({ attributes: { [SESSION_MEMBERS_ATTRIBUTE]: ALICE_MEMBER } }) },
+  }),
+}));
 
 async function collect<T>(source: AsyncIterable<T>): Promise<T[]> {
   const result: T[] = [];

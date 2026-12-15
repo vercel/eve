@@ -3,12 +3,12 @@ import type { FilePart, ModelMessage, ToolResultPart, UserContent } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ChannelAdapter, FetchFileResult } from "#channel/adapter.js";
-import { EveAttachmentError } from "#internal/attachments/errors.js";
-import { attachmentError } from "#public/channels/attachment-error.js";
-import { decodeSandboxRef, isSandboxRefUrl } from "#internal/attachments/sandbox-refs.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
-import { mockTool } from "#internal/testing/mocks/mock-tool.js";
+import { EveAttachmentError } from "#attachments/errors.js";
+import { attachmentError } from "#channel/attachment-error.js";
+import { decodeSandboxRef, isSandboxRefUrl } from "#shared/attachments/sandbox-refs.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { mockTool } from "#testing/mocks/mock-tool.js";
 import {
   hydrateSandboxAttachments,
   stageAttachmentsToSandbox,
@@ -16,8 +16,8 @@ import {
   stageToolResultMedia,
 } from "#execution/attachments/staging.js";
 import { createImportedHistoryMessages } from "#harness/messages.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
-import { pngBytes } from "#internal/testing/media-fixtures.js";
+import { captureLogRecords } from "#testing/log-records.js";
+import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 import { requestPublicUrl } from "#execution/web-fetch/request.js";
 
 vi.mock("#execution/web-fetch/request.js", () => ({ requestPublicUrl: vi.fn() }));
@@ -41,8 +41,8 @@ describe("stageAttachmentsToSandbox (integration)", () => {
       { data: bytes, filename: "quarterly.csv", mediaType: "text/csv", type: "file" },
     ];
 
-    const result = await runtime.runAsSession({ sandbox }, async () => {
-      const staged = (await stageAttachmentsToSandbox(content)) as UserContent;
+    const result = await runtime.runAsSession({ sandbox }, async (ctx) => {
+      const staged = (await stageAttachmentsToSandbox(content, ctx)) as UserContent;
       const filePart = staged[0] as FilePart;
       const stagedPath = filePart.filename;
       if (typeof stagedPath !== "string") {
@@ -59,8 +59,8 @@ describe("stageAttachmentsToSandbox (integration)", () => {
     const runtime = await createTestRuntime();
     const content: UserContent = [{ type: "text", text: "just text" }];
 
-    const staged = await runtime.runAsSession({ sandbox }, async () =>
-      stageAttachmentsToSandbox(content),
+    const staged = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(content, ctx),
     );
 
     expect(staged).toBe(content);
@@ -80,8 +80,8 @@ describe("stageAttachmentsToSandbox (integration)", () => {
       },
     ];
 
-    const staged = await runtime.runAsSession(undefined, async () =>
-      stageAttachmentsToSandbox(content),
+    const staged = await runtime.runAsSession(undefined, async (ctx) =>
+      stageAttachmentsToSandbox(content, ctx),
     );
 
     expect(staged).toEqual([
@@ -103,8 +103,8 @@ describe("stageAttachmentsToSandbox (integration)", () => {
       },
     ];
 
-    const staged = await runtime.runAsSession({ sandbox }, async () =>
-      stageAttachmentsToSandbox(content),
+    const staged = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(content, ctx),
     );
 
     expect(staged).toEqual([{ text: "Attachment photo.png could not be read.", type: "text" }]);
@@ -116,18 +116,18 @@ describe("stageAttachmentsToSandbox (integration)", () => {
     const runtime = await createTestRuntime();
     const payload = Buffer.from("shared-payload", "utf8");
 
-    const firstStaged = await runtime.runAsSession({ sandbox }, async () => {
+    const firstStaged = await runtime.runAsSession({ sandbox }, async (ctx) => {
       const content: UserContent = [
         { data: payload, filename: "one.txt", mediaType: "text/plain", type: "file" },
       ];
-      return (await stageAttachmentsToSandbox(content)) as UserContent;
+      return (await stageAttachmentsToSandbox(content, ctx)) as UserContent;
     });
 
-    const secondStaged = await runtime.runAsSession({ sandbox }, async () => {
+    const secondStaged = await runtime.runAsSession({ sandbox }, async (ctx) => {
       const content: UserContent = [
         { data: payload, filename: "two.txt", mediaType: "text/plain", type: "file" },
       ];
-      return (await stageAttachmentsToSandbox(content)) as UserContent;
+      return (await stageAttachmentsToSandbox(content, ctx)) as UserContent;
     });
 
     const first = firstStaged[0] as FilePart;
@@ -167,8 +167,8 @@ describe("stageAttachmentsToSandbox (integration)", () => {
       },
     ];
 
-    const staged = (await runtime.runAsSession({ channel: adapter, sandbox }, async () =>
-      stageAttachmentsToSandbox(content),
+    const staged = (await runtime.runAsSession({ channel: adapter, sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(content, ctx),
     )) as UserContent;
 
     expect(fetchFileCalls).toBe(1);
@@ -204,8 +204,8 @@ describe("stageAttachmentsToSandbox (integration)", () => {
       { data: "myapp-file:abc", filename: "upload.txt", mediaType: "text/plain", type: "file" },
     ];
 
-    const staged = (await runtime.runAsSession({ channel: adapter, sandbox }, async () =>
-      stageAttachmentsToSandbox(content),
+    const staged = (await runtime.runAsSession({ channel: adapter, sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(content, ctx),
     )) as UserContent;
 
     expect(urls).toEqual(["myapp-file:abc"]);
@@ -221,8 +221,8 @@ describe("stageAttachmentsToSandbox (integration)", () => {
       { data: "myapp-file:abc", filename: "upload.txt", mediaType: "text/plain", type: "file" },
     ];
 
-    const staged = await runtime.runAsSession({ sandbox }, async () =>
-      stageAttachmentsToSandbox(content),
+    const staged = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(content, ctx),
     );
 
     expect(staged).toEqual([
@@ -258,8 +258,8 @@ describe("stageAttachmentsToSandbox (integration)", () => {
       },
     ];
 
-    const staged = (await runtime.runAsSession({ channel: adapter, sandbox }, async () =>
-      stageAttachmentsToSandbox(content),
+    const staged = (await runtime.runAsSession({ channel: adapter, sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(content, ctx),
     )) as UserContent;
 
     const filePart = staged[0] as FilePart;
@@ -286,8 +286,8 @@ describe("stageAttachmentsToSandbox (integration)", () => {
       },
     ];
 
-    const staged = (await runtime.runAsSession({ channel: adapter, sandbox }, async () =>
-      stageAttachmentsToSandbox(content),
+    const staged = (await runtime.runAsSession({ channel: adapter, sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(content, ctx),
     )) as UserContent;
 
     const filePart = staged[0] as FilePart;
@@ -310,8 +310,8 @@ describe("stageAttachmentsToSandbox (integration)", () => {
       },
     ];
 
-    const staged = (await runtime.runAsSession({ channel: adapter, sandbox }, async () =>
-      stageAttachmentsToSandbox(content),
+    const staged = (await runtime.runAsSession({ channel: adapter, sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(content, ctx),
     )) as UserContent;
 
     expect(vi.mocked(requestPublicUrl)).toHaveBeenCalledWith(
@@ -339,13 +339,16 @@ describe("stageAttachmentsToSandbox (integration)", () => {
       type: "file",
     });
 
-    const staged = await runtime.runAsSession({ sandbox }, async () =>
-      stageAttachmentsToSandbox([
-        link("http://example.com/plain.pdf", "plain.pdf"),
-        link("https://example.com/gone.pdf", "gone.pdf"),
-        link("https://docs.example.com/d/1", "doc.pdf"),
-        link("https://127.0.0.1/internal.pdf", "internal.pdf"),
-      ]),
+    const staged = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(
+        [
+          link("http://example.com/plain.pdf", "plain.pdf"),
+          link("https://example.com/gone.pdf", "gone.pdf"),
+          link("https://docs.example.com/d/1", "doc.pdf"),
+          link("https://127.0.0.1/internal.pdf", "internal.pdf"),
+        ],
+        ctx,
+      ),
     );
 
     expect(staged).toEqual([
@@ -387,8 +390,8 @@ describe("stageAttachmentsToSandbox (integration)", () => {
       type: "file" as const,
     }));
 
-    const staged = (await runtime.runAsSession({ sandbox }, async () =>
-      stageAttachmentsToSandbox(content),
+    const staged = (await runtime.runAsSession({ sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(content, ctx),
     )) as Exclude<UserContent, string>;
     vi.mocked(requestPublicUrl).mockReset();
 
@@ -428,8 +431,8 @@ describe("stageAttachmentsToSandbox (integration)", () => {
       { data: Buffer.alloc(65, 0x41), filename: "big.txt", mediaType: "text/plain", type: "file" },
     ];
 
-    const staged = await runtime.runAsSession({ channel: adapter, sandbox }, async () =>
-      stageAttachmentsToSandbox(content),
+    const staged = await runtime.runAsSession({ channel: adapter, sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(content, ctx),
     );
 
     expect(vi.mocked(requestPublicUrl)).toHaveBeenCalledWith(
@@ -456,8 +459,8 @@ describe("stageAttachmentsToSandbox (integration)", () => {
       { data: { openai: "file-abc" }, mediaType: "application/pdf", type: "file" },
     ];
 
-    const staged = await runtime.runAsSession({ sandbox }, async () =>
-      stageAttachmentsToSandbox(content),
+    const staged = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(content, ctx),
     );
 
     expect(staged).toEqual(content);
@@ -485,8 +488,8 @@ describe("stageAttachmentsToSandbox (integration)", () => {
       },
     ];
 
-    const staged = (await runtime.runAsSession({ channel: adapter, sandbox }, async () =>
-      stageAttachmentsToSandbox(content),
+    const staged = (await runtime.runAsSession({ channel: adapter, sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(content, ctx),
     )) as Exclude<UserContent, string>;
 
     expect(staged).toEqual([
@@ -528,8 +531,8 @@ describe("stageAttachmentsToSandbox (integration)", () => {
       },
     ];
 
-    const staged = (await runtime.runAsSession({ channel: adapter, sandbox }, async () =>
-      stageAttachmentsToSandbox(content),
+    const staged = (await runtime.runAsSession({ channel: adapter, sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(content, ctx),
     )) as Exclude<UserContent, string>;
 
     expect(staged).toEqual([
@@ -581,8 +584,8 @@ describe("stageAttachmentsToSandbox (integration)", () => {
       },
     ];
 
-    const staged = (await runtime.runAsSession({ channel: adapter, sandbox }, async () =>
-      stageAttachmentsToSandbox(content),
+    const staged = (await runtime.runAsSession({ channel: adapter, sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(content, ctx),
     )) as Exclude<UserContent, string>;
 
     expect(staged[0]).toEqual({
@@ -611,8 +614,8 @@ describe("stageAttachmentsToSandbox (integration)", () => {
       { data: fileBytes, filename: "notes.txt", mediaType: "text/plain", type: "file" },
     ];
 
-    const staged = (await runtime.runAsSession({ sandbox }, async () =>
-      stageAttachmentsToSandbox(content),
+    const staged = (await runtime.runAsSession({ sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(content, ctx),
     )) as Exclude<UserContent, string>;
 
     expect(staged).toHaveLength(3);
@@ -632,17 +635,20 @@ describe("hydrateSandboxAttachments (integration)", () => {
     const sandbox = mockSandbox({ id: "sbx_hydrate_image" });
     const runtime = await createTestRuntime();
 
-    const stagedContent = (await runtime.runAsSession({ sandbox }, async () =>
-      stageAttachmentsToSandbox([
-        { type: "text", text: "describe the image" },
-        { data: smallImageBytes, filename: "logo.png", mediaType: "image/png", type: "file" },
-      ] as UserContent),
+    const stagedContent = (await runtime.runAsSession({ sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(
+        [
+          { type: "text", text: "describe the image" },
+          { data: smallImageBytes, filename: "logo.png", mediaType: "image/png", type: "file" },
+        ] as UserContent,
+        ctx,
+      ),
     )) as UserContent;
 
     const messages = [{ content: stagedContent, role: "user" as const }];
 
-    const hydrated = await runtime.runAsSession({ sandbox }, async () =>
-      hydrateSandboxAttachments(messages),
+    const hydrated = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      hydrateSandboxAttachments(messages, ctx),
     );
 
     const refPart = (stagedContent as FilePart[]).find((p) => p.type === "file");
@@ -670,16 +676,19 @@ describe("hydrateSandboxAttachments (integration)", () => {
     const sandbox = mockSandbox({ id: "sbx_hydrate_pdf" });
     const runtime = await createTestRuntime();
 
-    const stagedContent = (await runtime.runAsSession({ sandbox }, async () =>
-      stageAttachmentsToSandbox([
-        { data: smallPdfBytes, filename: "doc.pdf", mediaType: "application/pdf", type: "file" },
-      ] as UserContent),
+    const stagedContent = (await runtime.runAsSession({ sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(
+        [
+          { data: smallPdfBytes, filename: "doc.pdf", mediaType: "application/pdf", type: "file" },
+        ] as UserContent,
+        ctx,
+      ),
     )) as UserContent;
 
     const messages = [{ content: stagedContent, role: "user" as const }];
 
-    const hydrated = await runtime.runAsSession({ sandbox }, async () =>
-      hydrateSandboxAttachments(messages),
+    const hydrated = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      hydrateSandboxAttachments(messages, ctx),
     );
 
     const hydratedContent = hydrated[0]?.content as Exclude<UserContent, string>;
@@ -696,11 +705,14 @@ describe("hydrateSandboxAttachments (integration)", () => {
     const runtime = await createTestRuntime();
     const csvBytes = Buffer.from("id,name\n1,alpha\n", "utf8");
 
-    const stagedContent = (await runtime.runAsSession({ sandbox }, async () =>
-      stageAttachmentsToSandbox([
-        { type: "text", text: "summarize" },
-        { data: csvBytes, filename: "report.csv", mediaType: "text/csv", type: "file" },
-      ] as UserContent),
+    const stagedContent = (await runtime.runAsSession({ sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(
+        [
+          { type: "text", text: "summarize" },
+          { data: csvBytes, filename: "report.csv", mediaType: "text/csv", type: "file" },
+        ] as UserContent,
+        ctx,
+      ),
     )) as UserContent;
 
     const refPart = (stagedContent as FilePart[]).find((p) => p.type === "file") as FilePart;
@@ -708,8 +720,8 @@ describe("hydrateSandboxAttachments (integration)", () => {
     const stagedPath = refPart.filename as string;
 
     const messages = [{ content: stagedContent, role: "user" as const }];
-    const hydrated = await runtime.runAsSession({ sandbox }, async () =>
-      hydrateSandboxAttachments(messages),
+    const hydrated = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      hydrateSandboxAttachments(messages, ctx),
     );
 
     const hydratedContent = hydrated[0]?.content as Exclude<UserContent, string>;
@@ -728,18 +740,21 @@ describe("hydrateSandboxAttachments (integration)", () => {
     const runtime = await createTestRuntime();
     const oversizedImage = pngBytes(32, 32, 3 * 1024 * 1024 + 1);
 
-    const stagedContent = (await runtime.runAsSession({ sandbox }, async () =>
-      stageAttachmentsToSandbox([
-        { data: oversizedImage, filename: "huge.png", mediaType: "image/png", type: "file" },
-      ] as UserContent),
+    const stagedContent = (await runtime.runAsSession({ sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(
+        [
+          { data: oversizedImage, filename: "huge.png", mediaType: "image/png", type: "file" },
+        ] as UserContent,
+        ctx,
+      ),
     )) as UserContent;
 
     const refPart = (stagedContent as FilePart[]).find((p) => p.type === "file") as FilePart;
     const stagedPath = refPart.filename as string;
 
     const messages = [{ content: stagedContent, role: "user" as const }];
-    const hydrated = await runtime.runAsSession({ sandbox }, async () =>
-      hydrateSandboxAttachments(messages),
+    const hydrated = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      hydrateSandboxAttachments(messages, ctx),
     );
 
     const hydratedContent = hydrated[0]?.content as Exclude<UserContent, string>;
@@ -754,23 +769,26 @@ describe("hydrateSandboxAttachments (integration)", () => {
     const runtime = await createTestRuntime();
     const oversizedPdf = pdfBytes(20 * 1024 * 1024 + 1);
 
-    const stagedContent = (await runtime.runAsSession({ sandbox }, async () =>
-      stageAttachmentsToSandbox([
-        {
-          data: oversizedPdf,
-          filename: "huge.pdf",
-          mediaType: "application/pdf",
-          type: "file",
-        },
-      ] as UserContent),
+    const stagedContent = (await runtime.runAsSession({ sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(
+        [
+          {
+            data: oversizedPdf,
+            filename: "huge.pdf",
+            mediaType: "application/pdf",
+            type: "file",
+          },
+        ] as UserContent,
+        ctx,
+      ),
     )) as UserContent;
 
     const refPart = (stagedContent as FilePart[]).find((p) => p.type === "file") as FilePart;
     const stagedPath = refPart.filename as string;
 
     const messages = [{ content: stagedContent, role: "user" as const }];
-    const hydrated = await runtime.runAsSession({ sandbox }, async () =>
-      hydrateSandboxAttachments(messages),
+    const hydrated = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      hydrateSandboxAttachments(messages, ctx),
     );
 
     const hydratedContent = hydrated[0]?.content as Exclude<UserContent, string>;
@@ -785,23 +803,26 @@ describe("hydrateSandboxAttachments (integration)", () => {
     const runtime = await createTestRuntime();
     const binary = Buffer.from([0x00, 0x01, 0x02, 0x03]);
 
-    const stagedContent = (await runtime.runAsSession({ sandbox }, async () =>
-      stageAttachmentsToSandbox([
-        {
-          data: binary,
-          filename: "payload.bin",
-          mediaType: "application/octet-stream",
-          type: "file",
-        },
-      ] as UserContent),
+    const stagedContent = (await runtime.runAsSession({ sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(
+        [
+          {
+            data: binary,
+            filename: "payload.bin",
+            mediaType: "application/octet-stream",
+            type: "file",
+          },
+        ] as UserContent,
+        ctx,
+      ),
     )) as UserContent;
 
     const refPart = (stagedContent as FilePart[]).find((p) => p.type === "file") as FilePart;
     const stagedPath = refPart.filename as string;
 
     const messages = [{ content: stagedContent, role: "user" as const }];
-    const hydrated = await runtime.runAsSession({ sandbox }, async () =>
-      hydrateSandboxAttachments(messages),
+    const hydrated = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      hydrateSandboxAttachments(messages, ctx),
     );
 
     const hydratedContent = hydrated[0]?.content as Exclude<UserContent, string>;
@@ -815,26 +836,29 @@ describe("hydrateSandboxAttachments (integration)", () => {
     const sandbox = mockSandbox({ id: "sbx_verified_media" });
     const runtime = await createTestRuntime();
 
-    const staged = (await runtime.runAsSession({ sandbox }, async () =>
-      stageAttachmentsToSandbox([
-        {
-          data: Buffer.from("not a png"),
-          filename: "fake.png",
-          mediaType: "image/png",
-          type: "file",
-        },
-        {
-          data: Buffer.from("ftypheic"),
-          filename: "photo.heic",
-          mediaType: "image/heic",
-          type: "file",
-        },
-        { data: pngBytes(8001, 10), filename: "wide.png", mediaType: "image/png", type: "file" },
-        { data: pngBytes(4, 4), filename: "real.jpg", mediaType: "image/jpeg", type: "file" },
-      ] as UserContent),
+    const staged = (await runtime.runAsSession({ sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(
+        [
+          {
+            data: Buffer.from("not a png"),
+            filename: "fake.png",
+            mediaType: "image/png",
+            type: "file",
+          },
+          {
+            data: Buffer.from("ftypheic"),
+            filename: "photo.heic",
+            mediaType: "image/heic",
+            type: "file",
+          },
+          { data: pngBytes(8001, 10), filename: "wide.png", mediaType: "image/png", type: "file" },
+          { data: pngBytes(4, 4), filename: "real.jpg", mediaType: "image/jpeg", type: "file" },
+        ] as UserContent,
+        ctx,
+      ),
     )) as FilePart[];
-    const hydrated = await runtime.runAsSession({ sandbox }, async () =>
-      hydrateSandboxAttachments([{ content: staged, role: "user" }]),
+    const hydrated = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      hydrateSandboxAttachments([{ content: staged, role: "user" }], ctx),
     );
 
     expect(staged.map((part) => part.mediaType)).toEqual([
@@ -882,8 +906,8 @@ describe("hydrateSandboxAttachments (integration)", () => {
       },
     ];
 
-    const hydrated = await runtime.runAsSession({ sandbox }, async () =>
-      hydrateSandboxAttachments(await stageToolResultMedia(messages)),
+    const hydrated = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      hydrateSandboxAttachments(await stageToolResultMedia(messages, ctx), ctx),
     );
 
     const [result] = hydrated[0]!.content as ToolResultPart[];
@@ -931,8 +955,8 @@ describe("hydrateSandboxAttachments (integration)", () => {
       },
     ];
 
-    const hydrated = await runtime.runAsSession(undefined, async () =>
-      hydrateSandboxAttachments(messages),
+    const hydrated = await runtime.runAsSession(undefined, async (ctx) =>
+      hydrateSandboxAttachments(messages, ctx),
     );
 
     expect(hydrated[0]?.content).toEqual([
@@ -947,8 +971,8 @@ describe("hydrateSandboxAttachments (integration)", () => {
     const runtime = await createTestRuntime();
 
     const messages = [{ content: "plain text", role: "user" as const }];
-    const hydrated = await runtime.runAsSession({ sandbox }, async () =>
-      hydrateSandboxAttachments(messages),
+    const hydrated = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      hydrateSandboxAttachments(messages, ctx),
     );
 
     expect(hydrated).toBe(messages);
@@ -967,8 +991,8 @@ describe("hydrateSandboxAttachments (integration)", () => {
       },
     ];
 
-    const hydrated = await runtime.runAsSession({ sandbox }, async () =>
-      hydrateSandboxAttachments(messages),
+    const hydrated = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      hydrateSandboxAttachments(messages, ctx),
     );
 
     expect(hydrated).toBe(messages);
@@ -997,8 +1021,8 @@ describe("hydrateSandboxAttachments (integration)", () => {
       },
     ];
 
-    const hydrated = await runtime.runAsSession({ sandbox }, async () =>
-      hydrateSandboxAttachments(messages),
+    const hydrated = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      hydrateSandboxAttachments(messages, ctx),
     );
 
     const hydratedContent = hydrated[0]?.content as Exclude<UserContent, string>;
@@ -1022,11 +1046,14 @@ describe("hydrateSandboxAttachments (integration)", () => {
     const stagingSandbox = mockSandbox({ id: "sbx_resume_stage" });
     const runtime = await createTestRuntime();
 
-    const stagedContent = (await runtime.runAsSession({ sandbox: stagingSandbox }, async () =>
-      stageAttachmentsToSandbox([
-        { type: "text", text: "describe the image" },
-        { data: smallImageBytes, filename: "logo.png", mediaType: "image/png", type: "file" },
-      ] as UserContent),
+    const stagedContent = (await runtime.runAsSession({ sandbox: stagingSandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(
+        [
+          { type: "text", text: "describe the image" },
+          { data: smallImageBytes, filename: "logo.png", mediaType: "image/png", type: "file" },
+        ] as UserContent,
+        ctx,
+      ),
     )) as UserContent;
 
     const refPart = (stagedContent as FilePart[]).find((p) => p.type === "file") as FilePart;
@@ -1034,8 +1061,8 @@ describe("hydrateSandboxAttachments (integration)", () => {
 
     const messages = [{ content: stagedContent, role: "user" as const }];
     const freshSandbox = mockSandbox({ id: "sbx_resume_fresh" });
-    const hydrated = await runtime.runAsSession({ sandbox: freshSandbox }, async () =>
-      hydrateSandboxAttachments(messages),
+    const hydrated = await runtime.runAsSession({ sandbox: freshSandbox }, async (ctx) =>
+      hydrateSandboxAttachments(messages, ctx),
     );
 
     const hydratedContent = hydrated[0]?.content as Exclude<UserContent, string>;
@@ -1058,30 +1085,33 @@ describe("hydrateSandboxAttachments (integration)", () => {
     const runtime = await createTestRuntime();
     const staged = await runtime.runAsSession(
       { sandbox: mockSandbox({ id: "sbx_lost_stage" }) },
-      async () =>
-        stageToolResultMedia([
-          {
-            content: [
-              {
-                output: {
-                  type: "content",
-                  value: [
-                    {
-                      data: { data: smallImageBytes.toString("base64"), type: "data" },
-                      filename: "shot.png",
-                      mediaType: "image/png",
-                      type: "file",
-                    },
-                  ],
+      async (ctx) =>
+        stageToolResultMedia(
+          [
+            {
+              content: [
+                {
+                  output: {
+                    type: "content",
+                    value: [
+                      {
+                        data: { data: smallImageBytes.toString("base64"), type: "data" },
+                        filename: "shot.png",
+                        mediaType: "image/png",
+                        type: "file",
+                      },
+                    ],
+                  },
+                  toolCallId: "shot-1",
+                  toolName: "screenshot",
+                  type: "tool-result",
                 },
-                toolCallId: "shot-1",
-                toolName: "screenshot",
-                type: "tool-result",
-              },
-            ],
-            role: "tool",
-          },
-        ] satisfies ModelMessage[]),
+              ],
+              role: "tool",
+            },
+          ] satisfies ModelMessage[],
+          ctx,
+        ),
     );
     const [stagedResult] = staged[0]!.content as ToolResultPart[];
     const stagedFile = (stagedResult!.output as { value: { data: { url: URL } }[] }).value[0]!;
@@ -1100,7 +1130,7 @@ describe("hydrateSandboxAttachments (integration)", () => {
           },
         },
       },
-      async () => hydrateSandboxAttachments(staged),
+      async (ctx) => hydrateSandboxAttachments(staged, ctx),
     );
 
     const [result] = hydrated[0]!.content as ToolResultPart[];
@@ -1125,10 +1155,13 @@ describe("hydrateSandboxAttachments (integration)", () => {
     const sandbox = mockSandbox({ id: "sbx_overwritten" });
     const runtime = await createTestRuntime();
 
-    const stagedContent = (await runtime.runAsSession({ sandbox }, async () =>
-      stageAttachmentsToSandbox([
-        { data: smallImageBytes, filename: "logo.png", mediaType: "image/png", type: "file" },
-      ] as UserContent),
+    const stagedContent = (await runtime.runAsSession({ sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(
+        [
+          { data: smallImageBytes, filename: "logo.png", mediaType: "image/png", type: "file" },
+        ] as UserContent,
+        ctx,
+      ),
     )) as UserContent;
     const stagedPath = (stagedContent[0] as FilePart).filename as string;
 
@@ -1138,8 +1171,8 @@ describe("hydrateSandboxAttachments (integration)", () => {
     });
 
     const messages = [{ content: stagedContent, role: "user" as const }];
-    const hydrated = await runtime.runAsSession({ sandbox }, async () =>
-      hydrateSandboxAttachments(messages),
+    const hydrated = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      hydrateSandboxAttachments(messages, ctx),
     );
 
     expect(hydrated[0]?.content).toEqual([
@@ -1155,17 +1188,20 @@ describe("hydrateSandboxAttachments (integration)", () => {
     const runtime = await createTestRuntime();
     const csvBytes = Buffer.from("id,name\n1,alpha\n", "utf8");
 
-    const stagedContent = (await runtime.runAsSession({ sandbox }, async () =>
-      stageAttachmentsToSandbox([
-        { data: csvBytes, filename: "r.csv", mediaType: "text/csv", type: "file" },
-      ] as UserContent),
+    const stagedContent = (await runtime.runAsSession({ sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(
+        [{ data: csvBytes, filename: "r.csv", mediaType: "text/csv", type: "file" }] as UserContent,
+        ctx,
+      ),
     )) as UserContent;
 
     const messages = [{ content: stagedContent, role: "user" as const }];
 
     const readSpy = vi.spyOn(sandbox.session, "readBinaryFile");
     try {
-      await runtime.runAsSession({ sandbox }, async () => hydrateSandboxAttachments(messages));
+      await runtime.runAsSession({ sandbox }, async (ctx) =>
+        hydrateSandboxAttachments(messages, ctx),
+      );
       expect(readSpy).not.toHaveBeenCalled();
     } finally {
       readSpy.mockRestore();
@@ -1191,7 +1227,7 @@ describe("stageHistoryAttachments (integration)", () => {
       });
     });
 
-    const fetched = await runtime.runAsSession({ channel: adapter, sandbox }, async () => {
+    const fetched = await runtime.runAsSession({ channel: adapter, sandbox }, async (ctx) => {
       const lowered = createImportedHistoryMessages([
         {
           parts: [
@@ -1207,8 +1243,8 @@ describe("stageHistoryAttachments (integration)", () => {
         },
         { role: "assistant", text: "Got it." },
       ]);
-      const staged = await stageHistoryAttachments(lowered);
-      const hydrated = await hydrateSandboxAttachments(staged);
+      const staged = await stageHistoryAttachments(lowered, ctx);
+      const hydrated = await hydrateSandboxAttachments(staged, ctx);
       return { hydrated, staged };
     });
 
@@ -1235,8 +1271,8 @@ describe("stageHistoryAttachments (integration)", () => {
       ],
       role: "user" as const,
     }));
-    const bounded = await runtime.runAsSession({ sandbox }, async () =>
-      stageHistoryAttachments(createImportedHistoryMessages(manyMessages)),
+    const bounded = await runtime.runAsSession({ sandbox }, async (ctx) =>
+      stageHistoryAttachments(createImportedHistoryMessages(manyMessages), ctx),
     );
 
     expect(vi.mocked(requestPublicUrl)).toHaveBeenCalledTimes(10);

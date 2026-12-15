@@ -17,8 +17,9 @@ runs, so an early PR gets more feedback in each round.
 ## 1. Open the PR
 
 1. Make sure the branch is committed with `git commit -s` and that commits are
-   signed (see [`AGENTS.md`](../../../AGENTS.md)). Add a changeset if the change
-   touches the published `eve` package.
+   signed (see [`AGENTS.md`](../../../AGENTS.md)). Add a changeset only if the
+   change alters user-visible behavior, performance, or public API of a
+   published package—not for pure refactors or unpublished internal surfaces.
 2. Run the fast checks from `AGENTS.md`: `pnpm fmt`, `pnpm lint`,
    `pnpm typecheck`, plus the narrowest relevant unit tests.
 3. Push the branch, then open the PR. Use the
@@ -61,8 +62,8 @@ finding.
 
 - **Correctness**:
   - Fix: correctness bugs, races, security or data-loss risks, broken public
-    behavior or docs, missing tests for changed behavior, a missing changeset,
-    and invariant violations.
+    behavior or docs, missing tests for changed behavior, a missing changeset
+    for user-visible published changes, and invariant violations.
   - Skip: style nits and scope creep.
 - **Simplification**: apply the triage bar in
   [`pr-simplify`](../pr-simplify/SKILL.md#triage)—this is a line-reduction
