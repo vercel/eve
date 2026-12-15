@@ -271,6 +271,30 @@ export const extractExcerpt = (source: string, start: string, end: string): stri
   return excerpt.map((line) => line.slice(indent)).join("\n");
 };
 
+const localConnectProvisioning = (
+  deployUrl: string | undefined,
+  registryItem: string,
+): string | undefined => {
+  if (!deployUrl) return undefined;
+  const raw = new URL(deployUrl).searchParams.get("connect");
+  if (!raw) return undefined;
+  const connectors = JSON.parse(raw) as Array<{
+    type?: string;
+    env?: string;
+    triggerPath?: string;
+  }>;
+  const first = connectors[0];
+  if (!first?.type || !first.env) return undefined;
+  const triggerFlags = first.triggerPath ? ` --triggers --trigger-path ${first.triggerPath}` : "";
+  return [
+    `When setting up locally instead of clicking **Deploy with Vercel**, provision the connector and store its UID in \`${first.env}\` (or run \`pnpm dlx eve add ${registryItem}\` for guided setup):`,
+    "",
+    "```bash",
+    `vercel connect create ${first.type}${triggerFlags}`,
+    "```",
+  ].join("\n");
+};
+
 const templateOf = ({ name, path }: UseCaseData["template"]): BuildTemplate => ({
   name,
   path,
@@ -384,12 +408,20 @@ export const buildPages: BuildPage[] = useCasesSchema
                   (section) => section === "install" || section === "quickStart",
                 ),
             )
-            .map((setup) => ({
-              title: fill(setup.title, channel.label),
-              markdown: setup.fromIntegration
-                .map((section) => integrationSection(channel.integration, section, slug))
-                .join("\n\n"),
-            })),
+            .map((setup) => {
+              const sections = setup.fromIntegration.map((section) =>
+                integrationSection(channel.integration, section, slug),
+              );
+              const provisioning =
+                hasChannelVariant && setup.fromIntegration.includes("configure")
+                  ? localConnectProvisioning(deployUrl, channel.registryItem)
+                  : undefined;
+              if (provisioning) sections.unshift(provisioning);
+              return {
+                title: fill(setup.title, channel.label),
+                markdown: sections.join("\n\n"),
+              };
+            }),
         );
       });
 

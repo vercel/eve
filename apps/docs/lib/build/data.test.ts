@@ -101,10 +101,21 @@ describe("build pages", () => {
     const telegram = getBuildPage("support-agent-telegram");
     const telegramIntegration = getIntegration("telegram");
     expect(telegram?.channel.integration).toBe(telegramIntegration);
-    expect(telegram?.steps).toContainEqual({
-      title: "Configure Telegram",
-      markdown: telegramIntegration?.configure,
-    });
+    const telegramConfigure = telegram?.steps.find((step) => step.title === "Configure Telegram");
+    expect(telegramConfigure?.markdown).toContain("TELEGRAM_CONNECTOR");
+    expect(telegramConfigure?.markdown).toContain(
+      "vercel connect create telegram --triggers --trigger-path /eve/v1/telegram",
+    );
+    expect(telegramConfigure?.markdown).toContain(telegramIntegration?.configure ?? "");
+
+    const imessage = getBuildPage("support-agent-imessage");
+    const imessageConfigure = imessage?.steps.find(
+      (step) => step.title === "Configure iMessage and SMS",
+    );
+    expect(imessageConfigure?.markdown).toContain("LINQ_CONNECTOR");
+    expect(imessageConfigure?.markdown).toContain(
+      "vercel connect create linq --triggers --trigger-path /eve/v1/linq",
+    );
   });
 
   it("points at a template that exists in the repository", () => {
