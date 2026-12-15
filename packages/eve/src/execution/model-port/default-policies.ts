@@ -7,10 +7,10 @@ import {
   isImageRejectionError,
 } from "#execution/model-port/call/errors.js";
 import {
-  DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS,
   DEFAULT_MAX_OUTPUT_TOKENS,
   nextMaxOutputTokensOverride,
   resolveMaxOutputTokens,
+  SUMMARY_REASONING_ALLOWANCE_TOKENS,
 } from "#execution/model-port/call/recovery.js";
 import { retryTransientError } from "#execution/model-port/call/retry.js";
 import { toAiSdkMessages } from "#execution/model-port/message-codec.js";
@@ -210,7 +210,9 @@ function initialMaxOutputTokens(
   const cached = ctx.model.id ? maxOutputTokensState.get()?.[ctx.model.id] : undefined;
   if (cached === null) return null;
   const purposeDefault =
-    ctx.purpose === "compaction" ? DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS : DEFAULT_MAX_OUTPUT_TOKENS;
+    ctx.purpose === "compaction" && ctx.maxTextTokens !== undefined
+      ? ctx.maxTextTokens + SUMMARY_REASONING_ALLOWANCE_TOKENS
+      : DEFAULT_MAX_OUTPUT_TOKENS;
   const target =
     ctx.model.maxOutputTokens !== undefined && ctx.model.maxOutputTokens > 0
       ? Math.min(purposeDefault, ctx.model.maxOutputTokens)

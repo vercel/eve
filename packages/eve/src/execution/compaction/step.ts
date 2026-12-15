@@ -282,6 +282,7 @@ export async function decideHistory(
       called = await run({
         instructions,
         ...(request.maxOutputTokens !== undefined && { maxOutputTokens: request.maxOutputTokens }),
+        ...(request.maxTextTokens !== undefined && { maxTextTokens: request.maxTextTokens }),
         messages: toAiSdkMessages(request.messages),
         promptCache,
         ...(request.providerOptions !== undefined && { providerOptions: request.providerOptions }),

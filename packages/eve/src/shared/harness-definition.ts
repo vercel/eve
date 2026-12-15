@@ -137,6 +137,7 @@ export interface HarnessCompactionCallRequest extends HarnessModelOptions {
   readonly model?: PublicAgentStaticModelDefinition;
   readonly instructions?: InstructionsInput;
   readonly tools?: "turn";
+  readonly maxTextTokens?: number;
 }
 
 export interface HarnessCompactionCallResult {
@@ -244,6 +245,7 @@ export interface HarnessTurnCallContext extends HarnessCallContextBase {
 
 export interface HarnessCompactionCallContext extends HarnessCallContextBase {
   readonly purpose: "compaction";
+  readonly maxTextTokens?: number;
 }
 
 export type HarnessCallContext = HarnessTurnCallContext | HarnessCompactionCallContext;

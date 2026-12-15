@@ -1,7 +1,7 @@
 import { extractMaxOutputTokensRejection } from "#execution/model-port/call/errors.js";
 
 export const DEFAULT_MAX_OUTPUT_TOKENS = 32_768;
-export const DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS = 8_192;
+export const SUMMARY_REASONING_ALLOWANCE_TOKENS = 32_768;
 const MIN_MAX_OUTPUT_TOKENS = 4_096;
 const OUTPUT_WINDOW_HEADROOM_TOKENS = 4_096;
 

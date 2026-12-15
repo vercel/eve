@@ -31,14 +31,36 @@ import {
 const log = createLogger("harness.compaction");
 
 const RECENT_WINDOW_SIZE = 10;
+const SUMMARY_SHARE_OF_THRESHOLD = 0.1;
+const SUMMARY_ATTEMPTS = 3;
 
 function emptySummaryError(finishReason: string): Error {
   const stopped = `The compaction model returned an empty summary (finish reason: ${finishReason}).`;
   return new Error(
     finishReason === "length"
-      ? `${stopped} It used its whole output token budget before writing any text, usually on reasoning. Use a compaction model that doesn't reason by default, or turn its reasoning off.`
+      ? `${stopped} It used its whole output budget before writing any text, often on reasoning. Lower the compaction model's reasoning effort.`
       : stopped,
   );
+}
+
+function summaryFeedback(finishReason: string, limit: number): StoredHistoryMessage {
+  const cause =
+    finishReason === "text-limit"
+      ? "Your summary passed the limit and was cut off."
+      : finishReason === "length"
+        ? "You ran out of output tokens before finishing the summary."
+        : "Your reply had no summary text.";
+  return {
+    content: `${cause} Write the handoff summary again, as plain text under ${limit} tokens, with little reasoning.`,
+    kind: "context.compaction",
+    role: "user",
+  } as StoredHistoryMessage;
+}
+
+function defaultSummaryTokens(threshold: number, window: number | undefined): number {
+  const share = Math.floor(threshold * SUMMARY_SHARE_OF_THRESHOLD);
+  const room = window === undefined ? 0 : Math.floor((window - threshold) / 2);
+  return Math.max(1, room > 0 ? Math.min(share, room) : share);
 }
 
 function thresholdClearingTrigger(threshold: number): number {
@@ -58,6 +80,12 @@ export interface TextCompactionOptions {
    * puts it after them, next to the turn the model answers.
    */
   readonly placement?: CheckpointPlacement;
+  /**
+   * The most tokens the summary may take. eve stops the model there and asks it again for a shorter summary, and
+   * reasoning doesn't count. Defaults to a tenth of the compaction threshold, or half the room the context window
+   * leaves above the threshold when that's less.
+   */
+  readonly maxSummaryTokens?: number;
 }
 
 /**
@@ -82,6 +110,9 @@ export function textCompaction(
   if (placement !== "top" && placement !== "bottom") {
     throw new Error(`"placement" must be "top" or "bottom", not ${JSON.stringify(placement)}.`);
   }
+  if (options.maxSummaryTokens !== undefined && !(options.maxSummaryTokens >= 1)) {
+    throw new Error(`"maxSummaryTokens" must be at least 1, not ${options.maxSummaryTokens}.`);
+  }
 
   const compactWithin = async (
     ctx: CompactionContext,
@@ -99,6 +130,13 @@ export function textCompaction(
     });
     const reactive = ctx.overflow && !ctx.requested;
     const forced = ctx.requested || ctx.overflow;
+    const limit =
+      options.maxSummaryTokens ??
+      defaultSummaryTokens(budget.threshold, ctx.model.contextWindowTokens);
+    const system = (prompt: { readonly system: string }) =>
+      [prompt.system, options.instructions, `Keep the summary under ${limit} tokens.`]
+        .filter((part) => part !== undefined)
+        .join("\n\n");
     const { messages } = await compactMessages(
       history as ModelMessage[],
       {
@@ -114,16 +152,27 @@ export function textCompaction(
         threshold: thresholdClearingTrigger(fitted.threshold),
       },
       async (prompt) => {
-        const { finishReason, text } = await ctx.call({
-          messages: prompt.messages as StoredHistoryMessage[],
-          model: options.model,
-          system:
-            options.instructions === undefined
-              ? prompt.system
-              : `${prompt.system}\n\n${options.instructions}`,
-        });
-        if (text.trim().length === 0) throw emptySummaryError(finishReason);
-        return text;
+        const request = prompt.messages as StoredHistoryMessage[];
+        let retryAfter: string | undefined;
+        for (let attempt = 1; ; attempt += 1) {
+          const { finishReason, text } = await ctx.call({
+            maxTextTokens: limit,
+            messages:
+              retryAfter === undefined ? request : [...request, summaryFeedback(retryAfter, limit)],
+            model: options.model,
+            system: system(prompt),
+          });
+          const empty = text.trim().length === 0;
+          if (!empty && finishReason !== "text-limit" && finishReason !== "length") return text;
+          if (attempt === SUMMARY_ATTEMPTS) {
+            if (empty) throw emptySummaryError(finishReason);
+            log.warn(`The summary stayed cut off (${finishReason}), so eve keeps it.`, {
+              sessionId: ctx.session.id,
+            });
+            return text;
+          }
+          retryAfter = finishReason;
+        }
       },
       forced,
       !ctx.requested,
