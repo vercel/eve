@@ -126,6 +126,7 @@ export function withInstrumentationDecision(
             input: undefined,
             capability: Object.freeze({ ...event.capability, label: undefined }),
           });
+    case "decision.started":
     case "delivery.consumed":
     case "model.call.started":
       return decision.recordInputs ? event : Object.freeze({ ...event, input: undefined });
@@ -138,6 +139,10 @@ export function withInstrumentationDecision(
         answer: decision.recordInputs ? event.answer : undefined,
         responder: applyPrincipalTraceDecision(event.responder, decision),
       });
+    case "decision.settled":
+      return decision.recordOutputs || event.outcome === "failed"
+        ? event
+        : Object.freeze({ ...event, output: undefined });
     case "call.settled":
       return decision.recordOutputs
         ? event

@@ -21,6 +21,7 @@ import {
 } from "#context/keys.js";
 import {
   createInstrumentationHooks,
+  type InstrumentationEvent,
   type InstrumentationModelCallStartedEvent,
   type InstrumentationModelCallTerminalEvent,
   type InstrumentationProviderDefinition,
@@ -935,10 +936,13 @@ describe("Gateway transcript suppression and AI SDK telemetry alignment", () => 
     function createAuthoredRecorder(tracePolicy: TraceCapturePolicy) {
       const started: InstrumentationModelCallStartedEvent[] = [];
       const settled: InstrumentationModelCallTerminalEvent[] = [];
+      const decisions: InstrumentationEvent<"decision.started" | "decision.settled">[] = [];
       const provider: InstrumentationProviderDefinition = {
         name: "authored-audit",
         tracePolicy,
         events: {
+          "decision.started": (event) => void decisions.push(event),
+          "decision.settled": (event) => void decisions.push(event),
           "model.call.started": (event) => {
             started.push(event);
           },
@@ -947,7 +951,7 @@ describe("Gateway transcript suppression and AI SDK telemetry alignment", () => 
           },
         },
       };
-      return { provider, started, settled };
+      return { provider, started, settled, decisions };
     }
 
     const recordAllPolicy: TraceCapturePolicy = () => ({
@@ -1071,15 +1075,27 @@ describe("Gateway transcript suppression and AI SDK telemetry alignment", () => 
       });
     });
 
-    it("keeps Gateway transcripts and AI SDK telemetry off on private decide() and auto() with an authored provider (with otel() and hooks-only)", async () => {
-      for (const mode of ["otel", "hooks-only"] as const) {
-        telemetryEvents = [];
+    it.each(["hooks-only", "otel"] as const)(
+      "delivers private decide() and auto() content per provider without enabling SDK or Gateway capture (%s)",
+      async (mode) => {
         const authored = createAuthoredRecorder(recordAllPolicy);
-        if (mode === "otel") {
-          useOtelRuntime(undefined, [authored.provider]);
-        } else {
-          useHooksOnlyRuntime([authored.provider]);
-        }
+        const inputs = createAuthoredRecorder(() => ({
+          emit: true,
+          recordInputs: true,
+          recordOutputs: false,
+        }));
+        const outputs = createAuthoredRecorder(() => ({
+          emit: true,
+          recordInputs: false,
+          recordOutputs: true,
+        }));
+        const providers = [
+          authored.provider,
+          { ...inputs.provider, name: "inputs" },
+          { ...outputs.provider, name: "outputs" },
+        ];
+        if (mode === "otel") useOtelRuntime(undefined, providers);
+        else useHooksOnlyRuntime(providers);
 
         const ctx = createSessionContext(conversationOf("private"), {
           initialize: mode === "otel",
@@ -1148,6 +1164,46 @@ describe("Gateway transcript suppression and AI SDK telemetry alignment", () => 
         );
 
         expect(approvalDecision).toBe("approved");
+        expect(authored.decisions).toMatchObject([
+          {
+            type: "decision.started",
+            purpose: "custom",
+            input: { state: decisionState, questions: decisionQuestions },
+          },
+          { type: "decision.settled", output: { answers: { team: { choice: "billing" } } } },
+          {
+            type: "decision.started",
+            purpose: "model-selection",
+            input: { state: { messages: [{ text: "Quick private question." }] } },
+          },
+          { type: "decision.settled", output: { answers: { route: { choice: "fast" } } } },
+          {
+            type: "decision.started",
+            purpose: "tool-approval",
+            input: { state: { action: { tool: "lookup", input: { id: 1 } } } },
+          },
+          { type: "decision.settled", output: { answers: { permission: { choice: "clear" } } } },
+        ]);
+        expect(inputs.decisions.slice(0, 2)).toMatchObject([
+          { input: { state: decisionState } },
+          { output: undefined },
+        ]);
+        expect(outputs.decisions.slice(0, 2)).toMatchObject([
+          { input: undefined },
+          { output: { answers: { team: { choice: "billing" } } } },
+        ]);
+        const keys = authored.decisions.map((event) => event.idempotencyKey);
+        expect(new Set(keys).size).toBe(3);
+        for (const index of [0, 2, 4]) {
+          expect(authored.decisions[index + 1]).toMatchObject({
+            idempotencyKey: keys[index],
+            sessionId: "sess-gateway-transcripts",
+            turnId: "turn-1",
+            model: { modelId: "typesafe-ai/jev" },
+            outcome: "completed",
+            usage: { inputTokens: 20, outputTokens: 2 },
+          });
+        }
         const allRequests = [...decideRequests, ...autoModelRequests, ...approvalRequests];
         expect(allRequests).toHaveLength(3);
         for (const req of allRequests) {
@@ -1160,8 +1216,8 @@ describe("Gateway transcript suppression and AI SDK telemetry alignment", () => 
           expect(event.recordOutputs).toBe(false);
           expect(event.state).toEqual({});
         }
-      }
-    });
+      },
+    );
 
     it("aligns local subagents and enforces remote eve.audience ceilings with an authored provider", async () => {
       const subagentAuthored = createAuthoredRecorder(recordAllPolicy);
@@ -1244,6 +1300,10 @@ describe("Gateway transcript suppression and AI SDK telemetry alignment", () => 
         expect(event.recordInputs).toBe(false);
         expect(event.recordOutputs).toBe(false);
       }
+      expect(clampedAuthored.decisions).toMatchObject([
+        { type: "decision.started", input: undefined },
+        { type: "decision.settled", outcome: "completed", output: undefined },
+      ]);
       expect(clampedAuthored.started).toHaveLength(1);
       expect(clampedAuthored.started[0]!.input).toBeUndefined();
       expect(clampedAuthored.settled).toHaveLength(1);

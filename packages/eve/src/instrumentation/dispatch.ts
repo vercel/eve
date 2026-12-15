@@ -40,6 +40,8 @@ export function createInstrumentationDispatcher(
   const handlerTimeoutMs = options.handlerTimeoutMs ?? DEFAULT_HANDLER_TIMEOUT_MS;
   const groups = normalizeDispatchGroups(input);
   const providers = [...groups.serialBefore, ...groups.parallel, ...groups.serialAfter];
+  const hasHandlers = (...types: InstrumentationEvent["type"][]) =>
+    providers.some(({ events }) => types.some((type) => events?.[type] !== undefined));
   const warnedPolicyFailures = new Set<InstrumentationProviderDefinition>();
 
   function forTrace(
@@ -143,6 +145,7 @@ export function createInstrumentationDispatcher(
     };
 
     return {
+      hasHandlers,
       capturesContent,
       capturesInputs,
       capturesOutputs,
@@ -153,6 +156,7 @@ export function createInstrumentationDispatcher(
 
   let loggedUnboundPublish = false;
   return {
+    hasHandlers,
     capturesContent: false,
     forTrace,
     async publish(event) {
@@ -314,14 +318,11 @@ function stateOwner(event: InstrumentationEvent): InstrumentationStateOwner {
     event.type === "delivery.consumed" ||
     (event.type === "delivery.settled" && event.outcome === "ignored") ||
     (event.type === "delivery.settled" && event.outcome === "handled") ||
-    (event.type === "delivery.settled" && event.outcome === "failed")
-  ) {
-    return { sessionId: event.sessionId, turnId: event.turnId };
-  }
-  if (
+    (event.type === "delivery.settled" && event.outcome === "failed") ||
+    event.type === "decision.started" ||
+    event.type === "decision.settled" ||
     event.type === "memory.operation.started" ||
-    (event.type === "memory.operation.settled" && event.outcome === "completed") ||
-    (event.type === "memory.operation.settled" && event.outcome === "failed")
+    event.type === "memory.operation.settled"
   ) {
     return { sessionId: event.sessionId, turnId: event.turnId };
   }

@@ -20,6 +20,7 @@ import {
 import { ensureOtelIntegration } from "#instrumentation/ai-sdk-telemetry.js";
 import {
   createInstrumentationHooks,
+  type InstrumentationEvent,
   type InstrumentationProviderDefinition,
 } from "#instrumentation/lifecycle.js";
 import {
@@ -287,9 +288,20 @@ describe("decide tracing", () => {
   });
 
   it("traces standalone calls using the resolved model rather than its alias", async () => {
+    const observed: unknown[] = [];
+    runtime = useRuntime(undefined, undefined, [
+      {
+        name: "audit",
+        events: {
+          "decision.started": (event, ctx) => ctx.state.set(event.model.modelId),
+          "decision.settled": (event, ctx) => void observed.push([event.outcome, ctx.state.get()]),
+        },
+      },
+    ]);
     const model = new Experimental_DecisionMockModelV4({ doDecide: async () => answer });
     vi.stubGlobal("AI_SDK_DEFAULT_PROVIDER", { decisionModel: () => model });
     await decide({ model: "internal-decider", questions, state });
+    expect(observed).toEqual([["completed", model.modelId]]);
     expect(decisions()).toHaveLength(1);
     expect(decisions()[0]!.name).toBe(`decision ${model.modelId}`);
     expect(decisions()[0]!.attributes["gen_ai.request.model"]).toBe(model.modelId);
@@ -298,6 +310,13 @@ describe("decide tracing", () => {
   it.each(["provider", "validation", "abort"] as const)(
     "ends failed spans without leaking private %s errors",
     async (failure) => {
+      const settled: InstrumentationEvent<"decision.settled">[] = [];
+      runtime = useRuntime(undefined, undefined, [
+        {
+          name: "audit",
+          events: { "decision.settled": (event) => void settled.push(event) },
+        },
+      ]);
       const error = new Error("private invoice details");
       const model = new Experimental_DecisionMockModelV4({
         doDecide: async () => {
@@ -318,6 +337,8 @@ describe("decide tracing", () => {
       });
       expect(decisions()).toHaveLength(1);
       expect(decisions()[0]!.status.code).toBe(SpanStatusCode.ERROR);
+      expect(settled).toMatchObject([{ outcome: "failed", errorCode: "decision_error" }]);
+      expect(JSON.stringify(settled)).not.toContain(error.message);
       expect(JSON.stringify(decisions()[0]!.events)).not.toContain(error.message);
       expect(JSON.stringify(decisions()[0]!.status)).not.toContain(error.message);
     },
@@ -407,6 +428,14 @@ describe("decide tracing", () => {
   });
 
   it("keeps a partial model refusal distinct from a request failure", async () => {
+    const settled: InstrumentationEvent<"decision.settled">[] = [];
+    runtime = useRuntime(undefined, undefined, [
+      {
+        name: "audit",
+        tracePolicy: () => ({ emit: true, recordInputs: false, recordOutputs: true }),
+        events: { "decision.settled": (event) => void settled.push(event) },
+      },
+    ]);
     const model = new Experimental_DecisionMockModelV4({
       doDecide: async () => ({
         ...answer,
@@ -426,6 +455,7 @@ describe("decide tracing", () => {
       ).rejects.toMatchObject({ questionIds: ["urgent"] });
     });
     expect(decisions()).toHaveLength(1);
+    expect(settled).toMatchObject([{ outcome: "refused", output: { refused: ["urgent"] } }]);
     expect(decisions()[0]!.status.code).toBe(SpanStatusCode.UNSET);
     expect(decisions()[0]!.attributes).not.toHaveProperty("error.type");
     expect(decisions()[0]!.attributes).not.toHaveProperty("gen_ai.decision.results");
