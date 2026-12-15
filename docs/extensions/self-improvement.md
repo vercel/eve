@@ -60,6 +60,46 @@ to read recent Agent Runs traces and keep only content-free aggregates such as
 statuses, error codes, finish reasons, step counts and token usage. Pass optional
 `signals(window)` to rank host findings such as thumbs-down feedback or eval drops.
 
+## Find shared chat problems
+
+A reply can be wrong even when every tool succeeds. To count problems across
+people, add `telemetry.friction` to the mount. It's off by default. Supply two
+policies based on verified identity: `include` for participants who opted in
+and `authorize` for people who may read the report. For example, if your
+authenticator sets these attributes:
+
+```ts title="agent/extensions/self-improvement.ts"
+export default selfImprovement({
+  // ...
+  telemetry: {
+    friction: {
+      include: (caller) => caller.attributes.frictionOptIn === "yes",
+      authorize: (caller) => caller.attributes.frictionReviewer === "yes",
+    },
+  },
+});
+```
+
+In a private conversation, ask for the weekly top three chat problems
+(`self-improvement__status` with `friction: true`). You need both normal
+status access and `friction.authorize` approval. The report covers the
+previous Monday through Sunday in UTC. Each account counts once per issue,
+even across sessions. Percentages use all measured accounts that week.
+
+The extension checks short final replies locally, for example when the agent
+asks for a direct message in an existing direct conversation. It also accepts
+fixed categories for explicit corrections. The report separates feedback
+without a matching answer and possible patterns such as repeated requests
+after handoffs. These are leads, not proof of a cause. The report contains
+no chat text, account identifiers, or links to conversations.
+
+The report requires activity on all seven days and at least 20 measured
+accounts. It omits categories with fewer than five people on either side.
+Ordinary cycles don't see the counts unless you explicitly list issue codes
+in `friction.shareWithCycles`. Check who can read cycle results before
+enabling that option. See the [package README](https://github.com/vercel/eve/tree/main/packages/eve-self-improvement#weekly-chat-friction)
+for eligibility, retention, and coverage limits.
+
 ## Choose who can run it
 
 By default, the configured `owner` can invoke `self-improvement__cycle` ad-hoc

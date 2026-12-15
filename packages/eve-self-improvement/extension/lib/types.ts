@@ -1,6 +1,7 @@
 import type { SandboxSession } from "eve/sandbox";
 import type { AgentReasoningDefinition, AgentStaticModelDefinition } from "eve";
 import type { ToolContext } from "eve/tools";
+import type { FrictionOptions } from "./friction-types.js";
 
 /** The observed state of one independent verification check. */
 export type Verdict = "passed" | "failed" | "unavailable" | "pending";
@@ -503,6 +504,8 @@ export interface SelfImprovementOptions {
   signals?: (window: Window) => Promise<Finding[]>;
 
   telemetry?: {
+    /** Opt into private, weekly chat friction counts. Separate from cycle ranking and delivery. */
+    friction?: FrictionOptions;
     /**
      * Derives content-free attributes for each settled tool call, such as a subcommand, exit
      * code, status or error category, and whether its returned result reports a failure. Return

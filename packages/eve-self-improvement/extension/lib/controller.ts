@@ -13,6 +13,7 @@ import {
   uncategorizedFailures,
   withObservedPrincipals,
 } from "./analyze.js";
+import { frictionFindings } from "./friction.js";
 import { readAgentRuns } from "./agent-runs.js";
 import { readTraces, traceFindings } from "./traces.js";
 import { allPassed } from "./gates.js";
@@ -352,6 +353,7 @@ export async function prepare(
       }
     }
     let extraFindings: Finding[] = traces ? traceFindings(traces) : [];
+    if (evidence.complete) extraFindings.push(...(await frictionFindings(c)));
     let signalCount = 0;
     let signalsCheck: Check | undefined;
     if (c.signals) {

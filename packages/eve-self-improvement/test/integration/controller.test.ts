@@ -1378,3 +1378,39 @@ test("revert publication failure logs errorSummary and returns revert-blocked", 
     { error: "Error" },
   ]);
 });
+
+test("cycles can select an approved weekly problem without disclosing the private digest", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-11-24T12:00:00Z"));
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  reset(experiment());
+  active.experiment = null;
+  const from = Date.parse("2026-11-16T00:00:00Z") / 1000;
+  records.set(`friction:${from}`, {
+    window: { from, to: from + 604800 },
+    status: "ready",
+    people: 40,
+    top: [
+      { issue: "wrong_scope", people: 12, percent: 30 },
+      { issue: "asked_again", people: 8, percent: 20 },
+    ],
+    discovery: [{ pattern: "repeat_request:action", people: 6 }],
+    unlinked: [],
+  });
+  c.telemetry.friction = {
+    include: () => true,
+    authorize: () => false,
+    shareWithCycles: ["asked_again"],
+  };
+  try {
+    const prepared = await prepare(ctx);
+    assert.equal(prepared.action, "analyze");
+    const selected = active.experiment!.finding;
+    assert.equal(selected.target, "friction:asked_again");
+    assert.equal(selected.principals, 8);
+    assert.equal(selected.samples, 40);
+    assert.match(selected.summary, /2026-11-16/);
+    assert.doesNotMatch(prepared.payload!, /wrong_scope|repeat_request/);
+  } finally {
+    c.telemetry.friction = undefined;
+  }
+});
