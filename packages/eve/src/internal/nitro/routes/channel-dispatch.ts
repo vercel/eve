@@ -16,6 +16,7 @@ import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import type { AgentDescriptionRouteArgs } from "#channel/agent-description.js";
 import type { SkillFileSource } from "#channel/skill-files.js";
 import { createChannelRouteArgs } from "#channel/route-args.js";
+import { HttpError } from "#channel/http-error.js";
 import { createLogger, logError } from "#context/logging.js";
 import { readTrustedDevelopmentClientAddress } from "#internal/http/dev-client-address.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
@@ -259,6 +260,7 @@ async function resolveBundleForRequest(
   try {
     return await resolveNitroChannelRuntimeBundle(config, request);
   } catch (error) {
+    if (HttpError.is(error)) return error.response;
     const errorId = logError(log, "channel runtime bundle resolution failed", error, { routeKey });
     return Response.json(
       { error: "The agent could not be loaded for this request.", errorId, ok: false },
