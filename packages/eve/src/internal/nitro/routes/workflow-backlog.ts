@@ -6,8 +6,13 @@ const log = createLogger("workflow.backlog");
 const BACKLOG_POOL_SIZE = 2;
 const BACKLOG_CONNECT_TIMEOUT_MS = 10_000;
 
+interface BacklogClient {
+  on(event: "error", listener: (error: Error) => void): unknown;
+}
+
 interface BacklogPool {
   on(event: "error", listener: (error: Error) => void): unknown;
+  on(event: "connect", listener: (client: BacklogClient) => void): unknown;
 }
 
 interface BacklogEndpoints {
@@ -36,6 +41,11 @@ function createEndpoints(modules: WorkflowBacklogModules): BacklogEndpoints {
     connectionTimeoutMillis: BACKLOG_CONNECT_TIMEOUT_MS,
     max: BACKLOG_POOL_SIZE,
   });
+  // pg-pool listens only on idle clients, and an `error` with no listener ends the process,
+  // so a connection the server ends mid-query needs a listener on the client too.
+  pool.on("connect", (client) =>
+    client.on("error", (error) => logError(log, "workflow backlog connection failed", error)),
+  );
   pool.on("error", (error) => logError(log, "workflow backlog connection failed", error));
   return modules.createBacklogEndpoints({
     pool,

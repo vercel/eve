@@ -9,10 +9,15 @@ import {
   type ValidateWorkflowWorldInput,
 } from "#hosts/workflow/runtime/validate-world.js";
 import { registerWorkflowWorldCloser } from "#hosts/workflow/world-lifecycle.js";
-import { extendByWorkflowShutdownGrace, resolveWorkflowRole } from "#shared/postgres-chart.js";
+import {
+  extendByWorkflowShutdownGrace,
+  resolveWorkflowRole,
+  WORLD_POSTGRES_PACKAGE,
+} from "#shared/postgres-chart.js";
 
 export async function installWorkflowWorld(input: ValidateWorkflowWorldInput): Promise<void> {
-  resolveWorkflowRole();
+  // WORKFLOW_ROLE belongs to the Postgres world's Helm chart; other worlds leave it to the app.
+  if (input.packageName === WORLD_POSTGRES_PACKAGE) resolveWorkflowRole();
   validateWorkflowWorld(input);
   const world = detachLoopbackQueueTraceContext(
     reconnectAbortStreams(guardStrandedSessionReplay(input.world)),

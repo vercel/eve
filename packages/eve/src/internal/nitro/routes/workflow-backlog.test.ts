@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
 
 import {
@@ -82,4 +83,16 @@ it("answers paths the endpoints don't serve with 404 and failed reads with a gen
   expect(failed.status).toBe(503);
   expect(await failed.text()).not.toContain("10.0.0.5");
   expect(logs.records.map((record) => record.message)).toContain("workflow backlog request failed");
+});
+
+it("listens for errors on every client the pool connects, so a dropped connection doesn't end the process", async () => {
+  vi.stubEnv(WORKFLOW_ROLE_ENV, WORKFLOW_SERVICE_ROLE);
+  const { modules, pools } = backlogModules(async () => Response.json({ wanted: 0 }));
+  await handleWorkflowBacklogRequest(modules, request());
+
+  const onConnect = pools[0]?.on.mock.calls.find(([event]) => event === "connect")?.[1];
+  const client = new EventEmitter();
+  onConnect(client);
+
+  expect(() => client.emit("error", new Error("terminating connection"))).not.toThrow();
 });
