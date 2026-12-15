@@ -1,3 +1,4 @@
+import { APICallError } from "ai";
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
@@ -22,6 +23,54 @@ import { defineHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 
 describe("createCoreSession", () => {
+  it.each([
+    { path: "direct", billing: true, wrapped: false },
+    { path: "gateway cause", billing: true, wrapped: true },
+    { path: "malformed request", billing: false, wrapped: false },
+  ])(
+    "preserves the session after a billing 400, not every 400 ($path)",
+    async ({ billing, wrapped }) => {
+      const message = billing
+        ? "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."
+        : "Invalid request: a reference contains 'Your credit balance is too low to access the Anthropic API'.";
+      const upstream = new APICallError({
+        message: wrapped ? "Bad Request" : message,
+        url: "https://provider.example.test/v1/messages",
+        requestBodyValues: {},
+        statusCode: 400,
+        responseBody: JSON.stringify({ error: { type: "invalid_request_error", message } }),
+      });
+      const error = wrapped
+        ? Object.assign(new Error("Bad Request", { cause: upstream }), {
+            name: "GatewayInvalidRequestError",
+            statusCode: 400,
+            type: "invalid_request_error",
+          })
+        : upstream;
+      const scripted = createScriptedModel(["Ready.", { error }, "Back online."]);
+      const session = createCoreSession({
+        agent: { model: scripted.model, modelContextWindowTokens: 128_000 },
+      });
+      try {
+        expect((await session.send("Start.")).settledTurn?.output).toBe("Ready.");
+        const failure = await session.send("Check the report.");
+        const callsAfterFailure = scripted.callCount();
+        const next = await session.send("Try again.");
+        expect(callsAfterFailure).toBe(2);
+        if (billing) {
+          expect(failure.settledTurn?.isError).toBe(true);
+          expect(next.settledTurn?.output).toBe("Back online.");
+        } else {
+          expect(failure.exit?.kind).toBe("ended");
+          expect(next.exit?.kind).toBe("ended");
+          expect(scripted.callCount()).toBe(2);
+        }
+      } finally {
+        session.close();
+      }
+    },
+  );
+
   it("rejects invalid raw JSON Schema tool input and runs the corrected call without a host", async () => {
     const received: unknown[] = [];
     const scripted = createScriptedModel([
