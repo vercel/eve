@@ -24,9 +24,12 @@ requires an eve maintainer. An automated approval is not a second required vote.
 
 ### `api` — User-facing and public API changes
 
-Hand off any addition, change, or removal, including optional fields and
-experimental APIs. [Export snapshots](./packages/eve/public-api/) check names,
-not the contract behind those names. Check:
+Hand off any addition, change, or removal of stable API, including optional
+fields. Exception: changes confined to existing `eve/experimental/*` modules,
+their export snapshots, and `docs/experimental/` are not `api` handoffs. They
+carry no compatibility promise. Still hand off if a stable export, default, or
+behavior changes, or a subpath is added. Apply all other rules.
+[Export snapshots](./packages/eve/public-api/) check names, not contracts. Check:
 
 - Entrypoints, subpath exports, and exported symbols
 - Public TypeScript types, generics, overloads, and JSDoc contracts
