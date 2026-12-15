@@ -479,7 +479,6 @@ describe("stranded sessions", () => {
         delivery.catch(() => {});
         await reached;
         await vi.advanceTimersByTimeAsync(30_000);
-        vi.useRealTimers();
         const fresh = await delivery;
         freshSessionId = fresh.sessionId;
         stall.mockRestore();
