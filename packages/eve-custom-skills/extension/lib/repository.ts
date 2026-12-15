@@ -55,13 +55,15 @@ export interface SkillCatalog {
   readonly revision: string | null;
 }
 
-/** A change to a skill's head. Omitted fields stay as they are. */
+/** A change to a skill's head. Omitted fields stay as they are; `null` clears optional fields. */
 export interface SkillHeadUpdate {
   readonly id: string;
   readonly liveVersion?: number;
   readonly applicationMode?: SkillApplicationMode;
-  readonly tags?: readonly string[];
-  readonly metadata?: Readonly<Record<string, unknown>>;
+  /** Pass `null` to clear head tags (for example when rolling back to an untagged version). */
+  readonly tags?: readonly string[] | null;
+  /** Pass `null` to clear head metadata. */
+  readonly metadata?: Readonly<Record<string, unknown>> | null;
   /** Rejects with `SkillConflictError` unless the scope is still at this revision. */
   readonly expectedRevision?: string | null;
 }

@@ -521,10 +521,7 @@ class DocumentSkillRepository implements SkillRepository {
           const version = (latestVersion ?? 0) + 1;
           const saved: z.infer<typeof versionEntrySchema> = { version, key };
           if (request.idempotencyKey !== undefined) saved.idempotencyKey = request.idempotencyKey;
-          const nextTags = request.activate ? versionTags : (entry?.tags ?? versionTags);
-          const nextMetadata = request.activate
-            ? versionMetadata
-            : (entry?.metadata ?? versionMetadata);
+          const nextTags = request.activate ? versionTags : entry?.tags;
           const next: SkillEntry = {
             name: entry?.name ?? name,
             liveVersion: request.activate ? version : (entry?.liveVersion ?? null),
@@ -532,7 +529,7 @@ class DocumentSkillRepository implements SkillRepository {
               ? request.version.applicationMode
               : (entry?.applicationMode ?? request.version.applicationMode),
             ...(nextTags !== undefined && { tags: [...nextTags] }),
-            ...(nextMetadata !== undefined && { metadata: { ...nextMetadata } }),
+            ...(entry?.metadata !== undefined && { metadata: { ...entry.metadata } }),
             createdAt: entry?.createdAt ?? createdAt,
             updatedAt: createdAt,
             versions: [...(entry?.versions ?? []), saved],
@@ -591,8 +588,10 @@ class DocumentSkillRepository implements SkillRepository {
         const next: SkillEntry = { ...current, updatedAt: this.#now().toISOString() };
         if (update.liveVersion !== undefined) next.liveVersion = update.liveVersion;
         if (update.applicationMode !== undefined) next.applicationMode = update.applicationMode;
-        if (update.tags !== undefined) next.tags = [...update.tags];
-        if (update.metadata !== undefined) next.metadata = { ...update.metadata };
+        if (update.tags === null) delete next.tags;
+        else if (update.tags !== undefined) next.tags = [...update.tags];
+        if (update.metadata === null) delete next.metadata;
+        else if (update.metadata !== undefined) next.metadata = { ...update.metadata };
         catalog.skills[id] = next;
         return next;
       },

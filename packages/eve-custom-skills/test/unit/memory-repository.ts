@@ -60,12 +60,7 @@ export function memoryRepository(
         version: (current ?? 0) + 1,
         createdAt: "2026-01-01T00:00:00.000Z",
       };
-      const headTags = request.activate
-        ? request.version.tags
-        : (existing?.head.tags ?? request.version.tags);
-      const headMetadata = request.activate
-        ? request.version.metadata
-        : (existing?.head.metadata ?? request.version.metadata);
+      const headTags = request.activate ? request.version.tags : existing?.head.tags;
       const head: SkillHead = {
         id,
         name: request.name,
@@ -75,7 +70,7 @@ export function memoryRepository(
           ? version.applicationMode
           : (existing?.head.applicationMode ?? version.applicationMode),
         ...(headTags !== undefined && { tags: headTags }),
-        ...(headMetadata !== undefined && { metadata: headMetadata }),
+        ...(existing?.head.metadata !== undefined && { metadata: existing.head.metadata }),
         createdAt: existing?.head.createdAt ?? version.createdAt,
         updatedAt: version.createdAt,
       };
@@ -90,12 +85,15 @@ export function memoryRepository(
       const found = row(scope.key, id);
       if (!found) throw new SkillNotFoundError(id);
       commit(scope.key, expectedRevision);
+      const { tags: prevTags, metadata: prevMetadata, ...rest } = found.head;
+      const nextTags = tags === null ? undefined : (tags ?? prevTags);
+      const nextMetadata = metadata === null ? undefined : (metadata ?? prevMetadata);
       found.head = {
-        ...found.head,
+        ...rest,
         liveVersion: liveVersion ?? found.head.liveVersion,
         applicationMode: applicationMode ?? found.head.applicationMode,
-        ...(tags !== undefined && { tags }),
-        ...(metadata !== undefined && { metadata }),
+        ...(nextTags !== undefined && { tags: nextTags }),
+        ...(nextMetadata !== undefined && { metadata: nextMetadata }),
       };
       return found.head;
     },

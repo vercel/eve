@@ -93,8 +93,8 @@ function liveState(head: SkillHead | null): SkillLiveState {
 
 function materialize(version: SkillVersionRecord, head: SkillHead): StoredSkill {
   const live = version.version === head.liveVersion;
-  const tags = live ? (head.tags ?? version.tags) : (version.tags ?? head.tags);
-  const metadata = live ? (head.metadata ?? version.metadata) : (version.metadata ?? head.metadata);
+  const tags = live ? (head.tags ?? version.tags) : version.tags;
+  const metadata = live ? (head.metadata ?? version.metadata) : version.metadata;
   return {
     id: head.id,
     name: head.name,
@@ -244,8 +244,6 @@ export class SkillLifecycle {
     const catalog = await this.#repository.listHeads(scope);
     const existing = catalog.heads.find((head) => head.name === name) ?? null;
     const applicationMode = input.applicationMode ?? existing?.applicationMode ?? "on-demand";
-    const tags = normalizedTags ?? existing?.tags;
-    const metadata = input.metadata !== undefined ? input.metadata : existing?.metadata;
     const validation = await this.#validate("save", scope, { name, ...content, applicationMode });
     if (existing === null) {
       if (catalog.heads.length >= this.limits.maxSkills) {
@@ -259,17 +257,37 @@ export class SkillLifecycle {
       await this.#assertAlwaysOnCapacity(scope, catalog, name, content.markdown);
     }
     const live = liveState(existing);
-    const liveRecord =
-      existing?.liveVersion == null
-        ? null
-        : await this.#requireVersion(scope, existing, existing.liveVersion);
+    let liveRecord: SkillVersionRecord | null = null;
+    let latestRecord: SkillVersionRecord | null = null;
+    if (existing !== null) {
+      const refs: SkillVersionRef[] = [];
+      const liveIndex =
+        existing.liveVersion == null
+          ? -1
+          : refs.push({ id: existing.id, version: existing.liveVersion }) - 1;
+      const latestIndex =
+        normalizedTags !== undefined
+          ? -1
+          : existing.liveVersion === existing.latestVersion
+            ? liveIndex
+            : refs.push({ id: existing.id, version: existing.latestVersion }) - 1;
+      const records = refs.length > 0 ? await this.#repository.getVersions(scope, refs) : [];
+      if (liveIndex !== -1) {
+        liveRecord = records[liveIndex] ?? null;
+        if (!liveRecord) throw new SkillVersionNotFoundError(existing.name, existing.liveVersion!);
+      }
+      if (latestIndex !== -1) {
+        latestRecord = records[latestIndex] ?? null;
+      }
+    }
+    const tags = normalizedTags ?? latestRecord?.tags ?? existing?.tags;
     return {
       id: existing?.id ?? null,
       name,
       ...content,
       applicationMode,
       ...(tags !== undefined && { tags }),
-      ...(metadata !== undefined && { metadata }),
+      ...(input.metadata !== undefined && { metadata: input.metadata }),
       validation,
       version: (existing?.latestVersion ?? 0) + 1,
       activates,
@@ -340,12 +358,10 @@ export class SkillLifecycle {
         if (!shownVersion) return [];
         const firstDraft = (head.liveVersion ?? 0) + 1;
         const tags =
-          head.liveVersion === null
-            ? (shownVersion.tags ?? head.tags)
-            : (head.tags ?? shownVersion.tags);
+          head.liveVersion === null ? shownVersion.tags : (head.tags ?? shownVersion.tags);
         const metadata =
           head.liveVersion === null
-            ? (shownVersion.metadata ?? head.metadata)
+            ? (head.metadata ?? shownVersion.metadata)
             : (head.metadata ?? shownVersion.metadata);
         return [
           {
@@ -406,12 +422,17 @@ export class SkillLifecycle {
   }
 
   async applyPublish(scope: SkillScope, plan: HeadPlan): Promise<SkillChange> {
+    const tagsUpdate =
+      plan.version.tags !== undefined
+        ? { tags: plan.version.tags }
+        : plan.head.tags !== undefined
+          ? { tags: null }
+          : {};
     const updated = await this.#repository.updateHead(scope, {
       id: plan.head.id,
       liveVersion: plan.version.version,
       applicationMode: plan.version.applicationMode,
-      ...(plan.version.tags !== undefined && { tags: plan.version.tags }),
-      ...(plan.version.metadata !== undefined && { metadata: plan.version.metadata }),
+      ...tagsUpdate,
       expectedRevision: plan.revision,
     });
     return { skill: materialize(plan.version, updated), previous: liveState(plan.head) };

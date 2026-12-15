@@ -821,6 +821,91 @@ test("scope.filter and scope.cacheKey support per-caller and mid-turn consent fi
   assert.match(String(bobAlwaysAfter?.content), /Keep replies under 3 bullets\./);
 });
 
+test("refreshing one scope's cacheKey mid-turn does not invalidate unrelated scopes or pull newly saved skills into the current turn", async () => {
+  const storage = inMemory();
+  let consentRevision = 0;
+  const accepted = new Set<string>();
+
+  const configure = () =>
+    extension({
+      storage,
+      scopes: (ctx: SkillScopeContext) => {
+        const callerId = ctx.session.auth.current?.principalId ?? "anon";
+        return [
+          {
+            name: "personal",
+            key: `user:${callerId}`,
+            label: "you",
+            shared: false,
+          },
+          {
+            name: "channel",
+            key: "space:slack:T1:C1",
+            cacheKey: `${callerId}:r${consentRevision}`,
+            label: "everyone in this channel",
+            shared: true,
+            loadPrefix: "channel",
+            filter: (skill) =>
+              skill.savedBy.principalId === callerId ||
+              accepted.has(`${skill.id}:${skill.version}`),
+          },
+        ];
+      },
+    });
+  configure();
+
+  const channelSkill = await run(
+    create,
+    {
+      name: "channel-replies",
+      description: "Reply concisely.",
+      instructions: "Keep replies under 3 bullets.",
+      applicationMode: "always",
+      scope: "channel",
+    },
+    context({ approvedBy: alice }),
+  );
+
+  const memoFor = createMemoStore();
+  const alwaysMemo = memoFor("bob-always");
+  const customMemo = memoFor("bob-custom");
+  const bobTurn = (memo: ReturnType<typeof memoFor>, turnId = "turn-1") => ({
+    session: { id: "session-1", auth: { current: bob, initiator: bob } },
+    conversation: inChannel,
+    turn: { id: turnId },
+    memo,
+  });
+
+  // Step 1 (turn-1): Bob has no personal skills and hasn't accepted Alice's channel skill.
+  assert.equal(await resolveAlwaysOn(bobTurn(alwaysMemo)), null);
+  assert.equal(await resolveCustom(bobTurn(customMemo)), null);
+
+  // Mid-turn: Bob saves a brand-new personal always-on skill AND accepts the channel skill.
+  await run(
+    create,
+    {
+      name: "bob-style",
+      description: "Speak like a pirate.",
+      instructions: "Arr, matey.",
+      applicationMode: "always",
+    },
+    context({ caller: bob }),
+  );
+  accepted.add(`${String(channelSkill.id)}:${String(channelSkill.version)}`);
+  consentRevision += 1;
+
+  // Step 2 (same turn-1, even across a cold worker): channel refreshes, personal stays memoized until turn-2.
+  configure();
+  const step2Always = await resolveAlwaysOn(bobTurn(alwaysMemo));
+  assert.match(String(step2Always?.content), /Keep replies under 3 bullets\./);
+  assert.doesNotMatch(String(step2Always?.content), /Arr, matey\./);
+
+  // Turn 2 picks up Bob's new personal skill as promised ("takes effect from the next message").
+  const turn2Always = await resolveAlwaysOn(bobTurn(alwaysMemo, "turn-2"));
+  assert.match(String(turn2Always?.content), /Keep replies under 3 bullets\./);
+  assert.match(String(turn2Always?.content), /Arr, matey\./);
+});
+
 test("tools surface normalized tags on create, list, and read while keeping host metadata out of tool output", async () => {
   const storage = inMemory();
   const repository = documentRepository({ backend: storage });

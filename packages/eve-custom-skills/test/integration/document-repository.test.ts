@@ -410,12 +410,12 @@ test("document repository persists optional tags and metadata and ignores epheme
   const reader = documentRepository({ backend });
   const head = await reader.getHead(channel, "triage");
   assert.deepEqual(head?.tags, ["sre", "triage"]);
-  assert.deepEqual(head?.metadata, { ownerTeam: "platform" });
+  assert.equal(head?.metadata, undefined);
   const [version] = await reader.getVersions(channel, [{ id: saved.skill.id, version: 1 }]);
   assert.deepEqual(version?.tags, ["sre", "triage"]);
   assert.deepEqual(version?.metadata, { ownerTeam: "platform" });
 
-  // Head-level tags and metadata can be updated independently via updateHead.
+  // Head-level tags and metadata can be updated and cleared independently via updateHead.
   const updated = await reader.updateHead(channel, {
     id: saved.skill.id,
     tags: ["oncall"],
@@ -423,6 +423,32 @@ test("document repository persists optional tags and metadata and ignores epheme
   });
   assert.deepEqual(updated.tags, ["oncall"]);
   assert.deepEqual(updated.metadata, { ownerTeam: "infra" });
+
+  // Saving a tagged draft against an untagged live skill must not modify head tags.
+  const untagged = await skills.save(
+    channel,
+    { name: "plain", description: ROUTING, markdown: "v1" },
+    { savedBy },
+  );
+  await skills.save(
+    channel,
+    { name: "plain", description: ROUTING, markdown: "v2", tags: ["draft-only"] },
+    { savedBy },
+  );
+  assert.equal((await reader.getHead(channel, "plain"))?.tags, undefined);
+  await skills.publish(channel, "plain", 2);
+  assert.deepEqual((await reader.getHead(channel, "plain"))?.tags, ["draft-only"]);
+  await skills.publish(channel, "plain", 1);
+  assert.equal((await reader.getHead(channel, "plain"))?.tags, undefined);
+  assert.equal((await reader.getHead(channel, "plain"))?.id, untagged.skill.id);
+
+  const cleared = await reader.updateHead(channel, {
+    id: saved.skill.id,
+    tags: null,
+    metadata: null,
+  });
+  assert.equal(cleared.tags, undefined);
+  assert.equal(cleared.metadata, undefined);
 
   // Ephemeral cacheKey and filter are not persisted into index.json.
   const [indexed] = (await reader.listScopes?.()) ?? [];

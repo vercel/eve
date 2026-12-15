@@ -340,14 +340,14 @@ test("tags and metadata round-trip across saves, drafts, publish, and rollback",
   assert.deepEqual(v1.skill.tags, ["deploy", "ops"]);
   assert.deepEqual(v1.skill.metadata, { source: "web", pinned: true });
 
-  // Omitting tags and metadata on a later draft preserves the current skill's values.
+  // Omitting tags on a later draft preserves the latest version's tags; version metadata is not implicitly copied.
   const v2 = await skills.save(
     alice,
     { name: "deploy", description: ROUTING, markdown: "v2" },
     { savedBy },
   );
   assert.deepEqual(v2.skill.tags, ["deploy", "ops"]);
-  assert.deepEqual(v2.skill.metadata, { source: "web", pinned: true });
+  assert.equal(v2.skill.metadata, undefined);
 
   // Explicit tags and metadata on a draft don't alter the live version until published.
   const v3 = await skills.save(
@@ -374,7 +374,7 @@ test("tags and metadata round-trip across saves, drafts, publish, and rollback",
   assert.deepEqual(summaryAfter?.tags, ["release"]);
   assert.deepEqual(summaryAfter?.metadata, { source: "chat" });
 
-  // Rolling back restores v1's tags and metadata on the head.
+  // Rolling back restores v1's tags and version metadata.
   const rolledBack = await skills.publish(alice, "deploy", 1);
   assert.deepEqual(rolledBack.skill.tags, ["deploy", "ops"]);
   assert.deepEqual(rolledBack.skill.metadata, { source: "web", pinned: true });
@@ -405,4 +405,77 @@ test("tags and metadata round-trip across saves, drafts, publish, and rollback",
     ),
     /control characters/,
   );
+});
+
+test("drafts never tag an untagged live version, subsequent draft edits keep draft tags, and rollback clears tags", async () => {
+  const repository = memoryRepository();
+  const skills = new SkillLifecycle({ repository });
+
+  // v1 is live without tags.
+  const v1 = await skills.save(
+    alice,
+    { name: "triage", description: ROUTING, markdown: "v1" },
+    { savedBy },
+  );
+  assert.equal(v1.skill.tags, undefined);
+
+  // Saving a tagged v2 draft must not tag live v1.
+  const v2 = await skills.save(
+    alice,
+    { name: "triage", description: ROUTING, markdown: "v2", tags: ["ops"] },
+    { savedBy },
+  );
+  assert.deepEqual(v2.skill.tags, ["ops"]);
+  assert.equal((await skills.listLive(alice))[0]?.tags, undefined);
+  assert.equal((await repository.getHead(alice, "triage"))?.tags, undefined);
+
+  // Editing the draft again without passing tags inherits v2's draft tags instead of dropping them.
+  const v3 = await skills.save(
+    alice,
+    { name: "triage", description: ROUTING, markdown: "v3" },
+    { savedBy },
+  );
+  assert.deepEqual(v3.skill.tags, ["ops"]);
+  assert.equal((await skills.listLive(alice))[0]?.tags, undefined);
+
+  // Publishing v3 activates its tags; rolling back to untagged v1 clears head tags.
+  await skills.publish(alice, "triage", 3);
+  assert.deepEqual((await skills.listLive(alice))[0]?.tags, ["ops"]);
+  assert.deepEqual((await repository.getHead(alice, "triage"))?.tags, ["ops"]);
+
+  const rolledBack = await skills.publish(alice, "triage", 1);
+  assert.equal(rolledBack.skill.tags, undefined);
+  assert.equal((await skills.listLive(alice))[0]?.tags, undefined);
+  assert.equal((await repository.getHead(alice, "triage"))?.tags, undefined);
+  assert.equal((await skills.listSummaries(alice))[0]?.tags, undefined);
+});
+
+test("publishing a draft preserves newer host metadata on the head", async () => {
+  const repository = memoryRepository();
+  const skills = new SkillLifecycle({ repository });
+
+  const v1 = await skills.save(
+    alice,
+    { name: "triage", description: ROUTING, markdown: "v1" },
+    { savedBy },
+  );
+  await repository.updateHead(alice, { id: v1.skill.id, metadata: { ownerTeam: "platform" } });
+
+  // Save draft v2 while head metadata is "platform", then host updates head metadata to "infra".
+  await skills.save(alice, { name: "triage", description: ROUTING, markdown: "v2" }, { savedBy });
+  await repository.updateHead(alice, {
+    id: v1.skill.id,
+    metadata: { ownerTeam: "infra", externalId: "ext-2" },
+  });
+
+  // Publishing v2 must not overwrite the newer head metadata.
+  await skills.publish(alice, "triage", 2);
+  assert.deepEqual((await repository.getHead(alice, "triage"))?.metadata, {
+    ownerTeam: "infra",
+    externalId: "ext-2",
+  });
+  assert.deepEqual((await skills.listLive(alice))[0]?.metadata, {
+    ownerTeam: "infra",
+    externalId: "ext-2",
+  });
 });

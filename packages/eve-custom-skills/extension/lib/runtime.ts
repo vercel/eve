@@ -90,64 +90,57 @@ export interface ScopeSkills {
   readonly unavailable?: true;
 }
 
-const MAX_CACHED_TURNS = 32;
+const MAX_CACHED_SCOPES = 64;
 const MAX_MEMO_BYTES = 768 * 1024;
-const turnCaches = new WeakMap<SkillLifecycle, Map<string, Promise<ScopeSkills[]>>>();
+const scopeCaches = new WeakMap<SkillLifecycle, Map<string, Promise<ScopeSkills>>>();
 
-async function readTurnSkills(
-  lifecycle: SkillLifecycle,
-  scopes: readonly SkillScope[],
-): Promise<ScopeSkills[]> {
-  return Promise.all(
-    scopes.map(async (scope): Promise<ScopeSkills> => {
-      try {
-        const live = await lifecycle.listLive(scope);
-        const skills = scope.filter ? live.filter(scope.filter) : live;
-        return { scope, skills };
-      } catch (error) {
-        console.error("[custom-skills] could not load a scope's skills", {
-          scope: scope.name,
-          error,
-        });
-        return { scope, skills: [], unavailable: true };
-      }
-    }),
-  );
+async function readScopeSkills(lifecycle: SkillLifecycle, scope: SkillScope): Promise<ScopeSkills> {
+  try {
+    const live = await lifecycle.listLive(scope);
+    const skills = scope.filter ? live.filter(scope.filter) : live;
+    return { scope, skills };
+  } catch (error) {
+    console.error("[custom-skills] could not load a scope's skills", {
+      scope: scope.name,
+      error,
+    });
+    return { scope, skills: [], unavailable: true };
+  }
 }
 
-function scopeSignature(scopes: readonly SkillScope[]) {
-  return scopes.map(({ key, cacheKey, name, label, shared, loadPrefix }) => [
-    key,
-    cacheKey ?? null,
-    name,
-    label,
-    shared,
-    loadPrefix ?? null,
-  ]);
+function singleScopeSignature(scope: SkillScope) {
+  return [
+    scope.key,
+    scope.cacheKey ?? null,
+    scope.name,
+    scope.label,
+    scope.shared,
+    scope.loadPrefix ?? null,
+  ] as const;
 }
 
 function isSteered(ctx: Pick<DynamicContext, "session">): boolean {
   return (ctx.session.auth.steeredBy ?? []).length > 0;
 }
 
-function cachedTurnSkills(
+function cachedScopeSkills(
   lifecycle: SkillLifecycle,
   sessionId: string,
   turnId: string,
-  scopes: readonly SkillScope[],
-  signature: ReturnType<typeof scopeSignature>,
-): Promise<ScopeSkills[]> {
-  let cache = turnCaches.get(lifecycle);
-  if (!cache) turnCaches.set(lifecycle, (cache = new Map()));
+  scope: SkillScope,
+  signature: ReturnType<typeof singleScopeSignature>,
+): Promise<ScopeSkills> {
+  let cache = scopeCaches.get(lifecycle);
+  if (!cache) scopeCaches.set(lifecycle, (cache = new Map()));
   const key = JSON.stringify([sessionId, turnId, signature]);
   const cached = cache.get(key);
   if (cached) return cached;
-  const pending = readTurnSkills(lifecycle, scopes);
+  const pending = readScopeSkills(lifecycle, scope);
   cache.set(key, pending);
   pending.catch(() => {
     if (cache.get(key) === pending) cache.delete(key);
   });
-  while (cache.size > MAX_CACHED_TURNS) {
+  while (cache.size > MAX_CACHED_SCOPES) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) break;
     cache.delete(oldest);
@@ -155,35 +148,46 @@ function cachedTurnSkills(
   return pending;
 }
 
-export async function loadMemoizedTurnSkills<T extends NonNullable<unknown>>(
+export async function loadMemoizedTurnSkills<TScope extends NonNullable<unknown>, TResult>(
   ctx: Pick<DynamicContext, "session" | "conversation" | "turn" | "memo">,
-  project: (scopes: readonly ScopeSkills[]) => T,
-): Promise<T> {
+  projectScope: (loaded: ScopeSkills) => TScope,
+  combine: (projected: readonly TScope[]) => TResult,
+): Promise<TResult> {
   const lifecycle = skillLifecycle();
-  if (!lifecycle) return project([]);
+  if (!lifecycle) return combine([]);
   const resolved = await skillScopes(ctx);
   // Dynamic instructions and native skills run before each model call without
   // an approval step, so withhold non-shared scopes while another person's
   // message steers the turn — matching `steeredPersonalScopeApproval` on reads.
   const scopes = isSteered(ctx) ? resolved.filter((scope) => scope.shared) : resolved;
-  if (scopes.length === 0) return project([]);
-  if (ctx.turn === null) return project(await readTurnSkills(lifecycle, scopes));
+  if (scopes.length === 0) return combine([]);
+  if (ctx.turn === null) {
+    const loaded = await Promise.all(scopes.map((scope) => readScopeSkills(lifecycle, scope)));
+    return combine(loaded.map(projectScope));
+  }
 
   const turnId = ctx.turn.id;
-  const signature = scopeSignature(scopes);
-  const loaded = () => cachedTurnSkills(lifecycle, ctx.session.id, turnId, scopes, signature);
-  let uncached: T | undefined;
-  const memoized = await ctx.memo<T | null>([turnId, signature], async () => {
-    const turnSkills = await loaded();
-    const value = project(turnSkills);
-    uncached = value;
-    if (
-      turnSkills.some((scope) => scope.unavailable === true) ||
-      Buffer.byteLength(JSON.stringify(value)) > MAX_MEMO_BYTES
-    ) {
-      return null;
-    }
-    return value;
-  });
-  return memoized ?? uncached ?? project(await loaded());
+  // Memoize each scope independently so refreshing one scope's `cacheKey` (or
+  // toggling `steeredBy`) never invalidates or re-reads unrelated scopes mid-turn.
+  const projected = await Promise.all(
+    scopes.map(async (scope) => {
+      const signature = singleScopeSignature(scope);
+      const loaded = () => cachedScopeSkills(lifecycle, ctx.session.id, turnId, scope, signature);
+      let uncached: TScope | undefined;
+      const memoized = await ctx.memo<TScope | null>([turnId, signature], async () => {
+        const scopeSkills = await loaded();
+        const value = projectScope(scopeSkills);
+        uncached = value;
+        if (
+          scopeSkills.unavailable === true ||
+          Buffer.byteLength(JSON.stringify(value)) > MAX_MEMO_BYTES
+        ) {
+          return null;
+        }
+        return value;
+      });
+      return memoized ?? uncached ?? projectScope(await loaded());
+    }),
+  );
+  return combine(projected);
 }
