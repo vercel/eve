@@ -7,7 +7,6 @@ import { ConnectionRegistryKey } from "#context/keys.js";
 import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
 import { agentContentsOf, fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { defineState } from "#definitions/authoring/state.js";
-import { createSessionAgent } from "#definitions/session-agent.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
@@ -925,36 +924,18 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       const bundle = catalogBundle({
         connections: [linear.definition, github.definition],
       });
-      const baseAgent = fromCompiledBundle(bundle);
       const customStack = stackOf([
         { harness, label: "agent.ts" },
         { harness: defaultEveHarness, label: "eve" },
       ]);
-      ctx.set(
-        SessionAgentKey,
-        createSessionAgent({
-          adapters: bundle.adapterRegistry,
-          compiled: bundle,
-          connections: baseAgent.connections,
-          delegates: baseAgent.delegates,
-          harness: async () =>
-            buildAgentStack({ ...(await agentContentsOf(bundle)), harness: customStack }),
-          id: () => baseAgent.id,
-          name: () => baseAgent.name,
-          nodeId: () => baseAgent.nodeId,
-          reference: () => baseAgent.reference,
-          revision: () => baseAgent.revision(),
-          roster: baseAgent.roster,
-          sandbox: () => baseAgent.sandbox(),
-          settings: () => baseAgent.settings,
-        }),
-      );
+      ctx.set(SessionAgentKey, fromCompiledBundle(bundle));
       ctx.set(ConnectionRegistryKey, connectionRegistry([linear, github]));
       enterSessionProjection(ctx, undefined);
       const catalog = await nativeCatalog({
         agentTools: toolMap(inlineTool("read"), inlineTool("deferred_note", { deferred: true })),
         ctx,
         endsTurn: true,
+        harness: buildAgentStack({ ...(await agentContentsOf(bundle)), harness: customStack }),
         session: {},
       });
       return { catalog, run: <T>(fn: () => T) => contextStorage.run(ctx, fn) };

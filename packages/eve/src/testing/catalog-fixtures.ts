@@ -5,7 +5,7 @@ import { ConnectionRegistryKey } from "#context/keys.js";
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import { sessionHarness } from "#definitions/agent.js";
-import { stepCatalog } from "#definitions/harness/stack.js";
+import { stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -331,12 +331,16 @@ export async function nativeCatalog(input: {
   readonly agentTools: HarnessToolMap;
   readonly ctx: ContextContainer;
   readonly endsTurn: boolean;
+  readonly harness?: HarnessStack;
   readonly session: { readonly rootSessionId?: string };
   readonly tasks?: Readonly<Record<string, { readonly status: "running" | "ended" }>>;
 }): Promise<StepCatalog> {
   return await stepCatalog({
     config: {
-      harness: withCompiledStaticTools(await sessionHarness(input.ctx), input.agentTools),
+      harness: withCompiledStaticTools(
+        input.harness ?? (await sessionHarness(input.ctx)),
+        input.agentTools,
+      ),
     },
     ctx: input.ctx,
     endsTurn: input.endsTurn,
