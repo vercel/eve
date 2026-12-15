@@ -10,13 +10,11 @@ import {
 } from "#harness/messages.js";
 import {
   cacheAwareWaitTtl,
-  modelInstructions,
   PROMPT_CACHE_ANNOUNCEMENT_KEY,
   promptCacheAnnouncement,
-  syncPromptCacheAnnouncement,
-  withToolResultBoundary,
-  withTrailingUserNote,
-} from "./request.js";
+  withPromptCacheAnnouncement,
+} from "#runtime/agent/cache-aware-waits.js";
+import { modelInstructions, withToolResultBoundary, withTrailingUserNote } from "./request.js";
 
 const other = { anthropicCache: undefined, gateway: false, provider: "openai" } as const;
 const gatewayAuto = { anthropicCache: undefined, gateway: true, provider: "anthropic" } as const;
@@ -124,36 +122,36 @@ describe("cache-aware waits", () => {
     expect(staysOff.record).toHaveLength(8);
   });
 
-  it("syncs call messages when effective caching changes after request shaping", () => {
+  it("inserts cache announcements into both string and text-part array call messages", () => {
     const turn1 = createUserMessage("user", "first");
-    const initial = announce(
-      { historyState: {}, record: [turn1] },
-      new Set([turn1]),
-      promptCacheAnnouncement("5m"),
-    );
-    const [removedMessages, removedState] = syncPromptCacheAnnouncement(
-      initial.record,
-      new Set([turn1]),
-      [turn1],
-      {},
-      initial.record[0],
-      undefined,
-    );
-    expect(removedMessages).toEqual([turn1]);
-    expect(removedState.record).toEqual([turn1]);
-    expect(removedState.historyState).toEqual({});
+    const baseReq = { history: [turn1], historyState: {}, nonSystemMessages: [turn1] };
 
-    const [addedMessages, addedState] = syncPromptCacheAnnouncement(
+    const [unchangedMessages, unchangedReq] = withPromptCacheAnnouncement(
+      [{ content: [{ text: "first", type: "text" }], role: "user" }],
       [turn1],
-      new Set([turn1]),
+      baseReq,
+      target(gatewayAuto),
+      { gateway: { caching: "none" } },
+    );
+    expect(unchangedMessages).toEqual([
+      { content: [{ text: "first", type: "text" }], role: "user" },
+    ]);
+    expect(unchangedReq).toBe(baseReq);
+
+    const [addedMessages, addedReq] = withPromptCacheAnnouncement(
+      [{ content: [{ text: "first", type: "text" }], role: "user" }],
       [turn1],
-      {},
-      undefined,
-      "5m",
+      baseReq,
+      target(gatewayAuto),
+      autoCaching,
     );
     expect(addedMessages).toHaveLength(2);
     expect(String(addedMessages[0]!.content)).toContain("240s");
-    expect(addedState.historyState.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY]).toBe("5m");
+    expect(addedMessages[1]).toEqual({
+      content: [{ text: "first", type: "text" }],
+      role: "user",
+    });
+    expect(addedReq.historyState.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY]).toBe("5m");
   });
 });
 

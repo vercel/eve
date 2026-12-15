@@ -26,6 +26,7 @@ export interface TestKernelConfig extends Omit<KernelConfig, "ctx" | "harness"> 
   readonly tools?: HarnessToolMap;
   readonly agent: {
     readonly compactionStrategy?: CompactionStrategy;
+    readonly harness?: Harness;
     readonly instructions?: string;
     readonly model: RuntimeModelReference;
   } & AgentSettings;
@@ -96,6 +97,7 @@ function testHarness(
 ): HarnessStack {
   const harnesses: Harness[] = [
     ...(extraHarnesses ?? []),
+    ...(agent.harness !== undefined ? [agent.harness] : []),
     ...(agent.compactionStrategy !== undefined
       ? [defineHarness({ compact: adaptCompactionStrategy(agent.compactionStrategy) })]
       : []),

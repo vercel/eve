@@ -34,7 +34,7 @@ import type { StepCatalog } from "#shared/step-catalog.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { compactedTurnInput, historyBeforeCall } from "#execution/compaction/step.js";
 import { workingTaskIds } from "#execution/core/background-tasks.js";
-import type { AttachmentStager, CredentialedModel } from "#context/core-host.js";
+import { coreHost, type AttachmentStager, type CredentialedModel } from "#context/core-host.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
 import type { NextStageSnapshot } from "#execution/core/harness-next.js";
 import { enforceBudget, humanInputContext } from "#execution/hitl/intake.js";
@@ -1059,6 +1059,14 @@ export async function runModelStep(
         removed,
       );
     }
+    const adjusted = coreHost().onAttempt?.(
+      callMessages,
+      turnMessages,
+      request,
+      active,
+      effectiveProviderOptions,
+    );
+    if (adjusted) callMessages = adjusted[0];
     if (shapeRequest) {
       if (active.profile.anthropicCache) {
         effectiveTools = applyLastToolCacheBreakpoint(
@@ -1312,6 +1320,7 @@ export async function runModelStep(
           stepResult,
         });
         succeededModel = active;
+        if (adjusted) request = adjusted[1];
         succeededCatalog = attemptCatalog;
         succeededSnapshot = {
           instructions: activeInitialInstructions,

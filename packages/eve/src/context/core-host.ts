@@ -141,6 +141,16 @@ export interface CoreHost {
   readonly modelCredentials?: ModelCredentialsPort;
   readonly authorization?: AuthorizationPort;
   readonly stepLifecycle?: StepLifecyclePort;
+  readonly onAttempt?: (
+    callMessages: readonly ModelMessage[],
+    turnMessages: readonly HarnessModelMessage[],
+    request: import("#execution/model-port/call/request.js").RequestMessages,
+    target: {
+      readonly profile: ModelProfile;
+      readonly reference: import("#shared/agent-definition.js").RuntimeModelReference;
+    },
+    providerOptions: Readonly<Record<string, unknown>> | undefined,
+  ) => readonly [ModelMessage[], import("#execution/model-port/call/request.js").RequestMessages];
 }
 
 export type HostPorts = CoreHost;
