@@ -30,7 +30,7 @@ describe("dev console severity preload", () => {
       expect.arrayContaining([
         { level: "warn", text: "parent warning\n  step abc" },
         { level: "error", text: "parent error" },
-        { level: "debug", text: "parent log" },
+        { level: "info", text: "parent log" },
         { level: "warn", text: "worker warning" },
         { level: "error", text: "worker error" },
       ]),
