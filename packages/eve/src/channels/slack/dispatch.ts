@@ -16,7 +16,6 @@ import {
   slackCodeChannelContinuationToken,
   slackContinuationToken,
   slackSessionToken,
-  slackThreadCacheKey,
   type SlackThreadCache,
 } from "#channels/slack/api.js";
 import { buildSlackAuthContext, slackUserIdFromAuthContext } from "#channels/slack/auth.js";
@@ -240,15 +239,6 @@ export async function dispatchSlackMessage(input: {
   const isBotMentioned = isMentionedNow || mentionsBot(edit?.previousText, input.botUserId);
 
   if (edit !== undefined && (await sessionOperations.resolveSession()) === undefined) return;
-  if (edit !== undefined && !codeChannel) {
-    input.threadCache?.delete(
-      slackThreadCacheKey(
-        input.installationTeamId ?? input.message.teamId,
-        input.message.channelId,
-        threadTs,
-      ),
-    );
-  }
   const hookMessage = edit === undefined ? message : await resolveMessage();
   const ctx: SlackInboundMessageContext = {
     ...sessionOperations,

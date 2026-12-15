@@ -958,7 +958,7 @@ describe("SlackThread.refresh", () => {
     );
   });
 
-  it("uses oldest delta fetch on subsequent refreshes sharing a thread cache", async () => {
+  it("uses cached windowStartTs on subsequent refreshes and reflects edits and deletions immediately", async () => {
     const bodies: (Record<string, unknown> | undefined)[] = [];
     const threadCache = createSlackThreadCache();
     vi.stubGlobal(
@@ -967,13 +967,17 @@ describe("SlackThread.refresh", () => {
         const contentType = init?.headers ? new Headers(init.headers).get("content-type") : null;
         const body = decodeSlackApiBody(init?.body, contentType) as Record<string, unknown>;
         bodies.push(body);
-        if (body.oldest === "800.0") {
+        if (body.oldest === "751.0") {
+          const liveWindow = Array.from({ length: 51 }, (_, offset) => {
+            const num = 751 + offset;
+            return {
+              text: num === 760 ? "msg 760 edited" : `msg ${num}`,
+              ts: `${num}.0`,
+              user: num === 801 ? "U02" : "U01",
+            };
+          }).filter((entry) => entry.ts !== "755.0");
           return Response.json({
-            messages: [
-              { text: "root", ts: "1.0", user: "U01" },
-              { text: "msg 800 edited", ts: "800.0", user: "U01" },
-              { text: "msg 801", ts: "801.0", user: "U02" },
-            ],
+            messages: [{ text: "root", ts: "1.0", user: "U01" }, ...liveWindow],
             ok: true,
             response_metadata: { next_cursor: "" },
           });
@@ -1021,96 +1025,37 @@ describe("SlackThread.refresh", () => {
       channel: "C01",
       inclusive: "true",
       limit: "200",
-      oldest: "800.0",
+      oldest: "751.0",
       ts: "1.0",
     });
     expect(second.recentMessages).toHaveLength(50);
-    expect(second.recentMessages[0]?.ts).toBe("752.0");
-    expect(second.recentMessages.at(-2)?.text).toBe("msg 800 edited");
+    expect(second.recentMessages.some((m) => m.ts === "755.0")).toBe(false);
+    expect(second.recentMessages.find((m) => m.ts === "760.0")?.text).toBe("msg 760 edited");
     expect(second.recentMessages.at(-1)?.ts).toBe("801.0");
   });
 
-  it("falls back to cached messages when a delta refresh fails and expires stale cache entries", async () => {
-    const logs = captureLogRecords();
-    let now = 1_000;
-    const threadCache = createSlackThreadCache({ maxEntries: 1, now: () => now, ttlMs: 5_000 });
+  it("falls back to a full refresh when deletions shrink the cached window below 50 messages", async () => {
     const bodies: (Record<string, unknown> | undefined)[] = [];
-    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
-      const contentType = init?.headers ? new Headers(init.headers).get("content-type") : null;
-      bodies.push(decodeSlackApiBody(init?.body, contentType) as Record<string, unknown>);
-      return Response.json({
-        messages: [
-          { text: "m1", ts: "1.0", user: "U01" },
-          { text: "m2", ts: "2.0", user: "U02" },
-        ],
-        ok: true,
-        response_metadata: { next_cursor: "" },
-      });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    const first = buildSlackBinding({
-      botToken: "xoxb-test",
-      channelId: "C01",
-      threadCache,
-      threadTs: "1.0",
-      teamId: "T01",
-    }).thread;
-    await first.refresh();
-
-    fetchMock.mockRejectedValueOnce(new Error("delta failed"));
-    const second = buildSlackBinding({
-      botToken: "xoxb-test",
-      channelId: "C01",
-      threadCache,
-      threadTs: "1.0",
-      teamId: "T01",
-    }).thread;
-    await second.refresh();
-
-    expect(second.recentMessages.map((m) => m.ts)).toEqual(["1.0", "2.0"]);
-    expect(logs.records).toContainEqual(
-      expect.objectContaining({ level: "error", message: "refresh threw — swallowed" }),
-    );
-
-    now += 6_000;
-    const third = buildSlackBinding({
-      botToken: "xoxb-test",
-      channelId: "C01",
-      threadCache,
-      threadTs: "1.0",
-      teamId: "T01",
-    }).thread;
-    await third.refresh();
-
-    expect(bodies.at(-1)?.oldest).toBeUndefined();
-  });
-
-  it("preserves the original full-refresh deadline across delta refreshes", async () => {
-    let now = 1_000;
-    const threadCache = createSlackThreadCache({ now: () => now, ttlMs: 5_000 });
-    const bodies: (Record<string, unknown> | undefined)[] = [];
+    const threadCache = createSlackThreadCache();
+    const deleted = new Set<string>();
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
         const contentType = init?.headers ? new Headers(init.headers).get("content-type") : null;
         const body = decodeSlackApiBody(init?.body, contentType) as Record<string, unknown>;
         bodies.push(body);
-        if (body.oldest === "2.0") {
-          return Response.json({
-            messages: [
-              { text: "m2", ts: "2.0", user: "U02" },
-              { text: "m3", ts: "3.0", user: "U03" },
-            ],
-            ok: true,
-            response_metadata: { next_cursor: "" },
-          });
-        }
+        const all = Array.from({ length: 80 }, (_, offset) => ({
+          text: `msg ${offset + 1}`,
+          ts: `${offset + 1}.0`,
+          user: "U01",
+        })).filter((entry) => !deleted.has(entry.ts));
+        const oldest = typeof body.oldest === "string" ? Number(body.oldest) : undefined;
+        const returned =
+          oldest === undefined
+            ? all
+            : [all[0]!, ...all.filter((entry) => Number(entry.ts) >= oldest)];
         return Response.json({
-          messages: [
-            { text: "m1 edited", ts: "1.0", user: "U01" },
-            { text: "m3", ts: "3.0", user: "U03" },
-          ],
+          messages: returned,
           ok: true,
           response_metadata: { next_cursor: "" },
         });
@@ -1127,18 +1072,97 @@ describe("SlackThread.refresh", () => {
       }).thread;
 
     await makeThread().refresh();
-    expect(bodies[0]?.oldest).toBeUndefined();
+    expect(bodies).toHaveLength(1);
 
-    now += 3_000;
+    deleted.add("40.0");
+    deleted.add("41.0");
     const second = makeThread();
     await second.refresh();
-    expect(bodies[1]?.oldest).toBe("3.0");
 
-    now += 3_000;
-    const third = makeThread();
-    await third.refresh();
+    expect(bodies).toHaveLength(3);
+    expect(bodies[1]?.oldest).toBe("31.0");
     expect(bodies[2]?.oldest).toBeUndefined();
-    expect(third.recentMessages.map((m) => m.text)).toEqual(["m1 edited", "m3"]);
+    expect(second.recentMessages).toHaveLength(50);
+    expect(second.recentMessages[0]?.ts).toBe("29.0");
+    expect(second.recentMessages.some((m) => m.ts === "40.0" || m.ts === "41.0")).toBe(false);
+  });
+
+  it("never regresses windowStartTs or undoes edits when a slow refresh finishes late", async () => {
+    let now = 1_000;
+    const threadCache = createSlackThreadCache({ now: () => now, ttlMs: 5_000 });
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    let callCount = 0;
+    let edited = false;
+    const bodies: (Record<string, unknown> | undefined)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        callCount += 1;
+        const thisCall = callCount;
+        const contentType = init?.headers ? new Headers(init.headers).get("content-type") : null;
+        const body = decodeSlackApiBody(init?.body, contentType) as Record<string, unknown>;
+        bodies.push(body);
+        if (thisCall === 1) {
+          await slowGate;
+          return Response.json({
+            messages: Array.from({ length: 60 }, (_, offset) => ({
+              text: `original ${offset + 1}`,
+              ts: `${offset + 1}.0`,
+              user: "U01",
+            })),
+            ok: true,
+            response_metadata: { next_cursor: "" },
+          });
+        }
+        const total = edited ? 62 : 60;
+        const all = Array.from({ length: total }, (_, offset) => ({
+          text: edited && offset + 1 === 25 ? "corrected 25" : `msg ${offset + 1}`,
+          ts: `${offset + 1}.0`,
+          user: "U01",
+        }));
+        const oldest = typeof body.oldest === "string" ? Number(body.oldest) : undefined;
+        const returned =
+          oldest === undefined
+            ? all
+            : [all[0]!, ...all.filter((entry) => Number(entry.ts) >= oldest)];
+        return Response.json({
+          messages: returned,
+          ok: true,
+          response_metadata: { next_cursor: "" },
+        });
+      }),
+    );
+
+    const makeThread = () =>
+      buildSlackBinding({
+        botToken: "xoxb-test",
+        channelId: "C01",
+        threadCache,
+        threadTs: "1.0",
+        teamId: "T01",
+      }).thread;
+
+    const slowRefresh = makeThread().refresh();
+    edited = true;
+    const fast = makeThread();
+    await fast.refresh();
+    expect(fast.recentMessages.find((m) => m.ts === "25.0")?.text).toBe("corrected 25");
+
+    releaseSlow();
+    await slowRefresh;
+
+    const next = makeThread();
+    await next.refresh();
+    expect(bodies.at(-1)?.oldest).toBe("13.0");
+    expect(next.recentMessages.find((m) => m.ts === "25.0")?.text).toBe("corrected 25");
+
+    now += 6_000;
+    const afterExpiry = makeThread();
+    await afterExpiry.refresh();
+    expect(bodies.at(-1)?.oldest).toBeUndefined();
   });
 });
 
@@ -1169,6 +1193,54 @@ describe("SlackThread.listParticipants", () => {
     expect(
       mock.calls.filter((call) => call.url === "https://slack.com/api/conversations.replies"),
     ).toHaveLength(1);
+  });
+
+  it("preserves the human thread starter first when another user posts 50+ replies", async () => {
+    const threadCache = createSlackThreadCache();
+    const all = [
+      { text: "root by starter", ts: "1.0", user: "U_STARTER" },
+      ...Array.from({ length: 60 }, (_, offset) => ({
+        text: `reply ${offset + 1}`,
+        thread_ts: "1.0",
+        ts: `${offset + 2}.0`,
+        user: "U_OTHER",
+      })),
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        const contentType = init?.headers ? new Headers(init.headers).get("content-type") : null;
+        const body = decodeSlackApiBody(init?.body, contentType) as Record<string, unknown>;
+        const oldest = typeof body.oldest === "string" ? Number(body.oldest) : undefined;
+        const messages =
+          oldest === undefined
+            ? all
+            : [all[0]!, ...all.filter((entry) => Number(entry.ts) >= oldest)];
+        return Response.json({
+          messages,
+          ok: true,
+          response_metadata: { next_cursor: "" },
+        });
+      }),
+    );
+
+    const first = buildSlackBinding({
+      botToken: "xoxb-test",
+      channelId: "C01",
+      threadCache,
+      threadTs: "1.0",
+      teamId: "T01",
+    }).thread;
+    await expect(first.listParticipants()).resolves.toEqual(["U_STARTER", "U_OTHER"]);
+
+    const second = buildSlackBinding({
+      botToken: "xoxb-test",
+      channelId: "C01",
+      threadCache,
+      threadTs: "1.0",
+      teamId: "T01",
+    }).thread;
+    await expect(second.listParticipants()).resolves.toEqual(["U_STARTER", "U_OTHER"]);
   });
 });
 
