@@ -862,29 +862,49 @@ describe("compaction summary call", () => {
     });
   });
 
-  it("keeps the history but counts the call when the model returns a blank summary", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const model = new MockLanguageModelV4({
-      doStream: async () =>
-        streamOf([
-          { type: "stream-start", warnings: [] },
-          {
-            finishReason: { raw: undefined, unified: "content-filter" },
-            type: "finish",
-            usage: {
-              inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 120, total: 120 },
-              outputTokens: { reasoning: 0, text: 0, total: 0 },
+  it.each([
+    { text: "", summary: "blank" },
+    { text: "Alice started preparing the", summary: "partial" },
+  ])(
+    "keeps the original history and counts usage for a filtered $summary summary",
+    async ({ text }) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const events: SessionEvent[] = [];
+      const model = new MockLanguageModelV4({
+        doStream: async () =>
+          streamOf([
+            { type: "stream-start", warnings: [] },
+            ...(text === ""
+              ? []
+              : ([
+                  { type: "text-start", id: "summary" },
+                  { type: "text-delta", id: "summary", delta: text },
+                  { type: "text-end", id: "summary" },
+                ] as const)),
+            {
+              finishReason: { raw: undefined, unified: "content-filter" },
+              type: "finish",
+              usage: {
+                inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 120, total: 120 },
+                outputTokens: { reasoning: 0, text: 5, total: 5 },
+              },
             },
-          },
-        ]),
-    });
+          ]),
+      });
 
-    const result = await compactWith(model);
+      const result = await compactWith(model, async (facts) => void events.push(...facts));
 
-    expect(result.session.history).toHaveLength(3);
-    expect(JSON.stringify(result.session.history)).not.toContain("context.compaction");
-    expect(sessionUsage(result.session)).toMatchObject({ inputTokens: 120 });
-  });
+      expect(result.session.history).toEqual([
+        { content: "Please prepare the quarterly report.", kind: "user", role: "user" },
+        { content: "I started the report.", role: "assistant" },
+        { content: "Thanks, keep going.", kind: "user", role: "user" },
+      ]);
+      expect(events.filter(({ type }) => type === "context.settled")).toMatchObject([
+        { data: { kind: "compaction", outcome: "failed" } },
+      ]);
+      expect(sessionUsage(result.session)).toMatchObject({ inputTokens: 120 });
+    },
+  );
 });
 
 describe("announcements after a compaction during a turn", () => {
