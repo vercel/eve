@@ -1,9 +1,13 @@
 export {
-  createCoreAgent,
+  createBareCoreAgent,
   defineTool,
+  type BareCoreAgentInput,
+  type CoreAgent,
   type CoreAgentInput,
   type CoreSubagentDefinition,
-} from "#embed/core-agent.js";
+} from "#embed/bare-core-agent.js";
+export { createCoreAgent } from "#embed/core-agent.js";
+export { defaultToolsHarness } from "#embed/default-tools.js";
 export {
   createCoreSession,
   memory,
@@ -48,7 +52,10 @@ export {
   type ContinuationDriver,
   type ContinuationStartInput,
 } from "#execution/core/continuation-driver.js";
+export { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
+export { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
 export { defaultEveHarness } from "#execution/core/default-harness.js";
+export { defaultRecoveryHarness } from "#execution/model-port/default-policies.js";
 export { defineState, type StateHandle } from "#definitions/authoring/state.js";
 export {
   defineHarness,

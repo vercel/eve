@@ -9,7 +9,18 @@ import type { HookEvent, HookEventType } from "#shared/hook-events.js";
 import type { JsonObject } from "#shared/json.js";
 import type { DynamicToolEntry } from "#tools/definition.js";
 import { isBrandedToolEntry as isBrandedTool } from "#shared/dynamic-sentinel.js";
+import {
+  normalizeInstructionsInput,
+  type InstructionBlock,
+  type InstructionsInput,
+} from "#shared/instructions.js";
+import { validateHarnessRequest } from "#shared/validate-harness-request.js";
 
+export {
+  normalizeInstructionsInput,
+  type InstructionBlock,
+  type InstructionsInput,
+} from "#shared/instructions.js";
 export {
   isModelCallError,
   type ModelCallError,
@@ -18,6 +29,7 @@ export {
 
 const HARNESS: unique symbol = Symbol.for("eve:harness");
 export const MODEL_ONLY_NEXT_STAGE: unique symbol = Symbol.for("eve:model-only-next");
+export const REQUEST_VALIDATOR: unique symbol = Symbol.for("eve:harness-request-validator");
 export { isBrandedToolEntry as isBrandedTool } from "#shared/dynamic-sentinel.js";
 
 export const HARNESS_STAGE = {
@@ -34,56 +46,6 @@ export const HARNESS_STAGE = {
 } as const;
 
 export type HarnessStage = keyof typeof HARNESS_STAGE;
-
-export interface InstructionBlock {
-  readonly text: string;
-  readonly cacheControl?: true;
-}
-
-export type InstructionsInput = string | readonly (string | InstructionBlock)[];
-
-export function normalizeInstructionsInput(
-  input: InstructionsInput,
-  label = "instructions",
-): readonly InstructionBlock[] {
-  if (typeof input === "string") {
-    return input === "" ? [] : [{ text: input }];
-  }
-  if (!Array.isArray(input)) {
-    throw new Error(
-      `${label} must be a string or an array of strings or instruction blocks; got ${input === null ? "null" : typeof input}.`,
-    );
-  }
-  const blocks: InstructionBlock[] = [];
-  for (let i = 0; i < input.length; i += 1) {
-    const entry: unknown = input[i];
-    if (typeof entry === "string") {
-      if (entry !== "") blocks.push({ text: entry });
-      continue;
-    }
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
-      throw new Error(
-        `${label}[${i}] must be a string or { text, cacheControl? } instruction block; got ${entry === null ? "null" : Array.isArray(entry) ? "array" : typeof entry}.`,
-      );
-    }
-    const candidate = entry as { readonly text?: unknown; readonly cacheControl?: unknown };
-    if (typeof candidate.text !== "string") {
-      throw new Error(
-        `${label}[${i}].text must be a string; got ${candidate.text === null ? "null" : typeof candidate.text}.`,
-      );
-    }
-    if (candidate.cacheControl !== undefined && candidate.cacheControl !== true) {
-      throw new Error(`${label}[${i}].cacheControl must be true when provided.`);
-    }
-    if (candidate.text === "") continue;
-    blocks.push(
-      candidate.cacheControl === true
-        ? { cacheControl: true, text: candidate.text }
-        : { text: candidate.text },
-    );
-  }
-  return blocks;
-}
 
 export interface HarnessTool {
   readonly name: string;
@@ -413,5 +375,8 @@ function check(definition: HarnessDefinition): HarnessDefinition {
       throw new Error('Harness layer "use" must be an array of defineHarness() values.');
     }
   }
-  return Object.freeze({ ...definition });
+  return Object.freeze({
+    ...definition,
+    ...(definition.request !== undefined && { [REQUEST_VALIDATOR]: validateHarnessRequest }),
+  });
 }

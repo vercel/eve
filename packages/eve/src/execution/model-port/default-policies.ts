@@ -1,5 +1,5 @@
 import { createLogger } from "#context/logging.js";
-import { defineState } from "#definitions/authoring/state.js";
+import { defineState, type StateHandle } from "#definitions/authoring/state.js";
 import {
   EmptyModelResponseError,
   extractUnsupportedProviderToolTypes,
@@ -21,6 +21,7 @@ import type { EveModelMessage } from "#shared/eve-message.js";
 import {
   defineHarness,
   isModelCallError,
+  type Harness,
   type HarnessCallContext,
   type HarnessCallOverrides,
   type HarnessRequest,
@@ -41,14 +42,22 @@ const UPSTREAM_TOOL_TYPE_TO_FRAMEWORK_NAME: Readonly<Record<string, string>> = {
   "web_search_call.action.sources": "web_search",
 };
 
-const maxOutputTokensState = defineState<Readonly<Record<string, number | null>> | undefined>(
-  "eve/max-output-tokens",
-  () => undefined,
-);
+let maxOutputTokensState:
+  | StateHandle<Readonly<Record<string, number | null>> | undefined>
+  | undefined;
+const getMaxOutputTokensState = () =>
+  (maxOutputTokensState ??= defineState<Readonly<Record<string, number | null>> | undefined>(
+    "eve/max-output-tokens",
+    () => undefined,
+  ));
 
-const disabledProviderToolsState = defineState<
-  Readonly<Record<string, readonly string[]>> | undefined
->("eve/unsupported-provider-tools", () => undefined);
+let disabledProviderToolsState:
+  | StateHandle<Readonly<Record<string, readonly string[]>> | undefined>
+  | undefined;
+const getDisabledProviderToolsState = () =>
+  (disabledProviderToolsState ??= defineState<
+    Readonly<Record<string, readonly string[]>> | undefined
+  >("eve/unsupported-provider-tools", () => undefined));
 
 interface EmptyResponseNudge {
   readonly instruction?: string;
@@ -56,158 +65,159 @@ interface EmptyResponseNudge {
   readonly reasoning?: HarnessCallOverrides["reasoning"];
 }
 
-export const defaultRecoveryLayers = [
-  defineHarness([
-    {
-      async call(ctx, below) {
-        try {
-          return await below();
-        } catch (error) {
-          const isOverflow = isModelCallError(error)
-            ? error.reason.kind === "context_overflow"
-            : isContextOverflowError(error);
-          if (ctx.purpose !== "turn" || ctx.hasEmittedOutput || !isOverflow) throw error;
-          if (!(await ctx.compact({ overflow: true }))) throw error;
-          return await below();
-        }
-      },
+export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
+  {
+    async call(ctx, below) {
+      try {
+        return await below();
+      } catch (error) {
+        const isOverflow = isModelCallError(error)
+          ? error.reason.kind === "context_overflow"
+          : isContextOverflowError(error);
+        if (ctx.purpose !== "turn" || ctx.hasEmittedOutput || !isOverflow) throw error;
+        if (!(await ctx.compact({ overflow: true }))) throw error;
+        return await below();
+      }
     },
-    {
-      async call(ctx, below) {
-        try {
-          return await below();
-        } catch (error) {
-          if (isModelCallError(error) && error.reason.kind !== "request_rejected") throw error;
-          if (!isImageRejectionError(error)) throw error;
-          log.warn(
-            ctx.purpose === "compaction"
-              ? "compaction model rejected image input; retrying without inline images"
-              : "provider rejected image input; retrying without inline images",
-            { sessionId: ctx.sessionId, turnId: ctx.turnId },
-          );
-          if (ctx.purpose === "turn") ctx.rewriteHistory(stripInlineImages);
-          return await below({ messages: stripInlineImages(ctx.request.messages) });
-        }
-      },
-    },
-    {
-      async call(ctx, below) {
-        if (ctx.purpose !== "turn") return await below();
-        let disabled = new Set<string>(
-          ctx.model.id ? (disabledProviderToolsState.get()?.[ctx.model.id] ?? []) : [],
+  },
+  {
+    async call(ctx, below) {
+      try {
+        return await below();
+      } catch (error) {
+        if (isModelCallError(error) && error.reason.kind !== "request_rejected") throw error;
+        if (!isImageRejectionError(error)) throw error;
+        log.warn(
+          ctx.purpose === "compaction"
+            ? "compaction model rejected image input; retrying without inline images"
+            : "provider rejected image input; retrying without inline images",
+          { sessionId: ctx.sessionId, turnId: ctx.turnId },
         );
-        let disabledNote: string | undefined;
-        let nudgeAttempt = 0;
-        let nudge: EmptyResponseNudge | undefined;
+        if (ctx.purpose === "turn") ctx.rewriteHistory(stripInlineImages);
+        return await below({ messages: stripInlineImages(ctx.request.messages) });
+      }
+    },
+  },
+  {
+    async call(ctx, below) {
+      if (ctx.purpose !== "turn") return await below();
+      let disabled = new Set<string>(
+        ctx.model.id ? (getDisabledProviderToolsState().get()?.[ctx.model.id] ?? []) : [],
+      );
+      let disabledNote: string | undefined;
+      let nudgeAttempt = 0;
+      let nudge: EmptyResponseNudge | undefined;
 
-        for (;;) {
-          try {
-            return await below(
-              buildTurnRecoveryOverride(ctx.request, disabled, disabledNote, nudge),
-            );
-          } catch (error) {
-            const emptyInfo = readEmptyResponseInfo(error);
-            if (emptyInfo !== undefined) {
-              if (nudgeAttempt >= DEFAULT_MAX_EMPTY_RESPONSE_RETRIES) throw error;
-              nudgeAttempt += 1;
-              log.warn("empty model response; reissuing the model call", {
-                attempt: nudgeAttempt,
-                finishReason: emptyInfo.finishReason,
-                sessionId: ctx.sessionId,
-                turnId: ctx.turnId,
-              });
-              nudge = createEmptyResponseNudge(emptyInfo, ctx.request.messages);
-              continue;
-            }
-
-            if (
-              nudge !== undefined ||
-              (isModelCallError(error) && error.reason.kind !== "request_rejected")
-            ) {
-              throw error;
-            }
-            const upstreamTypes = extractUnsupportedProviderToolTypes(error);
-            const added = collectUnsupportedTools(upstreamTypes, disabled);
-            if (added.length === 0) throw error;
-            const nextDisabled = new Set([...disabled, ...added]);
-            const merged = [...nextDisabled];
-            log.warn("disabling unsupported provider tool(s); retrying step", {
-              disabled: merged,
+      for (;;) {
+        try {
+          return await below(buildTurnRecoveryOverride(ctx.request, disabled, disabledNote, nudge));
+        } catch (error) {
+          const emptyInfo = readEmptyResponseInfo(error);
+          if (emptyInfo !== undefined) {
+            if (nudgeAttempt >= DEFAULT_MAX_EMPTY_RESPONSE_RETRIES) throw error;
+            nudgeAttempt += 1;
+            log.warn("empty model response; reissuing the model call", {
+              attempt: nudgeAttempt,
+              finishReason: emptyInfo.finishReason,
               sessionId: ctx.sessionId,
               turnId: ctx.turnId,
-              upstreamTypes,
             });
-            disabled = nextDisabled;
-            disabledNote = buildDisabledToolNote(merged);
-            if (ctx.model.id) {
-              disabledProviderToolsState.update((prev) => ({ ...prev, [ctx.model.id]: merged }));
-            }
+            nudge = createEmptyResponseNudge(emptyInfo, ctx.request.messages);
+            continue;
           }
-        }
-      },
-    },
-    {
-      async call(ctx, below) {
-        const explicit = ctx.request.maxOutputTokens;
-        if (explicit === null) return await below();
 
-        let cap = initialMaxOutputTokens(ctx, explicit);
-        for (;;) {
-          try {
-            return await below(cap !== explicit ? { maxOutputTokens: cap } : undefined);
-          } catch (error) {
-            if (isModelCallError(error) && error.reason.kind !== "request_rejected") throw error;
-            const adjustment = nextMaxOutputTokensOverride(
-              error,
-              cap,
-              typeof cap === "number" ? cap : undefined,
-            );
-            if (adjustment === undefined) throw error;
-            log.warn(
-              ctx.purpose === "compaction"
-                ? "compaction model rejected maxOutputTokens; retrying with adjusted cap"
-                : "provider rejected maxOutputTokens; retrying step with adjusted cap",
-              { maxAllowed: adjustment.next, sessionId: ctx.sessionId, turnId: ctx.turnId },
-            );
-            cap = adjustment.next;
-            if (ctx.model.id) {
-              maxOutputTokensState.update((prev) => ({ ...prev, [ctx.model.id]: adjustment.next }));
-            }
+          if (
+            nudge !== undefined ||
+            (isModelCallError(error) && error.reason.kind !== "request_rejected")
+          ) {
+            throw error;
+          }
+          const upstreamTypes = extractUnsupportedProviderToolTypes(error);
+          const added = collectUnsupportedTools(upstreamTypes, disabled);
+          if (added.length === 0) throw error;
+          const nextDisabled = new Set([...disabled, ...added]);
+          const merged = [...nextDisabled];
+          log.warn("disabling unsupported provider tool(s); retrying step", {
+            disabled: merged,
+            sessionId: ctx.sessionId,
+            turnId: ctx.turnId,
+            upstreamTypes,
+          });
+          disabled = nextDisabled;
+          disabledNote = buildDisabledToolNote(merged);
+          if (ctx.model.id) {
+            getDisabledProviderToolsState().update((prev) => ({ ...prev, [ctx.model.id]: merged }));
           }
         }
-      },
+      }
     },
-    {
-      async call(ctx, below) {
-        for (let attempt = 1; ; attempt += 1) {
+  },
+  {
+    async call(ctx, below) {
+      const explicit = ctx.request.maxOutputTokens;
+      if (explicit === null) return await below();
+
+      let cap = initialMaxOutputTokens(ctx, explicit);
+      for (;;) {
+        try {
+          return await below(cap !== explicit ? { maxOutputTokens: cap } : undefined);
+        } catch (error) {
+          if (isModelCallError(error) && error.reason.kind !== "request_rejected") throw error;
+          const adjustment = nextMaxOutputTokensOverride(
+            error,
+            cap,
+            typeof cap === "number" ? cap : undefined,
+          );
+          if (adjustment === undefined) throw error;
+          log.warn(
+            ctx.purpose === "compaction"
+              ? "compaction model rejected maxOutputTokens; retrying with adjusted cap"
+              : "provider rejected maxOutputTokens; retrying step with adjusted cap",
+            { maxAllowed: adjustment.next, sessionId: ctx.sessionId, turnId: ctx.turnId },
+          );
+          cap = adjustment.next;
+          if (ctx.model.id) {
+            getMaxOutputTokensState().update((prev) => ({
+              ...prev,
+              [ctx.model.id]: adjustment.next,
+            }));
+          }
+        }
+      }
+    },
+  },
+  {
+    async call(ctx, below) {
+      for (let attempt = 1; ; attempt += 1) {
+        ctx.abortSignal?.throwIfAborted();
+        try {
+          return await below();
+        } catch (error) {
+          throwIfSessionStreamDead(error);
           ctx.abortSignal?.throwIfAborted();
-          try {
-            return await below();
-          } catch (error) {
-            throwIfSessionStreamDead(error);
-            ctx.abortSignal?.throwIfAborted();
-            if (
-              !(await retryTransientError(
-                error,
-                attempt,
-                { sessionId: ctx.sessionId, turnId: ctx.turnId },
-                ctx.abortSignal,
-              ))
-            )
-              throw error;
-          }
+          if (
+            !(await retryTransientError(
+              error,
+              attempt,
+              { sessionId: ctx.sessionId, turnId: ctx.turnId },
+              ctx.abortSignal,
+            ))
+          )
+            throw error;
         }
-      },
+      }
     },
-  ]),
-];
+  },
+]);
+
+export const defaultRecoveryLayers: readonly Harness[] = [defaultRecoveryHarness];
 
 function initialMaxOutputTokens(
   ctx: HarnessCallContext,
   explicit: number | undefined,
 ): number | null | undefined {
   if (explicit !== undefined) return explicit;
-  const cached = ctx.model.id ? maxOutputTokensState.get()?.[ctx.model.id] : undefined;
+  const cached = ctx.model.id ? getMaxOutputTokensState().get()?.[ctx.model.id] : undefined;
   if (cached === null) return null;
   const purposeDefault =
     ctx.purpose === "compaction" ? DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS : DEFAULT_MAX_OUTPUT_TOKENS;
