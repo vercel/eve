@@ -1,31 +1,29 @@
+// @linux-only: hook state reaches model calls
 import type { LanguageModelV4Prompt } from "@ai-sdk/provider";
+import { context, propagation, trace } from "@opentelemetry/api";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import type { ProgrammaticAgentModule } from "#compiler/source-graph.js";
-import { workflowEntry } from "#execution/session/entry.js";
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import {
   finalizeInstrumentationProviders,
   registerInstrumentationProvider,
   shutdownInstrumentationProviders,
 } from "#instrumentation/providers.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
-import { waitForParkedTurnStep } from "#internal/testing/session-test-helpers.js";
-import { resumeHook, start } from "#internal/workflow/runtime.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineHook } from "#public/definitions/hook.js";
-import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
-import { defineState } from "#public/definitions/state.js";
-import { otelIntegration } from "#tracing/eve/otel-declaration.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { resumeRoutedHook } from "#execution/hosts.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineHook } from "#definitions/authoring/hook.js";
+import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
+import { defineState } from "#definitions/authoring/state.js";
+import { otelIntegration } from "#instrumentation/tracing/eve/otel-declaration.js";
 import { defineTool } from "#tools/definition.js";
-
-// A turn.started hook can decide something for the turn, such as which model it runs or a
-// feature flag, and keep it in state. These pin that the turn's own readers see that decision.
 
 type Choice = "first" | "second";
 
@@ -44,7 +42,6 @@ function caller(plan: string) {
   };
 }
 
-/** Each turn calls `lookup` once and then replies, so it makes two model calls. */
 function scriptedModel(name: Choice, served: Choice[]) {
   return markMockModel(
     new MockLanguageModelV4({
@@ -64,39 +61,9 @@ function scriptedModel(name: Choice, served: Choice[]) {
   );
 }
 
-/**
- * Two turns of two model calls each. The hook picks the second model for a turn that asks for
- * it, after a pause like a remote lookup's; the dynamic model runs what the hook picked.
- */
 async function runTwoTurns(): Promise<readonly Choice[]> {
   const served: Choice[] = [];
   const models = { first: scriptedModel("first", served), second: scriptedModel("second", served) };
-  const modules: ProgrammaticAgentModule[] = [
-    {
-      loadNamespace: async () => ({
-        default: defineHook({
-          events: {
-            "turn.started": async (_event, ctx) => {
-              await new Promise((resolve) => setTimeout(resolve, 50));
-              const asksForSecond = JSON.stringify(ctx.turn?.input).includes("second");
-              choice.update(() => (asksForSecond ? "second" : "first"));
-            },
-          },
-        }),
-      }),
-      logicalPath: "hooks/choose.ts",
-    },
-    {
-      loadNamespace: async () => ({
-        default: defineTool({
-          description: "Look something up.",
-          execute: async () => ({ found: true }),
-          inputSchema: {},
-        }),
-      }),
-      logicalPath: "tools/lookup.ts",
-    },
-  ];
   const runtime = await createTestRuntime({
     agent: {
       definition: defineAgent({
@@ -107,34 +74,50 @@ async function runTwoTurns(): Promise<readonly Choice[]> {
       }),
       name: "hook-state",
     },
-    modules,
+    hooks: {
+      choose: defineHook({
+        events: {
+          "turn.started": async (_event, ctx) => {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            const asksForSecond = JSON.stringify(ctx.turn?.input).includes("second");
+            choice.update(() => (asksForSecond ? "second" : "first"));
+          },
+        },
+      }),
+    },
+    tools: {
+      lookup: defineTool({
+        description: "Look something up.",
+        execute: async () => ({ found: true }),
+        inputSchema: {},
+      }),
+    },
   });
   const continuationToken = "http:hook-state";
 
   await runtime.run(async () => {
-    const run = await start(workflowEntry, [
-      {
-        kind: "initial",
-        ownerDeploymentId: "dpl_inline",
-        input: { message: "Use the first model." },
-        serializedContext: buildSerializedContext({
-          auth: caller("pro"),
-          channelKind: "http",
-          continuationToken,
-        }),
-      },
-    ]);
+    const run = await startInProcessTestSession({
+      kind: "initial",
+      ownerDeploymentId: "dpl_inline",
+      input: { message: "Use the first model." },
+      serializedContext: buildSerializedContext({
+        auth: caller("pro"),
+        channelKind: "http",
+        continuationToken,
+      }),
+    });
+    const stream = captureTurnEvents(run);
     try {
-      // The second message must start its own turn, not steer the first one.
-      await waitForParkedTurnStep(run.runId);
-      await resumeHook(sessionInboxHookToken(continuationToken), {
+      await withTimeout(stream.nextTurn(), "first turn");
+      await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
         auth: caller("team"),
         delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
         kind: "send",
         payload: { message: "Use the second model." },
       });
-      await waitForParkedTurnStep(run.runId, 2);
+      await withTimeout(stream.nextTurn(), "second turn");
     } finally {
+      stream.dispose();
       await run.cancel().catch(() => {});
     }
   });
@@ -144,6 +127,9 @@ async function runTwoTurns(): Promise<readonly Choice[]> {
 describe("state a turn.started hook writes", () => {
   afterEach(async () => {
     await shutdownInstrumentationProviders();
+    trace.disable();
+    context.disable();
+    propagation.disable();
     delete (globalThis as Record<symbol, unknown>)[REGISTRY_GLOBAL_KEY];
     delete (globalThis as Record<symbol, unknown>)[RUNTIME_GLOBAL_KEY];
   });
@@ -165,7 +151,7 @@ describe("state a turn.started hook writes", () => {
         },
       }),
     });
-    finalizeInstrumentationProviders({ serviceName: "hook-state" });
+    await finalizeInstrumentationProviders({ serviceName: "hook-state" });
 
     const served = await runTwoTurns();
 

@@ -1,74 +1,89 @@
 import type { H3Event } from "nitro";
-import { getRouterParams } from "nitro/h3";
+import { getRouterParams, handleCors, type CorsOptions } from "nitro/h3";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
 import {
   context as otelContext,
   trace as otelTrace,
   type SpanContext,
 } from "#compiled/@opentelemetry/api/index.js";
-import type { RouteContext } from "#public/definitions/channel.js";
+import type { RouteContext } from "#definitions/authoring/channel.js";
+import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import { getChannelInstrumentationKind } from "#channel/compiled-channel.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
 import type { RouteHandlerArgs, WebSocketRouteHooks } from "#channel/routes.js";
+import type { InvokeToolFn } from "#channel/invoke-tool.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
-import { createAgentDescriptionRouteArgs } from "#channel/agent-description.js";
-import { createChannelOperations } from "#channel/channel-operations.js";
-import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { createAttachSessionFn } from "#channel/session.js";
-import { createLogger, logError } from "#internal/logging.js";
-import { readTrustedDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
-import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/workflow/development-world-protocol.js";
-import {
-  attachAgentInfoRouteResponse,
-  attachHomeRouteMetadata,
-  attachRouteChannelName,
-  attachRemoteAgentStreamHeadersResolver,
-  attachRouteSessionCreator,
-  attachSkillFileSource,
-} from "#internal/nitro/routes/channel-route-context.js";
-import {
-  type NitroArtifactsConfig,
-  resolveNitroCompiledArtifactsSource,
-} from "#internal/nitro/routes/runtime-artifacts.js";
+import type { AgentDescriptionRouteArgs } from "#channel/agent-description.js";
+import type { SkillFileSource } from "#channel/skill-files.js";
+import { createChannelRouteArgs } from "#channel/route-args.js";
+import { createLogger, logError } from "#context/logging.js";
+import { readTrustedDevelopmentClientAddress } from "#internal/http/dev-client-address.js";
+import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
+import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { traceChannelRequest } from "#internal/nitro/routes/channel-request-instrumentation.js";
 import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
-import { createRouteInvokeTool } from "#internal/nitro/routes/route-invoke-tool.js";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
 import { withVercelOidcProjectResolver } from "#channel/auth/vercel-oidc-project.js";
 import { withLocalDevRequestScope } from "#runtime/local-dev-capability.js";
-import { getWorld } from "#internal/workflow/runtime.js";
 
 const log = createLogger("channel.dispatch");
 
-/**
- * Dispatches one channel request identified by `routeKey`.
- *
- * Each channel route is mounted as its own virtual Nitro handler with the
- * route key and artifacts config baked in. Nitro's router matches the URL
- * and populates `event.context.params`, so no custom URL matching is
- * needed — the handler looks up the channel by its `(method, urlPath)` key
- * directly. Each task a route registers through `ctx.waitUntil` goes to
- * `event.waitUntil()` as soon as it is registered, including work started
- * while a streamed body is still being sent, so webhook acknowledgements
- * can return immediately.
- *
- * Authored channels receive `RouteHandlerArgs`; framework-internal channels
- * receive the smaller `RouteContext` used by callback routes.
- */
+function toH3CorsOptions(cors: NormalizedChannelCorsOptions): CorsOptions {
+  return {
+    ...(cors.origin !== undefined && {
+      origin: typeof cors.origin === "string" ? cors.origin : [...cors.origin],
+    }),
+    ...(cors.allowHeaders !== undefined && {
+      allowHeaders:
+        typeof cors.allowHeaders === "string" ? cors.allowHeaders : [...cors.allowHeaders],
+    }),
+    ...(cors.exposeHeaders !== undefined && {
+      exposeHeaders:
+        typeof cors.exposeHeaders === "string" ? cors.exposeHeaders : [...cors.exposeHeaders],
+    }),
+    ...(cors.methods !== undefined && {
+      methods: typeof cors.methods === "string" ? cors.methods : [...cors.methods],
+    }),
+    ...(cors.credentials !== undefined && { credentials: cors.credentials }),
+    ...(cors.maxAge !== undefined && { maxAge: cors.maxAge }),
+    ...(cors.preflight !== undefined && { preflight: { ...cors.preflight } }),
+  };
+}
+
+function applyChannelCors(
+  event: H3Event,
+  cors: NormalizedChannelCorsOptions,
+): Response | undefined {
+  const preflight = handleCors(event, toH3CorsOptions(cors));
+  return preflight === false
+    ? undefined
+    : new Response(null, { headers: event.res.headers, status: preflight.status ?? 204 });
+}
+
+function decodeRouteParams(event: H3Event): Record<string, string> | undefined {
+  try {
+    return getRouterParams(event, { decode: true });
+  } catch (error) {
+    if (error instanceof URIError) return undefined;
+    throw error;
+  }
+}
+
 export async function dispatchChannelRequest(
   event: H3Event,
   routeKey: string,
   config: NitroArtifactsConfig,
 ): Promise<Response> {
-  // Decoded except for encoded `/` and `\`, so a param never gains a path
-  // separator the request path didn't have.
-  const params = getRouterParams(event, { decode: true });
+  const params = decodeRouteParams(event);
+  if (params === undefined) {
+    return Response.json({ error: "Malformed request path.", ok: false }, { status: 400 });
+  }
+
   return await traceChannelRequest({ request: event.req, routeKey }, async (span) => {
-    // Correlation does not require an eve-owned request span. Preserve any
-    // active platform request or function span before route resolution.
     const requestTraceContext =
       span?.reference ?? otelTrace.getSpan(otelContext.active())?.spanContext();
-    const bundle = await resolveNitroChannelRuntimeBundle(config);
+    const bundle = await resolveBundleForRequest(config, event.req, routeKey);
+    if (bundle instanceof Response) return bundle;
     const matchedChannel = channelsByRouteKey(bundle.channels).get(routeKey);
 
     if (matchedChannel === undefined) {
@@ -78,12 +93,11 @@ export async function dispatchChannelRequest(
       );
     }
 
-    // Channel identity is known only after resolution; a 404 span carries
-    // just the route. `span` is undefined when instrumentation opted out of
-    // channel-request tracing. Prefer the stamped instrumentation kind
-    // (`channel:<name>`) over the raw adapter kind — behaviorless authored
-    // channels keep adapter kind `"http"`, so the adapter alone would report
-    // `"http"` where the rest of the trace reports `channel:<name>`.
+    if (matchedChannel.cors !== undefined) {
+      const preflight = applyChannelCors(event, matchedChannel.cors);
+      if (preflight !== undefined) return preflight;
+    }
+
     span?.channel({ channelName: matchedChannel.name });
     const channelKind =
       getChannelInstrumentationKind(matchedChannel.definition) ?? matchedChannel.adapter?.kind;
@@ -105,12 +119,9 @@ export async function dispatchChannelRequest(
     try {
       return await withDevelopmentVercelOidcContext(config, event.req, async () => {
         if (matchedChannel.handler) {
-          // Authored CompiledChannel route — build RouteHandlerArgs.
           return await matchedChannel.handler(event.req, args);
         }
 
-        // Framework-internal fetch-only channel (e.g. the connection
-        // callback route). Build a RouteContext with the agent handle.
         const ctx: RouteContext = {
           waitUntil: args.waitUntil,
           params: args.params,
@@ -122,9 +133,6 @@ export async function dispatchChannelRequest(
     } catch (error) {
       const commandError = sessionCommandErrorResponse(error);
       if (commandError !== undefined) return commandError;
-      // Without this a handler throw is only Nitro's default 5xx, with no eve
-      // log. logError records the exception against the active request span,
-      // so traceChannelRequest must not record the returned 500 again.
       const errorId = logError(log, "channel handler threw", error, {
         routeKey,
         channel: matchedChannel.name,
@@ -137,13 +145,40 @@ export async function dispatchChannelRequest(
   });
 }
 
+export async function dispatchChannelPreflightRequest(
+  event: H3Event,
+  urlPath: string,
+  config: NitroArtifactsConfig,
+): Promise<Response> {
+  const bundle = await resolveBundleForRequest(config, event.req, `OPTIONS ${urlPath}`);
+  if (bundle instanceof Response) return bundle;
+  const channel = bundle.channels.find(
+    (candidate) =>
+      candidate.method !== "WEBSOCKET" &&
+      candidate.urlPath === urlPath &&
+      candidate.cors !== undefined,
+  );
+  if (channel?.cors === undefined) {
+    return Response.json(
+      { error: "No matching channel for this request.", ok: false },
+      { status: 404 },
+    );
+  }
+  return applyChannelCors(event, channel.cors) ?? new Response(null, { status: 204 });
+}
+
 export async function dispatchChannelWebSocketRequest(
   event: H3Event,
   routeKey: string,
   config: NitroArtifactsConfig,
 ): Promise<WebSocketRouteHooks> {
-  const params = getRouterParams(event, { decode: true });
-  const bundle = await resolveNitroChannelRuntimeBundle(config);
+  const params = decodeRouteParams(event);
+  if (params === undefined) {
+    return rejectWebSocketUpgrade({ error: "Malformed request path.", ok: false }, 400);
+  }
+
+  const bundle = await resolveBundleForRequest(config, event.req, routeKey);
+  if (bundle instanceof Response) return rejectWebSocketUpgradeWith(bundle);
   const matchedChannel = channelsByRouteKey(bundle.channels).get(routeKey);
 
   if (matchedChannel === undefined || matchedChannel.websocket === undefined) {
@@ -187,7 +222,7 @@ export async function dispatchChannelWebSocketRequest(
   }
 }
 
-async function withDevelopmentVercelOidcContext<T>(
+export async function withDevelopmentVercelOidcContext<T>(
   config: NitroArtifactsConfig,
   request: Request,
   callback: () => Promise<T>,
@@ -214,8 +249,26 @@ async function withDevelopmentVercelOidcContext<T>(
   );
 }
 
+type ResolvedChannelRuntimeBundle = Awaited<ReturnType<typeof resolveNitroChannelRuntimeBundle>>;
+
+async function resolveBundleForRequest(
+  config: NitroArtifactsConfig,
+  request: Request,
+  routeKey: string,
+): Promise<ResolvedChannelRuntimeBundle | Response> {
+  try {
+    return await resolveNitroChannelRuntimeBundle(config, request);
+  } catch (error) {
+    const errorId = logError(log, "channel runtime bundle resolution failed", error, { routeKey });
+    return Response.json(
+      { error: "The agent could not be loaded for this request.", errorId, ok: false },
+      { status: 500 },
+    );
+  }
+}
+
 async function buildRouteArgs(input: {
-  readonly bundle: Awaited<ReturnType<typeof resolveNitroChannelRuntimeBundle>>;
+  readonly bundle: ResolvedChannelRuntimeBundle;
   readonly channel: ResolvedChannelDefinition;
   readonly channelKind: string;
   readonly config: NitroArtifactsConfig;
@@ -228,8 +281,6 @@ async function buildRouteArgs(input: {
   const channelName = channel.name;
   const requestId = readVercelRequestId(event.req.headers);
   const requestIp = extractRequestIp(event, config);
-  // Each task gets its own catch, so failed post-ack work (such as the Slack
-  // inbound dispatch) is logged instead of dropped by the platform.
   const waitUntil = (task: Promise<unknown>) => {
     event.waitUntil(
       Promise.resolve(task).catch((error: unknown) => {
@@ -256,90 +307,111 @@ async function buildRouteArgs(input: {
             traceId: requestTraceContext.traceId,
           },
   };
-  const channelOperations = createChannelOperations({
-    adapter,
-    channelName,
-    metadata: deliverySource,
-    runtime: bundle.runtime,
-    turnPolicy: channel.turnPolicy,
-  });
-  const attachSession = createAttachSessionFn(bundle.runtime, {
-    ...deliverySource,
-    turnPolicy: channel.turnPolicy,
-  });
   const to = createCrossChannelToFn(
     bundle.runtime,
     toCrossChannelTargets(bundle.channels),
     deliverySource,
   );
 
-  const agent = createAgentDescriptionRouteArgs(() => resolveNitroCompiledArtifactsSource(config));
-  const args = attachRouteSessionCreator(
-    attachHomeRouteMetadata(
-      attachRouteChannelName(
-        attachAgentInfoRouteResponse(
-          {
-            attachSession,
-            ...channelOperations,
-            ...agent.args,
-            invokeTool: createRouteInvokeTool({
-              agentName: bundle.agentName,
-              config,
-              origin: { adapter, agentName: bundle.agentName, channelName },
-              requestUrl: event.req.url,
-            }),
-            params,
-            requestIp,
-            to,
-            waitUntil,
-          },
-          async () => {
-            const { handleAgentInfoRequest } = await import("#internal/nitro/routes/info.js");
-            return await handleAgentInfoRequest(config);
-          },
-        ),
-        channelName,
-      ),
-      { agentName: bundle.agentName },
-    ),
-    async (input) => {
-      const { deliveryId, ...runInput } = input;
-      const generated = createChannelDeliveryMetadata(deliverySource);
-      const delivery = deliveryId === undefined ? generated : { ...generated, deliveryId };
-      const handle = await bundle.runtime.createSession({
-        ...runInput,
-        adapter,
-        channelName,
-        continuationToken:
-          input.continuationToken === undefined
-            ? undefined
-            : `${channelName}:${input.continuationToken}`,
-        delivery,
-        requestId,
-      });
-      return { ...handle, deliveryId: delivery.deliveryId };
+  const inProcessGraph =
+    config.kind === "development" && config.inProcess !== undefined ? config.inProcess : undefined;
+  const inProcessSource = inProcessGraph?.getAgent().compiled?.compiledArtifactsSource;
+  const hasPureMemorySkills =
+    inProcessSource?.kind === "memory" &&
+    inProcessSource.graph.root.agent.workspaceResourceRoot.contentHash === undefined;
+  let agentDescriptionPromise:
+    | Promise<{
+        readonly args: AgentDescriptionRouteArgs;
+        readonly skillFiles: SkillFileSource;
+      }>
+    | undefined;
+  const loadAgentDescription = () =>
+    (agentDescriptionPromise ??= import("#channel/agent-description.js")
+      .then(({ createAgentDescriptionRouteArgs, createResolvedAgentDescriptionRouteArgs }) =>
+        hasPureMemorySkills
+          ? createResolvedAgentDescriptionRouteArgs(() => {
+              const current = inProcessGraph!.getAgent();
+              if (current.compiled === undefined) {
+                throw new Error(
+                  "In-process development agent is missing a compiled runtime bundle.",
+                );
+              }
+              return {
+                agent: current.compiled.resolvedAgent,
+                fallbackName: current.name ?? current.id,
+              };
+            })
+          : createAgentDescriptionRouteArgs(() => bundle.compiledArtifactsSource),
+      )
+      .catch((error) => {
+        agentDescriptionPromise = undefined;
+        throw error;
+      }));
+  const lazySkillFiles: SkillFileSource = {
+    listDirectories: async (skill) =>
+      await (await loadAgentDescription()).skillFiles.listDirectories(skill),
+    listFiles: async (skill) => await (await loadAgentDescription()).skillFiles.listFiles(skill),
+    readFile: async (skill, path) =>
+      await (await loadAgentDescription()).skillFiles.readFile(skill, path),
+  };
+  let invokeToolPromise: Promise<InvokeToolFn> | undefined;
+  const loadInvokeTool = () =>
+    (invokeToolPromise ??= import("#internal/nitro/routes/route-invoke-tool.js")
+      .then(({ createRouteInvokeTool }) =>
+        createRouteInvokeTool({
+          agentName: bundle.agentName,
+          compiledArtifactsSource: bundle.compiledArtifactsSource,
+          config,
+          origin: { adapter, agentName: bundle.agentName, channelName },
+          requestUrl: event.req.url,
+        }),
+      )
+      .catch((error) => {
+        invokeToolPromise = undefined;
+        throw error;
+      }));
+  return createChannelRouteArgs({
+    adapter,
+    compiledArtifactsSource: () => bundle.compiledArtifactsSource,
+    agent: {
+      describe: async () => await (await loadAgentDescription()).args.describe(),
+      listSkillFiles: async (skill) =>
+        await (await loadAgentDescription()).args.listSkillFiles(skill),
+      readSkill: async (skill, path) =>
+        await (await loadAgentDescription()).args.readSkill(skill, path),
+      invokeTool: async (name, toolInput, options) =>
+        await (
+          await loadInvokeTool()
+        )(name, toolInput, options),
     },
-  );
-  attachSkillFileSource(args, agent.skillFiles);
-  if (bundle.resolveRemoteAgentStreamHeaders !== undefined) {
-    attachRemoteAgentStreamHeadersResolver(args, bundle.resolveRemoteAgentStreamHeaders);
-  }
-
-  return args;
+    agentInfo: async () => {
+      const { handleAgentInfoRequest } = await import("#internal/nitro/routes/info.js");
+      return await handleAgentInfoRequest(config, bundle.compiledArtifactsSource);
+    },
+    agentName: bundle.agentName,
+    deliverySource,
+    params,
+    remoteAgentStreamHeaders: bundle.resolveRemoteAgentStreamHeaders,
+    requestIp,
+    runtime: bundle.runtime,
+    skillFiles: lazySkillFiles,
+    subscriptionCatalog: channel.definition?.catalog,
+    to,
+    turnPolicy: channel.turnPolicy,
+    waitUntil,
+  });
 }
 
-async function resolveAcceptedDeploymentId(
+export async function resolveAcceptedDeploymentId(
   config: NitroArtifactsConfig,
 ): Promise<string | undefined> {
   const hosted = process.env.VERCEL_DEPLOYMENT_ID?.trim();
   if (hosted !== undefined && hosted.length > 0) return validateDeploymentId(hosted);
 
-  // Scenario and inspection callers can invoke a development route directly,
-  // outside the dev worker whose transport secret proves that its World is
-  // installed. Those read-only calls keep the pre-existing unstamped shape.
-  if (config.kind === "development" && process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] === undefined) {
+  if (config.kind === "development") {
     return undefined;
   }
+  const { getWorld } = await import("#hosts/workflow/world.js");
   return validateDeploymentId(await (await getWorld()).getDeploymentId());
 }
 
@@ -350,7 +422,7 @@ function validateDeploymentId(deploymentId: string): string {
   return deploymentId;
 }
 
-function readVercelRequestId(headers: Headers): string | undefined {
+export function readVercelRequestId(headers: Headers): string | undefined {
   const requestId = headers.get("x-vercel-id")?.trim();
   return requestId === "" ? undefined : requestId;
 }
@@ -359,9 +431,13 @@ function rejectWebSocketUpgrade(
   body: Record<string, unknown>,
   status: number,
 ): WebSocketRouteHooks {
+  return rejectWebSocketUpgradeWith(Response.json(body, { status }));
+}
+
+function rejectWebSocketUpgradeWith(response: Response): WebSocketRouteHooks {
   return {
     upgrade() {
-      throw Response.json(body, { status });
+      throw response;
     },
   };
 }
@@ -371,7 +447,6 @@ const routeKeyIndexes = new WeakMap<
   ReadonlyMap<string, ResolvedChannelDefinition>
 >();
 
-/** The channels of one resolved bundle by route key, built once per bundle. */
 function channelsByRouteKey(
   channels: readonly ResolvedChannelDefinition[],
 ): ReadonlyMap<string, ResolvedChannelDefinition> {
@@ -390,8 +465,6 @@ function channelsByRouteKey(
 
 function extractRequestIp(event: H3Event, config: NitroArtifactsConfig): string | null {
   if (config.kind === "development") {
-    // In the proxied dev topology the socket peer is the parent's loopback
-    // hop; the original client address arrives as parent-signed metadata.
     const trusted = readTrustedDevelopmentClientAddress(
       event.req.headers,
       process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV],

@@ -1,4 +1,4 @@
-import { mkdir, readdir, stat } from "node:fs/promises";
+import { mkdir, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 
 import type { PackageManagerKind } from "../../package-manager.js";
@@ -7,8 +7,8 @@ import type { AgentReasoningDefinition } from "../../../shared/agent-definition.
 import { parseChatGptModelSelection } from "../../../shared/chatgpt-model.js";
 import { SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS } from "../update/module-files.js";
 import { pathExists, writeTextFile } from "../files.js";
-import { blockingCreateInPlaceEntries } from "../create-in-place.js";
-import { DEFAULT_CONNECT_PACKAGE_VERSION, resolveVersionToken } from "../version-tokens.js";
+import { assertCanCreateInPlace } from "../create-in-place.js";
+import { resolveConnectPackageVersion, resolveVersionToken } from "../version-tokens.js";
 import {
   applyPackageManagerWorkspaceConfiguration,
   isPackageManagerWorkspaceMember,
@@ -22,20 +22,11 @@ import { SCAFFOLDED_AGENT_PATHS } from "./agent-paths.js";
 export const CURRENT_DIRECTORY_PROJECT_NAME = ".";
 
 export const DEFAULT_AI_PACKAGE_VERSION = "__AI_SDK_VERSION__";
-export { DEFAULT_CONNECT_PACKAGE_VERSION } from "../version-tokens.js";
 export const DEFAULT_ZOD_PACKAGE_VERSION = "__ZOD_VERSION__";
 const DEFAULT_TYPESCRIPT_PACKAGE_VERSION = "__TYPESCRIPT_VERSION__";
 
-/**
- * The eve package metadata that generated projects consume together. Keeping
- * the dependency version and Node.js requirement in one value prevents a
- * scaffold from installing one eve release while declaring another release's
- * runtime contract.
- */
 export interface EvePackageContract {
-  /** eve dependency version or npm specifier written to the generated package. */
   version: string;
-  /** The matching eve release's authored `package.json` `engines.node` value. */
   nodeEngine: string;
 }
 
@@ -44,7 +35,6 @@ export const DEFAULT_EVE_PACKAGE_CONTRACT: EvePackageContract = {
   nodeEngine: "__NODE_ENGINE__",
 };
 
-/** Resolves a stamped or explicitly supplied eve package contract. */
 export function resolveEvePackageContract(
   contract: EvePackageContract = DEFAULT_EVE_PACKAGE_CONTRACT,
 ): EvePackageContract {
@@ -67,25 +57,11 @@ interface TemplateContext {
   nodeEngine: string;
 }
 
-/**
- * Provider slug a gateway model id routes through: the segment before the
- * first "/" (e.g. `anthropic/claude-sonnet-5` → `anthropic`). The slug is
- * injected into generated source, so characters outside the catalog's slug
- * alphabet are dropped; an id without a usable prefix falls back to
- * `anthropic`.
- */
 export function modelProviderSlug(modelId: string): string {
   const provider = (modelId.split("/")[0] ?? "").replaceAll(/[^A-Za-z0-9._-]/gu, "");
   return provider.length > 0 ? provider : "anthropic";
 }
 
-/**
- * Env var the byok scaffold reads the provider API key from, derived from the
- * model's provider slug (e.g. `anthropic/...` → `ANTHROPIC_API_KEY`). The name
- * is the scaffold's convention: the key is passed to the gateway `byok` block
- * explicitly, so users can rename it freely. Non-alphanumerics fold to `_`
- * and a leading digit is prefixed, keeping `process.env.<name>` valid source.
- */
 export function byokProviderEnvVar(modelId: string): string {
   const name = modelProviderSlug(modelId)
     .toUpperCase()
@@ -93,11 +69,6 @@ export function byokProviderEnvVar(modelId: string): string {
   return `${/^[0-9]/.test(name) ? "_" : ""}${name}_API_KEY`;
 }
 
-/**
- * The files that define the agent itself, rendered for `model`. This is the
- * subset `eve init` writes when adding an agent to an existing project, where
- * everything outside `agent/` belongs to the host app.
- */
 export function agentTemplateFiles(
   model: string,
   reasoning?: AgentReasoningDefinition,
@@ -161,12 +132,6 @@ export default defineAgent({
 __EVE_INIT_REASONING__});
 `;
 
-// The agent reaches the model through a provider key the user supplies via the
-// gateway `byok` block, not the managed Vercel AI Gateway. The provider and
-// env var are derived from the chosen model's provider prefix; the key is
-// quoted because provider slugs (e.g. hyphenated ones) need not be valid
-// identifiers. The `process.env` access is typed by `@types/node`, which every
-// scaffold ships (see `packageJsonTemplate`).
 const BYOK_AGENT_TEMPLATE = `import { defineAgent } from "eve";
 
 export default defineAgent({
@@ -215,7 +180,6 @@ function packageJsonTemplate(includeRootOnlyFields: boolean): string {
 `;
 }
 
-/** Trailing fields only written when the scaffold is not a workspace member. */
 export const ROOT_ONLY_PACKAGE_JSON_TEMPLATE_SUFFIX = `,
   "engines": {
     "node": "__EVE_INIT_NODE_ENGINE__"
@@ -276,6 +240,7 @@ eve deploy
 `,
   ".gitignore": `node_modules
 .env*
+!.env.example
 .eve
 .vercel
 .next
@@ -285,8 +250,6 @@ dist
 .DS_Store
 *.tsbuildinfo
 `,
-  // Vercel's CLI ignores .env.local and .env.*.local by default, but NOT a
-  // bare .env — without the explicit pattern a source deploy uploads it.
   ".vercelignore": `node_modules
 .env*
 .eve
@@ -307,7 +270,7 @@ For a content-only change to the root agent's identity, purpose, tone, or respon
 ls node_modules/eve/docs
 \`\`\`
 
-Start with \`docs/README.md\`: it maps each task to the page that covers it. Read that page before authoring tools, connections, channels, skills, subagents, schedules, or deployment. In a workspace or local package install, resolve the installed \`eve\` package location first. If the package docs are missing, use https://eve.dev/docs.
+Start with \`docs/README.md\`: it maps each task to the page that covers it. Read the relevant page before authoring tools, connections, channels, skills, subagents, schedules, or deployment; check \`docs/API-INDEX.md\` when you need an exact \`eve/*\` subpath or exported symbol instead of inspecting \`node_modules/eve/dist/\`. In a workspace or local package install, resolve the installed \`eve\` package location first. If the package docs are missing, use https://eve.dev/docs.
 
 Use a bounded authoring loop:
 
@@ -316,6 +279,8 @@ Use a bounded authoring loop:
 3. Run one narrow verification. Expand investigation only when it fails or the request needs project-specific details.
 
 Follow links or inspect public types only when the routed page leaves the task unanswered. Do not recursively glob \`node_modules\`, enumerate the entire docs tree, or read unrelated scaffold files when the direct path is known. Package-manager links can hide files from recursive glob tools even though direct reads work.
+
+Keep the bundle small: import SDK clients inside the functions that use them, and keep one version of each dependency. See \`docs/guides/deployment/index.md#keep-the-bundle-small\`.
 
 ## Prefer an existing integration
 
@@ -366,34 +331,10 @@ function templateFiles(input: {
   };
 }
 
-async function assertCanCreateInPlace(
-  targetRoot: string,
-  overwriteExisting: boolean,
-): Promise<void> {
-  if (!(await pathExists(targetRoot))) {
-    return;
-  }
-
-  const entries = await readdir(targetRoot);
-  const blocking = blockingCreateInPlaceEntries(entries);
-  if (blocking.length > 0 && !overwriteExisting) {
-    const visible = blocking.slice(0, 5).join(", ");
-    const suffix = blocking.length > 5 ? `, and ${blocking.length - 5} more` : "";
-    throw new Error(
-      `Cannot create project in current directory because it is not empty. Found: ${visible}${suffix}. Use an empty directory.`,
-    );
-  }
-}
-
 export interface ScaffoldBaseProjectOptions {
   projectName: string;
   model: string;
   reasoning?: AgentReasoningDefinition;
-  /**
-   * The manager that owns command execution and manager-specific generated
-   * project files for this scaffold.
-   * Defaults to pnpm.
-   */
   packageManager?: PackageManagerKind;
   targetDirectory?: string;
   overwriteExisting?: boolean;
@@ -403,18 +344,8 @@ export interface ScaffoldBaseProjectOptions {
   connectPackageVersion?: string;
   zodPackageVersion?: string;
   typescriptPackageVersion?: string;
-  /**
-   * Final project path used to discover ancestor workspaces. This differs from
-   * the write target only when the CLI stages a scaffold before moving it into
-   * place.
-   */
   workspaceProbeDirectory?: string;
   onWorkspaceRootMutation?: (mutation: WorkspaceRootMutation) => void | Promise<void>;
-  /**
-   * Scaffold an inline provider `byok` block in `agent.ts` that reads the
-   * provider key from `process.env` instead of relying on the managed Vercel
-   * AI Gateway. `process` is typed by the `@types/node` every scaffold ships.
-   */
   byokProvider?: boolean;
 }
 
@@ -444,13 +375,7 @@ export async function scaffoldBaseProject(options: ScaffoldBaseProjectOptions): 
       "aiPackageVersion",
       options.aiPackageVersion ?? DEFAULT_AI_PACKAGE_VERSION,
     ),
-    // Channels and connections scaffolded later (`eve add channel/slack`,
-    // possibly while `eve dev` is running) import `@vercel/connect`; shipping
-    // it from init means adding them never introduces a missing dependency.
-    connectPackageVersion: resolveVersionToken(
-      "connectPackageVersion",
-      options.connectPackageVersion ?? DEFAULT_CONNECT_PACKAGE_VERSION,
-    ),
+    connectPackageVersion: resolveConnectPackageVersion(options.connectPackageVersion),
     zodPackageVersion: resolveVersionToken(
       "zodPackageVersion",
       options.zodPackageVersion ?? DEFAULT_ZOD_PACKAGE_VERSION,
@@ -501,9 +426,7 @@ export async function isEveProject(projectRoot: string): Promise<boolean> {
     try {
       await stat(join(projectRoot, "agent", `agent${extension}`));
       return true;
-    } catch {
-      // Continue trying the other authored module extensions.
-    }
+    } catch {}
   }
   return false;
 }

@@ -1,6 +1,6 @@
 import { EveError } from "#shared/eve-error.js";
 import { isObject } from "#shared/guards.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 
 /**
  * Codes eve's HTTP routes return. Custom auth and proxies can return others, and `http_error`
@@ -11,6 +11,8 @@ export type ClientErrorCode =
   | "forbidden"
   | "info_forbidden"
   | "eve_production_auth_not_configured"
+  | "rate_limited"
+  | "request_rejected"
   | "session_stranded"
   | "session_expired"
   | "descendant_unavailable"
@@ -84,7 +86,6 @@ export class ClientSessionStrandedError extends ClientError {
   }
 }
 
-/** Builds the most specific client error for a failed eve session request. */
 export function createClientError(
   status: number,
   body: string,

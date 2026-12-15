@@ -1,0 +1,9 @@
+{
+  "id": "30-local-dev-cross-site-guard",
+  "invariant": "localDev() refuses cross-site browser requests and DNS-rebound hostnames even on a local development server.",
+  "file": "packages/eve/src/channel/auth/definitions.ts",
+  "find": "isLocalDevelopmentServer() && !isCrossSiteBrowserRequest(request) && !isFromRemotePeer(request)",
+  "replace": "isLocalDevelopmentServer() && !isFromRemotePeer(request)",
+  "test": "src/channels/auth.test.ts",
+  "filter": "refuses .* on an `eve dev` server"
+}

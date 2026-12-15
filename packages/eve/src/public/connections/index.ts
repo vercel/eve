@@ -1,7 +1,3 @@
-/**
- * Connection authoring helpers for `agent/connections/*.ts` files.
- */
-
 export type {
   AuthorizationCallback,
   AuthorizationDefinition,
@@ -21,7 +17,7 @@ export {
   type DynamicConnectionDefinition,
   type DynamicConnectionResult,
   type DynamicConnectionSet,
-} from "#public/definitions/connections/dynamic.js";
+} from "#definitions/authoring/connections/dynamic.js";
 export type {
   DynamicContext,
   DynamicKey,
@@ -35,18 +31,18 @@ export type {
 export {
   defineMcpClientConnection,
   type McpClientConnectionDefinition,
-} from "#public/definitions/connections/mcp.js";
+} from "#definitions/authoring/connections/mcp.js";
 export type {
   ConnectionToolCallDefinition,
   ProvidedArgumentContext,
   ProvidedArgumentsDefinition,
   ProvidedArgumentValue,
-} from "#public/definitions/connections/tool-call.js";
+} from "#definitions/authoring/connections/tool-call.js";
 export {
   defineOpenAPIConnection,
   type OpenAPIConnectionDefinition,
   type OpenAPISpecSource,
-} from "#public/definitions/connections/openapi.js";
+} from "#definitions/authoring/connections/openapi.js";
 export {
   type ConnectionAuthorizationChallenge,
   ConnectionAuthorizationFailedError,

@@ -1,0 +1,9 @@
+{
+  "id": "19-subagent-cancel-stops-child",
+  "invariant": "Cancelling a parent subagent call stops the child subagent session rather than leaving it running.",
+  "file": "packages/eve/src/embed/core-subagents.ts",
+  "find": "await stopChild(child, cid, runtime.ctx);",
+  "replace": "void cid;",
+  "test": "src/embed/core-subagents.test.ts",
+  "filter": "propagates parent cancel to both a parked sleeping child and an in-flight child"
+}

@@ -1,3 +1,5 @@
+import type { DecisionPurpose } from "#ai/decide.js";
+import type { DecisionAnswer, DecisionQuestion, DecisionState } from "#ai/decision-types.js";
 import type { Cause } from "#protocol/session-events/envelope.js";
 import type { ModelOutcome } from "#protocol/session-events/families/model.js";
 import type { Capability } from "#protocol/session-events/families/call.js";
@@ -16,7 +18,8 @@ import type * as memory from "#instrumentation/memory.js";
 import type { InstrumentationStateSlot } from "#instrumentation/state.js";
 import type { TraceContext } from "#protocol/session-events/families/session.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
-import type { InstrumentationDecision } from "#shared/instrumentation-decision.js";
+import type { TraceContentCeiling } from "#shared/trace-policy.js";
+import type { InstrumentationDecision } from "#shared/trace-policy.js";
 import type { TraceCaptureContext, TraceCapturePolicy } from "#shared/trace-policy.js";
 
 /**
@@ -93,15 +96,6 @@ export type InstrumentationContentPart =
       readonly toolName: string;
     };
 
-/**
- * Every event carries an `idempotencyKey` naming the operation it is about: a
- * start and its terminal share one, and two operations never collide.
- *
- * Every part is identity eve reconstructs on replay — session and turn ids,
- * run id and retry attempt, AI SDK step number,
- * and durable runtime-action call ids. A provider writing rows can use the key
- * as its row id and be idempotent by construction.
- */
 export function sessionIdempotencyKey(sessionId: string): string {
   return `session:${sessionId}`;
 }
@@ -114,7 +108,6 @@ export function attemptIdempotencyKey(scope: InstrumentationScope): string {
   return `model-run:${scope.sessionId}:${scope.runId}:${scope.attempt}`;
 }
 
-/** Identifies one provider call, including retries, within an AI SDK step. */
 export function modelCallIdempotencyKey(
   scope: InstrumentationScope,
   stepNumber: number,
@@ -245,7 +238,6 @@ export interface InstrumentationInteractionSettledEvent {
   readonly scope: InstrumentationScope;
 }
 
-/** Runtime action call IDs are durable and unique within one session. */
 export function actionIdempotencyKey(
   sessionId: string,
   turnId: string | undefined,
@@ -329,6 +321,8 @@ export interface InstrumentationSessionEndedEvent {
   readonly outcome: InstrumentationSessionOutcome;
   /** A failed session's error. Content: absent unless this provider records outputs. */
   readonly error?: unknown;
+  /** The eve error code, when known. Retained even when outputs are not recorded. */
+  readonly errorCode?: string;
   readonly idempotencyKey: string;
   readonly sessionId: string;
   /** The turn that failed it, when one did; otherwise the session's latest turn. */
@@ -359,6 +353,8 @@ export interface InstrumentationTurnSettledEvent {
   readonly outcome: InstrumentationTurnOutcome;
   /** A failed turn's error. Content: absent unless this provider records outputs. */
   readonly error?: unknown;
+  /** The eve error code, when known. Retained even when outputs are not recorded. */
+  readonly errorCode?: string;
   readonly idempotencyKey: string;
   readonly sessionId: string;
   readonly turnId: string;
@@ -369,6 +365,8 @@ export interface InstrumentationModelRetriedEvent {
   readonly idempotencyKey: string;
   readonly scope: InstrumentationScope;
   readonly error?: unknown;
+  /** The eve error code, when known. Retained even when outputs are not recorded. */
+  readonly errorCode?: string;
 }
 
 /**
@@ -383,11 +381,50 @@ export interface InstrumentationModelSettledEvent {
   readonly idempotencyKey: string;
   readonly scope: InstrumentationScope;
   readonly error?: unknown;
+  /** The eve error code, when known. Retained even when outputs are not recorded. */
+  readonly errorCode?: string;
 }
 
 export type InstrumentationModelTerminalEvent =
   | InstrumentationModelRetriedEvent
   | InstrumentationModelSettledEvent;
+
+/** A decision model call, optionally associated with a session and turn. */
+export interface InstrumentationDecisionCall {
+  readonly idempotencyKey: string;
+  readonly model: { readonly modelId: string; readonly provider?: string };
+  readonly purpose: DecisionPurpose;
+  readonly sessionId?: string;
+  readonly rootSessionId?: string;
+  readonly traceSessionId?: string;
+  readonly turnId?: string;
+}
+
+/** The state and questions are present only when the provider records inputs. */
+interface InstrumentationDecisionStartedEvent extends InstrumentationDecisionCall {
+  readonly type: "decision.started";
+  readonly input?: {
+    readonly state: DecisionState;
+    readonly questions: Readonly<Record<string, DecisionQuestion>>;
+  };
+}
+
+/** Decision answers and refused question IDs are present only when the provider records outputs. */
+type InstrumentationDecisionSettledEvent = InstrumentationDecisionCall & {
+  readonly type: "decision.settled";
+} & (
+    | {
+        readonly outcome: "completed";
+        readonly output?: {
+          readonly answers: Readonly<Record<string, DecisionAnswer<DecisionQuestion>>>;
+        };
+        readonly usage: InstrumentationUsage;
+        readonly responseId?: string;
+        readonly responseModelId?: string;
+      }
+    | { readonly outcome: "refused"; readonly output?: { readonly refused: readonly string[] } }
+    | { readonly outcome: "failed"; readonly errorCode: "decision_error" }
+  );
 
 export interface InstrumentationModelCallStartedEvent {
   readonly type: "model.call.started";
@@ -405,8 +442,8 @@ export interface InstrumentationModelCallCompletedEvent {
   /**
    * Provider metadata, as reported by the AI SDK. Carries Vercel AI Gateway cost and session
    * affinity routing data when the request went through the gateway; absent for other providers.
-   * When the trace policy omits outputs, only the gateway's `cost`, `generationId`, and `routing`
-   * fields remain.
+   * When the trace policy omits outputs, only the gateway's `cost`, `marketCost`, `generationId`,
+   * and `routing` fields remain.
    */
   readonly providerMetadata?: Readonly<Record<string, unknown>>;
   /** Content. Absent unless this provider's trace policy records this direction. */
@@ -443,6 +480,11 @@ export interface InstrumentationCallRequestedEvent {
   readonly startedAtMs?: number;
   readonly type: "call.requested";
   readonly callId: string;
+  /**
+   * The call this call runs inside, when another call made it, such as a workflow program call.
+   * Absent for a call the model made itself.
+   */
+  readonly ownerCallId?: string;
   readonly idempotencyKey: string;
   /** Content. Absent unless this provider's trace policy records inputs. */
   readonly input: unknown;
@@ -467,53 +509,37 @@ export interface InstrumentationCallSettledEvent {
   readonly cause?: Cause;
   readonly acceptedAtMs?: number;
   readonly completedAtMs?: number;
+  /** The task the call started or continued, when it runs as one. */
+  readonly taskId?: string;
   /** How long the tool's `execute` ran, in milliseconds, when the publisher measured it. */
   readonly durationMs?: number;
   readonly idempotencyKey: string;
   readonly scope: InstrumentationScope;
 }
 
-/** The second argument to every handler. */
 export interface InstrumentationHandlerContext {
-  /** Durable state scoped to this provider and this operation. */
   readonly state: InstrumentationStateSlot;
 }
 
-/**
- * The AI SDK can omit a model terminal when an incomplete stream closes. A
- * handler can use `ctx.state` for durable correlation when a terminal arrives,
- * but providers must scope live resources to the attempt and release anything
- * still open when the step attempt terminates.
- */
 export type InstrumentationEventHandler<TEvent> = (
   event: TEvent,
   ctx: InstrumentationHandlerContext,
 ) => void | PromiseLike<void>;
 
-/** Internal normalized provider shape consumed by the instrumentation bus. */
 export interface InstrumentationProviderDefinition {
   readonly name: string;
-  /** Durable state identity, separate from the human-readable log name. */
   readonly stateNamespace?: string;
-  /** Internal provider-specific projection applied after capture filtering. */
   readonly projectEvent?: (
     event: InstrumentationEvent,
   ) => InstrumentationEvent | PromiseLike<InstrumentationEvent>;
-  /** Provider-specific event admission and directional content policy. */
   readonly tracePolicy?: TraceCapturePolicy;
-  /**
-   * Also receive waits a turn holds before its first model run. Their scope names no run, which
-   * the public scope promises, so authored providers never receive them.
-   */
   readonly receivesTurnScopes?: boolean;
   readonly events?: {
     readonly [K in InstrumentationEvent["type"]]?: InstrumentationEventHandler<
       InstrumentationEvent<K>
     >;
   };
-  /** Drains anything buffered. Driven by the runtime, not by the bus. */
   readonly flush?: () => void | PromiseLike<void>;
-  /** Releases resources when the process is going away. */
   readonly shutdown?: () => void | PromiseLike<void>;
 }
 
@@ -533,6 +559,8 @@ export type InstrumentationHooksInput =
 
 /** Events that pair a start with its terminal under one `idempotencyKey`. */
 export type InstrumentationCorrelatedEvent =
+  | InstrumentationDecisionStartedEvent
+  | InstrumentationDecisionSettledEvent
   | InstrumentationDeliveryConsumedEvent
   | InstrumentationDeliverySettledEvent
   | InstrumentationInteractionOpenedEvent
@@ -553,16 +581,17 @@ export type InstrumentationPointEvent =
   | InstrumentationTurnSettledEvent;
 
 type LifecycleEvent = InstrumentationCorrelatedEvent | InstrumentationPointEvent;
+/**
+ * A lifecycle event instrumentation providers can handle, optionally narrowed to one event `type`.
+ */
 export type InstrumentationEvent<K extends LifecycleEvent["type"] = LifecycleEvent["type"]> =
   Extract<LifecycleEvent, { readonly type: K }>;
 
-/** Trusted framework operation for activating context around AI SDK execution. */
 export type InstrumentationContextRunner = <T>(
   operation: InstrumentationExecutionOperation,
   execute: () => PromiseLike<T>,
 ) => PromiseLike<T>;
 
-/** Stable identity supplied only to a trusted framework context runner. */
 export type InstrumentationExecutionOperation =
   | {
       readonly idempotencyKey: string;
@@ -583,29 +612,26 @@ export type InstrumentationExecutionOperation =
     }
   | memory.InstrumentationMemoryExecutionOperation;
 
-/** Provider-neutral hook operations consumed by the AI SDK bridge. */
 export interface InstrumentationHooks {
-  /**
-   * Whether any provider admitted by this bound trace requests content.
-   *
-   * False means nothing downstream can read what was said, so the publisher
-   * should not serialize it in the first place. This is the only way the
-   * projection is skipped rather than merely withheld.
-   */
+  readonly hasHandlers?: (...types: InstrumentationEvent["type"][]) => boolean;
   readonly capturesContent: boolean;
-  /** Input-content demand for publishers that can project directions separately. */
   readonly capturesInputs?: boolean;
-  /** Output-content demand for publishers that can project directions separately. */
   readonly capturesOutputs?: boolean;
-  readonly forTrace?: (trace: TraceCaptureContext) => InstrumentationHooks;
+  readonly forTrace?: (
+    trace: TraceCaptureContext,
+    options?: InstrumentationTraceBindingOptions,
+  ) => InstrumentationHooks;
   publish(event: InstrumentationEvent): Promise<void>;
+}
+
+export interface InstrumentationTraceBindingOptions {
+  readonly ceiling?: TraceContentCeiling;
 }
 
 export interface CreateInstrumentationHooksOptions {
   readonly handlerTimeoutMs?: number;
 }
 
-/** Creates failure-isolated hooks backed by normalized dispatch groups. */
 export function createInstrumentationHooks(
   input: InstrumentationHooksInput,
   options: CreateInstrumentationHooksOptions = {},

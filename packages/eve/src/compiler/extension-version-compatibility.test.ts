@@ -6,7 +6,7 @@ import {
   EXTENSION_COMPATIBILITY_MANIFEST_KIND,
   parseExtensionCompatibilityManifest,
   serializeExtensionCompatibilityManifest,
-} from "#compiler/extension-compatibility.js";
+} from "#shared/extension-compatibility.js";
 
 const manifest = {
   kind: EXTENSION_COMPATIBILITY_MANIFEST_KIND,

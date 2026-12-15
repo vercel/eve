@@ -1,4 +1,6 @@
-import { defineEval, type EveEvalTargetHandle } from "eve/evals";
+import { interceptFetchOrigin } from "@eve-e2e/config/frontend";
+import { Client, type SessionStreamEvent } from "eve/client";
+import { defineEval, type EveEvalContext, type EveEvalTargetHandle } from "eve/evals";
 import { satisfies } from "eve/evals/expect";
 
 interface CreateSessionResponse {
@@ -45,27 +47,22 @@ export default defineEval({
       ),
     );
 
+    // Each session's stream is read with the credentials of the principal that created it.
     const [firstTurn, issuerTurn] = await Promise.all([
-      t.target.attach(replay.sessionId).watch().result(),
-      t.target.attach(otherIssuer.sessionId).watch().result(),
+      readFirstTurn(t, PRINCIPAL_A, replay.sessionId),
+      readFirstTurn(t, PRINCIPAL_B, otherIssuer.sessionId),
     ]);
     // A real model may take extra tool steps on the opaque marker message, so
     // duplicate execution is detected by a repeated turn, not a model run count.
-    firstTurn.expectOk();
-    firstTurn.event("delivery.consumed", { count: 1, data: { parts: [{ text: message }] } });
-    firstTurn.event("turn.started", { count: 1 });
-    issuerTurn.expectOk();
-    issuerTurn.event("delivery.consumed", { count: 1, data: { parts: [{ text: message }] } });
-    issuerTurn.event("turn.started", { count: 1 });
+    await expectSingleTurn(t, firstTurn, message);
+    await expectSingleTurn(t, issuerTurn, message);
 
     const probe = `CREATE-ONCE-PROBE-${crypto.randomUUID()}`;
-    const liveProbe = t.target
-      .attach(firstTurn.sessionId, {
-        startIndex: (firstTurn.events.at(-1)?.meta.position.line ?? -1) + 1,
+    const probeTurn = await t.target
+      .attach(replay.sessionId, {
+        startIndex: (firstTurn.at(-1)?.meta.position.line ?? -1) + 1,
       })
-      .watch();
-    await continueSession(t.target, PRINCIPAL_A, firstTurn.sessionId, probe);
-    const probeTurn = await liveProbe.result();
+      .send(probe, { headers: { authorization: PRINCIPAL_A } });
     probeTurn.expectOk();
     probeTurn.event("delivery.consumed", { count: 1, data: { parts: [{ text: probe }] } });
     probeTurn.event("turn.started", { count: 1 });
@@ -88,18 +85,50 @@ async function createSession(
   return JSON.parse(text) as CreateSessionResponse;
 }
 
-async function continueSession(
-  target: EveEvalTargetHandle,
+async function readFirstTurn(
+  t: EveEvalContext,
   authorization: string,
   sessionId: string,
+): Promise<SessionStreamEvent[]> {
+  const origin = `https://${crypto.randomUUID()}.invalid`;
+  const release = interceptFetchOrigin(origin, async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    return await t.target.fetch(`${url.pathname}${url.search}`, init);
+  });
+  try {
+    const client = new Client({ baseUrl: origin, headers: { authorization } });
+    const events: SessionStreamEvent[] = [];
+    for await (const event of client.sessions.attach(sessionId).stream({ signal: t.abortSignal })) {
+      events.push(event);
+      if (event.type === "turn.settled") return events;
+    }
+    throw new Error(`Session ${sessionId} ended before its first turn settled.`);
+  } finally {
+    release();
+  }
+}
+
+async function expectSingleTurn(
+  t: EveEvalContext,
+  events: readonly SessionStreamEvent[],
   message: string,
 ): Promise<void> {
-  const response = await target.fetch(`/eve/v1/session/${encodeURIComponent(sessionId)}`, {
-    body: JSON.stringify({ message }),
-    headers: { authorization, "content-type": "application/json" },
-    method: "POST",
-  });
-  if (!response.ok) {
-    throw new Error(`POST continuation failed (${response.status}): ${await response.text()}`);
-  }
+  await t.require(
+    events,
+    satisfies(
+      (read: readonly SessionStreamEvent[]) =>
+        read.filter((event) => event.type === "turn.started").length === 1 &&
+        read.filter(
+          (event) =>
+            event.type === "delivery.consumed" &&
+            JSON.stringify(event.data).includes(JSON.stringify(message)),
+        ).length === 1 &&
+        read.some(
+          (event) =>
+            event.type === "turn.settled" &&
+            (event.data as { outcome?: unknown }).outcome === "completed",
+        ),
+      "the created session ran its initial message in exactly one completed turn",
+    ),
+  );
 }

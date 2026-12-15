@@ -1,6 +1,8 @@
-import { defineTool } from "eve/tools";
+import { defineTool, type ToolAuthProvider } from "eve/tools";
+import { steered } from "eve/tools/approval";
 import { z } from "zod";
 
+import { connectUserAuthorization } from "./connect-user-auth.ts";
 import {
   executeGitHubShell,
   githubShellApproval,
@@ -8,6 +10,8 @@ import {
   type GitHubShellInput,
 } from "./github-shell.ts";
 import { githubShellInputSchema } from "./github-shell-schema.ts";
+
+const TOOL_PREWARM = Symbol.for("eve.tool-prewarm");
 
 const GH_TOOL_SCOPE = {
   repository:
@@ -30,6 +34,8 @@ export function ghToolDescription(scope: keyof typeof GH_TOOL_SCOPE): string {
 
 export const GH_TOOL_DESCRIPTION = ghToolDescription("repository");
 
+const whenSteered = steered();
+
 const ghOutputSchema = z.object({
   exitCode: z.number().int(),
   stderr: z.string(),
@@ -42,9 +48,13 @@ export function defineGhTool(
   github: () => GitHubConfig | undefined,
   description = ghToolDescription(github()?.principalType === "user" ? "caller" : "repository"),
 ) {
-  return defineTool({
+  const tool = defineTool({
     description,
-    approval: ({ toolInput }) => githubShellApproval(toolInput as GitHubShellInput | undefined),
+    approval: (ctx) => {
+      const status = githubShellApproval(ctx.toolInput as GitHubShellInput | undefined);
+      if (status !== "not-applicable" || github()?.principalType === "user") return status;
+      return whenSteered(ctx) ?? status;
+    },
     inputSchema: githubShellInputSchema,
     outputSchema: ghOutputSchema,
     label: {
@@ -58,7 +68,27 @@ export function defineGhTool(
         requireAuth: (provider, options) => ctx.requireAuth(provider, options),
         getSandbox: () => ctx.getSandbox(),
         sessionId: ctx.session.id,
+        abortSignal: ctx.abortSignal,
       });
     },
   });
+  Object.defineProperty(tool, TOOL_PREWARM, {
+    configurable: false,
+    enumerable: false,
+    value: async (ctx: {
+      getSandbox(): Promise<void>;
+      getToken(provider: ToolAuthProvider): Promise<void>;
+    }) => {
+      const config = github();
+      if (!config) return;
+      await Promise.all([
+        ctx.getSandbox(),
+        ...(config.principalType === "user"
+          ? [ctx.getToken(connectUserAuthorization(config.connector))]
+          : []),
+      ]);
+    },
+    writable: false,
+  });
+  return tool;
 }

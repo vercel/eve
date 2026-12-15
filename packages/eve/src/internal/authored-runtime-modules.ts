@@ -1,11 +1,14 @@
-import type { AuthoredWorkflowModules } from "#internal/workflow-bundle/builder-support.js";
-import type { CompiledAgentManifest } from "#compiler/manifest.js";
+import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import {
+  bundleAuthoredAgentEntryForGeneration,
   bundleAuthoredModuleForGeneration,
-  bundleAuthoredModuleMapForGeneration,
+  bundleAuthoredRuntimeEntriesForGeneration,
+  COMPILED_AGENT_ENTRY_FILE_NAME,
 } from "#internal/authored-module-loader.js";
 import { collectHostTracedDependencies } from "#internal/host-traced-dependencies.js";
 import { resolveInstrumentationLayout } from "#internal/instrumentation-layout.js";
+import type { AuthoredWorkflowModules } from "#internal/workflow-build/builder-support.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import { mapConcurrent } from "#shared/map-concurrent.js";
 
 interface PreparedAuthoredRuntimeInstrumentation {
@@ -14,46 +17,58 @@ interface PreparedAuthoredRuntimeInstrumentation {
 }
 
 export interface PreparedAuthoredRuntimeModules {
+  readonly agentEntryCode: string;
   readonly authoredWorkflowModules: AuthoredWorkflowModules;
-  readonly instrumentation: PreparedAuthoredRuntimeInstrumentation;
-  readonly moduleMapCode: string;
-  /** Installed packages the generated modules import and the host bundles. */
+  readonly entryChunks: Readonly<Record<string, string>>;
   readonly hostBundledPackageRoots: readonly string[];
-  readonly sourceModules: readonly string[];
-  /** Identity of authored sources shared by the workflow driver and step registrations. */
-  readonly workflowSourceFingerprint: string | undefined;
+  readonly instrumentation: PreparedAuthoredRuntimeInstrumentation;
 }
 
-/** Builds the authored runtime graph before a development or production host packages it. */
 export async function prepareAuthoredRuntimeModules(input: {
+  readonly agentEntryPath: string;
   readonly appRoot: string;
-  readonly manifest: CompiledAgentManifest;
-  readonly moduleMapPath: string;
-  /** Whether the host bundles the prepared modules again, as hosted builds do. */
-  readonly hostBundled?: boolean;
+  readonly graph: ResolvedAgentGraphBundle;
+  readonly hostMetadata: HostBuildMetadata;
+  readonly portable?: boolean;
 }): Promise<PreparedAuthoredRuntimeModules> {
-  const hostBundle =
-    input.hostBundled === true
-      ? {
-          tracedDependencies: collectHostTracedDependencies(input.manifest),
-          externalPackageRoots: new Set<string>(),
-        }
-      : undefined;
-  const {
-    authoredWorkflowModules,
-    code: moduleMapCode,
-    sourceModules,
-    workflowSourceFingerprint,
-  } = await bundleAuthoredModuleMapForGeneration({
-    appRoot: input.appRoot,
-    manifest: input.manifest,
-    moduleMapPath: input.moduleMapPath,
-    hostBundle,
-  });
-  const layout = resolveInstrumentationLayout({ agentRoot: input.manifest.agentRoot });
-  const externalDependencies = input.manifest.config.build?.externalDependencies ?? [];
+  const hostBundle = {
+    tracedDependencies: collectHostTracedDependencies(input.hostMetadata),
+    externalPackageRoots: new Set<string>(),
+  };
+  const bundledEntries =
+    input.portable === true
+      ? await bundleAuthoredAgentEntryForGeneration({
+          agentEntryPath: input.agentEntryPath,
+          appRoot: input.appRoot,
+          data: "factory",
+          graph: input.graph,
+          hostBundle,
+          hostMetadata: input.hostMetadata,
+          portable: true,
+        }).then(({ authoredWorkflowModules, code }) => ({
+          agentEntryCode: code,
+          authoredWorkflowModules,
+          entryChunks: { [COMPILED_AGENT_ENTRY_FILE_NAME]: code },
+        }))
+      : await bundleAuthoredRuntimeEntriesForGeneration({
+          agentEntryPath: input.agentEntryPath,
+          appRoot: input.appRoot,
+          graph: input.graph,
+          hostBundle,
+          hostMetadata: input.hostMetadata,
+        }).then(({ authoredWorkflowModules, chunks: entryChunks }) => ({
+          agentEntryCode: entryChunks[COMPILED_AGENT_ENTRY_FILE_NAME]!,
+          authoredWorkflowModules,
+          entryChunks,
+        }));
+  const layout = resolveInstrumentationLayout({ agentRoot: input.hostMetadata.agentRoot });
+  const externalDependencies = input.hostMetadata.externalDependencies;
   const bundleInstrumentationModule = async (sourcePath: string): Promise<string> =>
-    await bundleAuthoredModuleForGeneration(sourcePath, { externalDependencies, hostBundle });
+    await bundleAuthoredModuleForGeneration(sourcePath, {
+      externalDependencies,
+      hostBundle,
+      portable: input.portable,
+    });
   const moduleCodeBySlot = Object.fromEntries(
     await mapConcurrent(Object.entries(layout.modulePathsBySlot), async ([slot, sourcePath]) => [
       slot,
@@ -63,11 +78,8 @@ export async function prepareAuthoredRuntimeModules(input: {
   const instrumentation = { kind: "directory", moduleCodeBySlot } as const;
 
   return {
-    authoredWorkflowModules,
-    hostBundledPackageRoots: [...(hostBundle?.externalPackageRoots ?? [])].sort(),
+    ...bundledEntries,
+    hostBundledPackageRoots: [...hostBundle.externalPackageRoots].sort(),
     instrumentation,
-    moduleMapCode,
-    sourceModules,
-    workflowSourceFingerprint,
   };
 }

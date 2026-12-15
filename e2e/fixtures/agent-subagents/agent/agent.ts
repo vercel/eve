@@ -22,66 +22,34 @@ import {
   respondAsNotebookKeeper,
   respondAsNotebookParent,
 } from "./lib/notebook.js";
-import {
-  isSurveyDirective,
-  isSurveyToolDirective,
-  respondAsSurveyParent,
-  respondAsSurveyToolParent,
-} from "./lib/survey.js";
 
 if (process.env.EVE_E2E_MODEL === "mock") {
   process.env.EVE_MOCK_AUTHORED_MODELS = "1";
 }
 
-const DYNAMIC_SUBAGENT_PROBE = "E2E_DYNAMIC_SUBAGENT_CATALOG";
-const dynamicSubagentProbe = mockModel({
-  modelId: "dynamic-subagent-catalog",
+// Runs the eval's program unchanged: the eval checks eve's subagent budget, not
+// whether a model agrees to exceed it.
+const WORKFLOW_LIMIT_PROBE = "E2E_WORKFLOW_SUBAGENT_LIMIT";
+const workflowLimitParent = mockModel({
+  modelId: "workflow-subagent-limit-parent",
   respond(request) {
-    if (!request.tools.some((tool) => tool.name === "conditional-marker")) {
-      throw new Error("The resolved dynamic subagent is missing from the model's tools.");
-    }
-    if (request.tools.some((tool) => tool.name === "omitted-marker")) {
-      throw new Error("A dynamic subagent that resolved to null was exposed to the model.");
-    }
+    const directive = request.messages.find(
+      (message) => message.role === "user" && message.text.includes(WORKFLOW_LIMIT_PROBE),
+    );
+    const js = directive?.text.match(/```js\n([\s\S]*?)\n```/u)?.[1];
+    if (js === undefined) throw new Error("The workflow limit directive has no js program.");
     return playScript(
       request,
       [
-        {
-          id: "dynamic-start",
-          name: "conditional-marker",
-          input: () => ({ message: "Return your marker." }),
-        },
-        { id: "dynamic-wait", name: "eve__task_wait" },
+        { id: "workflow-limit-run", name: "workflow", input: () => ({ js }) },
+        { id: "workflow-limit-wait", name: "eve__task_wait" },
       ],
-      (finished) => latestTaskResult(finished, "conditional-marker") ?? "No dynamic child result.",
+      (finished) => latestTaskResult(finished, "workflow") ?? "No workflow result.",
     );
   },
 });
 
-const TOOL_FALSE_PROBE = "E2E_TOOL_FALSE_SUBAGENT";
 const MODEL_AGENT_PROBE = "E2E_MODEL_SELECTING_AGENT_TOOL";
-const DISABLED_TOOL_PROBE = "E2E_DISABLED_SUBAGENT";
-const hiddenSubagentProbe = mockModel({
-  modelId: "hidden-subagent-probe",
-  respond(request) {
-    const probe = [...request.userMessages]
-      .reverse()
-      .find(
-        (message) => message.includes(TOOL_FALSE_PROBE) || message.includes(DISABLED_TOOL_PROBE),
-      );
-    const target = probe?.includes(TOOL_FALSE_PROBE) ? "tool-hidden" : "disabled-hidden";
-    if (request.tools.some((tool) => tool.name === target)) {
-      throw new Error(`Internal subagent ${target} was exposed to the model.`);
-    }
-    if (!request.tools.some((tool) => tool.name === "invoke-hidden")) {
-      throw new Error("The visible invoke-hidden workflow tool is missing.");
-    }
-    const result = request.toolResults.find((entry) => entry.name === "invoke-hidden");
-    return result === undefined
-      ? { toolCalls: [{ name: "invoke-hidden", input: { target } }] }
-      : JSON.stringify(result.output);
-  },
-});
 
 const base = e2eAgentConfig();
 const { model, modelContextWindowTokens, ...agentConfig } = base;
@@ -215,11 +183,6 @@ const remoteDirectHitlModel = mockModel({
   respond: respondToDirectHitl,
 });
 const notebookParent = mockModel({ modelId: "notebook-parent", respond: respondAsNotebookParent });
-const surveyParent = mockModel({ modelId: "survey-parent", respond: respondAsSurveyParent });
-const surveyToolParent = mockModel({
-  modelId: "survey-tool-parent",
-  respond: respondAsSurveyToolParent,
-});
 // The remote keeper is a root session of this deployment, reached through remote-loopback.
 const notebookKeeper = mockModel({ modelId: "notebook-keeper", respond: respondAsNotebookKeeper });
 function hasInputProperty(
@@ -247,6 +210,12 @@ function findListedTaskId(
 
 const agent: DefinedAgent = defineAgent({
   ...agentConfig,
+  // The remote continuation eval reattaches to a retired keeper, a root session of this
+  // deployment reached through remote-loopback, so its run must outlive the session.
+  experimental: {
+    ...agentConfig.experimental,
+    workflow: { ...agentConfig.experimental?.workflow, retention: "default" },
+  },
   model: defineDynamic(async (ctx) => {
     const messages = (await ctx.messages()).flatMap((message) => {
       if (message.role !== "user") return [];
@@ -260,18 +229,11 @@ const agent: DefinedAgent = defineAgent({
       model: scriptedModel,
       modelContextWindowTokens: 1_000_000,
     });
-    if (messages.some((message) => message.includes(DYNAMIC_SUBAGENT_PROBE))) {
-      return scripted(dynamicSubagentProbe);
+    if (messages.some((message) => message.includes(WORKFLOW_LIMIT_PROBE))) {
+      return scripted(workflowLimitParent);
     }
     if (messages.some((message) => message.includes(MODEL_AGENT_PROBE))) {
       return scripted(modelSelectingParent);
-    }
-    if (
-      messages.some(
-        (message) => message.includes(TOOL_FALSE_PROBE) || message.includes(DISABLED_TOOL_PROBE),
-      )
-    ) {
-      return scripted(hiddenSubagentProbe);
     }
     // Both models must reach the real authorization boundary, including denied lookups.
     if (messages.includes(WORKSPACE_LOOKUP_MESSAGE)) return scripted(workspaceReader);
@@ -289,8 +251,6 @@ const agent: DefinedAgent = defineAgent({
     if (messages.some(isDirectHitlDirective)) return scripted(remoteDirectHitlModel);
     if (messages.some(isNotebookEntry)) return scripted(notebookKeeper);
     if (messages.some(isNotebookDirective)) return scripted(notebookParent);
-    if (messages.some(isSurveyDirective)) return scripted(surveyParent);
-    if (messages.some(isSurveyToolDirective)) return scripted(surveyToolParent);
     return { model: defaultModel, modelContextWindowTokens };
   }),
   reasoning: "high",

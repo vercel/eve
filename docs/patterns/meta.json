@@ -2,7 +2,8 @@
   "title": "Patterns",
   "defaultOpen": false,
   "pages": [
-    "dynamic-scheduling",
+    "software-factory",
+    "ambient-listening",
     "durable-cross-channel-notifications",
     "fork-conversations-into-new-threads",
     "multi-tenant-auth",

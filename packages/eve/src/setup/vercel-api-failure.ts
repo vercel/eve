@@ -19,12 +19,6 @@ function apiErrorFromStdout(stdout: string) {
   }
 }
 
-function apiFailureText(failure: VercelCaptureFailure): string {
-  const error = apiErrorFromStdout(failure.stdout);
-  return `${String(error?.code ?? "")} ${error?.message ?? ""} ${failure.stderr}`.toLowerCase();
-}
-
-/** Treats a structured API error as a failure even when `vercel api --raw` exits zero. */
 export function normalizeVercelApiResult(result: VercelCaptureResult): VercelCaptureResult {
   if (!result.ok) return result;
   const error = apiErrorFromStdout(result.stdout);
@@ -41,14 +35,52 @@ export function normalizeVercelApiResult(result: VercelCaptureResult): VercelCap
   };
 }
 
-/** Whether a Vercel API failure proves that the requested resource does not exist. */
-export function isNotFoundApiFailure(failure: VercelCaptureFailure): boolean {
-  return /(^|\W)(404|not_found)(\W|$)|not found/.test(apiFailureText(failure));
+type VercelApiFailureKind = "not-found" | "forbidden" | "retryable" | "failed";
+
+function classifyApiCode(code: string): VercelApiFailureKind | undefined {
+  if (code === "404" || code === "not_found") return "not-found";
+  if (/^(403|forbidden|not_authorized|team_unauthorized|sso|saml)$/.test(code)) return "forbidden";
+  if (
+    /^(429|500|502|503|504|rate_limit(?:ed)?|too_many_requests|bad_gateway|service_unavailable|gateway_timeout|etimedout|econnreset|eai_again|enotfound)$/.test(
+      code,
+    )
+  ) {
+    return "retryable";
+  }
+  return undefined;
 }
 
-/** Whether a scoped Vercel API request was denied. */
+export function classifyVercelApiFailure(failure: VercelCaptureFailure): VercelApiFailureKind {
+  if (failure.errno === "ENOENT" || failure.errno === "ABORT_ERR") return "failed";
+  if (failure.code === null && /timed out/i.test(failure.message)) return "retryable";
+  const error = apiErrorFromStdout(failure.stdout);
+  const text = `${error?.message ?? ""}\n${failure.stderr}`.toLowerCase();
+  const structured = classifyApiCode(String(error?.code ?? "").toLowerCase());
+  if (structured !== undefined) return structured;
+  const diagnostic =
+    /\b(?:http(?:\/\d(?:\.\d)?)?|status(?: code)?)[: ]+([45]\d{2})\b|\(([45]\d{2})\)|^[\t ]*(?:error:[\t ]*)?([45]\d{2}|[a-z]+(?:_[a-z]+)+)(?=[\s:]|[.!]?(?:$|\s))/gm;
+  for (const [, status, parenthesized, leading] of text.matchAll(diagnostic)) {
+    const kind = classifyApiCode(status ?? parenthesized ?? leading ?? "");
+    if (kind !== undefined) return kind;
+  }
+  if (text.includes("not found")) return "not-found";
+  if (/(?:^|[\s(])(?:forbidden|sso|saml|not authorized)(?=[\s:)]|[.!]?(?:$|\s))/.test(text)) {
+    return "forbidden";
+  }
+  if (
+    /\b(?:too many requests|rate limit|timed out)\b|(?:^|[\s[(])(?:etimedout|econnreset|eai_again|enotfound)(?=[\s:\])]|$)/.test(
+      text,
+    )
+  ) {
+    return "retryable";
+  }
+  return "failed";
+}
+
+export function isNotFoundApiFailure(failure: VercelCaptureFailure): boolean {
+  return classifyVercelApiFailure(failure) === "not-found";
+}
+
 export function isForbiddenApiFailure(failure: VercelCaptureFailure): boolean {
-  return /(^|\W)(403|forbidden|not_authorized|team_unauthorized|sso|saml)(\W|$)|not authorized/.test(
-    apiFailureText(failure),
-  );
+  return classifyVercelApiFailure(failure) === "forbidden";
 }

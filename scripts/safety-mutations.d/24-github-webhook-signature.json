@@ -1,0 +1,9 @@
+{
+  "id": "24-github-webhook-signature",
+  "invariant": "GitHub inbound webhook verification rejects requests whose X-Hub-Signature-256 HMAC does not match the body.",
+  "file": "packages/eve/src/channels/github/verify.ts",
+  "find": "if (!constantTimeCompare(expected, signatureHeader)) {",
+  "replace": "if (false && !constantTimeCompare(expected, signatureHeader)) {",
+  "test": "src/channels/github/verify.test.ts",
+  "filter": "rejects an invalid signature"
+}

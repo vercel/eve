@@ -1,0 +1,12 @@
+virtualStoreType: project
+
+permissions:
+  better-sqlite3:
+    build: true
+minimumReleaseAgeExclude:
+  - "@ai-sdk/*"
+  - "@vercel/*"
+  - "@workflow/*"
+  - ai
+  - eve
+  - workflow

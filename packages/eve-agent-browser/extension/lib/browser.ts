@@ -12,31 +12,48 @@ export interface BrowserToolContext {
 export const SELECTOR_HINT =
   'Element selector: a ref from the snapshot tool like "@e12" (most reliable), a CSS selector like "#login .submit", "text=Sign in", or "xpath=//button[1]".';
 
-/**
- * Upper bound on acquiring the sandbox session and on a single command run.
- * The sandbox layer can occasionally wedge while (re)opening a session; an
- * unbounded await leaves the whole turn stuck on a running tool forever.
- * Generous enough for a cold template-backed session create.
- */
 const SANDBOX_DEADLINE_MS = 180_000;
 
-async function withDeadline<T>(work: PromiseLike<T>, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+async function withDeadline<T>(
+  work: (signal: AbortSignal) => PromiseLike<T>,
+  label: string,
+  abortSignal?: AbortSignal,
+): Promise<T> {
+  const deadline = AbortSignal.timeout(SANDBOX_DEADLINE_MS);
+  const signal = abortSignal ? AbortSignal.any([abortSignal, deadline]) : deadline;
+  const timeoutError = (): Error =>
+    new Error(
+      `${label} did not respond within ${SANDBOX_DEADLINE_MS / 1000}s. The browser sandbox may be starting up or unavailable — try again shortly.`,
+    );
+  let settled: Promise<T>;
   try {
-    return await Promise.race([
-      work,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          reject(
-            new Error(
-              `${label} did not respond within ${SANDBOX_DEADLINE_MS / 1000}s. The browser sandbox may be starting up or unavailable — try again shortly.`,
-            ),
-          );
-        }, SANDBOX_DEADLINE_MS);
-      }),
-    ]);
+    settled = Promise.resolve(work(signal));
+  } catch (error) {
+    if (deadline.aborted) throw timeoutError();
+    throw error;
+  }
+  void settled.catch(() => undefined);
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => {
+      reject(deadline.aborted ? timeoutError() : signal.reason);
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  void aborted.catch(() => undefined);
+  try {
+    return await Promise.race([settled, aborted]);
+  } catch (error) {
+    if (deadline.aborted) throw timeoutError();
+    throw error;
   } finally {
-    clearTimeout(timer);
+    if (onAbort !== undefined) {
+      signal.removeEventListener("abort", onAbort);
+    }
   }
 }
 
@@ -58,13 +75,6 @@ interface McpCallResult {
   };
 }
 
-/**
- * Run one agent-browser MCP tool in the eve sandbox with `agent-browser mcp
- * call` and return its `data`, retaining `_boundary` when boundaries are enabled. Each call is its
- * own process, so nothing outlives the tool call; browser state lives in the
- * session daemon. Throws when the sandbox is unavailable, the installed CLI
- * does not match this package, or the tool reports an error.
- */
 export async function runMcpTool(
   ctx: BrowserToolContext,
   tool: string,
@@ -83,8 +93,9 @@ export async function runMcpTool(
     quoteShellArg(JSON.stringify(args)),
   ].join(" ");
   const raw = await withDeadline(
-    sandbox.run({ signal: ctx.abortSignal, command }),
+    (signal) => sandbox.run({ signal, command }),
     "The browser command",
+    ctx.abortSignal,
   );
 
   let result: McpCallResult;
@@ -124,7 +135,6 @@ export async function runMcpTool(
   return { ...output, _boundary: boundary };
 }
 
-/** The catalog this package ships describes one agent-browser minor; another minor may take different arguments. */
 function assertMatchingVersion(installed: string | undefined): void {
   if (installed !== undefined && !matchesPackageMinor(installed)) {
     throw versionMismatchError(installed);
@@ -142,7 +152,6 @@ function matchesPackageMinor(version: string): boolean {
   return minor(version) === minor(AGENT_BROWSER_SANDBOX_VERSION);
 }
 
-/** Server-level settings that MCP tool arguments cannot carry. */
 function configEnv(): string[] {
   const config = extension.config;
   const env: string[] = [];
@@ -155,7 +164,7 @@ function configEnv(): string[] {
 }
 
 async function requireSandbox(ctx: BrowserToolContext): Promise<EveSandboxSession> {
-  const sandbox = await withDeadline(ctx.getSandbox(), "The sandbox session");
+  const sandbox = await withDeadline(() => ctx.getSandbox(), "The sandbox session");
   if (sandbox === null || sandbox === undefined) {
     throw new Error(
       "The browser tools require an eve sandbox. Configure agent/sandbox.ts in the consuming agent.",
@@ -168,7 +177,6 @@ async function ensureInstalled(
   sandbox: EveSandboxSession,
   abortSignal?: AbortSignal,
 ): Promise<void> {
-  // eve sandbox sessions have no stable identity to cache by, so probe on every call.
   if (extension.config.autoInstall) {
     await installIfMissingOrStale(sandbox, abortSignal);
   }
@@ -183,19 +191,20 @@ async function installIfMissingOrStale(
   if (installed !== undefined && matchesPackageMinor(installed)) {
     return;
   }
-  // Reinstalling a custom spec or binary would repeat on every call, so report the mismatch instead.
   const userOwned = config.installSpec !== undefined || config.binary !== "agent-browser";
   if (installed !== undefined && userOwned) {
     throw versionMismatchError(installed);
   }
   await withDeadline(
-    installAgentBrowser(sandbox, {
-      abortSignal,
-      installBrowser: config.installBrowser,
-      installSpec: config.installSpec,
-      installSystemDependencies: config.installSystemDependencies,
-    }),
+    (signal) =>
+      installAgentBrowser(sandbox, {
+        abortSignal: signal,
+        installBrowser: config.installBrowser,
+        installSpec: config.installSpec,
+        installSystemDependencies: config.installSystemDependencies,
+      }),
     "Installing agent-browser",
+    abortSignal,
   );
   const reinstalled = await probeVersion(sandbox, abortSignal);
   if (reinstalled === undefined || !matchesPackageMinor(reinstalled)) {
@@ -203,17 +212,18 @@ async function installIfMissingOrStale(
   }
 }
 
-/** The installed CLI version, or undefined when the binary is missing. */
 async function probeVersion(
   sandbox: EveSandboxSession,
   abortSignal?: AbortSignal,
 ): Promise<string | undefined> {
   const probe = await withDeadline(
-    sandbox.run({
-      signal: abortSignal,
-      command: `${quoteShellArg(extension.config.binary)} --version 2>/dev/null`,
-    }),
+    (signal) =>
+      sandbox.run({
+        signal,
+        command: `${quoteShellArg(extension.config.binary)} --version 2>/dev/null`,
+      }),
     "The browser install probe",
+    abortSignal,
   );
   if ((probe.exitCode ?? 0) !== 0) {
     return undefined;

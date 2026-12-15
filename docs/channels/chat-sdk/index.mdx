@@ -110,20 +110,21 @@ Without per-person `auth`, the thread gets a notice to continue in a direct mess
 
 ## Start conversations proactively
 
-Send to the channel from a [schedule](/docs/schedules#handler-form-run) or [another channel](/docs/channels/custom#cross-channel-hand-off). Target a serialized Chat SDK thread, or `{ adapterName, threadId }`:
+Send to the channel from a [schedule](/docs/schedules#handler-form-run) or [another channel](/docs/channels/custom#cross-channel-hand-off). Target a serialized Chat SDK thread, or `{ adapterName, threadId }` with a thread ID formatted for that adapter. Each adapter validates its own thread ID format. For `@resend/chat-sdk-adapter`, initialize `bot` and call `openDM()` to build a valid three-part ID:
 
 ```ts title="agent/schedules/weekly-digest.ts"
 import { defineSchedule } from "eve/schedules";
-import { channel } from "../channels/resend";
+import { bot, channel } from "../channels/resend";
 
 export default defineSchedule({
   cron: "0 9 * * 1",
   async run({ to, waitUntil }) {
+    await bot.initialize();
+    const threadId = await bot.getAdapter("resend").openDM("user@example.com");
     waitUntil(
-      to(channel, { adapterName: "resend", threadId: "resend:user@example.com" }).send(
-        "Your weekly digest is ready.",
-        { auth: null },
-      ),
+      to(channel, { adapterName: "resend", threadId }).send("Your weekly digest is ready.", {
+        auth: null,
+      }),
     );
   },
 });
@@ -131,7 +132,7 @@ export default defineSchedule({
 
 ## Forward attachments
 
-Convert a message with `messageContentOf` to send its attachments along with the text. eve downloads each file with the adapter's credentials when the turn runs:
+Convert a message with `messageContentOf` to send its attachments along with the text:
 
 ```ts
 import { messageContentOf } from "eve/channels/chat-sdk";
@@ -140,6 +141,10 @@ bot.onNewMention(async (thread, message) => {
   await send(messageContentOf(message), { thread });
 });
 ```
+
+eve downloads an attachment when the turn runs only if the adapter provides `fetchData` with `rehydrateAttachment`, or a public `https:` `url`. Any other attachment reaches the agent as a short text note instead of a file part.
+
+`@resend/chat-sdk-adapter` maps received attachments to metadata without `fetchData` or `url`. With that adapter, `messageContentOf` returns a text note (`Attachment <name> was not retrieved: the platform did not provide a download for it.`) instead of a file part. To forward Resend attachment files, fetch their signed `download_url` values for `message.id` from [Resend's received email attachments API](https://resend.com/docs/api-reference/emails/list-received-email-attachments). Pass each as a `{ type: "file", data: new URL(download_url), mediaType, filename }` part to `send`; see [Attachments](/docs/channels/chat-sdk/reference#attachments) and [File uploads](/docs/channels/custom#file-uploads).
 
 ## Reference
 

@@ -1,7 +1,3 @@
-// End-to-end check against a real desktop in this machine, the same code path a
-// tool takes inside an eve sandbox. Opt in with AGENT_DESKTOP_LIVE=1 on an
-// Ubuntu 24.04+ host with passwordless sudo; it installs packages, as a
-// sandbox environment's prepare would.
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -27,12 +23,24 @@ test(
     });
     const ctx = { session: { id: "live-desktop" }, getSandbox: async () => sandbox };
 
-    const launched = await tools.launch.execute({ app: "gnome-calculator", activate: true }, ctx);
+    let launched;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        launched = await tools.launch.execute({ app: "gnome-calculator" }, ctx);
+        break;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (attempt >= 3 || !message.includes("focus could not be read")) throw error;
+        await tools.wait.execute({ condition: "time", ms: 1_000 }, ctx);
+      }
+    }
     assert.equal(launched.app, "gnome-calculator");
+    await tools.wait.execute(
+      { condition: "window", target: "Calculator", app: "gnome-calculator" },
+      ctx,
+    );
 
     const press = async (name) => {
-      // Button names differ across gnome-calculator versions ("7" on Ubuntu,
-      // "7 7" elsewhere), so match a name substring instead of an exact one.
       const found = await tools.find.execute(
         { app: "gnome-calculator", role: "button", name, first: true },
         ctx,

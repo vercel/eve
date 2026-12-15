@@ -6,7 +6,6 @@ import {
   type ConnectionSourceRef,
   type InstructionsSourceRef,
   type LocalSubagentSourceRef,
-  type ResolvedExtensionMount,
   type ScheduleSourceRef,
   type SkillSourceRef,
   sourceKindOf,
@@ -14,14 +13,16 @@ import {
 import { mountRefNamespace } from "#discover/extensions.js";
 import { stripLogicalPathExtension } from "#discover/filesystem.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
-import type {
-  AgentModuleCandidate,
-  AgentResourceCandidate,
-  AgentSourceCandidate,
-  AgentSourceLayer,
-  AgentSourceOwner,
+import {
+  canonicalSourceSlot,
+  extensionMountId,
+  isAgentModuleCandidate,
+  type AgentModuleCandidate,
+  type AgentResourceCandidate,
+  type AgentSourceCandidate,
+  type AgentSourceLayer,
+  type AgentSourceOwner,
 } from "#compiler/source-graph.js";
-import { canonicalSourceSlot, extensionMountId } from "#compiler/source-graph.js";
 
 export type ProjectedModuleSource =
   | {
@@ -79,6 +80,59 @@ export interface ProjectedAgentSources {
   readonly subagents: readonly ProjectedSubagentSource[];
 }
 
+export function projectResolvedExtensionMount(input: {
+  readonly candidates: AgentSourceCandidate[];
+  readonly externalDependencies: readonly string[];
+  readonly mount: AgentSourceManifest["resolvedExtensions"][number];
+  readonly nodeId: string;
+  readonly nodePath: string;
+  readonly resources: ProjectedResourceSource[];
+  readonly subagents: ProjectedSubagentSource[];
+}): void {
+  const { mount } = input;
+  const mountId = extensionMountId(input.nodePath, mount.namespace);
+  const scope = { namespace: mount.namespace, sourceRoot: mount.sourceRoot };
+  projectManifest({
+    candidates: input.candidates,
+    extensionScope: scope,
+    externalDependencies: [
+      ...new Set([...input.externalDependencies, ...mount.externalDependencies]),
+    ],
+    layer: "extension-package",
+    manifest: mount.manifest,
+    mountId,
+    namespace: mount.namespace,
+    nodeId: input.nodeId,
+    owner: {
+      kind: "extension",
+      mountId,
+      namespace: mount.namespace,
+      packageName: mount.packageName,
+    },
+    resources: input.resources,
+    sourceIdPrefix: `ext:${mount.namespace}:`,
+    subagents: input.subagents,
+    subagentsPath: posix.join(mountId, "subagents"),
+  });
+  if (mount.overrides !== undefined) {
+    projectManifest({
+      candidates: input.candidates,
+      extensionScope: scope,
+      externalDependencies: input.externalDependencies,
+      layer: "extension-override",
+      manifest: mount.overrides,
+      mountId,
+      namespace: mount.namespace,
+      nodeId: input.nodeId,
+      owner: { kind: "application" },
+      resources: input.resources,
+      sourceIdPrefix: `ext-override:${mount.namespace}:`,
+      subagents: input.subagents,
+      subagentsPath: posix.join(mountId, "subagents"),
+    });
+  }
+}
+
 export function projectAgentSources(input: {
   readonly externalDependencies: readonly string[];
   readonly extensionScope?: { readonly namespace: string; readonly sourceRoot: string };
@@ -89,95 +143,57 @@ export function projectAgentSources(input: {
   readonly owner?: AgentSourceOwner;
   readonly mountId?: string;
 }): ProjectedAgentSources {
-  const owner = input.owner ?? { kind: "application" as const };
   const candidates: AgentSourceCandidate[] = [];
   const resources: ProjectedResourceSource[] = [];
   const subagents: ProjectedSubagentSource[] = [];
 
   projectManifest({
-    externalDependencies: input.externalDependencies,
     candidates,
-    projection: createApplicationManifestSourceProjection(input.extensionScope),
-    layer: input.layer ?? "application",
-    manifest: input.manifest,
-    nodeId: input.nodeId,
-    subagentsPath: posix.join(input.nodePath, "subagents"),
-    owner,
-    mountId: input.mountId,
     declarationMountIds: new Map(
       input.manifest.extensions.map((source) => [
         source.sourceId,
         posix.join(input.nodePath, "extensions", mountRefNamespace(source.logicalPath)),
       ]),
     ),
+    extensionScope: input.extensionScope,
+    externalDependencies: input.externalDependencies,
+    layer: input.layer ?? "application",
+    manifest: input.manifest,
+    mountId: input.mountId,
+    nodeId: input.nodeId,
+    owner: input.owner ?? { kind: "application" },
     resources,
     subagents,
+    subagentsPath: posix.join(input.nodePath, "subagents"),
   });
 
-  for (const mount of [...input.manifest.resolvedExtensions].sort((left, right) =>
-    left.namespace.localeCompare(right.namespace),
+  for (const mount of [...input.manifest.resolvedExtensions].sort((a, b) =>
+    a.namespace.localeCompare(b.namespace),
   )) {
-    const mountId = extensionMountId(input.nodePath, mount.namespace);
-    const projection = createExtensionManifestSourceProjection(mount);
-    const extensionOwner: AgentSourceOwner = {
-      kind: "extension",
-      mountId,
-      namespace: mount.namespace,
-      packageName: mount.packageName,
-    };
-    projectManifest({
-      externalDependencies: mergeDependencies(
-        input.externalDependencies,
-        mount.externalDependencies,
-      ),
+    projectResolvedExtensionMount({
       candidates,
-      projection,
-      layer: "extension-package",
-      manifest: mount.manifest,
+      externalDependencies: input.externalDependencies,
+      mount,
       nodeId: input.nodeId,
-      subagentsPath: posix.join(mountId, "subagents"),
-      owner: extensionOwner,
-      mountId,
+      nodePath: input.nodePath,
       resources,
-      sourceIdPrefix: `ext:${mount.namespace}:`,
       subagents,
     });
-    if (mount.overrides !== undefined) {
-      projectManifest({
-        externalDependencies: input.externalDependencies,
-        candidates,
-        projection,
-        layer: "extension-override",
-        manifest: mount.overrides,
-        nodeId: input.nodeId,
-        subagentsPath: posix.join(mountId, "subagents"),
-        owner: { kind: "application" },
-        mountId,
-        resources,
-        sourceIdPrefix: `ext-override:${mount.namespace}:`,
-        subagents,
-      });
-    }
   }
 
   return { candidates, resources, subagents };
 }
 
-/**
- * Lists the application module files a compile may evaluate, across local
- * subagents, so they can be bundled as one shared graph. Extension mounts load
- * with their own scope and are left out.
- */
 export function listApplicationModulePaths(manifest: AgentSourceManifest): string[] {
   const sources: readonly { readonly logicalPath: string; readonly sourceKind: string }[] = [
     ...(manifest.configModule === undefined ? [] : [manifest.configModule]),
     ...manifest.sources,
   ];
   return [
-    ...sources.flatMap((source) =>
-      source.sourceKind === "module" ? [join(manifest.agentRoot, source.logicalPath)] : [],
+    ...sources.flatMap((s) =>
+      s.sourceKind === "module" ? [join(manifest.agentRoot, s.logicalPath)] : [],
     ),
-    ...manifest.subagents.flatMap((subagent) => listApplicationModulePaths(subagent.manifest)),
+    ...manifest.subagents.flatMap((sub) => listApplicationModulePaths(sub.manifest)),
   ];
 }
 
@@ -185,140 +201,106 @@ export function projectSelectedSources(input: {
   readonly candidates: Iterable<AgentSourceCandidate>;
   readonly resources: readonly ProjectedResourceSource[];
 }): readonly ProjectedSource[] {
-  const resourcesBySourceId = new Map(
-    input.resources.map((entry) => [entry.candidate.sourceId, entry]),
-  );
+  const byId = new Map(input.resources.map((entry) => [entry.candidate.sourceId, entry]));
   const projected: ProjectedSource[] = [];
   for (const candidate of input.candidates) {
-    if (!isModuleCandidate(candidate)) {
-      const resource = resourcesBySourceId.get(candidate.sourceId);
+    if (!isAgentModuleCandidate(candidate)) {
+      const resource = byId.get(candidate.sourceId);
       if (resource !== undefined) projected.push(resource);
-    } else {
-      projected.push(projectModuleCandidate(candidate));
+      continue;
     }
+    const source: ModuleSourceRef = {
+      exportName: candidate.exportName,
+      logicalPath: candidate.logicalPath,
+      sourceId: candidate.sourceId,
+      sourceKind: "module",
+    };
+    const slot = canonicalSourceSlot(candidate.logicalPath);
+    if (slot.startsWith("connections/")) {
+      const stripped = stripLogicalPathExtension(candidate.logicalPath).replace(
+        /^connections\//,
+        "",
+      );
+      const connectionName = stripped.endsWith("/connection")
+        ? stripped.slice(0, -"/connection".length)
+        : stripped;
+      projected.push({ candidate, kind: "connection", source: { ...source, connectionName } });
+      continue;
+    }
+    const root = slot.split("/", 1)[0]!;
+    const kind =
+      root === "agent" ? "config" : root === "extensions" ? "extension" : sourceKindOf(slot);
+    if (kind === undefined || kind === "connection") {
+      throw new Error(`Agent module source slot "${candidate.logicalPath}" is not compiled yet.`);
+    }
+    projected.push({ candidate, kind, source });
   }
   return projected;
-}
-
-function createFilesystemModuleCandidate(input: {
-  readonly externalDependencies: readonly string[];
-  readonly extensionScope?: { readonly namespace: string; readonly sourceRoot: string };
-  readonly layer: AgentSourceLayer;
-  readonly logicalPath: string;
-  readonly nodeId: string;
-  readonly owner: AgentSourceOwner;
-  readonly mountId?: string;
-  readonly source: ModuleSourceRef;
-  readonly sourceId?: string;
-  readonly sourceRoot: string;
-}): AgentModuleCandidate {
-  const backing = {
-    externalDependencies: [...input.externalDependencies],
-    ...(input.owner.kind === "extension" && input.extensionScope !== undefined
-      ? { extensionScope: input.extensionScope }
-      : {}),
-    kind: "filesystem" as const,
-    mountId: input.mountId,
-    sourcePath: join(input.sourceRoot, input.source.logicalPath),
-  };
-  return {
-    backing,
-    exportName: input.source.exportName,
-    form: "direct",
-    layer: input.layer,
-    logicalPath: input.logicalPath,
-    nodeId: input.nodeId,
-    owner: input.owner,
-    sourceId: input.sourceId ?? input.source.sourceId,
-  };
-}
-
-interface ManifestSourceProjection {
-  readonly extensionScope?: { readonly namespace: string; readonly sourceRoot: string };
-  readonly logicalPath: (logicalPath: string) => string;
-  readonly name: (name: string) => string;
-}
-
-function createApplicationManifestSourceProjection(extensionScope?: {
-  readonly namespace: string;
-  readonly sourceRoot: string;
-}): ManifestSourceProjection {
-  const projection: {
-    extensionScope?: { readonly namespace: string; readonly sourceRoot: string };
-    logicalPath: (logicalPath: string) => string;
-    name: (name: string) => string;
-  } = {
-    logicalPath: (logicalPath) => logicalPath,
-    name: (name) => name,
-  };
-  if (extensionScope !== undefined) {
-    projection.extensionScope = extensionScope;
-  }
-  return projection;
-}
-
-function createExtensionManifestSourceProjection(
-  extension: ResolvedExtensionMount,
-): ManifestSourceProjection {
-  const { namespace, sourceRoot } = extension;
-  return {
-    extensionScope: { namespace, sourceRoot },
-    logicalPath: (logicalPath) => qualifyExtensionContributionLogicalPath(logicalPath, namespace),
-    name: (name) => `${namespace}__${name}`,
-  };
 }
 
 function projectManifest(input: {
   readonly candidates: AgentSourceCandidate[];
   readonly declarationMountIds?: ReadonlyMap<string, string>;
+  readonly extensionScope?: { readonly namespace: string; readonly sourceRoot: string };
   readonly externalDependencies: readonly string[];
-  readonly projection: ManifestSourceProjection;
   readonly layer: AgentSourceLayer;
   readonly manifest: AgentSourceManifest;
-  readonly nodeId: string;
-  readonly subagentsPath: string;
-  readonly owner: AgentSourceOwner;
   readonly mountId?: string;
+  readonly namespace?: string;
+  readonly nodeId: string;
+  readonly owner: AgentSourceOwner;
   readonly resources: ProjectedResourceSource[];
   readonly sourceIdPrefix?: string;
   readonly subagents: ProjectedSubagentSource[];
+  readonly subagentsPath: string;
 }): void {
-  const { projection } = input;
-  const sourceId = (id: string) => `${input.sourceIdPrefix ?? ""}${id}`;
+  const toPath = (p: string) =>
+    input.namespace === undefined ? p : qualifyExtensionContributionLogicalPath(p, input.namespace);
+  const toName = (n: string) => (input.namespace === undefined ? n : `${input.namespace}__${n}`);
+  const toId = (id: string) => `${input.sourceIdPrefix ?? ""}${id}`;
+
   const pushModule = (
     source: ModuleSourceRef,
-    logicalPathOverride?: string,
+    logicalOverride?: string,
     mountId = input.mountId,
   ) => {
-    const logicalPath = projection.logicalPath(logicalPathOverride ?? source.logicalPath);
-    const candidate = createFilesystemModuleCandidate({
-      externalDependencies: input.externalDependencies,
-      ...(projection.extensionScope === undefined
-        ? {}
-        : { extensionScope: projection.extensionScope }),
+    const baseBacking = {
+      externalDependencies: [...input.externalDependencies],
+      kind: "filesystem" as const,
+      mountId,
+      sourcePath: join(input.manifest.agentRoot, source.logicalPath),
+    };
+    const backing =
+      input.owner.kind === "extension" && input.extensionScope !== undefined
+        ? { ...baseBacking, extensionScope: input.extensionScope }
+        : baseBacking;
+    input.candidates.push({
+      backing,
+      exportName: source.exportName,
+      form: "direct",
       layer: input.layer,
-      logicalPath,
+      logicalPath: toPath(logicalOverride ?? source.logicalPath),
       nodeId: input.nodeId,
       owner: input.owner,
-      mountId,
-      source,
-      sourceId: sourceId(source.sourceId),
-      sourceRoot: input.manifest.agentRoot,
+      sourceId: toId(source.sourceId),
     });
-    input.candidates.push(candidate);
   };
+
   const pushResource = (source: Exclude<AgentSourceRef, ModuleSourceRef>) => {
-    const logicalPath = projection.logicalPath(source.logicalPath);
-    const projected = {
-      ...source,
-      ...(source.sourceKind === "skill-package"
+    const logicalPath = toPath(source.logicalPath);
+    const projected =
+      source.sourceKind === "skill-package"
         ? {
-            name: projection.name(source.name),
+            ...source,
+            name: toName(source.name),
+            logicalPath,
+            sourceId: toId(source.sourceId),
           }
-        : {}),
-      logicalPath,
-      sourceId: sourceId(source.sourceId),
-    };
+        : {
+            ...source,
+            logicalPath,
+            sourceId: toId(source.sourceId),
+          };
     const candidate: AgentResourceCandidate = {
       backing: {
         kind: "resource",
@@ -343,17 +325,14 @@ function projectManifest(input: {
   };
 
   if (input.manifest.configModule !== undefined) {
-    const logicalPath = input.manifest.configModule.logicalPath;
+    const lp = input.manifest.configModule.logicalPath;
     pushModule(
       input.manifest.configModule,
-      canonicalSourceSlot(logicalPath) === "agent" ? undefined : "agent.ts",
+      canonicalSourceSlot(lp) === "agent" ? undefined : "agent.ts",
     );
   }
-  const resolvedNamespaces = new Set(
-    input.manifest.resolvedExtensions.map((mount) => mount.namespace),
-  );
+  const resolvedNamespaces = new Set(input.manifest.resolvedExtensions.map((m) => m.namespace));
   for (const source of input.manifest.extensions) {
-    // An unresolved mount already failed discovery; binding its declaration would mask that error.
     if (!resolvedNamespaces.has(mountRefNamespace(source.logicalPath))) continue;
     pushModule(source, undefined, input.declarationMountIds?.get(source.sourceId));
   }
@@ -362,8 +341,8 @@ function projectManifest(input: {
     else pushResource(source);
   }
   for (const source of input.manifest.subagents) {
-    const name = projection.name(source.subagentId);
-    const logicalPath = projection.logicalPath(source.logicalPath);
+    const name = toName(source.subagentId);
+    const logicalPath = toPath(source.logicalPath);
     if (name === "agent") {
       throw new Error(
         `Subagent "${logicalPath}" uses the reserved name "agent". Rename its path; eve reserves "agent" for the built-in root-copy target.`,
@@ -372,7 +351,7 @@ function projectManifest(input: {
     const projectedSource = {
       ...source,
       logicalPath,
-      sourceId: sourceId(source.sourceId),
+      sourceId: toId(source.sourceId),
       subagentId: name,
     };
     const candidate: AgentResourceCandidate = {
@@ -387,43 +366,13 @@ function projectManifest(input: {
     input.candidates.push(candidate);
     input.subagents.push({
       candidate,
+      ...(input.extensionScope !== undefined && { extensionScope: input.extensionScope }),
       mountId: input.mountId,
       nodePath: posix.join(input.subagentsPath, source.subagentId),
-      ...(projection.extensionScope === undefined
-        ? {}
-        : { extensionScope: projection.extensionScope }),
       owner: input.owner,
       source: projectedSource,
     });
   }
-}
-
-function projectModuleCandidate(candidate: AgentModuleCandidate): ProjectedModuleSource {
-  const source: ModuleSourceRef = {
-    exportName: candidate.exportName,
-    logicalPath: candidate.logicalPath,
-    sourceId: candidate.sourceId,
-    sourceKind: "module",
-  };
-  const slot = canonicalSourceSlot(candidate.logicalPath);
-  if (slot.startsWith("connections/")) {
-    return {
-      candidate,
-      kind: "connection",
-      source: { ...source, connectionName: deriveConnectionName(candidate.logicalPath) },
-    };
-  }
-  const root = slot.split("/", 1)[0]!;
-  const kind =
-    root === "agent" ? "config" : root === "extensions" ? "extension" : sourceKindOf(slot);
-  if (kind === undefined || kind === "connection") {
-    throw new Error(`Agent module source slot "${candidate.logicalPath}" is not compiled yet.`);
-  }
-  return { candidate, kind, source };
-}
-
-function isModuleCandidate(candidate: AgentSourceCandidate): candidate is AgentModuleCandidate {
-  return candidate.backing.kind !== "resource";
 }
 
 const EXTENSION_CONTRIBUTION_ROOTS = new Set([
@@ -449,20 +398,9 @@ export function qualifyExtensionContributionLogicalPath(
     }
     throw new Error(`Extension source slot "${logicalPath}" cannot be namespace-scoped.`);
   }
-
-  const root = parts[0]!;
-  if (!EXTENSION_CONTRIBUTION_ROOTS.has(root)) {
+  if (!EXTENSION_CONTRIBUTION_ROOTS.has(parts[0]!)) {
     throw new Error(`Extension source slot "${logicalPath}" cannot be namespace-scoped.`);
   }
   parts[1] = `${namespace}__${parts[1]}`;
   return parts.join("/");
-}
-
-function deriveConnectionName(logicalPath: string): string {
-  const stripped = stripLogicalPathExtension(logicalPath).replace(/^connections\//, "");
-  return stripped.endsWith("/connection") ? stripped.slice(0, -"/connection".length) : stripped;
-}
-
-function mergeDependencies(...lists: readonly (readonly string[])[]): readonly string[] {
-  return [...new Set(lists.flat())];
 }

@@ -1,36 +1,35 @@
-/**
- * Runtime-tier context keys whose codecs call back into the runtime to
- * materialize their values. Leaf keys (no codec) live in `#context/keys.ts`.
- */
-
 import type { ChannelAdapter } from "#channel/adapter.js";
 import { getAdapterKind } from "#channel/adapter.js";
 import { ContextKey } from "#context/key.js";
-import { BUNDLE_CONTEXT_KEY_NAME, CHANNEL_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { CHANNEL_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import { deserializeRuntimeAdapter } from "#runtime/channels/registry.js";
 import {
-  type DurableCompiledArtifactsSource,
-  resolveDurableCompiledArtifactsSource,
-  serializeDurableCompiledArtifactsSource,
-} from "#runtime/durable-compiled-artifacts-source.js";
+  type CompiledBundle,
+  compiledBundleOf,
+  readAgentReference,
+  requireCompiledBundle,
+  SessionAgentKey,
+  writeAgentReference,
+} from "#runtime/sessions/session-agent-key.js";
 import {
-  type CompiledRuntimeAgentBundle,
-  getCompiledRuntimeAgentBundle,
-} from "#runtime/sessions/compiled-agent-cache.js";
+  resolveHeldSessionAgent,
+  type SessionAgent,
+  type SessionAgentReference,
+} from "#runtime/sessions/session-agent.js";
 
-/** Wire format for a serialized channel adapter. */
 interface SerializedAdapter {
   readonly kind: string;
   readonly state: Record<string, unknown>;
 }
 
-/** Compiled bundle on the durable context — re-exported under a stable name. */
-export type CompiledBundle = CompiledRuntimeAgentBundle;
-
-interface SerializedBundle {
-  readonly nodeId?: string;
-  readonly source: DurableCompiledArtifactsSource;
-}
+export {
+  type CompiledBundle,
+  compiledBundleOf,
+  readAgentReference,
+  requireCompiledBundle,
+  SessionAgentKey,
+  writeAgentReference,
+};
 
 export const ChannelKey = new ContextKey<ChannelAdapter>(CHANNEL_CONTEXT_KEY_NAME, {
   codec: {
@@ -41,31 +40,28 @@ export const ChannelKey = new ContextKey<ChannelAdapter>(CHANNEL_CONTEXT_KEY_NAM
       };
     },
     deserialize(data, ctx): ChannelAdapter {
-      const bundle = ctx.get(BundleKey);
-
-      if (bundle === undefined) {
+      const agent = ctx.get(SessionAgentKey);
+      if (agent === undefined) {
         throw new Error(
-          'Cannot deserialize "eve.channel" before "eve.bundle". The runtime bundle must be present in context.',
+          'Cannot deserialize "eve.channel" before the session\'s agent: it must be present in context.',
         );
       }
-
-      return deserializeRuntimeAdapter(bundle.adapterRegistry, data);
+      return deserializeRuntimeAdapter(agent.adapters, data);
     },
   },
 });
 
-export const BundleKey = new ContextKey<CompiledBundle>(BUNDLE_CONTEXT_KEY_NAME, {
-  codec: {
-    serialize: (bundle): SerializedBundle => ({
-      nodeId: bundle.nodeId,
-      source: serializeDurableCompiledArtifactsSource(bundle.compiledArtifactsSource),
-    }),
-    deserialize: (data) => {
-      const { source, nodeId } = data as SerializedBundle;
-      return getCompiledRuntimeAgentBundle({
-        compiledArtifactsSource: resolveDurableCompiledArtifactsSource(source),
-        nodeId,
+export async function resolveSessionAgent(reference: SessionAgentReference): Promise<SessionAgent> {
+  switch (reference.kind) {
+    case "bundle": {
+      const { loadCompiledSessionAgent } =
+        await import("#runtime/sessions/compiled-session-agent.js");
+      return await loadCompiledSessionAgent({
+        compiledArtifactsSource: reference.source,
+        nodeId: reference.nodeId,
       });
-    },
-  },
-});
+    }
+    case "runtime":
+      return resolveHeldSessionAgent(reference.id);
+  }
+}

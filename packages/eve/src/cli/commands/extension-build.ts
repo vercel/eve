@@ -1,7 +1,7 @@
 import pc from "#compiled/picocolors/index.js";
 
 import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,
@@ -15,10 +15,6 @@ export interface ExtensionBuildCliLogger {
 
 const buildLog = createLogger("extension-build");
 
-/**
- * Builds the current package as an eve extension. Requires
- * `package.json#eve.extension` declaring distinct source and dist roots.
- */
 export async function runExtensionBuildCommand(
   logger: ExtensionBuildCliLogger,
   appRoot: string,

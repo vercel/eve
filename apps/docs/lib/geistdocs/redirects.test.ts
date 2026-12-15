@@ -1,5 +1,6 @@
 import { unstable_getResponseFromNextConfig } from "next/experimental/testing/server";
 import { describe, expect, it } from "vitest";
+import { dataAgentTemplateUrl } from "../templates/links";
 import {
   createDocsRedirects,
   createIntegrationRedirects,
@@ -120,6 +121,15 @@ describe("docsRedirects", () => {
     ["/docs/reference/project-layout", "/docs/getting-started"],
     ["/docs/reference/project-layout.md", "/docs/getting-started.md"],
     ["/docs/dynamic-capabilities", "/docs/guides/dynamic-capabilities"],
+    ["/docs/patterns/dynamic-scheduling", "/docs/dynamic-schedules"],
+    ["/docs/patterns/dynamic-scheduling.md", "/docs/dynamic-schedules.md"],
+    ["/docs/patterns/dynamic-scheduling.mdx", "/docs/dynamic-schedules.mdx"],
+    ["/en/docs/patterns/dynamic-scheduling", "/docs/dynamic-schedules"],
+    ["/en/docs/patterns/dynamic-scheduling.md", "/docs/dynamic-schedules.md"],
+    ["/en/docs/patterns/dynamic-scheduling.mdx", "/docs/dynamic-schedules.mdx"],
+    ["/docs/experimental/dynamic-schedules", "/docs/dynamic-schedules"],
+    ["/docs/experimental/dynamic-schedules.md", "/docs/dynamic-schedules.md"],
+    ["/en/docs/experimental/dynamic-schedules.mdx", "/docs/dynamic-schedules.mdx"],
     ["/docs/guides/state", "/docs/concepts/state"],
     ["/docs/dynamic-workflows", "/docs/concepts/built-in-tools"],
     ["/docs/guides/dynamic-workflows", "/docs/concepts/built-in-tools"],
@@ -238,6 +248,21 @@ describe("compatibilityRedirects", () => {
         expect(response.headers.get("location")).toBe(
           `https://vercel.com/templates/eve/${destination}`,
         );
+      }
+    }
+  });
+
+  it("redirects the data agent template to its source", async () => {
+    for (const prefix of ["", "/en"]) {
+      for (const extension of ["", ".md", ".mdx"]) {
+        const response = await unstable_getResponseFromNextConfig({
+          url: `https://eve.dev${prefix}/templates/eve-data-agent-template${extension}`,
+          nextConfig: {
+            redirects: async () => [...compatibilityRedirects, ...defaultLanguageRedirects],
+          },
+        });
+        expect(response.status).toBe(307);
+        expect(response.headers.get("location")).toBe(dataAgentTemplateUrl);
       }
     }
   });

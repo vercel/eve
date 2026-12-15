@@ -1,0 +1,9 @@
+{
+  "id": "34-schedule-principal-isolation",
+  "invariant": "Dynamic schedules isolate callers by principal when no custom scope resolver is supplied.",
+  "file": "packages/eve/src/schedules/runtime/collection-client.ts",
+  "find": "      definition.scope === undefined\n        ? byPrincipal(context)",
+  "replace": "      definition.scope === undefined\n        ? \"shared\"",
+  "test": "src/schedules/runtime/collection-client.test.ts",
+  "filter": "caller isolation and scope \\(scheduled: false\\)"
+}

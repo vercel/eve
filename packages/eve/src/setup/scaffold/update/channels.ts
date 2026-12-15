@@ -4,9 +4,9 @@ import { basename, join, resolve } from "node:path";
 import { appendEnv } from "../../append-env.js";
 
 import type { PackageManagerKind } from "../../package-manager.js";
-import { pinnedNodeEngineMajor, type NodeEngineOverride } from "../../node-engine.js";
+import { pinnedNodeEngineMajor } from "../../node-engine.js";
 import { pathExists, writeTextFile } from "../files.js";
-import { DEFAULT_CONNECT_PACKAGE_VERSION, resolveVersionToken } from "../version-tokens.js";
+import { resolveConnectPackageVersion, resolveVersionToken } from "../version-tokens.js";
 import {
   applyPackageManagerWorkspaceConfiguration,
   isPackageManagerWorkspaceMember,
@@ -38,18 +38,8 @@ const CONNECT_PACKAGE_NAME = "@vercel/connect";
 const NEXT_PACKAGE_NAME = "next";
 const PACKAGE_DEPENDENCY_FIELDS = ["dependencies", "devDependencies"] as const;
 const WEB_CHANNEL_PATH = "agent/channels/eve.ts";
-const WEB_NEXT_CONFIG_PATH = "next.config.ts";
 const WEB_VERCEL_JSON_PATH = "vercel.json";
 const WEB_VERCEL_JSON_SCHEMA = "https://openapi.vercel.sh/vercel.json";
-const SUPPORTED_NEXT_CONFIG_PATHS = [
-  "next.config.js",
-  "next.config.mjs",
-  WEB_NEXT_CONFIG_PATH,
-  "next.config.mts",
-] as const;
-const WEB_COMPETING_NEXT_CONFIG_PATHS = SUPPORTED_NEXT_CONFIG_PATHS.filter(
-  (path) => path !== WEB_NEXT_CONFIG_PATH,
-);
 
 declare const slackConnectorSlugBrand: unique symbol;
 
@@ -91,8 +81,6 @@ interface WebChannelWrittenResult {
   action: "created" | "overwritten";
   filesWritten: string[];
   filesOverwritten?: string[];
-  competingNextConfigFiles?: string[];
-  nodeEngineOverride?: NodeEngineOverride;
   filesSkipped: string[];
   packageJsonUpdated: PackageJsonMutation[];
 }
@@ -117,10 +105,6 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/**
- * Read and parse a project's `package.json` into a plain object, or `undefined`
- * when it is missing or does not parse to a JSON object.
- */
 async function readPackageJsonObject(
   packageJsonPath: string,
 ): Promise<Record<string, unknown> | undefined> {
@@ -162,10 +146,6 @@ async function hasPackageDependency(
   return parsed !== undefined && packageJsonHasDependency(parsed, dependencyName);
 }
 
-/**
- * Host-framework dependency → the Vercel Framework Preset slug it must deploy
- * under (so the framework owns the top-level build and eve runs as a sibling).
- */
 const VERCEL_HOST_FRAMEWORK_PRESETS: Readonly<Record<string, string>> = {
   "@sveltejs/kit": "sveltekit",
   "@tanstack/react-start": "tanstack-start",
@@ -177,7 +157,6 @@ const VERCEL_HOST_FRAMEWORK_PRESETS: Readonly<Record<string, string>> = {
   "nuxt-nightly": "nuxtjs",
 };
 
-/** The Vercel Framework Preset slug for the host framework a project declares. */
 export async function resolveVercelHostFrameworkPreset(
   projectRoot: string,
 ): Promise<string | undefined> {
@@ -192,19 +171,6 @@ export async function resolveVercelHostFrameworkPreset(
   return undefined;
 }
 
-/** Whether the root app declares a Vercel framework that owns its top-level deployment. */
-export async function hasVercelHostFramework(projectRoot: string): Promise<boolean> {
-  return (await resolveVercelHostFrameworkPreset(projectRoot)) !== undefined;
-}
-
-/**
- * Whether the project already carries a Next.js app: `package.json` declares a
- * `next` dependency in the same dependency fields Vercel framework detection
- * checks. This is the exact predicate the
- * web scaffold skips on (`skipReason: "nextjs-project"`), so pickers can mark
- * Web Chat as already present precisely when scaffolding would be a no-op.
- * A missing `package.json` reads as "no app".
- */
 export async function isNextJsProject(projectRoot: string): Promise<boolean> {
   return hasPackageDependency(join(projectRoot, "package.json"), NEXT_PACKAGE_NAME);
 }
@@ -245,19 +211,13 @@ async function patchWebPackageJson(
   onWorkspaceRootMutation?: (mutation: WorkspaceRootMutation) => void | Promise<void>,
   includeDependencies = true,
   authentication?: WebAuthentication,
-): Promise<{
-  mutations: PackageJsonMutation[];
-  nodeEngineOverride?: NodeEngineOverride;
-}> {
+): Promise<PackageJsonMutation[]> {
   const packageJsonPath = join(projectRoot, "package.json");
-  if (!(await pathExists(packageJsonPath))) return { mutations: [] };
+  if (!(await pathExists(packageJsonPath))) return [];
 
-  // Resolved here, not at the defaults site, so a project without a
-  // package.json keeps skipping version handling entirely (the early return
-  // above), exactly as the stamped-only guard did.
   const evePackage = resolveEvePackageContract(options.evePackage);
   const nodeEngine = pinnedNodeEngineMajor(evePackage.nodeEngine);
-  const dependencies = {
+  const dependencies: Record<string, string> = {
     ...WEB_APP_TEMPLATE_PACKAGE_JSON.dependencies,
     ai: resolveVersionToken("aiPackageVersion", options.aiPackageVersion),
     eve: formatEveDependencySpecifier(evePackage.version),
@@ -266,15 +226,14 @@ async function patchWebPackageJson(
     "react-dom": resolveVersionToken("reactDomPackageVersion", options.reactDomPackageVersion),
     streamdown: resolveVersionToken("streamdownPackageVersion", options.streamdownPackageVersion),
     zod: resolveVersionToken("zodPackageVersion", options.zodPackageVersion),
-    ...(authentication === "sign-in-with-vercel"
-      ? {
-          "better-auth": resolveVersionToken(
-            "betterAuthPackageVersion",
-            options.betterAuthPackageVersion,
-          ),
-        }
-      : {}),
-  } satisfies Record<string, string>;
+  };
+  if (authentication === "sign-in-with-vercel") {
+    dependencies["@opentelemetry/api"] = "1.9.0";
+    dependencies["better-auth"] = resolveVersionToken(
+      "betterAuthPackageVersion",
+      options.betterAuthPackageVersion,
+    );
+  }
   const devDependencies = {
     ...WEB_APP_TEMPLATE_PACKAGE_JSON.devDependencies,
     "@types/node": nodeEngine,
@@ -299,29 +258,20 @@ async function patchWebPackageJson(
   if (!workspaceMember) {
     packageJsonPatch.nodeEngineRequirement = evePackage.nodeEngine;
   }
-  const patchResult = await patchPackageJson(packageJsonPath, packageJsonPatch);
-  const workspacePatchResult = await patchWorkspaceRootPackageJson(
-    packageManager,
-    workspaceProbeRoot,
-    {
-      nodeEngineRequirement: evePackage.nodeEngine,
-      onWorkspaceRootMutation,
-    },
-  );
-  const nodeEngineOverride =
-    workspacePatchResult.nodeEngineOverride ?? patchResult.nodeEngineOverride;
+  await patchPackageJson(packageJsonPath, packageJsonPatch);
+  await patchWorkspaceRootPackageJson(packageManager, workspaceProbeRoot, {
+    nodeEngineRequirement: evePackage.nodeEngine,
+    onWorkspaceRootMutation,
+  });
 
-  return {
-    mutations: [
-      {
-        path: packageJsonPath,
-        dependencies: includeDependencies ? Object.keys(dependencies) : [],
-        devDependencies: includeDependencies ? Object.keys(devDependencies) : [],
-        scripts: Object.keys(scripts),
-      },
-    ],
-    nodeEngineOverride,
-  };
+  return [
+    {
+      path: packageJsonPath,
+      dependencies: includeDependencies ? Object.keys(dependencies) : [],
+      devDependencies: includeDependencies ? Object.keys(devDependencies) : [],
+      scripts: Object.keys(scripts),
+    },
+  ];
 }
 
 export function normalizeSlackConnectorSlug(input: string): SlackConnectorSlug {
@@ -354,24 +304,47 @@ export async function deriveSlackConnectorSlug(
     if (typeof parsed.name === "string" && parsed.name.length > 0) {
       return normalizeSlackConnectorSlug(parsed.name);
     }
-  } catch {
-    // Fall through to the directory basename fallback.
-  }
+  } catch {}
   const dir = basename(resolve(projectRoot));
   return normalizeSlackConnectorSlug(dir || DEFAULT_SLACK_CONNECTOR_SLUG);
+}
+
+interface ConnectChannelTemplateOptions {
+  channel: string;
+  channelExport: string;
+  credentialsExport: string;
+  connectorUid: string;
+  extraChannelImports?: readonly string[];
+  leadingProperties?: readonly string[];
+  trailingProperties?: readonly string[];
+}
+
+export function connectChannelTemplate(options: ConnectChannelTemplateOptions): string {
+  const channelImports = [options.channelExport, ...(options.extraChannelImports ?? [])].join(", ");
+  const properties = [
+    ...(options.leadingProperties ?? []),
+    `  credentials: ${options.credentialsExport}(${JSON.stringify(options.connectorUid)}),`,
+    ...(options.trailingProperties ?? []),
+  ].join("\n");
+  return `import { ${options.credentialsExport} } from "@vercel/connect/eve";
+import { ${channelImports} } from "eve/channels/${options.channel}";
+
+export default ${options.channelExport}({
+${properties}
+});
+`;
 }
 
 function buildSlackConnectTemplate(connectorUid: string): string {
   if (!connectorUid.startsWith("slack/") || connectorUid.length === "slack/".length) {
     throw new Error(`Invalid Slack connector UID "${connectorUid}".`);
   }
-  return `import { connectSlackCredentials } from "@vercel/connect/eve";
-import { slackChannel } from "eve/channels/slack";
-
-export default slackChannel({
-  credentials: connectSlackCredentials(${JSON.stringify(connectorUid)}),
-});
-`;
+  return connectChannelTemplate({
+    channel: "slack",
+    channelExport: "slackChannel",
+    credentialsExport: "connectSlackCredentials",
+    connectorUid,
+  });
 }
 
 const SLACK_ENV_TEMPLATE = `import { slackChannel } from "eve/channels/slack";
@@ -390,18 +363,6 @@ function renderWebAppTemplate(content: string, appName: string): string {
     .replaceAll("__EVE_INIT_WITH_EVE_OPTIONS__", "");
 }
 
-/**
- * Ensure the Next.js web channel has a minimal `vercel.json`.
- *
- * The eve service and its `/eve/v1/*` routes are generated by `withEve()` into
- * `.vercel/output/config.json` at build time — which reads `vercel.json`'s
- * `services`, not a scaffolded block — so the scaffold intentionally writes no
- * services entry. Emitting one only risks a `services` schema that today's
- * Vercel platform rejects before the build ever runs.
- *
- * When a `vercel.json` already exists it is left untouched: `withEve()` owns the
- * eve service, so the scaffold has nothing to add to a file the user manages.
- */
 async function ensureWebVercelJson(filePath: string): Promise<"skipped" | "written"> {
   if (await pathExists(filePath)) {
     return "skipped";
@@ -417,43 +378,21 @@ async function ensureWebVercelJson(filePath: string): Promise<"skipped" | "writt
   return "written";
 }
 
-async function findCompetingNextConfigFiles(projectRoot: string): Promise<string[]> {
-  const filePaths: string[] = [];
-  for (const relativePath of WEB_COMPETING_NEXT_CONFIG_PATHS) {
-    const filePath = join(projectRoot, relativePath);
-    if (!(await pathExists(filePath))) continue;
-    filePaths.push(filePath);
-  }
-  return filePaths;
-}
-
 export interface EnsureChannelOptions {
   projectRoot: string;
-  /** Root for environment files shared by workspace agents. */
   environmentRoot?: string;
   kind: ChannelKind;
-  /** Manager that owns generated project configuration. Defaults to pnpm. */
   packageManager?: PackageManagerKind;
-  /**
-   * Final project path used to discover ancestor workspaces. This differs from
-   * `projectRoot` only when scaffolding writes into a temporary staging
-   * directory before moving the project into place.
-   */
   workspaceProbeDirectory?: string;
   force?: boolean;
-  /** Exact UID returned by Vercel Connect; takes precedence over the derived slug. */
   slackConnectorUid?: string;
   slackConnectorSlug?: SlackConnectorSlug;
-  /** Credential source rendered into a Slack channel. Defaults to Vercel Connect. */
   slackCredentials?: "vercel-connect" | "environment";
   connectPackageVersion?: string;
   webPackageVersions?: WebPackageVersions;
-  /** Authentication integration generated for Web Chat. Omit to keep the fail-closed placeholder. */
   webAuthentication?: WebAuthentication;
-  /** When false, Web Chat leaves Vercel Services config unwritten for preview-only scaffolds. */
   configureVercelServices?: boolean;
   onWorkspaceRootMutation?: (mutation: WorkspaceRootMutation) => void | Promise<void>;
-  /** Web Chat files and dependencies are already installed by a registry item. */
   skipDependencyMutation?: boolean;
 }
 
@@ -487,13 +426,10 @@ async function ensureWebChannel(
     };
   }
 
-  const webPackageVersions = resolveWebPackageVersions(
-    options.webPackageVersions,
-    options.webAuthentication,
-  );
+  const webPackageVersions = resolveWebPackageVersions(options.webPackageVersions);
   const packageManager = options.packageManager ?? "pnpm";
   const workspaceProbeRoot = resolve(options.workspaceProbeDirectory ?? options.projectRoot);
-  const packageJsonPatch = await patchWebPackageJson(
+  const packageJsonMutations = await patchWebPackageJson(
     options.projectRoot,
     packageManager,
     workspaceProbeRoot,
@@ -504,7 +440,6 @@ async function ensureWebChannel(
   );
   const filesWritten: string[] = [];
   const filesOverwritten: string[] = [];
-  const competingNextConfigFiles: string[] = [];
   const filesSkipped: string[] = [];
   const appName = basename(resolve(options.projectRoot));
   const configureVercelServices = options.configureVercelServices ?? true;
@@ -555,7 +490,6 @@ async function ensureWebChannel(
     }
   }
 
-  competingNextConfigFiles.push(...(await findCompetingNextConfigFiles(options.projectRoot)));
   const uniqueFilesWritten = [...new Set(filesWritten)];
   const uniqueFilesSkipped = [...new Set(filesSkipped)].filter(
     (filePath) => !uniqueFilesWritten.includes(filePath),
@@ -566,16 +500,10 @@ async function ensureWebChannel(
     action: webEntryAlreadyExists ? "overwritten" : "created",
     filesWritten: uniqueFilesWritten,
     filesSkipped: uniqueFilesSkipped,
-    packageJsonUpdated: packageJsonPatch.mutations,
+    packageJsonUpdated: packageJsonMutations,
   };
   if (filesOverwritten.length > 0) {
     result.filesOverwritten = filesOverwritten;
-  }
-  if (competingNextConfigFiles.length > 0) {
-    result.competingNextConfigFiles = competingNextConfigFiles;
-  }
-  if (packageJsonPatch.nodeEngineOverride !== undefined) {
-    result.nodeEngineOverride = packageJsonPatch.nodeEngineOverride;
   }
   return result;
 }
@@ -605,14 +533,10 @@ async function ensureSlackChannel(
 
   if (credentials === "vercel-connect") {
     if (!options.skipDependencyMutation) {
-      const connectPackageVersion = resolveVersionToken(
-        "connectPackageVersion",
-        options.connectPackageVersion ?? DEFAULT_CONNECT_PACKAGE_VERSION,
-      );
       packageJsonUpdated = await ensurePackageDependency(
         join(options.projectRoot, "package.json"),
         CONNECT_PACKAGE_NAME,
-        connectPackageVersion,
+        resolveConnectPackageVersion(options.connectPackageVersion),
       );
     }
     const connectorUid = options.slackConnectorUid ?? `slack/${slug}`;
@@ -621,10 +545,10 @@ async function ensureSlackChannel(
     template = SLACK_ENV_TEMPLATE;
     const envExamplePath = join(options.environmentRoot ?? options.projectRoot, ".env.example");
     const envExampleExisted = await pathExists(envExamplePath);
-    envExampleRollback = {
-      path: envExamplePath,
-      ...(envExampleExisted ? { content: await readFile(envExamplePath, "utf8") } : {}),
-    };
+    envExampleRollback = { path: envExamplePath };
+    if (envExampleExisted) {
+      envExampleRollback.content = await readFile(envExamplePath, "utf8");
+    }
     const envExample = await appendEnv(envExamplePath, SLACK_ENV_EXAMPLE_VALUES);
     if (envExample.written.length > 0) filesWritten.push(envExamplePath);
     else filesSkipped.push(envExamplePath);
@@ -676,9 +600,7 @@ export async function listAuthoredChannels(agentRoot: string): Promise<string[]>
         if (inner.some((fileName) => matchesSupportedModuleBaseName(fileName, "connection"))) {
           channels.push(entry.name);
         }
-      } catch {
-        // Skip unreadable directories.
-      }
+      } catch {}
     }
   }
 

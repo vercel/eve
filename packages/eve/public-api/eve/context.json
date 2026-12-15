@@ -1,4 +1,8 @@
 [
+  "ConversationContext",
+  "ConversationSpace",
+  "ConversationSpaceType",
+  "ConversationSpaceVisibility",
   "HistoryMessage",
   "SessionAuth",
   "SessionAuthContext",
@@ -9,5 +13,6 @@
   "SessionSchedule",
   "SessionTurn",
   "StateHandle",
-  "defineState"
+  "defineState",
+  "getCurrentAuth"
 ]

@@ -1,10 +1,3 @@
-// The shared fold: client, server, and anyone else fold a session's lines into the same tables.
-//
-// The fold is tolerant, as every reader must be. It ignores unknown fact and progress types,
-// facts about entities it never saw introduced (or no longer retains), and repeated terminals:
-// the first terminal wins, including outcomes a newer writer added, and nothing is inferred. It folds a line in place, replacing the rows the line changes, because a session can
-// run to many thousands of lines; take `copyView` before a fold to keep the state before it.
-
 import { FACT_CATALOG, isFactType, isProgressType } from "#protocol/session-events/catalog.js";
 import { isObject } from "#protocol/session-events/json.js";
 import {
@@ -20,25 +13,17 @@ import type { StoredLine, Usage } from "#protocol/session-events/envelope.js";
 import type { Fact, Progress } from "#protocol/session-events/facts.js";
 import type {
   CallPreview,
+  DataRow,
   PartPreview,
   SessionPreviews,
   SessionView,
   UsageTotals,
 } from "./tables.js";
 
-/**
- * How much a fold keeps. `complete` keeps everything, for clients and history reads.
- * `operational` keeps the session, everything still open and its ownership ancestors, what the
- * latest line touched, the latest turn's reply, and the rows of the latest turn and of any turn
- * whose calls still work, for
- * server checkpoints and observers; it drops the rest when the next line arrives. A channel shows
- * what a turn did from its rows, so they stay until the next turn starts, or its tasks finish.
- */
 export type Retention = "complete" | "operational";
 
 export interface FoldOptions {
   readonly retention?: Retention;
-  /** In operational retention, rows to keep after they close, such as ones execution still reads. */
   readonly keep?: (table: TableName, id: string) => boolean;
 }
 
@@ -65,6 +50,7 @@ export function emptySessionView(): SessionView {
     calls: dictionary(),
     changes: dictionary(),
     children: dictionary(),
+    data: [],
     deliveries: dictionary(),
     interactions: dictionary(),
     parts: dictionary(),
@@ -89,11 +75,6 @@ type MutableTables = {
 type MutableView = Writable<SessionView> & MutableTables;
 type MutablePreviews = { -readonly [K in keyof SessionPreviews]: Writable<SessionPreviews[K]> };
 
-/**
- * Folds the line at `position` into `view`, and its progress or completions into `previews`.
- * A line at or before the view's position was already folded and is skipped, which absorbs
- * reconnect overlap and merged caches.
- */
 export function foldLine(
   view: SessionView,
   line: StoredLine,
@@ -113,7 +94,6 @@ export function foldLine(
   for (const fact of line.facts) foldFact(state, previews, fact, { at: line.at, position });
 }
 
-/** Folds lines read from `startPosition` on, for a reader that holds a whole range. */
 export function foldLines(
   view: SessionView,
   lines: Iterable<StoredLine>,
@@ -139,58 +119,13 @@ export interface ReceivedEvent {
   };
 }
 
-/**
- * Folds events as a reader received them back, regrouped into their lines by position. A line
- * folds whole, once its last record has arrived: the events of a line still arriving are
- * returned unfolded, to pass again with the rest. Lines the view already folded are skipped, so
- * replayed overlap folds once.
- */
-export function foldEvents<TEvent extends ReceivedEvent>(
-  view: SessionView,
-  events: readonly TEvent[],
-  options: FoldOptions & { readonly previews?: SessionPreviews } = {},
-): readonly TEvent[] {
-  let start = 0;
-  while (start < events.length) {
-    const line = events[start]!.meta.position.line;
-    let end = start + 1;
-    while (end < events.length && events[end]!.meta.position.line === line) end += 1;
-    const group = events.slice(start, end);
-    const last = group.at(-1)!;
-    if (last.meta.endOfLine === false) return events.slice(start);
-    const first = group[0]!;
-    const stored: StoredLine =
-      group.length === 1 && isProgressType(first.type)
-        ? { progress: first }
-        : { at: first.meta.at, facts: group };
-    foldLine(view, stored, line, options);
-    start = end;
-  }
-  return [];
-}
-
-/** The tables a complete read of `events` folds into, with each part's and call's previews. */
-export function viewOfEvents(events: readonly ReceivedEvent[]): {
-  readonly view: SessionView;
-  readonly previews: SessionPreviews;
-} {
-  const view = emptySessionView();
-  const previews = emptyPreviews();
-  foldEvents(view, events, { previews });
-  return { previews, view };
-}
-
-/**
- * A copy of a view that folding can change without changing `view`. Rows are replaced, never
- * edited, so copying the tables is enough: a reader that keeps every state, such as a UI's
- * reducer, copies before each fold instead of cloning every row.
- */
 export function copyView(view: SessionView): SessionView {
   return {
     ...view,
     calls: dictionary(view.calls),
     changes: dictionary(view.changes),
     children: dictionary(view.children),
+    data: [...(view.data ?? [])],
     deliveries: dictionary(view.deliveries),
     interactions: dictionary(view.interactions),
     parts: dictionary(view.parts),
@@ -201,12 +136,6 @@ export function copyView(view: SessionView): SessionView {
   };
 }
 
-/**
- * Folds one event as a reader received it, for a reader that updates on each event rather than
- * on each line. Facts apply in order within a line, so folding a line event by event leaves the
- * same tables; the view's position moves past the line with its last event. Events of a line
- * the view already passed are skipped.
- */
 export function foldReceivedEvent(
   view: SessionView,
   event: { readonly type: string; readonly meta?: Partial<ReceivedEvent["meta"]> },
@@ -214,7 +143,11 @@ export function foldReceivedEvent(
 ): void {
   const state = view as MutableView;
   const line = event.meta?.position?.line ?? state.position;
-  if (line < state.position) return;
+  const trailing =
+    isProgressType(event.type) &&
+    line === state.position - 1 &&
+    (event.meta?.position?.index ?? 0) > 0;
+  if (line < state.position && !trailing) return;
   const into = previews as MutablePreviews | undefined;
   if (isFactType(event.type))
     foldFact(state, into, event, { at: event.meta?.at ?? "", position: line });
@@ -283,6 +216,37 @@ function foldFact(
       };
       return;
     }
+    case "data.emitted": {
+      const { id, kind, value } = fact.data;
+      if (typeof kind !== "string" || kind.length === 0) return;
+      const scope = fact.scope;
+      const existingData = view.data ?? [];
+      const index =
+        id === undefined
+          ? -1
+          : existingData.findIndex(
+              (row) => row.kind === kind && row.id === id && row.turnId === scope?.turnId,
+            );
+      const prev = index === -1 ? undefined : existingData[index];
+      const row = {
+        introducedAt: prev?.introducedAt ?? introduced.introducedAt,
+        startedAt: prev?.startedAt ?? introduced.startedAt,
+        ...(id !== undefined && { id }),
+        kind,
+        ...(scope?.turnId !== undefined && { turnId: scope.turnId }),
+        ...(scope?.taskId !== undefined && { taskId: scope.taskId }),
+        ...(scope?.runId !== undefined && { runId: scope.runId }),
+        ...(scope?.changeId !== undefined && { changeId: scope.changeId }),
+        updatedAt: at.position,
+        updatedAtTime: at.at,
+        value,
+      };
+      const next = [...existingData];
+      if (index === -1) next.push(row);
+      else next[index] = row;
+      view.data = next;
+      return;
+    }
     case "usage.recorded": {
       const { kind, owner, usage } = fact.data;
       if (usage === null || typeof usage !== "object") return;
@@ -302,7 +266,6 @@ function foldFact(
   }
 }
 
-/** The table each lifecycle fact writes, the status it leaves, and the one an update needs. */
 const LIFECYCLE: Partial<
   Record<
     Fact["type"],
@@ -310,9 +273,7 @@ const LIFECYCLE: Partial<
       readonly table: TableName;
       readonly status?: string;
       readonly from?: string;
-      /** Fact fields the row keeps under another name, where the row's own name means more. */
       readonly rename?: Readonly<Record<string, string>>;
-      /** Fact fields the row leaves out, which only readers of the fact need. */
       readonly omit?: readonly string[];
     }
   >
@@ -325,7 +286,6 @@ const LIFECYCLE: Partial<
   "context.settled": { status: "settled", table: "changes" },
   "context.started": { status: "running", table: "changes" },
   "delivery.admitted": { status: "admitted", table: "deliveries" },
-  // Imported history can be long, and only readers of the fact show it.
   "delivery.consumed": {
     from: "admitted",
     omit: ["history"],
@@ -337,7 +297,6 @@ const LIFECYCLE: Partial<
   "interaction.settled": { status: "settled", table: "interactions" },
   "model.requested": { status: "requested", table: "runs" },
   "model.settled": { status: "settled", table: "runs" },
-  // Once per attempt: the run's first moves it to running, and each one records its attempt.
   "model.started": { status: "running", table: "runs" },
   "response.admitted": { from: "submitted", status: "admitted", table: "responses" },
   "response.settled": { status: "settled", table: "responses" },
@@ -359,11 +318,6 @@ const FOLD_FIELDS = new Set([
   "status",
 ]);
 
-/**
- * Folds a lifecycle fact by its role: an introduction adds its entity's row from the fact, an
- * update moves an open row on, and a terminal closes an open row with a known outcome. Returns
- * whether the fact changed a row; one that names a row it can't change is ignored.
- */
 function foldLifecycle(
   view: MutableView,
   fact: Fact,
@@ -373,13 +327,15 @@ function foldLifecycle(
   const rule = LIFECYCLE[fact.type];
   if (rule === undefined) return false;
   const { idField, role } = FACT_CATALOG[fact.type];
-  const data = Object.fromEntries(
-    Object.entries(fact.data).flatMap(([key, value]) =>
-      rule.omit?.includes(key) === true || FOLD_FIELDS.has(key)
-        ? []
-        : [[rule.rename?.[key] ?? key, value]],
-    ),
-  );
+  const rawData = fact.data as Record<string, unknown>;
+  const omit = rule.omit;
+  const rename = rule.rename;
+  const data = Object.create(null) as Record<string, unknown>;
+  for (const key in rawData) {
+    if (!Object.hasOwn(rawData, key)) continue;
+    if (FOLD_FIELDS.has(key) || (omit !== undefined && omit.includes(key))) continue;
+    data[rename?.[key] ?? key] = rawData[key];
+  }
   const id = data[idField];
   if (typeof id !== "string") return false;
   const rows = view[rule.table] as Record<
@@ -387,31 +343,29 @@ function foldLifecycle(
     { readonly status?: unknown; closedAt?: number; endedAt?: string }
   >;
   const row = rows[id];
-  const status = rule.status === undefined ? {} : { status: rule.status };
   const closed = (entry: { readonly status?: unknown }) =>
     entry.status === "settled" || entry.status === "ended";
+  if (rule.status !== undefined) data.status = rule.status;
   switch (role) {
     case "introduces":
     case "complete":
       if (row !== undefined) return false;
-      rows[id] = { ...introduced, ...data, ...status };
+      rows[id] = { ...introduced, ...data } as (typeof rows)[string];
       return true;
     case "updates":
       if (row === undefined || (rule.from !== undefined ? row.status !== rule.from : closed(row)))
         return false;
-      rows[id] = { ...row, ...data, ...status };
+      rows[id] = { ...row, ...data };
       return true;
     case "terminal":
-      // An outcome a newer writer added still ends the row.
       if (row === undefined || closed(row) || typeof data.outcome !== "string") return false;
-      rows[id] = { ...row, ...data, closedAt: at.position, endedAt: at.at, ...status };
+      rows[id] = { ...row, ...data, closedAt: at.position, endedAt: at.at };
       return true;
     default:
       return false;
   }
 }
 
-/** What a lifecycle fact changes beyond its own row. */
 function foldSpecifics(
   view: MutableView,
   previews: MutablePreviews | undefined,
@@ -433,7 +387,6 @@ function foldSpecifics(
       delete view.selection;
       return;
     case "model.requested": {
-      // A turn's runs are its steps, in the order it requested them.
       const { owner, runId } = fact.data;
       const turn = "turnId" in owner ? view.turns[owner.turnId] : undefined;
       if (turn === undefined) return;
@@ -442,9 +395,19 @@ function foldSpecifics(
       view.runs[runId] = { ...view.runs[runId]!, step };
       return;
     }
-    case "model.settled":
-      if (previews !== undefined) dropRunPreviews(view, previews, fact.data.runId);
+    case "model.settled": {
+      const { outcome, runId } = fact.data;
+      if (previews !== undefined) dropRunPreviews(view, previews, runId);
+      if (outcome !== "abandoned") return;
+      const owner = view.runs[runId]?.owner;
+      const turn = owner !== undefined && "turnId" in owner ? view.turns[owner.turnId] : undefined;
+      if (turn === undefined || turn.status === "settled") return;
+      if (turn.reply?.some((id) => view.parts[id]?.runId === runId)) {
+        const { reply: _dropped, ...rest } = turn;
+        view.turns[turn.turnId] = rest;
+      }
       return;
+    }
     case "call.requested":
     case "call.settled":
       if (previews !== undefined) delete previews.calls[fact.data.callId];
@@ -452,11 +415,6 @@ function foldSpecifics(
     case "content.completed": {
       const { partId, phase, runId } = fact.data;
       if (previews !== undefined) delete previews.parts[partId];
-      // A reply part joins its turn's reply as it completes. A later step's reply replaces an
-      // earlier step's, such as a held turn's text while its tasks work: the turn's answer is the
-      // reply its last replying step writes, and a step that writes none leaves it standing. Parts
-      // the turn wrote without a run count as one step of their own. Only a run its turn made
-      // answers it: a context change's run, such as a compaction's summary, never does.
       const runOwner = runId === undefined ? undefined : view.runs[runId]?.owner;
       const turnId =
         runId === undefined
@@ -464,7 +422,6 @@ function foldSpecifics(
           : runOwner !== undefined && "turnId" in runOwner
             ? runOwner.turnId
             : undefined;
-      // A part no run wrote belongs to the turn its scope names.
       if (runId === undefined && turnId !== undefined)
         view.parts[partId] = { ...view.parts[partId]!, turnId };
       const turn = turnId === undefined ? undefined : view.turns[turnId];
@@ -474,6 +431,14 @@ function foldSpecifics(
           return part !== undefined && part.runId === runId;
         });
         view.turns[turn.turnId] = { ...turn, reply: [...sameStep, partId] };
+      }
+      return;
+    }
+    case "task.started": {
+      const callId = fact.data.startedBy.callId;
+      const call = view.calls[callId];
+      if (call !== undefined && call.status === "running" && call.taskId === undefined) {
+        view.calls[callId] = { ...call, taskId: fact.data.taskId };
       }
       return;
     }
@@ -505,7 +470,9 @@ function foldProgress(view: SessionView, previews: MutablePreviews, raw: unknown
       if (preview !== undefined) {
         previews.parts[partId] = { ...preview, text: preview.text + delta };
       } else if (kind !== undefined) {
-        previews.parts[partId] = { kind, partId, runId: progress.scope?.runId, text: delta };
+        const runId = progress.scope?.runId;
+        if (runId !== undefined && view.runs[runId]?.status === "settled") return;
+        previews.parts[partId] = { kind, partId, runId, text: delta };
       }
       return;
     }
@@ -516,7 +483,9 @@ function foldProgress(view: SessionView, previews: MutablePreviews, raw: unknown
       if (preview !== undefined) {
         previews.calls[callId] = { ...preview, input: preview.input + delta };
       } else if (name !== undefined) {
-        const announced: CallPreview = { callId, input: delta, name, runId: progress.scope?.runId };
+        const runId = progress.scope?.runId;
+        if (runId !== undefined && view.runs[runId]?.status === "settled") return;
+        const announced: CallPreview = { callId, input: delta, name, runId };
         previews.calls[callId] = kind === undefined ? announced : { ...announced, kind };
       }
       return;
@@ -539,7 +508,6 @@ function foldProgress(view: SessionView, previews: MutablePreviews, raw: unknown
   }
 }
 
-/** A settled run leaves its unfinished previews behind: parts it never completed, calls never requested. */
 function dropRunPreviews(view: SessionView, previews: MutablePreviews, runId: string): void {
   for (const [partId, preview] of Object.entries(previews.parts)) {
     if (preview.runId === runId) delete previews.parts[partId];
@@ -549,14 +517,7 @@ function dropRunPreviews(view: SessionView, previews: MutablePreviews, runId: st
   }
 }
 
-/**
- * Operational retention: drops what closed before the latest line, keeping what's open. A task
- * stays while it runs, but it pins only its open calls' paths, not the call that started it: an
- * idle task can live as long as its session, and its first call's input and output with it.
- */
 function prune(view: MutableView, keep: FoldOptions["keep"]): void {
-  // Open entities keep their owners even after those settle, and a call keeps the run that
-  // made it: otherwise a call outliving its model run loses its turn, and a closer can't find it.
   const pinned = new Set<string>();
   const pinPath = (start: Ref | undefined) => {
     const stack = start === undefined ? [] : [start];
@@ -572,24 +533,24 @@ function prune(view: MutableView, keep: FoldOptions["keep"]): void {
     }
   };
   for (const family of ["call", "run", "change", "interaction", "delivery"] as const) {
-    for (const id of Object.keys(view[tableOf(family)])) {
+    const table = view[tableOf(family)];
+    for (const id in table) {
       if (isOpen(view, { family, id })) pinPath({ family, id });
     }
   }
-  for (const row of Object.values(view.responses)) {
+  for (const id in view.responses) {
+    const row = view.responses[id]!;
     if (row.status === "settled") continue;
     pinPath({ family: "response", id: row.responseId });
     pinPath({ family: "delivery", id: row.deliveryId });
   }
   const turns = liveTurns(view);
-  // The latest turn's reply parts stay with its rows, so a reader of the view can read its reply,
-  // and a later reply part of the same run keeps the earlier ones in it.
   const latest = view.session.latestTurnId;
   for (const partId of (latest === undefined ? undefined : view.turns[latest]?.reply) ?? [])
     pinned.add(`parts:${partId}`);
   const retained = (family: Family, id: string) => {
-    if (pinned.has(`${tableOf(family)}:${id}`) || keep?.(tableOf(family), id) === true) return true;
-    // A settled delivery no longer belongs to its turn, but it's still the turn's input.
+    const tableName = tableOf(family);
+    if (pinned.has(`${tableName}:${id}`) || keep?.(tableName, id) === true) return true;
     const turnId =
       family === "part"
         ? undefined
@@ -603,36 +564,63 @@ function prune(view: MutableView, keep: FoldOptions["keep"]): void {
     rows: Record<string, TRow>,
     closed: (row: TRow) => boolean,
   ) => {
-    for (const [id, row] of Object.entries(rows)) {
-      if (closed(row) && !retained(family, id)) delete rows[id];
+    for (const id in rows) {
+      if (closed(rows[id]!) && !retained(family, id)) delete rows[id];
     }
   };
-  dropWhere("delivery", view.deliveries, (row) => row.status === "settled");
-  dropWhere("turn", view.turns, (row) => row.status === "settled");
-  dropWhere("run", view.runs, (row) => row.status === "settled");
+  const isSettled = (row: { readonly status?: unknown }) => row.status === "settled";
+  dropWhere("delivery", view.deliveries, isSettled);
+  dropWhere("turn", view.turns, isSettled);
+  dropWhere("run", view.runs, isSettled);
   dropWhere("part", view.parts, () => true);
-  dropWhere("call", view.calls, (row) => row.status === "settled");
+  dropWhere("call", view.calls, isSettled);
   dropWhere("task", view.tasks, (row) => row.status === "ended");
-  dropWhere("interaction", view.interactions, (row) => row.status === "settled");
-  dropWhere("response", view.responses, (row) => row.status === "settled");
-  dropWhere("change", view.changes, (row) => row.status === "settled");
-  for (const [id, row] of Object.entries(view.children)) {
+  dropWhere("interaction", view.interactions, isSettled);
+  dropWhere("response", view.responses, isSettled);
+  dropWhere("change", view.changes, isSettled);
+  for (const id in view.children) {
+    const row = view.children[id]!;
     const owner =
       "callId" in row.owner ? view.calls[row.owner.callId] : view.tasks[row.owner.taskId];
     if (owner === undefined) delete view.children[id];
-    // Delivery links serve readers, not execution; keep them out of operational checkpoints.
     else if (row.deliveries !== undefined) view.children[id] = { ...row, deliveries: undefined };
   }
-  for (const row of Object.values(view.calls)) {
+  for (const id in view.calls) {
+    const row = view.calls[id]!;
     if (row.status === "settled" && !pinned.has(`calls:${row.callId}`)) withholdLarge(view, row);
+  }
+  const dataRows = view.data ?? [];
+  if (dataRows.length > 0) {
+    const kept = dataRows.filter((row) => {
+      const size =
+        row.kind.length + (row.id?.length ?? 0) + (JSON.stringify(row.value)?.length ?? 0);
+      if (size > MAX_KEPT_VALUE_LENGTH) return false;
+      if (row.turnId !== undefined) return turns.has(row.turnId);
+      return row.id !== undefined;
+    });
+    const sessionRows = kept.filter((row) => row.turnId === undefined);
+    const turnRows = kept.filter((row) => row.turnId !== undefined);
+    const retainLatest = (rows: readonly DataRow[]) =>
+      rows.length <= MAX_KEPT_DATA_ROWS
+        ? new Set(rows)
+        : new Set([...rows].sort((a, b) => a.updatedAt - b.updatedAt).slice(-MAX_KEPT_DATA_ROWS));
+    if (sessionRows.length > MAX_KEPT_DATA_ROWS || turnRows.length > MAX_KEPT_DATA_ROWS) {
+      const retainedSession = retainLatest(sessionRows);
+      const retainedTurn = retainLatest(turnRows);
+      view.data = kept.filter((row) =>
+        row.turnId === undefined ? retainedSession.has(row) : retainedTurn.has(row),
+      );
+    } else {
+      view.data = kept;
+    }
   }
 }
 
-/** The latest turn, and every turn with calls still working, such as calls its tasks serve. */
 function liveTurns(view: SessionView): ReadonlySet<string> {
   const turns = new Set<string>();
   if (view.session.latestTurnId !== undefined) turns.add(view.session.latestTurnId);
-  for (const row of Object.values(view.calls)) {
+  for (const id in view.calls) {
+    const row = view.calls[id]!;
     if (row.status === "settled") continue;
     const turnId = turnOf(view, { family: "call", id: row.callId });
     if (turnId !== undefined) turns.add(turnId);
@@ -640,31 +628,35 @@ function liveTurns(view: SessionView): ReadonlySet<string> {
   return turns;
 }
 
-/** A finished call's input or output past this many characters of JSON is withheld once kept. */
 const MAX_KEPT_VALUE_LENGTH = 16_384;
+const MAX_KEPT_DATA_ROWS = 64;
+const checkedSmallCalls = new WeakSet<object>();
 
-/**
- * A finished call kept for its turn keeps what channels show of it, not a large value: one past
- * {@link MAX_KEPT_VALUE_LENGTH} reads as withheld (a reference with no `ref`), as the stream
- * itself can write it. The session's history holds the value the model reads.
- */
 function withholdLarge(view: MutableView, row: SessionView["calls"][string]): void {
+  if (checkedSmallCalls.has(row)) return;
   const size = (value: unknown) => (value === undefined ? 0 : (JSON.stringify(value)?.length ?? 0));
   const inputSize = size(row.input);
   const outputSize = size(row.output);
-  if (inputSize <= MAX_KEPT_VALUE_LENGTH && outputSize <= MAX_KEPT_VALUE_LENGTH) return;
+  if (inputSize <= MAX_KEPT_VALUE_LENGTH && outputSize <= MAX_KEPT_VALUE_LENGTH) {
+    checkedSmallCalls.add(row);
+    return;
+  }
   const { input, output, ...rest } = row;
-  view.calls[row.callId] = {
-    ...rest,
-    ...(inputSize <= MAX_KEPT_VALUE_LENGTH
-      ? { input }
-      : { inputRef: { size: inputSize, mediaType: "application/json" } }),
-    ...(outputSize <= MAX_KEPT_VALUE_LENGTH
-      ? output === undefined
-        ? {}
-        : { output }
-      : { outputRef: { size: outputSize, mediaType: "application/json" } }),
-  };
+  const next: {
+    -readonly [K in keyof SessionView["calls"][string]]: SessionView["calls"][string][K];
+  } = { ...rest };
+  if (inputSize <= MAX_KEPT_VALUE_LENGTH) {
+    next.input = input;
+  } else {
+    next.inputRef = { size: inputSize, mediaType: "application/json" };
+  }
+  if (outputSize <= MAX_KEPT_VALUE_LENGTH) {
+    if (output !== undefined) next.output = output;
+  } else {
+    next.outputRef = { size: outputSize, mediaType: "application/json" };
+  }
+  checkedSmallCalls.add(next);
+  view.calls[row.callId] = next;
 }
 
 function addUsage(a: Usage | undefined, b: Usage): Usage {

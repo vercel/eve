@@ -3,11 +3,13 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const EXPORT_FROM = /export\s+(?:type\s+)?\{([^}]*)\}\s+from\s+"([^"]+)"/g;
-const BINDING_MODULE = /^#(?:react|vue|svelte)\//;
+const BINDING_MODULE = /^#(?:react|vue|svelte|solid)\//;
 
-/** Names a binding entry point re-exports from shared modules, excluding its own hook module. */
-function sharedExports(binding: "react" | "vue" | "svelte"): string[] {
-  const source = readFileSync(new URL(`../src/${binding}/index.ts`, import.meta.url), "utf8");
+function sharedExports(binding: "react" | "vue" | "svelte" | "solid"): string[] {
+  const source = readFileSync(
+    new URL(`../src/public/${binding}/index.ts`, import.meta.url),
+    "utf8",
+  );
   const names: string[] = [];
   for (const [, specifiers, from] of source.matchAll(EXPORT_FROM)) {
     if (BINDING_MODULE.test(from!)) continue;
@@ -24,5 +26,6 @@ describe("frontend binding entry points", () => {
     const react = sharedExports("react");
     expect(sharedExports("vue")).toEqual(react);
     expect(sharedExports("svelte")).toEqual(react);
+    expect(sharedExports("solid")).toEqual(react);
   });
 });

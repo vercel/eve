@@ -1,0 +1,64 @@
+import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
+import type { AgentNodeBundle } from "#runtime/graph-types.js";
+import type {
+  SessionAgent,
+  SessionAgentReference,
+  SessionAgentSettings,
+} from "#runtime/sessions/session-agent.js";
+import type { HarnessStack } from "./harness/stack.js";
+
+export interface SessionAgentInput {
+  readonly id: () => string;
+  readonly name?: () => string | undefined;
+  readonly nodeId?: () => string | undefined;
+  readonly reference: () => SessionAgentReference;
+  readonly harness: () => Promise<HarnessStack>;
+  readonly settings: () => SessionAgentSettings;
+  readonly revision: SessionAgent["revision"];
+  readonly adapters: RuntimeAdapterRegistry;
+  readonly delegates: SessionAgent["delegates"];
+  readonly roster: SessionAgent["roster"];
+  readonly sandbox: SessionAgent["sandbox"];
+  readonly connections: SessionAgent["connections"];
+  readonly compiled?: AgentNodeBundle;
+}
+
+export function createSessionAgent(input: SessionAgentInput): SessionAgent {
+  let reference: SessionAgentReference | undefined;
+  let settings: SessionAgentSettings | undefined;
+  let harness: Promise<HarnessStack> | undefined;
+  return {
+    adapters: input.adapters,
+    ...(input.compiled !== undefined && { compiled: input.compiled }),
+    connections: input.connections,
+    delegates: input.delegates,
+    harness: () => {
+      if (harness === undefined) {
+        const building = input.harness();
+        harness = building;
+        building.catch(() => {
+          if (harness === building) harness = undefined;
+        });
+      }
+      return harness;
+    },
+    roster: input.roster,
+    revision: input.revision,
+    sandbox: input.sandbox,
+    get id() {
+      return input.id();
+    },
+    get name() {
+      return input.name?.();
+    },
+    get nodeId() {
+      return input.nodeId?.();
+    },
+    get reference() {
+      return (reference ??= input.reference());
+    },
+    get settings() {
+      return (settings ??= input.settings());
+    },
+  };
+}

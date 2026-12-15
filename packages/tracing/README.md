@@ -6,7 +6,11 @@ peer dependency is `@opentelemetry/api`.
 
 ## Release notes
 
-The installed package contains its release notes in `CHANGELOG.md`, with a link to the full changelog through that version. For an upgrade across releases, review the target version's history at `https://raw.githubusercontent.com/vercel/eve/refs/tags/%40vercel%2Fagent-runs%40<version>/packages/tracing/CHANGELOG.md`.
+The installed package contains its release notes in `CHANGELOG.md`, with a link to the full changelog through that version. For an upgrade across releases, review the target version's history, replacing `<version>` with that version:
+
+```text
+https://raw.githubusercontent.com/vercel/eve/refs/tags/%40vercel%2Fagent-runs%40<version>/packages/tracing/CHANGELOG.md
+```
 
 ## Setup
 
@@ -36,7 +40,8 @@ const run = createAgentRun({ telemetry: otelTelemetry({ provider }) });
 On Vercel, `otelTelemetry()` adds `vercel.session_id` from `agent.run.id` so
 Agent Runs can find a run's spans. A `mapping` you pass replaces that default.
 
-Omit `telemetry` to use the global provider. Your provider owns exporters,
+Omit `telemetry` to use the global provider. The AI SDK adapter below can initialize
+it; otherwise the host configures it. Your provider owns exporters,
 sampling, and context propagation. Install its context manager before
 concurrent work. `forceFlush()` and `shutdown()` call the telemetry's lifecycle
 methods, which default to the provider's. Other backends implement
@@ -116,6 +121,10 @@ before the runtime records its dispatch. In a durable turn, calling
 `usage`, and optional response/content metadata. It returns only `result`.
 Without a callback, `modelCall(data)` returns a model handle.
 
+A turn records a model call that no step makes, such as a context compaction's
+summary request, with `turn.modelCall(data)`. It takes no callback and returns
+a model handle.
+
 ```ts
 const stream = await attempt.modelStream({ provider: "test", modelId: "model" }, () => ({
   result: response.stream,
@@ -147,27 +156,45 @@ await decision.complete({ usage: { inputTokens: 42, outputTokens: 3 } });
 Omit `identity` for a decision made outside any run. Decision usage isn't added
 to the turn's totals.
 
+`purpose` is recorded as `agent.decision.purpose`, and a decision in a run
+records `agent.turn.id`. Pass the per-question results as `output` in the
+OpenTelemetry GenAI `gen_ai.decision.results` shape; they are output content,
+recorded only when the capture records outputs. A refusal is a result, not a
+failure.
+
 ## AI SDK
 
-`aiSdkTelemetry` is an AI SDK telemetry integration. It records each
-`generateText`, `streamText`, or agent call as a turn, with its steps, model
-calls, and tool executions, and runs model calls and tools inside their spans.
+Install the AI SDK if it is not already installed:
 
-```ts
-import { aiSdkTelemetry } from "@vercel/agent-runs/ai-sdk";
-
-await generateText({
-  model,
-  prompt,
-  telemetry: {
-    integrations: [aiSdkTelemetry(run, { turn: { agentName: "support", identity, sequence: 0 } })],
-  },
-});
+```sh
+pnpm add ai
 ```
 
-Pass a function as `turn` to choose the turn per call. `modelUsage` and
-`modelContent` convert AI SDK payloads for hosts that record model calls
-themselves. The entrypoint has an optional peer dependency on `ai`.
+The adapter's OpenTelemetry dependencies are installed automatically.
+
+```ts
+import { registerTelemetry } from "ai";
+import { createAgentRun } from "@vercel/agent-runs";
+import { aiSdkTelemetry } from "@vercel/agent-runs/ai-sdk";
+
+const run = createAgentRun({});
+registerTelemetry(aiSdkTelemetry(run));
+```
+
+`generateText`, `streamText`, `ToolLoopAgent`, and `HarnessAgent` calls record a
+turn, its steps, model calls, and tools. IDs are generated automatically. Nested
+calls inherit conversation identity and nest under the invoking model or tool;
+parallel calls stay isolated. Consume streams to finish their spans, or cancel
+with an abort signal. The internal native integration enriches the same spans;
+registering the adapter alone produces one span tree.
+
+Each top-level call starts a new run. To group runs into a conversation, set
+`turn.identity.conversationId`.
+
+Prompts and outputs are excluded by default. Use `turn.capture` to include them.
+
+On Vercel, traces use your project's tracing settings. For a custom collector,
+set `OTEL_EXPORTER_OTLP_*`. Call `run.forceFlush()` before a script exits.
 
 ## Delegation
 

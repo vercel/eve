@@ -2,6 +2,8 @@ import { SKILL_TOOL } from "@eve-e2e/config/catalog-tools";
 import type { MockModelRequest, MockModelResponse } from "eve/evals";
 
 const SUBAGENT_DIRECTIVE = /ask the `([^`]+)` subagent with message:\s*([\s\S]+)/iu;
+const CONTINUE_DIRECTIVE =
+  /continue the `([^`]+)` subagent task `([^`]+)` with message:\s*([\s\S]+)/iu;
 const BASH_DIRECTIVE = /run the bash command `([^`]+)`/iu;
 const SKILL_DIRECTIVE = /load the `([^`]+)` skill/iu;
 
@@ -45,11 +47,26 @@ export function respond(request: MockModelRequest): MockModelResponse | string {
   for (let index = 0; index < request.messages.length; index += 1) {
     const entry = request.messages[index]!;
     if (entry.role === "tool") lastToolResultIndex = index;
-    if (entry.role === "user" && !isFrameworkMessage(entry.text)) {
+    if (entry.role === "user" && entry.text === request.lastUserMessage) {
       lastAuthoredUserIndex = index;
     }
   }
   const turnHasToolResult = lastToolResultIndex > lastAuthoredUserIndex;
+
+  const continued = CONTINUE_DIRECTIVE.exec(message);
+  if (continued?.[1] !== undefined && continued[2] !== undefined && continued[3] !== undefined) {
+    if (!turnHasToolResult) {
+      return {
+        toolCalls: [{ input: { message: continued[3], taskId: continued[2] }, name: continued[1] }],
+      };
+    }
+    // The task already answered in an earlier turn, so only a result after this message counts.
+    return (
+      taskResultOf(request, continued[1], lastAuthoredUserIndex) ?? {
+        toolCalls: [{ input: {}, name: "eve__task_wait" }],
+      }
+    );
+  }
 
   const subagent = SUBAGENT_DIRECTIVE.exec(message);
   if (subagent?.[1] !== undefined && subagent[2] !== undefined) {
@@ -86,29 +103,27 @@ export function respond(request: MockModelRequest): MockModelResponse | string {
   return `Mock reply: ${message}`;
 }
 
-/** Starts the slow command, reads its output once, stops it, then replies. */
+/** Starts the slow command, reads its output once, cancels the promoted task, then replies. */
 function respondToBashJob(message: string, request: MockModelRequest): MockModelResponse | string {
-  const outputs = request.toolResults
+  const bashResults = request.toolResults
     .filter((result) => result.name === "bash")
     .map((result) => formatOutput(result.output));
-  if (outputs.length === 0) {
+  const cancelResults = request.toolResults.filter((result) => result.name === "eve__task_cancel");
+  if (bashResults.length === 0) {
     const command = /by running: `([^`]+)`/u.exec(message)?.[1] ?? "";
-    return { toolCalls: [{ input: { command, timeout: 5 }, name: "bash" }] };
+    return { toolCalls: [{ input: { command }, name: "bash" }] };
   }
-  // The model reads the job's process group and output directory from the running message.
-  const pid = /as process group (\d+)/u.exec(outputs[0]!)?.[1];
-  const outputDirectory = /keeps writing to (\S+)\/stdout/u.exec(outputs[0]!)?.[1];
-  if (outputDirectory === undefined || pid === undefined) {
-    return outputs[0]!;
+  const outputDirectory = /output in ([^)\s]+)/u.exec(bashResults[0]!)?.[1];
+  const taskId = /Started task (\S+?)\./u.exec(bashResults[0]!)?.[1];
+  if (outputDirectory === undefined || taskId === undefined) {
+    return bashResults[0]!;
   }
-  if (outputs.length === 1) {
+  if (bashResults.length === 1) {
     const command = `sleep 2; tail -n 1 ${outputDirectory}/stdout`;
     return { toolCalls: [{ input: { command }, name: "bash" }] };
   }
-  if (outputs.length === 2) {
-    const exitFile = `${outputDirectory}/exit`;
-    const command = `kill -- -${pid}; for i in 1 2 3 4 5; do [ -f ${exitFile} ] && break; sleep 1; done; cat ${exitFile}`;
-    return { toolCalls: [{ input: { command }, name: "bash" }] };
+  if (cancelResults.length === 0) {
+    return { toolCalls: [{ input: { taskId }, name: "eve__task_cancel" }] };
   }
   return "index job stopped";
 }
@@ -133,15 +148,13 @@ function respondToFileTools(
   return next === undefined ? bashStdout(request) : { toolCalls: [next] };
 }
 
-/** The `[Tasks]` note and `<task_result>` messages are eve's, not the user's. */
-function isFrameworkMessage(text: string): boolean {
-  const trimmed = text.trim();
-  return trimmed.startsWith("[Tasks]") || trimmed.startsWith("<task_result");
-}
-
-function taskResultOf(request: MockModelRequest, tool: string): string | undefined {
+function taskResultOf(
+  request: MockModelRequest,
+  tool: string,
+  afterIndex = -1,
+): string | undefined {
   const pattern = new RegExp(`<task_result [^>]*tool="${tool}"[^>]*>([\\s\\S]*?)</task_result>`);
-  for (const entry of [...request.messages].reverse()) {
+  for (const entry of request.messages.slice(afterIndex + 1).reverse()) {
     if (entry.role !== "user") continue;
     const body = entry.text.match(pattern)?.[1];
     if (body !== undefined) return body;

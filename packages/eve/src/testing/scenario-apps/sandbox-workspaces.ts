@@ -1,0 +1,18 @@
+import type { ScenarioAppDescriptor } from "#testing/scenario-app.js";
+
+export const SANDBOX_WORKSPACES_DESCRIPTOR: ScenarioAppDescriptor = {
+  files: {
+    "agent/sandbox/sandbox.ts": `import { DefaultSandbox, defineSandbox } from "eve/sandbox";
+
+export const environment = DefaultSandbox.environment();
+export default defineSandbox(() => environment.open());
+`,
+    "agent/sandbox/workspace/notes.md": `# repo-shell notes
+
+Authored workspace mounted into the repo-shell sandbox.
+`,
+    "agent/instructions.md": `You are a fixture used to exercise per-sandbox workspace folders.
+`,
+  },
+  name: "sandbox-workspaces",
+};

@@ -1,12 +1,12 @@
-import { captureVercel, type VercelCaptureFailure } from "#setup/primitives/index.js";
+import {
+  captureVercel,
+  type VercelCaptureFailure,
+  type VercelCaptureResult,
+} from "#setup/primitives/index.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
 import { z } from "#compiled/zod/index.js";
 
-import {
-  isForbiddenApiFailure,
-  isNotFoundApiFailure,
-  normalizeVercelApiResult,
-} from "./vercel-api-failure.js";
+import { classifyVercelApiFailure, normalizeVercelApiResult } from "./vercel-api-failure.js";
 
 const VercelDeploymentSchema = z.object({
   ownerId: z.string().min(1),
@@ -29,7 +29,6 @@ export interface ResolvedVercelDeployment {
   readonly environment: string;
 }
 
-/** Proof that Vercel resolved one exact HTTPS origin under an authenticated scope. */
 export interface VerifiedVercelTarget {
   readonly [verifiedVercelTargetBrand]: true;
   readonly origin: `https://${string}`;
@@ -61,18 +60,32 @@ export interface VercelDeploymentResolutionDeps {
 
 type VercelDeploymentLookupScope =
   | {
-      /** An explicit Vercel scope selected for this lookup. */
       readonly scope?: string;
       readonly source?: never;
     }
   | {
-      /** A known project source, which also cross-checks the returned project id. */
       readonly scope?: never;
       readonly source: Pick<VercelProjectReference, "orgId" | "projectId">;
     };
 
 const defaultDeps: VercelDeploymentResolutionDeps = { captureVercel };
 const DEPLOYMENT_LOOKUP_TIMEOUT_MS = 10_000;
+const DEPLOYMENT_LOOKUP_RETRY_DELAYS_MS = [500, 1_500] as const;
+
+function waitForRetry(delayMs: number, signal: AbortSignal | undefined): Promise<boolean> {
+  if (signal?.aborted === true) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, delayMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 function environmentForDeployment(deployment: z.infer<typeof VercelDeploymentSchema>): string {
   if (deployment.customEnvironment !== null && deployment.customEnvironment !== undefined) {
@@ -81,7 +94,6 @@ function environmentForDeployment(deployment: z.infer<typeof VercelDeploymentSch
   return deployment.target === "production" ? "production" : "preview";
 }
 
-/** Resolves a Vercel deployment URL to its project and target environment. */
 export async function resolveVercelDeployment(
   input: {
     readonly workspaceRoot: string;
@@ -91,37 +103,37 @@ export async function resolveVercelDeployment(
   } & VercelDeploymentLookupScope,
 ): Promise<VercelDeploymentResolution> {
   const deps = { ...defaultDeps, ...input.deps };
-  // A deployment hostname is globally unique, so Vercel resolves it under the
-  // caller's own access without a scope. A selected scope repeats that lookup
-  // for one team; a known project source also cross-checks the returned project.
   const source = input.source;
   const scope = input.scope ?? source?.orgId;
+  const args = [
+    "api",
+    `/v13/deployments/${encodeURIComponent(input.host)}`,
+    ...(scope !== undefined ? ["--scope", scope] : []),
+    "--raw",
+  ];
 
-  const result = normalizeVercelApiResult(
-    await deps.captureVercel(
-      [
-        "api",
-        `/v13/deployments/${encodeURIComponent(input.host)}`,
-        ...(scope !== undefined ? ["--scope", scope] : []),
-        "--raw",
-      ],
-      {
+  let result: VercelCaptureResult;
+  for (let attempt = 0; ; attempt++) {
+    result = normalizeVercelApiResult(
+      await deps.captureVercel(args, {
         cwd: input.workspaceRoot,
         nonInteractive: true,
         signal: input.signal,
         timeoutMs: DEPLOYMENT_LOOKUP_TIMEOUT_MS,
-      },
-    ),
-  );
-  if (!result.ok) {
-    if (input.signal?.aborted === true || result.failure.errno === "ABORT_ERR") {
+      }),
+    );
+    if (result.ok) break;
+    const { failure } = result;
+    if (input.signal?.aborted === true || failure.errno === "ABORT_ERR") {
       return { kind: "cancelled" };
     }
-    if (isNotFoundApiFailure(result.failure)) return { kind: "not-found" };
-    // A denied scope (e.g. an expired team SSO session) is distinct from a
-    // genuine miss: the caller can re-authenticate and retry.
-    if (isForbiddenApiFailure(result.failure)) return { kind: "forbidden" };
-    return { kind: "failed", failure: { cause: "vercel", failure: result.failure } };
+    const kind = classifyVercelApiFailure(failure);
+    if (kind === "not-found" || kind === "forbidden") return { kind };
+    const delayMs = DEPLOYMENT_LOOKUP_RETRY_DELAYS_MS[attempt];
+    if (kind !== "retryable" || delayMs === undefined) {
+      return { kind: "failed", failure: { cause: "vercel", failure } };
+    }
+    if (!(await waitForRetry(delayMs, input.signal))) return { kind: "cancelled" };
   }
 
   let payload: unknown;
@@ -162,10 +174,6 @@ export async function resolveVercelDeployment(
       origin,
       deployment: {
         provider: "vercel",
-        // The OIDC `owner_id` claim and Trusted Sources key on the canonical
-        // team/owner id. Vercel's response carries it, so the verified target
-        // takes the owner from there rather than from any scope the caller may
-        // have queried with (which can be a slug).
         ownerId: parsed.data.ownerId,
         projectId: parsed.data.projectId,
         projectName: parsed.data.name,

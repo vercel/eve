@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ClientSession } from "#client/session.js";
 import { EVE_MESSAGE_STREAM_VERSION, EVE_STREAM_VERSION_HEADER } from "#protocol/session-http.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import { encodeTestLine, testTurnFacts } from "#internal/testing/events.js";
+import { encodeTestLine, testTurnFacts } from "#testing/events.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -130,8 +130,8 @@ describe("delivery correlation across reconnects and concurrent sends", () => {
     const events = [...turn(1, "FIRST", "first"), ...turn(2, "SECOND", "second")];
     vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(accepted("first"))
-      .mockResolvedValueOnce(accepted("second"))
       .mockResolvedValueOnce(stream(events))
+      .mockResolvedValueOnce(accepted("second"))
       .mockResolvedValueOnce(stream(events));
     const resumed = session();
     const first = await resumed.send("first");

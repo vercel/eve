@@ -1,16 +1,22 @@
-import { randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 
 import type { NitroEventHandler } from "nitro/types";
 
-import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
+import { isBuiltInHealthHandler } from "#eve-channel/support.js";
 import { normalizeRoutePattern } from "#compiler/channel-route-plan.js";
-import type { CompiledAgentManifest } from "#compiler/manifest.js";
-import type { ChannelRouteMethod } from "#public/definitions/channel.js";
-import { EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN, EVE_ROUTE_PREFIX } from "#protocol/routes.js";
-import { connectionEventRoute } from "#runtime/connections/events/path.js";
-import type { ScheduleRegistration } from "#runtime/schedules/register.js";
+import type { ChannelRoutePlan } from "#shared/host-metadata.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import { declared } from "#runtime/types.js";
+import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
+import {
+  EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
+  EVE_DEV_SESSION_ROUTE_PATH,
+} from "#protocol/routes.js";
+import { connectionEventRoute } from "#runtime/subscriptions/path.js";
+import { createVercelScheduleName } from "#internal/nitro/host/vercel-schedule-name.js";
+import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
 import {
@@ -23,17 +29,15 @@ import {
   renderWorkflowFileHandler,
   ROUTE_CONFIG_ID,
 } from "#internal/nitro/host/route-handlers.js";
-import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
+import type { ProductionNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import {
   EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH,
   hasVercelScheduleCollections,
-} from "#internal/schedules/consumer-route.js";
-import type { WorkflowArtifacts } from "#internal/workflow-bundle/builder.js";
-import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-bundle/flow-route.js";
-import { usesParentDevelopmentWorkflowWorld } from "#internal/workflow/development-world-protocol.js";
-import { deriveEveWorkflowQueuePrefix } from "#internal/workflow/queue-namespace.js";
+} from "#schedules/internal/consumer-route.js";
+import type { WorkflowArtifacts } from "#internal/workflow-build/builder.js";
+import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
+import { deriveEveWorkflowQueuePrefix } from "#hosts/workflow/queue.js";
 
-/** The dedicated Vercel function a route needs instead of the shared server function. */
 export type HostRouteVercelFunction = "schedule-queue" | "workflow-queue";
 
 type HostRoute =
@@ -41,19 +45,14 @@ type HostRoute =
       readonly kind: "channel";
       readonly method: ChannelRouteMethod;
       readonly path: string;
-      readonly cors?: NormalizedChannelCorsOptions;
-      /**
-       * Set on the GET handler of a path with no HEAD route (an HTTP GET
-       * route, else a WebSocket route): every method declared for the path.
-       * The handler answers HEAD with 405 and this `Allow` set.
-       */
+      readonly builtInHealth?: boolean;
+      readonly channelName?: string;
       readonly allow?: readonly string[];
     }
   | {
       readonly kind: "channel-preflight";
       readonly method: "OPTIONS";
       readonly path: string;
-      readonly cors: NormalizedChannelCorsOptions;
     }
   | {
       readonly kind: "connection-event";
@@ -62,6 +61,7 @@ type HostRoute =
       readonly connectionName: string;
     }
   | { readonly kind: "development-schedule"; readonly method: "POST"; readonly path: string }
+  | { readonly kind: "development-session"; readonly method: "POST"; readonly path: string }
   | {
       readonly kind: "schedule-consumer";
       readonly method: "POST";
@@ -72,46 +72,61 @@ type HostRoute =
       readonly kind: "workflow";
       readonly method: "ALL";
       readonly path: string;
-      /** Registers the bundle's `POST` on the worker's own world queue. */
       readonly directQueuePrefix?: string;
       readonly vercelFunction: "workflow-queue";
     };
 
+export interface HostScheduleTask extends ScheduleRegistration {
+  readonly nitroTaskName: string;
+}
+
 export interface HostRouteTable {
   readonly routes: readonly HostRoute[];
-  readonly scheduleTasks: readonly ScheduleRegistration[];
-  /** The Vercel cron path; the Vercel preset registers its handler. */
-  readonly cronHandlerRoute?: string;
+  readonly scheduleTasks: readonly HostScheduleTask[];
 }
 
 interface HostRouteTableInput {
-  readonly manifest: Pick<CompiledAgentManifest, "channelRoutes" | "config"> &
-    Partial<Pick<CompiledAgentManifest, "connections" | "scheduleCollections">>;
+  readonly channelRoutes: ChannelRoutePlan;
+  readonly graph: Pick<ResolvedAgentGraphBundle, "root">;
   readonly mode: "development" | "production";
   readonly scheduleRegistrations: readonly ScheduleRegistration[];
   readonly vercel: boolean;
+  readonly vercelService?: boolean;
 }
 
-/** Every route, task, and cron path eve's Nitro host serves, in registration order. */
 export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable {
-  const { manifest } = input;
+  const { channelRoutes, graph } = input;
+  const rootAgent = graph.root.agent;
+  const agentName = rootAgent.config?.name ?? "agent";
   const development = input.mode === "development";
+  const builtInHealthKeys = new Set(
+    (Array.isArray(graph.root.channels) ? graph.root.channels : [])
+      .filter(
+        (channel) =>
+          (channel.method.toUpperCase() === "GET" || channel.method.toUpperCase() === "HEAD") &&
+          isBuiltInHealthHandler(channel.handler),
+      )
+      .map((channel) => `${channel.method.toUpperCase()} ${channel.urlPath}`),
+  );
   const routes: HostRoute[] = [
-    ...manifest.channelRoutes.effective.map((route): HostRoute => ({
-      cors: route.cors,
-      kind: "channel",
-      method: route.method,
-      path: route.urlPath,
-    })),
-    ...manifest.channelRoutes.preflight.map((route): HostRoute => ({
-      cors: route.cors,
+    ...channelRoutes.effective.map((route): HostRoute => {
+      const routeKey = `${route.method} ${route.urlPath}`;
+      const builtInHealth = route.cors === undefined && builtInHealthKeys.has(routeKey);
+      return {
+        ...(builtInHealth && { builtInHealth: true, channelName: route.name }),
+        kind: "channel",
+        method: route.method,
+        path: route.urlPath,
+      };
+    }),
+    ...channelRoutes.preflight.map((route): HostRoute => ({
       kind: "channel-preflight",
       method: "OPTIONS",
       path: route.urlPath,
     })),
   ];
-  for (const connection of manifest.connections ?? []) {
-    if (connection.experimental_events !== true) continue;
+  for (const connection of rootAgent.connections) {
+    if (connection.experimental_events === undefined) continue;
     const path = connectionEventRoute(connection.connectionName);
     if (routes.some((route) => route.path === path))
       throw new Error(`Connection event receiver conflicts with an existing route: ${path}`);
@@ -123,13 +138,23 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
     });
   }
   if (development) {
-    routes.push({
-      kind: "development-schedule",
-      method: "POST",
-      path: EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
-    });
+    routes.push(
+      {
+        kind: "development-schedule",
+        method: "POST",
+        path: EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
+      },
+      {
+        kind: "development-session",
+        method: "POST",
+        path: EVE_DEV_SESSION_ROUTE_PATH,
+      },
+    );
   }
-  if (!development && input.vercel && hasVercelScheduleCollections(manifest)) {
+  const scheduleCollections = declared(rootAgent, "schedules").map((c) => ({
+    providerKind: c.definition.provider.kind,
+  }));
+  if (!development && input.vercel && hasVercelScheduleCollections({ scheduleCollections })) {
     routes.push({
       kind: "schedule-consumer",
       method: "POST",
@@ -143,35 +168,46 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
     path: staticVercelFunctionPath(EVE_WORKFLOW_FLOW_ROUTE_PATH),
     vercelFunction: "workflow-queue",
     ...(hasDirectWorkflowQueue(input) && {
-      directQueuePrefix: deriveEveWorkflowQueuePrefix(manifest.config.name),
+      directQueuePrefix: deriveEveWorkflowQueuePrefix(agentName),
     }),
   });
 
-  const scheduleTasks = development ? [] : input.scheduleRegistrations;
+  const scheduleTasks = (development ? [] : input.scheduleRegistrations).map((task) => ({
+    ...task,
+    nitroTaskName: createVercelScheduleName({
+      agentName: input.vercelService ? agentName : undefined,
+      scheduleId: task.scheduleId,
+    }),
+  }));
+  assertUniqueScheduleNames(scheduleTasks);
   return {
     routes: routes.map((route) => withHeadAllow(route, routes)),
     scheduleTasks,
-    ...(scheduleTasks.length > 0 && input.vercel && { cronHandlerRoute: createCronHandlerRoute() }),
   };
 }
 
-/**
- * Dev queues dispatch in the worker unless the parent owns the World. Hosted
- * Vercel builds deliver through queue functions, so only a self-hosted build
- * with a configured World dispatches in process.
- */
+function assertUniqueScheduleNames(tasks: readonly HostScheduleTask[]): void {
+  const byName = new Map<string, HostScheduleTask>();
+  for (const task of tasks) {
+    const other = byName.get(task.nitroTaskName);
+    if (other !== undefined) {
+      throw new Error(
+        `Schedules "${other.scheduleId}" (${other.logicalPath}) and "${task.scheduleId}" (${task.logicalPath}) both get the Vercel schedule name "${task.nitroTaskName}". Rename one of them.`,
+      );
+    }
+    byName.set(task.nitroTaskName, task);
+  }
+}
+
 function hasDirectWorkflowQueue(input: HostRouteTableInput): boolean {
-  const configuredWorld = input.manifest.config.experimental?.workflow?.world;
-  return input.mode === "development"
-    ? !usesParentDevelopmentWorkflowWorld(configuredWorld)
-    : !input.vercel && configuredWorld !== undefined;
+  const configuredWorld = input.graph.root.agent.config?.experimental?.workflow?.world;
+  return input.mode === "production" && !input.vercel && configuredWorld !== undefined;
 }
 
 function withHeadAllow(route: HostRoute, routes: readonly HostRoute[]): HostRoute {
   if (route.kind !== "channel" || (route.method !== "GET" && route.method !== "WEBSOCKET")) {
     return route;
   }
-  // Match as the router does: parameter names don't distinguish paths.
   const pattern = normalizeRoutePattern(route.path);
   const methods = routes
     .filter((candidate) => normalizeRoutePattern(candidate.path) === pattern)
@@ -179,32 +215,16 @@ function withHeadAllow(route: HostRoute, routes: readonly HostRoute[]): HostRout
     .filter((method) => method !== "WEBSOCKET" && method !== "ALL");
   if (methods.includes("HEAD")) return route;
   if (route.method === "WEBSOCKET") {
-    // An HTTP GET route on the path owns the guard; otherwise the upgrade's
-    // GET handler is the one HEAD reaches.
     return methods.includes("GET") ? route : { ...route, allow: [...new Set(["GET", ...methods])] };
   }
   return { ...route, allow: [...new Set(methods)] };
 }
 
-/**
- * A route with its own Vercel function must be static: eve names that
- * function's directory after the path instead of after Nitro's pattern rules.
- */
 function staticVercelFunctionPath(path: string): string {
   if (/[:*]/.test(path)) {
     throw new Error(`A route with its own Vercel function must be static: ${path}`);
   }
   return path;
-}
-
-/**
- * An unguessable cron path under eve's protocol prefix. Vercel cron requests
- * otherwise hit the public `/_vercel/cron` and rely on a `CRON_SECRET` the
- * user must set; the path itself is the secret here. Vercel reads it from the
- * deployment's `config.crons[]`, and it is never logged or served.
- */
-function createCronHandlerRoute(): string {
-  return `${EVE_ROUTE_PREFIX}/cron/${randomBytes(32).toString("base64url")}`;
 }
 
 export interface HostNitroRoutes {
@@ -215,18 +235,14 @@ export interface HostNitroRoutes {
   readonly virtual: Record<string, string>;
 }
 
-/**
- * Renders the route table into Nitro config. Writes the artifacts config every
- * route module shares to `artifactsConfigPath` and the workflow handler file
- * beside the workflow bundle; everything else is a virtual module.
- */
 export async function renderHostRoutes(
   table: HostRouteTable,
   input: {
-    readonly artifactsConfig: NitroArtifactsConfig;
+    readonly artifactsConfig: ProductionNitroArtifactsConfig;
     readonly artifactsConfigPath: string;
     readonly workflowArtifacts: WorkflowArtifacts;
     readonly workflowWorldPluginPath?: string;
+    readonly timezoneRunner?: boolean;
   },
 ): Promise<HostNitroRoutes> {
   await mkdir(dirname(input.artifactsConfigPath), { recursive: true });
@@ -235,18 +251,19 @@ export async function renderHostRoutes(
   const virtual: Record<string, string> = {
     [ROUTE_CONFIG_ID]: renderRouteConfigModule({ configPath: input.artifactsConfigPath }),
   };
+  const addVirtualModule = (name: string, source: string): string => {
+    const id = `#eve/${name}.mjs`;
+    virtual[id] = source;
+    return id;
+  };
   const addVirtualHandler = (
-    id: string,
+    name: string,
     source: string,
     registration: Omit<NitroEventHandler, "handler">,
   ) => {
-    virtual[id] = source;
-    handlers.push({ handler: id, ...registration });
+    handlers.push({ handler: addVirtualModule(name, source), ...registration });
   };
 
-  // A WebSocket upgrade arrives as a GET, so a path with both routes gets one
-  // GET handler that serves HTTP requests and answers upgrades. Paths match
-  // as the router matches them: parameter names don't distinguish them.
   const channelRoutes = table.routes.filter((route) => route.kind === "channel");
   const httpGetPatterns = new Set(
     channelRoutes
@@ -263,24 +280,31 @@ export async function renderHostRoutes(
     switch (route.kind) {
       case "channel": {
         const routeKey = `${route.method} ${route.path}`;
-        const id = `#eve/channel/${routeKey}`;
+        const name = `channel/${routeKey}`;
         const pattern = normalizeRoutePattern(route.path);
         if (route.method === "WEBSOCKET") {
           if (!httpGetPatterns.has(pattern)) {
-            addVirtualHandler(id, renderChannelWebSocketHandler({ allow: route.allow, routeKey }), {
-              method: "GET",
-              route: route.path,
-            });
+            addVirtualHandler(
+              name,
+              renderChannelWebSocketHandler({ allow: route.allow, routeKey }),
+              {
+                method: "GET",
+                route: route.path,
+              },
+            );
           }
           break;
         }
         const websocketRouteKey =
           route.method === "GET" ? websocketRouteKeys.get(pattern) : undefined;
         addVirtualHandler(
-          id,
+          name,
           renderChannelHandler({
             allow: route.allow,
-            cors: route.cors,
+            ...(route.builtInHealth === true && {
+              builtInHealth: true,
+              ...(route.channelName !== undefined && { channelName: route.channelName }),
+            }),
             routeKey,
             ...(websocketRouteKey !== undefined && { websocketRouteKey }),
           }),
@@ -290,14 +314,14 @@ export async function renderHostRoutes(
       }
       case "channel-preflight":
         addVirtualHandler(
-          `#eve/channel/OPTIONS ${route.path}`,
-          renderChannelPreflightHandler({ cors: route.cors }),
+          `channel/OPTIONS ${route.path}`,
+          renderChannelPreflightHandler({ urlPath: route.path }),
           { method: "OPTIONS", route: route.path },
         );
         break;
       case "connection-event":
         addVirtualHandler(
-          `#eve/route${route.path}`,
+          `route${route.path}`,
           renderHostHandler({
             context: { connectionName: route.connectionName },
             handlerExport: "handleConnectionEventRequest",
@@ -307,21 +331,11 @@ export async function renderHostRoutes(
         );
         break;
       case "development-schedule":
-        // Resolved here, in the unbundled host process: resolving the
-        // module-map loader from inside the bundled dev server can land on the
-        // authored app instead of the installed eve package (vercel/eve#311).
-        addVirtualHandler(
-          `#eve/route${route.path}`,
-          renderHostHandler({
-            handlerExport: "handleDevScheduleDispatchRequest",
-            modulePath: "src/internal/nitro/routes/dev-schedule-dispatch.ts",
-          }),
-          { method: route.method, route: route.path },
-        );
-        break;
+      case "development-session":
+        throw new Error(`Nitro host routes are production-only; cannot render "${route.kind}".`);
       case "schedule-consumer":
         addVirtualHandler(
-          `#eve/route${route.path}`,
+          `route${route.path}`,
           renderHostHandler({
             handlerExport: "handleScheduleCollectionConsumer",
             modulePath: "src/internal/nitro/routes/schedule-collection-consumer.ts",
@@ -341,11 +355,12 @@ export async function renderHostRoutes(
   const tasks: HostNitroRoutes["tasks"] = {};
   const scheduledTasks: Record<string, string[]> = {};
   for (const task of table.scheduleTasks) {
-    const id = `#eve/schedule-task/${task.taskName}`;
-    virtual[id] = renderScheduleTaskModule({ description: task.description });
-    tasks[task.taskName] = { description: task.description, handler: id };
+    const digest = createHash("sha256").update(task.taskName).digest("hex").slice(0, 16);
+    const handler = addVirtualModule(`schedule-task/${digest}`, renderScheduleTaskModule(task));
+    tasks[task.nitroTaskName] = { description: task.description, handler };
+    if (input.timezoneRunner && task.timezone !== undefined) continue;
     const cronTasks = (scheduledTasks[task.cron] ??= []);
-    if (!cronTasks.includes(task.taskName)) cronTasks.push(task.taskName);
+    if (!cronTasks.includes(task.nitroTaskName)) cronTasks.push(task.nitroTaskName);
   }
 
   return {
@@ -362,11 +377,6 @@ export async function renderHostRoutes(
   };
 }
 
-/**
- * The workflow route's handler file, written beside the bundle. It stays a
- * file because it registers queue handlers as top-level side effects, and
- * Nitro virtual modules default to `moduleSideEffects: false`.
- */
 export function workflowHandlerPath(workflowArtifacts: WorkflowArtifacts): string {
   return join(dirname(workflowArtifacts.workflowsPath), "workflows-handler.mjs");
 }

@@ -1,0 +1,9 @@
+{
+  "id": "14-json-bounds-depth-guard",
+  "invariant": "Untrusted JSON payloads deeper than maxDepth are rejected with a complexity violation.",
+  "file": "packages/eve/src/shared/json-bounds.ts",
+  "find": "if (entry.depth > maxDepth) return \"complexity\";",
+  "replace": "if (false) return \"complexity\";",
+  "test": "src/shared/json-bounds.test.ts",
+  "filter": "rejects payloads exceeding maxDepth, maxNodes, or maxBytes"
+}

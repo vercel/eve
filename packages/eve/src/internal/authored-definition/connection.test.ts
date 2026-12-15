@@ -42,6 +42,23 @@ describe("normalizeMcpClientConnectionDefinition", () => {
     ).toThrow('"protocolVersionDiscovery" must be a boolean.');
   });
 
+  it.each([undefined, 1, 30_000, 120_000])("preserves listingTimeoutMs %s", (value) => {
+    const result = normalizeMcpClientConnectionDefinition(
+      validInput({ listingTimeoutMs: value }),
+      MSG,
+    );
+    expect(result.listingTimeoutMs).toBe(value);
+  });
+
+  it.each([0, -1, 1.5, 120_001, Number.POSITIVE_INFINITY, Number.NaN, "30000", null])(
+    "rejects an invalid listingTimeoutMs: %j",
+    (value) => {
+      expect(() =>
+        normalizeMcpClientConnectionDefinition(validInput({ listingTimeoutMs: value }), MSG),
+      ).toThrow('"listingTimeoutMs" must be a positive integer of at most 120000.');
+    },
+  );
+
   describe("happy path", () => {
     it("accepts a valid definition with a getToken function", () => {
       const result = normalizeMcpClientConnectionDefinition(validInput(), MSG);
@@ -136,11 +153,6 @@ describe("normalizeMcpClientConnectionDefinition", () => {
     });
 
     it("preserves the optional vercelConnect marker on auth", () => {
-      // The `connect()` helper from `@vercel/connect/eve` attaches a
-      // `vercelConnect: { connector }` marker so downstream tooling can
-      // detect Vercel Connect-backed connections without inspecting the
-      // closure state of `getToken`. Validation must let it through and
-      // the normalized result must preserve it.
       const result = normalizeMcpClientConnectionDefinition(
         validInput({
           auth: {
@@ -205,9 +217,6 @@ describe("normalizeMcpClientConnectionDefinition", () => {
     });
 
     it("drops a malformed vercelConnect marker without throwing", () => {
-      // A misbehaving auth provider could attach a malformed marker; the
-      // normalizer treats it as absent rather than failing the whole
-      // connection. This protects against auth providers we don't control.
       const result = normalizeMcpClientConnectionDefinition(
         validInput({
           auth: {

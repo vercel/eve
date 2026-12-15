@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 
 import type { Prompter } from "../prompter.js";
 import { createDefaultSetupState, type ResolvedAiGateway, type SetupState } from "../state.js";
@@ -34,7 +34,6 @@ function stateWith(overrides: Partial<SetupState>): SetupState {
   return Object.assign(state, overrides);
 }
 
-/** Runs `perform` directly so the linked/unlinked branches stay testable past shouldRun. */
 function performWith(
   prompter: Prompter,
   deps: ApplyAiGatewayCredentialDeps,

@@ -5,6 +5,7 @@ import { performance } from "node:perf_hooks";
 import pc from "#compiled/picocolors/index.js";
 
 import { isCodingAgentLaunch } from "#cli/agent-detection.js";
+import { EVE_INIT_INPUT_ENV, EVE_INIT_QUEUED_INPUT_ENV } from "#cli/dev/command-options.js";
 import type {
   EveCliSetupFailureCode,
   EveCliSetupStep,
@@ -13,10 +14,11 @@ import type {
 import { eveCliBanner, EVE_WORDMARK } from "#cli/banner.js";
 import { formatElapsed } from "#cli/format-elapsed.js";
 import { startCliLiveRow } from "#cli/ui/live-row.js";
-import { createLogger, isLogLevelEnabled } from "#internal/logging.js";
+import { createLogger, isLogLevelEnabled } from "#context/logging.js";
 import { resolveInitAgentSettings } from "#shared/default-agent-model.js";
 import type { NodeEngineOverride } from "#setup/node-engine.js";
 import {
+  detectDefaultPackageManager,
   detectInvokingPackageManager,
   detectPackageManager,
   type PackageManagerKind,
@@ -29,6 +31,7 @@ import {
   resultSucceeded,
   runPackageManagerInstall,
   spawnPackageManager,
+  type RunInstallOptions,
 } from "#setup/primitives/index.js";
 import { addAgentToProject } from "#setup/scaffold/create/add-to-project.js";
 import { ensureChannel, scaffoldBaseProject } from "#setup/scaffold/index.js";
@@ -38,22 +41,33 @@ import {
   isPackageManagerWorkspaceMember,
   type WorkspaceRootMutation,
 } from "#setup/scaffold/workspace-root.js";
-import {
-  DEFAULT_EVE_PACKAGE_CONTRACT,
-  type EvePackageContract,
-} from "#setup/scaffold/create/project.js";
+import type { EvePackageContract } from "#setup/scaffold/create/project.js";
 
 import { initAgentDevHandoff } from "./agent-instructions.js";
 import { createInstallDiagnostics, packageManagerInstallFailureCode } from "./init-install.js";
 import {
   addAgentsToWorkspace,
   convertScaffoldToAgentWorkspace,
-  formatWorkspaceRootMutationWarning,
   type InitCliLogger,
   type InitCommandOptions,
 } from "./init-agent-workspace.js";
+import {
+  CURRENT_DIRECTORY_PROJECT_NAME,
+  EVE_INIT_PACKAGE_SPEC_ENV,
+  formatWorkspaceRootMutationWarning,
+  moveDirectoryContents,
+  resolveInitEvePackageOverride,
+  resolveScaffoldPackageManager,
+  uniqueWorkspaceRootMutations,
+} from "./init-shared.js";
 import { initAgentReadySummary } from "./agent-instructions.js";
-import { tryInitializeGit } from "./init-git.js";
+import { startGitInitialization, type GitInitialization } from "./init-git.js";
+import {
+  startInitOnboarding,
+  type InitCarriedInput,
+  type InitOnboarding,
+  type InitOnboardingTelemetry,
+} from "./init-onboarding.js";
 import { InitTargetError } from "./init-telemetry.js";
 import {
   reportExistingProjectChanges,
@@ -68,6 +82,7 @@ export type { InitCliLogger, InitCommandOptions } from "./init-agent-workspace.j
 
 export interface InitCommandDependencies {
   addAgentToProject: typeof addAgentToProject;
+  detectDefaultPackageManager?: typeof detectDefaultPackageManager;
   detectInvokingPackageManager: typeof detectInvokingPackageManager;
   detectPackageManager: typeof detectPackageManager;
   ensureChannel: typeof ensureChannel;
@@ -77,12 +92,14 @@ export interface InitCommandDependencies {
   scaffoldBaseProject: typeof scaffoldBaseProject;
   hasInteractiveTerminal: typeof hasInteractiveTerminal;
   spawnPackageManager: typeof spawnPackageManager;
-  tryInitializeGit: typeof tryInitializeGit;
+  startGitInitialization: typeof startGitInitialization;
+  startInitOnboarding: typeof startInitOnboarding;
   validateModelSlug: typeof validateModelSlug;
 }
 
 const defaultDependencies: InitCommandDependencies = {
   addAgentToProject,
+  detectDefaultPackageManager,
   detectInvokingPackageManager,
   detectPackageManager,
   ensureChannel,
@@ -92,35 +109,15 @@ const defaultDependencies: InitCommandDependencies = {
   scaffoldBaseProject,
   hasInteractiveTerminal,
   spawnPackageManager,
-  tryInitializeGit,
+  startGitInitialization,
+  startInitOnboarding,
   validateModelSlug,
 };
 
-const CURRENT_DIRECTORY_PROJECT_NAME = ".";
-export const EVE_INIT_PACKAGE_SPEC_ENV = "EVE_INIT_PACKAGE_SPEC";
+const SHOW_CURSOR = "\x1b[?25h";
+export { EVE_INIT_PACKAGE_SPEC_ENV };
 
 const initLog = createLogger("init");
-
-async function moveDirectoryContents(sourceRoot: string, targetRoot: string): Promise<void> {
-  for (const entry of await readdir(sourceRoot)) {
-    await rename(join(sourceRoot, entry), join(targetRoot, entry));
-  }
-}
-
-function uniqueWorkspaceRootMutations(
-  mutations: readonly WorkspaceRootMutation[],
-): WorkspaceRootMutation[] {
-  const byKey = new Map<string, WorkspaceRootMutation>();
-  for (const mutation of mutations) {
-    const key = `${mutation.kind}:${mutation.path}`;
-    const existing = byKey.get(key);
-    byKey.set(key, {
-      ...mutation,
-      nodeEngineOverride: mutation.nodeEngineOverride ?? existing?.nodeEngineOverride,
-    });
-  }
-  return [...byKey.values()];
-}
 
 async function addToExistingProject(
   targetPath: string,
@@ -146,31 +143,20 @@ async function addToExistingProject(
     if (rejection !== null) throw new Error(rejection);
   }
 
-  const manager = await dependencies.detectPackageManager(targetPath);
+  const packageManager = await resolveScaffoldPackageManager(targetPath, dependencies);
   const result = await dependencies.addAgentToProject({
     projectRoot: targetPath,
     ...resolveInitAgentSettings(options),
-    packageManager: manager.kind,
+    packageManager,
     evePackage,
   });
   return {
     configurationFilesChanged: result.configurationFilesChanged,
     dependenciesAdded: result.dependenciesAdded,
     filesWritten: result.filesWritten,
-    packageManager: manager.kind,
+    packageManager,
     nodeEngineOverride: result.nodeEngineOverride,
   };
-}
-
-async function resolveScaffoldPackageManager(
-  projectPath: string,
-  dependencies: InitCommandDependencies,
-): Promise<PackageManagerKind> {
-  const detected = await dependencies.detectPackageManager(projectPath);
-  if (detected.source !== "default") {
-    return detected.kind;
-  }
-  return dependencies.detectInvokingPackageManager() ?? "pnpm";
 }
 
 async function scaffoldProject(
@@ -190,7 +176,6 @@ async function scaffoldProject(
     throw new Error(`Cannot create project because "${projectPath}" already exists.`);
   }
 
-  // A fresh nested target such as `apps/my-agent` may name parents that do not exist yet.
   await mkdir(parentPath, { recursive: true });
   const stagingDirectory =
     createInPlace && overwriteExisting ? undefined : await mkdtemp(join(parentPath, ".eve-init-"));
@@ -272,6 +257,7 @@ async function runInitSteps(input: {
   interactive: boolean;
   trackStep?: (step: EveCliSetupStep) => void;
   trackTerminal?: InitTerminalTracker;
+  startOnboarding?: (projectPath: string) => Promise<InitOnboarding | undefined>;
 }): Promise<InitResult> {
   const {
     agentLaunched,
@@ -283,6 +269,7 @@ async function runInitSteps(input: {
     target,
     trackStep,
     trackTerminal,
+    startOnboarding,
   } = input;
   const debug = isLogLevelEnabled("debug");
   const initTarget = await resolveInitTarget({ parentDirectory, target });
@@ -294,7 +281,8 @@ async function runInitSteps(input: {
     elapsed: true,
     logPhases: true,
   };
-  let progress = startCliLiveRow(logger, progressOptions);
+  let progress: ReturnType<typeof startCliLiveRow> = startCliLiveRow(logger, progressOptions);
+  let onboarding: InitOnboarding | undefined;
   let activeInitStep: EveCliSetupStep = "scaffold";
   let installFailureCode: EveCliSetupFailureCode | undefined;
   try {
@@ -391,30 +379,78 @@ async function runInitSteps(input: {
       progress = startCliLiveRow(logger, progressOptions);
     }
 
+    let git: GitInitialization | undefined;
+    if (project.kind === "created") {
+      initLog.debug("starting git repository setup");
+      git = dependencies.startGitInitialization(project.projectPath);
+    }
+    if (project.kind === "created" && startOnboarding !== undefined) {
+      progress.stop({ keepOnScreen: true });
+      onboarding = await startOnboarding(project.projectPath);
+      progress =
+        onboarding === undefined
+          ? startCliLiveRow(logger, progressOptions)
+          : { update: () => undefined, stop: () => undefined };
+    }
     activeInitStep = "install_dependencies";
     trackStep?.(activeInitStep);
     progress.update("Installing dependencies", project.packageManager);
     initLog.debug(`installing dependencies with ${project.packageManager}`);
     const installStartedAt = dependencies.now();
     const diagnostics = createInstallDiagnostics();
-    const installResult = await dependencies.runPackageManagerInstall(
-      project.packageManager,
-      project.projectPath,
-      {
-        autoApprove: true,
-        bypassMinimumReleaseAge: true,
-        progressDetails: false,
-        onOutput: (line) => {
-          diagnostics.append(line.text);
-          if (debug) initLog.debug(line.text);
-        },
+    const installOptions: RunInstallOptions = {
+      autoApprove: true,
+      bypassMinimumReleaseAge: true,
+      progressDetails: false,
+      skipPeerDependencyResolution:
+        project.kind === "created" &&
+        !project.workspaceMember &&
+        project.workspaceRootMutations.length === 0,
+      onOutput: (line) => {
+        diagnostics.append(line.text);
+        if (debug) initLog.debug(line.text);
       },
-    );
+    };
+    if (onboarding !== undefined) {
+      installOptions.signal = onboarding.interrupted;
+      installOptions.nonInteractive = true;
+    }
+    const installResult = await dependencies
+      .runPackageManagerInstall(project.packageManager, project.projectPath, installOptions)
+      .finally(() => git?.settled());
     const installElapsedMs = dependencies.now() - installStartedAt;
+    if (
+      onboarding?.interrupted.aborted === true &&
+      !packageManagerInstallSucceeded(installResult)
+    ) {
+      progress.stop();
+      await onboarding.close();
+      if (project.failurePolicy === "preserve") {
+        logger.log(`Cancelled. The incomplete project is still at "${project.projectPath}".`);
+      } else if (
+        await cleanupFreshInitTarget(
+          project.projectPath,
+          project.failurePolicy,
+          project.preservedTargetEntries,
+        )
+      ) {
+        logger.log(
+          project.failurePolicy === "remove"
+            ? `Cancelled. eve removed the incomplete project at "${project.projectPath}".`
+            : `Cancelled. eve restored "${project.projectPath}" to its original state.`,
+        );
+      } else {
+        logger.error(
+          `eve could not completely clean "${project.projectPath}". Clean it manually before rerunning eve init.`,
+        );
+      }
+      throw new WizardCancelledError();
+    }
     if (!packageManagerInstallSucceeded(installResult)) {
       installFailureCode = packageManagerInstallFailureCode(installResult);
       initLog.debug("dependency installation failed", { ms: installElapsedMs });
       progress.stop();
+      await onboarding?.close();
       const { lines: failureOutput, truncated } = diagnostics.result();
       if (truncated) logger.error("Earlier install output omitted; showing the final diagnostics.");
       for (const line of failureOutput) logger.error(line);
@@ -455,11 +491,14 @@ async function runInitSteps(input: {
     initLog.debug("dependencies installed", { ms: installElapsedMs });
 
     if (project.kind === "created") {
+      if (git === undefined) throw new Error("Git setup was not started for the new project.");
+      onboarding?.setInstalling(false);
+      await onboarding?.finished;
       activeInitStep = "initialize_git";
       trackStep?.(activeInitStep);
       progress.update("Initializing Git");
-      initLog.debug("initializing git repository");
-      const gitResult = await dependencies.tryInitializeGit(project.projectPath);
+      initLog.debug("committing git repository");
+      const gitResult = await git.commit();
       return {
         ...project,
         elapsedMs: dependencies.now() - startedAt,
@@ -474,6 +513,10 @@ async function runInitSteps(input: {
       agentLaunched,
     };
   } catch (error) {
+    if (onboarding?.interrupted.aborted === true) {
+      trackTerminal?.(activeInitStep, "cancelled");
+      throw error;
+    }
     trackTerminal?.(
       activeInitStep,
       "error",
@@ -493,6 +536,7 @@ export async function runInitCommand(
   dependencies: InitCommandDependencies = defaultDependencies,
   trackStep?: (step: EveCliSetupStep) => void,
   trackTerminal?: InitTerminalTracker,
+  onboardingTelemetry?: InitOnboardingTelemetry,
 ): Promise<void> {
   const agentLaunched = await dependencies.isCodingAgentLaunch();
   const interactive = dependencies.hasInteractiveTerminal();
@@ -501,6 +545,22 @@ export async function runInitCommand(
 
   trackStep?.("resolve_target");
   let result: InitResult;
+  let onboarding: InitOnboarding | undefined;
+  const startOnboarding = startDevelopment
+    ? async (projectPath: string) => {
+        onboarding = await dependencies
+          .startInitOnboarding({
+            projectPath,
+            preamble: [initProgressLine(projectPath), ""],
+            telemetry: onboardingTelemetry,
+          })
+          .catch((error: unknown) => {
+            initLog.debug("onboarding could not open; eve dev will run it", { error });
+            return undefined;
+          });
+        return onboarding;
+      }
+    : undefined;
   try {
     if (
       await addAgentsToWorkspace(
@@ -527,10 +587,13 @@ export async function runInitCommand(
       target,
       trackStep,
       trackTerminal,
+      startOnboarding,
     });
   } catch (error) {
+    await onboarding?.close();
     if (error instanceof WizardCancelledError) {
-      trackTerminal?.("resolve_target", "cancelled");
+      if (onboarding?.interrupted.aborted === true) process.exitCode = 130;
+      else trackTerminal?.("resolve_target", "cancelled");
       return;
     }
     if (error instanceof InitTargetError) {
@@ -540,31 +603,55 @@ export async function runInitCommand(
   }
 
   trackStep?.("handoff");
+  let carriedInput: InitCarriedInput = {};
+  const summary: { readonly text: string; readonly error?: true }[] = [];
   if (result.kind === "created") {
-    logger.log(
-      `${pc.green("✓")} Created an ${EVE_WORDMARK} agent in ${pc.bold(result.projectPath)} ${pc.dim(`in ${formatElapsed(result.elapsedMs)}`)}`,
-    );
+    summary.push({
+      text: `${pc.green("✓")} Created an ${EVE_WORDMARK} agent in ${pc.bold(result.projectPath)} ${pc.dim(`in ${formatElapsed(result.elapsedMs)}`)}`,
+    });
     for (const mutation of result.workspaceRootMutations) {
-      logger.log(pc.yellow(`⚠ ${formatWorkspaceRootMutationWarning(mutation)}`));
+      summary.push({ text: pc.yellow(`⚠ ${formatWorkspaceRootMutationWarning(mutation)}`) });
     }
   } else {
-    logger.log(
-      `${pc.green("✓")} Added an ${EVE_WORDMARK} agent to ${pc.bold(result.projectPath)} ${pc.dim(`in ${formatElapsed(result.elapsedMs)}`)}`,
-    );
+    summary.push({
+      text: `${pc.green("✓")} Added an ${EVE_WORDMARK} agent to ${pc.bold(result.projectPath)} ${pc.dim(`in ${formatElapsed(result.elapsedMs)}`)}`,
+    });
   }
 
   if (result.kind === "created" && result.gitResult.kind === "failed") {
-    logger.error(
-      pc.yellow(
+    summary.push({
+      error: true,
+      text: pc.yellow(
         `Git initialization failed during ${result.gitResult.stage}: ${result.gitResult.reason}`,
       ),
-    );
+    });
     if (result.gitResult.stage === "commit") {
-      logger.error(
-        pc.yellow(
+      summary.push({
+        error: true,
+        text: pc.yellow(
           `The eve agent was created successfully. Git repository metadata and staged files were preserved at "${result.projectPath}"; the initial commit is optional.\n\nTo create it later, configure Git identity and run:\n  git -C ${JSON.stringify(result.projectPath)} commit -m "Initial commit from eve"`,
         ),
-      );
+      });
+    }
+  }
+
+  let handedOff = false;
+  if (onboarding !== undefined) {
+    await onboarding.finished;
+    if (onboarding.interrupted.aborted) {
+      carriedInput = await onboarding.close();
+    } else {
+      summary.push({ text: "" });
+      const rows = summary.flatMap(({ text }) => text.split("\n"));
+      carriedInput = await onboarding.close({ rows });
+      handedOff = true;
+    }
+  }
+  const interrupted = onboarding?.interrupted.aborted === true;
+  if (!handedOff) {
+    for (const { text, error } of summary) {
+      if (error) logger.error(text);
+      else logger.log(text);
     }
   }
 
@@ -590,36 +677,41 @@ export async function runInitCommand(
     return;
   }
 
-  // Strictly the eve binary, never the project's dev script, which in an
-  // existing app may start unrelated processes.
+  if (interrupted) {
+    const location =
+      result.projectPath === parentDirectory ? "" : `cd ${JSON.stringify(result.projectPath)} && `;
+    logger.log(`Cancelled before starting eve dev. To start it: ${location}${agentDevCommand}`);
+    trackTerminal?.("handoff", "cancelled");
+    process.exitCode = 130;
+    return;
+  }
+
   const freshScaffold = result.kind === "created";
   const devArguments = [
     ...(result.packageManager === "pnpm" ? ["--reporter=silent"] : []),
     ...baseDevArguments,
-    ...(freshScaffold ? ["--onboard"] : []),
+    ...(onboarding !== undefined ? ["--onboarded"] : freshScaffold ? ["--onboard"] : []),
   ];
-  logger.log("");
-  if (
-    !resultSucceeded(
-      await dependencies.spawnPackageManager(
-        result.packageManager,
-        result.projectPath,
-        devArguments,
-      ),
-    )
-  ) {
+  if (carriedInput.draft !== undefined) process.env[EVE_INIT_INPUT_ENV] = carriedInput.draft;
+  if (carriedInput.queued !== undefined) {
+    process.env[EVE_INIT_QUEUED_INPUT_ENV] = JSON.stringify(carriedInput.queued);
+  }
+  if (!handedOff) logger.log("");
+  let devResult: Awaited<ReturnType<typeof dependencies.spawnPackageManager>>;
+  try {
+    devResult = await dependencies.spawnPackageManager(
+      result.packageManager,
+      result.projectPath,
+      devArguments,
+    );
+  } finally {
+    if (handedOff) process.stdout.write(SHOW_CURSOR);
+  }
+  if (!resultSucceeded(devResult)) {
     throw new Error(`Development server exited unsuccessfully in "${result.projectPath}".`);
   }
 }
 
-function resolveInitEvePackageOverride(): EvePackageContract | undefined {
-  const spec = process.env[EVE_INIT_PACKAGE_SPEC_ENV]?.trim();
-  if (spec === undefined || spec.length === 0) {
-    return undefined;
-  }
-
-  return {
-    nodeEngine: DEFAULT_EVE_PACKAGE_CONTRACT.nodeEngine,
-    version: spec,
-  };
+function initProgressLine(projectPath: string): string {
+  return pc.dim(`○ Creating an eve agent in ${projectPath}`);
 }

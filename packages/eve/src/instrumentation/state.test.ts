@@ -107,4 +107,25 @@ describe("instrumentation state", () => {
       expect(isInstrumentationStateAbandoned("sink", "model:1")).toBe(true);
     });
   });
+
+  it("reuses deeply frozen state values by reference across serialization", async () => {
+    const frozenValue = Object.freeze({ nested: Object.freeze({ count: 1 }) });
+    const restored = await deserializeContext(
+      Object.freeze({
+        "eve.harness.instrumentationState": Object.freeze({
+          "sink\0model:1": Object.freeze({ value: frozenValue }),
+        }),
+      }),
+    );
+    contextStorage.run(restored, () => {
+      expect(instrumentationStateSlot("sink", "model:1").get()).toBe(frozenValue);
+    });
+    const serialized = serializeContext(restored) as Record<
+      string,
+      Record<string, { value?: unknown }>
+    >;
+    expect(serialized["eve.harness.instrumentationState"]?.["sink\0model:1"]?.value).toBe(
+      frozenValue,
+    );
+  });
 });

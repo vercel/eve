@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import { createSelectOptionCodec } from "#setup/cli/select-option-codec.js";
 import { filterOptions } from "#setup/cli/select-state.js";
 import { WizardCancelledError } from "#setup/step.js";

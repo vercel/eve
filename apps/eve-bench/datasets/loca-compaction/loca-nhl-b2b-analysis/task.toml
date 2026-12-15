@@ -1,0 +1,33 @@
+schema_version = "1.4"
+
+[task]
+name = "loca-compaction/loca-nhl-b2b-analysis"
+version = "1.0.0"
+description = "LOCA-bench NHL back-to-back analysis task at the 64K setting: read a 1,200-game schedule from a Google Sheet, count each team's back-to-back sets by home/away configuration, and save the result as a new Google Sheet and as nhl_b2b_analysis.csv."
+authors = []
+keywords = ["loca-bench", "mcp", "compaction", "long-context", "google-sheet"]
+
+[metadata]
+suite = "loca-compaction"
+source_task = "nhl_b2b_analysis_s2l"
+context_setting = "64K"
+seed = 42
+
+[verifier]
+timeout_sec = 180.0
+
+[agent]
+timeout_sec = 1800.0
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 900.0
+cpus = 1
+memory_mb = 2048
+storage_mb = 4096
+
+[[environment.mcp_servers]]
+name = "google-sheet"
+transport = "streamable-http"
+url = "http://google-sheet:8000/mcp"
+args = []

@@ -1,0 +1,36 @@
+name: Setup Vercel CLI
+description: Install and cache a pinned Vercel CLI to avoid reinstalling it on every E2E and bundle-analysis runner.
+
+inputs:
+  version:
+    description: Exact Vercel CLI version to install and cache.
+    required: false
+    default: "68.9.0"
+
+runs:
+  using: composite
+  steps:
+    - name: Restore cached Vercel CLI
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/vercel-cli
+        key: vercel-cli-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}
+
+    - name: Install Vercel CLI
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        mkdir -p "${{ runner.temp }}/vercel-cli"
+        npm install --prefix "${{ runner.temp }}/vercel-cli" --no-save "vercel@${{ inputs.version }}"
+
+    - name: Save Vercel CLI cache
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/vercel-cli
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    - name: Add Vercel CLI to PATH
+      shell: bash
+      run: echo "${{ runner.temp }}/vercel-cli/node_modules/.bin" >> "$GITHUB_PATH"

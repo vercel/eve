@@ -3,14 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 
 import { EveAcpAdapter } from "#acp/adapter.js";
 import type { SendTurnInput, SendTurnPayload } from "#client/types.js";
-import { stampTestEvents } from "#internal/testing/events.js";
+import { stampTestEvents } from "#testing/events.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 
 const turnId = "turn_0";
 const runId = "run_0";
 const scope = { runId, turnId };
 
-/** A fake eve session: each send or respond streams its next turn's facts. */
 class FakeClientSession {
   readonly cancel = vi.fn(async () => ({ sessionId: "session_test", status: "accepted" }));
   readonly end = vi.fn(async () => ({ status: "reset" }));
@@ -142,7 +141,6 @@ describe("EveAcpAdapter", () => {
       ["agent_thought_chunk", undefined],
       ["agent_message_chunk", undefined],
       ["tool_call", "pending"],
-      // Pending until it starts, as ACP has it, then running.
       ["tool_call_update", "in_progress"],
       ["tool_call_update", "completed"],
     ]);

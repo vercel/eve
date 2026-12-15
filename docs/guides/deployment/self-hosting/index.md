@@ -3,7 +3,7 @@ title: "Self-Host eve"
 description: "Run an eve agent as a Node service on your own infrastructure, and choose the Workflow world and sandbox it uses."
 ---
 
-Self-host eve by running the Node server that `eve build` produces on your own servers, container platform, or behind your own reverse proxy. The server runs every session as a durable workflow, so conversations, human approvals, and subagent work survive process restarts. eve backs that durability with a [Workflow world](/docs/guides/deployment/workflow-worlds) and runs shell and file tools in a [sandbox](/docs/sandbox). Both have self-hosted defaults, and you can replace either one without changing your agent's behavior.
+Self-host eve by running the Node server that `eve build` produces on your own servers, container platform, or behind your own reverse proxy. The server runs every session as a durable workflow, so conversations, human approvals, and subagent work survive process restarts. eve backs that durability with a [Workflow world](/docs/guides/deployment/workflow-worlds) and runs shell and file tools in a [sandbox](/docs/sandbox). Both have self-hosted defaults, and you can replace either one without changing your agent's behavior. If you are starting a new project, scaffold it first with `eve init <name>` (`--non-interactive` in scripts or coding agents) so you have the standard `package.json`, `tsconfig.json`, starter `agent/` files, and `AGENTS.md`; see [Getting Started](/docs/getting-started).
 
 ## What a self-hosted deployment needs
 
@@ -18,7 +18,7 @@ The sections below follow that order and end by verifying a real turn. Configure
 
 ## Configure model access and route auth
 
-Set `AI_GATEWAY_API_KEY` to use a string model ID through the Vercel AI Gateway. To call a provider directly, install its [AI SDK provider package](https://ai-sdk.dev/docs/foundations/providers-and-models), pass its model object in `agent.ts`, and set its API key. See [Agent configuration](/docs/agent-config#set-the-model) for examples.
+Set `AI_GATEWAY_API_KEY` to use a string model ID through the Vercel AI Gateway. It takes precedence over a `VERCEL_OIDC_TOKEN` pulled into `.env.local`, which expires and can't refresh on a server without a Vercel CLI login. To call a provider directly, install its [AI SDK provider package](https://ai-sdk.dev/docs/foundations/providers-and-models), pass its model object in `agent.ts`, and set its API key. See [Agent configuration](/docs/agent-config#set-the-model) for examples.
 
 Outside Vercel, use an authenticator your host can validate as the production route policy, such as Basic auth, JSON Web Token (JWT) verification, generic OpenID Connect (OIDC), or a custom verifier, rather than `vercelOidc()` alone. See [Authentication](/docs/guides/auth-and-route-protection).
 
@@ -123,6 +123,7 @@ Use these guides to scale, secure, and observe the deployed agent:
 
 - [Workflow worlds](/docs/guides/deployment/workflow-worlds): configure the local, Postgres, or another world
 - [Operate a self-hosted agent](/docs/guides/deployment/self-hosted-operations): upgrade builds, run replicas and schedules, and troubleshoot
+- [Run multiple deployments on Postgres](/docs/guides/deployment/postgres-multi-deployment): keep previous builds running while their work finishes
 - [Authentication](/docs/guides/auth-and-route-protection): configure the host’s route policy
 - [Instrumentation](/docs/observability/instrumentation): export traces and diagnose runtime failures
 - [Sandbox](/docs/sandbox): select and secure a sandbox provider

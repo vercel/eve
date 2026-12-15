@@ -1,5 +1,5 @@
 import type { ChannelAudience } from "#shared/channel-audience.js";
-import type { AudienceContext } from "#shared/conversation-context.js";
+import type { AudienceContext } from "#context/conversation-context.js";
 import { normalizeChannelAudience } from "#shared/channel-audience.js";
 import { isThenable } from "#shared/guards.js";
 

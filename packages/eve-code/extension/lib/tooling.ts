@@ -1,12 +1,8 @@
 import type { SandboxSession } from "eve/sandbox";
 
-import {
-  GH_SIGNED_COMMIT_SOURCE,
-  GH_SIGNED_COMMIT_VERSION,
-  GITHUB_TOOLING_PATHS,
-} from "eve/internal/git";
+import { GH_SIGNED_COMMIT_SOURCE, GITHUB_TOOLING_PATHS } from "eve/internal/git";
 
-export { GH_SIGNED_COMMIT_SOURCE, GH_SIGNED_COMMIT_VERSION };
+export { GH_SIGNED_COMMIT_SOURCE };
 const TOOLING_DIR = ".eve-code";
 const TRUSTED_TOOLING_ROOT = "/usr/local/lib/eve-code";
 

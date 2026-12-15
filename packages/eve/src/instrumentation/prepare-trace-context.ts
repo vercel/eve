@@ -1,5 +1,6 @@
-import { createLogger, formatError } from "#internal/logging.js";
+import { createLogger, formatError } from "#context/logging.js";
 import { contextStorage } from "#context/container.js";
+import type { StepInstrumentationPreambleInput } from "#harness/types.js";
 import type { TraceContext } from "#protocol/session-events/families/session.js";
 import type {
   InstrumentationSessionStartedEvent,
@@ -11,8 +12,7 @@ import { SessionTraceSeedKey } from "#context/keys.js";
 
 const log = createLogger("harness.prepare-trace-context");
 
-/** Prepares native session/turn tracing before their durable stream events. */
-export interface PrepareTurnTraceContextInput {
+export interface PrepareTurnTraceContextInput extends StepInstrumentationPreambleInput {
   readonly instrumentation?: {
     readonly prepareSessionTrace?: (
       event: InstrumentationSessionStartedEvent,
@@ -26,11 +26,6 @@ export interface PrepareTurnTraceContextInput {
     InstrumentationTurnStartedEvent,
     "currentPrincipal" | "initiatorPrincipal"
   >;
-  readonly sequence: number;
-  readonly sessionStarted: boolean;
-  readonly traceContext?: TraceContext;
-  /** Omit when preparing the session boundary before the first turn exists. */
-  readonly turnId?: string;
 }
 
 export async function prepareTurnTraceContext(

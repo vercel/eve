@@ -22,20 +22,15 @@ const copyDeclarations = createDeclarationCopier({
       .sort()
       .map((file) => ({ source: file, output: file })),
   rewrites: {
+    "@ai-sdk/otel": { kind: "vendored", compiledPath: "@ai-sdk/otel" },
     "@opentelemetry/api": { kind: "vendored", compiledPath: "@opentelemetry/api" },
     ai: { kind: "external" },
   },
 });
 
-/**
- * Bundle the agent run library so the published eve package
- * stays self-contained. It shares the `workflow` chunk group with the vendored
- * `@opentelemetry/api`, so eve and the library use one OpenTelemetry copy.
- */
 export default {
   packageName: "@vercel/agent-runs",
   compiledPath: "@vercel/agent-runs",
-  chunkGroup: "workflow",
   entries: ["index", "delegation", "otel", "ai-sdk"].map((name) => ({
     entry: `src/${name}.ts`,
     outputPath: name,

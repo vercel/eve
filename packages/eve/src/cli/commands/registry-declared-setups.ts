@@ -11,18 +11,15 @@ import {
 
 import type { RegistryCommandLogger, RegistrySetupDependencies } from "./registry.js";
 import type { RegistrySetupCommand } from "./registry-setup-command.js";
-import { headlessSetupContinuation, serializeHeadlessSetupEvent } from "./setup-headless.js";
+import {
+  headlessSetupContinuation,
+  serializeHeadlessSetupEvent,
+  setupFailureEvent,
+} from "./setup-headless.js";
 
-/**
- * A declared setup that failed after the item's source was installed. Keeps
- * the original error as `cause` so interactive callers can report the item as
- * installed-but-not-set-up and recover from a structured prerequisite (for
- * example `vercel login`) instead of parsing the message.
- */
 export class RegistrySetupFailedError extends Error {
   readonly item: string;
   readonly resumeCommand: string;
-  /** The failure without the resume hint, for callers that render it separately. */
   readonly reason: string;
 
   constructor(input: { item: string; resumeCommand: string; cause: unknown }) {
@@ -49,7 +46,6 @@ interface DeclaredSetupOptions {
   signal?: AbortSignal;
 }
 
-/** Runs and combines the setup commands declared by one registry item. */
 export async function runDeclaredSetups(input: {
   logger: RegistryCommandLogger;
   appRoot: string;
@@ -126,23 +122,17 @@ export async function runDeclaredSetups(input: {
     return completion;
   } catch (error) {
     if (error instanceof WizardCancelledError) return false;
-    const message = error instanceof Error ? error.message : String(error);
     if (input.options.nonInteractive) {
-      input.logger.error(
-        serializeHeadlessSetupEvent({
-          version: 1,
-          type: "failed",
-          item: input.item,
-          completedItems: [],
-          message,
-          next: headlessSetupContinuation({
-            item: input.item,
-            installed: true,
-            answers: input.options.answers,
-          }),
-        }),
-      );
-      process.exitCode = 1;
+      const failure = setupFailureEvent(error, {
+        kind: "registry",
+        item: input.item,
+        installed: true,
+        completedItems: [],
+        answers: input.options.answers,
+        command: input.resumeCommand,
+      });
+      input.logger.error(serializeHeadlessSetupEvent(failure.event));
+      process.exitCode = failure.exitCode;
       return false;
     }
     throw new RegistrySetupFailedError({

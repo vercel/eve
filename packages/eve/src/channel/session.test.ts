@@ -15,7 +15,7 @@ import {
   InitiatorAuthKey,
   SessionIdKey,
 } from "#context/keys.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import { type Answer, parseAnswers } from "#shared/input.js";
 
 function fixedSessionRespondTypeChecks(session: Session): void {
@@ -88,6 +88,40 @@ describe("createSession#cancel", () => {
       command: { deliveryId: expect.any(String), kind: "cancel" },
       sessionId: "sess_2",
     });
+  });
+});
+
+describe("createSession#stream", () => {
+  it("cancels the session's event stream when a consumer stops while waiting for an event", async () => {
+    const runtime = createRuntime();
+    const cancelled = vi.fn();
+    vi.mocked(runtime.getEventStream).mockResolvedValue(
+      new ReadableStream({ cancel: cancelled }, { highWaterMark: 0 }),
+    );
+    const iterator = createSession("sess_1", runtime).stream()[Symbol.asyncIterator]();
+
+    const waiting = iterator.next();
+    await vi.waitFor(() => expect(runtime.getEventStream).toHaveBeenCalled());
+
+    await expect(iterator.return!()).resolves.toEqual({ done: true, value: undefined });
+    expect(cancelled).toHaveBeenCalledOnce();
+    await expect(waiting).resolves.toEqual({ done: true, value: undefined });
+  });
+
+  it("yields the session's events in order", async () => {
+    const runtime = createRuntime();
+    const events = [{ type: "turn.started" }, { type: "turn.settled" }];
+    vi.mocked(runtime.getEventStream).mockResolvedValue(
+      ReadableStream.from(events) as ReadableStream<never>,
+    );
+
+    const received: unknown[] = [];
+    for await (const event of createSession("sess_1", runtime).stream({ startIndex: 2 })) {
+      received.push(event);
+    }
+
+    expect(received).toEqual(events);
+    expect(runtime.getEventStream).toHaveBeenCalledWith("sess_1", { startIndex: 2 });
   });
 });
 
@@ -286,11 +320,6 @@ describe("buildChannelContext", () => {
   });
 
   it("records every distinct continuation address without duplicating redundant aliases", () => {
-    // Authors call continuation.alias from hot-path event handlers
-    // (e.g. Slack's `message.completed`). The handler can't always
-    // know whether the token has actually changed, so the channel context
-    // itself short-circuits redundant writes — the workflow body
-    // shouldn't tear down and recreate its park hook for a no-op.
     let writeCount = 0;
     const ctx = new ContextContainer();
     ctx.set(ContinuationTokenKey, "slack:C1:T1");
@@ -332,5 +361,57 @@ describe("buildChannelContext", () => {
     const channel = buildChannelContext(ctx);
 
     expect(channel.continuation).toBeUndefined();
+  });
+});
+
+describe("createSession stream cursor advancement", () => {
+  it("skips previously observed committed lines on follow-up sends without idempotencyKey", async () => {
+    const runtime = createRuntime();
+    let lastDeliveryId = "";
+    vi.mocked(runtime.dispatchSession).mockImplementation(async ({ command, sessionId }) => {
+      if (command.kind === "send" && command.delivery !== undefined) {
+        lastDeliveryId = command.delivery.deliveryId;
+      }
+      return { sessionId, status: "accepted" } as never;
+    });
+    vi.mocked(runtime.getEventStream).mockImplementation(async () => {
+      const id = lastDeliveryId;
+      return ReadableStream.from([
+        {
+          data: { deliveryId: id },
+          meta: {
+            at: "2026-01-01T00:00:00.000Z",
+            endOfLine: true,
+            position: { index: 0, line: 4 },
+          },
+          type: "delivery.admitted",
+        },
+        {
+          data: { deliveryId: id, outcome: "handled" },
+          meta: {
+            at: "2026-01-01T00:00:00.000Z",
+            endOfLine: true,
+            position: { index: 0, line: 5 },
+          },
+          type: "delivery.settled",
+        },
+      ]) as ReadableStream<never>;
+    });
+
+    const session = createSession("sess_cursor", runtime);
+    await (await session.send("first", { auth: null })).result();
+    await (await session.send("second", { auth: null })).result();
+    await (await session.send("deduped", { auth: null, idempotencyKey: "k1" })).result();
+
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(1, "sess_cursor", {
+      signal: undefined,
+    });
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(2, "sess_cursor", {
+      signal: undefined,
+      startIndex: 6,
+    });
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(3, "sess_cursor", {
+      signal: undefined,
+    });
   });
 });

@@ -2,8 +2,8 @@
   "title": "Guides",
   "pages": [
     "deployment",
+    "portable-bundles",
     "auth-and-route-protection",
-    "instrumentation",
     "hooks",
     "session-context",
     "remote-agents",

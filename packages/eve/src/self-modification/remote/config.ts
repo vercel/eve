@@ -1,6 +1,9 @@
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import type { AgentReasoningDefinition, AgentStaticModelDefinition } from "#public/index.js";
+import type {
+  AgentReasoningDefinition,
+  AgentStaticModelDefinition,
+} from "#definitions/authoring/agent.js";
 
 import { assertGitRef, assertRepositoryPart } from "../identifiers.js";
 
@@ -15,13 +18,22 @@ export type SelfModificationAuthorization = (
   context: SelfModificationAuthorizationContext,
 ) => boolean | Promise<boolean>;
 
+/** A GitHub repository identified by its owner and name. */
 export interface GitHubRepository {
   readonly owner: string;
   readonly repo: string;
 }
 
+/**
+ * What a requested GitHub credential is for: `checkout` to clone the source repository into the
+ * sandbox, or `publish` to publish the change as a draft pull request.
+ */
 export type GitHubCredentialCapability = "checkout" | "publish";
 
+/**
+ * What eve passes to {@link GitHubCredentialProvider.resolve}: the repository and the
+ * capability the token must grant.
+ */
 export interface GitHubCredentialRequest {
   readonly capability: GitHubCredentialCapability;
   readonly repository: GitHubRepository;
