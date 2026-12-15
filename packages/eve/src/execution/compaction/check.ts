@@ -50,8 +50,7 @@ export function checkHistory(
       `${subject} has a checkpoint in the middle of the messages. A checkpoint goes first, right after the provider-opaque items that open the history, or last, followed by at most one user message.`,
     );
   }
-  const scale = input.scale ?? 1;
-  const size = estimateTokens(messages, scale) / scale;
+  const size = estimateTokens(messages, input.scale);
   if (size > input.limit) {
     throw new CompactionResultOverLimitError(
       `${subject} is ~${Math.round(size)} tokens; the limit is ~${Math.round(input.limit)}.`,
