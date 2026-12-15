@@ -74,7 +74,12 @@ import { hookLayer } from "#compiler/stack/hooks.js";
 import { dynamicInstructionsLayer } from "#compiler/stack/instructions.js";
 import { skillLayer } from "#compiler/stack/skills.js";
 import { dynamicEvaluate, isDynamicSentinel } from "#dynamic/definition.js";
-import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.js";
+import {
+  bindCoreAgentStepLifecycle,
+  coreAgentStepLifecycleOf,
+  type CoreAgentInput,
+  type CoreSubagentDefinition,
+} from "#embed/core-agent.js";
 import { matchAuthorizationCallbacks } from "#execution/authorization-callback-match.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { ResumeSignInKey } from "#execution/hitl/sign-in-callbacks.js";
@@ -1267,10 +1272,13 @@ function toServerSubagentInput(
     inheritedSessionUsage,
     parentHasStableIdentity,
   );
-  return {
-    ...base,
-    description: def.description ?? `Subagent ${name}.`,
-  };
+  return bindCoreAgentStepLifecycle(
+    {
+      ...base,
+      description: def.description ?? `Subagent ${name}.`,
+    },
+    coreAgentStepLifecycleOf(base),
+  );
 }
 
 export function toServerCoreAgentInput(
@@ -1425,41 +1433,43 @@ export function toServerCoreAgentInput(
         })
       : undefined;
 
-  return {
-    ...(catalogLayer !== undefined && { catalogLayer }),
-    ...(def.compaction?.threshold !== undefined && {
-      compaction: { threshold: def.compaction.threshold },
-    }),
-    ...(def.defaultTools !== undefined && { defaultTools: def.defaultTools }),
-    id: agentId,
-    ...(staticSystem.length > 0 && { instructions: staticSystem }),
-    ...(hasLimits && {
-      limits: {
-        ...(def.limits?.sessionTimeoutMs !== undefined && {
-          sessionTimeoutMs: def.limits.sessionTimeoutMs,
-        }),
-        ...(effectiveSessionUsage !== undefined && {
-          sessionUsage: effectiveSessionUsage,
-        }),
+  return bindCoreAgentStepLifecycle(
+    {
+      ...(catalogLayer !== undefined && { catalogLayer }),
+      ...(def.compaction?.threshold !== undefined && {
+        compaction: { threshold: def.compaction.threshold },
+      }),
+      ...(def.defaultTools !== undefined && { defaultTools: def.defaultTools }),
+      id: agentId,
+      ...(staticSystem.length > 0 && { instructions: staticSystem }),
+      ...(hasLimits && {
+        limits: {
+          ...(def.limits?.sessionTimeoutMs !== undefined && {
+            sessionTimeoutMs: def.limits.sessionTimeoutMs,
+          }),
+          ...(effectiveSessionUsage !== undefined && {
+            sessionUsage: effectiveSessionUsage,
+          }),
+        },
+      }),
+      ...(staticModel !== undefined && { model: staticModel }),
+      ...(def.modelContextWindowTokens !== undefined && {
+        modelContextWindowTokens: def.modelContextWindowTokens,
+      }),
+      name,
+      nodeId: resolvedNodeId,
+      ...(postLayers.length > 0 && { postLayers }),
+      ...(preLayers.length > 0 && { preLayers }),
+      ...(def.reasoning !== undefined && { reasoning: def.reasoning }),
+      resolveModel: async (reference) => {
+        if (reference.liveModelId !== undefined || reference.credentialed === true) {
+          return await resolveRuntimeModelReference(reference);
+        }
+        return reference.id;
       },
-    }),
-    ...(staticModel !== undefined && { model: staticModel }),
-    ...(def.modelContextWindowTokens !== undefined && {
-      modelContextWindowTokens: def.modelContextWindowTokens,
-    }),
-    name,
-    nodeId: resolvedNodeId,
-    ...(postLayers.length > 0 && { postLayers }),
-    ...(preLayers.length > 0 && { preLayers }),
-    ...(def.reasoning !== undefined && { reasoning: def.reasoning }),
-    resolveModel: async (reference) => {
-      if (reference.liveModelId !== undefined || reference.credentialed === true) {
-        return await resolveRuntimeModelReference(reference);
-      }
-      return reference.id;
+      ...(subagents !== undefined && Object.keys(subagents).length > 0 && { subagents }),
+      ...(Object.keys(tools).length > 0 && { tools }),
     },
-    ...(stepLifecycle !== undefined && { stepLifecycle }),
-    ...(subagents !== undefined && Object.keys(subagents).length > 0 && { subagents }),
-    ...(Object.keys(tools).length > 0 && { tools }),
-  };
+    stepLifecycle,
+  );
 }

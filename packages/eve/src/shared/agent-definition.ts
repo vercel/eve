@@ -500,3 +500,8 @@ export type PublicAgentDefinition = PublicAgentDefinitionBase &
         readonly modelOptions?: never;
       }
   );
+
+export interface AgentSessionRuntimeOverrides {
+  readonly model?: RuntimeModelReference;
+  readonly reasoning?: AgentReasoningDefinition;
+}

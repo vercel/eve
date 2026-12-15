@@ -3,7 +3,7 @@ import { z } from "#compiled/zod/index.js";
 
 import { contextStorage } from "#context/container.js";
 import { stackOf } from "#definitions/harness/stack.js";
-import { createCoreAgent } from "#embed/core-agent.js";
+import { bindCoreAgentStepLifecycle, createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession } from "#embed/core-session.js";
 import { attachClientContext } from "#shared/client-context.js";
 import {
@@ -545,6 +545,66 @@ describe("runCoreStep", () => {
     expect(resumed?.status).toBe("idle");
     expect(resumed?.settledTurn).toEqual({ output: "Custom sleep done." });
     expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain('"waitedMs":200');
+    session.close();
+  });
+
+  it("preserves per-node stepLifecycle bindings across subagent delegation", async () => {
+    const opened: string[] = [];
+    const parentModel = createScriptedModel([
+      {
+        toolCall: {
+          id: "sub-1",
+          input: { prompt: "check child lifecycle", target: "worker" },
+          name: "agent",
+        },
+      },
+      "Parent finished.",
+    ]);
+    const childModel = createScriptedModel(["Child finished."]);
+    const worker = bindCoreAgentStepLifecycle(
+      {
+        description: "Worker subagent.",
+        model: childModel.model,
+      },
+      {
+        openStep: async ({ session: stepSession }) => {
+          opened.push("worker");
+          return {
+            commit: async (nextSession) => nextSession,
+            dispose: async () => {},
+            rollback: async () => {},
+            session: stepSession,
+          };
+        },
+      },
+    );
+    const root = bindCoreAgentStepLifecycle(
+      {
+        model: parentModel.model,
+        name: "parent",
+        subagents: { worker },
+      },
+      {
+        openStep: async ({ session: stepSession }) => {
+          opened.push("parent");
+          return {
+            commit: async (nextSession) => nextSession,
+            dispose: async () => {},
+            rollback: async () => {},
+            session: stepSession,
+          };
+        },
+      },
+    );
+    const session = createCoreSession({ agent: root });
+
+    const settled = await session.send("delegate to worker");
+
+    expect(settled.status).toBe("idle");
+    expect(settled.settledTurn).toEqual({ output: "Parent finished." });
+    expect(childModel.calls).toHaveLength(1);
+    expect(opened).toContain("parent");
+    expect(opened).toContain("worker");
     session.close();
   });
 });

@@ -1,4 +1,4 @@
-import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
+import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
 import type { TaskOutputObserver } from "#execution/core/background-tasks.js";
 
 import type {

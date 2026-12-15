@@ -660,7 +660,7 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
     ["context/example.ts", 'import { x } from "#hosts/workflow/world.js";', 86],
     ["context/example.ts", 'import type { T } from "#internal/session-history.js";', undefined],
     ["context/example.ts", 'import { x } from "#shared/json.js";', undefined],
-    ["context/example.ts", 'import { x } from "#runtime/sessions/session-agent.js";', undefined],
+    ["context/example.ts", 'import { x } from "#runtime/sessions/session-agent.js";', 86],
     ["context/example.ts", 'import { z } from "#compiled/zod/index.js";', undefined],
     ["context/example.ts", 'import { generateText } from "ai";', undefined],
     // Rule 87: extended leaf domains (acp, source-change, setup, memory, framework)

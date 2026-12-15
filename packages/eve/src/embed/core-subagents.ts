@@ -2,10 +2,12 @@ import type { ToolResultPart } from "ai";
 
 import { withoutActiveContextScope } from "#context/container.js";
 import {
+  bindCoreAgentStepLifecycle,
   composeModelResolver,
   CORE_SUBAGENT_TOOL_NAME,
   CORE_TASK_CANCEL_TOOL_NAME,
   CORE_TASK_WAIT_TOOL_NAME,
+  coreAgentStepLifecycleOf,
   createCoreAgent,
   type CoreAgentInput,
   type CoreModelResolver,
@@ -557,10 +559,11 @@ export function createCoreActorRuntime(
       ? createCoreSubagentDriver(agent.subagents, subagentOpts)
       : undefined;
   if (subagents) continuations.push(subagents);
+  const boundStepLifecycle = coreAgentStepLifecycleOf(agent);
   const hostPorts =
-    agent.stepLifecycle === undefined
+    boundStepLifecycle === undefined
       ? options.hostPorts
-      : { ...options.hostPorts, stepLifecycle: agent.stepLifecycle };
+      : { ...options.hostPorts, stepLifecycle: boundStepLifecycle };
   const fenced = createFencedActorRuntime({
     ...options,
     ...(core.actorName !== undefined && { actorName: core.actorName }),
@@ -660,10 +663,14 @@ export function createSubagentDriver(
     let child = runtimes.get(target);
     if (!child) {
       const def = subagents[target]!;
-      child = host.child(target, { ...def, id: def.id ?? target, name: def.name ?? target }, [
-        ...baseRoute,
+      child = host.child(
         target,
-      ]);
+        bindCoreAgentStepLifecycle(
+          { ...def, id: def.id ?? target, name: def.name ?? target },
+          coreAgentStepLifecycleOf(def),
+        ),
+        [...baseRoute, target],
+      );
       runtimes.set(target, child);
     }
     return child;

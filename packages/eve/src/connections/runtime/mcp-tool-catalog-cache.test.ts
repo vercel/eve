@@ -6,6 +6,7 @@ import {
   isConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
+import { coreAgentStepLifecycleOf } from "#embed/core-agent.js";
 import { AuthKey, SessionIdKey, SessionKey, SteeredByKey, type Session } from "#context/keys.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { EMPTY_STACK } from "#definitions/harness/stack.js";
@@ -846,7 +847,7 @@ describe("McpToolCatalogCache", () => {
       const ctx = new ContextContainer();
       ctx.set(SessionIdKey, sessionId);
       ctx.set(AuthKey, makeSession({ sessionId }).auth.current);
-      const scope = await node.stepLifecycle!.openStep!({
+      const scope = await coreAgentStepLifecycleOf(node)!.openStep!({
         ctx,
         harness: EMPTY_STACK,
         session: {

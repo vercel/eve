@@ -3,6 +3,7 @@ import { ContextKey } from "#context/key.js";
 import { SessionIdKey } from "#context/keys.js";
 import {
   composeModelResolver,
+  coreAgentStepLifecycleOf,
   createCoreAgent,
   type CoreAgentInput,
   type CoreModelResolver,
@@ -207,10 +208,11 @@ export function createWorldAgentRuntime(
           return addUsage(caller, children);
         };
   let stopIfEnded: (sessionId: string) => Promise<void> = async () => undefined;
+  const boundStepLifecycle = coreAgentStepLifecycleOf(agent);
   const hostPorts =
-    agent.stepLifecycle === undefined
+    boundStepLifecycle === undefined
       ? options.hostPorts
-      : { ...options.hostPorts, stepLifecycle: agent.stepLifecycle };
+      : { ...options.hostPorts, stepLifecycle: boundStepLifecycle };
   base = createWorldActorRuntime({
     ...options,
     ...(core.actorName !== undefined && { actorName: core.actorName }),
