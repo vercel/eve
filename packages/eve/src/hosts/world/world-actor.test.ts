@@ -1016,6 +1016,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     let clock = 10_000;
     const { world } = createSimulatedWorld({ now: () => clock });
     const baseWorld: WorldPort = world;
+    const firstDeltaWritten = Promise.withResolvers<void>();
     const deltaWriteEntered = Promise.withResolvers<void>();
     const releaseDeltaWrite = Promise.withResolvers<void>();
     const continueModelA = Promise.withResolvers<void>();
@@ -1032,7 +1033,11 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
             deltaWriteEntered.resolve();
             await releaseDeltaWrite.promise;
           }
-          return await baseWorld.streams.writeMulti!(runId, name, chunks);
+          const result = await baseWorld.streams.writeMulti!(runId, name, chunks);
+          if (decoded.some((line) => line.includes("first "))) {
+            firstDeltaWritten.resolve();
+          }
+          return result;
         },
       },
     };
@@ -1046,7 +1051,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
                 controller.enqueue({ type: "stream-start", warnings: [] });
                 controller.enqueue({ id: "t1", type: "text-start" });
                 controller.enqueue({ delta: "first ", id: "t1", type: "text-delta" });
-                await new Promise((resolve) => setTimeout(resolve, 20));
+                await firstDeltaWritten.promise;
                 controller.enqueue({ delta: "ZOMBIE-DELTA", id: "t1", type: "text-delta" });
                 await continueModelA.promise;
                 controller.enqueue({ id: "t1", type: "text-end" });

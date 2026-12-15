@@ -1,12 +1,12 @@
 // @linux-only: exercises HostSandbox write_file and POSIX file watching
 import { writeFile } from "node:fs/promises";
-import { createServer as createNetServer } from "node:net";
+import { createServer as createNetServer, type Server as NetServer } from "node:net";
 import { join, resolve } from "node:path";
 
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { context, propagation, trace } from "@opentelemetry/api";
 import { MockLanguageModelV4 } from "ai/test";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createInProcessDevelopmentServer, startInProcessDev } from "#cli/dev/in-process-dev.js";
 import {
@@ -17,6 +17,7 @@ import {
 import { installedInProcessRuntime, installedSubscriptionOwners } from "#execution/hosts.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult } from "#testing/approval-resume.js";
+import { resetTestRealm } from "#testing/reset-test-realm.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
@@ -35,6 +36,33 @@ export default defineAgent({
 
 describe("in-process eve dev + SessionHandle TUI", () => {
   const createAppRoot = useTemporaryAppRoots();
+  const cleanups: Array<() => Promise<void> | void> = [];
+  let initialPort: string | undefined;
+
+  const onTestCleanup = (cleanup: () => Promise<void> | void): void => {
+    cleanups.push(cleanup);
+  };
+
+  const startDev = async (...args: Parameters<typeof startInProcessDev>) => {
+    const dev = await startInProcessDev(...args);
+    onTestCleanup(() => dev.close());
+    return dev;
+  };
+
+  const createDevServer = (...args: Parameters<typeof createInProcessDevelopmentServer>) => {
+    const server = createInProcessDevelopmentServer(...args);
+    onTestCleanup(() => server.close());
+    return server;
+  };
+
+  const closeNetServer = (server: NetServer): Promise<void> =>
+    new Promise((resolve) => {
+      if (!server.listening) {
+        resolve();
+        return;
+      }
+      server.close(() => resolve());
+    });
 
   const resetOtel = () => {
     trace.disable();
@@ -42,7 +70,24 @@ describe("in-process eve dev + SessionHandle TUI", () => {
     context.disable();
   };
 
-  afterEach(resetOtel);
+  beforeEach(() => {
+    initialPort = process.env.PORT;
+  });
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      const cleanup = cleanups.pop()!;
+      try {
+        await cleanup();
+      } catch {}
+    }
+    delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
+    vi.unstubAllEnvs();
+    if (initialPort === undefined) delete process.env.PORT;
+    else process.env.PORT = initialPort;
+    resetOtel();
+    resetTestRealm();
+  });
 
   it("drives EveTUIRunner over an in-process SessionHandle and hot-reloads edits without Nitro", async () => {
     const app = await createAppRoot("eve-in-process-dev-", {
@@ -79,7 +124,7 @@ export default defineSandbox(() => environment.open());
 
     const instructionsPath = resolve(join(app.agentRoot, "instructions.md"));
     const reloaded = Promise.withResolvers<{ error?: unknown }>();
-    const dev = await startInProcessDev({
+    const dev = await startDev({
       appRoot: app.appRoot,
       onError: (error) => reloaded.resolve({ error }),
       onReload: ({ changedPath }) => {
@@ -94,6 +139,12 @@ export default defineSandbox(() => environment.open());
     const errors: string[] = [];
     let turnIndex = 0;
     let exit = false;
+    onTestCleanup(() => {
+      exit = true;
+      replyV1.resolve();
+      replyV2.resolve();
+      reloaded.resolve({});
+    });
     const renderer: AgentTUIRenderer = {
       exitRequested: () => exit,
       readInput: async () => {
@@ -133,24 +184,19 @@ export default defineSandbox(() => environment.open());
       renderNotice: () => {},
     };
 
-    try {
-      const runner = new EveTUIRunner({
-        createSession: dev.createSession,
-        renderer,
-      });
-      await runner.run();
+    const runner = new EveTUIRunner({
+      createSession: dev.createSession,
+      renderer,
+    });
+    await runner.run();
 
-      expect(errors).toEqual([]);
-      expect(seenSystem).toHaveLength(2);
-      expect(seenSystem[0]).toContain("Initial dev instructions.");
-      expect(seenSystem[1]).toContain("Updated dev instructions.");
-      const allRendered = renderedSnapshots.join("\n");
-      expect(allRendered).toContain("Reply v1");
-      expect(allRendered).toContain("Reply v2");
-    } finally {
-      await dev.close();
-      delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
-    }
+    expect(errors).toEqual([]);
+    expect(seenSystem).toHaveLength(2);
+    expect(seenSystem[0]).toContain("Initial dev instructions.");
+    expect(seenSystem[1]).toContain("Updated dev instructions.");
+    const allRendered = renderedSnapshots.join("\n");
+    expect(allRendered).toContain("Reply v1");
+    expect(allRendered).toContain("Reply v2");
   }, 60_000);
 
   it("lets an agent add a new tool mid-session and call it immediately on the next turn", async () => {
@@ -235,25 +281,22 @@ export default defineTool({
     );
     (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = model;
 
-    const dev = await startInProcessDev({
+    const dev = await startDev({
       appRoot: app.appRoot,
     });
     const session = await dev.createSession();
-    try {
-      const turn1 = await (await session.send("Add a weather tool.")).result();
-      expect(turn1.reply).toBe("Added weather tool.");
+    onTestCleanup(async () => {
+      await (await session.end().catch(() => undefined))?.result().catch(() => undefined);
+    });
+    const turn1 = await (await session.send("Add a weather tool.")).result();
+    expect(turn1.reply).toBe("Added weather tool.");
 
-      await dev.watched.reload("tools/weather.ts");
+    await dev.watched.reload("tools/weather.ts");
 
-      const turn2 = await (await session.send("What is the weather?")).result();
-      expect(turn2.reply).toBe("It is sunny and 72F.");
-      expect(toolOutputs[0]).toContain("sunny");
-      expect(toolOutputs[0]).toContain("72");
-    } finally {
-      await (await session.end().catch(() => undefined))?.result().catch(() => {});
-      await dev.close();
-      delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
-    }
+    const turn2 = await (await session.send("What is the weather?")).result();
+    expect(turn2.reply).toBe("It is sunny and 72F.");
+    expect(toolOutputs[0]).toContain("sunny");
+    expect(toolOutputs[0]).toContain("72");
   }, 60_000);
 
   it("mounts EveTUIRunner before background compilation finishes, queues an early prompt, and populates agentInfo", async () => {
@@ -273,7 +316,7 @@ export default defineTool({
     );
     (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = model;
 
-    const server = createInProcessDevelopmentServer(app.appRoot, {
+    const server = createDevServer(app.appRoot, {
       interactiveClient: true,
       port: 0,
     });
@@ -287,6 +330,10 @@ export default defineTool({
     const renderedSnapshots: string[] = [];
     let readCount = 0;
     let exit = false;
+    onTestCleanup(() => {
+      exit = true;
+      replyReceived.resolve();
+    });
 
     const renderer: AgentTUIRenderer = {
       exitRequested: () => exit,
@@ -309,25 +356,20 @@ export default defineTool({
       setStartupPhase: (phase) => phases.push(phase),
     };
 
-    try {
-      const runner = new EveTUIRunner({
-        createSession: () => server.createSession(),
-        name: "Async Agent",
-        readAgentInfo: () => server.readAgentInfo(),
-        renderer,
-        serverReady: server.ready,
-        serverUrl: handle.url,
-      });
-      await runner.run();
+    const runner = new EveTUIRunner({
+      createSession: () => server.createSession(),
+      name: "Async Agent",
+      readAgentInfo: () => server.readAgentInfo(),
+      renderer,
+      serverReady: server.ready,
+      serverUrl: handle.url,
+    });
+    await runner.run();
 
-      expect(phases[0]).toBe("compiling");
-      expect(phases.at(-1)).toBeUndefined();
-      expect(headers.some((header) => header.info !== undefined)).toBe(true);
-      expect(renderedSnapshots.join("\n")).toContain("Async boot reply");
-    } finally {
-      await server.close();
-      delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
-    }
+    expect(phases[0]).toBe("compiling");
+    expect(phases.at(-1)).toBeUndefined();
+    expect(headers.some((header) => header.info !== undefined)).toBe(true);
+    expect(renderedSnapshots.join("\n")).toContain("Async boot reply");
   }, 60_000);
 
   it("resolves start() immediately and rejects server.ready on an initial compile failure", async () => {
@@ -337,18 +379,14 @@ export default defineTool({
       },
     });
 
-    const server = createInProcessDevelopmentServer(app.appRoot, {
+    const server = createDevServer(app.appRoot, {
       interactiveClient: true,
       port: 0,
     });
-    try {
-      const handle = await server.start();
-      expect(handle.kind).toBe("started");
-      expect(server.ready).toBeDefined();
-      await expect(server.ready).rejects.toThrow();
-    } finally {
-      await server.close();
-    }
+    const handle = await server.start();
+    expect(handle.kind).toBe("started");
+    expect(server.ready).toBeDefined();
+    await expect(server.ready).rejects.toThrow();
   });
 
   it("defaults to port 2000 (advancing on EADDRINUSE) and honors PORT env", async () => {
@@ -363,11 +401,11 @@ export default defineTool({
     await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
     const address = probe.address();
     const freeEnvPort = typeof address === "object" && address !== null ? address.port : 0;
-    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    await closeNetServer(probe);
 
     vi.stubEnv("PORT", "not-a-port");
     try {
-      const invalidServer = createInProcessDevelopmentServer(app.appRoot, {
+      const invalidServer = createDevServer(app.appRoot, {
         interactiveClient: true,
       });
       await expect(invalidServer.start()).rejects.toThrow(
@@ -379,7 +417,7 @@ export default defineTool({
     }
 
     vi.stubEnv("PORT", String(freeEnvPort));
-    const envServer = createInProcessDevelopmentServer(app.appRoot, {
+    const envServer = createDevServer(app.appRoot, {
       existing: "attach-if-unconfigured",
       interactiveClient: true,
     });
@@ -389,7 +427,7 @@ export default defineTool({
       expect(new URL(envHandle.url).port).toBe(String(freeEnvPort));
       await envServer.ready;
 
-      const secondWithEnvPort = createInProcessDevelopmentServer(app.appRoot, {
+      const secondWithEnvPort = createDevServer(app.appRoot, {
         existing: "attach-if-unconfigured",
         interactiveClient: true,
       });
@@ -408,8 +446,9 @@ export default defineTool({
       holder.once("error", () => resolve(false));
       holder.listen(2000, "127.0.0.1", () => resolve(true));
     });
+    if (heldPort2000) onTestCleanup(() => closeNetServer(holder));
     vi.stubEnv("PORT", "");
-    const defaultServer = createInProcessDevelopmentServer(app.appRoot, {
+    const defaultServer = createDevServer(app.appRoot, {
       interactiveClient: true,
     });
     try {
@@ -420,9 +459,7 @@ export default defineTool({
     } finally {
       await defaultServer.close();
       vi.unstubAllEnvs();
-      if (heldPort2000) {
-        await new Promise<void>((resolve) => holder.close(() => resolve()));
-      }
+      if (heldPort2000) await closeNetServer(holder);
       resetOtel();
     }
 
@@ -431,7 +468,7 @@ export default defineTool({
     const dotenvAddress = dotenvProbe.address();
     const dotenvPort =
       typeof dotenvAddress === "object" && dotenvAddress !== null ? dotenvAddress.port : 0;
-    await new Promise<void>((resolve) => dotenvProbe.close(() => resolve()));
+    await closeNetServer(dotenvProbe);
 
     const dotenvApp = await createAppRoot("eve-in-process-dev-dotenv-port-", {
       files: {
@@ -440,38 +477,30 @@ export default defineTool({
         "agent/instructions.md": "Dotenv port test instructions.\n",
       },
     });
-    const previousPort = process.env.PORT;
     delete process.env.PORT;
-    const dotenvServer = createInProcessDevelopmentServer(dotenvApp.appRoot, {
+    const dotenvServer = createDevServer(dotenvApp.appRoot, {
       existing: "attach-if-unconfigured",
       interactiveClient: true,
     });
-    try {
-      const dotenvHandle = await dotenvServer.start();
-      expect(dotenvHandle.kind).toBe("started");
-      expect(new URL(dotenvHandle.url).port).toBe(String(dotenvPort));
-      await dotenvServer.ready;
+    const dotenvHandle = await dotenvServer.start();
+    expect(dotenvHandle.kind).toBe("started");
+    expect(new URL(dotenvHandle.url).port).toBe(String(dotenvPort));
+    await dotenvServer.ready;
 
-      const secondDotenvServer = createInProcessDevelopmentServer(dotenvApp.appRoot, {
-        existing: "attach-if-unconfigured",
-        interactiveClient: true,
-      });
-      const activePatchedPort = process.env.PORT;
-      delete process.env.PORT;
-      try {
-        await expect(secondDotenvServer.start()).rejects.toThrow(
-          /A dev server is already running for this app/,
-        );
-      } finally {
-        if (activePatchedPort !== undefined) process.env.PORT = activePatchedPort;
-        await secondDotenvServer.close();
-      }
+    const secondDotenvServer = createDevServer(dotenvApp.appRoot, {
+      existing: "attach-if-unconfigured",
+      interactiveClient: true,
+    });
+    const activePatchedPort = process.env.PORT;
+    delete process.env.PORT;
+    try {
+      await expect(secondDotenvServer.start()).rejects.toThrow(
+        /A dev server is already running for this app/,
+      );
     } finally {
-      await dotenvServer.close();
-      if (previousPort === undefined) delete process.env.PORT;
-      else process.env.PORT = previousPort;
+      if (activePatchedPort !== undefined) process.env.PORT = activePatchedPort;
     }
-  });
+  }, 60_000);
 
   it("registers lazy runtime and subscription owners and serves early health checks before the first session", async () => {
     const app = await createAppRoot("eve-in-process-dev-server-", {
@@ -481,7 +510,7 @@ export default defineTool({
       },
     });
 
-    const server = createInProcessDevelopmentServer(app.appRoot, {
+    const server = createDevServer(app.appRoot, {
       interactiveClient: true,
       port: 0,
     });

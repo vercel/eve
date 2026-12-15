@@ -30,7 +30,11 @@ describe("packed host build", () => {
 
     const { stderr, stdout } = await runFile(
       process.execPath,
-      [join(app.appRoot, "node_modules", "eve", "bin", "eve.js"), "build"],
+      [
+        join(app.appRoot, "node_modules", "eve", "bin", "eve.js"),
+        "build",
+        "--skip-sandbox-prewarm",
+      ],
       { cwd: app.appRoot, env, maxBuffer: 20 * 1024 * 1024 },
     );
 
