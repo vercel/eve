@@ -19,32 +19,27 @@ import { isSlackCodeChannel } from "#channels/slack/code-channel.js";
 import type { SlackEventEnvelope } from "#channels/slack/inbound.js";
 import { clearSlackStatus } from "#channels/slack/session-status.js";
 import type { SlackTransportOptions } from "#channels/slack/transport.js";
-import type {
-  SlackChannelConfig,
-  SlackStopContext,
-  SlackStopEvent,
-  SlackStopResult,
-} from "#channels/slack/types.js";
+import type { SlackChannelConfig, SlackStopEvent, SlackStopResult } from "#channels/slack/types.js";
 
 const log = createLogger("slack.stop");
-
 const CANCEL_SETTLE_TIMEOUT_MS = 10_000;
 const SESSION_READ_TIMEOUT_MS = 5_000;
 
 interface SessionTurnState {
-  readonly active?: {
-    readonly ownerPrincipalId?: string;
-    readonly turnId: string;
-  };
-  readonly hasPendingDelivery: boolean;
-  readonly latestOwnerPrincipalId?: string;
-  readonly pendingOwnerPrincipalId?: string;
+  readonly activeTurnId?: string;
+  readonly ownerPrincipalId?: string;
+  readonly workActive: boolean;
 }
 
-type SessionReadResult =
+type LiveSessionRead =
   | { readonly kind: "none" }
   | { readonly kind: "read-failed" }
-  | { readonly kind: "ok"; readonly state: SessionTurnState; readonly view: SessionView };
+  | {
+      readonly kind: "ok";
+      readonly session: Session;
+      readonly state: SessionTurnState;
+      readonly view: SessionView;
+    };
 
 export function parseSlackStopEvent(
   envelope: SlackEventEnvelope,
@@ -52,11 +47,10 @@ export function parseSlackStopEvent(
   codeChannels: boolean,
 ): SlackStopEvent | undefined {
   const { event } = envelope;
-  if (event.type !== "agent_session_stopped") return undefined;
-  const channelId = readNonEmptyString(event.channel);
-  if (channelId === undefined) return undefined;
+  const channelId =
+    event.type === "agent_session_stopped" ? readNonEmptyString(event.channel) : undefined;
   const threadTs = readNonEmptyString(event.thread_ts);
-  if (!codeChannels && threadTs === undefined) return undefined;
+  if (channelId === undefined || (!codeChannels && threadTs === undefined)) return undefined;
   return {
     channelId,
     eventTs: readNonEmptyString(event.event_ts),
@@ -77,12 +71,23 @@ export async function handleSlackSessionStopped(input: {
   readonly event: SlackStopEvent;
   readonly resolveSession: ChannelResolveSession;
 }): Promise<void> {
-  const { config, event } = input;
-  const codeChannel = await isStoppedCodeChannel(input);
+  const { api, config, event, resolveSession } = input;
+  const codeChannel =
+    config.codeChannels === true &&
+    (event.threadTs === "" ||
+      (await isSlackCodeChannel(
+        event.channelId,
+        buildSlackWorkspaceHandle({
+          api,
+          botToken: config.credentials?.botToken,
+          installationTeamId: event.installationTeamId,
+          teamId: event.teamId,
+        }).request,
+      )));
   const threadTs = codeChannel ? "" : event.threadTs;
   const stopEvent = threadTs === event.threadTs ? event : { ...event, threadTs };
   const { slack, thread } = buildSlackBinding({
-    api: input.api,
+    api,
     botToken: config.credentials?.botToken,
     channelId: stopEvent.channelId,
     codeChannel,
@@ -102,139 +107,100 @@ export async function handleSlackSessionStopped(input: {
           userId: stopEvent.userId,
         });
 
-  const session = await input.resolveSession(token);
-  const read = await readSessionTurnState(session);
-  if (read.kind === "read-failed") return;
+  const initial = await readLiveTurnState(resolveSession, token);
+  if (initial.kind === "read-failed") return;
 
-  const turnState = read.kind === "ok" ? read.state : undefined;
-  const decision =
-    config.onStop !== undefined
-      ? await authorizeStop(config.onStop, { defaultAuth, slack, thread }, stopEvent)
-      : authorizeDefaultStop(config, defaultAuth, turnState);
+  const decision = await resolveStopDecision(
+    config,
+    { defaultAuth, slack, thread },
+    stopEvent,
+    initial.kind === "ok" ? initial.state : undefined,
+  );
   if (decision === null) return;
 
-  const statusTeamId = stopEvent.installationTeamId ?? stopEvent.teamId;
-  const priorView = read.kind === "ok" ? read.view : undefined;
-  if (session === undefined || turnState === undefined || !isWorkActive(turnState)) {
-    if (
-      config.onStop !== undefined &&
-      (await hasRunningWork(input.resolveSession, token, session, priorView))
-    ) {
-      return;
-    }
-    await clearSlackStatus({ slack, thread }, { clearSession: true, teamId: statusTeamId });
+  const clear = () =>
+    clearSlackStatus(
+      { slack, thread },
+      { clearSession: true, teamId: stopEvent.installationTeamId ?? stopEvent.teamId },
+    );
+
+  const target =
+    config.onStop !== undefined
+      ? await readLiveTurnState(resolveSession, token, initial.kind === "ok" ? initial : undefined)
+      : initial;
+  if (target.kind === "read-failed") return;
+  if (target.kind === "none" || !target.state.workActive) return await clear();
+  if (
+    initial.kind !== "ok" ||
+    !initial.state.workActive ||
+    target.session.id !== initial.session.id ||
+    (initial.state.activeTurnId !== undefined &&
+      target.state.activeTurnId !== initial.state.activeTurnId)
+  ) {
     return;
   }
 
-  if (config.onStop !== undefined) {
-    const live = await input.resolveSession(token);
-    if (live === undefined) {
-      await clearSlackStatus({ slack, thread }, { clearSession: true, teamId: statusTeamId });
-      return;
-    }
-    const resumedView = live.id === session.id ? priorView : undefined;
-    const latest = await readSessionTurnState(live, resumedView);
-    if (latest.kind === "read-failed") return;
-    if (latest.kind === "none" || !isWorkActive(latest.state)) {
-      await clearSlackStatus({ slack, thread }, { clearSession: true, teamId: statusTeamId });
-      return;
-    }
-    if (
-      live.id !== session.id ||
-      (turnState.active !== undefined && latest.state.active?.turnId !== turnState.active.turnId)
-    ) {
-      return;
-    }
-  }
-
-  const cancelOptions: { readonly auth?: SessionAuthContext; readonly turnId?: string } = {
+  const cancelOptions = {
     ...(decision.auth !== null && { auth: decision.auth }),
-    ...(turnState.active !== undefined && { turnId: turnState.active.turnId }),
+    ...(initial.state.activeTurnId !== undefined && { turnId: initial.state.activeTurnId }),
   };
   const cancelled = await cancelledARunningTurn(
-    session,
+    initial.session,
     Object.keys(cancelOptions).length > 0 ? cancelOptions : undefined,
   );
-  if (!cancelled && !(await hasRunningWork(input.resolveSession, token, session, priorView))) {
-    await clearSlackStatus({ slack, thread }, { clearSession: true, teamId: statusTeamId });
+  if (!cancelled) {
+    const after = await readLiveTurnState(resolveSession, token, target);
+    if (after.kind === "none" || (after.kind === "ok" && !after.state.workActive)) await clear();
   }
 }
 
-async function isStoppedCodeChannel(input: {
-  readonly api: SlackTransportOptions | undefined;
-  readonly config: SlackChannelConfig;
-  readonly event: SlackStopEvent;
-}): Promise<boolean> {
-  if (input.config.codeChannels !== true) return false;
-  if (input.event.threadTs === "") return true;
-  const workspace = buildSlackWorkspaceHandle({
-    api: input.api,
-    botToken: input.config.credentials?.botToken,
-    installationTeamId: input.event.installationTeamId,
-    teamId: input.event.teamId,
-  });
-  return await isSlackCodeChannel(input.event.channelId, workspace.request);
-}
-
-function hasCustomAccessHooks(config: SlackChannelConfig): boolean {
-  return (
+async function resolveStopDecision(
+  config: SlackChannelConfig,
+  ctx: {
+    readonly defaultAuth: SessionAuthContext | null;
+    readonly slack: ReturnType<typeof buildSlackBinding>["slack"];
+    readonly thread: ReturnType<typeof buildSlackBinding>["thread"];
+  },
+  event: SlackStopEvent,
+  turnState: SessionTurnState | undefined,
+): Promise<SlackStopResult> {
+  if (config.onStop !== undefined) {
+    try {
+      return (await config.onStop(ctx, event)) ?? null;
+    } catch (error) {
+      logError(log, "onStop handler failed", error, { channelId: event.channelId });
+      return null;
+    }
+  }
+  if (ctx.defaultAuth === null) return null;
+  if (turnState?.ownerPrincipalId !== undefined) {
+    return ctx.defaultAuth.principalId === turnState.ownerPrincipalId
+      ? { auth: ctx.defaultAuth }
+      : null;
+  }
+  const guarded =
     config.onAppMention !== undefined ||
     config.onDirectMessage !== undefined ||
     config.onMessage !== undefined ||
     config.onMessageEdited !== undefined ||
-    config.onAnswers !== undefined
-  );
+    config.onAnswers !== undefined;
+  return guarded ? null : { auth: ctx.defaultAuth };
 }
 
-function authorizeDefaultStop(
-  config: SlackChannelConfig,
-  defaultAuth: SessionAuthContext | null,
-  turnState: SessionTurnState | undefined,
-): SlackStopResult {
-  if (defaultAuth === null) return null;
-  const ownerPrincipalId =
-    turnState === undefined
-      ? undefined
-      : turnState.active !== undefined
-        ? turnState.active.ownerPrincipalId
-        : turnState.hasPendingDelivery
-          ? turnState.pendingOwnerPrincipalId
-          : turnState.latestOwnerPrincipalId;
-  if (ownerPrincipalId !== undefined) {
-    return defaultAuth.principalId === ownerPrincipalId ? { auth: defaultAuth } : null;
-  }
-  return hasCustomAccessHooks(config) ? null : { auth: defaultAuth };
-}
-
-async function authorizeStop(
-  onStop: NonNullable<SlackChannelConfig["onStop"]>,
-  ctx: SlackStopContext,
-  event: SlackStopEvent,
-): Promise<SlackStopResult> {
-  try {
-    return (await onStop(ctx, event)) ?? null;
-  } catch (error) {
-    logError(log, "onStop handler failed", error, { channelId: event.channelId });
-    return null;
-  }
-}
-
-function isWorkActive(state: SessionTurnState): boolean {
-  return state.active !== undefined || state.hasPendingDelivery;
-}
-
-async function readSessionTurnState(
-  session: Session | undefined,
-  existingView?: SessionView,
-): Promise<SessionReadResult> {
+async function readLiveTurnState(
+  resolveSession: ChannelResolveSession,
+  token: string,
+  prior?: { readonly session: Session; readonly view: SessionView },
+): Promise<LiveSessionRead> {
+  const session = await resolveSession(token);
   if (session === undefined) return { kind: "none" };
-  const view = existingView ?? emptySessionView();
-  const startIndex = existingView?.position ?? 0;
+  const view =
+    prior !== undefined && session.id === prior.session.id ? prior.view : emptySessionView();
   try {
     for await (const event of session.stream({
       follow: false,
       signal: AbortSignal.timeout(SESSION_READ_TIMEOUT_MS),
-      startIndex,
+      startIndex: view.position,
     })) {
       foldReceivedEvent(view, event);
     }
@@ -243,53 +209,24 @@ async function readSessionTurnState(
     logError(log, "failed to read session state for Slack stop", error, { sessionId: session.id });
     return { kind: "read-failed" };
   }
+  const ownerOf = (turn: { readonly cause: Cause } | undefined) =>
+    turn !== undefined && "deliveryId" in turn.cause
+      ? view.deliveries[turn.cause.deliveryId]?.principal?.id
+      : undefined;
   const active = activeTurn(view);
-  const latestTurn =
+  const pending =
+    active === undefined
+      ? Object.values(view.deliveries).findLast((entry) => entry.status === "admitted")
+      : undefined;
+  const latest =
     view.session.latestTurnId === undefined ? undefined : view.turns[view.session.latestTurnId];
-  const ownerOf = (turn: { readonly cause: Cause } | undefined) => {
-    if (turn === undefined || !("deliveryId" in turn.cause)) return undefined;
-    return view.deliveries[turn.cause.deliveryId]?.principal?.id;
-  };
-  const consumedByTurns = new Set(
-    Object.values(view.turns)
-      .map((turn) => ("deliveryId" in turn.cause ? turn.cause.deliveryId : undefined))
-      .filter((id): id is string => id !== undefined),
-  );
-  const pending = Object.values(view.deliveries).findLast(
-    (entry) => entry.status === "admitted" && !consumedByTurns.has(entry.deliveryId),
-  );
-  return {
-    kind: "ok",
-    state: {
-      ...(active !== undefined && {
-        active: {
-          ...(ownerOf(active) !== undefined && { ownerPrincipalId: ownerOf(active) }),
-          turnId: active.turnId,
-        },
-      }),
-      hasPendingDelivery: pending !== undefined,
-      ...(ownerOf(latestTurn) !== undefined && { latestOwnerPrincipalId: ownerOf(latestTurn) }),
-      ...(pending?.principal?.id !== undefined && {
-        pendingOwnerPrincipalId: pending.principal.id,
-      }),
-    },
-    view,
-  };
-}
-
-async function hasRunningWork(
-  resolveSession: ChannelResolveSession,
-  token: string,
-  priorSession: Session | undefined,
-  priorView: SessionView | undefined,
-): Promise<boolean> {
-  const live = await resolveSession(token);
-  if (live === undefined) return false;
-  const resumedView =
-    priorSession !== undefined && live.id === priorSession.id ? priorView : undefined;
-  const read = await readSessionTurnState(live, resumedView);
-  if (read.kind === "read-failed") return true;
-  return read.kind === "ok" && isWorkActive(read.state);
+  const state: SessionTurnState =
+    active !== undefined
+      ? { activeTurnId: active.turnId, ownerPrincipalId: ownerOf(active), workActive: true }
+      : pending !== undefined
+        ? { ownerPrincipalId: pending.principal?.id, workActive: true }
+        : { ownerPrincipalId: ownerOf(latest), workActive: false };
+  return { kind: "ok", session, state, view };
 }
 
 async function cancelledARunningTurn(

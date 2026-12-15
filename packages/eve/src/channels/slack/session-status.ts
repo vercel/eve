@@ -34,25 +34,17 @@ const UNSUPPORTED_SESSION_ERRORS: ReadonlySet<string> = new Set([
 ]);
 
 function hasSlackWarning(response: SlackApiResponse, warning: string): boolean {
-  if (
-    typeof response.warning === "string" &&
-    response.warning.split(",").some((entry) => entry.trim() === warning)
-  ) {
-    return true;
-  }
-  const metadata = response.response_metadata as { readonly warnings?: unknown } | undefined;
-  return (
-    Array.isArray(metadata?.warnings) &&
-    metadata.warnings.some((entry) => typeof entry === "string" && entry.trim() === warning)
-  );
+  const inline = typeof response.warning === "string" ? response.warning.split(",") : [];
+  const meta = (response.response_metadata as { readonly warnings?: unknown } | undefined)
+    ?.warnings;
+  const list = Array.isArray(meta) ? [...inline, ...meta] : inline;
+  return list.some((entry) => typeof entry === "string" && entry.trim() === warning);
 }
 
 function warnMissingStopSubscriptionOnce(teamId: string | undefined, channelId: string): void {
   const key = teamId ?? "default";
   if (warnedMissingStopSubscription.has(key)) return;
-  if (warnedMissingStopSubscription.size >= MAX_WARNED_TEAMS) {
-    warnedMissingStopSubscription.clear();
-  }
+  if (warnedMissingStopSubscription.size >= MAX_WARNED_TEAMS) warnedMissingStopSubscription.clear();
   warnedMissingStopSubscription.add(key);
   log.warn(
     "Slack app is not subscribed to agent_session_stopped; native Stop is disabled until you subscribe to agent_session_stopped under Event Subscriptions",
@@ -65,8 +57,7 @@ export async function setSlackSessionStatus(
   status: SlackSessionStatus,
   teamId: string | undefined = slack.teamId,
 ): Promise<SlackSessionStatusResult> {
-  if (!slack.channelId) return "skipped";
-  if (!slack.codeChannel && !slack.threadTs) return "skipped";
+  if (!slack.channelId || (!slack.codeChannel && !slack.threadTs)) return "skipped";
   const body = slack.codeChannel
     ? { channel_id: slack.channelId, status }
     : { channel_id: slack.channelId, status, thread_ts: slack.threadTs };
@@ -94,10 +85,7 @@ export async function setSlackSessionStatus(
     });
     return "failed";
   } catch (error) {
-    logError(log, "agents.sessions.setStatus threw", error, {
-      channelId: slack.channelId,
-      status,
-    });
+    logError(log, "agents.sessions.setStatus threw", error, { channelId: slack.channelId, status });
     return "failed";
   }
 }
@@ -110,17 +98,13 @@ export async function clearSlackStatus(
     readonly teamId?: string;
   },
 ): Promise<void> {
-  if (ctx.slack === undefined) {
-    if (options?.clearTyping !== false) await ctx.thread.startTyping();
-    return;
-  }
-  if (ctx.slack.codeChannel) {
+  if (ctx.slack?.codeChannel === true) {
     await ctx.thread.startTyping();
     return;
   }
   const tasks: Promise<unknown>[] = [];
   if (options?.clearTyping !== false) tasks.push(ctx.thread.startTyping());
-  if (options?.clearSession === true) {
+  if (options?.clearSession === true && ctx.slack !== undefined) {
     tasks.push(setSlackSessionStatus(ctx.slack, "active", options.teamId));
   }
   if (tasks.length > 0) await Promise.all(tasks);

@@ -132,21 +132,22 @@ async function firePost(
           id: "s1",
           stream: () => ({
             async *[Symbol.asyncIterator]() {
-              yield {
-                data: { runtime: { name: "test" } },
-                meta: { at: "2026-12-15T00:00:00.000Z", position: { index: 0, line: 0 } },
-                type: "session.started",
-              };
-              yield {
-                data: { deliveryId: "d1", principal: { id: "slack:T01:U1", type: "user" } },
-                meta: { at: "2026-12-15T00:00:01.000Z", position: { index: 0, line: 1 } },
-                type: "delivery.admitted",
-              };
-              yield {
-                data: { cause: { deliveryId: "d1" }, follows: null, turnId: "turn_0" },
-                meta: { at: "2026-12-15T00:00:02.000Z", position: { index: 0, line: 2 } },
-                type: "turn.started",
-              };
+              const at = "2026-12-15T00:00:00.000Z";
+              const rows = [
+                { data: { runtime: { name: "test" } }, type: "session.started" },
+                {
+                  data: { deliveryId: "d1", principal: { id: "slack:T01:U1", type: "user" } },
+                  type: "delivery.admitted",
+                },
+                { data: { deliveryId: "d1", turnId: "turn_0" }, type: "delivery.consumed" },
+                {
+                  data: { cause: { deliveryId: "d1" }, follows: null, turnId: "turn_0" },
+                  type: "turn.started",
+                },
+              ];
+              for (const [line, row] of rows.entries()) {
+                yield { ...row, meta: { at, position: { index: 0, line } } };
+              }
             },
           }),
         } as never)
