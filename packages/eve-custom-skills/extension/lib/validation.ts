@@ -25,6 +25,8 @@ export const INPUT_CEILINGS = {
   name: 64,
   description: 2_000,
   instructions: 200_000,
+  tags: 20,
+  tagLength: 64,
 } as const;
 
 const ROUTING_CONDITION = /^use when (?:the )?user (?:asks|requests|wants|needs)\b/i;
@@ -95,6 +97,32 @@ export function normalizeSkillContent(input: SkillContent): SkillContent {
     description: input.description.trim().replace(/\s+/g, " "),
     markdown: input.markdown.trim(),
   };
+}
+
+export function normalizeSkillTags(tags: readonly string[]): string[] {
+  if (tags.length > INPUT_CEILINGS.tags) {
+    throw new InvalidSkillContentError([`A skill can have at most ${INPUT_CEILINGS.tags} tags.`]);
+  }
+  const normalized = new Set<string>();
+  const errors: string[] = [];
+  for (const raw of tags) {
+    if (containsUnsupportedControlCharacters(raw)) {
+      errors.push("Skill tags contain unsupported control characters.");
+      break;
+    }
+    const tag = raw.trim().toLowerCase();
+    if (!tag) {
+      errors.push("Skill tags cannot be empty.");
+      break;
+    }
+    if (tag.length > INPUT_CEILINGS.tagLength) {
+      errors.push(`Each skill tag must be ${INPUT_CEILINGS.tagLength} characters or fewer.`);
+      break;
+    }
+    normalized.add(tag);
+  }
+  if (errors.length > 0) throw new InvalidSkillContentError(errors);
+  return [...normalized].sort();
 }
 
 export function checkSkillLimits(input: SkillContent, limits: SkillLimits): string[] {

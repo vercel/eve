@@ -323,3 +323,86 @@ test("applying a planned publish or save fails if the scope changed since", asyn
   await assert.rejects(skills.applyPublish(alice, publish), SkillConflictError);
   await assert.rejects(skills.applySave(alice, draft, { savedBy }), SkillConflictError);
 });
+
+test("tags and metadata round-trip across saves, drafts, publish, and rollback", async () => {
+  const skills = lifecycle();
+  const v1 = await skills.save(
+    alice,
+    {
+      name: "deploy",
+      description: ROUTING,
+      markdown: "v1",
+      tags: [" Ops ", "deploy", "ops"],
+      metadata: { source: "web", pinned: true },
+    },
+    { savedBy },
+  );
+  assert.deepEqual(v1.skill.tags, ["deploy", "ops"]);
+  assert.deepEqual(v1.skill.metadata, { source: "web", pinned: true });
+
+  // Omitting tags and metadata on a later draft preserves the current skill's values.
+  const v2 = await skills.save(
+    alice,
+    { name: "deploy", description: ROUTING, markdown: "v2" },
+    { savedBy },
+  );
+  assert.deepEqual(v2.skill.tags, ["deploy", "ops"]);
+  assert.deepEqual(v2.skill.metadata, { source: "web", pinned: true });
+
+  // Explicit tags and metadata on a draft don't alter the live version until published.
+  const v3 = await skills.save(
+    alice,
+    {
+      name: "deploy",
+      description: ROUTING,
+      markdown: "v3",
+      tags: ["release"],
+      metadata: { source: "chat" },
+    },
+    { savedBy },
+  );
+  assert.deepEqual(v3.skill.tags, ["release"]);
+  assert.deepEqual(v3.skill.metadata, { source: "chat" });
+  const [liveBefore] = await skills.listLive(alice);
+  assert.deepEqual(liveBefore?.tags, ["deploy", "ops"]);
+  assert.deepEqual(liveBefore?.metadata, { source: "web", pinned: true });
+
+  const published = await skills.publish(alice, "deploy", 3);
+  assert.deepEqual(published.skill.tags, ["release"]);
+  assert.deepEqual(published.skill.metadata, { source: "chat" });
+  const [summaryAfter] = await skills.listSummaries(alice);
+  assert.deepEqual(summaryAfter?.tags, ["release"]);
+  assert.deepEqual(summaryAfter?.metadata, { source: "chat" });
+
+  // Rolling back restores v1's tags and metadata on the head.
+  const rolledBack = await skills.publish(alice, "deploy", 1);
+  assert.deepEqual(rolledBack.skill.tags, ["deploy", "ops"]);
+  assert.deepEqual(rolledBack.skill.metadata, { source: "web", pinned: true });
+
+  // Explicit empty array clears tags on a new version.
+  const v4 = await skills.save(
+    alice,
+    { name: "deploy", description: ROUTING, markdown: "v4", tags: [] },
+    { savedBy },
+  );
+  assert.deepEqual(v4.skill.tags, []);
+  await skills.publish(alice, "deploy", 4);
+  assert.deepEqual((await skills.listLive(alice))[0]?.tags, []);
+
+  await assert.rejects(
+    skills.save(
+      alice,
+      { name: "bad-tag", description: ROUTING, markdown: "x", tags: ["  "] },
+      { savedBy },
+    ),
+    /cannot be empty/,
+  );
+  await assert.rejects(
+    skills.save(
+      alice,
+      { name: "ctrl-tag", description: ROUTING, markdown: "x", tags: ["ops\u0007"] },
+      { savedBy },
+    ),
+    /control characters/,
+  );
+});

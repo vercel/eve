@@ -30,6 +30,7 @@ import {
   defaultSkillValidator,
   normalizeSkillContent,
   normalizeSkillName,
+  normalizeSkillTags,
   skillChecksum,
   validateSkill,
   type SkillLimits,
@@ -42,6 +43,8 @@ export interface SaveSkillInput {
   readonly description: string;
   readonly markdown: string;
   readonly applicationMode?: SkillApplicationMode;
+  readonly tags?: readonly string[];
+  readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
 export interface SavePlan {
@@ -50,6 +53,8 @@ export interface SavePlan {
   readonly description: string;
   readonly markdown: string;
   readonly applicationMode: SkillApplicationMode;
+  readonly tags?: readonly string[];
+  readonly metadata?: Readonly<Record<string, unknown>>;
   readonly validation: SkillValidation;
   readonly version: number;
   readonly activates: boolean;
@@ -88,6 +93,8 @@ function liveState(head: SkillHead | null): SkillLiveState {
 
 function materialize(version: SkillVersionRecord, head: SkillHead): StoredSkill {
   const live = version.version === head.liveVersion;
+  const tags = live ? (head.tags ?? version.tags) : (version.tags ?? head.tags);
+  const metadata = live ? (head.metadata ?? version.metadata) : (version.metadata ?? head.metadata);
   return {
     id: head.id,
     name: head.name,
@@ -98,6 +105,8 @@ function materialize(version: SkillVersionRecord, head: SkillHead): StoredSkill 
     description: version.description,
     instructions: version.markdown,
     applicationMode: live ? head.applicationMode : version.applicationMode,
+    ...(tags !== undefined && { tags }),
+    ...(metadata !== undefined && { metadata }),
     checksum: version.checksum,
     validation: version.validation,
     savedBy: version.savedBy,
@@ -231,9 +240,12 @@ export class SkillLifecycle {
   async planSave(scope: SkillScope, input: SaveSkillInput): Promise<SavePlan> {
     const name = this.normalizeName(input.name);
     const content = normalizeSkillContent(input);
+    const normalizedTags = input.tags !== undefined ? normalizeSkillTags(input.tags) : undefined;
     const catalog = await this.#repository.listHeads(scope);
     const existing = catalog.heads.find((head) => head.name === name) ?? null;
     const applicationMode = input.applicationMode ?? existing?.applicationMode ?? "on-demand";
+    const tags = normalizedTags ?? existing?.tags;
+    const metadata = input.metadata !== undefined ? input.metadata : existing?.metadata;
     const validation = await this.#validate("save", scope, { name, ...content, applicationMode });
     if (existing === null) {
       if (catalog.heads.length >= this.limits.maxSkills) {
@@ -256,6 +268,8 @@ export class SkillLifecycle {
       name,
       ...content,
       applicationMode,
+      ...(tags !== undefined && { tags }),
+      ...(metadata !== undefined && { metadata }),
       validation,
       version: (existing?.latestVersion ?? 0) + 1,
       activates,
@@ -289,6 +303,8 @@ export class SkillLifecycle {
         description: plan.description,
         markdown: plan.markdown,
         applicationMode: plan.applicationMode,
+        ...(plan.tags !== undefined && { tags: plan.tags }),
+        ...(plan.metadata !== undefined && { metadata: plan.metadata }),
         checksum: skillChecksum(plan.name, plan.description, plan.markdown),
         validation: plan.validation,
         savedBy: options.savedBy,
@@ -323,6 +339,14 @@ export class SkillLifecycle {
         const shownVersion = versions[shown];
         if (!shownVersion) return [];
         const firstDraft = (head.liveVersion ?? 0) + 1;
+        const tags =
+          head.liveVersion === null
+            ? (shownVersion.tags ?? head.tags)
+            : (head.tags ?? shownVersion.tags);
+        const metadata =
+          head.liveVersion === null
+            ? (shownVersion.metadata ?? head.metadata)
+            : (head.metadata ?? shownVersion.metadata);
         return [
           {
             id: head.id,
@@ -338,6 +362,8 @@ export class SkillLifecycle {
             warningCount: versions[latest]?.validation.warnings.length ?? 0,
             applicationMode:
               head.liveVersion === null ? shownVersion.applicationMode : head.applicationMode,
+            ...(tags !== undefined && { tags }),
+            ...(metadata !== undefined && { metadata }),
             updatedAt: head.updatedAt,
           },
         ];
@@ -384,6 +410,8 @@ export class SkillLifecycle {
       id: plan.head.id,
       liveVersion: plan.version.version,
       applicationMode: plan.version.applicationMode,
+      ...(plan.version.tags !== undefined && { tags: plan.version.tags }),
+      ...(plan.version.metadata !== undefined && { metadata: plan.version.metadata }),
       expectedRevision: plan.revision,
     });
     return { skill: materialize(plan.version, updated), previous: liveState(plan.head) };

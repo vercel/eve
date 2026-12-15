@@ -101,7 +101,9 @@ async function readTurnSkills(
   return Promise.all(
     scopes.map(async (scope): Promise<ScopeSkills> => {
       try {
-        return { scope, skills: await lifecycle.listLive(scope) };
+        const live = await lifecycle.listLive(scope);
+        const skills = scope.filter ? live.filter(scope.filter) : live;
+        return { scope, skills };
       } catch (error) {
         console.error("[custom-skills] could not load a scope's skills", {
           scope: scope.name,
@@ -114,13 +116,18 @@ async function readTurnSkills(
 }
 
 function scopeSignature(scopes: readonly SkillScope[]) {
-  return scopes.map(({ key, name, label, shared, loadPrefix }) => [
+  return scopes.map(({ key, cacheKey, name, label, shared, loadPrefix }) => [
     key,
+    cacheKey ?? null,
     name,
     label,
     shared,
     loadPrefix ?? null,
   ]);
+}
+
+function isSteered(ctx: Pick<DynamicContext, "session">): boolean {
+  return (ctx.session.auth.steeredBy ?? []).length > 0;
 }
 
 function cachedTurnSkills(
@@ -154,7 +161,11 @@ export async function loadMemoizedTurnSkills<T extends NonNullable<unknown>>(
 ): Promise<T> {
   const lifecycle = skillLifecycle();
   if (!lifecycle) return project([]);
-  const scopes = await skillScopes(ctx);
+  const resolved = await skillScopes(ctx);
+  // Dynamic instructions and native skills run before each model call without
+  // an approval step, so withhold non-shared scopes while another person's
+  // message steers the turn — matching `steeredPersonalScopeApproval` on reads.
+  const scopes = isSteered(ctx) ? resolved.filter((scope) => scope.shared) : resolved;
   if (scopes.length === 0) return project([]);
   if (ctx.turn === null) return project(await readTurnSkills(lifecycle, scopes));
 

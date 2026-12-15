@@ -42,11 +42,20 @@ export interface SkillScope {
    * hashes it, so any string works.
    */
   readonly key: string;
+  /**
+   * Distinguishes per-turn skill projections that share a storage `key` — for
+   * example, when a shared scope filters skills by caller or consent state, or
+   * when consent changes mid-turn. Defaults to `key`. Never affects where
+   * skills are stored.
+   */
+  readonly cacheKey?: string;
   /** Who the skills are for, as the model and approval cards name them: `you`, `everyone in this channel`. */
   readonly label: string;
   /**
    * Whether more than one person shares the scope. The default approval rule
-   * asks before a change goes live in a shared scope.
+   * asks before a change goes live in a shared scope. Non-shared scopes are
+   * also withheld from per-turn prompt and skill projection while another
+   * person's message steers the turn.
    */
   readonly shared: boolean;
   /** Lists and loads the scope's skills but refuses every change. */
@@ -59,6 +68,14 @@ export interface SkillScope {
    * omit it.
    */
   readonly loadPrefix?: string;
+  /**
+   * Filters which live skills from this scope are projected into the model's
+   * prompt and loadable skills on this turn. Lifecycle checks (name uniqueness,
+   * scope limits, `list`, `read`) still see the scope's full catalog. Pair with
+   * `cacheKey` whenever the filter result varies across callers or within a
+   * turn (such as mid-turn consent).
+   */
+  readonly filter?: (skill: StoredSkill) => boolean;
   /** Anything a custom repository needs to address the scope, such as a tenant ID. */
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
@@ -106,6 +123,10 @@ export interface StoredSkill {
   readonly instructions: string;
   /** How this version applies when it is live. For the live version, the current mode. */
   readonly applicationMode: SkillApplicationMode;
+  /** Optional labels for grouping or filtering skills. */
+  readonly tags?: readonly string[];
+  /** Opaque host-owned metadata stored with the skill or version. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
   readonly checksum: string;
   readonly validation: SkillValidation;
   readonly savedBy: SkillAuthor;
@@ -122,6 +143,8 @@ export interface SkillSummary {
   readonly draftVersions: readonly number[];
   readonly warningCount: number;
   readonly applicationMode: SkillApplicationMode;
+  readonly tags?: readonly string[];
+  readonly metadata?: Readonly<Record<string, unknown>>;
   readonly updatedAt: string;
 }
 

@@ -661,3 +661,188 @@ test("dynamic skills fall back without exceeding the memo size cap when skills a
   assert.equal(Object.keys(step2 ?? {}).length, 55);
   assert.ok(reads > 0);
 });
+
+test("when another person steers the turn, personal skills are withheld from prompt and native skills while shared skills stay active", async () => {
+  mount();
+  await run(create, { ...deploy }, context());
+  await run(
+    create,
+    {
+      name: "personal-style",
+      description: "Speak tersely.",
+      instructions: "Be terse.",
+      applicationMode: "always",
+    },
+    context(),
+  );
+  await run(create, { ...deploy, scope: "channel" }, context({ approvedBy: alice }));
+  await run(
+    create,
+    {
+      name: "channel-style",
+      description: "Use bullets.",
+      instructions: "Always use bullets.",
+      applicationMode: "always",
+      scope: "channel",
+    },
+    context({ approvedBy: alice }),
+  );
+
+  const memoFor = createMemoStore();
+  const base = dynamicContext({ id: "turn-steer" }, memoFor("custom"));
+  const alwaysBase = dynamicContext({ id: "turn-steer" }, memoFor("always-on"));
+  const withAuth = <T extends { session: { id: string; auth: object } }>(
+    ctx: T,
+    steeredBy?: readonly (typeof bob)[],
+  ) => ({
+    ...ctx,
+    conversation: inChannel,
+    session: {
+      ...ctx.session,
+      auth: { current: alice, initiator: alice, ...(steeredBy ? { steeredBy } : {}) },
+    },
+  });
+
+  // Step 1: unsteered turn sees both personal and channel skills.
+  const step1Custom = await resolveCustom(withAuth(base));
+  const step1Always = await resolveAlwaysOn(withAuth(alwaysBase));
+  assert.deepEqual(Object.keys(step1Custom ?? {}).sort(), ["channel_deploy", "deploy"]);
+  assert.match(String(step1Always?.content), /Be terse\./);
+  assert.match(String(step1Always?.content), /Always use bullets\./);
+
+  // Step 2 (same turn): another person steers — personal skills disappear, channel skills remain.
+  const step2Custom = await resolveCustom(withAuth(base, [bob]));
+  const step2Always = await resolveAlwaysOn(withAuth(alwaysBase, [bob]));
+  assert.deepEqual(Object.keys(step2Custom ?? {}), ["channel_deploy"]);
+  assert.doesNotMatch(String(step2Always?.content), /Be terse\./);
+  assert.match(String(step2Always?.content), /Always use bullets\./);
+
+  // Step 3 (same turn): steering clears — personal skills return.
+  const step3Custom = await resolveCustom(withAuth(base));
+  const step3Always = await resolveAlwaysOn(withAuth(alwaysBase));
+  assert.deepEqual(Object.keys(step3Custom ?? {}).sort(), ["channel_deploy", "deploy"]);
+  assert.match(String(step3Always?.content), /Be terse\./);
+
+  // Personal-only conversation (no shared scope) projects null while steered.
+  const dmSteered = {
+    ...dynamicContext({ id: "turn-dm" }, memoFor("custom-dm")),
+    conversation: undefined,
+    session: { id: "session-1", auth: { current: alice, initiator: alice, steeredBy: [bob] } },
+  };
+  assert.equal(await resolveCustom(dmSteered), null);
+  assert.equal(
+    await resolveAlwaysOn({
+      ...dynamicContext({ id: "turn-dm" }, memoFor("always-dm")),
+      conversation: undefined,
+      session: { id: "session-1", auth: { current: alice, initiator: alice, steeredBy: [bob] } },
+    }),
+    null,
+  );
+});
+
+test("scope.filter and scope.cacheKey support per-caller and mid-turn consent filtering without hiding skills from lifecycle tools", async () => {
+  const storage = inMemory();
+  const accepted = new Set<string>();
+  let consentRevision = 0;
+
+  extension({
+    storage,
+    scopes: (ctx: SkillScopeContext) => {
+      const callerId = ctx.session.auth.current?.principalId ?? "anon";
+      return [
+        {
+          name: "channel",
+          key: "space:slack:T1:C1",
+          cacheKey: `${callerId}:r${consentRevision}`,
+          label: "everyone in this channel",
+          shared: true,
+          loadPrefix: "channel",
+          filter: (skill) =>
+            skill.savedBy.principalId === callerId || accepted.has(`${skill.id}:${skill.version}`),
+        },
+      ];
+    },
+  });
+
+  // Alice creates two channel skills (one always-on, one on-demand).
+  const createdOnDemand = await run(
+    create,
+    { ...deploy, scope: "channel" },
+    context({ approvedBy: alice }),
+  );
+  const createdAlways = await run(
+    create,
+    {
+      name: "channel-replies",
+      description: "Reply concisely.",
+      instructions: "Keep replies under 3 bullets.",
+      applicationMode: "always",
+      scope: "channel",
+    },
+    context({ approvedBy: alice }),
+  );
+  assert.equal(createdOnDemand.success, true);
+  assert.equal(createdAlways.success, true);
+
+  const memoFor = createMemoStore();
+  const forCaller = (
+    caller: typeof alice,
+    memo: ReturnType<typeof memoFor>,
+    turnId = "turn-1",
+  ) => ({
+    session: { id: "session-1", auth: { current: caller, initiator: caller } },
+    conversation: inChannel,
+    turn: { id: turnId },
+    memo,
+  });
+
+  // Alice (author) sees both skills.
+  const aliceCustom = await resolveCustom(forCaller(alice, memoFor("alice-custom")));
+  const aliceAlways = await resolveAlwaysOn(forCaller(alice, memoFor("alice-always")));
+  assert.deepEqual(Object.keys(aliceCustom ?? {}), ["channel_deploy"]);
+  assert.match(String(aliceAlways?.content), /Keep replies under 3 bullets\./);
+
+  // Bob hasn't accepted either skill: nothing is projected, yet lifecycle `list` still sees the full catalog.
+  const bobCustomMemo = memoFor("bob-custom");
+  const bobAlwaysMemo = memoFor("bob-always");
+  assert.equal(await resolveCustom(forCaller(bob, bobCustomMemo)), null);
+  assert.equal(await resolveAlwaysOn(forCaller(bob, bobAlwaysMemo)), null);
+  const bobList = await run(list, { scope: "channel" }, context({ caller: bob }));
+  assert.equal(bobList.count, 2);
+
+  // Mid-turn (same turn-1!), Bob accepts the skills and consentRevision bumps cacheKey.
+  accepted.add(`${String(createdOnDemand.id)}:${String(createdOnDemand.version)}`);
+  accepted.add(`${String(createdAlways.id)}:${String(createdAlways.version)}`);
+  consentRevision += 1;
+
+  const bobCustomAfter = await resolveCustom(forCaller(bob, bobCustomMemo));
+  const bobAlwaysAfter = await resolveAlwaysOn(forCaller(bob, bobAlwaysMemo));
+  assert.deepEqual(Object.keys(bobCustomAfter ?? {}), ["channel_deploy"]);
+  assert.match(String(bobAlwaysAfter?.content), /Keep replies under 3 bullets\./);
+});
+
+test("tools surface normalized tags on create, list, and read while keeping host metadata out of tool output", async () => {
+  const storage = inMemory();
+  const repository = documentRepository({ backend: storage });
+  extension({ repository });
+
+  const saved = await run(create, { ...deploy, tags: [" Ops ", "deploy", "ops"] }, context());
+  assert.deepEqual(saved.tags, ["deploy", "ops"]);
+
+  // Attach opaque host metadata directly via repository.updateHead.
+  const [personal] = (await repository.listScopes?.()) ?? [];
+  assert.ok(personal);
+  await repository.updateHead(personal, {
+    id: String(saved.id),
+    metadata: { internalRowId: 42 },
+  });
+
+  const listed = await run(list, {}, context());
+  const listedSkills = listed.skills as Array<Record<string, unknown>>;
+  assert.deepEqual(listedSkills[0]?.tags, ["deploy", "ops"]);
+  assert.equal("metadata" in (listedSkills[0] ?? {}), false);
+
+  const shown = await run(read, { name: "deploy" }, context());
+  assert.deepEqual(shown.tags, ["deploy", "ops"]);
+  assert.equal("metadata" in shown, false);
+});

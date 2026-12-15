@@ -43,6 +43,7 @@ export default defineTool({
         status: skill.status,
         liveVersion: skill.liveVersion,
         applicationMode: skill.applicationMode,
+        ...(skill.tags !== undefined && { tags: skill.tags }),
         description: skill.description,
         instructions: skill.instructions,
         validation: skill.validation,

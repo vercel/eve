@@ -37,6 +37,8 @@ const skillEntrySchema = z.object({
   name: z.string(),
   liveVersion: z.number().int().positive().nullable(),
   applicationMode: z.enum(SKILL_APPLICATION_MODES),
+  tags: z.array(z.string()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   versions: z.array(versionEntrySchema).min(1),
@@ -82,6 +84,8 @@ const versionDocumentSchema = z.object({
   description: z.string(),
   markdown: z.string(),
   applicationMode: z.enum(SKILL_APPLICATION_MODES),
+  tags: z.array(z.string()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
   checksum: z.string(),
   validation: z.object({
     valid: z.boolean(),
@@ -163,6 +167,8 @@ function toHead(id: string, entry: SkillEntry): SkillHead {
     liveVersion: entry.liveVersion,
     latestVersion: entry.versions.at(-1)?.version ?? 0,
     applicationMode: entry.applicationMode,
+    ...(entry.tags !== undefined && { tags: entry.tags }),
+    ...(entry.metadata !== undefined && { metadata: entry.metadata }),
     createdAt: entry.createdAt,
     updatedAt: entry.updatedAt,
   };
@@ -468,9 +474,12 @@ class DocumentSkillRepository implements SkillRepository {
     await this.#index(scope);
 
     const createdAt = this.#now().toISOString();
+    const { tags: versionTags, metadata: versionMetadata, ...versionRest } = request.version;
     const document: VersionDocument = {
       schemaVersion: SCHEMA_VERSION,
-      ...request.version,
+      ...versionRest,
+      ...(versionTags !== undefined && { tags: [...versionTags] }),
+      ...(versionMetadata !== undefined && { metadata: { ...versionMetadata } }),
       validation: {
         ...request.version.validation,
         errors: [...request.version.validation.errors],
@@ -512,12 +521,18 @@ class DocumentSkillRepository implements SkillRepository {
           const version = (latestVersion ?? 0) + 1;
           const saved: z.infer<typeof versionEntrySchema> = { version, key };
           if (request.idempotencyKey !== undefined) saved.idempotencyKey = request.idempotencyKey;
+          const nextTags = request.activate ? versionTags : (entry?.tags ?? versionTags);
+          const nextMetadata = request.activate
+            ? versionMetadata
+            : (entry?.metadata ?? versionMetadata);
           const next: SkillEntry = {
             name: entry?.name ?? name,
             liveVersion: request.activate ? version : (entry?.liveVersion ?? null),
             applicationMode: request.activate
               ? request.version.applicationMode
               : (entry?.applicationMode ?? request.version.applicationMode),
+            ...(nextTags !== undefined && { tags: [...nextTags] }),
+            ...(nextMetadata !== undefined && { metadata: { ...nextMetadata } }),
             createdAt: entry?.createdAt ?? createdAt,
             updatedAt: createdAt,
             versions: [...(entry?.versions ?? []), saved],
@@ -576,6 +591,8 @@ class DocumentSkillRepository implements SkillRepository {
         const next: SkillEntry = { ...current, updatedAt: this.#now().toISOString() };
         if (update.liveVersion !== undefined) next.liveVersion = update.liveVersion;
         if (update.applicationMode !== undefined) next.applicationMode = update.applicationMode;
+        if (update.tags !== undefined) next.tags = [...update.tags];
+        if (update.metadata !== undefined) next.metadata = { ...update.metadata };
         catalog.skills[id] = next;
         return next;
       },

@@ -384,3 +384,49 @@ test("reading a scope's skills reads catalog.json once and deduplicates version 
   assert.deepEqual(await skills.listLive(alice), []);
   assert.deepEqual(await skills.listSummaries(alice), []);
 });
+
+test("document repository persists optional tags and metadata and ignores ephemeral scope fields in index", async () => {
+  const backend = inMemory();
+  const repository = documentRepository({ backend });
+  const skills = new SkillLifecycle({ repository });
+  const filteredScope: SkillScope = {
+    ...channel,
+    cacheKey: "alice:v1",
+    filter: () => true,
+  };
+  const saved = await skills.save(
+    filteredScope,
+    {
+      name: "triage",
+      description: ROUTING,
+      markdown: "Triage v1.",
+      tags: ["SRE", "triage"],
+      metadata: { ownerTeam: "platform" },
+    },
+    { savedBy },
+  );
+
+  // Re-reading from a fresh repository instance verifies persisted catalog + version documents.
+  const reader = documentRepository({ backend });
+  const head = await reader.getHead(channel, "triage");
+  assert.deepEqual(head?.tags, ["sre", "triage"]);
+  assert.deepEqual(head?.metadata, { ownerTeam: "platform" });
+  const [version] = await reader.getVersions(channel, [{ id: saved.skill.id, version: 1 }]);
+  assert.deepEqual(version?.tags, ["sre", "triage"]);
+  assert.deepEqual(version?.metadata, { ownerTeam: "platform" });
+
+  // Head-level tags and metadata can be updated independently via updateHead.
+  const updated = await reader.updateHead(channel, {
+    id: saved.skill.id,
+    tags: ["oncall"],
+    metadata: { ownerTeam: "infra" },
+  });
+  assert.deepEqual(updated.tags, ["oncall"]);
+  assert.deepEqual(updated.metadata, { ownerTeam: "infra" });
+
+  // Ephemeral cacheKey and filter are not persisted into index.json.
+  const [indexed] = (await reader.listScopes?.()) ?? [];
+  assert.ok(indexed);
+  assert.equal("cacheKey" in indexed, false);
+  assert.equal("filter" in indexed, false);
+});

@@ -12,6 +12,10 @@ export interface SkillHead {
   readonly latestVersion: number;
   /** How the live version applies. */
   readonly applicationMode: SkillApplicationMode;
+  /** Optional labels for grouping or filtering skills in host apps and profiles. */
+  readonly tags?: readonly string[];
+  /** Opaque host-owned metadata stored beside the head. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -23,6 +27,10 @@ export interface SkillVersionRecord {
   readonly markdown: string;
   /** How the version applies once it is published. */
   readonly applicationMode: SkillApplicationMode;
+  /** Optional labels saved with this version. */
+  readonly tags?: readonly string[];
+  /** Opaque host-owned metadata saved with this version. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
   readonly checksum: string;
   readonly validation: SkillValidation;
   readonly savedBy: SkillAuthor;
@@ -52,6 +60,8 @@ export interface SkillHeadUpdate {
   readonly id: string;
   readonly liveVersion?: number;
   readonly applicationMode?: SkillApplicationMode;
+  readonly tags?: readonly string[];
+  readonly metadata?: Readonly<Record<string, unknown>>;
   /** Rejects with `SkillConflictError` unless the scope is still at this revision. */
   readonly expectedRevision?: string | null;
 }
