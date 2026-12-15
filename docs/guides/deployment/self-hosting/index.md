@@ -64,7 +64,7 @@ Forward both runtime route prefixes through your reverse proxy or ingress withou
 - `/eve/` serves health, sessions, streams, channels, tools, and subagents
 - `/.well-known/workflow/` receives workflow callbacks
 
-If the proxy forwards only `/eve/`, a session starts but the run stalls because its workflow callback can’t reach eve.
+If the proxy forwards only `/eve/`, a session starts but the run stalls because its workflow callback can’t reach eve. On the [Postgres world](/docs/guides/deployment/workflow-worlds#use-the-postgres-world), eve delivers queued work inside each process, so forward only `/eve/`, plus `/.well-known/workflow/v1/webhook/` if your agent calls `createWebhook()`.
 
 ## Verify the service
 

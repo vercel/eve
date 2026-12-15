@@ -33,11 +33,13 @@ Run one `eve start` process per `.eve/.workflow-data` directory. Recovery treats
 
 The [`@workflow/world-postgres`](https://www.npmjs.com/package/@workflow/world-postgres) package stores runs in PostgreSQL and queues their work with Graphile Worker. You can run replicas of one build behind a load balancer. To serve different builds without sharing their queued work, see [Run multiple deployments on Postgres](./postgres-multi-deployment).
 
-1. Install the package in your app:
+1. Install the package in your app, pinned to an exact version. eve 1.14 works with `5.6.3`:
 
    ```bash
-   pnpm add @workflow/world-postgres
+   pnpm add --save-exact @workflow/world-postgres@5.6.3
    ```
+
+   A newer release can declare a Workflow spec version that eve's bundled runtime doesn't support yet. `@workflow/world-postgres` 5.7.0 declares spec version 11, and `eve start` on eve 1.14 then fails with an error that names both spec versions. Upgrade the package when you upgrade eve.
 
 2. Select it in the root `agent.ts`:
 
@@ -66,15 +68,20 @@ The [`@workflow/world-postgres`](https://www.npmjs.com/package/@workflow/world-p
 
 5. Build and start the server as usual with `eve build` and `eve start`.
 
+eve runs the Postgres world's queued work inside each process, so nothing outside the process needs `/.well-known/workflow/v1/flow`. On this world that route accepts deliveries without authentication, so block it at your proxy. Forward `/.well-known/workflow/v1/webhook/` only if your agent calls `createWebhook()`.
+
 ### Tune the Postgres world
 
 The package reads these optional variables:
 
-| Variable                               | Default | Description                                      |
-| -------------------------------------- | ------- | ------------------------------------------------ |
-| `WORKFLOW_POSTGRES_WORKER_CONCURRENCY` | `50`    | Queued jobs each process runs at once            |
-| `WORKFLOW_POSTGRES_MAX_POOL_SIZE`      | `10`    | Connections in each process's database pool      |
-| `WORKFLOW_POSTGRES_POLL_INTERVAL_MS`   | `500`   | Milliseconds between idle job fetches per worker |
+| Variable                                   | Default | Description                                                                           |
+| ------------------------------------------ | ------- | ------------------------------------------------------------------------------------- |
+| `WORKFLOW_POSTGRES_WORKER_CONCURRENCY`     | `50`    | Queued jobs each process runs at once                                                 |
+| `WORKFLOW_POSTGRES_MAX_POOL_SIZE`          | `10`    | Connections in each process's database pool                                           |
+| `WORKFLOW_POSTGRES_POLL_INTERVAL_MS`       | `500`   | Milliseconds between idle job fetches per worker                                      |
+| `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS` | unset   | Seconds before another process takes over the work of a process that stopped mid-step |
+
+Set `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS=30` on every process, even with one replica, and use the same value everywhere. Unset, a session whose process stopped during a step, even through a graceful restart, waits 5 to 6 minutes before it continues. With `30`, it continues in about a minute.
 
 Graphile Worker recommends a pool size of at least the worker concurrency plus 2. With the default concurrency, set `WORKFLOW_POSTGRES_MAX_POOL_SIZE=52`, and size the database's connection limit for every replica's pool. See the [package README](https://www.npmjs.com/package/@workflow/world-postgres) for the full list.
 
