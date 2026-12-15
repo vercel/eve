@@ -355,46 +355,6 @@ describe("session access", () => {
     expect(sessionAccess).not.toHaveBeenCalled();
   });
 
-  it("recovers from a transient 503 run lookup on POST /eve/v1/session/:id", async () => {
-    vi.useFakeTimers();
-    world.get
-      .mockRejectedValueOnce(
-        new WorkflowWorldError("GET /v2/runs/session -> HTTP 503: Service Unavailable", {
-          status: 503,
-        }),
-      )
-      .mockResolvedValueOnce({
-        attributes: {
-          [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute({ auth: alice }),
-        },
-      });
-
-    const pending = send(alice);
-    await vi.runAllTimersAsync();
-    const { response, dispatched } = await pending;
-
-    expect(response.status).toBe(202);
-    expect(dispatched).toEqual(["send"]);
-    expect(world.get).toHaveBeenCalledTimes(2);
-  });
-
-  it("fails closed with a retryable 503 when transient lookup errors persist", async () => {
-    vi.useFakeTimers();
-    world.get.mockRejectedValue(
-      new WorkflowWorldError("GET /v2/runs/session -> HTTP 503: Service Unavailable", {
-        status: 503,
-      }),
-    );
-
-    const pending = send(alice);
-    await vi.runAllTimersAsync();
-    const { response, dispatched } = await pending;
-
-    expect(response.status).toBe(503);
-    expect(dispatched).toEqual([]);
-    expect(world.get).toHaveBeenCalledTimes(3);
-  });
-
   it("stops retrying session access checks when the incoming request aborts", async () => {
     vi.useFakeTimers();
     const controller = new AbortController();

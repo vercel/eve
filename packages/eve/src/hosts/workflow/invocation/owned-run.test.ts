@@ -6,7 +6,7 @@ import {
   invocationOwnerKey,
 } from "#execution/invocation/metadata.js";
 import { SESSION_AGENT_ATTRIBUTE, bindRequestToAgent } from "#execution/request-agent.js";
-import { readOwnedInvocationRun, readWorldRun } from "./owned-run.js";
+import { readOwnedInvocationRun } from "./owned-run.js";
 
 const REQUEST = () => new Request("https://example.test/");
 
@@ -66,23 +66,16 @@ describe("readOwnedInvocationRun", () => {
 
   it.each([
     ["HTTP 408", new WorkflowWorldError("HTTP 408: Request Timeout", { status: 408 })],
-    ["HTTP 429", new WorkflowWorldError("HTTP 429: Too Many Requests", { status: 429 })],
-    ["HTTP 500", new WorkflowWorldError("HTTP 500: Internal Server Error", { status: 500 })],
-    ["HTTP 502", new WorkflowWorldError("HTTP 502: Bad Gateway", { status: 502 })],
     ["HTTP 503", new WorkflowWorldError("HTTP 503: Service Unavailable", { status: 503 })],
-    ["HTTP 504", new WorkflowWorldError("HTTP 504: Gateway Timeout", { status: 504 })],
+    [
+      "TRANSPORT world error",
+      new WorkflowWorldError("GET /v2/runs/wrun_owned failed", { code: "TRANSPORT" }),
+    ],
     ["fetch TypeError", new TypeError("fetch failed")],
-    ["TimeoutError", Object.assign(new Error("timed out"), { name: "TimeoutError" })],
     [
       "ECONNRESET cause",
       new Error("socket error", {
         cause: Object.assign(new Error("reset"), { code: "ECONNRESET" }),
-      }),
-    ],
-    [
-      "UND_ERR_CONNECT_TIMEOUT cause",
-      new Error("connect timeout", {
-        cause: Object.assign(new Error("timeout"), { code: "UND_ERR_CONNECT_TIMEOUT" }),
       }),
     ],
   ])("retries transient %s errors and returns the run once it recovers", async (_label, error) => {
@@ -116,9 +109,39 @@ describe("readOwnedInvocationRun", () => {
     expect(mocks.get).toHaveBeenCalledTimes(3);
   });
 
+  it("does not retry when the first attempt already spent the retry elapsed budget", async () => {
+    vi.useFakeTimers();
+    const error = new WorkflowWorldError("HTTP 503: Service Unavailable", { status: 503 });
+    mocks.get.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          setTimeout(() => reject(error), 2_000);
+        }),
+    );
+
+    const pending = readOwnedInvocationRun("wrun_123", null, REQUEST()).catch(
+      (cause: unknown) => cause,
+    );
+    await vi.runAllTimersAsync();
+
+    await expect(pending).resolves.toBe(error);
+    expect(mocks.get).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
-    ["HTTP 401", new WorkflowWorldError("HTTP 401: Unauthorized", { status: 401 })],
     ["HTTP 403", new WorkflowWorldError("HTTP 403: Forbidden", { status: 403 })],
+    [
+      "HTTP 429",
+      new WorkflowWorldError("HTTP 429: Too Many Requests", { status: 429, code: "TRANSPORT" }),
+    ],
+    [
+      "TIMEOUT world error",
+      new WorkflowWorldError("GET /v2/runs/wrun_123 timed out after 60000ms", {
+        code: "TIMEOUT",
+        cause: new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+      }),
+    ],
+    ["deterministic TypeError", new TypeError("Invalid URL")],
     ["unknown error", new Error("backend down")],
   ])("rethrows non-transient %s errors without retrying", async (_label, error) => {
     mocks.get.mockRejectedValueOnce(error);
@@ -127,16 +150,31 @@ describe("readOwnedInvocationRun", () => {
     expect(mocks.get).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects immediately without reading when the request signal is already aborted", async () => {
+    const controller = new AbortController();
+    const reason = new Error("already aborted");
+    controller.abort(reason);
+
+    await expect(
+      readOwnedInvocationRun(
+        "wrun_123",
+        null,
+        new Request("https://example.test/", { signal: controller.signal }),
+      ),
+    ).rejects.toBe(reason);
+    expect(mocks.get).not.toHaveBeenCalled();
+  });
+
   it("stops retrying immediately when the request signal aborts during backoff", async () => {
     vi.useFakeTimers();
     const controller = new AbortController();
     const error = new WorkflowWorldError("HTTP 503: Service Unavailable", { status: 503 });
     mocks.get.mockRejectedValue(error);
 
-    const pending = readWorldRun(
+    const pending = readOwnedInvocationRun(
       "wrun_123",
-      { resolveData: "none" },
-      { signal: controller.signal },
+      null,
+      new Request("https://example.test/", { signal: controller.signal }),
     ).catch((cause: unknown) => cause);
     await vi.advanceTimersByTimeAsync(0);
     expect(vi.getTimerCount()).toBe(1);

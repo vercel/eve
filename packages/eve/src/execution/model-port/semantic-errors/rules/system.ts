@@ -1,17 +1,5 @@
+import { TRANSIENT_NETWORK_CODES } from "#shared/error-status.js";
 import { codeIs, messageIs, type SemanticErrorRule } from "../rule.js";
-
-const NETWORK_ERROR_CODES = [
-  "ECONNREFUSED",
-  "ECONNRESET",
-  "EAI_AGAIN",
-  "ENOTFOUND",
-  "EPIPE",
-  "ETIMEDOUT",
-  "UND_ERR_BODY_TIMEOUT",
-  "UND_ERR_CONNECT_TIMEOUT",
-  "UND_ERR_HEADERS_TIMEOUT",
-  "UND_ERR_SOCKET",
-] as const;
 
 const NETWORK_FAILURE_HINT =
   "Check your internet connection and that the target service is reachable, then try again.";
@@ -38,7 +26,7 @@ export const SYSTEM_RULES: readonly SemanticErrorRule[] = [
     id: "network-request-failed",
     name: "Network request failed",
     tags: ["system", "transient"],
-    when: codeIs(...NETWORK_ERROR_CODES),
+    when: codeIs(...TRANSIENT_NETWORK_CODES),
     message: (link) => networkFailureMessage(link.code ?? "network error"),
     hint: NETWORK_FAILURE_HINT,
   },
