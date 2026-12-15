@@ -59,7 +59,7 @@ export interface InterruptedSessionOptions {
     readonly name: string;
     readonly approval?: boolean;
     readonly execute?: (ctx: ToolContext) => unknown | Promise<unknown>;
-    readonly program?: true;
+    readonly program?: { readonly exclude?: readonly string[] };
     readonly workflow?: true;
   }[];
   readonly respond: (prompt: string, call: number) => StreamResult;
@@ -123,7 +123,7 @@ export async function withInterruptedSession(
       options.tools.map((tool) => [
         tool.name,
         tool.program
-          ? workflow({ mode: "execute", tools: true })
+          ? workflow({ mode: "execute", tools: true, ...tool.program })
           : tool.workflow
             ? defineWorkflowTool({
                 approval: tool.approval === true ? { request: always() } : undefined,

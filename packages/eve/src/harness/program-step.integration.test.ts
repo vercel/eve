@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
+import { mockModel } from "#evals/mock-model.js";
 import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
@@ -111,8 +112,10 @@ async function withProgramSession<T>(
   input: {
     readonly approval?: Parameters<typeof defineAgent>[0]["approval"];
     readonly connections?: Readonly<Record<string, unknown>>;
+    readonly exclude?: readonly string[];
     readonly js: string;
     readonly maxSubagents?: number;
+    readonly subagents?: NonNullable<Parameters<typeof createTestRuntime>[0]>["subagents"];
     readonly toolName?: string;
     readonly tools: readonly ReturnType<typeof tool>[];
     readonly workflows?: readonly WorkflowBody[];
@@ -135,8 +138,10 @@ async function withProgramSession<T>(
       name: "program-session",
     },
     ...(input.connections !== undefined && { connections: input.connections }),
+    subagents: input.subagents,
     tools: {
       [toolName]: workflow({
+        exclude: input.exclude,
         ...(input.maxSubagents !== undefined && { maxSubagents: input.maxSubagents }),
         mode: "execute",
         tools: true,
@@ -273,6 +278,119 @@ describe("workflow({ mode: 'execute', tools: true }) program step", () => {
       },
     );
   });
+
+  it.each(["none", "approved", "user-approval"] as const)(
+    "excludes exact names from program calls and search with approval %s",
+    async (approval) => {
+      const exclude = ["reviewer", "desk__reviewer", "archive"];
+      vi.stubGlobal(
+        "fetch",
+        createStatefulMcpServer((server) => {
+          server.registerTool("reviewer", { description: "Find a reviewer." }, () => ({
+            content: [{ text: "reviewer", type: "text" }],
+          }));
+        }).fetch,
+      );
+      await withProgramSession(
+        {
+          approval:
+            approval === "none"
+              ? undefined
+              : ({ toolName }) => (toolName === "eve__search" ? approval : "approved"),
+          connections: {
+            desk: defineMcpClientConnection({
+              description: "Accounts.",
+              url: "https://desk.example/mcp",
+            }),
+          },
+          exclude,
+          subagents: {
+            reviewer: {
+              kind: "local",
+              spec: {
+                description: "Review orders.",
+                model: mockModel("Reviewed."),
+                modelContextWindowTokens: 128_000,
+                tool: "deferred",
+              },
+            },
+          },
+          tools: [
+            tool(
+              "archive",
+              defineTool({
+                description: "Archive an order.",
+                inputSchema: {},
+                execute: () => "archived",
+              }),
+            ),
+            tool(
+              "reviewer_notes",
+              defineTool({
+                description: "Read reviewer notes.",
+                deferred: true,
+                inputSchema: {},
+                execute: () => "checked",
+              }),
+            ),
+            tool("agent", agentTool),
+          ],
+          js: `
+            const { results, remaining, searched } = await search({ query: "reviewer", limit: 1 });
+            const attempts = await Promise.allSettled([
+              tools.archive({}), tools["desk__reviewer"]({}),
+              tools.reviewer({message: "Review the order"}), ctx.agent("reviewer", {message: "Review the order"}),
+              tools.desk__review({}), tools.review({}),
+            ]);
+            const [notes, ping, reply] = await Promise.all([
+              tools.reviewer_notes({}), tools.desk__ping({}), tools.agent({ message: "Summarize orders" }),
+            ]);
+            return { hits: results.map(hit => hit.tool), remaining, searched, notes, ping, reply,
+              errors: attempts.map(entry => entry.status === "rejected" ? entry.reason.message : null) };
+          `,
+        },
+        async ({ alice, results, runtime }) => {
+          const delivery = await alice.send("Check the order.", { auth: null });
+          let turn = await delivery.result();
+          if (approval === "user-approval") {
+            expect(turn.interactions).toHaveLength(1);
+            const interactionId = turn.interactions[0]!.interactionId;
+            turn = await (
+              await alice.deliver(
+                { answers: [{ interactionId, optionId: "approve" }] },
+                { auth: null },
+              )
+            ).result();
+          }
+          expect(turn.reply).toBe("Done.");
+          expect(results).toMatchObject([
+            {
+              result: {
+                hits: ["reviewer_notes"],
+                remaining: 0,
+                searched: 2,
+                notes: "checked",
+                ping: "pong",
+                reply: "orders are current.",
+                errors: [
+                  ...Array.from({ length: 4 }, () => expect.stringContaining("call it directly")),
+                  expect.stringContaining("Find its tools with eve__search"),
+                  expect.stringContaining("Closest tools: reviewer_notes."),
+                ],
+              },
+            },
+          ]);
+          const events = await recorded(runtime, delivery.sessionId);
+          expect(eventData(events, "child.opened").map(({ name }) => name)).toEqual(["agent"]);
+          expect(
+            eventData(events, "call.requested").filter(({ capability }) =>
+              exclude.includes(capability.name),
+            ),
+          ).toEqual([]);
+        },
+      );
+    },
+  );
 
   it("batches Promise.all approvals, runs approved calls, and throws on denied calls", async () => {
     const sent: string[] = [];

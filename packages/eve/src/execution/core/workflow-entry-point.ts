@@ -8,6 +8,7 @@ export const WORKFLOW_TOOL_ENTRY_POINTS: readonly WorkflowToolEntryPoint[] = [
 ];
 
 export interface WorkflowProgramOptions {
+  readonly exclude?: readonly string[];
   readonly maxSubagents: number;
   readonly tools?: true;
 }
