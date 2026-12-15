@@ -62,6 +62,7 @@ export interface BoardWatch {
 
 export interface BoardWatchRecord {
   readonly id: string;
+  readonly owner?: string;
   readonly instructions: string;
   readonly action: BoardWatchAction;
   readonly retired: boolean;
@@ -121,7 +122,7 @@ function assertChannelSelector(channel: string): void {
   }
 }
 
-export const WATCH_ID_PATTERN = /^w-[a-z0-9][a-z0-9-]{0,29}$/u;
+export const WATCH_ID_PATTERN = /^w-[a-z0-9][a-z0-9-]{0,61}$/u;
 
 export function assertWatchId(id: string): void {
   if (!WATCH_ID_PATTERN.test(id)) {
@@ -199,13 +200,17 @@ export function watchRecordText(
   id: string,
   action: BoardWatchAction,
   instructions: string,
+  owner?: string,
 ): string {
-  return `${instructions.trim()}\n\n\`\`\`eve-watch\n${JSON.stringify({ action, id })}\n\`\`\``;
+  const header = JSON.stringify({ action, id, ...(owner !== undefined && { owner }) });
+  return `${instructions.trim()}\n\n\`\`\`eve-watch\n${header}\n\`\`\``;
 }
 
 function parseRecord(id: string, text: string) {
   const header = HEADER.exec(text);
-  let parsed: { readonly id?: unknown; readonly action?: BoardWatchAction } | undefined;
+  let parsed:
+    | { readonly id?: unknown; readonly owner?: unknown; readonly action?: BoardWatchAction }
+    | undefined;
   try {
     parsed = header === null ? undefined : JSON.parse(header[1]!);
   } catch {
@@ -223,7 +228,11 @@ function parseRecord(id: string, text: string) {
   if (!valid) {
     throw new BoardWatchConfigError(`Board watch ${id}'s instruction record has no valid action.`);
   }
-  return { action: action!, instructions: text.slice(0, header!.index).trim() };
+  return {
+    action: action!,
+    instructions: text.slice(0, header!.index).trim(),
+    ...(typeof parsed.owner === "string" && { owner: parsed.owner }),
+  };
 }
 
 async function labeledRoots(
@@ -249,6 +258,7 @@ export async function findWatchRecord(input: {
   readonly watchChannel: string;
   readonly id: string;
   readonly self: { readonly actor: string };
+  readonly owner?: string;
 }): Promise<BoardWatchRecord> {
   const { client, id } = input;
   const messages = await recordMessages(client, input.watchChannel, id);
@@ -268,12 +278,16 @@ export async function findWatchRecord(input: {
       `Board watch ${id}'s instructions were written by ${message.by.actor}, not by this agent.`,
     );
   }
-  const { action, instructions } = parseRecord(id, message.text);
+  const { action, instructions, owner } = parseRecord(id, message.text);
+  if (input.owner !== undefined && owner !== input.owner) {
+    throw new BoardWatchConfigError(`Board watch ${id} doesn't belong to ${input.owner}.`);
+  }
   return {
     action,
     id,
     instructions,
     message,
+    ...(owner !== undefined && { owner }),
     retired: message.labels[STATE_LABEL] === "retired",
   };
 }
@@ -301,6 +315,17 @@ export function registrationWhere(
     );
   }
   return { url: `https://${host}${base}` };
+}
+
+/** Where the board wakes a deployment, when it isn't the one this process runs as. */
+export type BoardWatchWhere =
+  | { readonly path: string; readonly branch?: string | null }
+  | { readonly url: string };
+
+function whereOf(where: BoardWatchWhere): Omit<BoardRegistrationInput, "watch"> {
+  return "url" in where
+    ? { branch: null, path: null, url: where.url }
+    : { branch: where.branch ?? null, path: where.path, url: null };
 }
 
 export async function heldRegistration(
@@ -416,16 +441,19 @@ async function writeRegistration(input: {
   readonly client: BoardClient;
   readonly held?: BoardRegistration;
   readonly routeBase?: string;
+  readonly where?: BoardWatchWhere;
   change(watch: Record<string, { readonly tail: string }>): boolean;
 }): Promise<BoardRegistration | undefined> {
   const { client } = input;
   const held = "held" in input ? input.held : await heldRegistration(client);
   const watch = { ...held?.watch };
   const watchChanged = input.change(watch);
-  const deployed = isVercelDeployment();
-  const desired = deployed
-    ? registrationWhere(await client.discovery(), input.routeBase)
-    : undefined;
+  const desired =
+    input.where !== undefined
+      ? whereOf(input.where)
+      : isVercelDeployment()
+        ? registrationWhere(await client.discovery(), input.routeBase)
+        : undefined;
   const destinationChanged = desired !== undefined && registrationDestinationChanged(held, desired);
   if (!watchChanged && !destinationChanged) return held;
   const where =
@@ -456,6 +484,7 @@ async function updateRegistration(input: {
   readonly boardKey?: string;
   readonly client: BoardClient;
   readonly routeBase?: string;
+  readonly where?: BoardWatchWhere;
   readonly watchChannel: string;
   change(watch: Record<string, { readonly tail: string }>): boolean;
 }): Promise<BoardRegistration | undefined> {
@@ -472,8 +501,9 @@ function watchContent(
   action: BoardWatchAction,
   instructions: string,
   tail: string,
+  owner?: string,
 ): string {
-  const text = watchRecordText(id, action, instructions);
+  const text = watchRecordText(id, action, instructions, owner);
   if (text.length > BOARD_TEXT_LIMIT) {
     throw new Error(
       `These watch instructions are too long to store: shorten them by ${text.length - BOARD_TEXT_LIMIT} characters.`,
@@ -496,12 +526,16 @@ export interface BoardWatchWriteInput {
   readonly instructions: string;
   readonly action: BoardWatchAction;
   readonly routeBase?: string;
+  /** Registers the watch's wake-up here instead of at this deployment, for a host that wakes many agents from one. */
+  readonly where?: BoardWatchWhere;
+  /** Names who the watch belongs to, so a host that shares one registration among many agents can tell theirs apart. */
+  readonly owner?: string;
 }
 
 export async function createWatch(input: BoardWatchWriteInput): Promise<BoardWatch> {
   const { action, client, id, tail } = input;
   assertWatchId(id);
-  const text = watchContent(id, action, input.instructions, tail);
+  const text = watchContent(id, action, input.instructions, tail, input.owner);
   const held = await heldRegistration(client);
   if (held?.watch[id] === undefined && Object.keys(held?.watch ?? {}).length >= MAX_WATCHES) {
     throw tooManyWatches();
@@ -518,6 +552,7 @@ export async function createWatch(input: BoardWatchWriteInput): Promise<BoardWat
       client,
       routeBase: input.routeBase,
       watchChannel: input.watchChannel,
+      where: input.where,
       change(watch) {
         if (watch[id] === undefined && Object.keys(watch).length >= MAX_WATCHES) {
           throw tooManyWatches();
@@ -542,7 +577,7 @@ export async function createWatch(input: BoardWatchWriteInput): Promise<BoardWat
 export async function updateWatch(input: BoardWatchWriteInput): Promise<BoardWatch> {
   const { action, client, id, tail } = input;
   assertWatchId(id);
-  const text = watchContent(id, action, input.instructions, tail);
+  const text = watchContent(id, action, input.instructions, tail, input.owner);
   return await withRegistrationLock(
     client,
     input.watchChannel,
@@ -556,7 +591,13 @@ export async function updateWatch(input: BoardWatchWriteInput): Promise<BoardWat
       }
       let existing: BoardWatchRecord;
       try {
-        existing = await findWatchRecord({ client, id, self, watchChannel: input.watchChannel });
+        existing = await findWatchRecord({
+          client,
+          id,
+          owner: input.owner,
+          self,
+          watchChannel: input.watchChannel,
+        });
       } catch (error) {
         if (error instanceof BoardWatchConfigError) {
           throw new Error(
@@ -581,6 +622,7 @@ export async function updateWatch(input: BoardWatchWriteInput): Promise<BoardWat
           client,
           held,
           routeBase: input.routeBase,
+          where: input.where,
           change(watch) {
             if (watch[id]?.tail === tail) return false;
             watch[id] = { tail };
@@ -608,14 +650,18 @@ export async function listWatches(input: {
   readonly client: BoardClient;
   readonly watchChannel: string;
   readonly details: boolean;
+  /** Lists only this owner's watches; a watch whose record doesn't name the owner is left out. */
+  readonly owner?: string;
 }): Promise<BoardWatch[]> {
-  const { client } = input;
+  const { client, owner } = input;
   const held = await heldRegistration(client);
   const entries = Object.entries(held?.watch ?? {});
-  if (!input.details) return entries.map(([id, { tail }]) => ({ id, tail }));
+  if (!input.details && owner === undefined) {
+    return entries.map(([id, { tail }]) => ({ id, tail }));
+  }
   const self = await client.me();
-  return await Promise.all(
-    entries.map(async ([id, { tail }]): Promise<BoardWatch> => {
+  const listed = await Promise.all(
+    entries.map(async ([id, { tail }]): Promise<BoardWatch | undefined> => {
       try {
         const record = await findWatchRecord({
           client,
@@ -623,6 +669,8 @@ export async function listWatches(input: {
           self,
           watchChannel: input.watchChannel,
         });
+        if (owner !== undefined && record.owner !== owner) return undefined;
+        if (!input.details) return { id, tail };
         if (record.retired) {
           return {
             id,
@@ -632,10 +680,12 @@ export async function listWatches(input: {
         }
         return { action: record.action, id, instructions: record.instructions, tail };
       } catch (error) {
+        if (owner !== undefined) return undefined;
         return { id, problem: (error as Error).message, tail };
       }
     }),
   );
+  return listed.filter((watch): watch is BoardWatch => watch !== undefined);
 }
 
 export async function removeWatch(input: {
@@ -644,15 +694,28 @@ export async function removeWatch(input: {
   readonly watchChannel: string;
   readonly id: string;
   readonly routeBase?: string;
+  readonly where?: BoardWatchWhere;
+  /** Removes the watch only if its record names this owner. */
+  readonly owner?: string;
 }): Promise<{ readonly id: string; readonly removed: boolean }> {
   const { client, id } = input;
   assertWatchId(id);
+  if (input.owner !== undefined) {
+    await findWatchRecord({
+      client,
+      id,
+      owner: input.owner,
+      self: await client.me(),
+      watchChannel: input.watchChannel,
+    });
+  }
   let removed = false;
   await updateRegistration({
     boardKey: input.boardKey,
     client,
     routeBase: input.routeBase,
     watchChannel: input.watchChannel,
+    where: input.where,
     change(watch) {
       removed = watch[id] !== undefined;
       delete watch[id];

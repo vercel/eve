@@ -1561,3 +1561,124 @@ test("updateWatch serializes concurrent edits without split-brain, handles actio
     /has no editable instructions.*has no instructions/u,
   );
 });
+
+test("watch IDs may be up to 64 characters so a host can embed an agent's profile", () => {
+  const long = `w-${"a".repeat(62)}`;
+  assert.equal(long.length, 64);
+  assert.doesNotThrow(() => assertWatchId(long));
+  assert.throws(() => assertWatchId(`${long}a`), /isn't a board watch ID/u);
+});
+
+test("a watch registers its wake-up at the destination the host names, and moves it with later changes", async () => {
+  await startBoard();
+  const board = client();
+  const originalRegister = board.register.bind(board);
+  const registered: BoardRegistrationInput[] = [];
+  const wrapped: typeof board = {
+    ...board,
+    register: async (input) => {
+      registered.push(input);
+      return await originalRegister({ url: null, watch: input.watch });
+    },
+  };
+  const base = { action: converse, client: wrapped, watchChannel: DEFAULT_WATCH_CHANNEL };
+  await createWatch({
+    ...base,
+    id: "w-ada-one",
+    instructions: "Summarize it.",
+    tail: "incidents",
+    where: { branch: "feat/x", path: "/board/team/brd" },
+  });
+  await updateWatch({
+    ...base,
+    id: "w-ada-one",
+    instructions: "Summarize it.",
+    tail: "deploys",
+    where: { url: "https://agents.example.com/board/team/brd" },
+  });
+  await removeWatch({
+    client: wrapped,
+    id: "w-ada-one",
+    watchChannel: DEFAULT_WATCH_CHANNEL,
+    where: { path: "/board/team/brd" },
+  });
+
+  assert.deepEqual(
+    registered.map(({ branch, path, url }) => ({ branch, path, url })),
+    [
+      { branch: "feat/x", path: "/board/team/brd", url: null },
+      { branch: null, path: null, url: "https://agents.example.com/board/team/brd" },
+      { branch: null, path: "/board/team/brd", url: null },
+    ],
+  );
+});
+
+test("a host that shares one registration keeps each owner's watches apart", async () => {
+  await startBoard();
+  const base = { action: converse, client: client(), watchChannel: DEFAULT_WATCH_CHANNEL };
+  const create = (id: string, owner?: string) =>
+    createWatch({ ...base, id, instructions: `For ${owner}.`, owner, tail: "incidents" });
+  await create("w-ada-aaaaaa", "ada");
+  await create("w-bob-bbbbbb", "bob");
+  await create("w-nobody-cccc");
+
+  const ids = async (owner?: string, details = false) =>
+    (await listWatches({ client: client(), details, owner, watchChannel: DEFAULT_WATCH_CHANNEL }))
+      .map((watch) => watch.id)
+      .sort();
+  assert.deepEqual(await ids("ada"), ["w-ada-aaaaaa"]);
+  assert.deepEqual(await ids("bob", true), ["w-bob-bbbbbb"]);
+  assert.deepEqual(await ids(), ["w-ada-aaaaaa", "w-bob-bbbbbb", "w-nobody-cccc"]);
+
+  await assert.rejects(
+    updateWatch({
+      ...base,
+      id: "w-ada-aaaaaa",
+      instructions: "Mine now.",
+      owner: "bob",
+      tail: "incidents",
+    }),
+    /doesn't belong to bob/u,
+  );
+  await assert.rejects(
+    removeWatch({
+      client: client(),
+      id: "w-ada-aaaaaa",
+      owner: "bob",
+      watchChannel: DEFAULT_WATCH_CHANNEL,
+    }),
+    /doesn't belong to bob/u,
+  );
+  assert.deepEqual(await ids("ada"), ["w-ada-aaaaaa"]);
+
+  const self = await client().me();
+  await assert.rejects(
+    findWatchRecord({
+      client: client(),
+      id: "w-nobody-cccc",
+      owner: "ada",
+      self,
+      watchChannel: DEFAULT_WATCH_CHANNEL,
+    }),
+    /doesn't belong to ada/u,
+  );
+  const record = await findWatchRecord({
+    client: client(),
+    id: "w-ada-aaaaaa",
+    owner: "ada",
+    self,
+    watchChannel: DEFAULT_WATCH_CHANNEL,
+  });
+  assert.equal(record.instructions, "For ada.");
+
+  assert.deepEqual(
+    await removeWatch({
+      client: client(),
+      id: "w-ada-aaaaaa",
+      owner: "ada",
+      watchChannel: DEFAULT_WATCH_CHANNEL,
+    }),
+    { id: "w-ada-aaaaaa", removed: true },
+  );
+  assert.deepEqual(await ids(), ["w-bob-bbbbbb", "w-nobody-cccc"]);
+});

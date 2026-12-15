@@ -38,6 +38,10 @@
       "types": "./dist/extension/lib/channel.d.ts",
       "default": "./dist/extension/lib/channel.mjs"
     },
+    "./watches": {
+      "types": "./dist/extension/lib/watches.d.ts",
+      "default": "./dist/extension/lib/watches.mjs"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {
