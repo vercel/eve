@@ -320,5 +320,8 @@ export function parseInteractionCard(message: string): InteractionCard | undefin
 /** The message text for a plain reader once the schemas are missing: the prose and how to reply. */
 export function renderInteractionFallback(card: InteractionCard): string {
   const prose = renderInteractionProse(card);
-  return card.status === "settled" ? prose : `${prose}\n\nReply in this thread to answer.`;
+  // A sign-in is finished in the person's private channel, so a reply here answers nothing.
+  return card.status === "settled" || card.kind === "sign-in"
+    ? prose
+    : `${prose}\n\nReply in this thread to answer.`;
 }

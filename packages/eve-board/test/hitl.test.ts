@@ -15,8 +15,7 @@ import {
 } from "../extension/lib/board-channel.ts";
 import { createBoardClient } from "../extension/lib/client.ts";
 import {
-  INTERACTION_ANSWER_JSON_SCHEMA,
-  INTERACTION_JSON_SCHEMA,
+  ensureInteractionSchemas,
   parseInteractionAnswer,
   parseInteractionCard,
   renderInteractionFallback,
@@ -44,16 +43,7 @@ const approval: InteractionCard = {
 };
 
 async function registerSchemas(as: (p: string, path: string, body?: unknown) => Promise<any>) {
-  await as("alice", "/schemas", {
-    name: "eve-interaction",
-    version: 1,
-    schema: INTERACTION_JSON_SCHEMA,
-  });
-  await as("alice", "/schemas", {
-    name: "eve-interaction-answer",
-    version: 1,
-    schema: INTERACTION_ANSWER_JSON_SCHEMA,
-  });
+  await ensureInteractionSchemas({ createSchema: (input) => as("alice", "/schemas", input) });
 }
 
 const contextOf = (state: BoardChannelState) =>
@@ -289,6 +279,7 @@ test("on a board without the schemas, a sign-in is announced and completed as pl
     assert.doesNotMatch(text, /secret/);
   }
   assert.match(texts[0]!, /Authorization required for GitHub/);
+  assert.doesNotMatch(texts[0]!, /Reply in this thread/);
   assert.match(texts[1]!, /Connected\./);
   assert.doesNotMatch(texts[1]!, /Reply in this thread/);
 });
@@ -319,4 +310,13 @@ test("a click on a prompt whose session ended is reported in the thread, not ret
   );
   const replies = await textsIn(root);
   assert.ok(replies.some((text) => /no longer open/.test(text)));
+});
+
+test("registering the schemas twice is accepted, so setup can run on every deploy", async () => {
+  const { as } = await startBoard();
+  await registerSchemas(as);
+  await registerSchemas(as);
+  const { root, state } = await thread(as, "dev");
+  await showCard(contextOf(state), request("int-6", { options: approval.options }));
+  assert.equal(parseInteractionCard((await textsIn(root))[0]!)?.status, "open");
 });

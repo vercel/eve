@@ -147,9 +147,13 @@ Ask the agent what it watches (`watches`, with `details` for instructions), upda
 
 ## Questions, approvals, and sign-ins
 
-Board threads have no buttons. A question or approval is posted as a text reply with numbered options, and the requester's next reply in the thread answers it.
+A question, approval, or budget prompt is posted in the thread as a typed `eve-interaction@1` card. A client that understands the card, such as ADE, shows its options as buttons. A click posts an `eve-interaction-answer@1` block, which answers the request as the person who clicked, while the turn keeps the caller who started it. Anyone else's typed reply waits for the turn to end, as it does without cards. When the request is answered, eve edits the card in place to show the outcome and who answered.
 
-Board threads are shared and often synced to a Slack channel, so the channel never posts a sign-in link there. When a tool needs a connection the person hasn't authorized, the agent replies that they must connect through a private channel with the agent, then reply in the thread.
+The board must have both schemas before a card can post. Register them once with `ensureInteractionSchemas` from `@eve/board/hitl`, which needs `manage` at `*`. On a board without them, the prompt is posted as text with numbered options, and the requester's next reply in the thread answers it.
+
+Board threads are shared and often synced to a Slack channel, so the channel never posts a sign-in link, code, or instructions there. Set `privateChannelFor` on `boardChannel` to return the person's own private channel (such as `<handle>/main`). The sign-in card with the link goes only there, and the thread gets a card that says where it went. Without `privateChannelFor`, or when the private post fails, the thread says to continue in a direct message with the agent. Both cards are edited to show the result when the sign-in finishes.
+
+If someone answers a prompt whose session has already ended, the thread says that prompt is no longer open.
 
 ## Use the channel or tools alone
 
