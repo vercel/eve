@@ -54,7 +54,8 @@ export class ConnectionRegistryImpl implements ConnectionRegistry {
         previousKey !== undefined &&
         previousKey === nextKey &&
         nextConnection !== undefined &&
-        client instanceof McpConnectionClient
+        client instanceof McpConnectionClient &&
+        client.canRefreshConnection
       ) {
         client.setConnection(nextConnection);
         continue;
@@ -213,18 +214,22 @@ function dynamicPoolKeyFor(
   ).slice(0, 22);
 }
 
-function staticHeadersSummary(
-  headers: Readonly<HeadersDefinition> | undefined,
-): string | readonly (readonly [string, string])[] | null {
+function staticHeadersSummary(headers: Readonly<HeadersDefinition> | undefined): {
+  readonly dynamic: "fn" | readonly string[];
+  readonly static: readonly (readonly [string, string])[];
+} | null {
   if (headers === undefined) return null;
-  if (typeof headers === "function") return "dynamic";
-  const entries: [string, string][] = [];
+  if (typeof headers === "function") return { dynamic: "fn", static: [] };
+  const staticEntries: [string, string][] = [];
+  const dynamicNames: string[] = [];
   for (const [name, value] of Object.entries(headers)) {
-    if (typeof value !== "string") return "dynamic";
-    entries.push([name.toLowerCase(), value]);
+    const lower = name.toLowerCase();
+    if (typeof value === "string") staticEntries.push([lower, value]);
+    else dynamicNames.push(lower);
   }
-  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return entries;
+  staticEntries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  dynamicNames.sort();
+  return { dynamic: dynamicNames, static: staticEntries };
 }
 
 function assertNoNestedConnection(dynamicName: string, connectionNames: Iterable<string>): void {

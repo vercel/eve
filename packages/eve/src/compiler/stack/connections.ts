@@ -8,9 +8,10 @@ import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
 import { resolveDynamicConnectionValue } from "#runtime/resolve-resources.js";
 import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
 import type { ResolvedConnectionDefinition, ResolvedDynamicDefinition } from "#runtime/types.js";
-import type { JsonObject } from "#shared/json.js";
+import { parseJsonValue, type JsonObject } from "#shared/json.js";
 import {
   authoredEvaluate,
+  digestOf,
   dynamicConnectionVersions,
   dynamicSlotLayer,
   sessionConnectionNames,
@@ -22,7 +23,16 @@ import { dynamicToolNames } from "./tools.js";
 
 export { dynamicConnectionVersions, sessionConnectionNames };
 
-const resolvedConnectionCache = new WeakMap<object, Map<string, ResolvedConnectionDefinition>>();
+const MAX_CACHED_KEYS_PER_DEFINITION = 16;
+
+interface CachedResolvedConnection {
+  readonly resolved: ResolvedConnectionDefinition;
+  readonly slotDigest: string;
+  readonly slotValue: readonly JsonObject[];
+  readonly targetValue: JsonObject;
+}
+
+const resolvedConnectionCache = new WeakMap<object, Map<string, CachedResolvedConnection>>();
 
 function cachedDynamicConnection(
   value: unknown,
@@ -33,18 +43,25 @@ function cachedDynamicConnection(
     readonly sourceId: string;
     readonly sourceKind: "module";
   }>,
-): ResolvedConnectionDefinition {
-  if (typeof value !== "object" || value === null) {
-    return resolveDynamicConnectionValue(value, source);
-  }
+): CachedResolvedConnection {
+  const build = (): CachedResolvedConnection => {
+    const resolved = resolveDynamicConnectionValue(value, source);
+    const targetValue = parseJsonValue(target(resolved)) as JsonObject;
+    const slotValue = [targetValue] as const;
+    return { resolved, slotDigest: digestOf(slotValue), slotValue, targetValue };
+  };
+  if (typeof value !== "object" || value === null) return build();
   const key = `${source.sourceId}\0${source.exportName ?? ""}\0${source.logicalPath}\0${source.connectionName}`;
   let byKey = resolvedConnectionCache.get(value);
   const hit = byKey?.get(key);
   if (hit !== undefined) return hit;
-  const resolved = resolveDynamicConnectionValue(value, source);
+  const cached = build();
   if (byKey === undefined) resolvedConnectionCache.set(value, (byKey = new Map()));
-  byKey.set(key, resolved);
-  return resolved;
+  if (byKey.size >= MAX_CACHED_KEYS_PER_DEFINITION) {
+    byKey.delete(byKey.keys().next().value!);
+  }
+  byKey.set(key, cached);
+  return cached;
 }
 
 function metadataConnectionsOf(
@@ -122,7 +139,7 @@ export function connectionLayer(resolver: ResolvedDynamicDefinition<"connection"
     (evaluation) => evaluate(evaluation),
     {
       finalize: (raw, ctx) => {
-        const resolved = namedEntries(resolver, raw, CONNECTIONS).map(({ entry: value, name }) =>
+        const entries = namedEntries(resolver, raw, CONNECTIONS).map(({ entry: value, name }) =>
           cachedDynamicConnection(value, {
             connectionName: name,
             exportName: resolver.exportName,
@@ -131,9 +148,14 @@ export function connectionLayer(resolver: ResolvedDynamicDefinition<"connection"
             sourceKind: "module",
           }),
         );
+        const resolved = entries.map((entry) => entry.resolved);
         assertOwnsNoEntries(ctx, resolved, resolver);
-        if (resolved.length === 0) return null;
-        return { live: resolved, value: resolved.map(target) };
+        if (entries.length === 0) return null;
+        if (entries.length === 1) {
+          const only = entries[0]!;
+          return { digest: only.slotDigest, live: resolved, value: only.slotValue };
+        }
+        return { live: resolved, value: entries.map((entry) => entry.targetValue) };
       },
       tools: (lower) => lower,
     },

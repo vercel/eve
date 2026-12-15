@@ -154,6 +154,57 @@ describe("ConnectionRegistryImpl", () => {
     await second.dispose();
   });
 
+  it("isolates dynamic MCP pool keys by static headers even when mixed with callback headers, and avoids mutating active concurrent leases", async () => {
+    const pool = new McpClientPool();
+    const tenantA = new ConnectionRegistryImpl([], { pool, scope: "turn-1" });
+    await tenantA.replaceDynamicConnections(
+      new Map([
+        [
+          "resolver",
+          [
+            {
+              ...makeConnection("linear"),
+              headers: { "x-tenant": "acme", "x-trace": () => "t1" },
+            },
+          ],
+        ],
+      ]),
+    );
+    const clientA = tenantA.getClient("linear");
+    await tenantA.dispose();
+
+    const tenantB = new ConnectionRegistryImpl([], { pool, scope: "turn-1" });
+    await tenantB.replaceDynamicConnections(
+      new Map([
+        [
+          "resolver",
+          [
+            {
+              ...makeConnection("linear"),
+              headers: { "x-tenant": "globex", "x-trace": () => "t2" },
+            },
+          ],
+        ],
+      ]),
+    );
+    const clientB = tenantB.getClient("linear");
+    expect(clientB).not.toBe(clientA);
+
+    const concurrent = new ConnectionRegistryImpl([], { pool, scope: "turn-1" });
+    const concurrentDef = {
+      ...makeConnection("linear"),
+      headers: { "x-tenant": "globex", "x-trace": () => "t3" },
+    };
+    await concurrent.replaceDynamicConnections(new Map([["resolver", [concurrentDef]]]));
+    const clientConcurrent = concurrent.getClient("linear");
+    expect(clientConcurrent).not.toBe(clientB);
+
+    const closeB = vi.spyOn(clientB, "close");
+    await tenantB.dispose();
+    expect(closeB).toHaveBeenCalledOnce();
+    await concurrent.dispose();
+  });
+
   it("keeps dynamic connections with experimental_events out of the shared pool", async () => {
     const pool = new McpClientPool();
     const registry = new ConnectionRegistryImpl([], { pool, scope: "turn-1" });

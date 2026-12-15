@@ -44,6 +44,7 @@ import {
   SessionAgentKey,
 } from "#runtime/sessions/runtime-context-keys.js";
 import { defineTool } from "#tools/definition.js";
+import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { runApprovedCalls } from "#execution/hitl/approved-calls.js";
 import { takeTurnFailure } from "#compiler/stack/intents.js";
 import {
@@ -1072,7 +1073,13 @@ describe("concurrent dynamic evaluation and live caching", () => {
     const { ctx } = definitionSession({
       tools: [
         { evaluate: () => first.promise, slug: "first" },
-        { evaluate: () => second.promise, slug: "second" },
+        {
+          evaluate: async (dynCtx) => {
+            await dynCtx.memo("second_memo", () => "saved");
+            return await second.promise;
+          },
+          slug: "second",
+        },
         {
           evaluate: async () => {
             await thirdGate.promise;
@@ -1099,6 +1106,7 @@ describe("concurrent dynamic evaluation and live caching", () => {
     await expect(pending).rejects.toThrow("first failed in definition order");
     expect(thirdSettled).toBe(true);
     expect(slotsOf(ctx, "tool")).toEqual([]);
+    expect(readDefinitionsState(ctx).memos).toBeUndefined();
     expect(
       toolResultFrom(
         { callId: "c1", kind: "tool", name: "third_only", output: null, state: "completed" },
@@ -1256,7 +1264,15 @@ describe("concurrent dynamic evaluation and live caching", () => {
 
     const { ctx, registry } = definitionSession({
       connections: [{ evaluate: () => hoistedConnection, slug: "linear" }],
-      tools: [{ evaluate: () => hoistedTool, slug: "lookup" }],
+      tools: [
+        {
+          evaluate: async (dynCtx) => {
+            const enabled = await dynCtx.memo("gate", () => true);
+            return enabled ? hoistedTool : null;
+          },
+          slug: "lookup",
+        },
+      ],
     });
 
     await beforeModelCall(ctx);
@@ -1267,7 +1283,7 @@ describe("concurrent dynamic evaluation and live caching", () => {
     await beforeModelCall(ctx);
     expect(schemaEmits).toBe(1);
     expect(registry.getConnections()[0]).toBe(connAfterStep1);
-    expect(readDefinitionsState(ctx).slots).toBe(stateAfterStep1.slots);
+    expect(readDefinitionsState(ctx)).toBe(stateAfterStep1);
 
     let installRuns = 0;
     const installLayer = dynamicSlotLayer(
@@ -1307,6 +1323,9 @@ describe("concurrent dynamic evaluation and live caching", () => {
   it("reads tool and connection metadata without rebuilding live dynamic functions under metadataOnly", async () => {
     let toolRuns = 0;
     let connRuns = 0;
+    const backgroundRun = Object.assign(async () => ({ ok: true }), {
+      workflowId: "workflow//./tools/deploy//task",
+    });
     const { ctx } = definitionSession({
       connections: [
         {
@@ -1324,12 +1343,20 @@ describe("concurrent dynamic evaluation and live caching", () => {
         {
           evaluate: () => {
             toolRuns += 1;
-            return defineTool({
-              deferred: true,
-              description: "Inspect billing.",
-              execute: async () => null,
-              inputSchema: {},
-            });
+            return {
+              billing: defineTool({
+                availableInSubagents: false,
+                deferred: true,
+                description: "Inspect billing.",
+                execute: async () => null,
+                inputSchema: {},
+              }),
+              deploy: defineWorkflowTool({
+                description: "Deploy release.",
+                inputSchema: {},
+                task: backgroundRun,
+              }),
+            };
           },
           slug: "billing",
         },
@@ -1347,14 +1374,15 @@ describe("concurrent dynamic evaluation and live caching", () => {
           config: { harness },
           ctx,
           finalReplyOnly: false,
-          session: { rootSessionId: ctx.get(SessionIdKey)! },
+          session: { rootSessionId: undefined },
         },
         undefined,
         undefined,
         { metadataOnly: true },
       ),
     );
-    const tools = toPublicTools(await contextStorage.run(ctx, () => draft.tools()));
+    const table = await contextStorage.run(ctx, () => draft.tools());
+    const tools = toPublicTools(table);
 
     expect([toolRuns, connRuns]).toEqual([1, 1]);
     expect(tools.billing).toEqual({
@@ -1367,5 +1395,26 @@ describe("concurrent dynamic evaluation and live caching", () => {
       description: "Linear workspace.",
       name: "linear",
     });
+    expect(table.entries.get("billing")?.definition.availableInSubagents).toBe(false);
+    expect(table.entries.get("deploy")?.definition.promotesToTask).toBe(true);
+    expect(tools.eve__task_wait).toBeDefined();
+    expect(tools.eve__task_cancel).toBeDefined();
+
+    const subagentDraft = await contextStorage.run(ctx, () =>
+      stepDraft(
+        {
+          config: { harness },
+          ctx,
+          finalReplyOnly: false,
+          session: { rootSessionId: "root-session" },
+        },
+        undefined,
+        undefined,
+        { metadataOnly: true },
+      ),
+    );
+    const subagentTable = await contextStorage.run(ctx, () => subagentDraft.tools());
+    expect(subagentTable.catalog?.get("billing")).toBeUndefined();
+    expect(subagentTable.catalog?.get("deploy")).toBeDefined();
   });
 });

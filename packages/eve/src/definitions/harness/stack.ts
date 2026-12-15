@@ -1459,7 +1459,6 @@ async function layerModel(
       touchLiveSession(liveModels, liveKey, entries);
       return live;
     }
-    if (run.where.metadataOnly === true) return { reference: existing.reference };
   }
   try {
     let under: ModelChoice | undefined;

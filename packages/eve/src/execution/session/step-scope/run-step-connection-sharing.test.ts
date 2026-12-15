@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
-import { ConnectionRegistryKey } from "#context/keys.js";
+import { ConnectionRegistryKey, LiveCacheScopeKey } from "#context/keys.js";
 import { SessionKey, type Session } from "#context/keys.js";
 import { withContextScope } from "#execution/session/step-scope/run-step.js";
 import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
@@ -267,6 +267,29 @@ describe("MCP clients shared across the steps of a turn", () => {
 
     rpcMethods.length = 0;
     await runDynamicStep("connection:dyn-2", true);
+    expect(rpcMethods).toContain("initialize");
+    expect(rpcMethods).toContain("tools/call");
+
+    rpcMethods.length = 0;
+    const otherScopeCtx = new ContextContainer();
+    otherScopeCtx.set(LiveCacheScopeKey, "other-runtime");
+    await runInScope(
+      session(1),
+      async (registry) => {
+        await registry.replaceDynamicConnections(
+          new Map([
+            [
+              "resolver",
+              [{ ...connection, connectionName: "dyn", instanceId: "connection:dyn-2" }],
+            ],
+          ]),
+        );
+        const client = registry.getClient("dyn");
+        await client.getToolMetadata();
+        await client.executeTool("ping", {}, { callId: "call-other-scope" });
+      },
+      otherScopeCtx,
+    );
     expect(rpcMethods).toContain("initialize");
     expect(rpcMethods).toContain("tools/call");
   });

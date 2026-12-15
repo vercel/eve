@@ -78,7 +78,7 @@ export type DefinitionsState = {
   readonly cancelledBy?: string;
   readonly cancelledOpening?: { readonly by: string; readonly deliveryIds: readonly string[] };
 };
-export type Kept = { readonly value: JsonValue; readonly live?: unknown };
+export type Kept = { readonly digest?: string; readonly value: JsonValue; readonly live?: unknown };
 export interface InternalContext extends DynamicContext {
   readonly abortSignal: AbortSignal;
   readonly ctx: ContextContainer;
@@ -132,6 +132,19 @@ export const writeSlot = (ctx: ContextContainer, id: string, slot: Slot): void =
   writeDefinitionsState(ctx, { ...state, slots: { ...state.slots, [id]: slot } });
 };
 
+function sameMemoRecord(
+  previous: Readonly<Record<string, JsonValue>> | undefined,
+  next: Readonly<Record<string, JsonValue>>,
+): boolean {
+  if (previous === undefined) return false;
+  const nextKeys = Object.keys(next);
+  if (Object.keys(previous).length !== nextKeys.length) return false;
+  for (const key of nextKeys) {
+    if (!Object.hasOwn(previous, key) || previous[key] !== next[key]) return false;
+  }
+  return true;
+}
+
 export function keepMemos(
   ctx: AlsContext,
   scope: string,
@@ -139,9 +152,16 @@ export function keepMemos(
 ): void {
   const state = readDefinitionsState(ctx);
   const discarded = state.discarded?.filter((id) => id !== scope);
-  const hadMemo = state.memos?.[scope] !== undefined;
+  const previousMemo = state.memos?.[scope];
+  const hadMemo = previousMemo !== undefined;
   const empty = Object.keys(used).length === 0;
-  if (!hadMemo && empty && discarded?.length === state.discarded?.length) return;
+  const discardedUnchanged = discarded?.length === state.discarded?.length;
+  if (
+    discardedUnchanged &&
+    ((!hadMemo && empty) || (hadMemo && !empty && sameMemoRecord(previousMemo, used)))
+  ) {
+    return;
+  }
   const { discarded: _old, ...base } = state;
   const memos = hadMemo || !empty ? { ...state.memos } : undefined;
   if (memos !== undefined) {
@@ -317,6 +337,7 @@ type PreparedSlot<TRaw> =
   | {
       readonly kind: "failed";
       readonly error: unknown;
+      readonly memos: Readonly<Record<string, JsonValue>>;
       readonly mode: "evaluate" | "restore";
       readonly previous: Slot | undefined;
     };
@@ -479,8 +500,7 @@ export function prepareSlot<TRaw>(
         started,
       };
     } catch (error) {
-      mergeMemos(ctx, spec.id, memos.used());
-      return { error, kind: "failed", mode, previous };
+      return { error, kind: "failed", memos: memos.used(), mode, previous };
     } finally {
       memos.close();
     }
@@ -505,10 +525,11 @@ export function commitSlot<TRaw>(
     const prepared = await prepareSlot(run, spec, fn, options);
     if (prepared.kind === "skip") return undefined;
     if (prepared.kind === "reuse") return prepared.kept;
+    const ctx = run.container as ContextContainer;
     if (prepared.kind === "failed") {
+      mergeMemos(ctx, spec.id, prepared.memos);
       return handleSlotFailure(spec, prepared.mode, prepared.previous, prepared.error);
     }
-    const ctx = run.container as ContextContainer;
     let result: Kept;
     try {
       result = (await finalize(prepared.raw, ctx)) ?? { value: null };
@@ -517,8 +538,9 @@ export function commitSlot<TRaw>(
       return handleSlotFailure(spec, prepared.mode, prepared.previous, error);
     }
     keepMemos(ctx, spec.id, prepared.memos);
-    const value = parseJsonValue(result.value ?? null);
-    const digest = digestOf(value);
+    const value =
+      result.digest !== undefined ? (result.value ?? null) : parseJsonValue(result.value ?? null);
+    const digest = result.digest ?? digestOf(value);
     let changed = false;
     if (value !== null || prepared.previous !== undefined || result.live !== undefined) {
       const unchanged = prepared.previous?.digest === digest;
