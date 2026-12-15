@@ -534,6 +534,45 @@ export const AnswerRespondersKey = new ContextKey<
   Readonly<Record<string, SessionAuthContext | null>>
 >("eve.answerResponders");
 
+export function recordAnswerResponders(
+  ctx: Pick<ContextContainer, "get" | "set">,
+  view: Pick<ReturnType<typeof currentProjection>["view"], "interactions" | "responses">,
+  answers: readonly {
+    readonly interactionId: string;
+    readonly responder?: SessionAuthContext | null;
+    readonly responseId: string;
+  }[],
+  defaultResponder: SessionAuthContext | null,
+): void {
+  if (answers.length === 0) return;
+  const map = new Map<string, SessionAuthContext | null>(
+    Object.entries(ctx.get(AnswerRespondersKey) ?? {}),
+  );
+  const liveIds = new Set<string>();
+  for (const response of Object.values(view.responses)) {
+    if (view.interactions[response.interactionId]?.status === "open") {
+      liveIds.add(response.responseId);
+    }
+  }
+  for (const answer of answers) {
+    map.set(
+      answer.responseId,
+      answer.responder !== undefined ? answer.responder : defaultResponder,
+    );
+    if (view.interactions[answer.interactionId]?.status === "open") {
+      liveIds.add(answer.responseId);
+    }
+  }
+  const kept = new Map<string, SessionAuthContext | null>();
+  const closed: [string, SessionAuthContext | null][] = [];
+  for (const [id, responder] of map.entries()) {
+    if (liveIds.has(id)) kept.set(id, responder);
+    else closed.push([id, responder]);
+  }
+  for (const [id, responder] of closed.slice(-32)) kept.set(id, responder);
+  ctx.set(AnswerRespondersKey, Object.fromEntries(kept));
+}
+
 const EMPTY_HOST_PORTS: HostPorts = {};
 
 const RESPONDER_STEER_DISALLOWED_FIELDS: ReadonlySet<string> = new Set([
@@ -883,15 +922,12 @@ export async function runCoreStepWithSubsystems(
             ),
           };
         }
-        const prevMap = ctx.get(AnswerRespondersKey) ?? {};
-        const entries = Object.entries(prevMap);
-        for (const a of effectiveInput.answers!) {
-          entries.push([
-            a.responseId,
-            a.responder !== undefined ? a.responder : (explicitResponder ?? null),
-          ]);
-        }
-        ctx.set(AnswerRespondersKey, Object.fromEntries(entries.slice(-32)));
+        recordAnswerResponders(
+          ctx,
+          getProj().view,
+          effectiveInput.answers!,
+          explicitResponder ?? null,
+        );
       }
 
       const wasEnded = beforeView.session.status === "ended";

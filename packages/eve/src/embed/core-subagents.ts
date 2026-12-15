@@ -931,10 +931,7 @@ export function createSubagentDriver(
                   answers: answered.map(({ answer, interactionId }) => ({
                     deliveryId,
                     interactionId,
-                    responder:
-                      answer.responseId in recordedResponders
-                        ? (recordedResponders[answer.responseId] ?? null)
-                        : null,
+                    responder: recordedResponders[answer.responseId] ?? null,
                     responseId: answer.responseId,
                     ...answerOf(answer),
                   })),

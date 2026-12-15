@@ -108,6 +108,7 @@ function typedAnswers(
   return answers.map((answer, index) => ({
     ...answer,
     deliveryId,
+    ...(input.auth !== undefined && { responder: input.auth }),
     responseId: typedResponseId(deliveryId, index),
   }));
 }
