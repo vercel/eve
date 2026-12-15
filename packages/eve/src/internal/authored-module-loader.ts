@@ -337,7 +337,12 @@ interface GenerationEntryBuildInput {
 }
 
 function createGenerationEntryBuildOptions(input: GenerationEntryBuildInput) {
-  const packageRoot = resolveAuthoredPackageRoot(input.hostMetadata.agentRoot);
+  const packageRoot = findAuthoredPackageRoot(input.hostMetadata.appRoot);
+  if (packageRoot === undefined) {
+    throw new Error(
+      `Failed to resolve the authored package root for "${input.hostMetadata.agentRoot}".`,
+    );
+  }
   const externalDependencies = normalizeExternalDependencies(
     input.hostMetadata.externalDependencies,
   );
