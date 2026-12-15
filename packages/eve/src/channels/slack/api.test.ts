@@ -1085,6 +1085,61 @@ describe("SlackThread.refresh", () => {
 
     expect(bodies.at(-1)?.oldest).toBeUndefined();
   });
+
+  it("preserves the original full-refresh deadline across delta refreshes", async () => {
+    let now = 1_000;
+    const threadCache = createSlackThreadCache({ now: () => now, ttlMs: 5_000 });
+    const bodies: (Record<string, unknown> | undefined)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        const contentType = init?.headers ? new Headers(init.headers).get("content-type") : null;
+        const body = decodeSlackApiBody(init?.body, contentType) as Record<string, unknown>;
+        bodies.push(body);
+        if (body.oldest === "2.0") {
+          return Response.json({
+            messages: [
+              { text: "m2", ts: "2.0", user: "U02" },
+              { text: "m3", ts: "3.0", user: "U03" },
+            ],
+            ok: true,
+            response_metadata: { next_cursor: "" },
+          });
+        }
+        return Response.json({
+          messages: [
+            { text: "m1 edited", ts: "1.0", user: "U01" },
+            { text: "m3", ts: "3.0", user: "U03" },
+          ],
+          ok: true,
+          response_metadata: { next_cursor: "" },
+        });
+      }),
+    );
+
+    const makeThread = () =>
+      buildSlackBinding({
+        botToken: "xoxb-test",
+        channelId: "C01",
+        threadCache,
+        threadTs: "1.0",
+        teamId: "T01",
+      }).thread;
+
+    await makeThread().refresh();
+    expect(bodies[0]?.oldest).toBeUndefined();
+
+    now += 3_000;
+    const second = makeThread();
+    await second.refresh();
+    expect(bodies[1]?.oldest).toBe("3.0");
+
+    now += 3_000;
+    const third = makeThread();
+    await third.refresh();
+    expect(bodies[2]?.oldest).toBeUndefined();
+    expect(third.recentMessages.map((m) => m.text)).toEqual(["m1 edited", "m3"]);
+  });
 });
 
 describe("SlackThread.listParticipants", () => {

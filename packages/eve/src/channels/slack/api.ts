@@ -422,13 +422,30 @@ const THREAD_CACHE_MAX_ENTRIES = 200;
 const THREAD_CACHE_TTL_MS = 10 * 60 * 1000;
 
 export interface SlackThreadCacheEntry {
+  readonly expiresAt: number;
   readonly lastTs: string;
   readonly messages: readonly SlackThreadMessage[];
 }
 
 export interface SlackThreadCache {
+  delete(key: string): void;
   get(key: string): SlackThreadCacheEntry | undefined;
-  set(key: string, entry: SlackThreadCacheEntry): void;
+  set(
+    key: string,
+    entry: {
+      readonly expiresAt?: number;
+      readonly lastTs: string;
+      readonly messages: readonly SlackThreadMessage[];
+    },
+  ): void;
+}
+
+export function slackThreadCacheKey(
+  teamId: string | undefined,
+  channelId: string,
+  threadTs: string,
+): string {
+  return `${teamId ?? ""}:${channelId}:${threadTs}`;
 }
 
 export function createSlackThreadCache(options?: {
@@ -439,12 +456,12 @@ export function createSlackThreadCache(options?: {
   const maxEntries = options?.maxEntries ?? THREAD_CACHE_MAX_ENTRIES;
   const ttlMs = options?.ttlMs ?? THREAD_CACHE_TTL_MS;
   const now = options?.now ?? (() => Date.now());
-  const entries = new Map<
-    string,
-    { readonly entry: SlackThreadCacheEntry; readonly expiresAt: number }
-  >();
+  const entries = new Map<string, SlackThreadCacheEntry>();
 
   return {
+    delete(key) {
+      entries.delete(key);
+    },
     get(key) {
       const hit = entries.get(key);
       if (hit === undefined) return undefined;
@@ -454,7 +471,7 @@ export function createSlackThreadCache(options?: {
       }
       entries.delete(key);
       entries.set(key, hit);
-      return hit.entry;
+      return hit;
     },
     set(key, entry) {
       entries.delete(key);
@@ -462,7 +479,11 @@ export function createSlackThreadCache(options?: {
         const oldest = entries.keys().next().value;
         if (oldest !== undefined) entries.delete(oldest);
       }
-      entries.set(key, { entry, expiresAt: now() + ttlMs });
+      entries.set(key, {
+        expiresAt: entry.expiresAt ?? now() + ttlMs,
+        lastTs: entry.lastTs,
+        messages: entry.messages,
+      });
     },
   };
 }
@@ -635,7 +656,11 @@ export function buildSlackBinding(input: {
         messages = [];
         return;
       }
-      const cacheKey = `${input.installationTeamId ?? input.teamId ?? ""}:${input.channelId}:${currentThreadTs}`;
+      const cacheKey = slackThreadCacheKey(
+        input.installationTeamId ?? input.teamId,
+        input.channelId,
+        currentThreadTs,
+      );
       const cached = input.threadCache?.get(cacheKey);
       try {
         const fetched = await fetchThreadPages({
@@ -658,7 +683,11 @@ export function buildSlackBinding(input: {
         if (!fetched.hadError && input.threadCache !== undefined && nextMessages.length > 0) {
           const lastTs = nextMessages.at(-1)!.ts;
           if (lastTs.length > 0) {
-            input.threadCache.set(cacheKey, { lastTs, messages: nextMessages });
+            input.threadCache.set(cacheKey, {
+              expiresAt: cached?.expiresAt,
+              lastTs,
+              messages: nextMessages,
+            });
           }
         }
       } catch (error) {
