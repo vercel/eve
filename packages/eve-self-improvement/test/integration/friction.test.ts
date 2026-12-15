@@ -104,6 +104,7 @@ async function answer(
   options: {
     unlinked?: boolean;
     nextWeek?: boolean;
+    followUp?: boolean;
     other?: boolean;
     uploads?: boolean[];
     web?: boolean;
@@ -112,7 +113,8 @@ async function answer(
   const user = `person-${id}`;
   const ctx = context(user);
   const date = new Date(monday + (options.nextWeek ? 7 * day : 0) + (id % 7) * day + 1000);
-  const turnId = "turn";
+  const turnId = options.followUp ? "follow-up" : "turn";
+  ctx.session.turn.id = turnId;
   const messages = [user, ...(options.other ? ["second-caller"] : [])];
   const events = [
     { type: "session.started", data: {} },
@@ -158,7 +160,9 @@ async function answer(
       meta: { position: { line, index: 0 }, at: date.toISOString(), endOfLine: true },
     })) as ReceivedEvent[],
   );
-  state = { current: turnId, previous: null, currentTargets: [], previousTargets: [] };
+  if (!options.followUp)
+    state = { current: null, previous: null, currentTargets: [], previousTargets: [] };
+  await hook.events!["turn.started"]!({ data: { turnId } } as never, ctx as never);
   if (options.unlinked)
     await feedback.execute!(
       {
@@ -239,6 +243,29 @@ test("weekly status counts people once across surfaces and releases only the thr
     findings.map((f) => [f.target, f.count, f.samples, f.principals]),
     [["friction:false_delivery", 8, 25, 8]],
   );
+});
+
+test("ordinary follow-ups do not carry a correction or its repair pattern into the next week", async (t) => {
+  let clock = monday;
+  t.mock.method(Date, "now", () => clock);
+  for (let i = 0; i < 20; i++) {
+    clock = monday + (i % 7) * day + 1000;
+    await answer(i, "Thanks for the feedback.", { unlinked: i < 5 });
+    clock += 7 * day;
+    await answer(i, "All set.", { followUp: true, nextWeek: true });
+  }
+  clock = now;
+  const first = await read();
+  assert.equal(first.status, "ready");
+  assert.equal(first.unlinked[0]?.people, 5);
+  assert.equal(first.discovery[0]?.people, 5);
+  clock += 7 * day;
+  const next = await read();
+  assert.equal(next.status, "ready");
+  assert.equal(next.people, 20);
+  assert.deepEqual(next.top, []);
+  assert.deepEqual(next.unlinked, []);
+  assert.deepEqual(next.discovery, []);
 });
 
 test("disabled, declined and mixed-author chats never reach the classifier; scopes rotate weekly", async (t) => {

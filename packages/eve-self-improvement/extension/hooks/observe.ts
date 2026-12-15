@@ -128,11 +128,11 @@ export default defineHook({
         state.current === event.data.turnId
           ? state
           : {
-              ...state,
               current: event.data.turnId,
               previous: state.current,
               currentTargets: [],
               previousTargets: state.currentTargets,
+              pendingObservations: state.pendingObservations ?? [],
             },
       );
     },
