@@ -17,6 +17,7 @@ export {
 } from "#shared/model-error.js";
 
 const HARNESS: unique symbol = Symbol.for("eve:harness");
+export const MODEL_ONLY_NEXT_STAGE: unique symbol = Symbol.for("eve:model-only-next");
 export { isBrandedToolEntry as isBrandedTool } from "#shared/dynamic-sentinel.js";
 
 export const HARNESS_STAGE = {

@@ -38,10 +38,14 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
   let restoreAsyncContext!: () => void;
 
   let containerMod!: typeof import("#context/container.js");
+  let keysMod!: typeof import("#context/keys.js");
   let sessionMod!: typeof import("#embed/core-session.js");
   let agentMod!: typeof import("#embed/core-agent.js");
   let stateMod!: typeof import("#definitions/authoring/state.js");
   let harnessMod!: typeof import("#shared/harness-definition.js");
+  let stackMod!: typeof import("#definitions/harness/stack.js");
+  let slotMod!: typeof import("#definitions/cached-slot.js");
+  let currentMod!: typeof import("#harness/session-machine/current.js");
 
   beforeAll(async () => {
     const globalRecord = globalThis as Record<PropertyKey, unknown>;
@@ -70,12 +74,26 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
       vi.resetModules();
     };
 
-    [containerMod, sessionMod, agentMod, stateMod, harnessMod] = await Promise.all([
+    [
+      containerMod,
+      keysMod,
+      sessionMod,
+      agentMod,
+      stateMod,
+      harnessMod,
+      stackMod,
+      slotMod,
+      currentMod,
+    ] = await Promise.all([
       import("#context/container.js"),
+      import("#context/keys.js"),
       import("#embed/core-session.js"),
       import("#embed/core-agent.js"),
       import("#definitions/authoring/state.js"),
       import("#shared/harness-definition.js"),
+      import("#definitions/harness/stack.js"),
+      import("#definitions/cached-slot.js"),
+      import("#harness/session-machine/current.js"),
     ]);
     expect(containerMod.hasNativeAsyncContext).toBe(false);
   });
@@ -376,5 +394,50 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
     } finally {
       parent.close();
     }
+  });
+
+  it("evaluates multiple dynamic slots with async ctx.memo sequentially without scope conflicts", async () => {
+    const ctx = new containerMod.ContextContainer();
+    ctx.set(keysMod.SessionIdKey, "iso-dynamic-memo");
+    ctx.set(keysMod.SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "iso-dynamic-memo",
+    } as never);
+    currentMod.enterSessionProjection(ctx, undefined);
+
+    const seen: string[] = [];
+    const makeLayer = (name: string) =>
+      slotMod.dynamicSlotLayer(
+        { id: `tool::${name}`, label: `tools/${name}.ts` },
+        async (evalCtx) => {
+          const val = await evalCtx.memo(`k:${name}`, async () => {
+            await tick();
+            return name;
+          });
+          seen.push(val);
+          return { value: { name: val } };
+        },
+        { tools: (lower) => lower },
+      );
+
+    await containerMod.contextStorage.run(ctx, () =>
+      stackMod.evaluateStepValues(
+        {
+          config: {
+            harness: {
+              activeStages: 0,
+              layers: [makeLayer("beta"), makeLayer("alpha")],
+              naked: false,
+            },
+          },
+          ctx,
+          finalReplyOnly: false,
+          session: { rootSessionId: "iso-dynamic-memo" },
+        },
+        { conversation: [] },
+      ),
+    );
+
+    expect(seen).toEqual(["alpha", "beta"]);
   });
 });
