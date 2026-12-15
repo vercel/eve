@@ -191,6 +191,33 @@ test("a sign-in link goes only to the person's private channel, and the thread c
   assert.equal(parseInteractionCard((await textsIn(root))[0]!)?.status, "settled");
 });
 
+test("an async privateChannelFor still sends the sign-in link only to that channel", async () => {
+  const { as } = await startBoard();
+  await registerSchemas(as);
+  const { root, state } = await thread(as, "dev");
+  const signIns = boardSignIns(contextOf(state), async (principalId) => `${principalId}/main`);
+  const signIn = {
+    interactionId: "int-3",
+    name: "github",
+    displayName: "GitHub",
+    url: "https://example.test/sign-in?token=secret",
+    userCode: "WDJB-MJHT",
+    instructions: "Enter WDJB-MJHT at the link.",
+    principalId: "alice",
+  } as never;
+
+  const delivered = await signIns.deliverPrivately!(signIn);
+  assert.equal(delivered, true);
+  await signIns.postStatus!(signIn, delivered);
+
+  const [threadCard] = await textsIn(root);
+  assert.doesNotMatch(threadCard!, /secret|WDJB-MJHT|Enter /);
+  assert.equal(parseInteractionCard(threadCard!)?.signIn?.privateChannel, "alice/main");
+  const privateMessages = (await as("alice", "/messages?channel=alice/main")).messages ?? [];
+  assert.equal(privateMessages.length, 1);
+  assert.match(privateMessages[0].text, /secret/);
+});
+
 test("a click answers through respond as the clicker, and typed text goes through send with the answer text", async () => {
   const { as } = await startBoard();
   await registerSchemas(as);

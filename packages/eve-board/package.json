@@ -54,7 +54,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@vercel/board": "0.59.0",
+    "@vercel/board": "^0.83.1",
     "zod": "catalog:"
   },
   "devDependencies": {

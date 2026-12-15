@@ -11,6 +11,11 @@ import {
   normalizeBoardName,
 } from "./lib/client.ts";
 import { isValidBoardRouteBase } from "./lib/route.ts";
+import type {
+  BoardSessionResolver,
+  BoardTargetResolver,
+  BoardTenantAccept,
+} from "./lib/tenancy.ts";
 
 const fn = <T>() => z.custom<T>((value) => typeof value === "function", "expected a function");
 
@@ -117,6 +122,20 @@ export default defineExtension({
           isValidBoardRouteBase,
           'an absolute path without parameters or query string, such as "/eve/v1/board"',
         )
+        .optional(),
+      /**
+       * One deployment for many (team, board) pairs and agent profiles. Adds the wake route
+       * `<route>/:team/:board/wake`; every hook is optional.
+       */
+      multiTenant: z
+        .object({
+          /** Whether a tenant wake route serves this (team, board). Unset serves any well-formed pair. */
+          accept: fn<BoardTenantAccept>().optional(),
+          /** Chooses the sessions for each match instead of looking up a watch; `null` or `[]` skips the match. */
+          resolve: fn<BoardTargetResolver>().optional(),
+          /** Gives a session its current profile and grants, so outbound calls and tools act as that profile only. Without it, sessions act as the deployment's `profile` and `can`, and a session with another profile fails. */
+          session: fn<BoardSessionResolver>().optional(),
+        })
         .optional(),
       /**
        * Per-board configuration overrides and static boards. Omitting `"*"` (or setting

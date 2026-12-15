@@ -1,0 +1,530 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { SessionNotActiveError } from "eve/sessions";
+
+import type { BoardChannelState } from "../extension/lib/board-channel.ts";
+import { createBoardChannel } from "../extension/lib/board-channel.ts";
+import { createBoardClaimsHook, readSessionClaim } from "../extension/lib/claims.ts";
+import { createBoardClient, type BoardSettings } from "../extension/lib/client.ts";
+import { ensureInteractionSchemas } from "../extension/lib/hitl.ts";
+import type { BoardTarget, BoardTargetResolver } from "../extension/lib/tenancy.ts";
+import { defineBoardPostTool, defineBoardReadTool } from "../extension/lib/tools/messages.ts";
+import { createWatch, DEFAULT_WATCH_CHANNEL } from "../extension/lib/watches.ts";
+import { defineBoardClaimTaskTool, defineBoardCompleteTaskTool } from "../extension/lib/tools.ts";
+import {
+  compiledChannel,
+  fakeFrom,
+  recorder,
+  runTool,
+  startBoard,
+  startTeamBoards,
+  triggerWake,
+  type Delivery,
+} from "./helpers.ts";
+
+const TENANT_ROUTE = "/eve/v1/board/:team/:board/wake";
+const AGENT = { can: { "work/": "all" }, profile: "julian-claude" } as const;
+
+function tenantRoute(settings: BoardSettings) {
+  return compiledChannel(createBoardChannel(() => settings)).routes.find(
+    (route) => route.path === TENANT_ROUTE,
+  )!;
+}
+
+async function watchWork(team: string, board: string) {
+  await createBoardClient({ id: board, profile: "svc", team }).register({
+    url: null,
+    watch: { "r-work": { tail: "work/" } },
+  });
+}
+
+async function wakeOnce(
+  route: ReturnType<typeof tenantRoute>,
+  params: { team: string; board: string },
+  from: ReturnType<typeof recorder>["from"],
+  deliveries: readonly unknown[],
+) {
+  await triggerWake(
+    route,
+    `https://agent.test/eve/v1/board/${params.team}/${params.board}/wake`,
+    params,
+    from,
+    deliveries,
+  );
+}
+
+test("a tenant wake route gives each (team, board) its own handle and refuses unknown or malformed params", async () => {
+  const teams = await startTeamBoards([
+    { id: "brd_a1", name: "A", team: "team_x" },
+    { id: "brd_b1", name: "B", team: "team_y" },
+  ]);
+  await watchWork("team_x", "brd_a1");
+  await watchWork("team_y", "brd_b1");
+  const route = tenantRoute({
+    multiTenant: { resolve: (wake) => [{ ...AGENT, sessionAddress: `s-${wake.message!.id}` }] },
+    profile: "svc",
+  });
+  const a = teams.byId.get("brd_a1")!;
+  const b = teams.byId.get("brd_b1")!;
+  await a.as("alice", "/messages", { channel: "work", text: "for A" });
+  await b.as("bob", "/messages", { channel: "work", text: "for B" });
+
+  const first = recorder();
+  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, first.from, first.deliveries);
+  assert.equal(first.deliveries.length, 1);
+  assert.equal(first.deliveries[0]!.message, "for A");
+  assert.equal(first.deliveries[0]!.options.state?.board, "brd_a1");
+  assert.equal(first.deliveries[0]!.options.state?.team, "team_x");
+  assert.equal(
+    b.calls.some((call) => call.includes("/matches")),
+    false,
+  );
+
+  const second = recorder();
+  await wakeOnce(route, { board: "brd_b1", team: "team_y" }, second.from, second.deliveries);
+  assert.equal(second.deliveries.length, 1);
+  assert.equal(second.deliveries[0]!.message, "for B");
+  assert.equal(second.deliveries[0]!.options.state?.team, "team_y");
+  for (const call of teams.boardCalls.filter((c) => c.id !== undefined)) {
+    assert.ok(
+      (call.team === "team_x" && call.id === "brd_a1") ||
+        (call.team === "team_y" && call.id === "brd_b1"),
+      JSON.stringify(call),
+    );
+  }
+
+  const { from } = recorder();
+  const pending: Promise<unknown>[] = [];
+  const waitUntil = (promise: Promise<unknown>) => void pending.push(promise);
+  const before = a.calls.length + b.calls.length;
+  for (const params of [
+    { board: "brd_a1", team: "bad team" },
+    { board: "../x", team: "team_x" },
+    { board: "general", team: "team_x" },
+  ]) {
+    const response = await route.handler(
+      new Request("https://agent.test/wake", { method: "POST" }),
+      { from, params, waitUntil },
+    );
+    assert.equal(response.status, 404, JSON.stringify(params));
+  }
+  await Promise.allSettled(pending);
+  assert.equal(a.calls.length + b.calls.length, before);
+
+  const gated = tenantRoute({
+    multiTenant: { accept: (tenant) => tenant.team === "team_x" },
+    profile: "svc",
+  });
+  const refused = await gated.handler(new Request("https://agent.test/wake", { method: "POST" }), {
+    from,
+    params: { board: "brd_b1", team: "team_y" },
+    waitUntil,
+  });
+  assert.equal(refused.status, 404);
+});
+
+test("the tenant route exists only when multiTenant is set", async () => {
+  const channel = compiledChannel(createBoardChannel(() => ({ profile: "svc" })));
+  assert.equal(
+    channel.routes.some((route) => route.path === TENANT_ROUTE),
+    false,
+  );
+});
+
+test("a resolver skips a match with null, starts one session per target, and keeps its keys when a match is delivered again", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const seen: Array<{ bot: boolean; mentions: readonly string[] }> = [];
+  const resolve: BoardTargetResolver = (wake) => {
+    seen.push({ bot: wake.bot, mentions: wake.mentions });
+    if (wake.message!.text.startsWith("skip")) return null;
+    const targets: BoardTarget[] = [
+      {
+        ...AGENT,
+        authAttributes: { agent: "julian-claude" },
+        sessionAddress: `julian:${wake.message!.thread}`,
+      },
+      {
+        can: { "work/": ["read"] },
+        profile: "malte-claude",
+        authAttributes: { agent: "malte-claude" },
+        sessionAddress: `malte:${wake.message!.thread}`,
+        text: "Only reply if asked.",
+      },
+    ];
+    return targets;
+  };
+  const settings: BoardSettings = { multiTenant: { resolve }, profile: "svc" };
+  const route = tenantRoute(settings);
+  const a = teams.byId.get("brd_a1")!;
+  await a.as("alice", "/messages", { channel: "work", text: "skip this" });
+
+  const skipped = recorder();
+  await wakeOnce(
+    route,
+    { board: "brd_a1", team: "team_x" },
+    skipped.from,
+    skipped.deliveries,
+  ).catch(() => undefined);
+  assert.equal(skipped.deliveries.length, 0);
+  assert.deepEqual(
+    await createBoardClient({ id: "brd_a1", profile: "svc", team: "team_x" }).matches({
+      limit: 10,
+      wait: 0,
+    }),
+    [],
+  );
+  assert.equal(seen[0]!.bot, false);
+
+  await a.as("alice", "/messages", { channel: "work", text: "do this" });
+  const log: Delivery[] = [];
+  let failed = false;
+  const attempts: string[] = [];
+  const from = fakeFrom((address, message, options, via) => {
+    attempts.push(options.idempotencyKey!);
+    if (!failed) {
+      failed = true;
+      throw new Error("the session is busy");
+    }
+    log.push({ address, message, options, via });
+  });
+  for (let pull = 0; pull < 8 && log.length < 2; pull += 1) {
+    await wakeOnce(route, { board: "brd_a1", team: "team_x" }, from, log).catch(() => undefined);
+    if (log.length < 2) await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  assert.equal(log.length, 2);
+  const [julian, malte] = log.sort((x, y) => x.address.localeCompare(y.address)) as [
+    Delivery,
+    Delivery,
+  ];
+  assert.match(julian.address, /^julian:/u);
+  assert.match(malte.address, /^malte:/u);
+  assert.equal(julian.message, "do this");
+  assert.equal(malte.message, "Only reply if asked.");
+  assert.equal(julian.options.state?.profile, "julian-claude");
+  assert.equal(malte.options.state?.profile, "malte-claude");
+  assert.equal(julian.options.auth?.attributes.agent, "julian-claude");
+  assert.equal(malte.options.auth?.attributes.agent, "malte-claude");
+  assert.equal(julian.options.auth?.principalId, malte.options.auth?.principalId);
+  assert.equal(julian.options.auth?.principalId, "vercel:user:alice");
+  assert.notEqual(julian.options.idempotencyKey, malte.options.idempotencyKey);
+  assert.match(julian.options.idempotencyKey!, /^board:brd_a1:/u);
+  assert.equal(attempts.length, 3);
+  assert.equal(new Set(attempts).size, 2);
+});
+
+test("a target's answerText is what a typed answer settles against, and the raw message text is used without it", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const resolve: BoardTargetResolver = (wake) => [
+    {
+      ...AGENT,
+      sessionAddress: `with:${wake.message!.thread}`,
+      ...(wake.message!.text.startsWith("@") && { answerText: "1" }),
+    },
+  ];
+  const route = tenantRoute({ multiTenant: { resolve }, profile: "svc" });
+  const a = teams.byId.get("brd_a1")!;
+  await a.as("alice", "/messages", { channel: "work", text: "@julian 1" });
+  await a.as("alice", "/messages", { channel: "work", text: "approve it" });
+
+  const { deliveries, from } = recorder();
+  for (let pull = 0; pull < 8 && deliveries.length < 2; pull += 1) {
+    await wakeOnce(route, { board: "brd_a1", team: "team_x" }, from, deliveries);
+  }
+
+  const answers = new Map(
+    deliveries.map((delivery) => [
+      delivery.message,
+      (delivery.options as { answerText?: string }).answerText,
+    ]),
+  );
+  assert.equal(deliveries.length, 2);
+  assert.equal(answers.get("@julian 1"), "1");
+  assert.equal(answers.get("approve it"), "approve it");
+});
+
+test("a click answer on a resolved session that ended posts the stale-prompt notice in the thread", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const route = tenantRoute({
+    multiTenant: { resolve: (wake) => [{ ...AGENT, sessionAddress: `s-${wake.message!.thread}` }] },
+    profile: "svc",
+  });
+  const a = teams.byId.get("brd_a1")!;
+  await ensureInteractionSchemas({ createSchema: (input) => a.as("alice", "/schemas", input) });
+  const root = (await a.as("alice", "/messages", { channel: "work", text: "Deploy it." })).message;
+  const click =
+    '```json#eve-interaction-answer@1\n{"interactionId":"int-1","optionId":"approve"}\n```';
+  await a.as("bob", "/messages", { re: root.id, text: `Approve\n\n${click}` });
+
+  const { deliveries, from } = recorder(new SessionNotActiveError());
+  for (let pull = 0; pull < 8 && deliveries.length < 2; pull += 1) {
+    await wakeOnce(route, { board: "brd_a1", team: "team_x" }, from, deliveries);
+  }
+
+  assert.deepEqual(
+    deliveries.map((delivery) => delivery.via),
+    ["send", "respond"],
+  );
+  const { replies } = await createBoardClient({
+    id: "brd_a1",
+    profile: "svc",
+    team: "team_x",
+  }).thread(root.id);
+  assert.ok(replies.some((reply) => /no longer open/u.test(reply.text)));
+});
+
+test("a target whose grants don't cover the message's channel is skipped", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const route = tenantRoute({
+    multiTenant: {
+      resolve: (wake) => [
+        {
+          can: { "other/": "all" },
+          profile: "julian-claude",
+          sessionAddress: `s:${wake.message!.id}`,
+        },
+      ],
+    },
+    profile: "svc",
+  });
+  await teams.byId.get("brd_a1")!.as("alice", "/messages", { channel: "work", text: "hi" });
+  const { deliveries, from } = recorder();
+  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, from, deliveries).catch(
+    () => undefined,
+  );
+  assert.equal(deliveries.length, 0);
+});
+
+test("a session acts as its own profile, only with that profile's grants, and only on its own board", async () => {
+  const teams = await startTeamBoards([
+    { id: "brd_a1", name: "A", team: "team_x" },
+    { id: "brd_b1", name: "B", team: "team_y" },
+  ]);
+  await teams.byId
+    .get("brd_a1")!
+    .as("alice", "/messages", { channel: "elsewhere", text: "private" });
+  const asked: unknown[] = [];
+  const settings: BoardSettings = {
+    multiTenant: {
+      session: (session) => {
+        asked.push(session);
+        if (session.profile === "julian-claude") {
+          return { ...AGENT, board: "brd_a1", team: "team_x" };
+        }
+        if (session.profile === "wrong-tenant")
+          return { ...AGENT, profile: "wrong-tenant", team: "team_y" };
+        return null;
+      },
+    },
+    profile: "svc",
+  };
+  const channel = compiledChannel(createBoardChannel(() => settings));
+  const state: BoardChannelState = {
+    board: "brd_a1",
+    channel: "work",
+    profile: "julian-claude",
+    team: "team_x",
+    threadId: null,
+  };
+  const { board } = channel.adapter.createAdapterContext({ session: {}, state });
+
+  const posted = await board.post("work/one", { text: "in scope" });
+  assert.equal(posted.by.profile, "julian-claude");
+  await assert.rejects(board.post("elsewhere", { text: "out of scope" }), /./u);
+  assert.equal(
+    teams.byId.get("brd_b1")!.calls.some((call) => call.startsWith("POST /messages")),
+    false,
+  );
+  assert.deepEqual(asked[0], { board: "brd_a1", profile: "julian-claude", team: "team_x" });
+
+  const metadata = channel.adapter.instrumentation.metadata(state);
+  assert.equal(metadata.boardProfile, "julian-claude");
+  assert.equal(metadata.boardTeam, "team_x");
+  const tool = { callId: "c1", metadata: { ...metadata, boardThread: posted.id } };
+  assert.ok(
+    (
+      await runTool(
+        defineBoardPostTool(() => settings),
+        { channel: "work/two", text: "tool" },
+        tool,
+      )
+    ).id,
+  );
+  await assert.rejects(
+    runTool(
+      defineBoardPostTool(() => settings),
+      { channel: "elsewhere", text: "no" },
+      { ...tool, callId: "c2" },
+    ),
+    /./u,
+  );
+  const read = await runTool(
+    defineBoardReadTool(() => settings),
+    { channel: "elsewhere" },
+    { ...tool, callId: "c3" },
+  );
+  assert.deepEqual(read.threads ?? [], []);
+  await assert.rejects(
+    runTool(
+      defineBoardPostTool(() => settings),
+      { board: "brd_b1", channel: "work/x", text: "other tenant" },
+      { ...tool, callId: "c4" },
+    ),
+    /only board "brd_a1"/u,
+  );
+
+  const mismatched = { ...state, profile: "wrong-tenant" };
+  await assert.rejects(
+    channel.adapter
+      .createAdapterContext({ session: {}, state: mismatched })
+      .board.post("work/one", { text: "x" }),
+    /different profile or board/u,
+  );
+  await assert.rejects(
+    channel.adapter
+      .createAdapterContext({ session: {}, state: { ...state, profile: "revoked" } })
+      .board.post("work/one", { text: "x" }),
+    /may no longer act/u,
+  );
+});
+
+test("a resolved session keeps its tenant team on replies and typing when multiTenant.session isn't set, and refuses a profile it can't turn into grants", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  const a = teams.byId.get("brd_a1")!;
+  const root = (await a.as("alice", "/messages", { channel: "work", text: "hi" })).message;
+  const settings: BoardSettings = {
+    multiTenant: { resolve: () => [] },
+    profile: "svc",
+  };
+  const channel = compiledChannel(createBoardChannel(() => settings));
+  const state: BoardChannelState = {
+    board: "brd_a1",
+    channel: "work",
+    profile: "svc",
+    team: "team_x",
+    threadId: root.id,
+  };
+  const { board } = channel.adapter.createAdapterContext({ session: {}, state });
+
+  const reply = await board.reply("in team_x");
+  assert.equal(reply.by.profile, "svc");
+  await board.typing("working");
+  assert.ok(a.calls.some((call) => call.includes("typing")));
+  assert.equal(teams.listCalls.length, 0);
+
+  const other = channel.adapter.createAdapterContext({
+    session: {},
+    state: { ...state, profile: "julian-claude" },
+  });
+  await assert.rejects(other.board.reply("as someone else"), /multiTenant\.session/u);
+});
+
+test("a task claimed in a tenant session renews and settles under the session's team and profile", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  const a = teams.byId.get("brd_a1")!;
+  const { task } = await a.as("alice", "/tasks", { channel: "work/a", text: "Fix the cache." });
+  const asked: unknown[] = [];
+  const settings: BoardSettings = {
+    multiTenant: {
+      session: (session) => {
+        asked.push(session);
+        return session.profile === "julian-claude"
+          ? { ...AGENT, board: "brd_a1", team: "team_x" }
+          : null;
+      },
+    },
+    profile: "svc",
+  };
+  const metadata = {
+    board: "brd_a1",
+    boardProfile: "julian-claude",
+    boardTeam: "team_x",
+    boardThread: null,
+  };
+  const claimed = await runTool(
+    defineBoardClaimTaskTool(() => settings),
+    { id: String(task.id) },
+    { callId: "cl1", channelKind: "channel:slack", metadata },
+  );
+  assert.equal(claimed.claimed, true);
+  assert.equal(readSessionClaim()!.team, "team_x");
+  assert.equal(readSessionClaim()!.profile, "julian-claude");
+
+  const hook = createBoardClaimsHook(() => settings);
+  const events = hook.events as Record<string, (event: unknown, ctx: unknown) => Promise<void>>;
+  asked.length = 0;
+  await events["turn.started"]!({}, {});
+  await events["call.started"]!({ data: { callId: "c-1", taskId: "sub-1" } }, {});
+  assert.notEqual(readSessionClaim(), null);
+  assert.ok(asked.length >= 2);
+  assert.deepEqual(asked[0], { board: "brd_a1", profile: "julian-claude", team: "team_x" });
+
+  const done = await runTool(
+    defineBoardCompleteTaskTool(() => settings),
+    { result: "Fixed." },
+    { callId: "cl2", channelKind: "channel:slack", metadata },
+  );
+  assert.equal(done.settled, "completed");
+  assert.equal(readSessionClaim(), null);
+  assert.equal(
+    (await createBoardClient({ id: "brd_a1", profile: "svc", team: "team_x" }).thread(task.id))
+      .message.task?.state,
+    "completed",
+  );
+});
+
+test("a tenant wake on the default watch path starts sessions in the wake's team, and they reply there", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await createWatch({
+    action: { type: "converse" },
+    client: createBoardClient({ id: "brd_a1", profile: "svc", team: "team_x" }),
+    id: "w-work",
+    instructions: "Answer it.",
+    tail: "work/",
+    watchChannel: DEFAULT_WATCH_CHANNEL,
+  });
+  const a = teams.byId.get("brd_a1")!;
+  const settings: BoardSettings = { multiTenant: {}, profile: "svc" };
+  const route = tenantRoute(settings);
+  const root = (await a.as("alice", "/messages", { channel: "work", text: "hello" })).message;
+
+  const { deliveries, from } = recorder();
+  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, from, deliveries);
+  assert.equal(deliveries.length, 1);
+  const state = deliveries[0]!.options.state!;
+  assert.equal(state.team, "team_x");
+  assert.equal(state.board, "brd_a1");
+
+  const channel = compiledChannel(createBoardChannel(() => settings));
+  const { board } = channel.adapter.createAdapterContext({
+    session: {},
+    state: { channel: "work", task: null, ...state, threadId: root.id } as BoardChannelState,
+  });
+  const reply = await board.reply("hi back");
+  assert.equal(reply.re, root.id);
+  assert.equal(teams.listCalls.length, 0);
+});
+
+test("typing passes a lease through and cuts the status to 50 characters", async () => {
+  const { as } = await startBoard();
+  const sent: unknown[] = [];
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (request.url.includes("typing")) sent.push(await request.clone().json());
+    return await inner(request);
+  };
+  const root = (await as("alice", "/messages", { channel: "work", text: "hi" })).message;
+  const client = createBoardClient({ profile: "helper" });
+
+  await client.typing(root.id, "x".repeat(80), { lease: 7 });
+  await client.typing(root.id, "short");
+
+  assert.deepEqual(sent[0], { lease: 7, status: "x".repeat(50) });
+  assert.deepEqual(sent[1], { status: "short" });
+});

@@ -12,6 +12,7 @@ import {
   type ListedBoardsResult,
 } from "./client.ts";
 import { normalizeBoardRouteBase } from "./route.ts";
+import type { BoardSessionRef, BoardSessionScope, BoardTenant } from "./tenancy.ts";
 
 export const DEFAULT_BOARD_KEY = "default";
 export const DEFAULT_WATCH_CHANNEL = "eve-config/watches";
@@ -23,6 +24,8 @@ const MAX_DIRECTORY_TEAMS = 32;
 
 export interface ResolvedBoardConfig {
   readonly key: string;
+  /** Set for a board a tenant wake route named, so two tenants never share a drain. */
+  readonly tenant?: BoardTenant;
   readonly shorthand: boolean;
   readonly id?: string;
   readonly name?: string;
@@ -565,4 +568,98 @@ export function formatConfiguredBoards(settings: BoardSettings): string | null {
     "",
     "In a session a board started, replies stay on that board and board tools default to that board. Outside a board session, omitting `board` uses the team's default board (`General`); pass `board` with a board's name, ID (`brd_…`), or configured key to target another board.",
   ].join("\n");
+}
+
+const TENANT_TEAM_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
+const TENANT_BOARD_PATTERN = /^brd_[A-Za-z0-9_-]{1,120}$/u;
+
+/** The (team, board) a tenant wake route's params name, or `null` when either is malformed. */
+export function parseTenant(
+  team: string | undefined,
+  board: string | undefined,
+): BoardTenant | null {
+  if (team === undefined || board === undefined) return null;
+  return TENANT_TEAM_PATTERN.test(team) && TENANT_BOARD_PATTERN.test(board)
+    ? { board, team }
+    : null;
+}
+
+/**
+ * The deployment's own view of one tenant board. `scope` swaps in a session's profile and grants. Its handle comes
+ * from the client's cache keyed on team and board, so two tenants never share one.
+ */
+export function tenantBoardConfig(
+  settings: BoardSettings,
+  tenant: BoardTenant,
+  scope?: { readonly profile: string; readonly can: BoardCan },
+): ResolvedBoardConfig {
+  const routeBase = normalizeBoardRouteBase(settings.route);
+  return {
+    authorize: settings.authorize,
+    authorizeClaim: settings.authorizeClaim,
+    can: scope === undefined ? settings.can : scope.can,
+    id: tenant.board,
+    key: tenant.board,
+    profile: scope === undefined ? settings.profile : scope.profile,
+    registrationRouteBase: `${routeBase}/${tenant.team}/${tenant.board}`,
+    routeBase,
+    shorthand: false,
+    team: tenant.team,
+    tenant,
+    watchChannel: settings.watchChannel ?? DEFAULT_WATCH_CHANNEL,
+  };
+}
+
+/**
+ * `selectBoardAsync` for a session, and the one board selection every outbound call of a session uses: replies,
+ * typing, cards, tools, and held task claims. A session with a `team` or a `profile` is a tenant session: it
+ * may reach only its own board, in its own team. Its profile and grants come from `multiTenant.session`, fresh
+ * on every call. Without that hook, a session with no profile acts as the deployment's `profile` and `can`, and
+ * a session with another profile fails, because nothing can turn that profile back into grants. Any other
+ * session resolves as `selectBoardAsync` does.
+ */
+export async function selectSessionBoard(
+  settings: BoardSettings,
+  requestedKey: string | undefined,
+  session: BoardSessionRef,
+  options: { readonly needsMetadata?: boolean; readonly verify?: boolean } = {},
+): Promise<ResolvedBoardConfig> {
+  const profile = session.profile == null || session.profile === "" ? undefined : session.profile;
+  if (profile === undefined && session.team == null) {
+    return await selectBoardAsync(settings, requestedKey, session.board, options);
+  }
+  const resolve = settings.multiTenant?.session;
+  let scope: BoardSessionScope | undefined;
+  if (profile !== undefined && !(resolve === undefined && profile === settings.profile)) {
+    if (resolve === undefined) {
+      throw new Error(
+        `Profile "${profile}" can't act on this board: \`multiTenant.session\` isn't set to turn it into grants.`,
+      );
+    }
+    const granted = await resolve({
+      board: session.board ?? null,
+      profile,
+      team: session.team ?? null,
+    });
+    if (granted == null) throw new Error(`Profile "${profile}" may no longer act on this board.`);
+    if (granted.profile !== profile) {
+      throw new Error("The session's grants belong to a different profile or board.");
+    }
+    scope = granted;
+  }
+  const team = scope?.team ?? session.team;
+  const board = scope?.board ?? session.board;
+  if (
+    (session.team != null && team !== session.team) ||
+    (session.board != null && board !== session.board)
+  ) {
+    throw new Error("The session's grants belong to a different profile or board.");
+  }
+  if (team == null || board == null) {
+    throw new Error("This session has no team and board to act on.");
+  }
+  if (requestedKey !== undefined && requestedKey !== board) {
+    throw new Error(`This session may reach only board "${board}", not "${requestedKey}".`);
+  }
+  return tenantBoardConfig(settings, { board, team }, scope);
 }
