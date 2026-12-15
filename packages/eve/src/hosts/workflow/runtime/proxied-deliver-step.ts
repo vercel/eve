@@ -26,7 +26,7 @@ import {
 } from "#execution/publish-session-events.js";
 import { type WithSessionStateDelta } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
-import { deserializeContext, serializeContext } from "#context/serialize.js";
+import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
 import {
   ChannelKey,
   compiledBundleOf,

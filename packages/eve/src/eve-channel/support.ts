@@ -26,6 +26,20 @@ const log = createLogger("eve.channel");
 
 const CLIENT_CONTEXT_PREFIX = "Client context:\n";
 const EVE_CHANNEL_AUTH = Symbol.for("eve.channel.eveAuth");
+const EVE_BUILT_IN_HEALTH_HANDLER = Symbol.for("eve.channel.builtInHealthHandler");
+
+export function markBuiltInHealthHandler<T extends Function>(handler: T): T {
+  Object.defineProperty(handler, EVE_BUILT_IN_HEALTH_HANDLER, {
+    configurable: true,
+    enumerable: false,
+    value: true,
+  });
+  return handler;
+}
+
+export function isBuiltInHealthHandler(value: unknown): boolean {
+  return typeof value === "function" && Reflect.get(value, EVE_BUILT_IN_HEALTH_HANDLER) === true;
+}
 
 export function setEveChannelAuth(channel: object, auth: EveChannelConfig["auth"]): void {
   Object.defineProperty(channel, EVE_CHANNEL_AUTH, {

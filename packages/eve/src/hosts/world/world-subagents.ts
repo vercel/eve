@@ -3,6 +3,7 @@ import { ContextKey } from "#context/key.js";
 import { SessionIdKey } from "#context/keys.js";
 import {
   composeModelResolver,
+  coreAgentStepLifecycleOf,
   createCoreAgent,
   type CoreAgentInput,
   type CoreModelResolver,
@@ -26,10 +27,6 @@ import {
   type SubagentTaskRef,
 } from "#embed/core-subagents.js";
 import type { TokenUsage } from "#shared/token-usage.js";
-import {
-  createBuiltinDurableDriver,
-  extractBuiltinDurableBodies,
-} from "#hosts/fenced/durable-tools.js";
 import type { SessionRecord } from "#hosts/fenced/session-record.js";
 import {
   CHILD_CUTOFF_MARGIN_MS,
@@ -51,7 +48,7 @@ const unchargedUsageCollectors = new WeakMap<
 
 export type WorldAgentOptions = Omit<
   WorldActorConfig,
-  "agent" | "resolveModel" | "tools" | "onDetachedSettled"
+  "harness" | "resolveModel" | "onDetachedSettled"
 > & {
   readonly resolveModel?: CoreModelResolver;
 };
@@ -161,10 +158,6 @@ export function createWorldAgentRuntime(
 ): WorldAgentRuntime {
   const core = createCoreAgent(agent);
   const continuations: ContinuationDriver[] = [...(options.continuations ?? [])];
-  const durable = extractBuiltinDurableBodies(core.tools);
-  if (Object.keys(durable).length > 0) {
-    continuations.push(createBuiltinDurableDriver(durable, { now: options.now }));
-  }
   const route = options.route ?? [];
   let base!: WorldActorRuntime;
   const { channelHost: _childChannelHost, ...subagentOptions } = options;
@@ -215,17 +208,26 @@ export function createWorldAgentRuntime(
           return addUsage(caller, children);
         };
   let stopIfEnded: (sessionId: string) => Promise<void> = async () => undefined;
+  const boundStepLifecycle = coreAgentStepLifecycleOf(agent);
+  const hostPorts =
+    boundStepLifecycle === undefined
+      ? options.hostPorts
+      : { ...options.hostPorts, stepLifecycle: boundStepLifecycle };
   base = createWorldActorRuntime({
     ...options,
-    agent: core.agent,
+    ...(core.actorName !== undefined && { actorName: core.actorName }),
+    cacheScope: core.cacheScope,
     continuations,
+    ...(core.defaultSettings !== undefined && { defaultSettings: core.defaultSettings }),
     ...(externalUsage !== undefined && { externalUsage }),
+    harness: core.harness,
+    ...(hostPorts !== undefined && { hostPorts }),
     onDetachedSettled: async (result) => {
       if (result.exit?.kind === "ended") await stopIfEnded(result.sessionId);
     },
     resolveModel: composeModelResolver(core.resolveModel, options.resolveModel),
     rootSessionIdOf: options.rootSessionIdOf ?? rootSessionIdOf,
-    tools: core.tools,
+    ...(core.sessionUsageLimit !== undefined && { sessionUsageLimit: core.sessionUsageLimit }),
   });
   if (driver === undefined) {
     return withSubagentTasks(base, {

@@ -1,6 +1,6 @@
 import type { LanguageModel, ModelMessage } from "ai";
 
-import { ContextContainer } from "#context/container.js";
+import { ContextContainer, hasNativeAsyncContext } from "#context/container.js";
 import { ContextKey, type ContextAccessor, type ContextReader } from "#context/key.js";
 import { runInReadOnlyState } from "#context/read-only-state.js";
 import {
@@ -15,13 +15,12 @@ import {
 import { announce, placeAnchored } from "#definitions/messages.js";
 import type { CatalogSkill, Route, StepCatalog } from "#shared/step-catalog.js";
 import type { Announcement } from "#harness/announcements.js";
-import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SessionView } from "#harness/session-machine/view.js";
-import type { HarnessSession, HarnessToolMap } from "#harness/types.js";
+import type { HarnessSession } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
 import type { RuntimeModelReference } from "#shared/agent-definition.js";
-import { compiledBundleOf, SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 import type { SessionEvent, WrittenEvent } from "#protocol/session-event.js";
@@ -137,14 +136,16 @@ export const section = (
 });
 
 export type StepInfo = {
-  readonly agentTools: HarnessToolMap;
   readonly endsTurn: boolean;
   readonly finalReplyOnly: boolean;
   readonly session: Pick<HarnessSession, "rootSessionId">;
   readonly view?: () => SessionView;
 };
 export type StepSource = {
-  readonly config: { readonly abortSignal?: AbortSignal; readonly tools: HarnessToolMap };
+  readonly config: {
+    readonly abortSignal?: AbortSignal;
+    readonly harness: HarnessStack;
+  };
   readonly ctx: ContextAccessor;
   readonly finalReplyOnly: boolean;
   readonly endsTurn?: boolean;
@@ -187,6 +188,7 @@ export type StepWhere = {
   readonly call?: CallInput;
   readonly commit?: CommitInput;
   readonly history?: readonly ModelMessage[];
+  readonly metadataOnly?: true;
   readonly model?: ModelRequestWhere;
   readonly signal?: AbortSignal;
 };
@@ -235,8 +237,13 @@ export type HarnessLayer = {
   readonly id?: string;
   readonly label: string;
   readonly definition?: HarnessDefinition;
+  readonly staticTools?: ReadonlyMap<string, ToolEntry>;
   readonly slotIds?: readonly string[];
   readonly install?: (ctx: ContextContainer) => Promise<void>;
+  readonly prepareTools?: (run: InternalLayerRun) => Promise<unknown>;
+  readonly prepareSystem?: (run: InternalLayerRun) => Promise<unknown>;
+  readonly prepareContext?: (run: InternalLayerRun) => Promise<unknown>;
+  readonly prepareAnnouncements?: (run: InternalLayerRun) => Promise<unknown>;
   readonly resolveModel?: Resolver<ModelChoice | undefined>;
   readonly resolveTools?: Resolver<ToolTable>;
   readonly resolveSystem?: Resolver<readonly Section[]>;
@@ -394,6 +401,7 @@ function publicLayer(
     definition,
     id,
     label,
+    ...(provided !== undefined && { staticTools: provided }),
     ...((provided !== undefined || tools !== undefined) && {
       resolveTools: async (run, below) => {
         if (tools === undefined) {
@@ -490,25 +498,22 @@ export function stackOf(
   };
 }
 
-export const sessionHarness = async (ctx: Pick<ContextReader, "get">): Promise<HarnessStack> =>
-  (await ctx.get(SessionAgentKey)?.harness()) ?? EMPTY_STACK;
-
 export const hasStage = (stack: HarnessStack, stage: HarnessStage): boolean =>
   (stack.activeStages & HARNESS_STAGE[stage]) !== 0;
 
 export async function runHarnessObservers(
-  ctx: ContextContainer,
+  ctx: ContextReader,
+  stack: HarnessStack,
   events: readonly SessionEvent[],
   history: readonly ModelMessage[] = [],
 ): Promise<void> {
-  if (events.length === 0) return;
-  const stack = await sessionHarness(ctx);
-  if (!hasStage(stack, "on")) return;
+  if (events.length === 0 || !hasStage(stack, "on")) return;
+  const layers = stack.layers.filter((layer) => layer.definition?.on !== undefined);
+  if (layers.length === 0) return;
   let observerContext: HarnessObserverContext | undefined;
   await runInReadOnlyState(async () => {
-    for (const layer of stack.layers.toReversed()) {
-      const handlers = layer.definition?.on as Readonly<Record<string, unknown>> | undefined;
-      if (handlers === undefined) continue;
+    for (const layer of layers.toReversed()) {
+      const handlers = layer.definition!.on as Readonly<Record<string, unknown>>;
       for (const event of events) {
         const handler = handlers[event.type];
         if (typeof handler !== "function") continue;
@@ -1088,13 +1093,13 @@ type RunInput = Pick<InternalLayerRun, "container" | "mode" | "where">;
 
 const makeWhere = (
   step: StepSource,
-  extra: { readonly call?: CallInput; readonly run?: ValueRun } = {},
+  extra: { readonly call?: CallInput; readonly metadataOnly?: true; readonly run?: ValueRun } = {},
 ): StepWhere => ({
   call: extra.call,
   history: extra.run?.conversation ?? extra.call?.record ?? step.session.history,
+  metadataOnly: extra.metadataOnly,
   signal: extra.run?.abortSignal ?? step.config.abortSignal,
   step: {
-    agentTools: step.config.tools,
     endsTurn: step.endsTurn ?? false,
     finalReplyOnly: step.finalReplyOnly,
     session: step.session,
@@ -1110,23 +1115,49 @@ export function harnessStepDraft(
   const resolvedModel = input.model ?? modelSnapshotOf(currentModel(input.container));
   const runStageLayers = <T>(
     empty: T,
-    key:
-      | "resolveTools"
-      | "resolveSystem"
-      | "resolveContext"
-      | "resolveTurnContext"
-      | "resolveAnnouncements",
+    stage: "Tools" | "System" | "Context" | "TurnContext" | "Announcements",
     makeRun: () => Promise<InternalLayerRun>,
   ): (() => Promise<T>) =>
     once(async () => {
       const resolved = await makeRun();
-      return await runOnion<Resolver<T>, undefined, T>(
-        stack.layers.flatMap((layer) => {
-          const fn = layer[key] as Resolver<T> | undefined;
-          return fn === undefined ? [] : [fn];
-        }),
+      const resolveKey = `resolve${stage}` as const;
+      const prepareKey = stage === "TurnContext" ? undefined : (`prepare${stage}` as const);
+      const stageLayers = stack.layers.flatMap((layer) => {
+        const fn = layer[resolveKey] as Resolver<T> | undefined;
+        return fn === undefined
+          ? []
+          : [{ fn, layer, prepare: prepareKey === undefined ? undefined : layer[prepareKey] }];
+      });
+      let batchedUntil = 0;
+      return await runOnion<(typeof stageLayers)[number], undefined, T>(
+        stageLayers,
         undefined,
-        (fn, _, below) => fn(resolved, () => below()),
+        async ({ fn, prepare }, _, below, index) => {
+          if (!hasNativeAsyncContext || prepare === undefined || index < batchedUntil) {
+            return await fn(resolved, () => below());
+          }
+          let end = index;
+          while (end < stageLayers.length && stageLayers[end]!.layer.definition === undefined) {
+            end += 1;
+          }
+          batchedUntil = end;
+          const pending: Promise<unknown>[] = [];
+          for (let j = end - 1; j >= index; j -= 1) {
+            const sibling = stageLayers[j]!.prepare;
+            if (sibling !== undefined) {
+              pending.push(
+                Promise.resolve()
+                  .then(() => sibling(resolved))
+                  .catch(() => {}),
+              );
+            }
+          }
+          try {
+            return await fn(resolved, () => below());
+          } finally {
+            await Promise.all(pending);
+          }
+        },
         () => empty,
       );
     });
@@ -1136,23 +1167,21 @@ export function harnessStepDraft(
     system,
     tools,
   });
-  const loadTools = runStageLayers<ToolTable>(EMPTY_TOOLS, "resolveTools", async () =>
+  const loadTools = runStageLayers<ToolTable>(EMPTY_TOOLS, "Tools", async () =>
     baseRun(EMPTY_TOOLS, []),
   );
-  const loadSystem = runStageLayers<readonly Section[]>([], "resolveSystem", async () =>
+  const loadSystem = runStageLayers<readonly Section[]>([], "System", async () =>
     baseRun(await loadTools(), []),
   );
-  const loadContext = runStageLayers<readonly AnchoredEntry[]>([], "resolveContext", async () =>
-    baseRun(await loadTools(), await loadSystem()),
+  const loadContext = runStageLayers<readonly AnchoredEntry[]>([], "Context", async () =>
+    baseRun(await loadTools(), []),
   );
-  const loadTurnContext = runStageLayers<readonly EveModelMessage[]>(
-    [],
-    "resolveTurnContext",
-    async () => baseRun(await loadTools(), await loadSystem()),
+  const loadTurnContext = runStageLayers<readonly EveModelMessage[]>([], "TurnContext", async () =>
+    baseRun(await loadTools(), await loadSystem()),
   );
   const loadAnnouncements = runStageLayers<Readonly<Record<string, Announcement>>>(
     {},
-    "resolveAnnouncements",
+    "Announcements",
     async () => baseRun(await loadTools(), []),
   );
   return {
@@ -1191,7 +1220,7 @@ export const givenModel = (ctx: Pick<ContextReader, "get">): RuntimeModelReferen
   ctx.get(AgentSessionRuntimeOverridesKey)?.model ?? ctx.get(DynamicSubagentAgentConfigKey)?.model;
 
 export const currentModel = (ctx: Pick<ContextReader, "get">): RuntimeModelReference | undefined =>
-  ctx.get(ChosenModelKey)?.reference ?? givenModel(ctx) ?? compiledBundleOf(ctx)?.turnAgent.model;
+  ctx.get(ChosenModelKey)?.reference ?? givenModel(ctx);
 
 export const effectiveModelId = (ctx: Pick<ContextReader, "get">): string | undefined =>
   currentModel(ctx)?.id;
@@ -1200,12 +1229,13 @@ export const stepDraft = async (
   step: StepSource,
   call?: CallInput,
   model?: HarnessModelSnapshot,
+  options?: { readonly metadataOnly?: true },
 ): Promise<HarnessStepDraft> =>
-  harnessStepDraft(await sessionHarness(step.ctx), {
+  harnessStepDraft(step.config.harness, {
     container: step.ctx,
     mode: "read",
     ...(model !== undefined && { model }),
-    where: makeWhere(step, { call }),
+    where: makeWhere(step, { call, metadataOnly: options?.metadataOnly }),
   });
 
 export async function evaluateStepValues(
@@ -1214,23 +1244,30 @@ export async function evaluateStepValues(
   options?: { readonly keepModel?: boolean; readonly evaluateTurnContext?: boolean },
 ): Promise<readonly EveModelMessage[]> {
   const container = step.ctx as ContextContainer;
-  const stack = await sessionHarness(container);
+  const stack = step.config.harness;
   const input: RunInput = { container, mode: "evaluate", where: makeWhere(step, { run }) };
   if (options?.keepModel !== true) await chooseModel(stack, container, input);
   const draft = harnessStepDraft(stack, input);
   await draft.tools();
-  await draft.system();
-  const tasks: Promise<unknown>[] = [draft.context(), draft.announcements()];
-  const turnContextTask = options?.evaluateTurnContext !== false ? draft.turnContext() : undefined;
-  if (turnContextTask !== undefined) tasks.push(turnContextTask);
-  for (const r of await Promise.allSettled(tasks)) {
-    if (r.status === "rejected") throw r.reason;
+  const withTurnContext = options?.evaluateTurnContext !== false;
+  const stages = [
+    draft.system,
+    draft.context,
+    draft.announcements,
+    ...(withTurnContext ? [draft.turnContext] : []),
+  ];
+  if (!hasNativeAsyncContext) {
+    for (const stage of stages) await stage();
+  } else {
+    for (const r of await Promise.allSettled(stages.map((stage) => stage()))) {
+      if (r.status === "rejected") throw r.reason;
+    }
   }
-  return turnContextTask !== undefined ? await turnContextTask : [];
+  return withTurnContext ? await draft.turnContext() : [];
 }
 
 const runStepModel = async (step: StepSource, mode: "evaluate" | "read", run?: ValueRun) =>
-  chooseModel(await sessionHarness(step.ctx), step.ctx as ContextContainer, {
+  chooseModel(step.config.harness, step.ctx as ContextContainer, {
     container: step.ctx,
     mode,
     where: makeWhere(step, { run }),
@@ -1239,29 +1276,13 @@ const runStepModel = async (step: StepSource, mode: "evaluate" | "read", run?: V
 export const evaluateStepModel = (step: StepSource, run: ValueRun) =>
   runStepModel(step, "evaluate", run);
 export const stepModel = (step: StepSource) => runStepModel(step, "read");
-export const evaluateValues = (ctx: ContextContainer, run: ValueRun) =>
-  evaluateStepValues(
-    {
-      config: { tools: new Map() },
-      ctx,
-      finalReplyOnly: false,
-      session: { rootSessionId: ctx.get(SessionIdKey) ?? "" },
-    },
-    run,
-  );
 
 export function stepCatalogFromTable(table: ToolTable, subagent: boolean): StepCatalog {
   if (table.catalog !== undefined) return table.catalog;
   return buildCoreStepCatalog(
     new Map(
       [...table.entries]
-        .filter(
-          ([, e]) =>
-            !subagent ||
-            (e.definition.rootOnly !== true &&
-              e.definition.availableInSubagents !== false &&
-              e.definition.behavior?.availability.includes("root-session") !== true),
-        )
+        .filter(([, e]) => !subagent || !isRootOnlyTool(e.definition))
         .map(([name, e]) => [name, e.definition]),
     ),
   );

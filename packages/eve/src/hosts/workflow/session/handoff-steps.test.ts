@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trace } from "#compiled/@opentelemetry/api/index.js";
 
 import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
-import { IncompatibleStateLayoutError } from "#context/serialize.js";
+import { IncompatibleStateLayoutError } from "#runtime/sessions/serialize-context.js";
 import {
   SESSION_CHECKPOINT_VERSION,
   type SessionCheckpoint,
@@ -102,7 +102,7 @@ describe("handover trace events", () => {
   );
 });
 
-vi.mock("#context/serialize.js", async (importOriginal) => ({
+vi.mock("#runtime/sessions/serialize-context.js", async (importOriginal) => ({
   ...(await importOriginal()),
   deserializeContext: (...args: unknown[]) => deserializeContextMock(...args),
 }));

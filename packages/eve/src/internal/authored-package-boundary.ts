@@ -291,7 +291,7 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
         skipSelf: true,
       });
 
-      if (isPathInsideOrEqual(toCanonicalPath(importerPath), canonicalPackageRoot)) {
+      if (isOwnedByPackageRoot(toCanonicalPath(importerPath), canonicalPackageRoot)) {
         if (resolved === null || typeof resolved.id !== "string") {
           throw new Error(
             `Cannot resolve package "${source}" imported from "${importerPath}". ` +

@@ -206,12 +206,12 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentLaye
     harness,
     files: {
       dynamicSubagents: bundle.subagentRegistry.dynamicResolvers.map(subagentLayer),
-      hooks: declared(agent, "hook").map(hookLayer),
+      hooks: declared(agent, "hook").map((hook) => hookLayer(hook)),
       memory: [
-        ...declared(agent, "memory").map(memoryLayer),
+        ...declared(agent, "memory").map((memory) => memoryLayer(memory)),
         ...declared(agent, "memory")
           .filter((memory) => memory.offersTools === true)
-          .map(memoryToolsLayer),
+          .map((memory) => memoryToolsLayer(memory)),
       ],
       scheduleTools: scheduleToolsLayers(
         declared(agent, "schedules").filter((collection) => collection.offersTools === true),

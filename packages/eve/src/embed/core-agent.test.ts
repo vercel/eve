@@ -11,7 +11,6 @@ import { foldPublication } from "#harness/session-machine/current.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { HarnessSession } from "#harness/types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 import {
@@ -29,16 +28,15 @@ async function runCoreTurn(core: ReturnType<typeof createCoreAgent>, message: st
     auth: { current: null, initiator: null },
     sessionId,
   } as never);
-  ctx.set(SessionAgentKey, core.agent);
   const step = createKernel({
     ctx,
     handleEvent: async (publication) => {
       events.push(...eventsOf(publication));
       foldPublication(ctx, publication);
     },
+    harness: core.harness,
     hostPorts: {},
     resolveModel: core.resolveModel,
-    tools: core.tools,
   });
   const session: HarnessSession = {
     compaction: {},
@@ -246,7 +244,7 @@ describe("createCoreAgent", () => {
       model: createScriptedModel(["ok"]).model,
       preLayers: [approvalLayer],
     });
-    const defaultLayerIds = (await defaultWithCatalog.agent.harness()).layers.map(({ id }) => id);
+    const defaultLayerIds = defaultWithCatalog.harness.layers.map(({ id }) => id);
     expect(defaultLayerIds.slice(0, 2)).toEqual(["eve.catalog", "inline-agent-approval"]);
 
     const standaloneScripted = createScriptedModel([
@@ -268,7 +266,7 @@ describe("createCoreAgent", () => {
         }),
       },
     });
-    const standaloneLayerIds = (await standaloneCore.agent.harness()).layers.map(({ id }) => id);
+    const standaloneLayerIds = standaloneCore.harness.layers.map(({ id }) => id);
     expect(standaloneLayerIds).not.toContain("eve.catalog");
     expect(standaloneLayerIds).toContain("inline-agent-approval");
 

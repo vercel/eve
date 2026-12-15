@@ -1,5 +1,61 @@
 # eve
 
+## 1.15.0
+
+Released 2026-12-15 · [Compare with 1.14.0](https://github.com/vercel/eve/compare/eve%401.14.0...eve%401.15.0)
+
+### Features
+
+- Trace `decide()` and `auto()` with `decision.started` and `decision.settled` in `defineInstrumentation()` without configuring OpenTelemetry.
+  Each provider's `tracePolicy` controls which decision inputs and outputs it receives without changing AI SDK telemetry or AI Gateway transcript capture. ([#7878](https://github.com/vercel/eve/pull/7878))
+- Defer route handler, workflow bundle, compiled agent entry, Vercel Workflow world, and optional OpenTelemetry imports until first use on Nitro production builds to reduce eager server module-init bytes and cold-start latency. ([#7631](https://github.com/vercel/eve/pull/7631))
+
+### Bug Fixes
+
+- Distinguish AI Gateway user, team, project, API key, and generic entity budget refusals in semantic error summaries instead of reporting all `quota_for_entity_exceeded` errors as a project budget failure. ([#7857](https://github.com/vercel/eve/pull/7857))
+
+## 1.14.0
+
+Released 2026-12-14 · [Compare with 1.13.0](https://github.com/vercel/eve/compare/eve%401.13.0...eve%401.14.0)
+
+### Features
+
+- Automatically suppress AI Gateway transcripts (`providerOptions.gateway.transcripts: false`) and align AI SDK telemetry content capture (`recordInputs` / `recordOutputs`) with the resolved `tracePolicy` decision across turns, compaction, `decide()` / `auto()`, local subagents, and remote `eve.audience` baggage, including when OpenTelemetry is disabled. ([#7850](https://github.com/vercel/eve/pull/7850))
+
+### Bug Fixes
+
+- Align AI SDK telemetry content capture (`recordInputs` / `recordOutputs`) with AI Gateway transcript suppression when authored `defineInstrumentation` providers record content, while delivering unfiltered model prompts and responses to custom instrumentation event handlers according to their own `tracePolicy`. ([#7854](https://github.com/vercel/eve/pull/7854))
+- Update the generated Next.js Web Chat app to Next.js 16.5.1 and enable `experimental.turbopackDetectGlobalVirtualStore`. ([#7846](https://github.com/vercel/eve/pull/7846))
+
+## 1.13.0
+
+Released 2026-12-14 · [Compare with 1.12.0](https://github.com/vercel/eve/compare/eve%401.12.0...eve%401.13.0)
+
+### Features
+
+- Add `nativeCompaction()` and `referenceCompaction()` to `eve/experimental/compaction` and a `placement` option on `textCompaction()`.
+  `nativeCompaction()` runs the model's own compaction and throws on a model that has none, and `defaultCompaction()` now runs it where it applies. `placement: "bottom"` puts the checkpoint after the kept messages and keeps the live user turn last; eve's checks and `extractPreviousCheckpoint` accept a checkpoint before that turn. `referenceCompaction()` saves what it compacts to the sandbox under `/tmp/.eve/compaction` and lists the paths in the summary, through `getSandbox` on `CompactionContext`. `getSandbox()` resolves the sandbox only when it is open, and `getSandbox({ start: true })` starts it. The shared sandbox file listing also works on the local just-bash sandbox now, so `offloadContent()` can evict old results there. ([#7261](https://github.com/vercel/eve/pull/7261))
+- Record the model that answered each model run as `responseModelId` on `model.settled` and on `runs()` from `eve/events`.
+  Through the AI Gateway it's the slug of the model that served the request, so a run the gateway answered with a fallback model names that model. Other providers report the AI SDK response model id. `modelId` still names the model the run requested. Compaction summary runs record it too. ([#7778](https://github.com/vercel/eve/pull/7778))
+- Return the Slack channel id from `openCodeChannel()` and from `ctx.to(slack, target).send()`, so a tool that opens a code channel can store the new channel's id.
+  `openCodeChannel()` now resolves `{ status: "opened", channelId, sessionId }`. A send to a Slack channel resolves to a `SlackDelivery`, which adds `channelId` to the `Delivery`: the target's channel for a thread, or the new code channel for a `codeChannel` target. `ctx.to()` types its result from the channel, so other channels still return a plain `Delivery`. ([#7264](https://github.com/vercel/eve/pull/7264))
+- Add opt-in Slack link and media previews for session replies.
+  Both stay off by default, and individual thread posts can override the channel settings. ([#7803](https://github.com/vercel/eve/pull/7803))
+- Add `eve add connection/fly` to connect Fly.io's hosted MCP server with Vercel Connect user OAuth and user approval for tools outside the read-only allowlist, including Sprite mutations. ([#7308](https://github.com/vercel/eve/pull/7308))
+- Add `eve add connection/keenable` to connect Keenable's hosted MCP server with Vercel Connect user OAuth scoped to `search_web_pages` and `fetch_page_content`. ([#7322](https://github.com/vercel/eve/pull/7322))
+- Add `instrumentation/langfuse`, `instrumentation/langsmith`, and `instrumentation/laminar` OpenTelemetry registry items for exporting agent traces over OTLP. ([#7670](https://github.com/vercel/eve/pull/7670))
+- Add `eve add connection/parallel` to connect Parallel's hosted MCP server for web search and page fetch, authenticated with an optional `PARALLEL_API_KEY`. ([#7752](https://github.com/vercel/eve/pull/7752))
+- Add `eve add connection/search1api` to connect Search1API's hosted MCP server with Vercel Connect user OAuth and approval gating. ([#7324](https://github.com/vercel/eve/pull/7324))
+- Add `eve add connection/specstream` to connect SpecStream's hosted MCP server with Vercel Connect user OAuth and approval gating. ([#7323](https://github.com/vercel/eve/pull/7323))
+- Stream eligible JSON turns inline on `POST` in `eve/client`, reset stream reconnect backoff on progress records, retain the owning `Response` on `OpenedStream` so Node 26/Undici garbage collection does not cancel unread streams early, and scope `session.cancel({ turnId })` to a single turn. ([#7732](https://github.com/vercel/eve/pull/7732))
+
+### Bug Fixes
+
+- Preserve channel reply ownership across worker handoffs and share adapter dispatch and CORS helpers across channel routes used by `eve/next`. ([#7733](https://github.com/vercel/eve/pull/7733))
+- Keep Workflow step IDs consistent between the workflow driver and Nitro when eve runs from compiled package files without a versioned module specifier.
+  Unversioned local runs now use package-relative workflow IDs rather than `rootDir`-relative IDs, so runs persisted under old unversioned IDs will not match after upgrading. ([#7723](https://github.com/vercel/eve/pull/7723))
+- Preserve spilled attachment classification when session history reloads and return a `202` receipt instead of an inline history stream for send-only callers negotiating `Accept: application/x-ndjson`. ([#7789](https://github.com/vercel/eve/pull/7789))
+
 ## 1.12.0
 
 Released 2026-12-13 · [Compare with 1.11.0](https://github.com/vercel/eve/compare/eve%401.11.0...eve%401.12.0)

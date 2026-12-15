@@ -3,7 +3,7 @@ import { buildAdapterContext } from "#channel/adapter-context.js";
 import type { DeliverHookPayload, DeliverPayload } from "#channel/types.js";
 import type { ContextContainer } from "#context/container.js";
 import { ChannelInstrumentationKey } from "#context/keys.js";
-import { deserializeContext } from "#context/serialize.js";
+import { deserializeContext } from "#runtime/sessions/serialize-context.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { routeProxiedDeliver } from "#hosts/workflow/runtime/proxied-deliver-step.js";
 import {

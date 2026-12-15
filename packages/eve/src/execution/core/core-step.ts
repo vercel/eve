@@ -11,9 +11,11 @@ import {
   CapabilitiesKey,
   InitiatorAuthKey,
   LiveCacheScopeKey,
+  ParentSessionKey,
   PendingDataPublicationsKey,
   SessionIdKey,
   SessionKey,
+  SessionPredecessorKey,
   SteeredByKey,
   UploadPolicyKey,
 } from "#context/keys.js";
@@ -23,10 +25,13 @@ import type { UploadPolicy } from "#shared/upload-policy.js";
 export const AnswerRespondersKey = new ContextKey<
   Readonly<Record<string, SessionAuthContext | null>>
 >("eve.answerResponders");
-import { runInReadOnlyState } from "#context/read-only-state.js";
-import { deserializeContext, serializeContext } from "#context/serialize.js";
-import { harnessObserverContext } from "#definitions/harness/context.js";
-import { hasStage } from "#definitions/harness/stack.js";
+import {
+  assertCompatibleStateLayout,
+  deserializeValidatedCoreEntries,
+  serializeCoreEntries,
+  STATE_LAYOUT_KEY,
+} from "#context/serialize.js";
+import { hasStage, runHarnessObservers, type HarnessStack } from "#definitions/harness/stack.js";
 import { compactHistory } from "#execution/compaction/control.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import { withCoreHost, type HostPorts, type StepLifecycleScope } from "#context/core-host.js";
@@ -66,7 +71,7 @@ import {
   fail,
   interruptStartedCalls,
 } from "#harness/session-machine/transitions.js";
-import { isBetweenTurns, turnPosition } from "#harness/session-machine/view.js";
+import { activeTurnId, isBetweenTurns, turnPosition } from "#harness/session-machine/view.js";
 import { announceWaiting } from "#harness/session-machine/waiting.js";
 import {
   isTurnCancellation,
@@ -89,15 +94,13 @@ import { openRequests } from "#protocol/session-projection/reader.js";
 import type {
   HarnessSession,
   HarnessStepInput,
-  HarnessToolMap,
   KernelConfig,
   SessionPublication,
   StepOutcome,
 } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { SessionUsageLimit } from "#shared/agent-definition.js";
 import type { SessionCapabilities } from "#shared/session-types.js";
 
 const log = createLogger("execution.core-step");
@@ -143,9 +146,12 @@ export interface CoreSnapshot {
 }
 
 export interface CoreStepInput {
-  readonly agent: SessionAgent;
+  readonly harness: HarnessStack;
+  readonly cacheScope?: string;
+  readonly defaultSettings?: KernelConfig["defaultSettings"];
+  readonly eagerToolExecution?: boolean;
   readonly resolveModel: KernelConfig["resolveModel"];
-  readonly tools: HarnessToolMap;
+  readonly sessionUsageLimit?: SessionUsageLimit;
   readonly continuations?: readonly ContinuationDriver[];
   readonly externalUsage?: KernelConfig["externalUsage"];
   readonly hostPorts?: HostPorts;
@@ -206,11 +212,11 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
   const hostPorts = input.hostPorts ?? EMPTY_HOST_PORTS;
   const stepLifecycle = hostPorts.stepLifecycle;
   const execute = async (): Promise<CoreStepResult> => {
-    const ctx = await hydrateCoreContext(input.serializedContext);
+    const stack = input.harness;
+    const ctx = await hydrateCoreContext(input.serializedContext, stepLifecycle?.seedContext);
     ctx.set(SessionIdKey, input.session.sessionId);
-    ctx.set(SessionAgentKey, input.agent);
-    if (input.agent.id !== undefined) {
-      ctx.setVirtualContext(LiveCacheScopeKey, input.agent.id);
+    if (input.cacheScope !== undefined) {
+      ctx.setVirtualContext(LiveCacheScopeKey, input.cacheScope);
     }
     if (input.capabilities !== undefined) {
       ctx.set(CapabilitiesKey, input.capabilities);
@@ -256,6 +262,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             ? ({ reason }) => hookCancellation.abort(new TurnCancelledError(reason))
             : undefined,
           ctx,
+          harness: stack,
           history: currentHistory,
           publication: materialized,
           view: currentProjection(ctx).view,
@@ -269,7 +276,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         ? undefined
         : ctx.get(UploadPolicyKey),
       react: (facts) =>
-        reactTo(ctx, input.agent, facts, session.history, !isActiveContext(ctx), input.priority),
+        reactTo(ctx, stack, facts, session.history, !isActiveContext(ctx), input.priority),
       serializedContext: serializeCoreContext(ctx),
       session: dropClosedRecords(saveSessionProjection(session, ctx), currentProjection(ctx)),
     });
@@ -287,15 +294,16 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       checkpoint: runCheckpoint,
       continuations: input.continuations,
       ctx,
-      eagerToolExecution: input.agent.settings.eagerToolExecution === true,
+      ...(input.defaultSettings !== undefined && { defaultSettings: input.defaultSettings }),
+      eagerToolExecution: input.eagerToolExecution === true,
       externalUsage: input.externalUsage,
       handleEvent: publish,
+      harness: stack,
       hostPorts,
       now: input.now,
       resolveModel: input.resolveModel,
-      sessionUsageLimit: input.agent.settings.limits?.sessionUsage,
+      sessionUsageLimit: input.sessionUsageLimit,
       steeringSignal: input.steeringSignal,
-      tools: input.tools,
     };
 
     let session = input.session;
@@ -362,6 +370,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         hasConvertedStaleAnswers ||
         effectiveInput?.message !== undefined ||
         (effectiveInput?.context !== undefined && effectiveInput.context.length > 0);
+      const position = turnPosition(proj);
       const base = {
         deliveryAuth: effectiveInput?.auth,
         deliverySteeredBy: effectiveInput?.steeredBy,
@@ -371,7 +380,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         principalPolicy: effectiveInput?.principalPolicy ?? ("match" as const),
         previousAuth: prevAuth,
         previousSteeredBy: prevSteered,
-        sessionStarted: turnPosition(proj).sessionStarted,
+        sessionStarted: position.sessionStarted,
         startedBetweenTurns: between,
       };
       const pre = resolvePreDeliverPrincipal({
@@ -403,6 +412,8 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         else ctx.set(SteeredByKey, steered);
       }
       const currentSteeredBy = ctx.get(SteeredByKey);
+      const parent = ctx.get(ParentSessionKey);
+      const predecessor = ctx.get(SessionPredecessorKey);
       ctx.setVirtualContext(SessionKey, {
         auth: {
           current: auth,
@@ -410,8 +421,11 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           ...(currentSteeredBy !== undefined &&
             currentSteeredBy.length > 0 && { steeredBy: currentSteeredBy }),
         },
+        ...(parent !== undefined && { parent }),
+        ...(predecessor !== undefined && { predecessor }),
         sessionId: input.session.sessionId,
-      } as never);
+        turn: { id: activeTurnId(position), sequence: position.sequence },
+      });
       const effectiveUploadPolicy = between
         ? effectiveInput?.uploadPolicy
         : mergeUploadPolicies(input.uploadPolicy, effectiveInput?.uploadPolicy);
@@ -446,8 +460,8 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       if (stepLifecycle?.openStep !== undefined) {
         lifecycleScope = await stepLifecycle.openStep({
           abortSignal: effectiveAbortSignal,
-          agent: input.agent,
           ctx,
+          harness: stack,
           input: effectiveInput,
           now: input.now,
           session,
@@ -716,66 +730,41 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
 
 async function reactTo(
   ctx: ContextContainer,
-  agent: SessionAgent,
+  stack: HarnessStack,
   facts: readonly SessionEvent[],
   history: HarnessSession["history"],
   isolate: boolean,
   priority?: "foreground" | "background",
 ): Promise<void> {
-  if (facts.length === 0) return;
+  if (facts.length === 0 || !hasStage(stack, "on")) return;
   try {
-    const stack = await agent.harness();
-    if (!hasStage(stack, "on")) return;
-    const layers = stack.layers.filter((layer) => layer.definition?.on);
-    if (layers.length === 0) return;
     const run = () =>
-      contextStorage.run(ctx, () =>
-        runInReadOnlyState(async () => {
-          const eventCtx = harnessObserverContext(ctx, { history });
-          for (const layer of layers.toReversed()) {
-            const handlers = layer.definition!.on as Readonly<
-              Record<string, ((event: SessionEvent, ctx: unknown) => unknown) | undefined>
-            >;
-            for (const fact of facts) {
-              try {
-                await handlers[fact.type]?.(fact, eventCtx);
-              } catch (error) {
-                log.warn("a harness event handler failed", { error, event: fact.type });
-              }
-            }
-          }
-        }),
-      );
+      contextStorage.run(ctx, () => runHarnessObservers(ctx, stack, facts, history));
     await (isolate ? runWithIsolatedAsyncContext(run, { priority }) : run());
   } catch (error) {
     log.warn("the harness event handlers could not run", { error });
   }
 }
 
-const STATE_LAYOUT_CONTEXT_KEY = "eve.stateLayout";
+const CORE_SKIP_CONTEXT_KEYS: ReadonlySet<string> = new Set([
+  SESSION_AGENT_CONTEXT_KEY_NAME,
+  BUNDLE_CONTEXT_KEY_NAME,
+  UploadPolicyKey.name,
+]);
 
 function serializeCoreContext(ctx: ContextContainer): Record<string, unknown> {
-  const serialized = serializeContext(ctx);
-  delete serialized[SESSION_AGENT_CONTEXT_KEY_NAME];
-  delete serialized[BUNDLE_CONTEXT_KEY_NAME];
-  delete serialized[STATE_LAYOUT_CONTEXT_KEY];
-  delete serialized[UploadPolicyKey.name];
+  const serialized = serializeCoreEntries(ctx, CORE_SKIP_CONTEXT_KEYS);
+  delete serialized[STATE_LAYOUT_KEY];
   return serialized;
 }
 
 async function hydrateCoreContext(
   serializedContext: Record<string, unknown> | undefined,
+  seedContext?: (ctx: ContextContainer) => void,
 ): Promise<ContextContainer> {
-  if (serializedContext === undefined) return new ContextContainer();
-  const rest = { ...serializedContext };
-  delete rest[SESSION_AGENT_CONTEXT_KEY_NAME];
-  delete rest[BUNDLE_CONTEXT_KEY_NAME];
-  delete rest[UploadPolicyKey.name];
-  if (
-    rest[STATE_LAYOUT_CONTEXT_KEY] === undefined &&
-    Object.keys(rest).some((name) => rest[name] !== undefined && name.startsWith("eve:mount."))
-  ) {
-    rest[STATE_LAYOUT_CONTEXT_KEY] = 1;
-  }
-  return await deserializeContext(rest);
+  const initial = new ContextContainer();
+  seedContext?.(initial);
+  if (serializedContext === undefined) return initial;
+  assertCompatibleStateLayout(serializedContext, { allowUnstampedMounts: true });
+  return await deserializeValidatedCoreEntries(serializedContext, initial, CORE_SKIP_CONTEXT_KEYS);
 }

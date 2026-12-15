@@ -14,7 +14,7 @@ import {
   type WebPackageVersions,
 } from "./index.js";
 import { PNPM_WORKSPACE_CONTENT } from "../primitives/pm/pnpm.js";
-import { WEB_CHANNEL_TEMPLATES } from "./create/web-template.js";
+import { WEB_APP_TEMPLATE_PACKAGE_JSON, WEB_CHANNEL_TEMPLATES } from "./create/web-template.js";
 import { pathExists } from "../path-exists.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
@@ -358,7 +358,7 @@ describe("ensureChannel", () => {
     };
     expect(packageJson.dependencies["better-auth"]).toBe("1.6.26-test");
     expect(packageJson.dependencies["@opentelemetry/api"]).toBe("1.9.0");
-    expect(packageJson.dependencies.next).toBe("16.3.0");
+    expect(packageJson.dependencies.next).toBe(WEB_APP_TEMPLATE_PACKAGE_JSON.dependencies.next);
 
     const pageSource = await readFile(join(projectRoot, "app/page.tsx"), "utf8");
     expect(pageSource).toContain("<AuthenticatedAgentChat");

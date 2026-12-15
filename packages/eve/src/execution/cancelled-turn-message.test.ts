@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, HistoryStateKey, SteeredByKey } from "#context/keys.js";
-import { deserializeContext } from "#context/serialize.js";
+import { deserializeContext } from "#runtime/sessions/serialize-context.js";
 import { defineMountedState, defineState } from "#definitions/authoring/state.js";
 import { createCancelledModelCallBatchResult } from "#execution/cancelled-model-call-batch.js";
 import { preserveCancelledTurnMessage } from "#execution/cancelled-turn-message.js";

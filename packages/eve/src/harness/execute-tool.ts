@@ -41,3 +41,13 @@ export interface HarnessToolDefinition {
   readonly workflowId?: string;
   readonly workflowProgram?: WorkflowProgramOptions;
 }
+
+export function isRootOnlyTool(
+  tool: Pick<HarnessToolDefinition, "rootOnly" | "availableInSubagents" | "behavior">,
+): boolean {
+  return (
+    tool.rootOnly === true ||
+    tool.availableInSubagents === false ||
+    tool.behavior?.availability.includes("root-session") === true
+  );
+}

@@ -8,7 +8,6 @@ import {
   modelSnapshotOf,
   runCallStage,
   runRequestStage,
-  sessionHarness,
 } from "#definitions/harness/stack.js";
 import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import {
@@ -52,6 +51,7 @@ import {
   extractGatewayCostUsd,
   extractTokenUsageDelta,
   gatewayModelId,
+  readResponseModelId,
   type TokenUsageDelta,
 } from "./usage.js";
 
@@ -71,6 +71,7 @@ export interface DirectModelResult {
   readonly messages: ModelMessage[];
   readonly text: string;
   readonly usage: TokenUsageDelta | undefined;
+  readonly responseModelId?: string;
 }
 
 export async function createDirectModelCaller(
@@ -119,7 +120,7 @@ export async function createDirectModelCaller(
               runtime.hostPorts.modelCredentials,
             );
   const profile = resolveModelProfile(model);
-  const stack = await sessionHarness(runtime.ctx);
+  const stack = runtime.config.harness;
   const headers = buildGatewayAttributionHeaders(profile, config.runtimeIdentity);
   const agentTag = gatewayAgentTag(
     reference?.gatewayAgentTag ?? turnReference.gatewayAgentTag,
@@ -243,6 +244,7 @@ export async function createDirectModelCaller(
           promptCache: promptCache === "turn" ? undefined : "none",
           providerOptions: active.reference.providerOptions,
           session,
+          suppressGatewayTranscripts: runtime.instrumentation?.suppressGatewayTranscripts,
         }) as Record<string, JsonObject> | undefined;
         const cleanedProviderOptions =
           removedTools !== undefined
@@ -287,6 +289,7 @@ export async function createDirectModelCaller(
               runtime.instrumentation?.gatewayTraceContextHeaders,
             ),
             onError: () => {},
+            onLanguageModelCallStart: attempt?.onLanguageModelCallStart,
             onLanguageModelCallEnd: attempt?.onLanguageModelCallEnd,
             ...(nativePrepared.providerOptions !== undefined && {
               providerOptions: nativePrepared.providerOptions,
@@ -310,6 +313,7 @@ export async function createDirectModelCaller(
         return {
           finishReason,
           messages: response.messages,
+          responseModelId: readResponseModelId({ providerMetadata, response }),
           text,
           usage: extractTokenUsageDelta({
             costUsd: extractGatewayCostUsd(providerMetadata),

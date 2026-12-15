@@ -1568,6 +1568,39 @@
       ]
     },
     {
+      "name": "connection/fly",
+      "type": "registry:item",
+      "title": "Fly.io",
+      "description": "Manage Sprites, apps, Machines, and Managed Postgres through Fly.io's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "fly",
+              "mcp.fly.io",
+              "fly"
+            ]
+          },
+          "requires": ">=0.29.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/fly.ts",
+          "type": "registry:file",
+          "target": "agent/connections/fly.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/gitlab",
       "type": "registry:item",
       "title": "GitLab",
@@ -1731,6 +1764,74 @@
           "path": "registry/connections/jira.ts",
           "type": "registry:file",
           "target": "agent/connections/jira.ts"
+        }
+      ]
+    },
+    {
+      "name": "connection/keenable",
+      "type": "registry:item",
+      "title": "Keenable",
+      "description": "Search the web and fetch pages as clean markdown through Keenable's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "keenable",
+              "keenable",
+              "keenable",
+              "--connection-method",
+              "mcp"
+            ]
+          },
+          "requires": ">=0.55.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/keenable.ts",
+          "type": "registry:file",
+          "target": "agent/connections/keenable.ts"
+        }
+      ]
+    },
+    {
+      "name": "connection/klaviyo",
+      "type": "registry:item",
+      "title": "Klaviyo",
+      "description": "Manage email and SMS marketing: profiles, segments, campaigns, flows, and reporting.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "klaviyo",
+              "mcp.klaviyo.com",
+              "klaviyo"
+            ]
+          },
+          "requires": ">=0.29.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/klaviyo.ts",
+          "type": "registry:file",
+          "target": "agent/connections/klaviyo.ts"
         }
       ]
     },
@@ -2414,6 +2515,39 @@
       ]
     },
     {
+      "name": "connection/specstream",
+      "type": "registry:item",
+      "title": "SpecStream",
+      "description": "Search the live web and read pages as markdown through SpecStream's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "specstream",
+              "specstream",
+              "specstream"
+            ]
+          },
+          "requires": ">=0.29.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/specstream.ts",
+          "type": "registry:file",
+          "target": "agent/connections/specstream.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/stripe",
       "type": "registry:item",
       "title": "Stripe",
@@ -2898,7 +3032,7 @@
         "clsx@2.1.1",
         "lucide-react@1.84.0",
         "nanoid@6.0.2",
-        "next@16.4.6",
+        "next@16.5.1",
         "radix-ui@1.8.1",
         "react@19.3.1",
         "react-dom@19.3.1",
@@ -4360,6 +4494,64 @@
           "path": "registry/instrumentation/oodle.ts",
           "type": "registry:file",
           "target": "agent/instrumentation/oodle.ts"
+        }
+      ]
+    },
+    {
+      "name": "instrumentation/langfuse",
+      "type": "registry:item",
+      "title": "Langfuse",
+      "description": "Export agent traces to Langfuse over OpenTelemetry.",
+      "dependencies": [
+        "@vercel/otel"
+      ],
+      "envVars": {
+        "LANGFUSE_SECRET_KEY": "",
+        "LANGFUSE_PROJECT_ID": ""
+      },
+      "files": [
+        {
+          "path": "registry/instrumentation/langfuse.ts",
+          "type": "registry:file",
+          "target": "agent/instrumentation/langfuse.ts"
+        }
+      ]
+    },
+    {
+      "name": "instrumentation/langsmith",
+      "type": "registry:item",
+      "title": "LangSmith",
+      "description": "Send OpenTelemetry agent traces to LangSmith.",
+      "dependencies": [
+        "@vercel/otel"
+      ],
+      "envVars": {
+        "LANGSMITH_API_KEY": ""
+      },
+      "files": [
+        {
+          "path": "registry/instrumentation/langsmith.ts",
+          "type": "registry:file",
+          "target": "agent/instrumentation/langsmith.ts"
+        }
+      ]
+    },
+    {
+      "name": "instrumentation/laminar",
+      "type": "registry:item",
+      "title": "Laminar",
+      "description": "Export OpenTelemetry agent traces to Laminar.",
+      "dependencies": [
+        "@vercel/otel"
+      ],
+      "envVars": {
+        "LMNR_PROJECT_API_KEY": ""
+      },
+      "files": [
+        {
+          "path": "registry/instrumentation/laminar.ts",
+          "type": "registry:file",
+          "target": "agent/instrumentation/laminar.ts"
         }
       ]
     },

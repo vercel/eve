@@ -21,7 +21,12 @@ import { createLogger } from "#context/logging.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { HarnessTool } from "#shared/harness-definition.js";
 import { extractToolResultCallIds } from "./response.js";
-import { extractGatewayCostUsd, readGatewayGenerationId, runUsageOf } from "./usage.js";
+import {
+  extractGatewayCostUsd,
+  readGatewayGenerationId,
+  readResponseModelId,
+  runUsageOf,
+} from "./usage.js";
 
 const log = createLogger("harness.tool-loop");
 const REASONING_TAIL_CHARS = 1_500;
@@ -105,6 +110,7 @@ export async function emitStepActions(
         finishReason: normalizeAssistantStepFinishReason(step.finishReason),
         generationId: readGatewayGenerationId(step.providerMetadata),
         outcome: "completed",
+        responseModelId: readResponseModelId(step),
         runId: state.runId,
         usage: runUsageOf({
           costUsd: extractGatewayCostUsd(step.providerMetadata),

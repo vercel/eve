@@ -7,6 +7,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ChannelRouteDescriptor, ChannelRoutePlan } from "#shared/host-metadata.js";
 import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
+import { markBuiltInHealthHandler } from "#eve-channel/support.js";
+import { workflowEntryReference } from "#hosts/workflow/references.js";
+import { installCompiledArtifactsOverride } from "#runtime/compiled-artifacts-override.js";
 import { EVE_DEV_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
@@ -72,6 +75,7 @@ function schedule(taskName: string, cron: string): ScheduleRegistration {
 
 function makeTarget(
   world?: string,
+  channels?: readonly unknown[],
 ): Pick<Parameters<typeof createHostRouteTable>[0], "channelRoutes" | "graph"> {
   const channelRoutes: ChannelRoutePlan = {
     effective: [
@@ -98,12 +102,14 @@ function makeTarget(
           connections: [{ connectionName: "issues", experimental_events: {} }],
           definitions: [],
         },
+        ...(channels !== undefined && { channels }),
       },
     } as never,
   };
 }
 
 async function serve(input: {
+  readonly channels?: readonly unknown[];
   readonly mode: "development" | "production";
   readonly scheduleRegistrations?: readonly ScheduleRegistration[];
   readonly world?: string;
@@ -115,11 +121,14 @@ async function serve(input: {
     workflowsPath,
     "export async function POST(request) { return new Response(`flow ${request.method}`); }\n",
   );
-  await writeFile(workflowWorldPluginPath, "export default function plugin() {}\n");
+  await writeFile(
+    workflowWorldPluginPath,
+    "export async function installWorkflowWorldPlugin() {}\n",
+  );
 
   const routes = await renderHostRoutes(
     createHostRouteTable({
-      ...makeTarget(input.world),
+      ...makeTarget(input.world, input.channels),
       mode: input.mode,
       scheduleRegistrations: input.scheduleRegistrations ?? [],
       vercel: false,
@@ -344,5 +353,38 @@ describe("rendered host routes", () => {
     };
     expect(await task.run({ name: "any-nitro-name" })).toEqual({ result: "ran pacific" });
     expect(routeModules.dispatchScheduleTask).toHaveBeenCalledWith("pacific", artifactsConfig);
+  });
+
+  it("answers built-in health routes directly unless an artifacts override is active", async () => {
+    const builtIn = markBuiltInHealthHandler(async () => new Response("ok"));
+    const host = await serve({
+      channels: [{ handler: builtIn, method: "GET", urlPath: "/health" }],
+      mode: "production",
+    });
+
+    const direct = await host.fetch("/health");
+    expect(direct.status).toBe(200);
+    expect(await direct.json()).toEqual({
+      ok: true,
+      status: "ready",
+      workflowId: workflowEntryReference.workflowId,
+    });
+    expect(routeModules.dispatchChannelRequest).not.toHaveBeenCalled();
+
+    installCompiledArtifactsOverride({
+      materialize: async () => undefined,
+      resolve: () => undefined,
+    });
+    try {
+      const delegated = await host.fetch("/health");
+      expect(await delegated.text()).toBe("channel GET /health");
+      expect(routeModules.dispatchChannelRequest).toHaveBeenCalledWith(
+        expect.anything(),
+        "GET /health",
+        artifactsConfig,
+      );
+    } finally {
+      delete (globalThis as Record<symbol, unknown>)[Symbol.for("eve.compiledArtifactsOverride")];
+    }
   });
 });

@@ -78,6 +78,15 @@ export function shouldCaptureInstrumentationContent(
   return context.audience === "public" || context.environment === "development";
 }
 
+export function shouldSuppressGatewayTranscripts(
+  decision: InstrumentationDecision | TraceContentCeiling,
+): boolean {
+  if ("action" in decision) {
+    return decision.action === "drop" || !decision.recordInputs || !decision.recordOutputs;
+  }
+  return !decision.recordInputs || !decision.recordOutputs;
+}
+
 export function readInstrumentationDecision(value: unknown): InstrumentationDecision | undefined {
   if (value === undefined) return undefined;
   if (value === null || typeof value !== "object" || Array.isArray(value)) {

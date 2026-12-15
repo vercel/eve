@@ -21,7 +21,6 @@ import {
   rebaseCallRequest,
   runCallStage,
   runRequestStage,
-  sessionHarness,
   stepCatalog,
   stepCatalogFromTable,
   stepDraft,
@@ -366,7 +365,7 @@ export async function runModelStep(
     profile,
     runtime.config.runtimeIdentity,
   );
-  const stack = await sessionHarness(runtime.ctx);
+  const stack = runtime.config.harness;
   const { approvalMemory } = humanInputContext(store);
   const recordUsage = modelUsageRecorder(
     {
@@ -1132,6 +1131,7 @@ export async function runModelStep(
           },
           onLanguageModelCallStart: (event: LanguageModelCallStartEvent) => {
             modelCallId = event.callId;
+            attemptInstrumentation?.onLanguageModelCallStart(event);
           },
           onLanguageModelCallEnd: (event: LanguageModelCallEndEvent) => {
             attemptInstrumentation?.onLanguageModelCallEnd(event);
@@ -1150,6 +1150,7 @@ export async function runModelStep(
               profile: active.profile,
               providerOptions: effectiveProviderOptions,
               session,
+              suppressGatewayTranscripts: runtime.instrumentation?.suppressGatewayTranscripts,
             }),
           reasoning:
             runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??

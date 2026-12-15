@@ -19,6 +19,7 @@ import {
   sectionsOf,
   toPublicTools,
 } from "#definitions/harness/context.js";
+import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import {
   DefinitionFailedError,
   evaluateStepValues,
@@ -259,22 +260,24 @@ describe("defineHarness and stack composition", () => {
       skills: [],
       tools: [],
     });
-    const draft = harnessStepDraft(fullStack, {
-      container,
-      mode: "read",
-      where: {
-        history: [],
-        step: {
-          agentTools: toolMap(
-            inlineTool("authored_lookup"),
-            inlineTool("bash", { frameworkTool: true }),
-          ),
-          endsTurn: true,
-          finalReplyOnly: false,
-          session: {},
+    const draft = harnessStepDraft(
+      withCompiledStaticTools(
+        fullStack,
+        toolMap(inlineTool("authored_lookup"), inlineTool("bash", { frameworkTool: true })),
+      ),
+      {
+        container,
+        mode: "read",
+        where: {
+          history: [],
+          step: {
+            endsTurn: true,
+            finalReplyOnly: false,
+            session: {},
+          },
         },
       },
-    });
+    );
     const table = await draft.tools();
     expect(seenBelow).toEqual(["authored_lookup"]);
     expect([...table.entries.keys()]).toEqual(["authored_lookup"]);
@@ -282,7 +285,7 @@ describe("defineHarness and stack composition", () => {
 
   it("wires defaultEveHarness into createCoreAgent() and lets callers wrap with call() or opt out via extends: false", async () => {
     const core = createCoreAgent({ model: "openai/gpt-5.4" });
-    const stack = await core.agent.harness();
+    const stack = core.harness;
     expect(hasStage(stack, "call")).toBe(true);
     expect(hasStage(stack, "compact")).toBe(true);
     expect(hasStage(stack, "next")).toBe(true);
@@ -297,7 +300,7 @@ describe("defineHarness and stack composition", () => {
       }),
       model: "openai/gpt-5.4",
     });
-    const customStack = await customized.agent.harness();
+    const customStack = customized.harness;
     await contextStorage.run(new ContextContainer(), () =>
       runCallStage(
         customStack,
@@ -323,7 +326,7 @@ describe("defineHarness and stack composition", () => {
       harness: defineHarness({ extends: false }),
       model: "openai/gpt-5.4",
     });
-    const nakedStack = await nakedCore.agent.harness();
+    const nakedStack = nakedCore.harness;
     expect(nakedStack.naked).toBe(true);
     expect(hasStage(nakedStack, "call")).toBe(false);
     expect(hasStage(nakedStack, "compact")).toBe(false);
@@ -396,19 +399,11 @@ describe("defineHarness and stack composition", () => {
     );
     enterSessionProjection(container, activeSession.state);
     const step = {
-      config: { tools: new Map() },
+      config: { harness: stack },
       ctx: container,
       finalReplyOnly: false,
       session: { rootSessionId: "s-dag" },
     };
-    const core = createCoreAgent({
-      harness: defineHarness({ extends: false }),
-      model: "openai/gpt-5.4",
-    });
-    container.setVirtualContext(SessionAgentKey, {
-      ...core.agent,
-      harness: async () => stack,
-    });
 
     await evaluateStepValues(step, { conversation: [] });
 
@@ -1041,10 +1036,9 @@ describe("fromPublicTools and mergeProvidedTools", () => {
     });
     const ctx = new ContextContainer();
     ctx.set(SessionIdKey, "s-model-cache");
-    ctx.setVirtualContext(SessionAgentKey, core.agent);
     enterSessionProjection(ctx, undefined);
     const step = {
-      config: { tools: new Map() },
+      config: { harness: core.harness },
       ctx,
       finalReplyOnly: false,
       session: { rootSessionId: "s-model-cache" },

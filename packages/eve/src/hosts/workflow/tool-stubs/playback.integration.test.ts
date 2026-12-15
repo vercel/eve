@@ -279,7 +279,7 @@ describe("durable tool stub playback", () => {
           context.setVirtualContext(TaskOutputObserverKey, observeToolOutput);
           const prepared = await previewPrompt(
             {
-              config: { tools: new Map() },
+              config: { harness: stack },
               ctx: context,
               finalReplyOnly: false,
               session: snapshot,

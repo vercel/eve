@@ -15,7 +15,7 @@ import { ToolStubsKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import { isProgramTool, startsTasks } from "#execution/tasks/tool-entry-point.js";
 import { runEntryCall } from "#harness/execute-call.js";
-import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import type { Callable as CoreCallable, Route, StepCatalog } from "#shared/step-catalog.js";
 import type { CallResolver, HarnessSession, HarnessToolMap, ToolCallLike } from "#harness/types.js";
@@ -308,11 +308,7 @@ function isVisible(
   definition: HarnessToolDefinition,
   session: Pick<HarnessSession, "rootSessionId">,
 ): boolean {
-  const rootOnly =
-    definition.rootOnly === true ||
-    definition.availableInSubagents === false ||
-    definition.behavior?.availability.includes("root-session") === true;
-  return !rootOnly || session.rootSessionId === undefined;
+  return session.rootSessionId === undefined || !isRootOnlyTool(definition);
 }
 
 function connectionEntryNamed(

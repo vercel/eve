@@ -21,8 +21,6 @@ import type {
   SessionPublication,
   SignInCompletions,
 } from "#harness/types.js";
-import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
-import type { SessionAgent, SessionAgentReference } from "#runtime/sessions/session-agent.js";
 import type {
   ScopedAuthorization,
   ScopedAuthorizationRequiredError,
@@ -87,14 +85,6 @@ export interface ModelCredentialsPort {
   prepareModelSignIn(error: ScopedAuthorizationRequiredError): Promise<AuthorizationSignal>;
 }
 
-export interface SessionAgentResolver {
-  resolveSessionAgent(reference: SessionAgentReference): Promise<SessionAgent>;
-  adoptLegacyStateLayout(
-    data: Record<string, unknown>,
-    bundle: CompiledBundle,
-  ): Promise<Record<string, unknown>>;
-}
-
 export interface AuthorizationPort {
   settleEndingSignIns(
     ctx: ContextReader,
@@ -124,10 +114,11 @@ export interface StepLifecycleScope {
 }
 
 export interface StepLifecyclePort {
+  seedContext?(ctx: ContextContainer): void;
   openStep?(input: {
     readonly abortSignal?: AbortSignal;
-    readonly agent: SessionAgent;
     readonly ctx: ContextContainer;
+    readonly harness: import("#definitions/harness/stack.js").HarnessStack;
     readonly input?: HarnessStepInput;
     readonly now?: () => number;
     readonly session: HarnessSession;
@@ -136,6 +127,7 @@ export interface StepLifecyclePort {
     readonly abortSignal?: AbortSignal;
     readonly cancelTurn?: (cancel: { readonly hook: string; readonly reason?: string }) => void;
     readonly ctx: ContextContainer;
+    readonly harness: import("#definitions/harness/stack.js").HarnessStack;
     readonly history: readonly ModelMessage[];
     readonly publication: SessionPublication;
     readonly view: SessionView;
@@ -147,7 +139,6 @@ export interface CoreHost {
   readonly attachments?: AttachmentStager;
   readonly webSearchProvider?: WebSearchProviderPort;
   readonly modelCredentials?: ModelCredentialsPort;
-  readonly sessionAgentResolver?: SessionAgentResolver;
   readonly authorization?: AuthorizationPort;
   readonly stepLifecycle?: StepLifecyclePort;
 }

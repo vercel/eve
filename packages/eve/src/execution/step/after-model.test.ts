@@ -15,7 +15,6 @@ import { storedProjection, turnPosition } from "#harness/session-machine/view.js
 import type { HarnessSession } from "#harness/types.js";
 import { withOpenTurn, withPublished } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 
 function call(toolName: string, overrides: Partial<EndingCall> = {}): EndingCall {
   return {
@@ -113,16 +112,16 @@ describe("handleStepResult missing outputSchema retries", () => {
     const emitted: SessionEvent[] = [];
     const ctx = new ContextContainer();
     ctx.set(SessionIdKey, initial.sessionId);
-    ctx.set(SessionAgentKey, createCoreAgent({ model: "openai/gpt-5.4" }).agent);
+    const core = createCoreAgent({ model: "openai/gpt-5.4" });
     enterSessionProjection(ctx, initial.state);
     const host = { attachments: NOOP_ATTACHMENTS };
     const runtime: StepRuntime = {
       config: {
         ctx,
+        harness: core.harness,
         resolveModel: async () => {
           throw new Error("unused");
         },
-        tools: new Map(),
       },
       consumeDeferCallerSteeredClear: () => false,
       ctx,

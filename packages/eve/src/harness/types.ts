@@ -174,11 +174,22 @@ export interface StepInstrumentationAttemptPlace {
   readonly turnId?: string;
 }
 
+export interface StepInstrumentationModelCallStartEvent {
+  readonly callId: string;
+  readonly instructions?: unknown;
+  readonly messages: readonly unknown[];
+  readonly tools?: readonly unknown[];
+}
+
+export interface StepInstrumentationModelCallEndEvent {
+  readonly callId: string;
+  readonly content?: readonly unknown[];
+  readonly providerMetadata?: Readonly<Record<string, unknown>>;
+}
+
 export interface StepInstrumentationAttempt {
-  readonly onLanguageModelCallEnd: (event: {
-    readonly callId: string;
-    readonly providerMetadata?: Readonly<Record<string, unknown>>;
-  }) => void;
+  readonly onLanguageModelCallStart: (event: StepInstrumentationModelCallStartEvent) => void;
+  readonly onLanguageModelCallEnd: (event: StepInstrumentationModelCallEndEvent) => void;
   readonly telemetry: TelemetryOptions | undefined;
 }
 
@@ -202,6 +213,7 @@ export interface StepInstrumentationRuntimeContextInput {
 
 export interface StepInstrumentation<TSession = HarnessSession> {
   readonly gatewayTraceContextHeaders?: () => Record<string, string> | undefined;
+  readonly suppressGatewayTranscripts?: boolean;
   readonly createHandleEvent: (input: {
     readonly handleEvent?: HandleEventFn;
     readonly isFrameworkTool?: (name: string) => boolean;
@@ -256,9 +268,11 @@ export interface KernelConfig {
     store: import("#execution/core/step-session.js").SessionStore,
   ) => Promise<StepResult>;
   readonly controlDelivery?: ControlDelivery;
+  readonly defaultSettings?: import("#execution/core/effective-agent-config.js").AgentSettings;
   readonly deferCallerSteeredClear?: boolean;
   readonly eagerToolExecution?: boolean;
   readonly handleEvent?: HandleEventFn;
+  readonly harness: import("#definitions/harness/stack.js").HarnessStack;
   readonly hostPorts?: import("#context/core-host.js").HostPorts;
   readonly instrumentation?: SessionInstrumentation;
   readonly setAttributes?: (attributes: Record<string, EveAttributeValue>) => Promise<void>;
@@ -266,5 +280,4 @@ export interface KernelConfig {
   readonly typedAnswers?: boolean;
   readonly resolveModel: (reference: RuntimeModelReference) => Promise<RuntimeModel>;
   readonly runtimeIdentity?: RuntimeIdentity;
-  readonly tools: HarnessToolMap;
 }

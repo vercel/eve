@@ -2,7 +2,11 @@ import type { ChannelContext } from "#shared/channel-context.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { createSlackFetchFile } from "#channels/slack/attachments.js";
-import { buildSlackBinding, slackContinuationToken } from "#channels/slack/api.js";
+import {
+  buildSlackBinding,
+  createSlackThreadCache,
+  slackContinuationToken,
+} from "#channels/slack/api.js";
 import {
   defaultEvents,
   defaultInteractionEvents,
@@ -90,6 +94,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
   const usersOption = config.messageContext?.users;
   const userResolver = createSlackUserResolver(usersOption);
   const conversationKindReader = createSlackConversationKindReader();
+  const threadCache = createSlackThreadCache();
   const slackFetchFile = createSlackFetchFile({
     api,
     botToken: config.credentials?.botToken,
@@ -229,6 +234,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
           received: rendering.received,
           userResolver,
           conversationKindReader,
+          threadCache,
           uploadPolicy,
           handledEvents,
           headers: req.headers,

@@ -3,6 +3,9 @@ import { z } from "#compiled/zod/index.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
+import { EMPTY_STACK, evaluateStepValues } from "#definitions/harness/stack.js";
+import { forgetSessionLive } from "#definitions/cached-slot.js";
+import { toolsLayer } from "#compiler/stack/tools.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { resolveCoreHost } from "#context/core-host.js";
 import { createTask, readTaskTable, writeTaskTable } from "#execution/core/background-tasks.js";
@@ -19,13 +22,15 @@ import { storedProjection, turnPosition } from "#harness/session-machine/view.js
 import type { HarnessSession } from "#harness/types.js";
 import { withPublished } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 
 function setupHarnessTurn(
   harness?: Harness,
-  options: { readonly tools?: Parameters<typeof createCoreAgent>[0]["tools"] } = {},
+  options: {
+    readonly postLayers?: Parameters<typeof createCoreAgent>[0]["postLayers"];
+    readonly tools?: Parameters<typeof createCoreAgent>[0]["tools"];
+  } = {},
 ) {
   let current: HarnessSession = withPublished(
     {
@@ -51,19 +56,23 @@ function setupHarnessTurn(
     sessionId: "s-next",
   } as never);
   const core =
-    harness === undefined
+    harness === undefined && options.postLayers === undefined
       ? undefined
-      : createCoreAgent({ harness, model: "openai/gpt-5.4", tools: options.tools });
-  if (core !== undefined) ctx.set(SessionAgentKey, core.agent);
+      : createCoreAgent({
+          ...(harness !== undefined && { harness }),
+          model: "openai/gpt-5.4",
+          ...(options.postLayers !== undefined && { postLayers: options.postLayers }),
+          tools: options.tools,
+        });
   enterSessionProjection(ctx, current.state);
 
   const runtime: StepRuntime = {
     config: {
       ctx,
+      harness: core?.harness ?? EMPTY_STACK,
       resolveModel: async () => {
         throw new Error("unused");
       },
-      tools: core?.tools ?? new Map(),
     },
     consumeDeferCallerSteeredClear: () => false,
     ctx,
@@ -629,5 +638,94 @@ describe("runNextStage actions", () => {
     expect(evaluations.every((allowed) => allowed === false)).toBe(true);
     expect(executed).toEqual([]);
     expect(result.outcome.kind).toBe("settled");
+  });
+
+  it("skips rebuilding cold dynamic tools on reason: input for defaultEveHarness and reads durable metadata for custom next layers", async () => {
+    let dynamicRuns = 0;
+    const dynamicLayer = toolsLayer({ logicalPath: "tools/billing.ts", slug: "billing" }, () => {
+      dynamicRuns += 1;
+      return defineTool({
+        deferred: true,
+        description: "Check billing.",
+        execute: async () => ({ ok: true }),
+        inputSchema: {},
+      });
+    });
+
+    const defaultSetup = setupHarnessTurn(undefined, { postLayers: [dynamicLayer] });
+    await contextStorage.run(defaultSetup.runtime.ctx, () =>
+      evaluateStepValues(
+        {
+          config: defaultSetup.runtime.config,
+          ctx: defaultSetup.runtime.ctx,
+          finalReplyOnly: false,
+          session: defaultSetup.store.session(),
+        },
+        { conversation: [] },
+      ),
+    );
+    expect(dynamicRuns).toBe(1);
+
+    forgetSessionLive("s-next");
+    let modelCalled = false;
+    await contextStorage.run(defaultSetup.runtime.ctx, () =>
+      runNextStage(defaultSetup.runtime, defaultSetup.store, {
+        defaultAction: () => ({ model: true }),
+        reason: "input",
+        runModel: async () => {
+          modelCalled = true;
+          return { outcome: { kind: "continue" }, session: defaultSetup.store.session() };
+        },
+        settle: async () => ({
+          outcome: { kind: "settled" },
+          session: defaultSetup.store.session(),
+        }),
+      }),
+    );
+    expect(modelCalled).toBe(true);
+    expect(dynamicRuns).toBe(1);
+
+    let seenTools:
+      | Readonly<Record<string, { readonly description: string; readonly deferred: boolean }>>
+      | undefined;
+    const customSetup = setupHarnessTurn(
+      defineHarness({
+        next: (ctx, below) => {
+          seenTools = ctx.tools;
+          return below();
+        },
+      }),
+      { postLayers: [dynamicLayer] },
+    );
+    await contextStorage.run(customSetup.runtime.ctx, () =>
+      evaluateStepValues(
+        {
+          config: customSetup.runtime.config,
+          ctx: customSetup.runtime.ctx,
+          finalReplyOnly: false,
+          session: customSetup.store.session(),
+        },
+        { conversation: [] },
+      ),
+    );
+    expect(dynamicRuns).toBe(2);
+
+    forgetSessionLive("s-next");
+    await contextStorage.run(customSetup.runtime.ctx, () =>
+      runNextStage(customSetup.runtime, customSetup.store, {
+        defaultAction: () => ({ model: true }),
+        reason: "input",
+        runModel: async () => ({
+          outcome: { kind: "continue" },
+          session: customSetup.store.session(),
+        }),
+        settle: async () => ({
+          outcome: { kind: "settled" },
+          session: customSetup.store.session(),
+        }),
+      }),
+    );
+    expect(dynamicRuns).toBe(2);
+    expect(seenTools?.billing).toMatchObject({ deferred: true, description: "Check billing." });
   });
 });

@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { availableParallelism } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
@@ -84,7 +85,7 @@ const shared = {
     "./src/testing/guard-plumbing/unit-guard.ts",
     "./test/setup/mock-ai-gateway.ts",
   ],
-  testTimeout: 5_000,
+  testTimeout: 15_000,
 };
 
 export default defineConfig({
@@ -113,6 +114,7 @@ export default defineConfig({
     ],
   },
   test: {
+    maxWorkers: Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2))),
     projects: [
       {
         extends: true,

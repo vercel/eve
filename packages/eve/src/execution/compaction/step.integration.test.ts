@@ -7,7 +7,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { forgetSessionLive, readDefinitionsState } from "#definitions/cached-slot.js";
-import { evaluateValues } from "#definitions/harness/stack.js";
+import { evaluateValues } from "#testing/definition-session.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import * as compaction from "#execution/compaction/strategies/default-engine.js";
@@ -833,29 +833,78 @@ describe("compaction summary call", () => {
     );
   });
 
-  it("keeps the history but counts the call when the model returns a blank summary", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
+  it("records the model the AI Gateway served on the summary run", async () => {
+    const events: SessionEvent[] = [];
     const model = new MockLanguageModelV4({
       doStream: async () =>
         streamOf([
           { type: "stream-start", warnings: [] },
+          { id: "summary", type: "text-start" },
+          { delta: "Alice asked for the quarterly report.", id: "summary", type: "text-delta" },
+          { id: "summary", type: "text-end" },
           {
-            finishReason: { raw: undefined, unified: "content-filter" },
+            finishReason: { raw: undefined, unified: "stop" },
+            providerMetadata: { gateway: { routing: { canonicalSlug: "openai/gpt-6.2-sol" } } },
             type: "finish",
             usage: {
               inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 120, total: 120 },
-              outputTokens: { reasoning: 0, text: 0, total: 0 },
+              outputTokens: { reasoning: 0, text: 8, total: 8 },
             },
           },
         ]),
     });
 
-    const result = await compactWith(model);
+    await compactWith(model, async (facts) => void events.push(...facts));
 
-    expect(result.session.history).toHaveLength(3);
-    expect(JSON.stringify(result.session.history)).not.toContain("context.compaction");
-    expect(sessionUsage(result.session)).toMatchObject({ inputTokens: 120 });
+    expect(events.find((event) => event.type === "model.settled")?.data).toMatchObject({
+      outcome: "completed",
+      responseModelId: "openai/gpt-6.2-sol",
+    });
   });
+
+  it.each([
+    { text: "", summary: "blank" },
+    { text: "Alice started preparing the", summary: "partial" },
+  ])(
+    "keeps the original history and counts usage for a filtered $summary summary",
+    async ({ text }) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const events: SessionEvent[] = [];
+      const model = new MockLanguageModelV4({
+        doStream: async () =>
+          streamOf([
+            { type: "stream-start", warnings: [] },
+            ...(text === ""
+              ? []
+              : ([
+                  { type: "text-start", id: "summary" },
+                  { type: "text-delta", id: "summary", delta: text },
+                  { type: "text-end", id: "summary" },
+                ] as const)),
+            {
+              finishReason: { raw: undefined, unified: "content-filter" },
+              type: "finish",
+              usage: {
+                inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 120, total: 120 },
+                outputTokens: { reasoning: 0, text: 5, total: 5 },
+              },
+            },
+          ]),
+      });
+
+      const result = await compactWith(model, async (facts) => void events.push(...facts));
+
+      expect(result.session.history).toEqual([
+        { content: "Please prepare the quarterly report.", kind: "user", role: "user" },
+        { content: "I started the report.", role: "assistant" },
+        { content: "Thanks, keep going.", kind: "user", role: "user" },
+      ]);
+      expect(events.filter(({ type }) => type === "context.settled")).toMatchObject([
+        { data: { kind: "compaction", outcome: "failed" } },
+      ]);
+      expect(sessionUsage(result.session)).toMatchObject({ inputTokens: 120 });
+    },
+  );
 });
 
 describe("announcements after a compaction during a turn", () => {

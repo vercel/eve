@@ -29,7 +29,7 @@ export function createRuntime(options: RuntimeOptions): EveRuntime {
       ...coreHost(),
       stepLifecycle: lifecycle.port,
     },
-    toCoreAgent: toServerCoreAgentInput,
+    toCoreAgent: (agent, name) => toServerCoreAgentInput(agent, name, lifecycle),
   });
   const innerBackend = getRuntimeBackend(base);
   backend = {

@@ -90,9 +90,12 @@ export function memoizeModuleNamespaceFactories(
             apply(target, thisArgument, argumentsList) {
               if (argumentsList.length > 0)
                 return Reflect.apply(target, thisArgument, argumentsList);
-              invocation ??= Promise.resolve().then(() =>
-                Reflect.apply(target, thisArgument, argumentsList),
-              );
+              invocation ??= Promise.resolve()
+                .then(() => Reflect.apply(target, thisArgument, argumentsList))
+                .catch((error) => {
+                  invocation = undefined;
+                  throw error;
+                });
               return invocation;
             },
           }),

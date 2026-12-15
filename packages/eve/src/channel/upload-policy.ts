@@ -1,6 +1,7 @@
 import type { MessageContent, MessageFilePart } from "#shared/message-content.js";
 
 import { getKnownByteLength } from "#attachments/data.js";
+import { mediaTypeEssence } from "#shared/attachments/media-metadata.js";
 
 import type { UploadPolicy, UploadPolicyConfig, UploadPolicyInput } from "#shared/upload-policy.js";
 export type { UploadPolicy, UploadPolicyConfig, UploadPolicyInput } from "#shared/upload-policy.js";
@@ -57,9 +58,10 @@ export function isMediaTypeAllowed(mediaType: string, policy: UploadPolicy): boo
     return true;
   }
 
-  const normalized = mediaType.toLowerCase();
+  const normalized = mediaTypeEssence(mediaType);
+  if (normalized === "") return false;
   for (const pattern of policy.allowedMediaTypes) {
-    const normalizedPattern = pattern.toLowerCase();
+    const normalizedPattern = mediaTypeEssence(pattern);
     if (normalizedPattern === normalized) {
       return true;
     }
