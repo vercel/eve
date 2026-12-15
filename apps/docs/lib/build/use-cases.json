@@ -266,7 +266,7 @@
           "slug": "telegram",
           "label": "Telegram",
           "integration": "telegram",
-          "why": "For communities and products with a global audience, a Telegram bot is a support desk customers reach from any device. The agent answers every private chat, and in groups it replies only when someone mentions the bot, uses a command, or replies to it.",
+          "why": "For communities and products with a global audience, a Telegram bot is a support desk customers reach from any device. The agent answers private chats only, so verified order context stays isolated to each customer.",
           "alternatives": [],
           "platform": "telegram",
           "template": {

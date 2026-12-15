@@ -75,6 +75,11 @@ describe("build pages", () => {
       expect(page?.steps.map(({ title }) => title)).not.toContainEqual(
         expect.stringMatching(/^Add the /),
       );
+      const deployStep = page?.steps.find((step) => step.title === "Deploy");
+      const deployEnv = new URL(page!.deployUrl!).searchParams.get("env") ?? "";
+      for (const name of deployEnv.split(",").filter(Boolean)) {
+        expect(deployStep?.markdown).toContain(`\`${name}\``);
+      }
     }
   });
 

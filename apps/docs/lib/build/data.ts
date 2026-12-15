@@ -295,6 +295,16 @@ const localConnectProvisioning = (
   ].join("\n");
 };
 
+const extraDeployEnvVars = (deployUrl: string | undefined, markdown: string): string[] => {
+  if (!deployUrl) return [];
+  const env = new URL(deployUrl).searchParams.get("env");
+  if (!env) return [];
+  return env
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => name.length > 0 && !markdown.includes(`\`${name}\``));
+};
+
 const templateOf = ({ name, path }: UseCaseData["template"]): BuildTemplate => ({
   name,
   path,
@@ -390,7 +400,16 @@ export const buildPages: BuildPage[] = useCasesSchema
         step !== undefined && "fromIntegration" in step;
       const steps = useCase.steps.flatMap((step, index, all): BuildStep[] => {
         if (!isSetup(step)) {
-          return [{ title: fill(step.title), markdown: fill(step.markdown) }];
+          const title = fill(step.title);
+          let markdown = fill(step.markdown);
+          if (title === "Deploy") {
+            const extra = extraDeployEnvVars(deployUrl, markdown);
+            if (extra.length > 0) {
+              const list = extra.map((name) => `\`${name}\``).join(", ");
+              markdown = `${markdown}\n\nAlso set ${list} in your project's environment variables so the deployed app is protected in production.`;
+            }
+          }
+          return [{ title, markdown }];
         }
         if (isSetup(all[index - 1])) {
           return [];
