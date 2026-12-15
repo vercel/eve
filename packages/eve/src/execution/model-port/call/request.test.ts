@@ -2,6 +2,8 @@ import { asSchema, jsonSchema } from "ai";
 import type { ModelMessage, SystemModelMessage, ToolSet } from "ai";
 import { describe, expect, it } from "vitest";
 import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
+import { toModelSchema } from "#tools/schema.js";
+import { taskWaitTool } from "#tools/provided/task-wait.js";
 
 import {
   CONTINUATION_MESSAGE,
@@ -23,11 +25,7 @@ const direct = (ttl: "5m" | "1h") =>
 const waitTool: ToolSet = {
   [TASK_WAIT_TOOL_NAME]: {
     description: "wait",
-    inputSchema: jsonSchema({
-      type: "object",
-      properties: { timeoutSeconds: { type: "integer", minimum: 1, description: "old" } },
-      additionalProperties: false,
-    }),
+    inputSchema: toModelSchema(taskWaitTool.inputSchema, "input"),
   },
 };
 const target = (
@@ -39,8 +37,14 @@ const waitSchema = async (tools: ToolSet) => {
   if (wait === undefined) throw new Error("no wait tool");
   return await asSchema(wait.inputSchema).jsonSchema;
 };
-const validated = async (tools: ToolSet) =>
-  asSchema(tools[TASK_WAIT_TOOL_NAME]!.inputSchema).validate;
+const validated = async (tools: ToolSet) => {
+  const validate = asSchema(tools[TASK_WAIT_TOOL_NAME]!.inputSchema).validate;
+  if (validate === undefined) throw new Error("no validate");
+  return async (value: unknown): Promise<{ success: boolean; value?: unknown }> => {
+    const result = await validate(value);
+    return result.success ? { success: true, value: result.value } : { success: false };
+  };
+};
 
 const marker = (ttl: "5m" | "1h") => ({
   anthropic: { cacheControl: { type: "ephemeral", ...(ttl === "1h" && { ttl }) } },
@@ -76,7 +80,7 @@ describe("cache-aware waits", () => {
     for (const profile of [gatewayAuto, direct("5m"), direct("1h")]) {
       const budget = profile.anthropicCache?.ttl === "1h" ? 3000 : 240;
       const tools = withCacheAwareWait(target(profile), autoCaching, waitTool);
-      const validate = (await validated(tools)) as (v: unknown) => Promise<unknown> | unknown;
+      const validate = await validated(tools);
       expect(await validate({ timeoutSeconds: 540 })).toEqual({
         success: true,
         value: { timeoutSeconds: Math.min(540, budget) },
@@ -111,9 +115,7 @@ describe("cache-aware waits", () => {
         ),
       },
     };
-    const validate = (await validated(
-      withCacheAwareWait(target(gatewayAuto), autoCaching, own),
-    )) as (v: unknown) => Promise<{ success: boolean; value?: unknown }>;
+    const validate = await validated(withCacheAwareWait(target(gatewayAuto), autoCaching, own));
     expect(await validate({ timeoutSeconds: 540 })).toEqual({
       success: true,
       value: { timeoutSeconds: 240 },
@@ -121,10 +123,27 @@ describe("cache-aware waits", () => {
     expect((await validate({ timeoutSeconds: "soon" })).success).toBe(false);
   });
   it("caps a direct Anthropic cache whatever the Gateway options say", async () => {
-    const validate = (await validated(
-      withCacheAwareWait(target(direct("1h")), undefined, waitTool),
-    )) as (v: unknown) => Promise<{ value: unknown }>;
+    const validate = await validated(withCacheAwareWait(target(direct("1h")), undefined, waitTool));
     expect((await validate({ timeoutSeconds: 9999 })).value).toEqual({ timeoutSeconds: 3000 });
+    expect((await validate({ timeoutSeconds: 2000 })).value).toEqual({ timeoutSeconds: 2000 });
+    expect((await validate({})).value).toEqual({ timeoutSeconds: 1800 });
+  });
+  it("rejects what the wait schema rejects instead of capping it into a valid wait", async () => {
+    for (const profile of [gatewayAuto, direct("1h")]) {
+      const validate = await validated(withCacheAwareWait(target(profile), autoCaching, waitTool));
+      for (const bad of [
+        [],
+        null,
+        undefined,
+        "soon",
+        { timeoutSeconds: 240.5 },
+        { timeoutSeconds: 0 },
+        { timeoutSeconds: "9" },
+        { extra: 1 },
+      ]) {
+        expect(await validate(bad), JSON.stringify(bad)).toEqual({ success: false });
+      }
+    }
   });
 });
 
