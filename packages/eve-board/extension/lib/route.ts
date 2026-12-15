@@ -1,5 +1,8 @@
+/** The path under which a deployment serves its board routes. */
 export const DEFAULT_BOARD_ROUTE_BASE = "/eve/v1/board";
+/** The path the board calls to wake a deployment. */
 export const BOARD_WAKE_ROUTE = `${DEFAULT_BOARD_ROUTE_BASE}/wake`;
+/** The earlier wake path, still accepted. */
 export const LEGACY_BOARD_WAKE_ROUTE = "/board/wake";
 
 const INVALID_ROUTE_CHARS = /[\s?#:*[\]]/u;

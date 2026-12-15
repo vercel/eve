@@ -33,6 +33,7 @@ export {
   DEFAULT_WATCH_CHANNEL,
   LEGACY_BOARD_WAKE_ROUTE,
 };
+/** The most watches one agent may hold at a time. */
 export const MAX_WATCHES = 64;
 
 const WATCH_LABEL = "eve-watch";
@@ -42,16 +43,19 @@ const LOCK_CLIENT_ID = "eve-watch-lock";
 const LOCK_LEASE_SECONDS = 30;
 const LOCK_WAIT_MS = 30_000;
 
+/** A channel of tasks that a claiming watch takes from, and optionally the task owners it takes them from. */
 export interface BoardQueue {
   readonly channel: string;
   readonly label?: Readonly<Record<string, string>>;
   readonly from?: readonly string[];
 }
 
+/** What an agent does when a watch fires: join the conversation, or claim a task from a queue. */
 export type BoardWatchAction =
   | { readonly type: "converse" }
   | { readonly type: "claim"; readonly queue: BoardQueue };
 
+/** A watch as listed to an agent: its id, the filter it matches and, when asked for, its action and instructions. */
 export interface BoardWatch {
   readonly id: string;
   readonly tail: string;
@@ -60,6 +64,7 @@ export interface BoardWatch {
   readonly problem?: string;
 }
 
+/** A watch's stored instruction record, read back from the watch channel. */
 export interface BoardWatchRecord {
   readonly id: string;
   readonly owner?: string;
@@ -69,15 +74,18 @@ export interface BoardWatchRecord {
   readonly message: BoardMessage;
 }
 
+/** Thrown when a watch's instruction record is missing, duplicated, retired, malformed or not this agent's. */
 export class BoardWatchConfigError extends Error {
   override readonly name = "BoardWatchConfigError";
 }
 
+/** Derives a stable watch id from a session id and a tool call id. */
 export function watchIdOf(sessionId: string, callId: string): string {
   const digest = createHash("sha256").update(`${sessionId}:${callId}`).digest();
   return `w-${digest.readBigUInt64BE().toString(36).padStart(6, "0").slice(0, 6)}`;
 }
 
+/** Which messages a watch matches: a channel or subtree, plus optional labels, author and text. */
 export interface BoardWatchFilter {
   readonly channel: string;
   readonly label?: readonly string[];
@@ -87,6 +95,7 @@ export interface BoardWatchFilter {
 
 const quoted = (value: string) => `"${value.replace(/["\\]/gu, "\\$&")}"`;
 
+/** Writes a watch filter as the tail string the board stores with the registration. */
 export function tailOf({ channel, label = [], by, text }: BoardWatchFilter): string {
   return [
     channel,
@@ -102,6 +111,7 @@ function selectorOf(channel: string) {
     : { path: channel, subtree: false };
 }
 
+/** Whether a channel selector (`*`, a channel, or a subtree ending in `/`) covers another selector. */
 export function coversChannel(pattern: string, channel: string): boolean {
   if (pattern === "*") return true;
   const outer = selectorOf(pattern);
@@ -122,8 +132,10 @@ function assertChannelSelector(channel: string): void {
   }
 }
 
+/** The shape of a watch id: `w-` then 1 to 62 lowercase letters, digits or hyphens. */
 export const WATCH_ID_PATTERN = /^w-[a-z0-9][a-z0-9-]{0,61}$/u;
 
+/** Throws unless the id matches `WATCH_ID_PATTERN`. */
 export function assertWatchId(id: string): void {
   if (!WATCH_ID_PATTERN.test(id)) {
     throw new Error(`"${id}" isn't a board watch ID: watch IDs look like "w-7k3p2q".`);
@@ -141,11 +153,13 @@ function modelCan(can: BoardCan | undefined, watchChannel: string): BoardCan {
   return grants;
 }
 
+/** The settings that decide which board clients a host builds. */
 export type BoardClientConfig = Pick<
   BoardSettings,
   "can" | "id" | "name" | "profile" | "team" | "url" | "watchChannel"
 > & { readonly ensure?: boolean };
 
+/** Builds the board client and the watch channel name from the host's settings. */
 export function boardClients(settings: BoardClientConfig) {
   const watchChannel = settings.watchChannel ?? DEFAULT_WATCH_CHANNEL;
   return {
@@ -155,6 +169,7 @@ export function boardClients(settings: BoardClientConfig) {
   };
 }
 
+/** Throws unless the agent may read the channel, the channel is valid and it doesn't overlap the watch channel; a claim action also passes `checkQueueScope`. */
 export function checkWatchScope(input: {
   readonly channel: string;
   readonly action: BoardWatchAction;
@@ -174,6 +189,7 @@ export function checkWatchScope(input: {
   if (input.action.type === "claim") checkQueueScope(input.action.queue, input);
 }
 
+/** Throws unless the queue's channel is valid, outside the watch channel and one the agent may claim from, and each task owner is a principal id. */
 export function checkQueueScope(
   queue: BoardQueue,
   input: { readonly can?: BoardCan; readonly watchChannel: string },
@@ -196,6 +212,7 @@ export function checkQueueScope(
 
 const HEADER = /\n*```eve-watch\n([^\n]*)\n```\s*$/u;
 
+/** Writes a watch's instructions and its `eve-watch` header (action, id and owner) as one message. */
 export function watchRecordText(
   id: string,
   action: BoardWatchAction,
@@ -253,6 +270,7 @@ function recordMessages(
   return labeledRoots(client, watchChannel, `${WATCH_LABEL}=${id}`, 2);
 }
 
+/** Reads a watch's instruction record, and throws unless exactly one exists, this agent wrote it and, when given, it names the owner. */
 export async function findWatchRecord(input: {
   readonly client: BoardClient;
   readonly watchChannel: string;
@@ -292,6 +310,7 @@ export async function findWatchRecord(input: {
   };
 }
 
+/** Works out where the board should wake this deployment: by path and branch, or by a URL from the Vercel environment. */
 export function registrationWhere(
   discovery: Pick<BoardDiscovery, "wake_by_path">,
   routeBase = DEFAULT_BOARD_ROUTE_BASE,
@@ -328,6 +347,7 @@ function whereOf(where: BoardWatchWhere): Omit<BoardRegistrationInput, "watch"> 
     : { branch: where.branch ?? null, path: where.path, url: null };
 }
 
+/** Finds the board registration this agent already holds, if any. */
 export async function heldRegistration(
   client: BoardClient,
 ): Promise<BoardRegistration | undefined> {
@@ -517,6 +537,7 @@ function watchContent(
   return text;
 }
 
+/** What `createWatch` and `updateWatch` need to write a watch. */
 export interface BoardWatchWriteInput {
   readonly boardKey?: string;
   readonly client: BoardClient;
@@ -532,6 +553,7 @@ export interface BoardWatchWriteInput {
   readonly owner?: string;
 }
 
+/** Registers a new watch and writes its instruction record. */
 export async function createWatch(input: BoardWatchWriteInput): Promise<BoardWatch> {
   const { action, client, id, tail } = input;
   assertWatchId(id);
@@ -574,6 +596,7 @@ export async function createWatch(input: BoardWatchWriteInput): Promise<BoardWat
   return { action, id, instructions: input.instructions, tail };
 }
 
+/** Changes an existing watch's filter, action and instructions. */
 export async function updateWatch(input: BoardWatchWriteInput): Promise<BoardWatch> {
   const { action, client, id, tail } = input;
   assertWatchId(id);
@@ -646,6 +669,7 @@ function tooManyWatches(): Error {
   );
 }
 
+/** Lists the agent's watches, with their actions and instructions when `details` is set. */
 export async function listWatches(input: {
   readonly client: BoardClient;
   readonly watchChannel: string;
@@ -688,6 +712,7 @@ export async function listWatches(input: {
   return listed.filter((watch): watch is BoardWatch => watch !== undefined);
 }
 
+/** Removes a watch from the registration and retires its instruction record. */
 export async function removeWatch(input: {
   readonly boardKey?: string;
   readonly client: BoardClient;

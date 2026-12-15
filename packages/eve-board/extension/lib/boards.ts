@@ -14,6 +14,7 @@ import {
 import { normalizeBoardRouteBase } from "./route.ts";
 
 export const DEFAULT_BOARD_KEY = "default";
+/** The channel where watch instructions are kept unless a host names another. */
 export const DEFAULT_WATCH_CHANNEL = "eve-config/watches";
 
 const DISCOVERY_TTL_MS = 60_000;
