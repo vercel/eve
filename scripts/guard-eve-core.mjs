@@ -191,7 +191,6 @@ const optionalBuiltinsFound = new Set();
 const SRC_PREFIX = `${SRC}${path.sep}`;
 
 const EXCLUDED_CORE_FILES = new Set([
-  "approval/agent.ts",
   "execution/compaction/strategies/reference.ts",
   "execution/model-port/builtin-provider-tools.ts",
   "execution/model-port/call/credential.ts",

@@ -28,7 +28,9 @@ import type {
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { WebSearchSelection } from "#shared/web-search.js";
+import type { ApprovedCall, ToolContext } from "#tools/definition.js";
 
 export interface TelemetryHost {
   recordErrorOnActiveSpan(message: string, fields?: Readonly<Record<string, unknown>>): void;
@@ -85,6 +87,20 @@ export interface ModelCredentialsPort {
   prepareModelSignIn(error: ScopedAuthorizationRequiredError): Promise<AuthorizationSignal>;
 }
 
+export interface ToolAuthHandle {
+  readonly approval?: ApprovedCall;
+  readonly getToken: ToolContext["getToken"];
+  readonly requireAuth: ToolContext["requireAuth"];
+  readonly run?: (execute: () => unknown) => Promise<unknown> | AsyncIterable<unknown>;
+}
+
+export interface AuthorizationCallbacksResult {
+  readonly cleanup?: () => void;
+  readonly session: HarnessSession;
+  readonly signInCompletions?: SignInCompletions;
+  readonly stepInput: HarnessStepInput | undefined;
+}
+
 export interface AuthorizationPort {
   settleEndingSignIns(
     ctx: ContextReader,
@@ -96,6 +112,15 @@ export interface AuthorizationPort {
     readonly responder: ApprovalResponse["principal"];
     readonly scope: string;
   }): ApprovalResponseAuth;
+  consumeCallbacks?(input: {
+    readonly ctx: ContextContainer;
+    readonly input: HarnessStepInput | undefined;
+    readonly session: HarnessSession;
+  }): AuthorizationCallbacksResult;
+  createToolAuth?(input: {
+    readonly responder?: SessionAuthContext;
+    readonly scope: string;
+  }): ToolAuthHandle;
   handleAuthorizationError(error: unknown): Promise<AuthorizationSignal>;
   stepSignInWaiter(ctx: ContextReader, sessionId: string): SignInWaiter | undefined;
 }

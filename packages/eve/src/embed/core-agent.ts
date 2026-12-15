@@ -3,6 +3,7 @@ import { defaultToolsExcluding, resolveSubagentTools } from "#embed/default-tool
 import { defaultEveHarness } from "#execution/core/default-harness.js";
 
 export {
+  approvalsLayer,
   bindCoreAgentStepLifecycle,
   composeModelResolver,
   CORE_SUBAGENT_TOOL_NAME,

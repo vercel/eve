@@ -895,6 +895,16 @@ export async function runCoreStepWithSubsystems(
       }
 
       const wasEnded = beforeView.session.status === "ended";
+      const authStep = hostPorts.authorization?.consumeCallbacks?.({
+        ctx,
+        input: effectiveInput,
+        session,
+      });
+      if (authStep !== undefined) {
+        session = authStep.session;
+        effectiveInput = authStep.stepInput;
+        currentHistory = session.history;
+      }
       if (stepLifecycle?.openStep !== undefined) {
         lifecycleScope = await stepLifecycle.openStep({
           abortSignal: effectiveAbortSignal,
@@ -911,10 +921,9 @@ export async function runCoreStepWithSubsystems(
         currentHistory = session.history;
       }
 
+      const signInCompletions = lifecycleScope?.signInCompletions ?? authStep?.signInCompletions;
       const activeKernelConfig: KernelConfig =
-        lifecycleScope?.signInCompletions === undefined
-          ? kernelConfig
-          : { ...kernelConfig, signInCompletions: lifecycleScope.signInCompletions };
+        signInCompletions === undefined ? kernelConfig : { ...kernelConfig, signInCompletions };
       const activeStep = createBareKernel(activeKernelConfig);
 
       const runBody = async (): Promise<void> => {
@@ -1125,6 +1134,7 @@ export async function runCoreStepWithSubsystems(
       let idleWakeAt: number | undefined;
       try {
         await runBody();
+        authStep?.cleanup?.();
         if (
           lifecycleScope !== undefined &&
           !wasEnded &&

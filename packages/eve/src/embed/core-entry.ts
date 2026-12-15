@@ -14,6 +14,7 @@ export { defaultToolsHarness } from "#embed/default-tools.js";
 export {
   createCoreSession,
   memory,
+  type CoreSessionDeliverOptions,
   type CoreSessionHandle,
   type CoreSessionOptions,
   type CoreSessionReader,

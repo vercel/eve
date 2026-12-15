@@ -1,5 +1,7 @@
 import type { LanguageModel } from "ai";
 
+import { withAgentApprovalOnEntries } from "#approval/agent.js";
+import type { ApprovalPolicy } from "#approval/definition.js";
 import type { HostPorts, StepLifecyclePort } from "#context/core-host.js";
 import { DynamicSubagentAgentConfigKey, type AgentIdentity } from "#context/keys.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
@@ -21,6 +23,7 @@ import {
   type CoreStepResult,
 } from "#execution/core/model-call-batching.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { pendingApprovalsNote } from "#harness/hitl/approval-prompt.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { HarnessSession, HarnessToolMap, KernelConfig } from "#harness/types.js";
 import type {
@@ -79,6 +82,43 @@ export function composeModelResolver(
   };
 }
 
+export const approvalsLayer: HarnessLayer = {
+  id: "eve.approvals",
+  label: "pending approval notes",
+  resolveSystem: async (run, below) => {
+    const existing = await below();
+    const view = run.where.call === undefined ? undefined : run.where.step?.view?.();
+    const note = view === undefined ? undefined : pendingApprovalsNote(view);
+    return note === undefined
+      ? existing
+      : [
+          ...existing,
+          section("eve.approvals", note, { order: SECTION_ORDER.approvals, part: "own" }),
+        ];
+  },
+};
+
+function coreAgentApprovalLayer(approval: ApprovalPolicy): HarnessLayer {
+  return {
+    id: "eve.agent-approval",
+    label: "agent approval",
+    resolveTools: async (_run, below) => {
+      const lower = await below();
+      const raw = new Map(
+        Array.from(lower.entries, ([toolName, entry]) => [toolName, entry.definition] as const),
+      );
+      const wrapped = withAgentApprovalOnEntries(raw, approval);
+      const entries = new Map(
+        Array.from(lower.entries, ([toolName, entry]) => [
+          toolName,
+          { ...entry, definition: wrapped.get(toolName) ?? entry.definition },
+        ]),
+      );
+      return { ...lower, agentApproval: approval, entries };
+    },
+  };
+}
+
 export interface CoreSubagentDefinition extends CoreAgentInput {
   readonly description: string;
 }
@@ -87,6 +127,7 @@ export interface CoreAgentInput {
   readonly id?: string;
   readonly name?: string;
   readonly nodeId?: string;
+  readonly approval?: ApprovalPolicy;
   readonly model?: string | LanguageModel;
   readonly modelContextWindowTokens?: number;
   readonly defaultTools?: boolean;
@@ -203,6 +244,7 @@ export function assembleCoreAgent(
   );
 
   const baseLayers: HarnessLayer[] = [
+    approvalsLayer,
     {
       id: "eve.tools",
       label: "agent tools",
@@ -252,6 +294,7 @@ export function assembleCoreAgent(
     activeStages: userHarness.activeStages,
     layers: [
       ...(!userHarness.naked && input.catalogLayer !== undefined ? [input.catalogLayer] : []),
+      ...(input.approval === undefined ? [] : [coreAgentApprovalLayer(input.approval)]),
       ...(input.preLayers ?? []),
       ...userHarness.layers,
       ...baseLayers,

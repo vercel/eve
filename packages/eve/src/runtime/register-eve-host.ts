@@ -5,12 +5,6 @@ import {
   stageToolResultMedia,
 } from "#execution/attachments/staging.js";
 import { registerCoreHost } from "#context/core-host.js";
-import { settleEndingSignIns, stepSignInWaiter } from "#execution/hitl/sign-in-callbacks.js";
-import { credentialedModel } from "#execution/model-port/call/credential.js";
-import {
-  credentialFailureMessage,
-  prepareModelSignIn,
-} from "#execution/model-port/call/credential-failure.js";
 import {
   resolveWebSearchBackend,
   resolveWebSearchProviderTool,
@@ -21,10 +15,9 @@ import { SANDBOX_RULES } from "#execution/model-port/semantic-errors/rules/sandb
 import { WORKFLOW_RULES } from "#execution/model-port/semantic-errors/rules/workflow.js";
 import { bindSandboxAbortSignal } from "#sandbox/runtime/abort-bound-session.js";
 import { forwardSessionFastPaths } from "#sandbox/runtime/internal-shell.js";
-import { buildApprovalResponseAuth } from "#execution/tool-auth.js";
-import { handleAuthorizationError } from "#connections/runtime/scoped-authorization.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { registerStreamContractChecker } from "#protocol/session-events/checker.js";
+import { createEveAuthPorts } from "#runtime/auth-ports.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { eveLoggingTelemetrySink } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
 import { withPromptCacheAnnouncement } from "#runtime/agent/cache-aware-waits.js";
@@ -52,17 +45,7 @@ export function ensureEveCoreHostRegistered(): void {
       stageHistoryAttachments,
       stageToolResultMedia,
     },
-    authorization: {
-      settleEndingSignIns,
-      buildApprovalResponseAuth,
-      handleAuthorizationError,
-      stepSignInWaiter,
-    },
-    modelCredentials: {
-      credentialedModel: (resolved) => credentialedModel(resolved as never),
-      credentialFailureMessage,
-      prepareModelSignIn,
-    },
+    ...createEveAuthPorts(),
     onAttempt: withPromptCacheAnnouncement,
     telemetry: {
       ...eveLoggingTelemetrySink,
