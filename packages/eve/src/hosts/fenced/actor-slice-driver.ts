@@ -58,6 +58,9 @@ export function createActorSliceDriver(
           continuations: config.continuations,
           control: plan.control,
           externalUsage: config.externalUsage,
+          ...(config.refreshPromptCache !== undefined && {
+            refreshPromptCache: config.refreshPromptCache,
+          }),
           hostPorts: config.hostPorts,
           input: fromPendingDelivery(drive.taken),
           maxSteps: config.maxStepsPerSlice ?? DEFAULT_MAX_STEPS_PER_SLICE,

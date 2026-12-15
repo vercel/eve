@@ -58,18 +58,22 @@ called model. eve rejects `promptCache` on other
 Gateway models; use `providerOptions.gateway.caching` instead.
 
 Set `modelOptions.promptCache.experimentalCacheAwareWaits: true` to keep an
-Anthropic model's cache warm during long task waits. eve caps the `timeoutSeconds`
-of the task wait tool at 240 seconds for a `5m` cache or 3000 seconds for a `1h`
-cache. It applies the cap after the call passes the tool's own input check, so a
-longer timeout is recorded and run as the cap, and a missing timeout is recorded as
-the default of 1800 seconds or the cap, whichever is smaller (240 for `5m`, 1800
-for `1h`). A call that fails the input check is not changed. The wait then ends early, the task keeps
-running, and the model wakes with a cache read and can wait again. The cap applies
-only when prompt caching is on for the request, either `"auto"` Gateway caching
-or an eve-managed Anthropic cache. Each wake costs a model call, so compare total
-cost and latency through completion, not just the cache hit rate. This option does
-not change timers beyond the cap, force a refresh, or guarantee a hit. Omit it to
-opt out.
+Anthropic model's prompt cache warm during long active waits. eve tracks the
+active model's cache state (model, provider, reasoning, TTL, and cached prefix)
+in session state and silently refreshes that prefix with a 1-token keepalive
+request before expiry—after 240 seconds for a `5m` cache or 3000 seconds for a
+`1h` cache—while a turn is paused on active work (including `eve__task_wait`,
+`sleep`, implicit task holds after a reply, blocking workflow tools, and
+durable continuations), up to 12 refreshes per wait. Wait tool inputs and
+timers are unchanged, and no messages or stream events are added to the
+conversation. Before each refresh, eve re-evaluates the session's current model
+state; if the model, reasoning effort, or caching options changed mid-session,
+or caching is off (neither `"auto"` Gateway caching nor an eve-managed
+Anthropic cache), eve clears the cached state and skips the refresh. Unbounded
+human-input waits and idle sessions between turns are not refreshed. Each
+keepalive counts against session usage and costs a cache-read request, so
+compare total cost and latency through completion against the default behavior.
+Omit this option to opt out.
 
 ## Compaction
 

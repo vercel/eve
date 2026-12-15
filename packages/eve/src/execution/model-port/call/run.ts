@@ -115,6 +115,7 @@ import { CALL_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextRunId } from "#protocol/session-projection.js";
+import type { PromptCacheState } from "#kernel/session-state.js";
 
 import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
@@ -153,12 +154,12 @@ import {
   withGatewayTraceContext,
 } from "./model.js";
 import {
+  cacheAwareWaitTtl,
   modelInstructions,
   prepareStepRequest,
   stepProviderOptions,
   stripDisabledProviderToolOptions,
   type RequestMessages,
-  withCacheAwareWait,
   withTrailingUserNote,
 } from "./request.js";
 import { answerSkippedToolCalls, extractToolResultCallIds, withCallResults } from "./response.js";
@@ -296,6 +297,7 @@ export interface ModelResponse {
   readonly endsTurnTools: EndsTurnTools;
   readonly modelId: string;
   readonly profile: ModelProfile;
+  readonly promptCache?: PromptCacheState;
   readonly promptMessages: readonly HarnessModelMessage[];
   readonly requestEnvelopeTokens?: number;
   readonly result: HarnessStepResult;
@@ -409,6 +411,7 @@ export async function runModelStep(
   };
   let activeRenew: CredentialedModel["renew"] = renewCredential;
   let succeededModel: AttemptModelTarget = baseTarget;
+  let succeededPromptCache: PromptCacheState | undefined;
   let succeededSnapshot: NextStageSnapshot | undefined;
   let succeededCatalog: StepCatalog = catalog;
 
@@ -890,6 +893,7 @@ export async function runModelStep(
       endsTurnTools: endsTurnTools(succeededCatalog, runtime.endsTurn),
       modelId: succeededModel.reference.id,
       profile: succeededModel.profile,
+      ...(succeededPromptCache !== undefined && { promptCache: succeededPromptCache }),
       promptMessages: request.history,
       requestEnvelopeTokens,
       result,
@@ -1062,11 +1066,8 @@ export async function runModelStep(
         removed,
       );
     }
-    effectiveTools = withCacheAwareWait(
-      active,
-      stepProviderOptions(active.profile, effectiveProviderOptions),
-      effectiveTools,
-    );
+    const attemptStepOptions = stepProviderOptions(active.profile, effectiveProviderOptions);
+    const attemptCacheTtl = cacheAwareWaitTtl(active, attemptStepOptions);
     if (shapeRequest) {
       if (active.profile.anthropicCache) {
         effectiveTools = applyLastToolCacheBreakpoint(
@@ -1111,6 +1112,12 @@ export async function runModelStep(
         : buildGatewayAttributionHeaders(active.profile, runtime.config.runtimeIdentity);
     const auth = runtime.ctx.get(AuthKey) ?? null;
     const session = store.session();
+    const stepReasoning =
+      runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
+      active.reference.reasoning ??
+      agentSettings(runtime).reasoning;
+    const attemptReasoning = effectiveReasoning ?? stepReasoning;
+    const attemptStartedAtMs = runtime.config.now?.() ?? Date.now();
     let modelCallId: string | undefined;
     try {
       const streamResult = streamModelAttempt(
@@ -1158,10 +1165,7 @@ export async function runModelStep(
               providerOptions: effectiveProviderOptions,
               session,
             }),
-          reasoning:
-            runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
-            active.reference.reasoning ??
-            agentSettings(runtime).reasoning,
+          reasoning: stepReasoning,
           runtimeContext,
           telemetry: attemptInstrumentation?.telemetry,
           tools: effectiveTools,
@@ -1318,6 +1322,18 @@ export async function runModelStep(
           stepResult,
         });
         succeededModel = active;
+        succeededPromptCache =
+          attemptCacheTtl === undefined || request.history.length === 0
+            ? undefined
+            : {
+                cachedAtMs: attemptStartedAtMs,
+                modelId: active.reference.id,
+                prefixMessageCount: request.history.length,
+                provider: active.profile.provider,
+                ...(attemptReasoning !== undefined && { reasoning: attemptReasoning }),
+                refreshes: 0,
+                ttl: attemptCacheTtl,
+              };
         succeededCatalog = attemptCatalog;
         succeededSnapshot = {
           instructions: activeInitialInstructions,

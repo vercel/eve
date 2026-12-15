@@ -1,18 +1,15 @@
-import { asSchema, jsonSchema } from "ai";
-import type { ModelMessage, SystemModelMessage, ToolSet } from "ai";
+import type { ModelMessage, SystemModelMessage } from "ai";
 import { describe, expect, it } from "vitest";
-import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
-import { toModelSchema } from "#tools/schema.js";
-import { taskWaitTool } from "#tools/provided/task-wait.js";
 
 import {
   CONTINUATION_MESSAGE,
   createFrameworkUserMessage,
   TOOL_RESULT_BOUNDARY,
 } from "#harness/messages.js";
+import { promptCacheRefreshAfterMs } from "#kernel/session-state.js";
 import {
+  cacheAwareWaitTtl,
   modelInstructions,
-  withCacheAwareWait,
   withToolResultBoundary,
   withTrailingUserNote,
 } from "./request.js";
@@ -22,29 +19,10 @@ const gatewayAuto = { anthropicCache: undefined, gateway: true, provider: "anthr
 const direct = (ttl: "5m" | "1h") =>
   ({ anthropicCache: { ttl }, gateway: false, provider: "anthropic" }) as const;
 
-const waitTool: ToolSet = {
-  [TASK_WAIT_TOOL_NAME]: {
-    description: "wait",
-    inputSchema: toModelSchema(taskWaitTool.inputSchema, "input"),
-  },
-};
 const target = (
-  profile: Parameters<typeof withCacheAwareWait>[0]["profile"],
+  profile: Parameters<typeof cacheAwareWaitTtl>[0]["profile"],
   enabled: boolean | undefined = true,
 ) => ({ profile, reference: { promptCache: { experimentalCacheAwareWaits: enabled } } });
-const waitSchema = async (tools: ToolSet) => {
-  const wait = tools[TASK_WAIT_TOOL_NAME];
-  if (wait === undefined) throw new Error("no wait tool");
-  return await asSchema(wait.inputSchema).jsonSchema;
-};
-const validated = async (tools: ToolSet) => {
-  const validate = asSchema(tools[TASK_WAIT_TOOL_NAME]!.inputSchema).validate;
-  if (validate === undefined) throw new Error("no validate");
-  return async (value: unknown): Promise<{ success: boolean; value?: unknown }> => {
-    const result = await validate(value);
-    return result.success ? { success: true, value: result.value } : { success: false };
-  };
-};
 
 const marker = (ttl: "5m" | "1h") => ({
   anthropic: { cacheControl: { type: "ephemeral", ...(ttl === "1h" && { ttl }) } },
@@ -54,18 +32,18 @@ const marker = (ttl: "5m" | "1h") => ({
 const autoCaching = { gateway: { caching: "auto" } };
 
 describe("cache-aware waits", () => {
-  it("leaves the tools alone without a supported cache, the opt-in or a wait tool", () => {
-    for (const [t, options, tools] of [
-      [target(other), autoCaching, waitTool],
-      [{ profile: gatewayAuto, reference: {} }, autoCaching, waitTool],
-      [target(gatewayAuto, false), autoCaching, waitTool],
-      [target({ ...gatewayAuto, provider: "vercel" }), autoCaching, waitTool],
-      [target(gatewayAuto), autoCaching, {}],
+  it("disables keepalive without a supported cache or the opt-in", () => {
+    for (const [t, options] of [
+      [target(other), autoCaching],
+      [{ profile: gatewayAuto, reference: {} }, autoCaching],
+      [target(gatewayAuto, false), autoCaching],
+      [target({ ...gatewayAuto, provider: "vercel" }), autoCaching],
     ] as const) {
-      expect(withCacheAwareWait(t, options, tools)).toBe(tools);
+      expect(cacheAwareWaitTtl(t, options)).toBeUndefined();
     }
   });
-  it("leaves a Gateway request alone unless the options sent ask for automatic caching", () => {
+
+  it("disables keepalive on Gateway unless automatic caching is active", () => {
     for (const options of [
       undefined,
       {},
@@ -73,77 +51,16 @@ describe("cache-aware waits", () => {
       { gateway: { caching: "none" } },
       { gateway: { caching: "other" } },
     ]) {
-      expect(withCacheAwareWait(target(gatewayAuto), options, waitTool)).toBe(waitTool);
+      expect(cacheAwareWaitTtl(target(gatewayAuto), options)).toBeUndefined();
     }
   });
-  it("caps the wait at the cache budget and keeps the rest of the schema", async () => {
-    for (const profile of [gatewayAuto, direct("5m"), direct("1h")]) {
-      const budget = profile.anthropicCache?.ttl === "1h" ? 3000 : 240;
-      const tools = withCacheAwareWait(target(profile), autoCaching, waitTool);
-      const validate = await validated(tools);
-      expect(await validate({ timeoutSeconds: 540 })).toEqual({
-        success: true,
-        value: { timeoutSeconds: Math.min(540, budget) },
-      });
-      expect(await validate({ timeoutSeconds: 60 })).toEqual({
-        success: true,
-        value: { timeoutSeconds: 60 },
-      });
-      expect(await validate({})).toEqual({
-        success: true,
-        value: { timeoutSeconds: Math.min(1800, budget) },
-      });
-      expect(await waitSchema(tools)).toMatchObject({
-        additionalProperties: false,
-        properties: { timeoutSeconds: { minimum: 1, type: "integer" } },
-        type: "object",
-      });
-    }
-  });
-  it("passes the capped input through the tool's own validation", async () => {
-    const own: ToolSet = {
-      [TASK_WAIT_TOOL_NAME]: {
-        description: "wait",
-        inputSchema: jsonSchema(
-          { type: "object" },
-          {
-            validate: (v) =>
-              typeof (v as { timeoutSeconds?: unknown }).timeoutSeconds === "number"
-                ? { success: true, value: v as never }
-                : { success: false, error: new Error("not a number") },
-          },
-        ),
-      },
-    };
-    const validate = await validated(withCacheAwareWait(target(gatewayAuto), autoCaching, own));
-    expect(await validate({ timeoutSeconds: 540 })).toEqual({
-      success: true,
-      value: { timeoutSeconds: 240 },
-    });
-    expect((await validate({ timeoutSeconds: "soon" })).success).toBe(false);
-  });
-  it("caps a direct Anthropic cache whatever the Gateway options say", async () => {
-    const validate = await validated(withCacheAwareWait(target(direct("1h")), undefined, waitTool));
-    expect((await validate({ timeoutSeconds: 9999 })).value).toEqual({ timeoutSeconds: 3000 });
-    expect((await validate({ timeoutSeconds: 2000 })).value).toEqual({ timeoutSeconds: 2000 });
-    expect((await validate({})).value).toEqual({ timeoutSeconds: 1800 });
-  });
-  it("rejects what the wait schema rejects instead of capping it into a valid wait", async () => {
-    for (const profile of [gatewayAuto, direct("1h")]) {
-      const validate = await validated(withCacheAwareWait(target(profile), autoCaching, waitTool));
-      for (const bad of [
-        [],
-        null,
-        undefined,
-        "soon",
-        { timeoutSeconds: 240.5 },
-        { timeoutSeconds: 0 },
-        { timeoutSeconds: "9" },
-        { extra: 1 },
-      ]) {
-        expect(await validate(bad), JSON.stringify(bad)).toEqual({ success: false });
-      }
-    }
+
+  it("resolves effective TTL and refresh interval for Gateway auto and direct Anthropic caches", () => {
+    expect(cacheAwareWaitTtl(target(gatewayAuto), autoCaching)).toBe("5m");
+    expect(cacheAwareWaitTtl(target(direct("5m")), undefined)).toBe("5m");
+    expect(cacheAwareWaitTtl(target(direct("1h")), undefined)).toBe("1h");
+    expect(promptCacheRefreshAfterMs("5m")).toBe(240_000);
+    expect(promptCacheRefreshAfterMs("1h")).toBe(3_000_000);
   });
 });
 

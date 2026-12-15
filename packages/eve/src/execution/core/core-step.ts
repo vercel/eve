@@ -148,6 +148,7 @@ export interface CoreStepInput {
   readonly tools: HarnessToolMap;
   readonly continuations?: readonly ContinuationDriver[];
   readonly externalUsage?: KernelConfig["externalUsage"];
+  readonly refreshPromptCache?: KernelConfig["refreshPromptCache"];
   readonly hostPorts?: HostPorts;
   readonly capabilities?: SessionCapabilities;
   readonly abortSignal?: AbortSignal;
@@ -289,6 +290,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       ctx,
       eagerToolExecution: input.agent.settings.eagerToolExecution === true,
       externalUsage: input.externalUsage,
+      ...(input.refreshPromptCache !== undefined && {
+        refreshPromptCache: input.refreshPromptCache,
+      }),
       handleEvent: publish,
       hostPorts,
       now: input.now,

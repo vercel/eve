@@ -8,6 +8,7 @@ import { createCoreAgent } from "#embed/core-agent.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import type { AgentSettings } from "#execution/core/effective-agent-config.js";
 import { compactHistory } from "#execution/compaction/control.js";
+import { refreshPromptCache } from "#execution/session/prompt-cache-keepalive.js";
 import { adaptCompactionStrategy } from "#execution/compaction/strategy.js";
 import { createKernel } from "#execution/core/kernel-host.js";
 import { foldPublication } from "#harness/session-machine/current.js";
@@ -33,6 +34,7 @@ export interface TestKernelConfig extends Omit<KernelConfig, "ctx"> {
 export function createTestKernel({ agent, compactOnly, ctx, ...config }: TestKernelConfig): StepFn {
   const base: Omit<KernelConfig, "ctx"> = {
     continuations: defaultContinuationDrivers(),
+    refreshPromptCache,
     ...(compactOnly === true && { control: compactHistory }),
     ...config,
   };

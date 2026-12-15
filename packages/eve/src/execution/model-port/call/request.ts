@@ -1,14 +1,10 @@
-import {
-  asSchema,
-  type JSONSchema7,
-  type Schema,
-  jsonSchema,
-  type FilePart,
-  type ModelMessage,
-  type PrepareStepFunction,
-  type SystemModelMessage,
-  type ToolResultPart,
-  type ToolSet,
+import type {
+  FilePart,
+  ModelMessage,
+  PrepareStepFunction,
+  SystemModelMessage,
+  ToolResultPart,
+  ToolSet,
 } from "ai";
 
 import type { SessionAuthContext } from "#shared/session-types.js";
@@ -30,8 +26,6 @@ import {
 } from "#harness/messages.js";
 import type { HarnessSession } from "#harness/types.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
-import { TASK_WAIT_DEFAULT_TIMEOUT_MS } from "#protocol/task-calls.js";
-import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import type { HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 
@@ -122,50 +116,25 @@ export function prepareStepRequest(input: {
   return result;
 }
 
-interface CacheWaitTarget {
+export interface CacheWaitTarget {
   readonly profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">;
-  readonly reference: { readonly promptCache?: { readonly experimentalCacheAwareWaits?: boolean } };
+  readonly reference: {
+    readonly promptCache?: { readonly experimentalCacheAwareWaits?: boolean };
+  };
 }
 
-export function withCacheAwareWait(
+export function cacheAwareWaitTtl(
   { profile, reference }: CacheWaitTarget,
   providerOptions: Readonly<Record<string, unknown>> | undefined,
-  tools: ToolSet,
-): ToolSet {
-  const wait = tools[TASK_WAIT_TOOL_NAME];
-  const ttl =
-    reference.promptCache?.experimentalCacheAwareWaits &&
-    (profile.anthropicCache?.ttl ??
-      (profile.provider === "anthropic" &&
-        (providerOptions?.gateway as { caching?: unknown } | undefined)?.caching === "auto" &&
-        "5m"));
-  if (!ttl || wait === undefined) return tools;
-  const { jsonSchema: schema, validate } = asSchema(wait.inputSchema) as Schema & {
-    readonly jsonSchema: JSONSchema7;
-  };
-  return {
-    ...tools,
-    [TASK_WAIT_TOOL_NAME]: {
-      ...wait,
-      inputSchema: jsonSchema(schema, {
-        validate: async (value) => {
-          const result = validate ? await validate(value) : { success: true as const, value };
-          if (!result.success) return result;
-          const input = result.value as { timeoutSeconds?: number };
-          return {
-            success: true,
-            value: {
-              ...input,
-              timeoutSeconds: Math.min(
-                input.timeoutSeconds ?? TASK_WAIT_DEFAULT_TIMEOUT_MS / 1e3,
-                ttl === "5m" ? 240 : 3000,
-              ),
-            },
-          };
-        },
-      }),
-    },
-  };
+): "5m" | "1h" | undefined {
+  return reference.promptCache?.experimentalCacheAwareWaits === true
+    ? (profile.anthropicCache?.ttl ??
+        (profile.gateway &&
+        profile.provider === "anthropic" &&
+        (providerOptions?.gateway as { caching?: unknown } | undefined)?.caching === "auto"
+          ? "5m"
+          : undefined))
+    : undefined;
 }
 
 export type InstructionEntry = string | InstructionBlock;

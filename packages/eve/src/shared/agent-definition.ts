@@ -33,7 +33,7 @@ export interface AgentModelOptionsDefinition {
  * Prompt caching for direct models and Anthropic models on AI Gateway.
  */
 export interface AgentPromptCacheDefinition {
-  /** Experimental: tell the model how to budget waits against its Anthropic cache lifetime. Off by default. */
+  /** Experimental: keep an Anthropic model's prompt cache warm during active waits by refreshing its cached prefix before TTL expiry. Off by default. */
   readonly experimentalCacheAwareWaits?: boolean;
   /**
    * Places Anthropic cache breakpoints on every call. eve already does this for Anthropic models

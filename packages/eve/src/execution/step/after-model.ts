@@ -40,6 +40,7 @@ import {
 import { runNextStage } from "#execution/core/harness-next.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
+import { promptCacheState } from "#kernel/session-state.js";
 import { createLogger } from "#context/logging.js";
 
 const log = createLogger("harness.tool-loop");
@@ -100,15 +101,17 @@ export async function handleStepResult(
     runtime.ctx,
   );
 
+  const currentSession = store.session();
   store.setSession({
-    ...store.session(),
-    compaction: withPromptMeasurement(store.session().compaction, {
+    ...currentSession,
+    compaction: withPromptMeasurement(currentSession.compaction, {
       promptMessages,
       inputTokens: result.usage?.inputTokens,
       modelId: input.modelId,
       promptMessageCount: input.durableModelPromptMessageCount,
       requestEnvelopeTokens: input.requestEnvelopeTokens,
     }),
+    state: promptCacheState.write(currentSession.state, input.promptCache),
   });
 
   const approvalRequests = result.approvalRequests ?? [];

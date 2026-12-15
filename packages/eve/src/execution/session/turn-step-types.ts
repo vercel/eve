@@ -17,7 +17,7 @@ export interface RuntimeActionResultStepInput {
 
 export interface TurnStepPayload {
   readonly context?: readonly string[];
-  readonly control?: "clear" | "compact";
+  readonly control?: "clear" | "compact" | "refresh-prompt-cache";
   readonly controlDelivery?: ControlDelivery;
   readonly delivery?: DeliverHookPayload;
   readonly runtimeResults?: RuntimeActionResultStepInput;
