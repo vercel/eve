@@ -52,12 +52,13 @@ export function normalizeAgentPromptCache(
     ["anthropic", "experimentalCacheAwareWaits"],
     `${message} In "modelOptions.promptCache":`,
   );
+  const flag = record.experimentalCacheAwareWaits;
   const waits =
-    record.experimentalCacheAwareWaits === undefined
+    flag === undefined
       ? {}
       : {
           experimentalCacheAwareWaits: expectBoolean(
-            record.experimentalCacheAwareWaits,
+            flag,
             `${message} "modelOptions.promptCache.experimentalCacheAwareWaits" must be a boolean.`,
           ),
         };

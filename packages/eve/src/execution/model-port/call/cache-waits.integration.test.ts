@@ -35,17 +35,12 @@ function mockModel() {
 
 type Gateway = Record<string, JsonObject>;
 
-function sent(call: { prompt: unknown; tools?: unknown } | undefined) {
-  const tools = JSON.stringify(call?.tools ?? []);
-  return {
-    advice: JSON.stringify(call?.prompt).includes("timeoutSeconds=240"),
-    awareSchema: tools.includes("Follow the prompt cache guidance"),
-    plainSchema: tools.includes("Omit unless waiting"),
-  };
+function sent(call: { prompt: unknown } | undefined) {
+  return { advice: JSON.stringify(call?.prompt).includes("timeoutSeconds<=240") };
 }
 
-const ADVISED = { advice: true, awareSchema: true, plainSchema: false };
-const PLAIN = { advice: false, awareSchema: false, plainSchema: true };
+const ADVISED = { advice: true };
+const PLAIN = { advice: false };
 
 async function firstCall(input: {
   readonly enabled: boolean;
@@ -88,7 +83,7 @@ describe("cache-aware waits in model requests", () => {
 
   it("omits wait advice when the request does not offer the task wait tool", async () => {
     const call = await firstCall({ enabled: true, withWait: false });
-    expect(sent(call)).toEqual({ advice: false, awareSchema: false, plainSchema: false });
+    expect(sent(call)).toEqual(PLAIN);
   });
 
   it("follows the reference's gateway caching", async () => {

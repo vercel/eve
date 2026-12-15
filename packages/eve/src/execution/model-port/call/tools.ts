@@ -10,8 +10,6 @@ import { applyLastToolCacheBreakpoint } from "#execution/model-port/prompt-cache
 import { buildToolSetWithProviderTools } from "#harness/tools.js";
 import type { HarnessTool } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
-import { taskWaitInputSchema } from "#execution/tasks/render.js";
-import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { toModelSchema } from "#tools/schema.js";
 
 export async function prepareModelTools(input: {
@@ -57,18 +55,6 @@ export async function prepareModelTools(input: {
     }
   }
   return effectiveTools;
-}
-
-export function withTaskWaitSchema(tools: ToolSet, cacheAware: boolean): ToolSet {
-  const wait = tools[TASK_WAIT_TOOL_NAME];
-  if (wait === undefined) return tools;
-  return {
-    ...tools,
-    [TASK_WAIT_TOOL_NAME]: {
-      ...wait,
-      inputSchema: toModelSchema(taskWaitInputSchema(cacheAware), "input"),
-    },
-  };
 }
 
 export function endsTurnTools(catalog: StepCatalog, applies: boolean): EndsTurnTools {

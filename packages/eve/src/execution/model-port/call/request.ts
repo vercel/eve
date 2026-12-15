@@ -119,23 +119,26 @@ export function prepareStepRequest(input: {
   return result;
 }
 
+interface CacheWaitTarget {
+  readonly profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">;
+  readonly reference: { readonly promptCache?: { readonly experimentalCacheAwareWaits?: boolean } };
+}
+
 export function cacheWaitGuidance(
-  profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
-  enabled: boolean | undefined,
+  { profile, reference }: CacheWaitTarget,
   providerOptions: Readonly<Record<string, unknown>> | undefined,
   tools: object,
 ): string | undefined {
-  if (!enabled || !Object.hasOwn(tools, TASK_WAIT_TOOL_NAME)) return undefined;
+  if (!reference.promptCache?.experimentalCacheAwareWaits || !(TASK_WAIT_TOOL_NAME in tools))
+    return undefined;
   const ttl =
     profile.anthropicCache?.ttl ??
-    (profile.gateway &&
-    profile.provider === "anthropic" &&
+    (profile.provider === "anthropic" &&
     (providerOptions?.gateway as { caching?: unknown } | undefined)?.caching === "auto"
       ? "5m"
       : undefined);
   if (!ttl) return undefined;
-  const budget = ttl === "5m" ? 240 : 3000;
-  return `Prompt cache: prefixes expire ${ttl} after the last model request. If a wait may cross expiry, consider eve__task_wait timeoutSeconds=${budget} or less. Each wake costs a model call; prefer one event-driven wait for long jobs. Never shorten a requested delay, poll rapidly, or send progress just to keep it warm.`;
+  return `Prompt cache expires ${ttl} after the last request. A wait that may outlast it should use eve__task_wait timeoutSeconds<=${ttl === "5m" ? 240 : 3000}, despite its >30m advice. Prefer one event-driven wait; never shorten a requested delay.`;
 }
 
 export type InstructionEntry = string | InstructionBlock;
@@ -144,10 +147,9 @@ export function modelInstructions(input: {
   readonly instructions: string | readonly InstructionEntry[];
   readonly profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">;
   readonly extraSystemNote?: string;
-  readonly waitGuidance?: string;
 }): SystemModelMessage | SystemModelMessage[] | string | undefined {
   const { anthropicCache } = input.profile;
-  const note = [input.waitGuidance, input.extraSystemNote].filter(Boolean).join("\n\n");
+  const note = input.extraSystemNote ?? "";
 
   if (anthropicCache === undefined && typeof input.instructions === "string" && note === "") {
     return input.instructions === "" ? undefined : input.instructions;

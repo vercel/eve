@@ -42,7 +42,6 @@ import {
   publicToolsFromToolSet,
   stripDisabledProviderToolOptions,
 } from "./request.js";
-import { withTaskWaitSchema } from "./tools.js";
 import {
   type AttemptModelTarget,
   materializeAttempt,
@@ -252,20 +251,12 @@ export async function createDirectModelCaller(
         });
         const waitGuidance =
           promptCache === "turn"
-            ? cacheWaitGuidance(
-                active.profile,
-                active.reference.promptCache?.experimentalCacheAwareWaits,
-                nativePrepared.providerOptions,
-                effectiveTools ?? {},
-              )
+            ? cacheWaitGuidance(active, nativePrepared.providerOptions, effectiveTools ?? {})
             : undefined;
-        if (effectiveTools !== undefined) {
-          effectiveTools = withTaskWaitSchema(effectiveTools, waitGuidance !== undefined);
-        }
         const system = modelInstructions({
           instructions: shaped.instructions,
           profile: active.profile,
-          waitGuidance,
+          extraSystemNote: waitGuidance,
         });
         const messages = await materializeAttempt(
           nativePrepared.messages,

@@ -20,6 +20,10 @@ const direct = (ttl: "5m" | "1h") =>
   ({ anthropicCache: { ttl }, gateway: false, provider: "anthropic" }) as const;
 
 const waitTool = { [TASK_WAIT_TOOL_NAME]: {} };
+const target = (
+  profile: Parameters<typeof cacheWaitGuidance>[0]["profile"],
+  enabled: boolean | undefined = true,
+) => ({ profile, reference: { promptCache: { experimentalCacheAwareWaits: enabled } } });
 const autoCaching = { gateway: { caching: "auto" } };
 
 const marker = (ttl: "5m" | "1h") => ({
@@ -29,28 +33,30 @@ const marker = (ttl: "5m" | "1h") => ({
 
 describe("cache-aware waits", () => {
   it("does not advertise an unsupported, disabled or unknown cache, or a missing wait tool", () => {
-    expect(cacheWaitGuidance(other, true, undefined, waitTool)).toBeUndefined();
-    expect(cacheWaitGuidance(gatewayAuto, undefined, autoCaching, waitTool)).toBeUndefined();
-    expect(cacheWaitGuidance(gatewayAuto, false, autoCaching, waitTool)).toBeUndefined();
-    expect(cacheWaitGuidance(gatewayAuto, true, undefined, waitTool)).toBeUndefined();
+    expect(cacheWaitGuidance(target(other), undefined, waitTool)).toBeUndefined();
     expect(
-      cacheWaitGuidance(gatewayAuto, true, { gateway: { caching: "off" } }, waitTool),
+      cacheWaitGuidance({ profile: gatewayAuto, reference: {} }, autoCaching, waitTool),
+    ).toBeUndefined();
+    expect(cacheWaitGuidance(target(gatewayAuto, false), autoCaching, waitTool)).toBeUndefined();
+    expect(cacheWaitGuidance(target(gatewayAuto), undefined, waitTool)).toBeUndefined();
+    expect(
+      cacheWaitGuidance(target(gatewayAuto), { gateway: { caching: "off" } }, waitTool),
     ).toBeUndefined();
     expect(
-      cacheWaitGuidance({ ...gatewayAuto, provider: "vercel" }, true, autoCaching, waitTool),
+      cacheWaitGuidance(target({ ...gatewayAuto, provider: "vercel" }), autoCaching, waitTool),
     ).toBeUndefined();
-    expect(cacheWaitGuidance(gatewayAuto, true, autoCaching, {})).toBeUndefined();
+    expect(cacheWaitGuidance(target(gatewayAuto), autoCaching, {})).toBeUndefined();
   });
   it("keeps the cached instruction prefix and derives a stable wait budget from the model", () => {
     for (const profile of [gatewayAuto, direct("5m"), direct("1h")]) {
-      const waitGuidance = cacheWaitGuidance(profile, true, autoCaching, waitTool);
+      const waitGuidance = cacheWaitGuidance(target(profile), autoCaching, waitTool);
       expect(waitGuidance).toContain(
-        profile.anthropicCache?.ttl === "1h" ? "timeoutSeconds=3000" : "timeoutSeconds=240",
+        profile.anthropicCache?.ttl === "1h" ? "timeoutSeconds<=3000" : "timeoutSeconds<=240",
       );
       const instructions = ["base", "own"];
       const original = [modelInstructions({ instructions, profile })].flat();
       const guided = [
-        modelInstructions({ instructions, profile, waitGuidance, extraSystemNote: "retry" }),
+        modelInstructions({ instructions, profile, extraSystemNote: `${waitGuidance}\n\nretry` }),
       ].flat();
       expect(guided.slice(0, original.length)).toEqual(original);
       expect(JSON.stringify(guided.at(-1))).toContain(`${waitGuidance}\\n\\nretry`);
