@@ -33,13 +33,13 @@ Run one `eve start` process per `.eve/.workflow-data` directory. Recovery treats
 
 The [`@workflow/world-postgres`](https://www.npmjs.com/package/@workflow/world-postgres) package stores runs in PostgreSQL and queues their work with Graphile Worker. You can run replicas of one build behind a load balancer. To serve different builds without sharing their queued work, see [Run multiple deployments on Postgres](./postgres-multi-deployment).
 
-1. Install the package in your app, pinned to an exact version. eve 1.14 works with `5.6.3`:
+1. Install the package in your app, pinned to an exact version. eve 1.16 works with `5.7.0`:
 
    ```bash
-   pnpm add --save-exact @workflow/world-postgres@5.6.3
+   pnpm add --save-exact @workflow/world-postgres@5.7.0
    ```
 
-   A newer release can declare a Workflow spec version that eve's bundled runtime doesn't support yet. `@workflow/world-postgres` 5.7.0 declares spec version 11, and `eve start` on eve 1.14 then fails with an error that names both spec versions. Upgrade the package when you upgrade eve.
+   A newer release can declare a Workflow spec version that eve's bundled runtime doesn't support yet, and `eve start` then fails with an error that names both spec versions. `@workflow/world-postgres` 5.7.0 declares spec version 11, which needs eve 1.16 or later. On eve 1.14 and 1.15, install `5.6.3`. Upgrade the package when you upgrade eve.
 
 2. Select it in the root `agent.ts`:
 
@@ -129,6 +129,6 @@ See [Workflow Worlds](https://workflow-sdk.dev/worlds) for the Workflow SDK abst
 
 ## Set the Workflow spec version
 
-eve uses Workflow's default spec version for new runs, currently spec version 10 on the local world, Vercel Workflow, and `@workflow/world-postgres` 5.5.0 or later. Spec 9 and 10 both drive each run from one orchestrator. To create spec 8 runs instead, set `WORKFLOW_SPEC_VERSION=8` in the runtime environment.
+eve uses Workflow's default spec version for new runs, currently spec version 11 on the local world, Vercel Workflow, and `@workflow/world-postgres` 5.7.0 or later. Spec 9 and later drive each run from one orchestrator. To create spec 8 runs instead, set `WORKFLOW_SPEC_VERSION=8` in the runtime environment.
 
 The setting applies only to new runs. Existing runs keep the version they started with. Older worlds that do not default to the single-orchestrator engine—including `@workflow/world-postgres` `5.1.0`–`5.4.0` unless upgraded to `5.5.0` or configured with `WORKFLOW_SPEC_VERSION=9`—create spec 8 runs.
