@@ -30,13 +30,6 @@ const inputSchema = z.object({
     .max(INPUT_CEILINGS.instructions)
     .describe("The full skill procedure in Markdown."),
   applicationMode: modeField,
-  tags: z
-    .array(z.string().min(1).max(INPUT_CEILINGS.tagLength))
-    .max(INPUT_CEILINGS.tags)
-    .optional()
-    .describe(
-      "Optional short labels for grouping or filtering skills (e.g. ['deploy', 'ops']). Omit to keep existing tags.",
-    ),
   scope: scopeField,
 });
 
@@ -51,7 +44,6 @@ const { approval, execute } = skillChange<z.infer<typeof inputSchema>, SavePlan,
       description: input.description,
       markdown: input.instructions,
       applicationMode: input.applicationMode,
-      ...(input.tags !== undefined && { tags: input.tags }),
     });
     return {
       plan,
@@ -89,7 +81,6 @@ const { approval, execute } = skillChange<z.infer<typeof inputSchema>, SavePlan,
         status: skill.status,
         liveVersion: skill.liveVersion,
         applicationMode: skill.applicationMode,
-        ...(skill.tags !== undefined && { tags: skill.tags }),
         loadName: loadName(scope, skill.name),
         warnings: skill.validation.warnings,
         message: live

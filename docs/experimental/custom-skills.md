@@ -84,7 +84,7 @@ The resolver runs before every model call and tool call. Besides the session and
 
 A scope's `key` says where its skills are stored and must be unique per owner. `label` is how the model and approval cards name who the skills are for. `shared` marks a scope many people use, which the default approval rule treats more carefully; non-shared scopes are also withheld from per-turn prompt and skill projection while another person's message steers the turn. `readOnly` lists and loads skills but refuses changes, and `loadPrefix` keeps the scope's load names apart from other scopes'.
 
-To project only a subset of a scope's live skills on a turn — for example, only shared skills the current caller authored or consented to — pass `filter` on the scope. `filter` runs after the turn's skill snapshot is memoized, so mid-turn consent changes take effect immediately without reloading storage or pulling newly saved skills into the current turn, while lifecycle checks (name uniqueness, limits, `list`, and `read`) still see the scope's full catalog.
+To project only a subset of a scope's live skills on a turn — for example, narrowing skills by persona, feature flag, or per-caller opt-in — pass `filter` on the scope. `filter` runs after the turn's skill snapshot is memoized, so mid-turn filter changes take effect immediately without reloading storage or pulling newly saved skills into the current turn, while lifecycle checks (name uniqueness, limits, `list`, and `read`) still see the scope's full catalog.
 
 ## Turn it on per session
 
@@ -225,4 +225,4 @@ If a scope's storage can't be read, such as during a Blob outage, its skills are
 
 Deleting a skill overwrites its versions with empty documents, because memory document stores have no delete. A store that keeps object history still holds the old content.
 
-To keep skills in your own database, implement `SkillRepository` from `eve/experimental/extensions/custom-skills/repository` and pass it as `repository`. Its documentation covers the contract: never reuse an ID, number versions without gaps, and reject a stale `expectedRevision` with `SkillConflictError` so concurrent changes can't exceed the limits. `SkillHead` and `SkillVersionRecord` also accept optional `tags` (surfaced by `create`, `list`, and `read`) and opaque host-owned `metadata` (kept out of tool output).
+To keep skills in your own database, implement `SkillRepository` from `eve/experimental/extensions/custom-skills/repository` and pass it as `repository`. Its documentation covers the contract: never reuse an ID, number versions without gaps, and reject a stale `expectedRevision` with `SkillConflictError` so concurrent changes can't exceed the limits.

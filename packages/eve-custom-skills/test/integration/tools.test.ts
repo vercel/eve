@@ -912,29 +912,3 @@ test("multi-scope snapshots exceeding the aggregate memo budget fall back withou
   assert.equal(Object.keys(loaded ?? {}).length, 6 * 36);
   assert.ok(totalMemoBytes < 1024);
 });
-
-test("tools surface normalized tags on create, list, and read while keeping host metadata out of tool output", async () => {
-  const storage = inMemory();
-  const repository = documentRepository({ backend: storage });
-  extension({ repository });
-
-  const saved = await run(create, { ...deploy, tags: [" Ops ", "deploy", "ops"] }, context());
-  assert.deepEqual(saved.tags, ["deploy", "ops"]);
-
-  // Attach opaque host metadata directly via repository.updateHead.
-  const [personal] = (await repository.listScopes?.()) ?? [];
-  assert.ok(personal);
-  await repository.updateHead(personal, {
-    id: String(saved.id),
-    metadata: { internalRowId: 42 },
-  });
-
-  const listed = await run(list, {}, context());
-  const listedSkills = listed.skills as Array<Record<string, unknown>>;
-  assert.deepEqual(listedSkills[0]?.tags, ["deploy", "ops"]);
-  assert.equal("metadata" in (listedSkills[0] ?? {}), false);
-
-  const shown = await run(read, { name: "deploy" }, context());
-  assert.deepEqual(shown.tags, ["deploy", "ops"]);
-  assert.equal("metadata" in shown, false);
-});

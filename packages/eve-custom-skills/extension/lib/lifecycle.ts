@@ -30,7 +30,6 @@ import {
   defaultSkillValidator,
   normalizeSkillContent,
   normalizeSkillName,
-  normalizeSkillTags,
   skillChecksum,
   validateSkill,
   type SkillLimits,
@@ -43,8 +42,6 @@ export interface SaveSkillInput {
   readonly description: string;
   readonly markdown: string;
   readonly applicationMode?: SkillApplicationMode;
-  readonly tags?: readonly string[];
-  readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
 export interface SavePlan {
@@ -53,8 +50,6 @@ export interface SavePlan {
   readonly description: string;
   readonly markdown: string;
   readonly applicationMode: SkillApplicationMode;
-  readonly tags?: readonly string[];
-  readonly metadata?: Readonly<Record<string, unknown>>;
   readonly validation: SkillValidation;
   readonly version: number;
   readonly activates: boolean;
@@ -93,8 +88,6 @@ function liveState(head: SkillHead | null): SkillLiveState {
 
 function materialize(version: SkillVersionRecord, head: SkillHead): StoredSkill {
   const live = version.version === head.liveVersion;
-  const tags = live ? (head.tags ?? version.tags) : version.tags;
-  const metadata = live ? (head.metadata ?? version.metadata) : version.metadata;
   return {
     id: head.id,
     name: head.name,
@@ -105,8 +98,6 @@ function materialize(version: SkillVersionRecord, head: SkillHead): StoredSkill 
     description: version.description,
     instructions: version.markdown,
     applicationMode: live ? head.applicationMode : version.applicationMode,
-    ...(tags !== undefined && { tags }),
-    ...(metadata !== undefined && { metadata }),
     checksum: version.checksum,
     validation: version.validation,
     savedBy: version.savedBy,
@@ -240,7 +231,6 @@ export class SkillLifecycle {
   async planSave(scope: SkillScope, input: SaveSkillInput): Promise<SavePlan> {
     const name = this.normalizeName(input.name);
     const content = normalizeSkillContent(input);
-    const normalizedTags = input.tags !== undefined ? normalizeSkillTags(input.tags) : undefined;
     const catalog = await this.#repository.listHeads(scope);
     const existing = catalog.heads.find((head) => head.name === name) ?? null;
     const applicationMode = input.applicationMode ?? existing?.applicationMode ?? "on-demand";
@@ -257,42 +247,15 @@ export class SkillLifecycle {
       await this.#assertAlwaysOnCapacity(scope, catalog, name, content.markdown);
     }
     const live = liveState(existing);
-    let liveRecord: SkillVersionRecord | null = null;
-    let latestRecord: SkillVersionRecord | null = null;
-    if (existing !== null) {
-      const refs: SkillVersionRef[] = [];
-      const liveIndex =
-        existing.liveVersion == null
-          ? -1
-          : refs.push({ id: existing.id, version: existing.liveVersion }) - 1;
-      const latestIndex =
-        normalizedTags !== undefined
-          ? -1
-          : existing.liveVersion === existing.latestVersion
-            ? liveIndex
-            : refs.push({ id: existing.id, version: existing.latestVersion }) - 1;
-      const records = refs.length > 0 ? await this.#repository.getVersions(scope, refs) : [];
-      if (liveIndex !== -1) {
-        liveRecord = records[liveIndex] ?? null;
-        if (!liveRecord) throw new SkillVersionNotFoundError(existing.name, existing.liveVersion!);
-      }
-      if (latestIndex !== -1) {
-        latestRecord = records[latestIndex] ?? null;
-      }
-    }
-    const hasPendingDraft = existing !== null && existing.liveVersion !== existing.latestVersion;
-    const tags =
-      normalizedTags ??
-      (hasPendingDraft
-        ? (latestRecord?.tags ?? existing.tags)
-        : (existing?.tags ?? liveRecord?.tags));
+    const liveRecord =
+      existing?.liveVersion == null
+        ? null
+        : await this.#requireVersion(scope, existing, existing.liveVersion);
     return {
       id: existing?.id ?? null,
       name,
       ...content,
       applicationMode,
-      ...(tags !== undefined && { tags }),
-      ...(input.metadata !== undefined && { metadata: input.metadata }),
       validation,
       version: (existing?.latestVersion ?? 0) + 1,
       activates,
@@ -326,8 +289,6 @@ export class SkillLifecycle {
         description: plan.description,
         markdown: plan.markdown,
         applicationMode: plan.applicationMode,
-        ...(plan.tags !== undefined && { tags: plan.tags }),
-        ...(plan.metadata !== undefined && { metadata: plan.metadata }),
         checksum: skillChecksum(plan.name, plan.description, plan.markdown),
         validation: plan.validation,
         savedBy: options.savedBy,
@@ -362,12 +323,6 @@ export class SkillLifecycle {
         const shownVersion = versions[shown];
         if (!shownVersion) return [];
         const firstDraft = (head.liveVersion ?? 0) + 1;
-        const tags =
-          head.liveVersion === null ? shownVersion.tags : (head.tags ?? shownVersion.tags);
-        const metadata =
-          head.liveVersion === null
-            ? (head.metadata ?? shownVersion.metadata)
-            : (head.metadata ?? shownVersion.metadata);
         return [
           {
             id: head.id,
@@ -383,8 +338,6 @@ export class SkillLifecycle {
             warningCount: versions[latest]?.validation.warnings.length ?? 0,
             applicationMode:
               head.liveVersion === null ? shownVersion.applicationMode : head.applicationMode,
-            ...(tags !== undefined && { tags }),
-            ...(metadata !== undefined && { metadata }),
             updatedAt: head.updatedAt,
           },
         ];
@@ -427,17 +380,10 @@ export class SkillLifecycle {
   }
 
   async applyPublish(scope: SkillScope, plan: HeadPlan): Promise<SkillChange> {
-    const tagsUpdate =
-      plan.version.tags !== undefined
-        ? { tags: plan.version.tags }
-        : plan.head.tags !== undefined
-          ? { tags: null }
-          : {};
     const updated = await this.#repository.updateHead(scope, {
       id: plan.head.id,
       liveVersion: plan.version.version,
       applicationMode: plan.version.applicationMode,
-      ...tagsUpdate,
       expectedRevision: plan.revision,
     });
     return { skill: materialize(plan.version, updated), previous: liveState(plan.head) };

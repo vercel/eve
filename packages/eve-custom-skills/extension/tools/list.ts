@@ -30,10 +30,7 @@ export default defineTool({
           ...(readOnly && { readOnly }),
         })),
         count: summaries.length,
-        skills: summaries.map(({ metadata: _metadata, ...skill }) => ({
-          ...skill,
-          loadName: loadName(scope, skill.name),
-        })),
+        skills: summaries.map((skill) => ({ ...skill, loadName: loadName(scope, skill.name) })),
       };
     });
   },

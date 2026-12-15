@@ -63,11 +63,12 @@ export interface SkillScope {
   readonly loadPrefix?: string;
   /**
    * Filters which live skills from this scope are projected into the model's
-   * prompt and loadable skills on this step. Runs after the turn's skill
-   * snapshot is memoized, so mid-turn consent changes take effect without
-   * reloading storage or pulling newly saved skills into the current turn.
-   * Lifecycle checks (name uniqueness, limits, `list`, `read`) still see the
-   * scope's full catalog.
+   * prompt and loadable skills on this step — for example, narrowing skills by
+   * persona, feature flag, or per-caller opt-in. Runs after the turn's skill
+   * snapshot is memoized, so changes to the filter mid-turn take effect
+   * without reloading storage or pulling newly saved skills into the current
+   * turn. Lifecycle checks (name uniqueness, limits, `list`, `read`) still see
+   * the scope's full catalog.
    */
   readonly filter?: (skill: StoredSkill) => boolean;
   /** Anything a custom repository needs to address the scope, such as a tenant ID. */
@@ -117,10 +118,6 @@ export interface StoredSkill {
   readonly instructions: string;
   /** How this version applies when it is live. For the live version, the current mode. */
   readonly applicationMode: SkillApplicationMode;
-  /** Optional labels for grouping or filtering skills. */
-  readonly tags?: readonly string[];
-  /** Opaque host-owned metadata stored with the skill or version. */
-  readonly metadata?: Readonly<Record<string, unknown>>;
   readonly checksum: string;
   readonly validation: SkillValidation;
   readonly savedBy: SkillAuthor;
@@ -137,8 +134,6 @@ export interface SkillSummary {
   readonly draftVersions: readonly number[];
   readonly warningCount: number;
   readonly applicationMode: SkillApplicationMode;
-  readonly tags?: readonly string[];
-  readonly metadata?: Readonly<Record<string, unknown>>;
   readonly updatedAt: string;
 }
 
