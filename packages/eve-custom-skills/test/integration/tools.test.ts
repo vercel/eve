@@ -910,5 +910,47 @@ test("multi-scope snapshots exceeding the aggregate memo budget fall back withou
 
   const loaded = await resolveCustom(dynamicContext({ id: "turn-big" }, cappedMemo));
   assert.equal(Object.keys(loaded ?? {}).length, 6 * 36);
-  assert.ok(totalMemoBytes < 1024);
+  assert.ok(totalMemoBytes <= 768 * 1024);
+});
+
+test("oversized snapshots pin skill IDs and versions so cold workers stay consistent with mid-turn saves", async () => {
+  const storage = inMemory();
+  mount({ storage });
+  const bigBody = "x".repeat(20_000);
+  for (let index = 0; index < 39; index += 1) {
+    await run(
+      create,
+      {
+        name: `skill-${index}`,
+        description: ROUTING,
+        instructions: bigBody,
+        applicationMode: "on-demand",
+      },
+      context(),
+    );
+  }
+  const memo = createMemoStore()("custom");
+  const step1 = await resolveCustom(dynamicContext({ id: "turn-1" }, memo));
+  assert.equal(Object.keys(step1 ?? {}).length, 39);
+
+  // Save a 40th skill mid-turn and simulate a cold worker on step 2 of the same turn.
+  await run(
+    create,
+    {
+      name: "skill-39",
+      description: ROUTING,
+      instructions: bigBody,
+      applicationMode: "on-demand",
+    },
+    context(),
+  );
+  mount({ storage });
+  const step2 = await resolveCustom(dynamicContext({ id: "turn-1" }, memo));
+  assert.equal(Object.keys(step2 ?? {}).length, 39);
+  assert.equal(step2?.["skill-39"], undefined);
+
+  // Next turn sees all 40 skills.
+  const turn2 = await resolveCustom(dynamicContext({ id: "turn-2" }, memo));
+  assert.equal(Object.keys(turn2 ?? {}).length, 40);
+  assert.ok(turn2?.["skill-39"]);
 });

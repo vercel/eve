@@ -4,7 +4,7 @@ import type { DynamicContext } from "eve/skills";
 import extension from "../extension.ts";
 import { documentRepository } from "./document-repository.ts";
 import { SkillStorageNotConfiguredError } from "./errors.ts";
-import { SkillLifecycle } from "./lifecycle.ts";
+import { SkillLifecycle, type PinnedSkillRef } from "./lifecycle.ts";
 import type { SkillRepository } from "./repository.ts";
 import { defaultScopes } from "./scopes.ts";
 import type { SkillScope, SkillScopeContext, StoredSkill } from "./types.ts";
@@ -99,6 +99,10 @@ interface MemoizedScopeSnapshot {
   readonly unavailable?: true;
 }
 
+type MemoizedTurnSnapshot =
+  | { readonly kind: "inline"; readonly scopes: readonly MemoizedScopeSnapshot[] }
+  | { readonly kind: "refs"; readonly scopes: readonly (readonly PinnedSkillRef[])[] };
+
 async function readTurnSkills(
   lifecycle: SkillLifecycle,
   scopes: readonly SkillScope[],
@@ -191,6 +195,26 @@ function applyTurnView(
   return visible;
 }
 
+async function resolvePinnedSnapshot(
+  lifecycle: SkillLifecycle,
+  scopes: readonly SkillScope[],
+  pinned: readonly (readonly PinnedSkillRef[])[],
+): Promise<MemoizedScopeSnapshot[]> {
+  return Promise.all(
+    scopes.map(async (scope, index): Promise<MemoizedScopeSnapshot> => {
+      try {
+        return { skills: await lifecycle.loadPinned(scope, pinned[index] ?? []) };
+      } catch (error) {
+        console.error("[custom-skills] could not load a scope's skills", {
+          scope: scope.name,
+          error,
+        });
+        return { skills: [], unavailable: true };
+      }
+    }),
+  );
+}
+
 export async function loadMemoizedTurnSkills<T>(
   ctx: Pick<DynamicContext, "session" | "conversation" | "turn" | "memo">,
   keepSkill: (skill: StoredSkill) => boolean,
@@ -216,17 +240,34 @@ export async function loadMemoizedTurnSkills<T>(
   const readSnapshot = async () =>
     toSnapshot(await cachedTurnSkills(lifecycle, ctx.session.id, turnId, scopes, signature));
   let uncached: MemoizedScopeSnapshot[] | undefined;
-  const memoized = await ctx.memo<MemoizedScopeSnapshot[] | null>([turnId, signature], async () => {
+  const memoized = await ctx.memo<MemoizedTurnSnapshot | null>([turnId, signature], async () => {
     const value = await readSnapshot();
     uncached = value;
-    if (
-      value.some((scope) => scope.unavailable === true) ||
-      Buffer.byteLength(JSON.stringify(value)) > MAX_MEMO_BYTES
-    ) {
-      return null;
-    }
-    return value;
+    if (value.some((scope) => scope.unavailable === true)) return null;
+    const inline: MemoizedTurnSnapshot = { kind: "inline", scopes: value };
+    if (Buffer.byteLength(JSON.stringify(inline)) <= MAX_MEMO_BYTES) return inline;
+    // Pin the exact IDs and versions on overflow so cold workers stay consistent
+    // with the turn's original snapshot without exceeding the memo budget.
+    const pinned: MemoizedTurnSnapshot = {
+      kind: "refs",
+      scopes: value.map(({ skills }) =>
+        skills.map(({ id, name, version, latestVersion, applicationMode }) => ({
+          id,
+          name,
+          version,
+          latestVersion,
+          applicationMode,
+        })),
+      ),
+    };
+    return Buffer.byteLength(JSON.stringify(pinned)) <= MAX_MEMO_BYTES ? pinned : null;
   });
-  const snapshot = memoized ?? uncached ?? (await readSnapshot());
+  const snapshot =
+    uncached ??
+    (memoized?.kind === "inline"
+      ? memoized.scopes
+      : memoized?.kind === "refs"
+        ? await resolvePinnedSnapshot(lifecycle, scopes, memoized.scopes)
+        : await readSnapshot());
   return project(applyTurnView(snapshot, scopes, steered));
 }
