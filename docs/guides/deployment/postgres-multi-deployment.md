@@ -9,7 +9,7 @@ On Kubernetes, [deploy with the Helm chart](#deploy-with-the-helm-chart), which 
 
 ## Deploy with the Helm chart
 
-`@workflow/world-postgres` 5.6.3 and later ships a Helm chart that pins each release's runs to its image tag. It keeps the workers of earlier releases running until their runs finish, scales them with [KEDA](https://keda.sh) between zero and a maximum on their due work, and deletes them once they have none left. It runs your agent's image in three roles, set in `WORKFLOW_ROLE`, and eve 1.15 and later reads it:
+`@workflow/world-postgres` 5.6.3 and later ships a Helm chart that pins each release's runs to its image tag. It keeps the workers of earlier releases running until their runs finish, scales them with [KEDA](https://keda.sh) between zero and a maximum on their due work, and deletes them once they have none left. It runs your agent's image in three roles, set in `WORKFLOW_ROLE`, and eve 1.16 and later reads it:
 
 | `WORKFLOW_ROLE` | Pods                                       | What eve does                                                                                                                               |
 | --------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -75,7 +75,7 @@ Each upgrade to a new tag replaces the release's pods and leaves the previous ta
 - **Schedules:** every `service` replica runs each authored schedule, and eve doesn't deduplicate a schedule's runs across processes. If your agent has [schedules](../../schedules), keep `replicas: 1`; the per-tag workers scale its queued work. A tick during a rollout can still run on both the old and the new pod.
 - **Ingress routes:** the backlog endpoints report run counts without authentication, and `/.well-known/workflow/v1/flow` accepts deliveries without authentication on this world. Route only `/eve/` through your Ingress, plus `/.well-known/workflow/v1/webhook/` if your agent calls `createWebhook()`. Never route `/internal/` or the flow route.
 - **Open sessions:** a tag's workers stay until its last run finishes, and an open session's first run stays open until the session ends, by default after 30 idle days under [`sessionTimeoutMs`](../../agent-config#runtime-limits). Workers scale to zero in between.
-- **Shutdown:** `WORKFLOW_POSTGRES_SHUTDOWN_GRACE_MS` extends only eve's outer process and World-close waits; it does not configure the HTTP server's drain timeout or Graphile Worker's delivery-abort timeout. With `@workflow/world-postgres` 5.6.3, deliveries can still be interrupted after five seconds during shutdown even when this variable and `terminationGracePeriodSeconds` are larger. Keep steps safe to retry; these settings alone do not guarantee that a long-running delivery finishes before shutdown.
+- **Shutdown:** `WORKFLOW_POSTGRES_SHUTDOWN_GRACE_MS` extends only eve's outer process and World-close waits; it does not configure the HTTP server's drain timeout or Graphile Worker's delivery-abort timeout. With `@workflow/world-postgres` 5.7.0 and earlier, deliveries can still be interrupted after five seconds during shutdown even when this variable and `terminationGracePeriodSeconds` are larger. Keep steps safe to retry; these settings alone do not guarantee that a long-running delivery finishes before shutdown.
 
 ## Configure deployment routing
 
