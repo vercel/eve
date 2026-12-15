@@ -14,6 +14,7 @@ import {
   type SlackStopEvent,
 } from "#channels/slack/slackChannel.js";
 import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
+import { slackRenderingHarness } from "#testing/channel-fixtures/slack-rendering-harness.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import {
   mockChannelContext,
@@ -557,6 +558,52 @@ describe("slackChannel agent_session_stopped", () => {
     await firePost(deferred, buildSignedRequest(mention("C_DEF")));
 
     expect(recordedSlackCalls(fetchMock, "agents.sessions.setStatus")).toEqual([]);
+  });
+
+  it("starts typing immediately while onAppMention is pending and sends processing only once turn.started runs", async () => {
+    const fetchMock = vi.fn(async () => Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    const enteredHook = Promise.withResolvers<void>();
+    const releaseHook = Promise.withResolvers<void>();
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test", signingSecret: SIGNING_SECRET },
+      async onAppMention() {
+        enteredHook.resolve();
+        await releaseHook.promise;
+        return { auth: null };
+      },
+    });
+    const body = buildEventBody({
+      channel: "C_HOLD",
+      channel_type: "channel",
+      event_ts: "1700000000.000001",
+      text: "<@U_BOT> wait for hook",
+      ts: "1700000000.000001",
+      type: "app_mention",
+      user: "U_ALICE",
+    });
+
+    const posted = firePost(channel, buildSignedRequest(body));
+    await enteredHook.promise;
+    await vi.waitFor(() =>
+      expect(recordedSlackCalls(fetchMock, "assistant.threads.setStatus")).toHaveLength(1),
+    );
+    expect(recordedSlackCalls(fetchMock, "agents.sessions.setStatus")).toEqual([]);
+
+    releaseHook.resolve();
+    const { send } = await posted;
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(recordedSlackCalls(fetchMock, "agents.sessions.setStatus")).toEqual([]);
+
+    const harness = slackRenderingHarness(channel, {
+      channelId: "C_HOLD",
+      teamId: "T01",
+      threadTs: "1700000000.000001",
+    });
+    await harness.step("turn");
+    expect(recordedSlackCalls(fetchMock, "agents.sessions.setStatus")).toEqual([
+      { channel_id: "C_HOLD", status: "processing", thread_ts: "1700000000.000001" },
+    ]);
   });
 });
 
