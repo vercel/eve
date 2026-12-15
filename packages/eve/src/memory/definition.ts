@@ -32,12 +32,14 @@ import {
   cachedSlot,
   committed,
   digestOf,
+  prepareSlot,
   readDefinitionsState,
   readSlot,
   requireHistory,
   sessionIdOf,
   slotValueOf,
   writeSlot,
+  type Evaluate,
   type InternalContext,
 } from "#definitions/cached-slot.js";
 import { effectiveModelId, type HarnessLayer } from "#definitions/harness/stack.js";
@@ -75,30 +77,32 @@ export function memoryLayer(
   const spec = { id, label: memory.logicalPath };
   const append = memory.supersede === "append";
   const nodeId = options?.nodeId;
+  const evaluateRecall: Evaluate = async (evaluation, previous) => {
+    const latest = readDefinitionsState(evaluation.ctx).latest;
+    const turn = latest["turn.started"] ?? null;
+    if (turn === null) return null;
+    const cleared = latest["context.settled:clear"] ?? null;
+    const steeredBy = evaluation.session.auth.steeredBy;
+    const recalled = await evaluation.memo(
+      {
+        cleared,
+        principal: principalOf(evaluation),
+        turn,
+        ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
+      },
+      () => recallOnce(memory, evaluation, cleared, nodeId),
+    );
+    if (recalled === null) return null;
+    const messages = validateMemoryRecallResult(recalled.result as never, memory.slot);
+    const recalls = accumulate(previous ?? null, recalled, messages, append);
+    return { value: recalls.batches.length === 0 ? null : parseJsonValue(recalls) };
+  };
   return {
     ...spec,
+    prepareContext: (run) => prepareSlot(run, spec, evaluateRecall),
     resolveContext: async (run, below) => {
       const lower = await below();
-      const kept = await cachedSlot(run, spec, async (evaluation, previous) => {
-        const latest = readDefinitionsState(evaluation.ctx).latest;
-        const turn = latest["turn.started"] ?? null;
-        if (turn === null) return null;
-        const cleared = latest["context.settled:clear"] ?? null;
-        const steeredBy = evaluation.session.auth.steeredBy;
-        const recalled = await evaluation.memo(
-          {
-            cleared,
-            principal: principalOf(evaluation),
-            turn,
-            ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
-          },
-          () => recallOnce(memory, evaluation, cleared, nodeId),
-        );
-        if (recalled === null) return null;
-        const messages = validateMemoryRecallResult(recalled.result as never, memory.slot);
-        const recalls = accumulate(previous ?? null, recalled, messages, append);
-        return { value: recalls.batches.length === 0 ? null : parseJsonValue(recalls) };
-      });
+      const kept = await cachedSlot(run, spec, evaluateRecall);
       const added = (slotValueOf<Recalls | null | undefined>(kept?.value)?.batches ?? []).flatMap(
         ({ delimited, messages, turnId }) =>
           messages.map(({ content, id: itemId }) => ({

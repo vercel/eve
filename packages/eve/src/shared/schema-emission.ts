@@ -15,6 +15,11 @@ type JsonSchemaEmitter = StandardJSONSchemaV1.Converter[SchemaDirection];
 
 const JSON_SCHEMA_TARGET: StandardJSONSchemaV1.Target = "draft-07";
 
+const emittedSchemaCache: Record<SchemaDirection, WeakMap<object, JsonObject>> = {
+  input: new WeakMap(),
+  output: new WeakMap(),
+};
+
 export function serializeOutputSchema<T extends ToolSchemaSource | null | undefined>(
   source: T,
 ): SchemaResult<T, JsonObject> {
@@ -26,9 +31,16 @@ export function emitJsonSchema(source: ToolSchemaSource, direction: SchemaDirect
   const standard = getStandardSchemaProperties(source);
   if (standard === undefined) return withoutSchemaVersion(parseJsonObject(source));
 
-  const emit = readJsonSchemaEmitter(standard, direction);
-  if (emit === undefined) throw new Error(describeMissingEmitter(standard));
-  return withoutSchemaVersion(parseJsonObject(emit({ target: JSON_SCHEMA_TARGET })));
+  const key = source as object;
+  const cache = emittedSchemaCache[direction];
+  let cached = cache.get(key);
+  if (cached === undefined) {
+    const emit = readJsonSchemaEmitter(standard, direction);
+    if (emit === undefined) throw new Error(describeMissingEmitter(standard));
+    cached = withoutSchemaVersion(parseJsonObject(emit({ target: JSON_SCHEMA_TARGET })));
+    cache.set(key, cached);
+  }
+  return structuredClone(cached);
 }
 
 export function readJsonSchemaEmitter(

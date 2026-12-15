@@ -92,27 +92,48 @@ export function toolsLayer(
   evaluate: (ctx: InternalContext) => unknown,
 ): HarnessLayer {
   const id = `tool:${source.extensionNamespace ?? ""}:${source.slug}`;
-  return dynamicSlotLayer(
-    { id, label: source.logicalPath },
-    async (evaluation) => contributeTools(source, await evaluate(evaluation), evaluation.ctx),
-    {
-      tools: (lower, kept, run) => {
-        const declarations = Array.isArray(kept?.value) ? kept.value : [];
-        const versionOf = entryVersions(run.container, id);
-        const built = (kept?.live as readonly HarnessToolDefinition[] | undefined) ?? [];
-        const added = new Map(
-          built.map((definition, index): [string, ToolEntry] => [
-            definition.name,
-            {
-              definition: { ...definition, version: versionOf(declarations[index] ?? null) },
-              source: id,
-            },
-          ]),
-        );
-        return { ...lower, entries: mergeToolEntries(lower.entries, added) };
-      },
+  return dynamicSlotLayer({ id, label: source.logicalPath }, (evaluation) => evaluate(evaluation), {
+    finalize: (raw, ctx) => contributeTools(source, raw, ctx),
+    tools: (lower, kept, run) => {
+      const declarations = Array.isArray(kept?.value) ? kept.value : [];
+      const versionOf = entryVersions(run.container, id);
+      const built = (kept?.live as readonly HarnessToolDefinition[] | undefined) ?? [];
+      const added =
+        built.length === 0 && run.where.metadataOnly === true && declarations.length > 0
+          ? new Map(
+              declarations.map((decl): [string, ToolEntry] => {
+                const info = decl as {
+                  readonly deferred?: boolean;
+                  readonly description?: string;
+                  readonly name: string;
+                };
+                return [
+                  info.name,
+                  {
+                    definition: {
+                      ...(info.deferred === true && { deferred: true }),
+                      description: info.description ?? "",
+                      inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+                      name: info.name,
+                      version: versionOf(decl),
+                    },
+                    source: id,
+                  },
+                ];
+              }),
+            )
+          : new Map(
+              built.map((definition, index): [string, ToolEntry] => [
+                definition.name,
+                {
+                  definition: { ...definition, version: versionOf(declarations[index] ?? null) },
+                  source: id,
+                },
+              ]),
+            );
+      return { ...lower, entries: mergeToolEntries(lower.entries, added) };
     },
-  );
+  });
 }
 
 export function dynamicToolNames(ctx: Pick<ContextReader, "get">): readonly string[] {
@@ -139,6 +160,27 @@ export interface ToolSource {
   readonly slug: string;
 }
 
+const builtToolCache = new WeakMap<
+  object,
+  Map<string, { readonly declaration: JsonObject; readonly tool: HarnessToolDefinition }>
+>();
+
+function cachedBuiltTool(
+  source: ToolSource,
+  name: string,
+  entry: DynamicToolEntry,
+): { readonly declaration: JsonObject; readonly tool: HarnessToolDefinition } {
+  const key = `${source.logicalPath}\0${name}`;
+  let byKey = builtToolCache.get(entry);
+  const hit = byKey?.get(key);
+  if (hit !== undefined) return hit;
+  const tool = liveTool(source, name, entry);
+  const built = { declaration: declaration(tool), tool };
+  if (byKey === undefined) builtToolCache.set(entry, (byKey = new Map()));
+  byKey.set(key, built);
+  return built;
+}
+
 export function contributeTools(
   source: ToolSource,
   result: unknown,
@@ -149,8 +191,8 @@ export function contributeTools(
 } {
   const built = namedTools(source, result).map(({ entry, name }) => {
     assertToolNameAvailable(ctx, source, name);
-    const tool = liveTool(source, name, entry);
-    return { declaration: declaration(tool), entry, name, tool };
+    const { declaration: decl, tool } = cachedBuiltTool(source, name, entry);
+    return { declaration: decl, entry, name, tool };
   });
   if (built.length === 0) return { value: null };
   const staticToolNames = compiledBundleOf(ctx)?.toolRegistry.toolsByName;

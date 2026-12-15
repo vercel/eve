@@ -22,12 +22,88 @@ import { dynamicToolNames } from "./tools.js";
 
 export { dynamicConnectionVersions, sessionConnectionNames };
 
+const resolvedConnectionCache = new WeakMap<object, Map<string, ResolvedConnectionDefinition>>();
+
+function cachedDynamicConnection(
+  value: unknown,
+  source: Readonly<{
+    readonly connectionName: string;
+    readonly exportName?: string;
+    readonly logicalPath: string;
+    readonly sourceId: string;
+    readonly sourceKind: "module";
+  }>,
+): ResolvedConnectionDefinition {
+  if (typeof value !== "object" || value === null) {
+    return resolveDynamicConnectionValue(value, source);
+  }
+  const key = `${source.sourceId}\0${source.exportName ?? ""}\0${source.logicalPath}\0${source.connectionName}`;
+  let byKey = resolvedConnectionCache.get(value);
+  const hit = byKey?.get(key);
+  if (hit !== undefined) return hit;
+  const resolved = resolveDynamicConnectionValue(value, source);
+  if (byKey === undefined) resolvedConnectionCache.set(value, (byKey = new Map()));
+  byKey.set(key, resolved);
+  return resolved;
+}
+
+function metadataConnectionsOf(
+  ctx: Pick<ContextReader, "get">,
+): readonly ResolvedConnectionDefinition[] {
+  const registry = ctx.get(ConnectionRegistryKey);
+  const staticNames = new Set(
+    registry instanceof ConnectionRegistryImpl
+      ? registry.getStaticConnectionNames()
+      : (registry?.getConnectionNames() ?? []),
+  );
+  const byName = new Map<string, ResolvedConnectionDefinition>();
+  for (const connection of registry?.getConnections() ?? []) {
+    if (staticNames.has(connection.connectionName)) {
+      byName.set(connection.connectionName, connection);
+    }
+  }
+  for (const { live, slot } of slotsOf(ctx, "connection")) {
+    const liveList = live as readonly ResolvedConnectionDefinition[] | undefined;
+    if (liveList !== undefined) {
+      for (const connection of liveList) byName.set(connection.connectionName, connection);
+      continue;
+    }
+    const targets = Array.isArray(slot.value) ? slot.value : [];
+    for (const entry of targets) {
+      if (typeof entry !== "object" || entry === null) continue;
+      const record = entry as {
+        readonly description?: unknown;
+        readonly name?: unknown;
+        readonly protocol?: unknown;
+        readonly url?: unknown;
+      };
+      if (typeof record.name !== "string") continue;
+      byName.set(record.name, {
+        connectionName: record.name,
+        description: typeof record.description === "string" ? record.description : "",
+        logicalPath: "",
+        protocol: record.protocol === "openapi" ? "openapi" : "mcp",
+        sourceId: "",
+        sourceKind: "module",
+        url: typeof record.url === "string" ? record.url : "",
+      });
+    }
+  }
+  return [...byName.values()];
+}
+
 export const connectionsLayer: HarnessLayer = {
   id: "eve.connections",
   install: installDynamicConnections,
   label: "the agent's connections",
   resolveTools: async (run, below) => {
     const tools = await below();
+    if (run.where.metadataOnly === true) {
+      return {
+        ...tools,
+        connections: metadataConnectionsOf(run.container),
+      };
+    }
     await installDynamicConnections(run.container);
     return {
       ...tools,
@@ -43,22 +119,24 @@ export function connectionLayer(resolver: ResolvedDynamicDefinition<"connection"
       id: `connection:${resolver.extensionNamespace ?? ""}:${resolver.slug}`,
       label: resolver.logicalPath,
     },
-    async (evaluation) => {
-      const resolved = namedEntries(resolver, await evaluate(evaluation), CONNECTIONS).map(
-        ({ entry: value, name }) =>
-          resolveDynamicConnectionValue(value, {
+    (evaluation) => evaluate(evaluation),
+    {
+      finalize: (raw, ctx) => {
+        const resolved = namedEntries(resolver, raw, CONNECTIONS).map(({ entry: value, name }) =>
+          cachedDynamicConnection(value, {
             connectionName: name,
             exportName: resolver.exportName,
             logicalPath: resolver.logicalPath,
             sourceId: resolver.sourceId,
             sourceKind: "module",
           }),
-      );
-      assertOwnsNoEntries(evaluation.ctx, resolved, resolver);
-      if (resolved.length === 0) return null;
-      return { live: resolved, value: resolved.map(target) };
+        );
+        assertOwnsNoEntries(ctx, resolved, resolver);
+        if (resolved.length === 0) return null;
+        return { live: resolved, value: resolved.map(target) };
+      },
+      tools: (lower) => lower,
     },
-    { tools: (lower) => lower },
   );
 }
 
@@ -69,6 +147,7 @@ function target(connection: ResolvedConnectionDefinition): JsonObject {
       ? authorization.principalType
       : undefined;
   return {
+    ...(connection.description !== "" && { description: connection.description }),
     name: connection.connectionName,
     protocol: connection.protocol,
     url: connection.url,
@@ -87,6 +166,7 @@ export async function installDynamicConnections(ctx: Pick<ContextReader, "get">)
         (live as readonly ResolvedConnectionDefinition[] | undefined) ?? [],
       ]),
     ),
+    dynamicConnectionVersions(ctx),
   );
 }
 

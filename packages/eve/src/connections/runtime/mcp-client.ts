@@ -124,6 +124,10 @@ export class McpConnectionClient implements ConnectionClient {
     return this.#catalog?.fromCache === true;
   }
 
+  setConnection(connection: ResolvedConnectionDefinition): void {
+    this.#connection = connection;
+  }
+
   async connect(): Promise<MCPClient> {
     if (this.#client !== undefined) {
       return this.#client;
@@ -191,14 +195,18 @@ export class McpConnectionClient implements ConnectionClient {
 
   #authorizedFetch(connectionHeaderNames: readonly string[]): typeof fetch {
     const fetcher = this.#forwardingFetch() ?? globalThis.fetch;
+    const managedHeaderNames = new Set(connectionHeaderNames);
     return async (request, init) => {
       const resolve = () =>
         resolveConnectionHeaders(this.#connection, { anonymousWhenAuthorizationRequired: true });
       const send = async (resolved: ResolvedConnectionHeaders) => {
         this.#connectedAnonymous = resolved.anonymous;
         const headers = new Headers(init?.headers);
-        for (const name of connectionHeaderNames) headers.delete(name);
-        for (const [name, value] of Object.entries(resolved.headers)) headers.set(name, value);
+        for (const name of managedHeaderNames) headers.delete(name);
+        for (const [name, value] of Object.entries(resolved.headers)) {
+          managedHeaderNames.add(name);
+          headers.set(name, value);
+        }
         const response = await fetcher(request, { ...init, headers });
         if (response.status === 404 && headers.has("mcp-session-id")) this.#sessionExpired = true;
         return response;

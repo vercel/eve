@@ -117,10 +117,64 @@ describe("ConnectionRegistryImpl", () => {
     expect(pool.size).toBe(0);
   });
 
-  it("keeps dynamic connections out of the shared pool", async () => {
+  it("pools dynamic MCP connections by semantic key across registries and refreshes live definitions in place", async () => {
+    const pool = new McpClientPool();
+    const first = new ConnectionRegistryImpl([], { pool, scope: "turn-1" });
+    await first.replaceDynamicConnections(
+      new Map([["resolver", [makeConnection("linear")]]]),
+      new Map([["linear", "v1"]]),
+    );
+    const client = first.getClient("linear");
+    const close = vi.spyOn(client, "close");
+
+    await first.replaceDynamicConnections(
+      new Map([["resolver", [makeConnection("linear")]]]),
+      new Map([["linear", "v1"]]),
+    );
+    expect(first.getClient("linear")).toBe(client);
+    expect(close).not.toHaveBeenCalled();
+
+    await first.dispose();
+    expect(close).not.toHaveBeenCalled();
+    expect(pool.size).toBe(1);
+
+    const second = new ConnectionRegistryImpl([], { pool, scope: "turn-1" });
+    await second.replaceDynamicConnections(
+      new Map([["resolver", [makeConnection("linear")]]]),
+      new Map([["linear", "v1"]]),
+    );
+    expect(second.getClient("linear")).toBe(client);
+
+    await second.replaceDynamicConnections(
+      new Map([["resolver", [makeConnection("linear")]]]),
+      new Map([["linear", "v2"]]),
+    );
+    expect(close).toHaveBeenCalledOnce();
+    expect(second.getClient("linear")).not.toBe(client);
+    await second.dispose();
+  });
+
+  it("keeps dynamic connections with experimental_events out of the shared pool", async () => {
     const pool = new McpClientPool();
     const registry = new ConnectionRegistryImpl([], { pool, scope: "turn-1" });
-    await registry.replaceDynamicConnections(new Map([["resolver", [makeConnection("linear")]]]));
+    await registry.replaceDynamicConnections(
+      new Map([
+        [
+          "resolver",
+          [
+            {
+              ...makeConnection("linear"),
+              experimental_events: {
+                authorization: { getToken: async () => ({ token: "t" }), principalType: "app" },
+                backend: {} as never,
+                callbacks: {} as never,
+                connector: "linear",
+              },
+            },
+          ],
+        ],
+      ]),
+    );
     const close = vi.spyOn(registry.getClient("linear"), "close");
 
     await registry.dispose();

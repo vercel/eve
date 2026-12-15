@@ -600,6 +600,31 @@ describe("tool schema conversion", () => {
     expect(isToolSchema(null)).toBe(false);
   });
 
+  it("caches Standard Schema JSON emission per schema instance while returning fresh copies", () => {
+    let calls = 0;
+    const schema = {
+      "~standard": {
+        jsonSchema: {
+          input: () => {
+            calls += 1;
+            return { properties: { q: { type: "string" } }, type: "object" };
+          },
+          output: () => ({ type: "string" }),
+        },
+        validate: (value: unknown) => ({ value }),
+        vendor: "test",
+        version: 1 as const,
+      },
+    };
+
+    const first = serializeInputSchema(schema) as Record<string, unknown>;
+    first.type = "mutated";
+    const second = serializeInputSchema(schema);
+
+    expect(calls).toBe(1);
+    expect(second).toEqual({ properties: { q: { type: "string" } }, type: "object" });
+  });
+
   it("accepts any input via UNSPECIFIED_INPUT_SCHEMA", () => {
     expect(validate(UNSPECIFIED_INPUT_SCHEMA, {})).toEqual({ value: {} });
     expect(validate(UNSPECIFIED_INPUT_SCHEMA, { extra: true })).toEqual({
