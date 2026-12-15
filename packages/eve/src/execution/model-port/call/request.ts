@@ -1,10 +1,14 @@
-import type {
-  FilePart,
-  ModelMessage,
-  PrepareStepFunction,
-  SystemModelMessage,
-  ToolResultPart,
-  ToolSet,
+import {
+  asSchema,
+  type JSONSchema7,
+  type Schema,
+  jsonSchema,
+  type FilePart,
+  type ModelMessage,
+  type PrepareStepFunction,
+  type SystemModelMessage,
+  type ToolResultPart,
+  type ToolSet,
 } from "ai";
 
 import type { SessionAuthContext } from "#shared/session-types.js";
@@ -73,20 +77,6 @@ export function stripDisabledProviderToolOptions(
   return copy;
 }
 
-export function stepProviderOptions(
-  profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
-  providerOptions: Readonly<Record<string, unknown>> | undefined,
-): Record<string, JsonObject> | undefined {
-  if (profile.gateway && profile.anthropicCache === undefined) {
-    return mergeGatewayAutoCaching(providerOptions, profile.provider) as Record<string, JsonObject>;
-  }
-  if (providerOptions === undefined) return undefined;
-  return (profile.gateway ? omitGatewayAutoCaching(providerOptions) : providerOptions) as Record<
-    string,
-    JsonObject
-  >;
-}
-
 export function prepareStepRequest(input: {
   readonly agentTag?: string;
   readonly auth?: SessionAuthContext | null;
@@ -111,9 +101,15 @@ export function prepareStepRequest(input: {
     providerOptions: input.providerOptions,
     session: input.session,
   });
-  const stepOptions = stepProviderOptions(profile, providerOptions);
-  if (stepOptions !== undefined) {
-    result.providerOptions = stepOptions as NonNullable<typeof result.providerOptions>;
+  if (profile.gateway && profile.anthropicCache === undefined) {
+    result.providerOptions = mergeGatewayAutoCaching(
+      providerOptions,
+      profile.provider,
+    ) as NonNullable<typeof result.providerOptions>;
+  } else if (providerOptions !== undefined) {
+    result.providerOptions = (
+      profile.gateway ? omitGatewayAutoCaching(providerOptions) : providerOptions
+    ) as NonNullable<typeof result.providerOptions>;
   }
 
   return result;
@@ -124,21 +120,30 @@ interface CacheWaitTarget {
   readonly reference: { readonly promptCache?: { readonly experimentalCacheAwareWaits?: boolean } };
 }
 
-export function cacheWaitGuidance(
+export function withCacheAwareWait(
   { profile, reference }: CacheWaitTarget,
-  providerOptions: Readonly<Record<string, unknown>> | undefined,
-  tools: object,
-): string | undefined {
-  if (!reference.promptCache?.experimentalCacheAwareWaits || !(TASK_WAIT_TOOL_NAME in tools))
-    return undefined;
+  tools: ToolSet,
+): ToolSet {
+  const wait = tools[TASK_WAIT_TOOL_NAME];
+  if (!reference.promptCache?.experimentalCacheAwareWaits || wait === undefined) return tools;
   const ttl =
-    profile.anthropicCache?.ttl ??
-    (profile.provider === "anthropic" &&
-    (providerOptions?.gateway as { caching?: unknown } | undefined)?.caching === "auto"
-      ? "5m"
-      : undefined);
-  if (!ttl) return undefined;
-  return `Prompt cache expires ${ttl} after the last request. A wait that may outlast it should use eve__task_wait timeoutSeconds<=${ttl === "5m" ? 240 : 3000}, despite its >30m advice. Prefer one event-driven wait; never shorten a requested delay.`;
+    profile.anthropicCache?.ttl ?? (profile.gateway && profile.provider === "anthropic" && "5m");
+  if (!ttl) return tools;
+  const { jsonSchema: schema, validate } = asSchema(wait.inputSchema) as Schema & {
+    readonly jsonSchema: JSONSchema7;
+  };
+  const timeout = schema.properties?.timeoutSeconds as object;
+  const description = `Max wait in seconds. The ${ttl} prompt cache expires after the last request, so a wait that may outlast it needs timeoutSeconds<=${ttl === "5m" ? 240 : 3000}. Never shorten a requested delay.`;
+  return {
+    ...tools,
+    [TASK_WAIT_TOOL_NAME]: {
+      ...wait,
+      inputSchema: jsonSchema(
+        { ...schema, properties: { timeoutSeconds: { ...timeout, description } } },
+        { validate },
+      ),
+    },
+  };
 }
 
 export type InstructionEntry = string | InstructionBlock;

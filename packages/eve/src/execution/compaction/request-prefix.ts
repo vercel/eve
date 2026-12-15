@@ -12,11 +12,10 @@ export async function requestPrefix(
   model: LanguageModel,
 ): Promise<RequestPrefix> {
   const profile = resolveModelProfile(model);
-  const catalog = await stepCatalog(step);
   return {
     instructions: modelInstructions({ instructions: await stepSystem(step), profile }),
     tools: await prepareModelTools({
-      catalog,
+      catalog: await stepCatalog(step),
       outputSchema: step.session.outputSchema,
       profile,
     }),

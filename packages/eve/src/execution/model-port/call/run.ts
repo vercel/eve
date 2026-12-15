@@ -153,12 +153,11 @@ import {
   withGatewayTraceContext,
 } from "./model.js";
 import {
-  cacheWaitGuidance,
   modelInstructions,
   prepareStepRequest,
-  stepProviderOptions,
   stripDisabledProviderToolOptions,
   type RequestMessages,
+  withCacheAwareWait,
   withTrailingUserNote,
 } from "./request.js";
 import { answerSkippedToolCalls, extractToolResultCallIds, withCallResults } from "./response.js";
@@ -478,11 +477,6 @@ export async function runModelStep(
       nonSystemMessages: messages.view,
     };
   };
-  const waitGuidanceFor = (
-    active: AttemptModelTarget,
-    providerOptions: Record<string, JsonObject> | undefined,
-    tools: ToolSet,
-  ) => cacheWaitGuidance(active, stepProviderOptions(active.profile, providerOptions), tools);
   const prepare = async (
     override: CallAttemptRequest,
     active: AttemptModelTarget,
@@ -505,11 +499,9 @@ export async function runModelStep(
           : toAiSdkMessages(override.messages),
       providerOptions: override.providerOptions ?? active.reference.providerOptions,
     });
-    const waitGuidance = waitGuidanceFor(active, native.providerOptions, tools);
     const instructions = modelInstructions({
       instructions: override.instructions,
       profile: active.profile,
-      extraSystemNote: waitGuidance,
     });
     const envelopeTokens = await estimateRequestEnvelope({
       history: prepareNativeCompactionRequest(active.profile, {
@@ -945,6 +937,7 @@ export async function runModelStep(
       catalog: compactedCatalog,
       draftTools: compactedDraftTools,
       envelopeTokens: preparedTokens,
+      instructions: preparedInstructions,
       messages: preparedMessages,
       override: effectiveOverride,
       providerOptions: preparedProviderOptions,
@@ -965,6 +958,7 @@ export async function runModelStep(
     started = attempt;
     requestEnvelopeTokens = envelopeOf(preparedTokens);
     generation.begin();
+    let instructions = preparedInstructions;
     let callMessages: ModelMessage[];
     let effectiveTools = preparedTools;
     let excludedTools: ReadonlySet<string> | undefined;
@@ -973,7 +967,6 @@ export async function runModelStep(
       | undefined;
     let effectiveReasoning = effectiveOverride.reasoning;
     let effectiveMaxOutputTokens = effectiveOverride.maxOutputTokens;
-    let shapedInstructions: typeof effectiveOverride.instructions | undefined;
 
     if (shapeRequest) {
       const bottomTools: Record<string, HarnessTool> = {};
@@ -1017,7 +1010,10 @@ export async function runModelStep(
           }),
         }),
       );
-      shapedInstructions = shaped.instructions;
+      instructions = modelInstructions({
+        instructions: shaped.instructions,
+        profile: active.profile,
+      });
       const encoded = toAiSdkMessages(shaped.messages);
       const nativeShaped = prepareNativeCompactionRequest(active.profile, {
         messages: encoded,
@@ -1065,12 +1061,7 @@ export async function runModelStep(
         removed,
       );
     }
-    const waitGuidance = waitGuidanceFor(active, effectiveProviderOptions, effectiveTools);
-    const instructions = modelInstructions({
-      instructions: shapedInstructions ?? effectiveOverride.instructions,
-      profile: active.profile,
-      extraSystemNote: waitGuidance,
-    });
+    effectiveTools = withCacheAwareWait(active, effectiveTools);
     if (shapeRequest) {
       if (active.profile.anthropicCache) {
         effectiveTools = applyLastToolCacheBreakpoint(

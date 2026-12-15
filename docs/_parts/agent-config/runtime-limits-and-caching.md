@@ -58,12 +58,15 @@ called model. eve rejects `promptCache` on other
 Gateway models; use `providerOptions.gateway.caching` instead.
 
 Set `modelOptions.promptCache.experimentalCacheAwareWaits: true` to tell an
-Anthropic model when its cache normally expires. This experiment suggests a
-wait budget of 240 seconds for `5m` or 3000 seconds for `1h`, leaving time for
-generation and tools. The model can choose a shorter task wait or sleep when a
-large prompt would otherwise expire. Each wake costs a model call. Compare total
-cost and latency through completion, not just the cache hit rate. This option
-does not change timers, force a refresh, or guarantee a hit. Omit it to opt out.
+Anthropic model when its cache normally expires. This experiment rewrites the
+`timeoutSeconds` description of the task wait tool to suggest a wait budget of
+240 seconds for `5m` or 3000 seconds for `1h`, leaving time for generation and
+tools. The model can choose a shorter task wait or sleep when a large prompt
+would otherwise expire. It assumes prompt caching is on, so don't combine it with
+`providerOptions.gateway.caching` set to anything but `"auto"`. Each wake costs a
+model call. Compare total cost and latency through completion, not just the
+cache hit rate. This option does not change timers, force a refresh, or guarantee
+a hit. Omit it to opt out.
 
 ## Compaction
 

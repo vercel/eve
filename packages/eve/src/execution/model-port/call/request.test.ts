@@ -1,4 +1,5 @@
-import type { ModelMessage, SystemModelMessage } from "ai";
+import { asSchema, jsonSchema } from "ai";
+import type { ModelMessage, SystemModelMessage, ToolSet } from "ai";
 import { describe, expect, it } from "vitest";
 import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 
@@ -8,8 +9,8 @@ import {
   TOOL_RESULT_BOUNDARY,
 } from "#harness/messages.js";
 import {
-  cacheWaitGuidance,
   modelInstructions,
+  withCacheAwareWait,
   withToolResultBoundary,
   withTrailingUserNote,
 } from "./request.js";
@@ -19,12 +20,30 @@ const gatewayAuto = { anthropicCache: undefined, gateway: true, provider: "anthr
 const direct = (ttl: "5m" | "1h") =>
   ({ anthropicCache: { ttl }, gateway: false, provider: "anthropic" }) as const;
 
-const waitTool = { [TASK_WAIT_TOOL_NAME]: {} };
+const waitTool: ToolSet = {
+  [TASK_WAIT_TOOL_NAME]: {
+    description: "wait",
+    inputSchema: jsonSchema({
+      type: "object",
+      properties: { timeoutSeconds: { type: "integer", minimum: 1, description: "old" } },
+      additionalProperties: false,
+    }),
+  },
+};
 const target = (
-  profile: Parameters<typeof cacheWaitGuidance>[0]["profile"],
+  profile: Parameters<typeof withCacheAwareWait>[0]["profile"],
   enabled: boolean | undefined = true,
 ) => ({ profile, reference: { promptCache: { experimentalCacheAwareWaits: enabled } } });
-const autoCaching = { gateway: { caching: "auto" } };
+const waitSchema = async (tools: ToolSet) => {
+  const wait = tools[TASK_WAIT_TOOL_NAME];
+  if (wait === undefined) throw new Error("no wait tool");
+  return await asSchema(wait.inputSchema).jsonSchema;
+};
+const timeoutProperty = async (tools: ToolSet) =>
+  (await waitSchema(tools)).properties?.timeoutSeconds as {
+    description?: string;
+    minimum?: number;
+  };
 
 const marker = (ttl: "5m" | "1h") => ({
   anthropic: { cacheControl: { type: "ephemeral", ...(ttl === "1h" && { ttl }) } },
@@ -32,35 +51,32 @@ const marker = (ttl: "5m" | "1h") => ({
 });
 
 describe("cache-aware waits", () => {
-  it("does not advertise an unsupported, disabled or unknown cache, or a missing wait tool", () => {
-    expect(cacheWaitGuidance(target(other), undefined, waitTool)).toBeUndefined();
-    expect(
-      cacheWaitGuidance({ profile: gatewayAuto, reference: {} }, autoCaching, waitTool),
-    ).toBeUndefined();
-    expect(cacheWaitGuidance(target(gatewayAuto, false), autoCaching, waitTool)).toBeUndefined();
-    expect(cacheWaitGuidance(target(gatewayAuto), undefined, waitTool)).toBeUndefined();
-    expect(
-      cacheWaitGuidance(target(gatewayAuto), { gateway: { caching: "off" } }, waitTool),
-    ).toBeUndefined();
-    expect(
-      cacheWaitGuidance(target({ ...gatewayAuto, provider: "vercel" }), autoCaching, waitTool),
-    ).toBeUndefined();
-    expect(cacheWaitGuidance(target(gatewayAuto), autoCaching, {})).toBeUndefined();
+  it("leaves the tools alone for an unsupported or disabled cache, or a missing wait tool", () => {
+    for (const [t, tools] of [
+      [target(other), waitTool],
+      [{ profile: gatewayAuto, reference: {} }, waitTool],
+      [target(gatewayAuto, false), waitTool],
+      [target({ ...gatewayAuto, provider: "vercel" }), waitTool],
+      [target(gatewayAuto), {}],
+    ] as const) {
+      expect(withCacheAwareWait(t, tools)).toBe(tools);
+    }
   });
-  it("keeps the cached instruction prefix and derives a stable wait budget from the model", () => {
+  it("derives the wait budget from the model's cache and keeps the rest of the schema", async () => {
     for (const profile of [gatewayAuto, direct("5m"), direct("1h")]) {
-      const waitGuidance = cacheWaitGuidance(target(profile), autoCaching, waitTool);
-      expect(waitGuidance).toContain(
+      const tools = withCacheAwareWait(target(profile), waitTool);
+      const timeout = await timeoutProperty(tools);
+      expect(timeout.description).toContain(
         profile.anthropicCache?.ttl === "1h" ? "timeoutSeconds<=3000" : "timeoutSeconds<=240",
       );
-      const instructions = ["base", "own"];
-      const original = [modelInstructions({ instructions, profile })].flat();
-      const guided = [
-        modelInstructions({ instructions, profile, extraSystemNote: `${waitGuidance}\n\nretry` }),
-      ].flat();
-      expect(guided.slice(0, original.length)).toEqual(original);
-      expect(JSON.stringify(guided.at(-1))).toContain(`${waitGuidance}\\n\\nretry`);
+      expect(timeout.description).not.toContain(">30m");
+      expect(timeout.minimum).toBe(1);
+      expect(await waitSchema(tools)).toMatchObject({
+        additionalProperties: false,
+        type: "object",
+      });
     }
+    expect((await timeoutProperty(waitTool)).description).toBe("old");
   });
 });
 
