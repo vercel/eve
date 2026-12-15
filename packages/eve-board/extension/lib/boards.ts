@@ -12,7 +12,7 @@ import {
   type ListedBoardsResult,
 } from "./client.ts";
 import { normalizeBoardRouteBase } from "./route.ts";
-import type { BoardSessionRef, BoardSessionScope, BoardTenant } from "./tenancy.ts";
+import type { BoardOutgoing, BoardSessionRef, BoardSessionScope, BoardTenant } from "./tenancy.ts";
 
 export const DEFAULT_BOARD_KEY = "default";
 export const DEFAULT_WATCH_CHANNEL = "eve-config/watches";
@@ -34,6 +34,7 @@ export interface ResolvedBoardConfig {
   readonly url?: string;
   readonly profile?: string;
   readonly can?: BoardCan;
+  readonly outgoing?: BoardOutgoing;
   readonly watchChannel: string;
   readonly authorize?: BoardAuthorize;
   readonly authorizeClaim?: BoardClaimAuthorize;
@@ -591,7 +592,7 @@ export function parseTenant(
 export function tenantBoardConfig(
   settings: BoardSettings,
   tenant: BoardTenant,
-  scope?: { readonly profile: string; readonly can: BoardCan },
+  scope?: { readonly profile: string; readonly can: BoardCan; readonly outgoing?: BoardOutgoing },
 ): ResolvedBoardConfig {
   const routeBase = normalizeBoardRouteBase(settings.route);
   return {
@@ -600,6 +601,7 @@ export function tenantBoardConfig(
     can: scope === undefined ? settings.can : scope.can,
     id: tenant.board,
     key: tenant.board,
+    ...(scope?.outgoing !== undefined && { outgoing: scope.outgoing }),
     profile: scope === undefined ? settings.profile : scope.profile,
     registrationRouteBase: `${routeBase}/${tenant.team}/${tenant.board}`,
     routeBase,

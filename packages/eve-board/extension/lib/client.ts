@@ -12,6 +12,9 @@ import {
   type Written,
 } from "@vercel/board";
 import { compileAccess, type Can } from "@vercel/board/access";
+import { mentionedActors } from "@vercel/board/schemas";
+
+import type { BoardOutgoing } from "./tenancy.ts";
 
 export interface BoardAuthor {
   readonly actor: string;
@@ -513,7 +516,11 @@ function createBoardHandle(board: BoardRef): BoardHandle {
   }
 }
 
-export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient {
+export function createBoardClient(
+  board: BoardRef,
+  can?: BoardCan,
+  outgoing?: BoardOutgoing,
+): BoardClient {
   const profile = (board.profile ?? DEFAULT_BOARD_PROFILE).toLowerCase();
   if (!BOARD_NAME_PATTERN.test(profile)) {
     throw new Error(
@@ -530,6 +537,11 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
     base.as(profile, can === undefined ? undefined : { can: toBoardCan(can) }),
   );
   const meKey = `${key}\n${profile}`;
+
+  const vet = async (channel: string, text: string, reply: boolean): Promise<void> => {
+    const refusal = await outgoing?.({ channel, mentions: mentionedActors(text), reply, text });
+    if (typeof refusal === "string") throw new Error(refusal);
+  };
 
   const held = (claim: BoardClaim): BoardHeldTask => {
     const task = handle.tasks.held(claim.taskId, { epoch: claim.epoch, token: claim.token });
@@ -595,8 +607,15 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
         ...(outcome.skip === true && { skip: true }),
       });
     },
-    post: async (channel, post) => writtenOf(await handle.post(channel, postOf(post))),
-    reply: async (id, post) => writtenOf(await handle.reply(id, postOf(post))),
+    post: async (channel, post) => {
+      await vet(channel, post.text, false);
+      return writtenOf(await handle.post(channel, postOf(post)));
+    },
+    reply: async (id, post) => {
+      if (outgoing !== undefined)
+        await vet((await handle.thread(id, { limit: 1 })).message.channel, post.text, true);
+      return writtenOf(await handle.reply(id, postOf(post)));
+    },
     async edit(id, text) {
       await handle.edit(id, text);
     },

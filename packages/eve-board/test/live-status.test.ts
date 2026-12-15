@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
+import { emptySessionView, foldEvents } from "eve/events";
 import {
   createBoardChannel,
   liveTyping,
@@ -31,16 +32,12 @@ async function liveThread(t: TestContext, options: { typingStatus?: number } = {
   };
   const root = (await as("alice", "/messages", { channel: "work", text: "hi" })).message;
   const state: BoardChannelState = { channel: "work", threadId: root.id };
-  const channel = (
-    createBoardChannel(settings) as unknown as {
-      adapter: {
-        createAdapterContext(base: {
-          state: BoardChannelState;
-          session: unknown;
-        }): BoardEventContext;
-      };
-    }
-  ).adapter.createAdapterContext({ session: { id: "s-1" }, state });
+  const compiled = createBoardChannel(settings) as unknown as {
+    adapter: {
+      createAdapterContext(base: { state: BoardChannelState; session: unknown }): BoardEventContext;
+    };
+  };
+  const channel = compiled.adapter.createAdapterContext({ session: { id: "s-1" }, state });
   let now = 1_000_000;
   t.mock.method(Date, "now", () => now);
   const part = (partId: string, kind: string | undefined, delta: string) => ({
@@ -48,8 +45,22 @@ async function liveThread(t: TestContext, options: { typingStatus?: number } = {
     partId,
     ...(kind !== undefined && { kind }),
   });
+  const requested = (callId: string, owner: unknown) => ({
+    data: { callId, capability: { kind: "tool", name: "slow" }, owner },
+    meta: { at: new Date().toISOString(), position: { index: 0, line: 1 } },
+    type: "call.requested",
+  });
   return {
     advance: (ms: number) => void (now += ms),
+    progress: async (callId: string, label: string | undefined, calls: readonly unknown[]) =>
+      await liveTyping.progress(channel, foldEvents(emptySessionView(), calls as never), {
+        callId,
+        ...(label !== undefined && { label }),
+      }),
+    hold: (callId: string) => liveTyping.holdDuring(channel, callId),
+    release: (callId: string) => liveTyping.release(channel.state, callId),
+    refresh: () => liveTyping.refresh(channel),
+    requested,
     sent,
     started: (replyTurn = false) => liveTyping.turnStarted(channel, replyTurn),
     delta: (partId: string, kind: string | undefined, delta: string) =>
@@ -142,4 +153,69 @@ test("a failing typing call is logged and never stops the handler", async (t) =>
 
   assert.equal(thread.sent.length, 3);
   assert.equal(errors.filter((line) => line.includes("board.typing.error")).length, 3);
+});
+
+/** Runs `setInterval` callbacks when the test ticks, so a timer's firing is deterministic. */
+function intervals(t: TestContext) {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  return async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+}
+
+test("a tool's progress label replaces the status, but a nested call's progress does not", async (t) => {
+  const thread = await liveThread(t);
+  await thread.started();
+  const calls = [
+    thread.requested("outer", { kind: "turn", turnId: "t-1" }),
+    thread.requested("inner", { callId: "outer" }),
+  ];
+
+  await thread.progress("outer", "Cloning the repo", calls);
+  await thread.progress("inner", "Reading a file", calls);
+  thread.advance(30_000);
+  await thread.progress("outer", undefined, calls);
+
+  assert.deepEqual(thread.sent, [
+    { lease: 60, status: "Thinking..." },
+    { lease: 60, status: "Cloning the repo" },
+    { lease: 60, status: "Cloning the repo" },
+  ]);
+});
+
+test("a call that emits nothing keeps the status alive until it settles, and the timer stops with it", async (t) => {
+  const thread = await liveThread(t);
+  const tick = intervals(t);
+  await thread.started();
+  thread.hold("c-1");
+
+  thread.advance(30_000);
+  await tick(30_000);
+  thread.advance(30_000);
+  await tick(30_000);
+  assert.deepEqual(
+    thread.sent.map((entry) => entry.status),
+    ["Thinking...", "Thinking...", "Thinking..."],
+    "each 30 quiet seconds renews the 60 second lease",
+  );
+
+  thread.release("c-1");
+  thread.advance(30_000);
+  await tick(30_000);
+  assert.equal(thread.sent.length, 3, "no renewal after the call settled");
+});
+
+test("a turn that ends while calls are running, by error or abort, stops every timer and clears the status", async (t) => {
+  const thread = await liveThread(t);
+  const tick = intervals(t);
+  await thread.started();
+  thread.hold("c-1");
+  thread.hold("c-2");
+
+  await thread.settled();
+  thread.advance(30_000);
+  await tick(30_000);
+
+  assert.deepEqual(thread.sent, [{ lease: 60, status: "Thinking..." }, { lease: 1 }]);
 });

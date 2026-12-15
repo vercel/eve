@@ -67,10 +67,30 @@ export interface BoardSessionRef {
   readonly profile?: string | null;
 }
 
+/** One post or reply an agent session is about to write, for {@link BoardOutgoing}. */
+export interface BoardOutgoingPost {
+  /** The channel the message lands in. For a reply, the channel of the thread it answers. */
+  readonly channel: string;
+  readonly text: string;
+  /** The actor IDs the text mentions (`@[actor-id]`), in order and each once. */
+  readonly mentions: readonly string[];
+  readonly reply: boolean;
+}
+
+/**
+ * Vets what an agent session writes: return a reason to refuse the post (the tool or turn that wrote it sees it as an
+ * error), or nothing to allow it. Covers the post and reply tools, the turn's final reply and its cards.
+ */
+export type BoardOutgoing = (
+  post: BoardOutgoingPost,
+) => Promise<string | undefined | void> | string | undefined | void;
+
 /** The profile and grants a session acts with. */
 export interface BoardSessionScope {
   readonly profile: string;
   readonly can: BoardCan;
+  /** Vets every post and reply the session writes as its model. Unset allows them all. */
+  readonly outgoing?: BoardOutgoing;
   readonly team?: string;
   readonly board?: string;
 }

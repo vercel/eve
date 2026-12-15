@@ -463,7 +463,11 @@ export function createBoardChannel(
           text: capability.hidden === true ? undefined : capability.label,
         });
       },
+      async "call.progress"(event, ctx) {
+        await liveTyping.progress(ctx.channel, ctx.view, event.data);
+      },
       async "call.started"(event, ctx) {
+        liveTyping.holdDuring(ctx.channel, event.data.callId);
         await liveTyping.refresh(ctx.channel);
         if (event.data.taskId === undefined) {
           renewDuringCall(
@@ -476,6 +480,7 @@ export function createBoardChannel(
         }
       },
       async "call.settled"(event, ctx) {
+        liveTyping.release(ctx.channel.state, event.data.callId);
         await liveTyping.refresh(ctx.channel);
         endRenewal(ctx.channel.state, event.data.callId);
         if (ctx.channel.state.task == null) return;
@@ -508,6 +513,8 @@ interface LiveTyping {
   text: string | undefined;
   /** When the indicator was last sent, or `null` when none is showing. */
   sentAtMs: number | null;
+  /** One timer per running call, so a tool that emits nothing for minutes still keeps the lease alive. */
+  readonly holds: Map<string, ReturnType<typeof setInterval>>;
 }
 
 const typingByState = new WeakMap<BoardChannelState, LiveTyping>();
@@ -517,6 +524,7 @@ function liveTypingOf(state: BoardChannelState): LiveTyping {
   if (typing === undefined) {
     typing = {
       live: new LiveTurnStatus({ maxLength: TYPING_STATUS_MAX_LENGTH, now: () => Date.now() }),
+      holds: new Map(),
       sentAtMs: null,
       text: undefined,
     };
@@ -586,7 +594,37 @@ export const liveTyping = {
     await sendTyping(channel, typing.text, TYPING_LEASE_SECONDS);
   },
 
+  /** A tool's own progress label replaces the status; a nested call's progress belongs to its parent and is ignored. */
+  async progress(
+    channel: BoardEventContext,
+    view: SessionView,
+    progress: { readonly callId: string; readonly label?: string },
+  ): Promise<void> {
+    if (callOf(view, progress.callId)?.parentCallId !== undefined) return;
+    if (progress.label) await liveTyping.show(channel, { text: progress.label });
+    else await liveTyping.refresh(channel);
+  },
+
+  /** Renews the indicator on a timer until `release` ends the call, because a quiet tool sends no event to renew it. */
+  holdDuring(channel: BoardEventContext, callId: string): void {
+    const { holds } = liveTypingOf(channel.state);
+    if (holds.has(callId)) return;
+    const timer = setInterval(() => void liveTyping.refresh(channel), TYPING_REFRESH_MS);
+    timer.unref?.();
+    holds.set(callId, timer);
+  },
+
+  /** Stops the timer of one call, or of every call when the turn ends. */
+  release(state: BoardChannelState, callId?: string): void {
+    const { holds } = liveTypingOf(state);
+    for (const id of callId === undefined ? [...holds.keys()] : [callId]) {
+      clearInterval(holds.get(id));
+      holds.delete(id);
+    }
+  },
+
   async clear(channel: BoardEventContext): Promise<void> {
+    liveTyping.release(channel.state);
     const typing = liveTypingOf(channel.state);
     typing.live.reset();
     typing.text = undefined;

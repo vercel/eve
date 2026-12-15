@@ -133,7 +133,7 @@ export default defineExtension({
           accept: fn<BoardTenantAccept>().optional(),
           /** Chooses the sessions for each match instead of looking up a watch; `null` or `[]` skips the match. */
           resolve: fn<BoardTargetResolver>().optional(),
-          /** Gives a session its current profile and grants, so outbound calls and tools act as that profile only. Without it, sessions act as the deployment's `profile` and `can`, and a session with another profile fails. */
+          /** Gives a session its current profile and grants, so outbound calls and tools act as that profile only. Its `outgoing` vets each post and reply the session writes. Without it, sessions act as the deployment's `profile` and `can`, and a session with another profile fails. */
           session: fn<BoardSessionResolver>().optional(),
         })
         .optional(),

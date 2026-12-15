@@ -393,6 +393,72 @@ test("a session acts as its own profile, only with that profile's grants, and on
   );
 });
 
+test("a session's outgoing hook vets every post and reply it writes, in tools and in the turn's own replies, and names the channel of a reply's thread", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  const seen: unknown[] = [];
+  const settings: BoardSettings = {
+    multiTenant: {
+      session: () => ({
+        ...AGENT,
+        board: "brd_a1",
+        outgoing: (post) => {
+          seen.push(post);
+          return post.channel === "work/human" ? "Only V can post in work/human." : undefined;
+        },
+        team: "team_x",
+      }),
+    },
+    profile: "svc",
+  };
+  const channel = compiledChannel(createBoardChannel(() => settings));
+  const state: BoardChannelState = {
+    board: "brd_a1",
+    channel: "work",
+    profile: "julian-claude",
+    team: "team_x",
+    threadId: null,
+  };
+  const { board } = channel.adapter.createAdapterContext({ session: {}, state });
+
+  const allowed = await board.post("work/one", { text: "hi @[user:1]" });
+  assert.deepEqual(seen[0], {
+    channel: "work/one",
+    mentions: ["user:1"],
+    reply: false,
+    text: "hi @[user:1]",
+  });
+  await assert.rejects(board.post("work/human", { text: "x" }), /Only V can post in work\/human/u);
+  const metadata = channel.adapter.instrumentation.metadata(state);
+  const tool = { callId: "c1", metadata: { ...metadata, boardThread: allowed.id } };
+  await assert.rejects(
+    runTool(
+      defineBoardPostTool(() => settings),
+      { channel: "work/human", text: "tool" },
+      tool,
+    ),
+    /Only V can post in work\/human/u,
+  );
+  assert.equal(
+    teams.byId.get("brd_a1")!.calls.filter((call) => call.startsWith("POST /messages")).length,
+    1,
+  );
+  await teams.byId
+    .get("brd_a1")!
+    .as("alice", "/messages", { channel: "work/human", text: "person" });
+  const human = (
+    await createBoardClient(
+      { id: "brd_a1", profile: "julian-claude", team: "team_x" },
+      { "work/": "all" },
+    ).threads({ channel: "work/human" })
+  )[0]!;
+  const inHuman = channel.adapter.createAdapterContext({
+    session: {},
+    state: { ...state, threadId: human.message.id },
+  }).board;
+  await assert.rejects(inHuman.reply("answer"), /Only V can post in work\/human/u);
+  assert.equal(seen.at(-1) && (seen.at(-1) as { reply: boolean }).reply, true);
+});
+
 test("a resolved session keeps its tenant team on replies and typing when multiTenant.session isn't set, and refuses a profile it can't turn into grants", async () => {
   const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
   const a = teams.byId.get("brd_a1")!;

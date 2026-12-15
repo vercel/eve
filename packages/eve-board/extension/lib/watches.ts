@@ -26,6 +26,7 @@ import {
   LEGACY_BOARD_WAKE_ROUTE,
   normalizeBoardRouteBase,
 } from "./route.ts";
+import type { BoardOutgoing } from "./tenancy.ts";
 
 export {
   BOARD_WAKE_ROUTE,
@@ -143,13 +144,13 @@ function modelCan(can: BoardCan | undefined, watchChannel: string): BoardCan {
 export type BoardClientConfig = Pick<
   BoardSettings,
   "can" | "id" | "name" | "profile" | "team" | "url" | "watchChannel"
-> & { readonly ensure?: boolean };
+> & { readonly ensure?: boolean; readonly outgoing?: BoardOutgoing };
 
 export function boardClients(settings: BoardClientConfig) {
   const watchChannel = settings.watchChannel ?? DEFAULT_WATCH_CHANNEL;
   return {
     deployment: createBoardClient(settings),
-    model: createBoardClient(settings, modelCan(settings.can, watchChannel)),
+    model: createBoardClient(settings, modelCan(settings.can, watchChannel), settings.outgoing),
     watchChannel,
   };
 }
