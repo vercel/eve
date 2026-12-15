@@ -235,3 +235,24 @@ export function renderWorkflowFileHandler(input: {
   );
   return lines.join("\n");
 }
+
+export function renderWorkflowBacklogHandler(input: {
+  readonly kubernetesModulePath: string;
+  readonly pgModulePath: string;
+}): string {
+  return [
+    "let backlogPromise;",
+    "const loadBacklog = () => (backlogPromise ??= Promise.all([",
+    `  import(${importSourceModule("src/internal/nitro/routes/workflow-backlog.ts")}),`,
+    `  import(${stringifyEsmImportSpecifier(input.kubernetesModulePath)}),`,
+    `  import(${stringifyEsmImportSpecifier(input.pgModulePath)}),`,
+    "]).then(([handler, kubernetes, pg]) => ({",
+    "  handler,",
+    "  modules: { createBacklogEndpoints: kubernetes.createBacklogEndpoints, Pool: (pg.default ?? pg).Pool },",
+    "})).catch((error) => { backlogPromise = undefined; throw error; }));",
+    "export default async (event) => {",
+    "  const { handler, modules } = await loadBacklog();",
+    "  return await handler.handleWorkflowBacklogRequest(modules, event.req);",
+    "};",
+  ].join("\n");
+}

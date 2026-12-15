@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { loadDevelopmentEnvironmentFiles } from "#internal/development-environment.js";
 import type { ProductionServerHandle } from "#internal/nitro/host/types.js";
 import { EVE_SCHEDULES_DISABLED_ENV } from "#schedules/internal/disabled.js";
+import { extendByWorkflowShutdownGrace } from "#shared/postgres-chart.js";
 import {
   BuiltServerPortInUseError,
   readBuiltServerStartFailure,
@@ -147,7 +148,7 @@ async function terminate(child: ChildProcess): Promise<void> {
 
   const exited = await Promise.race([
     once(child, "exit"),
-    sleep(TERMINATE_GRACE_MS).then(() => "timeout" as const),
+    sleep(extendByWorkflowShutdownGrace(TERMINATE_GRACE_MS)).then(() => "timeout" as const),
   ]);
 
   if (exited === "timeout" && child.exitCode === null) {
