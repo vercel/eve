@@ -142,6 +142,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await provider.shutdown();
   trace.disable();
   context.disable();
@@ -287,13 +288,19 @@ describe("decide tracing", () => {
     expect(traceSessionId).toBe(expected);
   });
 
-  it("traces standalone calls using the resolved model rather than its alias", async () => {
+  it("starts the standalone span for the resolved model after decision.started handlers finish", async () => {
+    const modelStart = Date.UTC(2025, 0, 1);
+    vi.useFakeTimers({ toFake: ["Date"], now: modelStart - 1_000 });
     const observed: unknown[] = [];
     runtime = useRuntime(undefined, undefined, [
       {
         name: "audit",
         events: {
-          "decision.started": (event, ctx) => ctx.state.set(event.model.modelId),
+          "decision.started": async (event, ctx) => {
+            await Promise.resolve();
+            ctx.state.set(event.model.modelId);
+            vi.setSystemTime(modelStart);
+          },
           "decision.settled": (event, ctx) => void observed.push([event.outcome, ctx.state.get()]),
         },
       },
@@ -303,6 +310,7 @@ describe("decide tracing", () => {
     await decide({ model: "internal-decider", questions, state });
     expect(observed).toEqual([["completed", model.modelId]]);
     expect(decisions()).toHaveLength(1);
+    expect(decisions()[0]!.startTime).toEqual([modelStart / 1_000, 0]);
     expect(decisions()[0]!.name).toBe(`decision ${model.modelId}`);
     expect(decisions()[0]!.attributes["gen_ai.request.model"]).toBe(model.modelId);
   });

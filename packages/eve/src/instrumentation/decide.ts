@@ -9,7 +9,7 @@ import { mergeGatewayTranscriptSuppression } from "#execution/model-port/provide
 import { decisionResults } from "#instrumentation/decision-results.js";
 import { Experimental_DecisionRefusalError as DecisionRefusalError } from "#compiled/@ai-sdk/provider/index.js";
 import { context } from "#compiled/@opentelemetry/api/index.js";
-import { currentCapture } from "#compiled/@vercel/agent-runs/index.js";
+import { currentCapture, type DecisionOperation } from "#compiled/@vercel/agent-runs/index.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
 import { getRegisteredTelemetryIntegrations } from "#instrumentation/ai-sdk-telemetry.js";
@@ -93,24 +93,6 @@ export async function decideWithTracing<
     rootSessionId: session.parent?.rootSessionId ?? sessionId,
     traceSessionId: sessionId === undefined ? undefined : resolveTraceRootSessionId(ctx, sessionId),
   };
-  const trace = await startDecisionSpan(runtime, session, agentName, call);
-  const capture = trace?.captureContent ?? resolveDefaultContentCapture(session, currentCapture());
-  const telemetry =
-    trace === undefined
-      ? capture
-      : {
-          integrations: [
-            ...getRegisteredTelemetryIntegrations({ excludeEveOtelIntegration: true }),
-          ],
-          ...capture,
-        };
-  const requestOptions = applyDecisionGatewayTranscripts(
-    options,
-    model,
-    shouldSuppressGatewayTranscripts(capture),
-  );
-  const execute = () => decideWithMetadata(requestOptions, { telemetry });
-  const operation = trace?.operation;
   const hooks =
     runtime.hooks.hasHandlers?.("decision.started", "decision.settled") === false
       ? undefined
@@ -118,14 +100,24 @@ export async function decideWithTracing<
           { agentName, ...session.conversation },
           { ceiling: session.forwardedTracePolicy?.ceiling },
         ) ?? runtime.hooks);
-  if (hooks === undefined && operation === undefined) return execute();
-  async function run() {
+  const run = async () => {
     await hooks?.publish({
       ...call,
       type: "decision.started",
       input: { state: options.state, questions: options.questions },
     });
+    let operation: DecisionOperation | undefined;
     try {
+      const trace = await startDecisionSpan(runtime, session, agentName, call);
+      operation = trace?.operation;
+      const telemetry = trace?.telemetry ?? resolveDefaultContentCapture(session, currentCapture());
+      const request = applyDecisionGatewayTranscripts(
+        options,
+        model,
+        shouldSuppressGatewayTranscripts(telemetry),
+      );
+      const execute = () => decideWithMetadata(request, { telemetry });
+      if (!hooks && !operation) return execute();
       const result = await (operation === undefined ? execute() : operation.run(execute));
       const cost = readGatewayCostData(result.providerMetadata);
       const usage = {
@@ -165,7 +157,7 @@ export async function decideWithTracing<
       }
       throw error;
     }
-  }
+  };
   return hooks !== undefined && store === undefined ? contextStorage.run(ctx, run) : run();
 }
 
@@ -226,17 +218,11 @@ async function startDecisionSpan(
     parent: turnContext ?? session.traceSeed,
     context: host,
   });
-  const captureContent = {
-    recordInputs:
-      capture.emit &&
-      capture.recordInputs &&
-      operation.capture.emit &&
-      operation.capture.recordInputs,
+  const telemetry = {
+    integrations: [...getRegisteredTelemetryIntegrations({ excludeEveOtelIntegration: true })],
+    recordInputs: capture.recordInputs && operation.capture.emit && operation.capture.recordInputs,
     recordOutputs:
-      capture.emit &&
-      capture.recordOutputs &&
-      operation.capture.emit &&
-      operation.capture.recordOutputs,
+      capture.recordOutputs && operation.capture.emit && operation.capture.recordOutputs,
   };
-  return { operation, captureContent };
+  return { operation, telemetry };
 }

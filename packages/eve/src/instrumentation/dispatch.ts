@@ -91,6 +91,14 @@ export function createInstrumentationDispatcher(
         if (decision === undefined || decision.action === "drop") {
           return withoutInstrumentationContent(snapshot);
         }
+        if (
+          decision.recordInputs &&
+          snapshot.type === "decision.started" &&
+          Array.isArray(snapshot.input?.state) &&
+          snapshot.input.state.some((part) => part?.type === "file")
+        ) {
+          return snapshotPlainValue(snapshot, new WeakMap(), true) as InstrumentationEvent;
+        }
         if (decision.recordInputs && decision.recordOutputs) return snapshot;
         const key = `${String(decision.recordInputs)}:${String(decision.recordOutputs)}`;
         let projected = projections.get(key);
@@ -185,13 +193,17 @@ function snapshotInstrumentationEvent(
   return snapshot;
 }
 
-function snapshotPlainValue(value: unknown, seen: WeakMap<object, unknown>): unknown {
+function snapshotPlainValue(
+  value: unknown,
+  seen: WeakMap<object, unknown>,
+  copyFileData = false,
+): unknown {
   if (Array.isArray(value)) {
     const existing = seen.get(value);
     if (existing !== undefined) return existing;
     const copy: unknown[] = [];
     seen.set(value, copy);
-    for (const entry of value) copy.push(snapshotPlainValue(entry, seen));
+    for (const entry of value) copy.push(snapshotPlainValue(entry, seen, copyFileData));
     return Object.freeze(copy);
   }
 
@@ -202,14 +214,19 @@ function snapshotPlainValue(value: unknown, seen: WeakMap<object, unknown>): unk
   } catch {
     return value;
   }
-  if (prototype !== Object.prototype && prototype !== null) return value;
+  if (prototype !== Object.prototype && prototype !== null) {
+    if (!copyFileData) return value;
+    if (value instanceof Uint8Array) return new Uint8Array(value);
+    if (value instanceof ArrayBuffer) return value.slice(0);
+    if (value instanceof URL) return new URL(value.href);
+  }
 
   const existing = seen.get(value);
   if (existing !== undefined) return existing;
   const copy: Record<string, unknown> = {};
   seen.set(value, copy);
   for (const [key, entry] of Object.entries(value)) {
-    copy[key] = snapshotPlainValue(entry, seen);
+    copy[key] = snapshotPlainValue(entry, seen, copyFileData);
   }
   return Object.freeze(copy);
 }

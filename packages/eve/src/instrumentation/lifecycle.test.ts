@@ -509,6 +509,51 @@ describe("provider dispatch groups", () => {
     expect(mutableScope.turnId).toBe(scope.turnId);
   });
 
+  it("isolates decision file data from the caller and other providers", async () => {
+    class Attachment {
+      readonly type = "file";
+      readonly data = new Uint8Array([1, 2]);
+      readonly mediaType = "application/pdf";
+    }
+    const attachment = new Attachment();
+    const url = new URL("https://example.com/invoice");
+    const observed: unknown[] = [];
+    const hooks = createInstrumentationHooks(
+      ["first", "second"].map((name) => ({
+        name,
+        events: {
+          "decision.started": (event: InstrumentationEvent<"decision.started">) => {
+            const state = event.input?.state;
+            if (!Array.isArray(state)) return;
+            const [file, link] = state;
+            observed.push([file.data[0], link.data.url.pathname]);
+            file.data[0] = 9;
+            link.data.url.pathname = "/changed";
+          },
+        },
+      })),
+    ).forTrace!(traceContext("billing", "public"));
+    await hooks.publish({
+      type: "decision.started",
+      purpose: "custom",
+      idempotencyKey: "decision:invoice",
+      model: { modelId: "test" },
+      input: {
+        state: [
+          attachment,
+          { type: "file", data: { type: "url", url }, mediaType: "application/pdf" },
+        ],
+        questions: {},
+      },
+    });
+    expect(observed).toEqual([
+      [1, "/invoice"],
+      [1, "/invoice"],
+    ]);
+    expect(attachment.data[0]).toBe(1);
+    expect(url.pathname).toBe("/invoice");
+  });
+
   it("reuses the frozen scope snapshot across publications", async () => {
     const observedScopes: InstrumentationScope[] = [];
     const hooks = createInstrumentationHooks([

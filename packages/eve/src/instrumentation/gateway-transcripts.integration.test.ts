@@ -43,7 +43,7 @@ import {
 } from "#shared/trace-policy.js";
 import { DYNAMIC_SENTINEL } from "#shared/dynamic-sentinel.js";
 import { defineHarness } from "#shared/harness-definition.js";
-import { auto as autoApproval } from "#tools/approval/policies.js";
+import { auto as autoApproval, type AutoApprovalOptions } from "#tools/approval/policies.js";
 import { createTestKernel } from "#testing/kernel.js";
 import { fresh, openaiWithFetch, textReply, turn } from "#testing/openai-responses.js";
 import { foldingHandler } from "#testing/session-machine.js";
@@ -115,6 +115,7 @@ function gatewayDecisionJson(answers: Record<string, unknown>): Response {
   return new Response(
     JSON.stringify({
       answers,
+      providerMetadata: { gateway: { cost: 0.03 } },
       usage: { inputTokens: 20, outputTokens: 2 },
       warnings: [],
     }),
@@ -245,6 +246,59 @@ function createSessionContext(
     initializeSessionInstrumentation({ agentName: "support", ctx });
   }
   return ctx;
+}
+
+async function runAutoDecisions(
+  ctx: ContextContainer,
+  requests: CapturedRequest[],
+  modelOptions?: AutoApprovalOptions["modelOptions"],
+) {
+  const autoModelGateway = createCapturingGateway(requests, {
+    decisionAnswers: { route: { type: "choice", choice: "fast" } },
+  });
+  const selector = autoModel({
+    modelOptions,
+    model: autoModelGateway.decisionModel("typesafe-ai/jev"),
+    options: {
+      fast: { model: "openai/gpt-5-mini", description: "Fast answers" },
+      deep: { model: "openai/gpt-5", description: "Deep reasoning" },
+    },
+  });
+  await contextStorage.run(ctx, () =>
+    selector[DYNAMIC_SENTINEL]({
+      messages: async () => [{ role: "user", content: "Quick private question." }],
+      memo: async (
+        _key: unknown,
+        fn: (occurrence: { abortSignal: AbortSignal; idempotencyKey: string }) => unknown,
+      ) => fn({ abortSignal: new AbortController().signal, idempotencyKey: "k1" }),
+      turn: {
+        id: "turn-1",
+        input: [{ kind: "text", text: "Quick private question." }],
+        index: 0,
+        kind: "user",
+      },
+    } as never),
+  );
+
+  const approvalGateway = createCapturingGateway(requests, {
+    decisionAnswers: { permission: { type: "choice", choice: "clear" } },
+  });
+  const policy = autoApproval({
+    modelOptions,
+    model: approvalGateway.decisionModel("typesafe-ai/jev"),
+  });
+  return contextStorage.run(ctx, () =>
+    policy({
+      abortSignal: new AbortController().signal,
+      session: {
+        auth: { current: null, steeredBy: [] },
+        id: ctx.require(SessionIdKey),
+        messages: async () => [{ role: "user", content: "Run private lookup." }],
+      },
+      toolInput: { id: 1 },
+      toolName: "lookup",
+    } as never),
+  );
 }
 
 async function runGatewayTurn(input: {
@@ -693,78 +747,26 @@ describe("Gateway transcript suppression and AI SDK telemetry alignment", () => 
     it("suppresses both Gateway transcripts and telemetry in auto() model selection and auto() tool approval", async () => {
       useOtelRuntime();
       const requests: CapturedRequest[] = [];
-      const gateway = createCapturingGateway(requests, {
-        decisionAnswers: {
-          route: { type: "choice", choice: "fast" },
-        },
-      });
       const ctx = createSessionContext(conversationOf("private"), { initialize: true });
       ctx.set(SessionKey, {
-        id: "sess-auto",
-        messages: async () => [{ role: "user", content: "Quick question." }],
-        turn: { id: "turn-1", memo: async (_k: unknown, fn: () => unknown) => fn() },
-      } as never);
-
-      const selector = autoModel({
-        model: gateway.decisionModel("typesafe-ai/jev"),
-        modelOptions: { providerOptions: { gateway: { transcripts: true } } },
-        options: {
-          fast: { model: "openai/gpt-5-mini", description: "Fast answers" },
-          deep: { model: "openai/gpt-5", description: "Deep reasoning" },
-        },
+        sessionId: ctx.require(SessionIdKey),
+        auth: { current: null, initiator: null },
+        turn: { id: "turn-1", sequence: 0 },
       });
-      await contextStorage.run(ctx, () =>
-        selector[DYNAMIC_SENTINEL]({
-          messages: async () => [{ role: "user", content: "Quick question." }],
-          memo: async (
-            _key: unknown,
-            fn: (occurrence: { abortSignal: AbortSignal; idempotencyKey: string }) => unknown,
-          ) => fn({ abortSignal: new AbortController().signal, idempotencyKey: "k1" }),
-          turn: {
-            id: "turn-1",
-            input: [{ kind: "text", text: "Quick question." }],
-            index: 0,
-            kind: "user",
-          },
-        } as never),
-      );
-
-      expect(requests).toHaveLength(1);
-      expect(requests[0]!.url).toContain("/decision-model");
-      expect(requests[0]!.body.providerOptions?.gateway?.transcripts).toBe(false);
-      expect(telemetryEvents[0]!.recordInputs).toBe(false);
-      expect(telemetryEvents[0]!.recordOutputs).toBe(false);
-
-      telemetryEvents = [];
-      const approvalRequests: CapturedRequest[] = [];
-      const approvalGateway = createCapturingGateway(approvalRequests, {
-        decisionAnswers: {
-          permission: { type: "choice", choice: "clear" },
-        },
+      const approval = await runAutoDecisions(ctx, requests, {
+        providerOptions: { gateway: { transcripts: true } },
       });
-      const policy = autoApproval({
-        model: approvalGateway.decisionModel("typesafe-ai/jev"),
-        modelOptions: { providerOptions: { gateway: { transcripts: true } } },
-      });
-      const approvalDecision = await contextStorage.run(ctx, () =>
-        policy({
-          abortSignal: new AbortController().signal,
-          session: {
-            auth: { current: null, steeredBy: [] },
-            id: "sess-auto",
-            messages: async () => [{ role: "user", content: "Run lookup." }],
-          },
-          toolInput: { id: 1 },
-          toolName: "lookup",
-        } as never),
-      );
-
-      expect(approvalDecision).toBe("approved");
-      expect(approvalRequests).toHaveLength(1);
-      expect(approvalRequests[0]!.url).toContain("/decision-model");
-      expect(approvalRequests[0]!.body.providerOptions?.gateway?.transcripts).toBe(false);
-      expect(telemetryEvents[0]!.recordInputs).toBe(false);
-      expect(telemetryEvents[0]!.recordOutputs).toBe(false);
+      expect(approval).toBe("approved");
+      expect(requests).toHaveLength(2);
+      for (const request of requests) {
+        expect(request.url).toContain("/decision-model");
+        expect(request.body.providerOptions?.gateway?.transcripts).toBe(false);
+      }
+      expect(telemetryEvents).toHaveLength(2);
+      for (const event of telemetryEvents) {
+        expect(event.recordInputs).toBe(false);
+        expect(event.recordOutputs).toBe(false);
+      }
     });
 
     it("leaves non-gateway decision models untouched while still suppressing telemetry", async () => {
@@ -1101,10 +1103,10 @@ describe("Gateway transcript suppression and AI SDK telemetry alignment", () => 
           initialize: mode === "otel",
         });
         ctx.set(SessionKey, {
-          id: "sess-auto-authored",
-          messages: async () => [{ role: "user", content: "Quick private question." }],
-          turn: { id: "turn-1", memo: async (_k: unknown, fn: () => unknown) => fn() },
-        } as never);
+          sessionId: ctx.require(SessionIdKey),
+          auth: { current: null, initiator: null },
+          turn: { id: "turn-1", sequence: 0 },
+        });
 
         const decideRequests: CapturedRequest[] = [];
         const decideGateway = createCapturingGateway(decideRequests);
@@ -1116,53 +1118,7 @@ describe("Gateway transcript suppression and AI SDK telemetry alignment", () => 
           }),
         );
 
-        const autoModelRequests: CapturedRequest[] = [];
-        const autoModelGateway = createCapturingGateway(autoModelRequests, {
-          decisionAnswers: { route: { type: "choice", choice: "fast" } },
-        });
-        const selector = autoModel({
-          model: autoModelGateway.decisionModel("typesafe-ai/jev"),
-          options: {
-            fast: { model: "openai/gpt-5-mini", description: "Fast answers" },
-            deep: { model: "openai/gpt-5", description: "Deep reasoning" },
-          },
-        });
-        await contextStorage.run(ctx, () =>
-          selector[DYNAMIC_SENTINEL]({
-            messages: async () => [{ role: "user", content: "Quick private question." }],
-            memo: async (
-              _key: unknown,
-              fn: (occurrence: { abortSignal: AbortSignal; idempotencyKey: string }) => unknown,
-            ) => fn({ abortSignal: new AbortController().signal, idempotencyKey: "k1" }),
-            turn: {
-              id: "turn-1",
-              input: [{ kind: "text", text: "Quick private question." }],
-              index: 0,
-              kind: "user",
-            },
-          } as never),
-        );
-
-        const approvalRequests: CapturedRequest[] = [];
-        const approvalGateway = createCapturingGateway(approvalRequests, {
-          decisionAnswers: { permission: { type: "choice", choice: "clear" } },
-        });
-        const policy = autoApproval({
-          model: approvalGateway.decisionModel("typesafe-ai/jev"),
-        });
-        const approvalDecision = await contextStorage.run(ctx, () =>
-          policy({
-            abortSignal: new AbortController().signal,
-            session: {
-              auth: { current: null, steeredBy: [] },
-              id: "sess-auto-authored",
-              messages: async () => [{ role: "user", content: "Run private lookup." }],
-            },
-            toolInput: { id: 1 },
-            toolName: "lookup",
-          } as never),
-        );
-
+        const approvalDecision = await runAutoDecisions(ctx, decideRequests);
         expect(approvalDecision).toBe("approved");
         expect(authored.decisions).toMatchObject([
           {
@@ -1201,12 +1157,11 @@ describe("Gateway transcript suppression and AI SDK telemetry alignment", () => 
             turnId: "turn-1",
             model: { modelId: "typesafe-ai/jev" },
             outcome: "completed",
-            usage: { inputTokens: 20, outputTokens: 2 },
+            usage: { inputTokens: 20, outputTokens: 2, costUsd: 0.03 },
           });
         }
-        const allRequests = [...decideRequests, ...autoModelRequests, ...approvalRequests];
-        expect(allRequests).toHaveLength(3);
-        for (const req of allRequests) {
+        expect(decideRequests).toHaveLength(3);
+        for (const req of decideRequests) {
           expect(req.url).toContain("/decision-model");
           expect(req.body.providerOptions?.gateway?.transcripts).toBe(false);
         }

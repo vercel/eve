@@ -10,13 +10,6 @@ import type { RuntimeContextResolver } from "#instrumentation/tracing/eve/otel-d
 
 const log = createLogger("tracing.install-instrumentation-runtime");
 
-export function hasMemoryOperationHandler(provider: InstrumentationProviderDefinition): boolean {
-  return (
-    provider.events?.["memory.operation.started"] !== undefined ||
-    provider.events?.["memory.operation.settled"] !== undefined
-  );
-}
-
 export async function settleInstrumentationOperations(
   operations: readonly (() => void | PromiseLike<void>)[],
 ): Promise<void> {
@@ -36,16 +29,14 @@ export function installProviderOnlyInstrumentationRuntime(input: {
   const flushOperations: Array<() => void | PromiseLike<void>> = input.providers.flatMap(
     (provider) => (provider.flush === undefined ? [] : [() => provider.flush?.()]),
   );
+  const hooks = createInstrumentationHooks({ parallel: input.providers });
   let shutdown: Promise<void> | undefined;
   return registerInstrumentationRuntime({
     forceFlush: () => settleInstrumentationOperations(flushOperations),
-    hooks: createInstrumentationHooks({
-      parallel: input.providers,
-      serialAfter: [],
-      serialBefore: [],
-    }),
+    hooks,
     idGenerator: new AgentSpanIdGenerator(),
-    memoryOperations: input.providers.some(hasMemoryOperationHandler),
+    memoryOperations:
+      hooks.hasHandlers?.("memory.operation.started", "memory.operation.settled") ?? false,
     otelSettings: undefined,
     ownsAgentSpans: false,
     runtimeContextResolvers: input.runtimeContextResolvers,
