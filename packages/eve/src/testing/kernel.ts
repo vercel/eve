@@ -17,12 +17,12 @@ import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
-import { defineHarness } from "#shared/harness-definition.js";
+import { defineHarness, type Harness } from "#shared/harness-definition.js";
 
 export interface TestKernelConfig extends Omit<KernelConfig, "ctx" | "harness"> {
   readonly compactOnly?: boolean;
   readonly ctx?: KernelConfig["ctx"];
-  readonly harness?: HarnessStack;
+  readonly harness?: HarnessStack | readonly Harness[];
   readonly tools?: HarnessToolMap;
   readonly agent: {
     readonly compactionStrategy?: CompactionStrategy;
@@ -39,6 +39,10 @@ export function createTestKernel({
   tools,
   ...config
 }: TestKernelConfig): StepFn {
+  const explicitStack = Array.isArray(explicitHarness)
+    ? undefined
+    : (explicitHarness as HarnessStack | undefined);
+  const extraHarnesses = Array.isArray(explicitHarness) ? explicitHarness : undefined;
   const base: Omit<KernelConfig, "ctx" | "harness"> = {
     continuations: defaultContinuationDrivers(),
     defaultSettings: {
@@ -60,18 +64,18 @@ export function createTestKernel({
       }
       const existingAgent = ambient.get(SessionAgentKey);
       const harness = applyTools(
-        explicitHarness !== undefined
-          ? explicitHarness
+        explicitStack !== undefined
+          ? explicitStack
           : existingAgent !== undefined
             ? await existingAgent.harness()
-            : testHarness(agent),
+            : testHarness(agent, extraHarnesses),
       );
       return await createKernel({ ...base, ctx: ambient, harness })(session, input);
     }
     const own = new ContextContainer();
     own.set(SessionIdKey, session.sessionId);
     own.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
-    const harness = applyTools(explicitHarness ?? testHarness(agent));
+    const harness = applyTools(explicitStack ?? testHarness(agent, extraHarnesses));
     const folding = createKernel({
       ...base,
       ctx: own,
@@ -86,15 +90,22 @@ export function createTestKernel({
   return run;
 }
 
-function testHarness(agent: TestKernelConfig["agent"]): HarnessStack {
+function testHarness(
+  agent: TestKernelConfig["agent"],
+  extraHarnesses?: readonly Harness[],
+): HarnessStack {
+  const harnesses: Harness[] = [
+    ...(extraHarnesses ?? []),
+    ...(agent.compactionStrategy !== undefined
+      ? [defineHarness({ compact: adaptCompactionStrategy(agent.compactionStrategy) })]
+      : []),
+  ];
   const { harness: stack } = createCoreAgent({
     ...(agent.thresholdPercent !== undefined && {
       compaction: { threshold: agent.thresholdPercent },
     }),
     defaultTools: false,
-    ...(agent.compactionStrategy !== undefined && {
-      harness: defineHarness({ compact: adaptCompactionStrategy(agent.compactionStrategy) }),
-    }),
+    ...(harnesses.length > 0 && { harness: defineHarness({ use: harnesses }) }),
     instructions: agent.instructions,
     model: agent.model.id,
     reasoning: agent.reasoning,
