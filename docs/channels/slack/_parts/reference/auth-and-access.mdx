@@ -106,10 +106,10 @@ export default slackChannel({
 
 `onStop` runs when someone clicks Slack's native Stop button (`agent_session_stopped`), before eve cancels the active turn:
 
-- Return `{ auth }` to cancel the active turn and attribute the cancellation to `auth`.
+- Return `{ auth }` to cancel the active turn (attributing the cancellation to `auth`) or clear stale Slack status when no turn is running.
 - Return `null` or throw to ignore the click and leave the turn running.
 - `ctx.defaultAuth` identifies the person who clicked, or is `null` when Slack omits `user`.
-- Without `onStop`, eve cancels the active turn with `ctx.defaultAuth` and resets the Slack session status to `active` when no turn is running.
+- Without `onStop`, an authored `onEvent` handles `agent_session_stopped` first. Otherwise, eve cancels only when the clicking user matches the active turn's owner (or any authenticated Slack user on unguarded channels when the turn has no owner), and ignores clicks with no user ID.
 
 While `onAnswers` or `approvalChannel` is set, only the Slack controls answer a pending request. A message typed in the thread or DM reaches the agent as a new message under the [turn policy](#control-overlapping-turns). With the default `"steer"` policy, it withdraws an open question.
 

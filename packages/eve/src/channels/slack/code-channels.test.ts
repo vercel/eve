@@ -125,11 +125,37 @@ async function firePost(
     ...baseFrom(address),
     cancel: (args) => cancel(address, args) as never,
   });
+  const resolveSession = async (address: string) =>
+    options.hasSession
+      ? ({
+          cancel: (args: unknown) => cancel(address, args),
+          id: "s1",
+          stream: () => ({
+            async *[Symbol.asyncIterator]() {
+              yield {
+                data: { runtime: { name: "test" } },
+                meta: { at: "2026-12-15T00:00:00.000Z", position: { index: 0, line: 0 } },
+                type: "session.started",
+              };
+              yield {
+                data: { deliveryId: "d1", principal: { id: "slack:T01:U1", type: "user" } },
+                meta: { at: "2026-12-15T00:00:01.000Z", position: { index: 0, line: 1 } },
+                type: "delivery.admitted",
+              };
+              yield {
+                data: { cause: { deliveryId: "d1" }, follows: null, turnId: "turn_0" },
+                meta: { at: "2026-12-15T00:00:02.000Z", position: { index: 0, line: 2 } },
+                type: "turn.started",
+              };
+            },
+          }),
+        } as never)
+      : undefined;
   const waitUntil = vi.fn();
   const response = await post.handler(request, {
     ...mockAgentRouteArgs(),
     from,
-    resolveSession: async () => (options.hasSession ? ({ sessionId: "s1" } as never) : undefined),
+    resolveSession,
     waitUntil,
     attachSession: vi.fn() as never,
     to: vi.fn() as never,
@@ -611,10 +637,13 @@ describe("slackChannel() code channels", () => {
       user: "U1",
     });
 
-    const { cancel, send } = await firePost(channel, buildSignedRequest({ body }));
+    const { cancel, send } = await firePost(channel, buildSignedRequest({ body }), {
+      hasSession: true,
+    });
 
     expect(cancel).toHaveBeenCalledWith("code:C_CODE_STOP", {
       auth: expect.objectContaining({ principalId: "slack:T01:U1" }),
+      turnId: "turn_0",
     });
     expect(send).not.toHaveBeenCalled();
   });
@@ -675,24 +704,29 @@ describe("slackChannel() code channels", () => {
       { eventId: "Ev_STOP_THREAD" },
     );
 
-    const first = await firePost(channel, buildSignedRequest({ body }));
-    const redelivered = await firePost(channel, buildSignedRequest({ body }));
+    const first = await firePost(channel, buildSignedRequest({ body }), { hasSession: true });
+    const redelivered = await firePost(channel, buildSignedRequest({ body }), { hasSession: true });
 
     await vi.waitFor(() =>
       expect(first.cancel).toHaveBeenCalledWith("code:C_CODE_THREAD_STOP", {
         auth: expect.objectContaining({ principalId: "slack:T01:U1" }),
+        turnId: "turn_0",
       }),
     );
     expect(redelivered.cancel).not.toHaveBeenCalled();
   });
 
-  it("cancels an ordinary thread's turn even when codeChannels is enabled", async () => {
+  it("leaves a stop in an ordinary thread to onEvent with codeChannels, and cancels it without onEvent", async () => {
     useCodeChannels([]);
     const onEvent = vi.fn();
-    const channel = slackChannel({
+    const withOnEvent = slackChannel({
       codeChannels: true,
       credentials: { botToken: "xoxb-test", signingSecret: SIGNING_SECRET },
       onEvent,
+    });
+    const withoutOnEvent = slackChannel({
+      codeChannels: true,
+      credentials: { botToken: "xoxb-test", signingSecret: SIGNING_SECRET },
     });
     const body = buildEventBody({
       channel: "C_THREAD_STOP",
@@ -701,14 +735,17 @@ describe("slackChannel() code channels", () => {
       user: "U1",
     });
 
-    const { cancel } = await firePost(channel, buildSignedRequest({ body }));
+    const first = await firePost(withOnEvent, buildSignedRequest({ body }), { hasSession: true });
+    await vi.waitFor(() => expect(onEvent).toHaveBeenCalled());
+    expect(first.cancel).not.toHaveBeenCalled();
 
-    await vi.waitFor(() =>
-      expect(cancel).toHaveBeenCalledWith("C_THREAD_STOP:1700000000.000100", {
-        auth: expect.objectContaining({ principalId: "slack:T01:U1" }),
-      }),
-    );
-    expect(onEvent).not.toHaveBeenCalled();
+    const second = await firePost(withoutOnEvent, buildSignedRequest({ body }), {
+      hasSession: true,
+    });
+    expect(second.cancel).toHaveBeenCalledWith("C_THREAD_STOP:1700000000.000100", {
+      auth: expect.objectContaining({ principalId: "slack:T01:U1" }),
+      turnId: "turn_0",
+    });
   });
 
   it("suspends the session status while a turn waits on input", async () => {

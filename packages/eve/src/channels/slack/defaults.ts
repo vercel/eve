@@ -51,7 +51,6 @@ import type {
   SlackMentionResult,
 } from "#channels/slack/types.js";
 import {
-  clearAgentSessionStatus,
   clearStatus,
   hideStatus,
   lastStatusActivityAtMs,
@@ -59,10 +58,6 @@ import {
   showStatusBehindTurn,
   statusWritesSettled,
 } from "#channels/slack/thread-status.js";
-import {
-  recordReceivedSessionStatus,
-  setSlackSessionStatus,
-} from "#channels/slack/session-status.js";
 import { reasoningStatus } from "#channel/reasoning-status.js";
 import { startsReplyTurn } from "#channel/reply-turn.js";
 
@@ -225,17 +220,7 @@ function editedMessageHook(
 }
 
 export async function defaultReceived(_message: SlackMessage, ctx: SlackContext): Promise<void> {
-  if (ctx.slack.codeChannel) {
-    await ctx.thread.startTyping("Thinking...");
-    return;
-  }
-  const [sessionResult] = await Promise.all([
-    setSlackSessionStatus(ctx.slack.request, slackSessionTargetOf(ctx.slack), "processing", {
-      teamId: ctx.slack.teamId,
-    }),
-    ctx.thread.startTyping("Thinking..."),
-  ]);
-  recordReceivedSessionStatus(ctx.thread, sessionResult);
+  await ctx.thread.startTyping("Thinking...");
 }
 
 function firstNonEmptyLine(text: string): string | undefined {
@@ -555,6 +540,13 @@ export const defaultEvents: SlackChannelInternalEvents = {
     showStatusBehindTurn(ctx, () => ({ text }));
   },
 
+  "call.started"(_event, ctx) {
+    const { channel } = ctx;
+    if (channel.state.agentSessionStatus?.status !== "suspended") return;
+    const text = channel.state.threadStatus?.text ?? "Working...";
+    showStatusBehindTurn(ctx, () => ({ force: true, text }));
+  },
+
   "call.progress"({ data }, ctx) {
     const { channel } = ctx;
     const label = data.label;
@@ -613,23 +605,9 @@ export const defaultEvents: SlackChannelInternalEvents = {
   },
 
   async "turn.settled"({ data }, { channel }) {
-    if (data.outcome !== "failed") {
-      await clearStatus(channel);
-      return;
-    }
-    await statusWritesSettled(channel, { dropPending: true });
-    const notice = failureNotice(data, "turn", SLACK_FAILURE_NOTICE);
-    if (notice === undefined || channel.state.codeChannel === true) {
-      await clearStatus(channel);
-    } else if (
-      channel.state.agentSessionStatus?.status === "processing" ||
-      channel.state.agentSessionStatus?.status === "suspended"
-    ) {
-      await clearAgentSessionStatus(channel);
-    } else {
-      channel.state.threadStatus = null;
-      channel.state.agentSessionStatus = null;
-    }
+    const notice =
+      data.outcome === "failed" ? failureNotice(data, "turn", SLACK_FAILURE_NOTICE) : undefined;
+    await clearStatus(channel, { clearTyping: notice === undefined });
     if (notice !== undefined) await channel.thread.post(notice);
   },
 

@@ -1,11 +1,15 @@
-import { slackSessionTargetOf } from "#channels/slack/api.js";
 import { truncateTypingStatus } from "#channels/slack/limits.js";
-import { setSlackSessionStatus } from "#channels/slack/session-status.js";
+import {
+  clearSlackStatus,
+  setSlackSessionStatus,
+  type SlackSessionStatus,
+} from "#channels/slack/session-status.js";
 import type { SlackChannelState, SlackEventContext } from "#channels/slack/types.js";
 import type { ChannelEventContext } from "#definitions/authoring/channel.js";
 
 const STATUS_REFRESH_MS = 30_000;
 const SESSION_STATUS_REFRESH_MS = 30 * 60_000;
+const SESSION_STATUS_FAILED_BACKOFF_MS = 60_000;
 
 /** The status eve's default renderer last set in the thread. */
 export interface SlackThreadStatus {
@@ -129,23 +133,48 @@ export async function showStatus(
 }
 
 function sessionTeamId(channel: SlackEventContext): string | undefined {
-  return channel.state.installationTeamId ?? channel.slack.teamId;
+  return channel.state.installationTeamId ?? channel.slack?.teamId;
+}
+
+function isFresh(atMs: number, now: number, windowMs: number): boolean {
+  return now - atMs >= 0 && now - atMs < windowMs;
 }
 
 function isSessionProcessingFresh(state: SlackChannelState, now: number): boolean {
   const session = state.agentSessionStatus;
-  return (
-    session?.status === "processing" &&
-    now - session.atMs >= 0 &&
-    now - session.atMs < SESSION_STATUS_REFRESH_MS
-  );
+  return session?.status === "processing" && isFresh(session.atMs, now, SESSION_STATUS_REFRESH_MS);
 }
 
 function needsSessionProcessing(channel: SlackEventContext, now: number): boolean {
-  if (!channel.slack.channelId || !channel.slack.threadTs) return false;
+  if (!channel.slack?.channelId || !channel.slack.threadTs) return false;
   const session = channel.state.agentSessionStatus;
   if (session?.status === "unsupported") return false;
+  if (
+    session?.failedAtMs !== undefined &&
+    isFresh(session.failedAtMs, now, SESSION_STATUS_FAILED_BACKOFF_MS)
+  ) {
+    return false;
+  }
   return !isSessionProcessingFresh(channel.state, now);
+}
+
+async function updateSessionStatus(
+  channel: SlackEventContext,
+  status: SlackSessionStatus,
+  now: number,
+): Promise<void> {
+  const result = await setSlackSessionStatus(channel.slack, status, sessionTeamId(channel));
+  if (result === "ok") {
+    channel.state.agentSessionStatus = { atMs: now, status };
+  } else if (result === "unsupported") {
+    channel.state.agentSessionStatus = { atMs: now, status: "unsupported" };
+  } else if (result === "failed") {
+    const previous = channel.state.agentSessionStatus;
+    channel.state.agentSessionStatus =
+      previous?.status === "processing" || previous?.status === "suspended"
+        ? { ...previous, failedAtMs: now }
+        : { atMs: now, failedAtMs: now, status: "failed" };
+  }
 }
 
 async function writeStatus(
@@ -167,29 +196,13 @@ async function writeStatus(
     channel.state.agentSessionStatus = { atMs: now, status: "processing" };
     return;
   }
-  const showing =
-    current?.text === status && now - current.atMs >= 0 && now - current.atMs < STATUS_REFRESH_MS;
+  const showing = current?.text === status && isFresh(current.atMs, now, STATUS_REFRESH_MS);
   const needsTyping = !showing || options?.force === true;
   const needsSession = needsSessionProcessing(channel, now);
   if (!needsTyping && !needsSession) return;
 
   const tasks: Promise<void>[] = [];
-  if (needsSession) {
-    tasks.push(
-      setSlackSessionStatus(
-        channel.slack.request,
-        slackSessionTargetOf(channel.slack),
-        "processing",
-        { teamId: sessionTeamId(channel) },
-      ).then((result) => {
-        if (result === "ok") {
-          channel.state.agentSessionStatus = { atMs: now, status: "processing" };
-        } else if (result === "unsupported") {
-          channel.state.agentSessionStatus = { atMs: now, status: "unsupported" };
-        }
-      }),
-    );
-  }
+  if (needsSession) tasks.push(updateSessionStatus(channel, "processing", now));
   if (needsTyping) {
     tasks.push(
       channel.thread.startTyping(status).then(() => {
@@ -212,76 +225,30 @@ export async function hideStatus(channel: SlackEventContext): Promise<void> {
   if (queue !== undefined) queue.lastActivityAtMs = undefined;
   const current = channel.state.threadStatus;
   if (current) channel.state.threadStatus = { ...current, atMs: 0 };
-  const now = Date.now();
-  if (isCodeChannel(channel)) {
-    const result = await setSlackSessionStatus(
-      channel.slack.request,
-      slackSessionTargetOf(channel.slack),
-      "suspended",
-      { teamId: sessionTeamId(channel) },
-    );
-    if (result === "ok") {
-      channel.state.agentSessionStatus = { atMs: now, status: "suspended" };
-    }
-    return;
-  }
-  await channel.thread.startTyping();
-  if (channel.state.agentSessionStatus?.status === "processing") {
-    const result = await setSlackSessionStatus(
-      channel.slack.request,
-      slackSessionTargetOf(channel.slack),
-      "suspended",
-      { teamId: sessionTeamId(channel) },
-    );
-    if (result === "ok") {
-      channel.state.agentSessionStatus = { atMs: now, status: "suspended" };
-    }
+  if (!isCodeChannel(channel)) await channel.thread.startTyping();
+  if (isCodeChannel(channel) || channel.state.agentSessionStatus?.status === "processing") {
+    await updateSessionStatus(channel, "suspended", Date.now());
   }
 }
 
 function isCodeChannel(channel: SlackEventContext): boolean {
-  return channel.slack.codeChannel;
+  return channel.slack?.codeChannel === true || channel.state.codeChannel === true;
 }
 
-export async function clearAgentSessionStatus(channel: SlackEventContext): Promise<void> {
+export async function clearStatus(
+  channel: SlackEventContext,
+  options?: { readonly clearTyping?: boolean },
+): Promise<void> {
   await statusWritesSettled(channel, { dropPending: true });
   const queue = statusQueues.get(channel.state);
   if (queue !== undefined) queue.lastActivityAtMs = undefined;
   channel.state.threadStatus = null;
   const session = channel.state.agentSessionStatus;
   channel.state.agentSessionStatus = null;
-  if (session?.status !== "processing" && session?.status !== "suspended") return;
-  await setSlackSessionStatus(
-    channel.slack.request,
-    slackSessionTargetOf(channel.slack),
-    "active",
-    {
-      teamId: sessionTeamId(channel),
-    },
-  );
-}
-
-export async function clearStatus(channel: SlackEventContext): Promise<void> {
-  await statusWritesSettled(channel, { dropPending: true });
-  const queue = statusQueues.get(channel.state);
-  if (queue !== undefined) queue.lastActivityAtMs = undefined;
-  channel.state.threadStatus = null;
-  const session = channel.state.agentSessionStatus;
-  channel.state.agentSessionStatus = null;
-  if (isCodeChannel(channel)) {
-    await channel.thread.startTyping();
-    return;
-  }
-  const clearSession =
-    session?.status === "processing" || session?.status === "suspended"
-      ? setSlackSessionStatus(
-          channel.slack.request,
-          slackSessionTargetOf(channel.slack),
-          "active",
-          {
-            teamId: sessionTeamId(channel),
-          },
-        )
-      : undefined;
-  await Promise.all([channel.thread.startTyping(), clearSession]);
+  const clearSession = session?.status === "processing" || session?.status === "suspended";
+  await clearSlackStatus(channel, {
+    clearSession,
+    clearTyping: options?.clearTyping,
+    teamId: sessionTeamId(channel),
+  });
 }

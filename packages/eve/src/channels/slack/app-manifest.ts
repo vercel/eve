@@ -56,51 +56,37 @@ export function defineSlackAppManifest(input: {
           token_rotation_enabled: false,
         },
       } satisfies AppsManifestCreateArguments["manifest"];
-      const manifest = withAgentSessionEvents(baseManifest);
-      return input.codeChannels === true ? withCodeChannels(manifest) : manifest;
+      const codeChannels = input.codeChannels === true;
+      return {
+        ...baseManifest,
+        features: codeChannels
+          ? { ...baseManifest.features, code_channels: { enabled: true } }
+          : baseManifest.features,
+        oauth_config: {
+          scopes: {
+            bot: codeChannels
+              ? [
+                  ...baseManifest.oauth_config.scopes.bot,
+                  "channels:read",
+                  "code_channels:manage",
+                  "groups:read",
+                  "im:read",
+                  "mpim:read",
+                ]
+              : baseManifest.oauth_config.scopes.bot,
+          },
+        },
+        settings: {
+          ...baseManifest.settings,
+          event_subscriptions: {
+            bot_events: [
+              "agent_session_stopped",
+              ...baseManifest.settings.event_subscriptions.bot_events,
+              ...(codeChannels ? ["message.session"] : []),
+            ],
+          },
+        },
+      } as JsonObject;
     },
   };
-}
-
-interface SlackManifestShape {
-  readonly features: object;
-  readonly oauth_config: { readonly scopes: { readonly bot: readonly string[] } };
-  readonly settings: { readonly event_subscriptions: { readonly bot_events: readonly string[] } };
-}
-
-function withAgentSessionEvents(manifest: SlackManifestShape): SlackManifestShape & JsonObject {
-  return {
-    ...manifest,
-    settings: {
-      ...manifest.settings,
-      event_subscriptions: {
-        bot_events: ["agent_session_stopped", ...manifest.settings.event_subscriptions.bot_events],
-      },
-    },
-  } as SlackManifestShape & JsonObject;
-}
-
-function withCodeChannels(manifest: SlackManifestShape): JsonObject {
-  return {
-    ...manifest,
-    features: { ...manifest.features, code_channels: { enabled: true } },
-    oauth_config: {
-      scopes: {
-        bot: [
-          ...manifest.oauth_config.scopes.bot,
-          "channels:read",
-          "code_channels:manage",
-          "groups:read",
-          "im:read",
-          "mpim:read",
-        ],
-      },
-    },
-    settings: {
-      ...manifest.settings,
-      event_subscriptions: {
-        bot_events: [...manifest.settings.event_subscriptions.bot_events, "message.session"],
-      },
-    },
-  } as JsonObject;
 }

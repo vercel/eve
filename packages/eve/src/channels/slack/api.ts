@@ -672,10 +672,15 @@ export function buildSlackBinding(input: {
       if (!input.channelId) return;
       if (codeChannel) {
         await setSlackSessionStatus(
-          request,
-          { channelId: input.channelId, codeChannel: true },
+          {
+            channelId: input.channelId,
+            codeChannel: true,
+            request,
+            teamId: input.teamId,
+            threadTs: "",
+          },
           status ? "processing" : "active",
-          { teamId: input.teamId },
+          input.installationTeamId ?? input.teamId,
         );
         return;
       }

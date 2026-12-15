@@ -213,8 +213,8 @@ export interface SlackChannelState extends UndeliveredReplyState {
    */
   threadStatus?: SlackThreadStatus | null;
   /**
-   * The Slack Agent Session lifecycle status (`processing`, `suspended`, or
-   * `unsupported`) eve last set for the current turn.
+   * The Slack Agent Session lifecycle status (`processing`, `suspended`,
+   * `unsupported`, or `failed`) eve last recorded for the current turn.
    * @internal
    */
   agentSessionStatus?: SlackAgentSessionStatus | null;
@@ -1017,13 +1017,11 @@ export interface SlackChannelConfig {
 
   /**
    * Fallback handler for signed Slack Events API callbacks. An authored
-   * `onAppMention`, `onDirectMessage`, or `onMessageEdited` takes precedence
-   * for events accepted by that specialized handler; `agent_session_stopped`
-   * events targeting a thread or code channel go to `onStop` (or eve's
-   * built-in stop handler); otherwise the raw event arrives here. When neither
-   * a specialized handler nor `onEvent` is authored, mentions, DMs, and
-   * message edits retain their built-in defaults and other event types are
-   * ignored.
+   * `onAppMention`, `onDirectMessage`, `onMessageEdited`, or `onStop` takes
+   * precedence for events accepted by that specialized handler; otherwise the
+   * raw event arrives here. When neither a specialized handler nor `onEvent`
+   * is authored, mentions, DMs, message edits, and native Stop clicks retain
+   * their built-in defaults and other event types are ignored.
    *
    * The handler owns control flow. Call `ctx.send(...)` zero, one, or many
    * times to start turns on Slack, and use `ctx.waitUntil(...)` for detached
@@ -1116,13 +1114,15 @@ export interface SlackChannelConfig {
   /**
    * Authorizes a Slack native Stop click (`agent_session_stopped`) before eve
    * cancels the session's active turn. Return `{ auth }` to cancel the turn
-   * (attributing the cancellation to `auth`), or `null` to ignore the click
-   * and leave the turn running. Thrown errors are logged and treated as
-   * rejection.
+   * (attributing the cancellation to `auth`, or clearing stale Slack status
+   * when no turn is running), or `null` to ignore the click and leave the turn
+   * running. Thrown errors are logged and treated as rejection.
    *
-   * When this hook is omitted, eve cancels the session's active turn with
-   * `ctx.defaultAuth` and clears the Slack session status, regardless of other
-   * authored handlers.
+   * When this hook is omitted, an authored `onEvent` receives
+   * `agent_session_stopped` before the built-in default. Otherwise, eve cancels
+   * only when the clicking user matches the active turn's owner (or any
+   * authenticated Slack user on unguarded channels when the turn has no owner),
+   * and ignores clicks without a user id.
    */
   onStop?(ctx: SlackStopContext, event: SlackStopEvent): SlackStopResult | Promise<SlackStopResult>;
 

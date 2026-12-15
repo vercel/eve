@@ -87,46 +87,25 @@ export async function handleEventPost(input: {
   const receivingBotUserId = slackEventReceivingBotUserId(envelope);
   const installationTeamId = slackEventInstallationTeamId(envelope);
 
-  const parsedStop = parseSlackStopEvent(envelope.event);
-  if (parsedStop !== undefined) {
-    if (isDuplicateEvent(envelope, payload.retry, input.handledEvents)) {
-      return new Response("ok");
-    }
-    const onEvent = config.onEvent;
-    const fallbackOnEvent =
-      onEvent === undefined
-        ? undefined
-        : () =>
-            dispatchSlackEvent({
-              api: input.api,
-              from: input.from,
-              resolveSession: input.resolveSession,
-              codeChannels: config.codeChannels === true,
-              credentials: config.credentials,
-              envelope,
-              handler: onEvent,
-              installationTeamId,
-            });
-    input.waitUntil(
+  let dispatch: (() => Promise<void>) | null = null;
+  let builtinDefault: (() => Promise<void>) | null = null;
+
+  const stopEvent = parseSlackStopEvent(envelope, installationTeamId, config.codeChannels === true);
+  if (stopEvent !== undefined) {
+    const runStop = () =>
       handleSlackSessionStopped({
         api: input.api,
         config,
-        envelope,
-        fallbackOnEvent,
-        from: input.from,
-        installationTeamId,
-        parsed: parsedStop,
+        event: stopEvent,
+        resolveSession: input.resolveSession,
       }).catch((error: unknown) => {
         logError(log, "agent_session_stopped handling failed", error, {
-          channelId: parsedStop.channelId,
+          channelId: stopEvent.channelId,
         });
-      }),
-    );
-    return new Response("ok");
+      });
+    if (config.onStop !== undefined) dispatch = runStop;
+    else builtinDefault = runStop;
   }
-
-  let dispatch: (() => Promise<void>) | null = null;
-  let builtinDefault: (() => Promise<void>) | null = null;
 
   const dispatchInput = (kind: SlackMessageKind, message: SlackMessage) => ({
     api: input.api,

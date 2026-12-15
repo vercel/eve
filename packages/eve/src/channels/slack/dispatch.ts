@@ -15,7 +15,6 @@ import {
   fetchSlackThreadWindow,
   slackCodeChannelContinuationToken,
   slackContinuationToken,
-  slackSessionTargetOf,
   slackSessionToken,
 } from "#channels/slack/api.js";
 import { buildSlackAuthContext, slackUserIdFromAuthContext } from "#channels/slack/auth.js";
@@ -24,7 +23,6 @@ import {
   isSlackCodeChannel,
   type SlackRequest,
 } from "#channels/slack/code-channel.js";
-import { receivedSessionStatus, setSlackSessionStatus } from "#channels/slack/session-status.js";
 import type {
   SlackEventEnvelope,
   SlackInboundContext,
@@ -265,7 +263,7 @@ export async function dispatchSlackMessage(input: {
   if (result === null || result === undefined) {
     if (acknowledged !== undefined) {
       await acknowledged;
-      await clearAcknowledgedStatus(thread, slack);
+      await thread.startTyping();
     }
     return;
   }
@@ -275,26 +273,17 @@ export async function dispatchSlackMessage(input: {
       ? acknowledgeMessage(input.received, input.message, { slack, thread })
       : undefined;
 
-  const delivered = await deliverSlackMessage({
+  await deliverSlackMessage({
     startsThread:
       !codeChannel &&
       !isThreadReply &&
       edit === undefined &&
       (input.kind === "app_mention" || input.kind === "direct_message"),
-    acknowledged:
-      acknowledgedBeforeSend ?? (channelState.quiet === true ? acknowledged : undefined),
+    acknowledged: acknowledgedBeforeSend,
     applyConversationKind: ({ isPrivate, spaceType, visibility }) => {
       channelState.audience = input.kind === "direct_message" || isPrivate ? "private" : "public";
       if (spaceType !== undefined) channelState.spaceType = spaceType;
       if (visibility !== undefined) channelState.spaceVisibility = visibility;
-    },
-    applyReceivedStatus: () => {
-      const receivedStatus = receivedSessionStatus(thread);
-      if (receivedStatus === "ok") {
-        channelState.agentSessionStatus = { atMs: Date.now(), status: "processing" };
-      } else if (receivedStatus === "unsupported") {
-        channelState.agentSessionStatus = { atMs: Date.now(), status: "unsupported" };
-      }
     },
     botUserId: input.receivingBotUserId,
     conversationKind: readConversationKind(),
@@ -314,26 +303,6 @@ export async function dispatchSlackMessage(input: {
     users: input.userResolver && { resolver: input.userResolver, ...userLookup },
   });
   await acknowledged;
-  if (!delivered && (acknowledged !== undefined || acknowledgedBeforeSend !== undefined)) {
-    await clearAcknowledgedStatus(thread, slack);
-  }
-}
-
-async function clearAcknowledgedStatus(
-  thread: SlackThread,
-  slack: SlackContext["slack"],
-): Promise<void> {
-  if (slack.codeChannel) {
-    await thread.startTyping();
-    return;
-  }
-  const clearSession =
-    receivedSessionStatus(thread) === "ok"
-      ? setSlackSessionStatus(slack.request, slackSessionTargetOf(slack), "active", {
-          teamId: slack.teamId,
-        })
-      : undefined;
-  await Promise.all([thread.startTyping(), clearSession]);
 }
 
 export async function openCodeChannelFromMessage(input: {
@@ -475,7 +444,6 @@ export async function dispatchSlackEvent(input: {
 export async function deliverSlackMessage(input: {
   readonly acknowledged: Promise<void> | undefined;
   readonly applyConversationKind: (kind: SlackConversationKind) => void;
-  readonly applyReceivedStatus: () => void;
   readonly botUserId: string | undefined;
   readonly conversationKind: Promise<SlackConversationKind>;
   readonly sessionOperations: SlackSessionOperations;
@@ -499,7 +467,7 @@ export async function deliverSlackMessage(input: {
         readonly teamId: string | undefined;
       }
     | undefined;
-}): Promise<boolean> {
+}): Promise<void> {
   const { edit, rawMessage, thread } = input;
   try {
     const loadsThreadContext = input.threadContext !== undefined && edit === undefined;
@@ -547,7 +515,6 @@ export async function deliverSlackMessage(input: {
     await input.acknowledged;
 
     input.applyConversationKind(conversationKind);
-    input.applyReceivedStatus();
     const seedsHistory =
       priorMessages.length > 0 &&
       input.result.history === undefined &&
@@ -611,10 +578,8 @@ export async function deliverSlackMessage(input: {
         ? { ...sendOptions, [startsNewAddress]: true }
         : sendOptions;
     await input.sessionOperations.send(turnMessage, startsSession);
-    return true;
   } catch (error) {
     logError(log, `${input.kind} delivery failed`, error, { channelId: rawMessage.channelId });
-    return false;
   }
 }
 

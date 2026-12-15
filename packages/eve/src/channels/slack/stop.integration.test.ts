@@ -2,7 +2,7 @@
 import { createHmac } from "node:crypto";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createChannelOperations } from "#channel/channel-operations.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
@@ -18,7 +18,7 @@ import { textStreamResult } from "#testing/approval-resume.js";
 import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
-import { slackChannel, type SlackChannelConfig } from "#channels/slack/slackChannel.js";
+import { slackChannel } from "#channels/slack/slackChannel.js";
 
 const SIGNING_SECRET = "slack-stop-integration-secret";
 const CHANNEL_ID = "C_STOP_INT";
@@ -65,7 +65,6 @@ function hangingModelStream(
   options: LanguageModelV4CallOptions,
   onStarted: () => void,
   onAborted: () => void,
-  release?: Promise<void>,
 ): StreamResult {
   return {
     stream: new ReadableStream({
@@ -74,90 +73,17 @@ function hangingModelStream(
         controller.enqueue({ id: "t1", type: "text-start" });
         controller.enqueue({ delta: "Working...", id: "t1", type: "text-delta" });
         onStarted();
-        let closed = false;
-        const close = () => {
-          if (closed) return;
-          closed = true;
-          controller.close();
-        };
         options.abortSignal?.addEventListener(
           "abort",
           () => {
             onAborted();
-            close();
+            controller.close();
           },
           { once: true },
         );
-        void release?.then(() => {
-          if (closed) return;
-          controller.enqueue({ id: "t1", type: "text-end" });
-          controller.enqueue({
-            finishReason: { raw: "stop", unified: "stop" },
-            type: "finish",
-            usage: {
-              inputTokens: {
-                cacheRead: 0,
-                cacheWrite: 0,
-                noCache: 10,
-                total: 10,
-              },
-              outputTokens: { reasoning: 0, text: 5, total: 5 },
-            },
-          });
-          close();
-        });
       },
     }) as StreamResult["stream"],
   };
-}
-
-async function setupSlackRuntime(input: {
-  readonly model: MockLanguageModelV4;
-  readonly onStop?: SlackChannelConfig["onStop"];
-}) {
-  const calls: RecordedSlackApiCall[] = [];
-  const settledOutcomes: string[] = [];
-  const slackFetch = vi.fn(async (request: string | URL | Request, init?: RequestInit) => {
-    const url = new URL(request instanceof Request ? request.url : String(request));
-    const method = url.pathname.split("/").at(-1)!;
-    const rawBody = request instanceof Request ? await request.text() : init?.body;
-    const contentType =
-      request instanceof Request
-        ? request.headers.get("content-type")
-        : init?.headers
-          ? new Headers(init.headers).get("content-type")
-          : null;
-    calls.push({
-      body: decodeSlackApiBody(rawBody, contentType) as Record<string, unknown>,
-      method,
-    });
-    return Response.json({ ok: true, ts: `1700000001.00000${calls.length}` });
-  });
-  const channel = slackChannel({
-    api: { fetch: slackFetch },
-    credentials: { botToken: "xoxb-int", signingSecret: SIGNING_SECRET },
-    ...(input.onStop !== undefined && { onStop: input.onStop }),
-  });
-  const app = await createTestRuntime({
-    agent: {
-      definition: defineAgent({
-        model: defineDynamic(() => ({ model: input.model, modelContextWindowTokens: 200_000 })),
-      }),
-      limits: { sessionTimeoutMs: false },
-      name: "slack-stop-int",
-    },
-    channels: { slack: channel },
-    hooks: {
-      observe: defineHook({
-        events: {
-          "turn.settled"({ data }) {
-            settledOutcomes.push(data.outcome);
-          },
-        },
-      }),
-    },
-  });
-  return { app, calls, channel, settledOutcomes };
 }
 
 async function postSlackEvent(
@@ -182,12 +108,8 @@ async function postSlackEvent(
   await Promise.all(pending);
 }
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
-
 describe("slackChannel native Stop end-to-end", () => {
-  it("cancels a running thread turn on agent_session_stopped, resets Slack status to active, and serves follow-up turns", async () => {
+  it("ignores a bystander Stop, cancels on the turn owner's Stop, resets Slack status, and serves follow-up turns", async () => {
     const firstModelStarted = Promise.withResolvers<void>();
     let aborted = false;
     let modelCalls = 0;
@@ -211,7 +133,48 @@ describe("slackChannel native Stop end-to-end", () => {
       }),
     );
 
-    const { app, calls, channel, settledOutcomes } = await setupSlackRuntime({ model });
+    const calls: RecordedSlackApiCall[] = [];
+    const settledOutcomes: string[] = [];
+    const slackFetch = vi.fn(async (request: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(request instanceof Request ? request.url : String(request));
+      const method = url.pathname.split("/").at(-1)!;
+      const rawBody = request instanceof Request ? await request.text() : init?.body;
+      const contentType =
+        request instanceof Request
+          ? request.headers.get("content-type")
+          : init?.headers
+            ? new Headers(init.headers).get("content-type")
+            : null;
+      calls.push({
+        body: decodeSlackApiBody(rawBody, contentType) as Record<string, unknown>,
+        method,
+      });
+      return Response.json({ ok: true, ts: `1700000001.00000${calls.length}` });
+    });
+    const channel = slackChannel({
+      api: { fetch: slackFetch },
+      credentials: { botToken: "xoxb-int", signingSecret: SIGNING_SECRET },
+    });
+    const app = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+        }),
+        limits: { sessionTimeoutMs: false },
+        name: "slack-stop-int",
+      },
+      channels: { slack: channel },
+      hooks: {
+        observe: defineHook({
+          events: {
+            "turn.settled"({ data }) {
+              settledOutcomes.push(data.outcome);
+            },
+          },
+        }),
+      },
+    });
+
     await app.run(async () => {
       const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
       const runtime = createTestInProcessRuntime({ compiledArtifactsSource });
@@ -243,11 +206,31 @@ describe("slackChannel native Stop end-to-end", () => {
           calls
             .filter((call) => call.method === "agents.sessions.setStatus")
             .map((call) => call.body),
-        ).toContainEqual({
-          channel_id: CHANNEL_ID,
-          status: "processing",
-          thread_ts: THREAD_TS,
-        });
+        ).toEqual([
+          {
+            channel_id: CHANNEL_ID,
+            status: "processing",
+            thread_ts: THREAD_TS,
+          },
+        ]);
+
+        await postSlackEvent(
+          channel,
+          operations,
+          slackEnvelope(
+            {
+              channel: CHANNEL_ID,
+              event_ts: "1700000000.400000",
+              streaming_message_ts: [],
+              thread_ts: THREAD_TS,
+              type: "agent_session_stopped",
+              user: "U_BOB",
+            },
+            "Ev_STOP_BOB",
+          ),
+        );
+
+        expect(aborted).toBe(false);
 
         await postSlackEvent(
           channel,
@@ -261,7 +244,7 @@ describe("slackChannel native Stop end-to-end", () => {
               type: "agent_session_stopped",
               user: "U_ALICE",
             },
-            "Ev_STOP_1",
+            "Ev_STOP_ALICE",
           ),
         );
 
@@ -269,11 +252,11 @@ describe("slackChannel native Stop end-to-end", () => {
         expect(aborted).toBe(true);
         expect(settledOutcomes).toEqual(["cancelled"]);
         expect(calls.filter((call) => call.method === "chat.postMessage")).toHaveLength(0);
-        const sessionStatuses = calls
-          .filter((call) => call.method === "agents.sessions.setStatus")
-          .map((call) => call.body.status);
-        expect(sessionStatuses[0]).toBe("processing");
-        expect(sessionStatuses.at(-1)).toBe("active");
+        expect(
+          calls
+            .filter((call) => call.method === "agents.sessions.setStatus")
+            .map((call) => call.body.status),
+        ).toEqual(["processing", "active"]);
 
         await postSlackEvent(
           channel,
@@ -303,38 +286,108 @@ describe("slackChannel native Stop end-to-end", () => {
         expect(
           calls
             .filter((call) => call.method === "agents.sessions.setStatus")
-            .map((call) => call.body.status)
-            .at(-1),
-        ).toBe("active");
+            .map((call) => call.body.status),
+        ).toEqual(["processing", "active", "processing", "active"]);
       } finally {
         await runtime.dispose();
       }
     });
   }, 60_000);
 
-  it("keeps the turn running when onStop rejects an unauthorized user's Stop click", async () => {
-    const modelStarted = Promise.withResolvers<void>();
-    const releaseModel = Promise.withResolvers<void>();
-    let aborted = false;
+  it("keeps a later turn running and processing when a delayed onStop resolves after the earlier turn ends", async () => {
+    const turnAStarted = Promise.withResolvers<void>();
+    const releaseTurnA = Promise.withResolvers<void>();
+    const turnBStarted = Promise.withResolvers<void>();
+    const releaseTurnB = Promise.withResolvers<void>();
+    const stopEntered = Promise.withResolvers<void>();
+    const releaseStop = Promise.withResolvers<void>();
+    let turnBAborted = false;
+    let modelCalls = 0;
     const model = markMockModel(
       new MockLanguageModelV4({
-        doStream: async (options: LanguageModelV4CallOptions) =>
-          hangingModelStream(
-            options,
-            () => modelStarted.resolve(),
-            () => {
-              aborted = true;
-            },
-            releaseModel.promise,
-          ),
-        modelId: "slack-stop-auth-model",
+        doStream: async (options: LanguageModelV4CallOptions) => {
+          modelCalls += 1;
+          const started = modelCalls === 1 ? turnAStarted : turnBStarted;
+          const release = modelCalls === 1 ? releaseTurnA.promise : releaseTurnB.promise;
+          const text = modelCalls === 1 ? "Turn A done." : "Turn B done.";
+          return {
+            stream: new ReadableStream({
+              start(controller) {
+                controller.enqueue({ type: "stream-start", warnings: [] });
+                controller.enqueue({ id: "t", type: "text-start" });
+                controller.enqueue({ delta: text, id: "t", type: "text-delta" });
+                started.resolve();
+                let closed = false;
+                const finish = () => {
+                  if (closed) return;
+                  closed = true;
+                  controller.enqueue({ id: "t", type: "text-end" });
+                  controller.enqueue({
+                    finishReason: { raw: "stop", unified: "stop" },
+                    type: "finish",
+                    usage: {
+                      inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 5, total: 5 },
+                      outputTokens: { reasoning: 0, text: 5, total: 5 },
+                    },
+                  });
+                  controller.close();
+                };
+                options.abortSignal?.addEventListener(
+                  "abort",
+                  () => {
+                    if (modelCalls === 2) turnBAborted = true;
+                    if (!closed) {
+                      closed = true;
+                      controller.close();
+                    }
+                  },
+                  { once: true },
+                );
+                void release.then(finish);
+              },
+            }) as StreamResult["stream"],
+          };
+        },
+        modelId: "slack-stop-delayed-model",
         provider: "eve-test",
       }),
     );
 
-    const { app, calls, channel, settledOutcomes } = await setupSlackRuntime({
-      model,
-      onStop: (ctx, event) => (event.userId === "U_ALICE" ? { auth: ctx.defaultAuth } : null),
+    const calls: RecordedSlackApiCall[] = [];
+    const slackFetch = vi.fn(async (request: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(request instanceof Request ? request.url : String(request));
+      const method = url.pathname.split("/").at(-1)!;
+      const rawBody = request instanceof Request ? await request.text() : init?.body;
+      const contentType =
+        request instanceof Request
+          ? request.headers.get("content-type")
+          : init?.headers
+            ? new Headers(init.headers).get("content-type")
+            : null;
+      calls.push({
+        body: decodeSlackApiBody(rawBody, contentType) as Record<string, unknown>,
+        method,
+      });
+      return Response.json({ ok: true, ts: `1700000002.00000${calls.length}` });
+    });
+    const channel = slackChannel({
+      api: { fetch: slackFetch },
+      credentials: { botToken: "xoxb-int", signingSecret: SIGNING_SECRET },
+      async onStop(ctx) {
+        stopEntered.resolve();
+        await releaseStop.promise;
+        return { auth: ctx.defaultAuth };
+      },
+    });
+    const app = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+        }),
+        limits: { sessionTimeoutMs: false },
+        name: "slack-stop-delayed",
+      },
+      channels: { slack: channel },
     });
 
     await app.run(async () => {
@@ -354,18 +407,17 @@ describe("slackChannel native Stop end-to-end", () => {
               channel: CHANNEL_ID,
               channel_type: "channel",
               event_ts: THREAD_TS,
-              text: `<@${BOT_ID}> run task`,
+              text: `<@${BOT_ID}> first task`,
               ts: THREAD_TS,
               type: "app_mention",
               user: "U_ALICE",
             },
-            "Ev_AUTH_MENTION",
+            "Ev_DELAYED_A",
           ),
         );
+        await turnAStarted.promise;
 
-        await modelStarted.promise;
-
-        await postSlackEvent(
+        const delayedStop = postSlackEvent(
           channel,
           operations,
           slackEnvelope(
@@ -375,22 +427,58 @@ describe("slackChannel native Stop end-to-end", () => {
               streaming_message_ts: [],
               thread_ts: THREAD_TS,
               type: "agent_session_stopped",
-              user: "U_BOB",
+              user: "U_ALICE",
             },
-            "Ev_AUTH_STOP_BOB",
+            "Ev_DELAYED_STOP",
           ),
         );
+        await stopEntered.promise;
 
-        expect(aborted).toBe(false);
-        releaseModel.resolve();
+        releaseTurnA.resolve();
         await runtime.idle();
 
-        expect(settledOutcomes).toEqual(["completed"]);
+        await postSlackEvent(
+          channel,
+          operations,
+          slackEnvelope(
+            {
+              channel: CHANNEL_ID,
+              channel_type: "channel",
+              event_ts: "1700000003.000001",
+              text: `<@${BOT_ID}> second task`,
+              thread_ts: THREAD_TS,
+              ts: "1700000003.000001",
+              type: "app_mention",
+              user: "U_ALICE",
+            },
+            "Ev_DELAYED_B",
+          ),
+        );
+        await turnBStarted.promise;
+
+        releaseStop.resolve();
+        await delayedStop;
+
+        expect(turnBAborted).toBe(false);
+        expect(
+          calls
+            .filter((call) => call.method === "agents.sessions.setStatus")
+            .map((call) => call.body.status),
+        ).toEqual(["processing", "active", "processing"]);
+
+        releaseTurnB.resolve();
+        await runtime.idle();
+
         expect(
           calls
             .filter((call) => call.method === "chat.postMessage")
             .map((call) => call.body.markdown_text),
-        ).toEqual(["Working..."]);
+        ).toEqual(["Turn A done.", "Turn B done."]);
+        expect(
+          calls
+            .filter((call) => call.method === "agents.sessions.setStatus")
+            .map((call) => call.body.status),
+        ).toEqual(["processing", "active", "processing", "active"]);
       } finally {
         await runtime.dispose();
       }
