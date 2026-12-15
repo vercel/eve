@@ -11,6 +11,7 @@ Control context by putting information in the narrowest surface that needs it. K
 | ---------------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------- |
 | Permanent identity, rules, or constraints            | System-role [instructions](../instructions)        | System context on every model call                                               |
 | Application or retrieved context kept in history     | User-role [instructions](../instructions)          | A message in conversation history, added at session start or when it changes     |
+| A snapshot for one turn, such as current task status | [`clientContext`](../guides/client/messages)       | User context on every model call in the turn, without a copy in session history  |
 | A procedure needed only for some tasks               | A [skill](../skills)                               | Its description until the model loads the full skill                             |
 | A typed action or external operation                 | A [tool](../tools) or [connection](../connections) | The callable schema and the result of each call                                  |
 | Files or command execution                           | The [sandbox workspace](../sandbox)                | A workspace hint, then files and command output the model requests through tools |
