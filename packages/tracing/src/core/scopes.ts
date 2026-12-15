@@ -550,13 +550,7 @@ export function createScopes(input: {
       },
       record(ceiling) {
         const effectiveCapture =
-          ceiling === undefined
-            ? actualCapture
-            : {
-                emit: actualCapture.emit && ceiling.emit,
-                recordInputs: actualCapture.recordInputs && ceiling.recordInputs,
-                recordOutputs: actualCapture.recordOutputs && ceiling.recordOutputs,
-              };
+          ceiling === undefined ? actualCapture : intersectCapture(actualCapture, ceiling);
         let self = cachedSelf;
         if (
           self === undefined ||

@@ -200,8 +200,8 @@ describe("durable agent tracing", () => {
       });
       tags.push("second");
       turn.attributes({ updated: tags });
-      tags.push("late");
       await setImmediate();
+      tags.push("late");
 
       const target =
         state === "live" ? turn : (await worker(checkpointer, exporter).resume({ identity }))!;
