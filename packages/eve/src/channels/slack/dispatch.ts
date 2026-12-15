@@ -16,6 +16,7 @@ import {
   slackCodeChannelContinuationToken,
   slackContinuationToken,
   slackSessionToken,
+  type SlackThreadCache,
 } from "#channels/slack/api.js";
 import { buildSlackAuthContext, slackUserIdFromAuthContext } from "#channels/slack/auth.js";
 import {
@@ -107,6 +108,7 @@ export async function dispatchSlackMessage(input: {
   readonly received: SlackRenderChain["received"];
   readonly resolvesTypedInput: boolean;
   readonly threadContext: LoadThreadContextMessagesOptions | undefined;
+  readonly threadCache?: SlackThreadCache;
   readonly uploadPolicy: UploadPolicy;
   readonly userResolver: SlackUserResolver | undefined;
   readonly conversationKindReader: SlackConversationKindReader;
@@ -170,6 +172,7 @@ export async function dispatchSlackMessage(input: {
     threadHasReplies: isThreadReply,
     installationTeamId: input.installationTeamId,
     teamId: input.message.teamId,
+    threadCache: input.threadCache,
   });
   const channelState: SlackChannelState = {
     channelId: input.message.channelId,

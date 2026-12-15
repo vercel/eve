@@ -20,6 +20,7 @@ import { slackThreadTsParam } from "#channels/slack/code-channel.js";
 import { setSlackSessionStatus } from "#channels/slack/session-status.js";
 import { truncateTypingStatus } from "#channels/slack/limits.js";
 import { slackMrkdwnToGfm } from "#channels/slack/mrkdwn.js";
+import { compareSlackTs } from "#channels/slack/thread.js";
 import {
   callSlackApiTrackingResponse,
   SLACK_UPLOAD_TIMEOUT_MS,
@@ -267,9 +268,9 @@ export interface SlackThread {
    * starting author. Bot messages and user-less system messages are
    * excluded.
    *
-   * Shares {@link refresh} semantics: it observes at most 600 messages
-   * (the newest in threads up to 2,400 replies), and refresh failures are
-   * logged and swallowed, so the returned list may be empty or stale.
+   * Shares {@link refresh} semantics: it observes at most 50 messages (the
+   * newest in threads up to 2,400 replies), and refresh failures are logged
+   * and swallowed, so the returned list may be empty or stale.
    */
   listParticipants(): Promise<readonly string[]>;
 
@@ -324,9 +325,9 @@ export interface SlackThread {
 
   /**
    * Fetch replies in this thread into {@link recentMessages} via
-   * `conversations.replies` (up to 600 messages, the newest in threads up
-   * to 2,400 replies). Overlapping calls share one request. Failures are
-   * logged and swallowed without discarding previously loaded messages.
+   * `conversations.replies` (up to 50 messages, the newest in threads up to
+   * 2,400 replies). Overlapping calls share one request. Failures are logged
+   * and swallowed without discarding previously loaded messages.
    */
   refresh(): Promise<void>;
 
@@ -414,9 +415,57 @@ interface SlackBinding {
   readonly slack: SlackHandle;
 }
 
-export const THREAD_REFRESH_LIMIT = 600;
+export const THREAD_REFRESH_LIMIT = 50;
 const THREAD_PAGE_SIZE = 200;
 const THREAD_MAX_PAGES = 12;
+const THREAD_CACHE_MAX_ENTRIES = 200;
+const THREAD_CACHE_TTL_MS = 10 * 60 * 1000;
+
+export interface SlackThreadCacheEntry {
+  readonly lastTs: string;
+  readonly messages: readonly SlackThreadMessage[];
+}
+
+export interface SlackThreadCache {
+  get(key: string): SlackThreadCacheEntry | undefined;
+  set(key: string, entry: SlackThreadCacheEntry): void;
+}
+
+export function createSlackThreadCache(options?: {
+  readonly maxEntries?: number;
+  readonly now?: () => number;
+  readonly ttlMs?: number;
+}): SlackThreadCache {
+  const maxEntries = options?.maxEntries ?? THREAD_CACHE_MAX_ENTRIES;
+  const ttlMs = options?.ttlMs ?? THREAD_CACHE_TTL_MS;
+  const now = options?.now ?? (() => Date.now());
+  const entries = new Map<
+    string,
+    { readonly entry: SlackThreadCacheEntry; readonly expiresAt: number }
+  >();
+
+  return {
+    get(key) {
+      const hit = entries.get(key);
+      if (hit === undefined) return undefined;
+      if (hit.expiresAt <= now()) {
+        entries.delete(key);
+        return undefined;
+      }
+      entries.delete(key);
+      entries.set(key, hit);
+      return hit.entry;
+    },
+    set(key, entry) {
+      entries.delete(key);
+      if (entries.size >= maxEntries) {
+        const oldest = entries.keys().next().value;
+        if (oldest !== undefined) entries.delete(oldest);
+      }
+      entries.set(key, { entry, expiresAt: now() + ttlMs });
+    },
+  };
+}
 
 type ThreadWindowFetcher = (
   latest: string,
@@ -458,6 +507,7 @@ export function buildSlackBinding(input: {
   readonly teamId: string | undefined;
   readonly onThreadTsChanged?: (ts: string) => void;
   readonly onPosted?: () => void;
+  readonly threadCache?: SlackThreadCache;
   readonly unfurls?: SlackUnfurlOptions;
 }): SlackBinding {
   const context = { teamId: input.installationTeamId };
@@ -517,15 +567,21 @@ export function buildSlackBinding(input: {
 
   async function fetchThreadPages(options: {
     readonly latest?: string;
+    readonly oldest?: string;
     readonly size: number;
     readonly allowPartial?: boolean;
     readonly keepPartialOnError?: boolean;
-  }): Promise<readonly SlackThreadMessage[] | undefined> {
+  }): Promise<
+    { readonly hadError: boolean; readonly messages: readonly SlackThreadMessage[] } | undefined
+  > {
     if (!input.channelId || !currentThreadTs || codeChannel) {
       return undefined;
     }
     let window: Record<string, unknown>[] = [];
     let cursor: string | undefined;
+    let hadError = false;
+    const inclusive =
+      options.latest !== undefined || options.oldest !== undefined ? true : undefined;
     for (let page = 0; page < THREAD_MAX_PAGES; page += 1) {
       let response: Awaited<ReturnType<typeof fetchSlackThreadReplies>>;
       try {
@@ -533,9 +589,10 @@ export function buildSlackBinding(input: {
           ...apiOptions,
           channel: input.channelId,
           cursor,
-          inclusive: options.latest === undefined ? undefined : true,
+          inclusive,
           latest: options.latest,
           limit: THREAD_PAGE_SIZE,
+          oldest: options.oldest,
           ts: currentThreadTs,
         });
       } catch (error) {
@@ -544,6 +601,7 @@ export function buildSlackBinding(input: {
             channelId: input.channelId,
             page,
           });
+          hadError = true;
           break;
         }
         throw error;
@@ -553,11 +611,11 @@ export function buildSlackBinding(input: {
       );
       cursor = response.nextCursor;
       if (cursor === undefined || cursor === "") {
-        return parseThreadWindow(window);
+        return { hadError: false, messages: parseThreadWindow(window) };
       }
     }
     if (!options.allowPartial) return undefined;
-    return parseThreadWindow(window);
+    return { hadError, messages: parseThreadWindow(window) };
   }
 
   function parseThreadWindow(window: readonly Record<string, unknown>[]): SlackThreadMessage[] {
@@ -577,14 +635,36 @@ export function buildSlackBinding(input: {
         messages = [];
         return;
       }
+      const cacheKey = `${input.installationTeamId ?? input.teamId ?? ""}:${input.channelId}:${currentThreadTs}`;
+      const cached = input.threadCache?.get(cacheKey);
       try {
-        messages =
-          (await fetchThreadPages({
-            allowPartial: true,
-            keepPartialOnError: messages.length === 0,
-            size: THREAD_REFRESH_LIMIT,
-          })) ?? [];
+        const fetched = await fetchThreadPages({
+          allowPartial: true,
+          keepPartialOnError: messages.length === 0 && cached === undefined,
+          oldest: cached?.lastTs,
+          size: THREAD_REFRESH_LIMIT,
+        });
+        if (fetched === undefined) return;
+        const nextMessages =
+          cached === undefined
+            ? fetched.messages
+            : mergeThreadDelta(
+                cached.messages,
+                fetched.messages,
+                cached.lastTs,
+                THREAD_REFRESH_LIMIT,
+              );
+        messages = nextMessages;
+        if (!fetched.hadError && input.threadCache !== undefined && nextMessages.length > 0) {
+          const lastTs = nextMessages.at(-1)!.ts;
+          if (lastTs.length > 0) {
+            input.threadCache.set(cacheKey, { lastTs, messages: nextMessages });
+          }
+        }
       } catch (error) {
+        if (messages.length === 0 && cached !== undefined) {
+          messages = cached.messages;
+        }
         logError(log, "refresh threw — swallowed", error, { channelId: input.channelId });
       }
     }
@@ -602,7 +682,8 @@ export function buildSlackBinding(input: {
     latest: string,
     size: number,
   ): Promise<readonly SlackThreadMessage[] | undefined> {
-    return fetchThreadPages({ latest, size });
+    const result = await fetchThreadPages({ latest, size });
+    return result?.messages;
   }
 
   async function fetchFileInfo(fileId: string): Promise<Record<string, unknown>> {
@@ -791,6 +872,24 @@ function buildPostMessageOptions(
   }
   base.text = message.text;
   return base;
+}
+
+function mergeThreadDelta(
+  cached: readonly SlackThreadMessage[],
+  delta: readonly SlackThreadMessage[],
+  lastTs: string,
+  limit: number,
+): readonly SlackThreadMessage[] {
+  const byTs = new Map<string, SlackThreadMessage>();
+  for (const entry of cached) {
+    byTs.set(entry.ts, entry);
+  }
+  for (const entry of delta) {
+    if (byTs.has(entry.ts) || compareSlackTs(entry.ts, lastTs) >= 0) {
+      byTs.set(entry.ts, entry);
+    }
+  }
+  return [...byTs.values()].sort((a, b) => compareSlackTs(a.ts, b.ts)).slice(-limit);
 }
 
 function normalizeSlackApiBody(body: unknown): Record<string, unknown> {

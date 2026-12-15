@@ -52,7 +52,7 @@ export async function loadThreadContextMessages(
   const currentIndex = thread.recentMessages.findIndex((entry) => entry.ts === message.ts);
   const candidateMessages =
     currentIndex === -1
-      ? thread.recentMessages.filter((entry) => isEarlierSlackTs(entry.ts, message.ts))
+      ? thread.recentMessages.filter((entry) => compareSlackTs(entry.ts, message.ts) < 0)
       : thread.recentMessages.slice(0, currentIndex);
   const priorMessages = candidateMessages.filter(
     (entry) => entry.threadTs === message.threadTs && entry.ts !== message.ts,
@@ -61,12 +61,14 @@ export async function loadThreadContextMessages(
   return applySinceBoundary(priorMessages, options.since);
 }
 
-function isEarlierSlackTs(a: string, b: string): boolean {
+export function compareSlackTs(a: string, b: string): number {
   const parsedA = parseSlackTs(a);
   const parsedB = parseSlackTs(b);
-  if (parsedA === undefined || parsedB === undefined) return a < b;
-  if (parsedA.seconds !== parsedB.seconds) return parsedA.seconds < parsedB.seconds;
-  return parsedA.fraction < parsedB.fraction;
+  if (parsedA === undefined || parsedB === undefined) {
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+  if (parsedA.seconds !== parsedB.seconds) return parsedA.seconds - parsedB.seconds;
+  return parsedA.fraction - parsedB.fraction;
 }
 
 function parseSlackTs(

@@ -1,5 +1,6 @@
 import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
 import { parseSlackWebhookBody } from "#compiled/@chat-adapter/slack/webhook.js";
+import type { SlackThreadCache } from "#channels/slack/api.js";
 import type { SlackTransportOptions } from "#channels/slack/transport.js";
 import { isSlackCodeChannelOriginContext } from "#channels/slack/code-channel.js";
 import { defaultOnMessage, defaultOnMessageEdited } from "#channels/slack/defaults.js";
@@ -60,6 +61,7 @@ export async function handleEventPost(input: {
   readonly received: SlackRenderChain["received"];
   readonly userResolver: SlackUserResolver | undefined;
   readonly conversationKindReader: SlackConversationKindReader;
+  readonly threadCache?: SlackThreadCache;
   readonly uploadPolicy: UploadPolicy;
   readonly handledEvents: Set<string>;
 }): Promise<Response> {
@@ -124,6 +126,7 @@ export async function handleEventPost(input: {
     received: input.received,
     resolvesTypedInput: config.onAnswers === undefined && config.approvalChannel === undefined,
     threadContext: config.threadContext,
+    threadCache: input.threadCache,
     uploadPolicy: input.uploadPolicy,
     userResolver: input.userResolver,
     conversationKindReader: input.conversationKindReader,
