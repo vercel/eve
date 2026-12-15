@@ -9,10 +9,12 @@ import { mergeGatewayTranscriptSuppression } from "#execution/model-port/provide
 import { decisionResults } from "#instrumentation/decision-results.js";
 import { Experimental_DecisionRefusalError as DecisionRefusalError } from "#compiled/@ai-sdk/provider/index.js";
 import { context } from "#compiled/@opentelemetry/api/index.js";
-import { currentCapture } from "#compiled/@vercel/agent-runs/index.js";
+import { currentCapture, type DecisionOperation } from "#compiled/@vercel/agent-runs/index.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
 import { getRegisteredTelemetryIntegrations } from "#instrumentation/ai-sdk-telemetry.js";
+import type { InstrumentationDecisionCall } from "#instrumentation/lifecycle.js";
+import type { InstrumentationRuntime } from "#instrumentation/runtime.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
 import {
@@ -64,7 +66,8 @@ export async function decideWithTracing<
   const Questions extends Readonly<Record<string, DecisionQuestion>>,
 >(options: DecisionOptions<Questions>, purpose: DecisionPurpose) {
   const runtime = getInstrumentationRuntime();
-  const ctx = contextStorage.getStore() ?? new ContextContainer();
+  const store = contextStorage.getStore();
+  const ctx = store ?? new ContextContainer();
   const session = readInstrumentationSessionContext(ctx);
   const model = resolveDecisionModel(options.model ?? DEFAULT_DECISION_MODEL);
   if (runtime === undefined) {
@@ -77,17 +80,97 @@ export async function decideWithTracing<
     );
   }
   const agentName = ctx.get(SessionAgentKey)?.name ?? "eve";
+  const sessionId = ctx.get(SessionIdKey);
+  const call: InstrumentationDecisionCall = {
+    idempotencyKey: `decision:${crypto.randomUUID()}`,
+    purpose,
+    model:
+      typeof model === "string"
+        ? { modelId: model }
+        : { modelId: model.modelId, provider: model.provider },
+    sessionId,
+    turnId: ctx.get(SessionKey)?.turn.id,
+    rootSessionId: session.parent?.rootSessionId ?? sessionId,
+    traceSessionId: sessionId === undefined ? undefined : resolveTraceRootSessionId(ctx, sessionId),
+  };
+  const hooks =
+    runtime.hooks.hasHandlers?.("decision.started", "decision.settled") === false
+      ? undefined
+      : (runtime.hooks.forTrace?.(
+          { agentName, ...session.conversation },
+          { ceiling: session.forwardedTracePolicy?.ceiling },
+        ) ?? runtime.hooks);
+  const run = async () => {
+    await hooks?.publish({
+      ...call,
+      type: "decision.started",
+      input: { state: options.state, questions: options.questions },
+    });
+    let operation: DecisionOperation | undefined;
+    try {
+      const trace = await startDecisionSpan(runtime, session, agentName, call);
+      operation = trace?.operation;
+      const telemetry = trace?.telemetry ?? resolveDefaultContentCapture(session, currentCapture());
+      const request = applyDecisionGatewayTranscripts(
+        options,
+        model,
+        shouldSuppressGatewayTranscripts(telemetry),
+      );
+      const execute = () => decideWithMetadata(request, { telemetry });
+      if (!hooks && !operation) return execute();
+      const result = await (operation === undefined ? execute() : operation.run(execute));
+      const cost = readGatewayCostData(result.providerMetadata);
+      const usage = {
+        inputTokens: result.usage.inputTokens,
+        outputTokens: result.usage.outputTokens,
+      };
+      const output = { answers: result.answers };
+      operation?.attributes({
+        "gen_ai.response.id": result.response.id,
+        "gen_ai.response.model": result.response.modelId,
+        ...gatewayCostAttributes(cost ?? {}),
+      });
+      await operation?.complete({ output: decisionResults(options.questions, output), usage });
+      await hooks?.publish({
+        ...call,
+        type: "decision.settled",
+        outcome: "completed",
+        output,
+        usage: { ...usage, costUsd: cost?.cost },
+        responseId: result.response.id,
+        responseModelId: result.response.modelId,
+      });
+      return result;
+    } catch (error) {
+      if (DecisionRefusalError.isInstance(error)) {
+        const output = { refused: error.questionIds };
+        await operation?.complete({ output: decisionResults(options.questions, output) });
+        await hooks?.publish({ ...call, type: "decision.settled", outcome: "refused", output });
+      } else {
+        await operation?.complete({ failed: true, errorCode: "decision_error" });
+        await hooks?.publish({
+          ...call,
+          type: "decision.settled",
+          outcome: "failed",
+          errorCode: "decision_error",
+        });
+      }
+      throw error;
+    }
+  };
+  return hooks !== undefined && store === undefined ? contextStorage.run(ctx, run) : run();
+}
+
+async function startDecisionSpan(
+  runtime: InstrumentationRuntime,
+  session: ReturnType<typeof readInstrumentationSessionContext>,
+  agentName: string,
+  call: InstrumentationDecisionCall,
+) {
   const settings = runtime.otelSettings;
   const traceDecision = runtime.decision;
-  if (settings === undefined || traceDecision === undefined) {
-    const defaultCapture = resolveDefaultContentCapture(session, currentCapture());
-    const suppress = shouldSuppressGatewayTranscripts(defaultCapture);
-    return decideWithMetadata(applyDecisionGatewayTranscripts(options, model, suppress), {
-      telemetry: defaultCapture,
-    });
-  }
-  const sessionId = ctx.get(SessionIdKey);
-  const turnId = ctx.get(SessionKey)?.turn.id;
+  if (settings === undefined || traceDecision === undefined) return undefined;
+  const { sessionId, turnId } = call;
   const turnContext =
     sessionId === undefined || turnId === undefined
       ? undefined
@@ -97,7 +180,7 @@ export async function decideWithTracing<
     agentName,
     session.conversation,
     session.traceSeed,
-    sessionId === undefined ? undefined : readSessionTraceDecision(ctx, sessionId),
+    sessionId === undefined ? undefined : readSessionTraceDecision(session.context, sessionId),
   );
   const effective =
     decision === undefined
@@ -121,12 +204,11 @@ export async function decideWithTracing<
     host = withOperationTraceContext(host, {
       sessionId,
       rootSessionId: session.parent?.rootSessionId,
-      traceSessionId: resolveTraceRootSessionId(ctx, sessionId),
+      traceSessionId: call.traceSessionId,
     });
   const operation = await traceDecision({
-    modelId: typeof model === "string" ? model : model.modelId,
-    provider: typeof model === "string" ? undefined : model.provider,
-    purpose,
+    ...call.model,
+    purpose: call.purpose,
     identity:
       sessionId === undefined || turnId === undefined
         ? undefined
@@ -136,42 +218,11 @@ export async function decideWithTracing<
     parent: turnContext ?? session.traceSeed,
     context: host,
   });
-  const captureContent = {
-    recordInputs:
-      capture.emit &&
-      capture.recordInputs &&
-      operation.capture.emit &&
-      operation.capture.recordInputs,
-    recordOutputs:
-      capture.emit &&
-      capture.recordOutputs &&
-      operation.capture.emit &&
-      operation.capture.recordOutputs,
-  };
   const telemetry = {
     integrations: [...getRegisteredTelemetryIntegrations({ excludeEveOtelIntegration: true })],
-    ...captureContent,
+    recordInputs: capture.recordInputs && operation.capture.emit && operation.capture.recordInputs,
+    recordOutputs:
+      capture.recordOutputs && operation.capture.emit && operation.capture.recordOutputs,
   };
-  const suppress = shouldSuppressGatewayTranscripts(captureContent);
-  const requestOptions = applyDecisionGatewayTranscripts(options, model, suppress);
-  try {
-    const result = await operation.run(() => decideWithMetadata(requestOptions, { telemetry }));
-    operation.attributes({
-      "gen_ai.response.id": result.response.id,
-      "gen_ai.response.model": result.response.modelId,
-      ...gatewayCostAttributes(readGatewayCostData(result.providerMetadata) ?? {}),
-    });
-    await operation.complete({
-      output: decisionResults(options.questions, { answers: result.answers }),
-      usage: { inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens },
-    });
-    return result;
-  } catch (error) {
-    await operation.complete(
-      DecisionRefusalError.isInstance(error)
-        ? { output: decisionResults(options.questions, { refused: error.questionIds }) }
-        : { failed: true, errorCode: "decision_error" },
-    );
-    throw error;
-  }
+  return { operation, telemetry };
 }

@@ -40,6 +40,8 @@ export function createInstrumentationDispatcher(
   const handlerTimeoutMs = options.handlerTimeoutMs ?? DEFAULT_HANDLER_TIMEOUT_MS;
   const groups = normalizeDispatchGroups(input);
   const providers = [...groups.serialBefore, ...groups.parallel, ...groups.serialAfter];
+  const hasHandlers = (...types: InstrumentationEvent["type"][]) =>
+    providers.some(({ events }) => types.some((type) => events?.[type] !== undefined));
   const warnedPolicyFailures = new Set<InstrumentationProviderDefinition>();
 
   function forTrace(
@@ -88,6 +90,14 @@ export function createInstrumentationDispatcher(
         const decision = decisions.get(provider);
         if (decision === undefined || decision.action === "drop") {
           return withoutInstrumentationContent(snapshot);
+        }
+        if (
+          decision.recordInputs &&
+          snapshot.type === "decision.started" &&
+          Array.isArray(snapshot.input?.state) &&
+          snapshot.input.state.some((part) => part?.type === "file")
+        ) {
+          return snapshotPlainValue(snapshot, new WeakMap(), true) as InstrumentationEvent;
         }
         if (decision.recordInputs && decision.recordOutputs) return snapshot;
         const key = `${String(decision.recordInputs)}:${String(decision.recordOutputs)}`;
@@ -143,6 +153,7 @@ export function createInstrumentationDispatcher(
     };
 
     return {
+      hasHandlers,
       capturesContent,
       capturesInputs,
       capturesOutputs,
@@ -153,6 +164,7 @@ export function createInstrumentationDispatcher(
 
   let loggedUnboundPublish = false;
   return {
+    hasHandlers,
     capturesContent: false,
     forTrace,
     async publish(event) {
@@ -181,13 +193,17 @@ function snapshotInstrumentationEvent(
   return snapshot;
 }
 
-function snapshotPlainValue(value: unknown, seen: WeakMap<object, unknown>): unknown {
+function snapshotPlainValue(
+  value: unknown,
+  seen: WeakMap<object, unknown>,
+  copyFileData = false,
+): unknown {
   if (Array.isArray(value)) {
     const existing = seen.get(value);
     if (existing !== undefined) return existing;
     const copy: unknown[] = [];
     seen.set(value, copy);
-    for (const entry of value) copy.push(snapshotPlainValue(entry, seen));
+    for (const entry of value) copy.push(snapshotPlainValue(entry, seen, copyFileData));
     return Object.freeze(copy);
   }
 
@@ -198,14 +214,19 @@ function snapshotPlainValue(value: unknown, seen: WeakMap<object, unknown>): unk
   } catch {
     return value;
   }
-  if (prototype !== Object.prototype && prototype !== null) return value;
+  if (prototype !== Object.prototype && prototype !== null) {
+    if (!copyFileData) return value;
+    if (value instanceof Uint8Array) return new Uint8Array(value);
+    if (value instanceof ArrayBuffer) return value.slice(0);
+    if (value instanceof URL) return new URL(value.href);
+  }
 
   const existing = seen.get(value);
   if (existing !== undefined) return existing;
   const copy: Record<string, unknown> = {};
   seen.set(value, copy);
   for (const [key, entry] of Object.entries(value)) {
-    copy[key] = snapshotPlainValue(entry, seen);
+    copy[key] = snapshotPlainValue(entry, seen, copyFileData);
   }
   return Object.freeze(copy);
 }
@@ -314,14 +335,11 @@ function stateOwner(event: InstrumentationEvent): InstrumentationStateOwner {
     event.type === "delivery.consumed" ||
     (event.type === "delivery.settled" && event.outcome === "ignored") ||
     (event.type === "delivery.settled" && event.outcome === "handled") ||
-    (event.type === "delivery.settled" && event.outcome === "failed")
-  ) {
-    return { sessionId: event.sessionId, turnId: event.turnId };
-  }
-  if (
+    (event.type === "delivery.settled" && event.outcome === "failed") ||
+    event.type === "decision.started" ||
+    event.type === "decision.settled" ||
     event.type === "memory.operation.started" ||
-    (event.type === "memory.operation.settled" && event.outcome === "completed") ||
-    (event.type === "memory.operation.settled" && event.outcome === "failed")
+    event.type === "memory.operation.settled"
   ) {
     return { sessionId: event.sessionId, turnId: event.turnId };
   }
