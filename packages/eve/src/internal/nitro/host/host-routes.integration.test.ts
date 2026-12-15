@@ -33,7 +33,7 @@ const routeModules = vi.hoisted(() => ({
   dispatchScheduleTask: vi.fn(async (name: string) => `ran ${name}`),
   handleConnectionEventRequest: vi.fn(async () => new Response("connection")),
   handleWorkflowBacklogRequest: vi.fn(
-    async (_modules: unknown, _request: Request) => new Response("backlog"),
+    async (_modules: WorkflowBacklogModules, _request: Request) => new Response("backlog"),
   ),
 }));
 
@@ -360,8 +360,7 @@ describe("rendered host routes", () => {
         return;
       }
       expect(await response.text()).toBe("backlog");
-      const [modules, request] = routeModules.handleWorkflowBacklogRequest.mock
-        .calls[0]! as unknown as [WorkflowBacklogModules, Request];
+      const [modules, request] = routeModules.handleWorkflowBacklogRequest.mock.calls[0]!;
       expect(new URL(request.url).pathname).toBe(path);
       expect(modules.createBacklogEndpoints).toBe(createBacklogEndpoints);
       expect(modules.Pool).toBe(pg.Pool);
