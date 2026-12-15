@@ -47,7 +47,18 @@ describe("defineDynamic", () => {
     expect(() =>
       // @ts-expect-error: lifetime must be "step" or "turn".
       defineDynamicTools(() => tool, { lifetime: "session" }),
-    ).toThrow('option "lifetime" must be "step" or "turn"');
+    ).toThrow('option "lifetime" must be "step" or "turn"; got "session"');
+    expect(() =>
+      // @ts-expect-error: non-JSON lifetime values format without throwing TypeError.
+      defineDynamicTools(() => tool, { lifetime: 1n }),
+    ).toThrow('option "lifetime" must be "step" or "turn"; got 1');
+    expect(() =>
+      // @ts-expect-error: symbol lifetime values format clearly.
+      defineDynamicTools(() => tool, { lifetime: Symbol("bad") }),
+    ).toThrow('option "lifetime" must be "step" or "turn"; got Symbol(bad)');
+    expect(() =>
+      defineDynamicTools(() => tool, { lifetime: Object.create(null) as never }),
+    ).toThrow('option "lifetime" must be "step" or "turn"; got [object Object]');
     expect(() =>
       // @ts-expect-error: unknown options are rejected.
       defineDynamicTools(() => tool, { cache: true }),

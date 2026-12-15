@@ -88,6 +88,7 @@ export function definitionSession(
     }[];
     readonly connections?: readonly DynamicSource[];
     readonly dynamicModel?: (ctx: DynamicModelContext) => string | Promise<string>;
+    readonly dynamicModelLifetime?: DynamicLifetime;
     readonly instructions?: readonly DynamicSource[];
     readonly model?: RuntimeModelReference;
     readonly skills?: readonly DynamicSource[];
@@ -130,7 +131,17 @@ export function definitionSession(
     config:
       input.dynamicModel === undefined
         ? undefined
-        : { dynamicModel: { ...modelSource, definition: defineDynamic(input.dynamicModel) } },
+        : {
+            dynamicModel: {
+              ...modelSource,
+              definition: defineDynamic(
+                input.dynamicModel,
+                input.dynamicModelLifetime === undefined
+                  ? undefined
+                  : { lifetime: input.dynamicModelLifetime },
+              ),
+            },
+          },
     connections: input.staticConnections ?? [],
     definitions: [
       ...(input.instructions ?? []).map((source) => resolver("instructions", source)),

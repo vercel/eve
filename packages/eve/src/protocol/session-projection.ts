@@ -6,7 +6,11 @@ import type { SessionView } from "#protocol/session-projection/tables.js";
 
 export interface SessionProjection {
   readonly view: SessionView;
-  readonly counters: { readonly runs: number; readonly changes: number };
+  readonly counters: {
+    readonly runs: number;
+    readonly changes: number;
+    readonly signIns?: number;
+  };
   readonly outputStarted?: string;
   readonly usageWindow?: {
     readonly interactionId: string;
@@ -35,16 +39,27 @@ export function foldSession<S extends SessionProjection>(
       case "interaction.settled": {
         const row = state.view.interactions[event.data.interactionId];
         if (
-          row?.request.kind !== "budget" ||
-          row.origin !== undefined ||
-          !("turnId" in row.subject) ||
-          row.outcome !== "accepted" ||
-          event.data.outcome !== "accepted" ||
+          row === undefined ||
           row.closedAt !== state.view.position - 1 ||
           settled.has(row.interactionId)
         )
           break;
         settled.add(row.interactionId);
+        if (row.request.kind === "sign-in") {
+          state = {
+            ...state,
+            counters: { ...state.counters, signIns: (state.counters.signIns ?? 0) + 1 },
+          };
+          break;
+        }
+        if (
+          row.request.kind !== "budget" ||
+          row.origin !== undefined ||
+          !("turnId" in row.subject) ||
+          row.outcome !== "accepted" ||
+          event.data.outcome !== "accepted"
+        )
+          break;
         state = {
           ...state,
           usageWindow: {

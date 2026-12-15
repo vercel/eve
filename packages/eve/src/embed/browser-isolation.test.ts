@@ -42,6 +42,9 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
   let agentMod!: typeof import("#embed/core-agent.js");
   let stateMod!: typeof import("#definitions/authoring/state.js");
   let harnessMod!: typeof import("#shared/harness-definition.js");
+  let defSessionMod!: typeof import("#testing/definition-session.js");
+  let toolMod!: typeof import("#tools/definition.js");
+  let instructionsMod!: typeof import("#definitions/authoring/instructions.js");
 
   beforeAll(async () => {
     const globalRecord = globalThis as Record<PropertyKey, unknown>;
@@ -70,12 +73,24 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
       vi.resetModules();
     };
 
-    [containerMod, sessionMod, agentMod, stateMod, harnessMod] = await Promise.all([
+    [
+      containerMod,
+      sessionMod,
+      agentMod,
+      stateMod,
+      harnessMod,
+      defSessionMod,
+      toolMod,
+      instructionsMod,
+    ] = await Promise.all([
       import("#context/container.js"),
       import("#embed/core-session.js"),
       import("#embed/core-agent.js"),
       import("#definitions/authoring/state.js"),
       import("#shared/harness-definition.js"),
+      import("#testing/definition-session.js"),
+      import("#tools/definition.js"),
+      import("#definitions/authoring/instructions.js"),
     ]);
     expect(containerMod.hasNativeAsyncContext).toBe(false);
   });
@@ -376,5 +391,65 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
     } finally {
       parent.close();
     }
+  });
+
+  it("evaluates multiple dynamic definitions using async ctx.memo without scope conflicts", async () => {
+    const { ctx } = defSessionMod.definitionSession({
+      instructions: [
+        {
+          evaluate: async (dynCtx) => {
+            const note = await dynCtx.memo("inst-1", async () => {
+              await tick();
+              return "note-1";
+            });
+            return instructionsMod.defineInstructions({ content: note });
+          },
+          slug: "first_inst",
+        },
+        {
+          evaluate: async (dynCtx) => {
+            const note = await dynCtx.memo("inst-2", async () => {
+              await tick();
+              return "note-2";
+            });
+            return instructionsMod.defineInstructions({ content: note });
+          },
+          slug: "second_inst",
+        },
+      ],
+      tools: [
+        {
+          evaluate: async (dynCtx) => {
+            const desc = await dynCtx.memo("tool-1", async () => {
+              await tick();
+              return "first tool";
+            });
+            return toolMod.defineTool({
+              description: desc,
+              execute: async () => "1",
+              inputSchema: z.object({}),
+            });
+          },
+          slug: "first",
+        },
+        {
+          evaluate: async (dynCtx) => {
+            const desc = await dynCtx.memo("tool-2", async () => {
+              await tick();
+              return "second tool";
+            });
+            return toolMod.defineTool({
+              description: desc,
+              execute: async () => "2",
+              inputSchema: z.object({}),
+            });
+          },
+          slug: "second",
+        },
+      ],
+    });
+
+    await defSessionMod.beforeModelCall(ctx);
+    expect((await defSessionMod.dynamicTools(ctx)).map((t) => t.name)).toEqual(["first", "second"]);
   });
 });

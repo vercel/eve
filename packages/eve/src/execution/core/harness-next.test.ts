@@ -3,7 +3,7 @@ import { z } from "#compiled/zod/index.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
-import { EMPTY_STACK } from "#definitions/harness/stack.js";
+import { EMPTY_STACK, type HarnessLayer } from "#definitions/harness/stack.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { resolveCoreHost } from "#context/core-host.js";
 import { createTask, readTaskTable, writeTaskTable } from "#execution/core/background-tasks.js";
@@ -192,6 +192,50 @@ describe("runNextStage default policies", () => {
         (message) => typeof message.content === "string" && message.content.includes(notice),
       ),
     ).toHaveLength(max);
+  });
+
+  it("skips stepDraft for defaultEveHarness model-only next layers when reason is not model", async () => {
+    const { runtime, store } = setupHarnessTurn(defineHarness({}));
+    let toolsResolved = 0;
+    let systemResolved = 0;
+    const baseStack = runtime.config.harness;
+    const probeLayer: HarnessLayer = {
+      label: "probe",
+      resolveSystem: async (_run, below) => {
+        systemResolved += 1;
+        return await below();
+      },
+      resolveTools: async (_run, below) => {
+        toolsResolved += 1;
+        return await below();
+      },
+    };
+    const probedRuntime: StepRuntime = {
+      ...runtime,
+      config: {
+        ...runtime.config,
+        harness: { ...baseStack, layers: [...baseStack.layers, probeLayer] },
+      },
+    };
+
+    for (const reason of ["input", "call", "tasks"] as const) {
+      const result = await runNextStage(probedRuntime, store, {
+        defaultAction: () => ({ model: true }),
+        reason,
+        settle: async () => ({ outcome: { kind: "idle" }, session: store.session() }),
+      });
+      expect(result.outcome.kind).toBe("continue");
+    }
+    expect([toolsResolved, systemResolved]).toEqual([0, 0]);
+
+    const retried = await runNextStage(probedRuntime, store, {
+      defaultAction: () => ({ settle: {} }),
+      lastStep: () => ({ finishReason: "length", text: "", toolCalls: [] }),
+      reason: "model",
+      settle: async () => ({ outcome: { kind: "idle" }, session: store.session() }),
+      snapshot: { instructions: [], model: undefined, tools: {} },
+    });
+    expect(retried.outcome.kind).toBe("continue");
   });
 });
 

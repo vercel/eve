@@ -29,10 +29,9 @@ import {
   validateMemoryRecallResult,
 } from "#memory/state.js";
 import {
-  cachedSlot,
   committed,
   digestOf,
-  prepareSlot,
+  dynamicSlotLayer,
   readDefinitionsState,
   readSlot,
   requireHistory,
@@ -98,29 +97,27 @@ export function memoryLayer(
     return { value: recalls.batches.length === 0 ? null : parseJsonValue(recalls) };
   };
   return {
-    ...spec,
-    prepareContext: (run) => prepareSlot(run, spec, evaluateRecall),
-    resolveContext: async (run, below) => {
-      const lower = await below();
-      const kept = await cachedSlot(run, spec, evaluateRecall);
-      const added = (slotValueOf<Recalls | null | undefined>(kept?.value)?.batches ?? []).flatMap(
-        ({ delimited, messages, turnId }) =>
-          messages.map(({ content, id: itemId }) => ({
-            message: createFrameworkUserMessage(
-              "memory.load",
-              formatRecalledMemoryMessage({
-                append,
-                content,
-                delimited,
-                itemId,
-                slot: memory.slot,
-              }),
-            ),
-            turnId,
-          })),
-      );
-      return [...lower, ...added];
-    },
+    ...dynamicSlotLayer(spec, evaluateRecall, {
+      context: (lower, kept) => [
+        ...lower,
+        ...(slotValueOf<Recalls | null | undefined>(kept?.value)?.batches ?? []).flatMap(
+          ({ delimited, messages, turnId }) =>
+            messages.map(({ content, id: itemId }) => ({
+              message: createFrameworkUserMessage(
+                "memory.load",
+                formatRecalledMemoryMessage({
+                  append,
+                  content,
+                  delimited,
+                  itemId,
+                  slot: memory.slot,
+                }),
+              ),
+              turnId,
+            })),
+        ),
+      ],
+    }),
     resolveEffects: (container, commit, where) => {
       const commitCtx: MemoryCommitContext = {
         container,

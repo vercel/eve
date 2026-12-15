@@ -36,11 +36,7 @@ export function subagentLayer(resolver: ResolvedDynamicSubagentResolver): Harnes
   const id = `subagent:${resolver.nodeId}`;
   const evaluate = authoredEvaluate(resolver.evaluate);
   return dynamicSlotLayer(
-    {
-      id,
-      label: resolver.logicalPath,
-      ...(resolver.lifetime !== undefined && { lifetime: resolver.lifetime }),
-    },
+    { id, label: resolver.logicalPath, lifetime: resolver.lifetime },
     (evaluation) => evaluate(evaluation),
     {
       finalize: async (result, ctx) => {

@@ -209,12 +209,11 @@ export async function loadDynamicModelLayer(
     scope: { graph: bundle.graph, nodeId: bundle.nodeId },
   });
   const choose = authoredEvaluate(dynamicEvaluate(definition));
-  const lifetime = dynamicLifetime(definition);
   return dynamicSlotLayer(
     {
       id: "model:agent",
       label: `${dynamicModel.logicalPath}#model`,
-      ...(lifetime !== undefined && { lifetime }),
+      lifetime: dynamicLifetime(definition),
     },
     async (evaluation) => {
       const result = await choose(evaluation);

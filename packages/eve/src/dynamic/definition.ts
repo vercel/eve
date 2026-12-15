@@ -76,11 +76,20 @@ function assertDynamicFunction(value: unknown, subject: string): void {
   throw new Error(`${subject} takes a function: defineDynamic(async (ctx) => value).`);
 }
 
+function formatOptionValue(value: unknown): string {
+  if (typeof value === "string") return JSON.stringify(value);
+  try {
+    return String(value);
+  } catch {
+    return Object.prototype.toString.call(value);
+  }
+}
+
 function assertDynamicLifetime(value: unknown, subject: string): DynamicLifetime | undefined {
   if (value === undefined || value === "step") return undefined;
   if (value === "turn") return "turn";
   throw new Error(
-    `${subject} option "lifetime" must be "step" or "turn"; got ${JSON.stringify(value)}.`,
+    `${subject} option "lifetime" must be "step" or "turn"; got ${formatOptionValue(value)}.`,
   );
 }
 

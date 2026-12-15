@@ -35,6 +35,8 @@ import {
 } from "#harness/session-machine/current.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
+import { advanceProjection } from "#kernel/projection.js";
+import type { SessionEvent } from "#protocol/session-event.js";
 import { foldLine } from "#protocol/session-projection/fold.js";
 import type { HookContext } from "#definitions/authoring/hook.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
@@ -1075,8 +1077,20 @@ describe("concurrent contribution evaluation", () => {
 
     const { ctx } = definitionSession({
       tools: [
-        { evaluate: () => first.promise, slug: "first" },
-        { evaluate: () => second.promise, slug: "second" },
+        {
+          evaluate: async (dynCtx) => {
+            await dynCtx.memo("first-k", () => "first-v");
+            return await first.promise;
+          },
+          slug: "first",
+        },
+        {
+          evaluate: async (dynCtx) => {
+            await dynCtx.memo("second-k", () => "second-v");
+            return await second.promise;
+          },
+          slug: "second",
+        },
         {
           evaluate: async () => {
             await thirdGate.promise;
@@ -1103,6 +1117,7 @@ describe("concurrent contribution evaluation", () => {
     await expect(pending).rejects.toThrow("first failed in definition order");
     expect(thirdSettled).toBe(true);
     expect(slotsOf(ctx, "tool")).toEqual([]);
+    expect(Object.keys(readDefinitionsState(ctx).memos ?? {})).toEqual(["tool::first"]);
     expect(
       toolResultFrom(
         { callId: "c1", kind: "tool", name: "third_only", output: null, state: "completed" },
@@ -1447,7 +1462,7 @@ describe('lifetime: "turn"', () => {
 
     await contextStorage.run(ctx, () => restoreDefinitions(ctx, { revision: "rev-2" }));
     await beforeModelCall(ctx);
-    expect([runs, gatedRuns]).toEqual([7, 7]);
+    expect([runs, gatedRuns]).toEqual([8, 7]);
 
     fold(ctx, [
       ...withCompaction,
@@ -1456,7 +1471,88 @@ describe('lifetime: "turn"', () => {
     ]);
     ctx.set(TurnDeliveryIdsKey, ["d_2"]);
     await beforeModelCall(ctx);
-    expect([runs, gatedRuns]).toEqual([8, 8]);
+    expect([runs, gatedRuns]).toEqual([9, 8]);
+  });
+
+  it("re-evaluates live turn-lifetime tools after cold-process steering restore", async () => {
+    const seenMessages: number[] = [];
+    const { ctx } = definitionSession({
+      tools: [
+        {
+          evaluate: async (dynCtx) => {
+            const messages = await dynCtx.messages();
+            seenMessages.push(messages.length);
+            return countTool(`msgs:${messages.length}`);
+          },
+          lifetime: "turn",
+          slug: "steered_tool",
+        },
+      ],
+    });
+
+    const initialEvents = startTurn("turn-1", "d_1");
+    fold(ctx, initialEvents);
+    ctx.set(TurnDeliveryIdsKey, ["d_1"]);
+    const initialHistory = [{ content: "initial", role: "user" as const }];
+    await contextStorage.run(ctx, () => evaluateValues(ctx, { conversation: initialHistory }));
+    expect(seenMessages).toEqual([1]);
+
+    ctx.set(TurnDeliveryIdsKey, ["d_1", "d_steer"]);
+    forgetSessionLive(ctx.get(SessionIdKey)!);
+    await contextStorage.run(ctx, () => restoreDefinitions(ctx, { conversation: initialHistory }));
+    expect(seenMessages).toEqual([1, 1]);
+
+    fold(ctx, [
+      ...initialEvents,
+      { data: { deliveryId: "d_steer" }, type: "delivery.admitted" },
+      { data: { deliveryId: "d_steer", turnId: "turn-1" }, type: "delivery.consumed" },
+    ]);
+    const steeredHistory = [...initialHistory, { content: "steer now", role: "user" as const }];
+    await contextStorage.run(ctx, () => evaluateValues(ctx, { conversation: steeredHistory }));
+    expect(seenMessages).toEqual([1, 1, 2]);
+    expect((await dynamicTools(ctx))[0]?.description).toBe("Count msgs:2.");
+  });
+
+  it("reuses turn-lifetime dynamic models across steps and re-evaluates on steering, auth, and new turn", async () => {
+    let modelRuns = 0;
+    let choice = "openai/gpt-5.4";
+    const { ctx } = definitionSession({
+      dynamicModel: () => {
+        modelRuns += 1;
+        return choice;
+      },
+      dynamicModelLifetime: "turn",
+    });
+
+    const turn1 = startTurn("turn-1", "d_1");
+    fold(ctx, turn1);
+    ctx.set(TurnDeliveryIdsKey, ["d_1"]);
+    await beforeModelCall(ctx);
+    choice = "openai/gpt-5.4-mini";
+    await beforeModelCall(ctx);
+    expect(modelRuns).toBe(1);
+
+    ctx.set(TurnDeliveryIdsKey, ["d_1", "d_steer"]);
+    await beforeModelCall(ctx);
+    expect(modelRuns).toBe(2);
+
+    ctx.set(AuthKey, {
+      attributes: {},
+      authenticator: "jwt",
+      principalId: "user-2",
+      principalType: "user",
+    });
+    await beforeModelCall(ctx);
+    expect(modelRuns).toBe(3);
+
+    fold(ctx, [
+      ...turn1,
+      { data: { outcome: "completed", turnId: "turn-1" }, type: "turn.settled" },
+      ...startTurn("turn-2", "d_2"),
+    ]);
+    ctx.set(TurnDeliveryIdsKey, ["d_2"]);
+    await beforeModelCall(ctx);
+    expect(modelRuns).toBe(4);
   });
 
   it("rebuilds live turn-lifetime tools once on a cold process without re-running null-gated tools", async () => {
@@ -1524,5 +1620,108 @@ describe('lifetime: "turn"', () => {
     await beforeModelCall(ctx);
     await beforeModelCall(ctx);
     expect(seenModels).toEqual(["openai/gpt-5.4", "openai/gpt-5.4-mini"]);
+  });
+
+  it("invalidates turn-lifetime definitions after operational pruning of manual compaction and cross-turn sign-ins", async () => {
+    let runs = 0;
+    const { ctx } = definitionSession({
+      tools: [
+        {
+          evaluate: () => {
+            runs += 1;
+            return countTool(`run:${runs}`);
+          },
+          lifetime: "turn",
+          slug: "pruned_aware",
+        },
+      ],
+    });
+
+    let projection = initialSessionProjection();
+    let position = 0;
+    const push = (events: readonly SessionEvent[]) => {
+      projection = advanceProjection(
+        projection,
+        { at: "2026-01-01T00:00:00.000Z", facts: events },
+        position,
+        events,
+      );
+      position += 1;
+      enterSessionProjectionAt(ctx, projection);
+    };
+
+    push([
+      { data: {}, type: "session.started" },
+      { data: { deliveryId: "d_0" }, type: "delivery.admitted" },
+      {
+        data: { cause: { deliveryId: "d_0" }, follows: null, turnId: "turn-0" },
+        type: "turn.started",
+      },
+      { data: { deliveryId: "d_0", parts: [], turnId: "turn-0" }, type: "delivery.consumed" },
+      {
+        data: {
+          callId: "call_0",
+          capability: { kind: "tool", name: "bg_runner" },
+          owner: { turnId: "turn-0" },
+        },
+        type: "call.requested",
+      },
+      {
+        data: {
+          kind: "tool",
+          name: "bg_runner",
+          startedBy: { callId: "call_0" },
+          taskId: "task_0",
+        },
+        type: "task.started",
+      },
+      { data: { callId: "call_0", outcome: "completed" }, type: "call.settled" },
+      { data: { outcome: "completed", turnId: "turn-0" }, type: "turn.settled" },
+    ]);
+    push([
+      { data: { deliveryId: "d_1" }, type: "delivery.admitted" },
+      {
+        data: { cause: { deliveryId: "d_1" }, follows: "turn-0", turnId: "turn-1" },
+        type: "turn.started",
+      },
+      { data: { deliveryId: "d_1", parts: [], turnId: "turn-1" }, type: "delivery.consumed" },
+    ]);
+    ctx.set(TurnDeliveryIdsKey, ["d_1"]);
+    await beforeModelCall(ctx);
+    await beforeModelCall(ctx);
+    expect(runs).toBe(1);
+
+    push([
+      { data: { changeId: "chg_manual", kind: "compaction" }, type: "context.started" },
+      {
+        data: { changeId: "chg_manual", kind: "compaction", outcome: "completed" },
+        type: "context.settled",
+      },
+    ]);
+    push([{ data: { deliveryId: "d_ctrl" }, type: "delivery.admitted" }]);
+    expect(Object.keys(projection.view.changes)).toEqual([]);
+    await beforeModelCall(ctx);
+    expect(runs).toBe(2);
+
+    push([
+      {
+        data: {
+          interactionId: "int_bg_signin",
+          request: { kind: "sign-in", prompt: "Sign in to linear" },
+          subject: { taskId: "task_0" },
+        },
+        type: "interaction.opened",
+      },
+    ]);
+    push([
+      {
+        data: { interactionId: "int_bg_signin", outcome: "accepted" },
+        type: "interaction.settled",
+      },
+    ]);
+    push([{ data: { deliveryId: "d_ctrl_2" }, type: "delivery.admitted" }]);
+    expect(Object.keys(projection.view.interactions)).toEqual([]);
+    await beforeModelCall(ctx);
+    expect(runs).toBe(3);
   });
 });

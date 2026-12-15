@@ -42,7 +42,7 @@ export function connectionLayer(resolver: ResolvedDynamicDefinition<"connection"
     {
       id: `connection:${resolver.extensionNamespace ?? ""}:${resolver.slug}`,
       label: resolver.logicalPath,
-      ...(resolver.lifetime !== undefined && { lifetime: resolver.lifetime }),
+      lifetime: resolver.lifetime,
     },
     (evaluation) => evaluate(evaluation),
     {

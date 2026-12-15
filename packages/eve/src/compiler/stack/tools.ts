@@ -94,11 +94,7 @@ export function toolsLayer(
 ): HarnessLayer {
   const id = `tool:${source.extensionNamespace ?? ""}:${source.slug}`;
   return dynamicSlotLayer(
-    {
-      id,
-      label: source.logicalPath,
-      ...(source.lifetime !== undefined && { lifetime: source.lifetime }),
-    },
+    { id, label: source.logicalPath, lifetime: source.lifetime },
     (evaluation) => evaluate(evaluation),
     {
       finalize: (raw, ctx) => contributeTools(source, raw, ctx),

@@ -113,14 +113,9 @@ export function dynamicInstructionsLayer(
   const id = `instructions:${resolver.slug}`;
   const evaluate = authoredEvaluate(resolver.evaluate);
   return dynamicSlotLayer(
+    { id, label: resolver.logicalPath, lifetime: resolver.lifetime },
+    async (evaluation) => ({ value: instructionOf(resolver, await evaluate(evaluation)) }),
     {
-      id,
-      label: resolver.logicalPath,
-      ...(resolver.lifetime !== undefined && { lifetime: resolver.lifetime }),
-    },
-    (evaluation) => evaluate(evaluation),
-    {
-      finalize: (raw) => ({ value: instructionOf(resolver, raw) }),
       announcements: (lower, kept) => {
         const value = kept?.value;
         if (value === undefined) return lower;
