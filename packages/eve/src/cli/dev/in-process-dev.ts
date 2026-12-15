@@ -835,5 +835,5 @@ async function loadInProcessInstrumentation(
       await registerInstrumentationProvider({ agentName, slot, value: mod.default });
     }
   }
-  finalizeInstrumentationProviders({ serviceName: agentName });
+  await finalizeInstrumentationProviders({ serviceName: agentName });
 }

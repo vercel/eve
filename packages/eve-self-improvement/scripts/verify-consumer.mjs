@@ -17,10 +17,25 @@ const [typescript, nodeTypes, schemaTypes] = await Promise.all([
   developmentVersion("@types/json-schema", createRequire(development.resolve("eve/package.json"))),
 ]);
 const directory = await mkdtemp(path.join(tmpdir(), "eve-self-improvement-consumer-"));
-const run = (command, args, cwd) =>
+const isolatedEnv = (() => {
+  const next = { ...process.env };
+  delete next.NODE_PATH;
+  if (typeof next.NODE_OPTIONS === "string") {
+    const filtered = next.NODE_OPTIONS.split(/\s+/u)
+      .filter(
+        (token) => token.length > 0 && !/^--import=data:text\/javascript,.*NODE_PATH/u.test(token),
+      )
+      .join(" ");
+    if (filtered.length === 0) delete next.NODE_OPTIONS;
+    else next.NODE_OPTIONS = filtered;
+  }
+  return next;
+})();
+const run = (command, args, cwd, env = process.env) =>
   execFileSync(command, args, {
     cwd,
     encoding: "utf8",
+    env,
     maxBuffer: 16 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -76,7 +91,7 @@ try {
   );
   await writeFile(
     path.join(directory, "agent", "agent.ts"),
-    'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-6.1-sol-fast" });\n',
+    'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-6.1-sol-fast", modelContextWindowTokens: 200_000 });\n',
   );
   await writeFile(
     path.join(directory, "agent", "instructions.md"),
@@ -121,11 +136,19 @@ export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verifica
   );
   npm(["install", "--package-lock-only", "--ignore-scripts", "--prefer-offline", "--no-fund"]);
   npm(["ci", "--ignore-scripts", "--prefer-offline", "--no-fund"]);
-  const consumer = createRequire(path.join(directory, "package.json"));
-  assert.throws(
-    () => consumer.resolve("pg"),
-    { code: "MODULE_NOT_FOUND" },
-    "Blob installation pulled in the optional Postgres driver",
+  run(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import path from "node:path";
+const consumer = createRequire(path.join(process.cwd(), "package.json"));
+assert.throws(() => consumer.resolve("pg"), { code: "MODULE_NOT_FOUND" }, "Blob installation pulled in the optional Postgres driver");`,
+    ],
+    directory,
+    isolatedEnv,
   );
   run(
     path.join(directory, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc"),
@@ -146,6 +169,7 @@ export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verifica
       ...(process.env.EVE_SELF_IMPROVEMENT_HOSTED_CONSUMER ? [] : ["--skip-sandbox-prewarm"]),
     ],
     directory,
+    isolatedEnv,
   );
   const manifest = JSON.parse(
     await readFile(path.join(directory, ".eve", "agent-summary.json"), "utf8"),
@@ -182,6 +206,7 @@ await assert.rejects(store(config).get("fixture"), /Install pg@/);
 await closeStores();`,
     ],
     directory,
+    isolatedEnv,
   );
   console.log(
     JSON.stringify({

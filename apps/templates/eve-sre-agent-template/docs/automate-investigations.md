@@ -9,7 +9,7 @@ Confirm that Slack replies work before you enable automation. The bot must alrea
 
 ## Set the shared secret
 
-Create a long random secret before you store it. Use at least 32 bytes of entropy. Node 24 is already required for this project, so a portable generator is:
+Create a long random secret before you store it. Use at least 32 bytes of entropy. Node 26 is already required for this project, so a portable generator is:
 
 ```bash
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"

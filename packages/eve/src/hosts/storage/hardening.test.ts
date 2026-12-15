@@ -155,6 +155,33 @@ describe("storage and http-security hardening", () => {
     expect([...rows.keys()].sort()).toEqual(["a999b:1", "aXb:1", "other:1"]);
   });
 
+  it("refreshes subscribers that could have missed a commit while LISTEN was starting", async () => {
+    const listening = Promise.withResolvers<void>();
+    let committed = 0;
+    let observed = 0;
+    const pubsub = createPostgresPubSub({
+      async listen() {
+        await listening.promise;
+        return async () => {};
+      },
+      async query() {
+        return { rows: [] };
+      },
+    });
+    const stop = pubsub.subscribe("session", () => {
+      observed = committed;
+    });
+    try {
+      committed++;
+      listening.resolve();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(observed).toBe(1);
+    } finally {
+      stop();
+      await pubsub.close?.();
+    }
+  });
+
   it("releases client on LISTEN failure and survives connection error events without crashing", async () => {
     const released: Array<{ id: number; err: boolean | Error | undefined }> = [];
     const clients: Array<EventEmitter & PostgresListenClient> = [];
@@ -194,6 +221,7 @@ describe("storage and http-security hardening", () => {
     const unsub2 = pubsub.subscribe("s1", () => hits.push(2));
     await new Promise((r) => setTimeout(r, 20));
     expect(connectCount).toBe(2);
+    expect(hits.splice(0)).toEqual([1, 2]);
 
     clients[1]!.emit("error", new Error("connection reset by peer"));
     expect(released).toEqual([
@@ -204,6 +232,7 @@ describe("storage and http-security hardening", () => {
     const unsub3 = pubsub.subscribe("s1", () => hits.push(3));
     await new Promise((r) => setTimeout(r, 20));
     expect(connectCount).toBe(3);
+    expect(hits.splice(0)).toEqual([1, 2, 3]);
     clients[2]!.emit("notification", { channel: "eve_session_events", payload: "s1" });
     expect(hits).toEqual([1, 2, 3]);
 
@@ -244,6 +273,8 @@ describe("storage and http-security hardening", () => {
     });
     await new Promise((r) => setTimeout(r, 20));
     expect(connectCount).toBe(1);
+    expect(hits).toBe(1);
+    hits = 0;
 
     clients[0]!.emit("error", new Error("connection lost"));
     await new Promise((r) => setTimeout(r, 40));

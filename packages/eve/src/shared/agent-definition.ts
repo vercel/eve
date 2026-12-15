@@ -1,11 +1,15 @@
+import type { LanguageModel } from "ai";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { DefinedModel } from "#models/definition.js";
-import type { DynamicModelContext, DynamicSentinel } from "#dynamic/definition.js";
-import { hasDynamicSentinel } from "#shared/dynamic-sentinel.js";
+import {
+  hasDynamicSentinel,
+  type DynamicModelContext,
+  type DynamicSentinel,
+} from "#shared/dynamic-sentinel.js";
 
 /**
  * Optional overrides that eve forwards to the AI SDK model runtime call for
@@ -75,6 +79,16 @@ export type InternalAgentModelDefinition = {
   credentialed?: true;
   gatewayAgentTag?: boolean;
 };
+
+export type RuntimeModel = LanguageModel | DefinedModel;
+
+export type RuntimeModelReference = Readonly<
+  InternalAgentModelDefinition & {
+    liveModelId?: string;
+    reasoning?: AgentReasoningDefinition;
+    sourceNodeId?: string;
+  }
+>;
 
 /**
  * A language model instance eve calls directly, such as one returned by `anthropic()` or
@@ -486,3 +500,8 @@ export type PublicAgentDefinition = PublicAgentDefinitionBase &
         readonly modelOptions?: never;
       }
   );
+
+export interface AgentSessionRuntimeOverrides {
+  readonly model?: RuntimeModelReference;
+  readonly reasoning?: AgentReasoningDefinition;
+}

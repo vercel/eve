@@ -1338,10 +1338,6 @@ const EXTENDED_LEAF_EXEMPTIONS = [
 ];
 const CONTEXT_CORE_VALUE_PREFIXES =
   /^#(?:context|shared|protocol|approval|kernel|harness|definitions|execution\/core|compiled)\//;
-const CONTEXT_CORE_VALUE_FILES = new Set([
-  "#runtime/sessions/session-agent-key.js",
-  "#runtime/sessions/session-agent.js",
-]);
 const EXECUTION_CORE_FORBIDDEN_VALUE_RE =
   /^#(?:hosts\/workflow|internal|cli|setup|channels|sandbox|execution\/session)\//;
 const CLIENT_ALLOWED_HASH_RE = /^#(?:client|protocol|shared|compiled|backcompat)\//;
@@ -1420,8 +1416,7 @@ export function checkDomainImports(file, violations) {
       from.startsWith("context/") &&
       !imp.isTypeOnly &&
       target.startsWith("#") &&
-      !CONTEXT_CORE_VALUE_PREFIXES.test(target) &&
-      !CONTEXT_CORE_VALUE_FILES.has(target)
+      !CONTEXT_CORE_VALUE_PREFIXES.test(target)
     ) {
       rule = 86;
     }
@@ -1476,7 +1471,6 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "execution/agent-sessions/requests.ts": ["tools/owner.js"],
     "execution/agent-sessions/session.ts": ["tools/ask.js"],
     "execution/child-binding.ts": ["world.js"],
-    "execution/code-mode/program-calls.ts": ["subagents/workflow.js"],
     "execution/connections/callback-route.ts": ["session-inbox/owner.js"],
     "execution/default-continuation-drivers.ts": ["tools/continuation-driver.js"],
     "execution/default-session-runtime.ts": ["runtime.js"],
@@ -1582,18 +1576,28 @@ export function checkWorkflowBoundary(file, violations) {
     file.posix.startsWith(EVE_TESTING_DIR)
   )
     return;
-  const allowed = WORKFLOW_ENTRY_CALLERS.get(from) ?? [];
+  const allowed = WORKFLOW_ENTRY_CALLERS.get(from);
+  const unused = allowed && new Set(allowed);
   const allowBuildTimeRawImport = from.startsWith("internal/workflow-build/");
   checkImports(file, violations, 80, (_imp, resolved) => {
-    if (
-      (!allowBuildTimeRawImport && RAW_WORKFLOW_IMPORT.test(resolved)) ||
-      (resolved.startsWith(`#${WORKFLOW_HOST}`) &&
-        !allowed.includes(resolved.slice(WORKFLOW_HOST.length + 1)))
-    ) {
-      return `imports ${resolved} outside the Workflow host's explicit entry points.`;
-    }
-    return undefined;
+    if (resolved.startsWith(`#${WORKFLOW_HOST}`)) {
+      const target = resolved.slice(WORKFLOW_HOST.length + 1);
+      if (allowed?.includes(target)) {
+        if (!unused.delete(target) && target.includes("/")) {
+          return `imports ${resolved} more than once. Consolidate deep Workflow imports.`;
+        }
+        return;
+      }
+    } else if (allowBuildTimeRawImport || !RAW_WORKFLOW_IMPORT.test(resolved)) return;
+    return `imports ${resolved} outside the Workflow host's explicit entry points.`;
   });
+  for (const target of unused ?? []) {
+    violations.push({
+      rule: 80,
+      file: file.posix,
+      message: `Remove unused ${target} from WORKFLOW_ENTRY_CALLERS.`,
+    });
+  }
   if (!file.content.includes("use step") && !file.content.includes("use workflow")) return;
   const ast = file.getAst();
   walkAst(ast, (node) => {
@@ -1672,7 +1676,7 @@ export function checkAdapterBoundary(file, violations) {
   }
 }
 
-// ---------- Rules 90–91: shrink-only ratchets for internal/, tui/, and deep workflow imports ----------
+// ---------- Rule 90: shrink-only ratchets for internal/ and tui/ ----------
 
 export function checkRule90(file, state) {
   if (!file.posix.startsWith(EVE_SRC) || isTestFile(file.posix)) return;
@@ -1705,27 +1709,6 @@ export function checkRule90(file, state) {
     if (tuiOutbound > 0) {
       state.tuiOutboundByFile.set(file.posix, tuiOutbound);
     }
-  }
-}
-
-export function checkRule91(file, state) {
-  if (!file.posix.startsWith(EVE_SRC) || isTestFile(file.posix)) return;
-  const from = file.posix.slice(EVE_SRC.length);
-  if (
-    from.startsWith(WORKFLOW_HOST) ||
-    from.startsWith("backcompat/v26/") ||
-    file.posix.startsWith(EVE_TESTING_DIR)
-  )
-    return;
-  let deepImports = 0;
-  for (const imp of file.getImports().imports) {
-    const target = aliasOfSpecifier(file.posix, imp.specifier);
-    if (/^#hosts\/workflow\/[^/]+\//.test(target)) {
-      deepImports++;
-    }
-  }
-  if (deepImports > 0) {
-    state.workflowDeepImportsByFile.set(file.posix, deepImports);
   }
 }
 
@@ -1781,6 +1764,93 @@ export function checkRule94(file, state) {
   }
 }
 
+// ---------- Rule 95: wall-clock upper bounds in tests ----------
+
+const CLOCK_OWNERS = new Set(["performance", "Date"]);
+const ELAPSED_NAME_RE = /^(?:ms|\w*[eE]lapsed\w*|\w*[dD]uration\w*|took\w*|[lL]atency\w*)$/u;
+const UPPER_BOUND_MATCHERS = new Set(["toBeLessThan", "toBeLessThanOrEqual"]);
+const TIMING_OK_RE = /@timing-ok:/u;
+const RULE95_MESSAGE =
+  "wall-clock upper bound on elapsed time in a test. The assertion measures the CI machine, not the product: it passes on an idle laptop and fails when the runner is oversubscribed. Assert the observable state change, await the event that proves completion, or compare two runs of the same code. If elapsed time genuinely is the subject (an algorithmic-complexity guard), state the reason: `// @timing-ok: <reason>`.";
+
+function isNumericBound(node) {
+  const target = unwrapParens(node);
+  return ts.isNumericLiteral(target) || ts.isPrefixUnaryExpression(target);
+}
+
+function isWallClockCall(node) {
+  const target = unwrapParens(node);
+  if (!ts.isCallExpression(target) || target.arguments.length !== 0) return false;
+  const callee = unwrapParens(target.expression);
+  return (
+    ts.isPropertyAccessExpression(callee) &&
+    callee.name.text === "now" &&
+    ts.isIdentifier(unwrapParens(callee.expression)) &&
+    CLOCK_OWNERS.has(unwrapParens(callee.expression).text)
+  );
+}
+
+function isElapsedExpression(node) {
+  const target = unwrapParens(node);
+  if (
+    ts.isBinaryExpression(target) &&
+    target.operatorToken.kind === ts.SyntaxKind.MinusToken &&
+    (isWallClockCall(target.left) || isWallClockCall(target.right))
+  )
+    return true;
+  if (ts.isIdentifier(target)) return ELAPSED_NAME_RE.test(target.text);
+  if (ts.isPropertyAccessExpression(target)) return ELAPSED_NAME_RE.test(target.name.text);
+  return false;
+}
+
+function enclosingStatement(node) {
+  let current = node;
+  while (current.parent !== undefined && !ts.isStatement(current)) current = current.parent;
+  return current;
+}
+
+function hasTimingJustification(file, node) {
+  const statement = enclosingStatement(node);
+  for (const candidate of [node, statement]) {
+    if (candidate === undefined) continue;
+    const ranges = ts.getLeadingCommentRanges(file.content, candidate.getFullStart());
+    if (ranges?.some((range) => TIMING_OK_RE.test(file.content.slice(range.pos, range.end))))
+      return true;
+  }
+  const lineStart = file.content.lastIndexOf("\n", node.getStart()) + 1;
+  const lineEnd = file.content.indexOf("\n", node.getEnd());
+  const line = file.content.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
+  return TIMING_OK_RE.test(line);
+}
+
+export function checkRule95(file, violations) {
+  if (!isTestFile(file.posix)) return;
+  if (!/performance\.now|Date\.now|[dD]uration|[eE]lapsed|\.took/u.test(file.content)) return;
+  const ast = file.getAst();
+  walkAst(ast, (node) => {
+    if (ts.isBinaryExpression(node)) {
+      const kind = node.operatorToken.kind;
+      if (kind !== ts.SyntaxKind.LessThanToken && kind !== ts.SyntaxKind.LessThanEqualsToken)
+        return;
+      if (!isNumericBound(node.right) || !isElapsedExpression(node.left)) return;
+      if (hasTimingJustification(file, node)) return;
+      push(violations, 95, file, ast, node, RULE95_MESSAGE);
+      return;
+    }
+    if (!ts.isCallExpression(node)) return;
+    const callee = unwrapParens(node.expression);
+    if (!ts.isPropertyAccessExpression(callee)) return;
+    if (!UPPER_BOUND_MATCHERS.has(callee.name.text)) return;
+    const receiver = unwrapParens(callee.expression);
+    if (!ts.isCallExpression(receiver) || receiver.arguments.length === 0) return;
+    const [bound] = node.arguments;
+    if (bound === undefined || !isNumericBound(bound)) return;
+    if (!isElapsedExpression(receiver.arguments[0])) return;
+    if (hasTimingJustification(file, node)) return;
+    push(violations, 95, file, ast, node, RULE95_MESSAGE);
+  });
+}
+
 // ---------- Combined per-file dispatcher ----------
 
 export function runSyntaxRules(file, state, inlineFactTypes) {
@@ -1822,6 +1892,6 @@ export function runSyntaxRules(file, state, inlineFactTypes) {
   checkWorkflowBoundary(file, v);
   checkAdapterBoundary(file, v);
   checkRule90(file, state.rule90);
-  checkRule91(file, state.rule91);
   checkRule94(file, state.rule94);
+  checkRule95(file, v);
 }

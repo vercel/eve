@@ -5,8 +5,19 @@ import {
 } from "@opentelemetry/sdk-trace-base";
 
 import type { SpanProcessor } from "#compiled/@vercel/otel/index.js";
-
+import { ContextContainer, contextStorage } from "#context/container.js";
+import {
+  AuthKey,
+  InitiatorAuthKey,
+  SessionIdKey,
+  SteeredByKey,
+  type SessionAuthContext,
+} from "#context/keys.js";
+import { createCoreSession, memory } from "#embed/core-session.js";
 import { contentFilteringProcessor } from "#instrumentation/tracing/eve/content-span-processor.js";
+import type { SpanExportContext } from "#instrumentation/tracing/eve/span-export-policy.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
+import { defineTool } from "#tools/definition.js";
 
 function recordingProcessor(): SpanProcessor & {
   readonly ended: unknown[];
@@ -426,5 +437,186 @@ describe("contentFilteringProcessor", () => {
 
     await expect(processor.releaseConversation("session-1")).resolves.toBe(true);
     expect(releaseConversation).toHaveBeenCalledExactlyOnceWith("session-1");
+  });
+
+  it("leaves session undefined for spans started outside a session", () => {
+    const seen: {
+      readonly span: SpanExportContext[];
+      readonly attribute: SpanExportContext[];
+    } = { attribute: [], span: [] };
+    const downstream = recordingProcessor();
+    const provider = new BasicTracerProvider({
+      spanProcessors: [
+        contentFilteringProcessor(downstream, {
+          span: (context) => {
+            seen.span.push(context);
+            return { emit: true };
+          },
+          attribute: ({ span: context }) => {
+            seen.attribute.push(context);
+            return { emit: true };
+          },
+        }) as OpenTelemetrySpanProcessor,
+      ],
+    });
+
+    const outside = provider.getTracer("test").startSpan("http.request", {
+      attributes: { "http.route": "/api/agent" },
+    });
+    outside.end();
+
+    contextStorage.run(new ContextContainer(), () => {
+      const noSession = provider.getTracer("test").startSpan("bootstrap", {
+        attributes: { "service.name": "eve" },
+      });
+      noSession.end();
+    });
+
+    expect(seen.span).toHaveLength(2);
+    expect(seen.span.every((context) => context.session === undefined)).toBe(true);
+    expect(seen.span.every((context) => !Object.hasOwn(context, "session"))).toBe(true);
+    expect(seen.attribute.every((context) => context.session === undefined)).toBe(true);
+  });
+
+  it("captures session id and auth from async context at onStart and filters by it", () => {
+    const alice: SessionAuthContext = {
+      attributes: { tier: "internal" },
+      authenticator: "jwt-hmac",
+      principalId: "alice",
+      principalType: "user",
+    };
+    const bob: SessionAuthContext = {
+      attributes: { tier: "public" },
+      authenticator: "jwt-hmac",
+      principalId: "bob",
+      principalType: "user",
+    };
+    const carol: SessionAuthContext = {
+      attributes: {},
+      authenticator: "jwt-hmac",
+      principalId: "carol",
+      principalType: "user",
+    };
+    const seen: {
+      readonly span: SpanExportContext[];
+      readonly attribute: SpanExportContext[];
+    } = { attribute: [], span: [] };
+    const downstream = recordingProcessor();
+    const provider = new BasicTracerProvider({
+      spanProcessors: [
+        contentFilteringProcessor(downstream, {
+          span: (context) => {
+            seen.span.push(context);
+            return { emit: context.session?.auth.current?.attributes["tier"] !== "internal" };
+          },
+          attribute: ({ span: context }) => {
+            seen.attribute.push(context);
+            return { emit: true };
+          },
+        }) as OpenTelemetrySpanProcessor,
+      ],
+    });
+
+    const keptCtx = new ContextContainer();
+    keptCtx.set(SessionIdKey, "sess-public");
+    keptCtx.set(AuthKey, bob);
+    keptCtx.set(InitiatorAuthKey, alice);
+    keptCtx.set(SteeredByKey, [carol]);
+
+    const keptSpan = contextStorage.run(keptCtx, () =>
+      provider.getTracer("test").startSpan("execute_tool lookup", {
+        attributes: { "service.name": "eve" },
+      }),
+    );
+    keptSpan.end();
+
+    const droppedCtx = new ContextContainer();
+    droppedCtx.set(SessionIdKey, "sess-internal");
+    droppedCtx.set(AuthKey, alice);
+    contextStorage.run(droppedCtx, () => {
+      provider.getTracer("test").startSpan("invoke_agent").end();
+    });
+
+    expect(seen.span[0]?.session).toEqual({
+      auth: { current: bob, initiator: alice, steeredBy: [carol] },
+      id: "sess-public",
+    });
+    expect(seen.attribute[0]?.session).toEqual(seen.span[0]?.session);
+    expect(seen.span[1]?.session).toEqual({
+      auth: { current: alice, initiator: alice },
+      id: "sess-internal",
+    });
+    expect(downstream.ended).toHaveLength(1);
+  });
+
+  it("passes the active session across turns in a real session", async () => {
+    const alice: SessionAuthContext = {
+      attributes: { plan: "standard" },
+      authenticator: "oidc",
+      principalId: "alice",
+      principalType: "user",
+    };
+    const bob: SessionAuthContext = {
+      attributes: { plan: "excluded" },
+      authenticator: "oidc",
+      principalId: "bob",
+      principalType: "user",
+    };
+    const seen: SpanExportContext[] = [];
+    const toolSessions: { readonly id: string; readonly auth: unknown }[] = [];
+    const downstream = recordingProcessor();
+    const provider = new BasicTracerProvider({
+      spanProcessors: [
+        contentFilteringProcessor(downstream, {
+          span: (context) => {
+            seen.push(context);
+            return { emit: context.session?.auth.current?.attributes["plan"] !== "excluded" };
+          },
+        }) as OpenTelemetrySpanProcessor,
+      ],
+    });
+    const scripted = createScriptedModel([
+      { toolCall: { id: "call-1", input: {}, name: "trace_work" } },
+      "First turn done.",
+      { toolCall: { id: "call-2", input: {}, name: "trace_work" } },
+      "Second turn done.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          trace_work: defineTool({
+            description: "Emit a span inside the active session.",
+            inputSchema: { properties: {}, type: "object" },
+            execute(_input, ctx) {
+              toolSessions.push({ auth: ctx.session.auth, id: ctx.session.id });
+              provider.getTracer("test").startSpan("tool.work").end();
+              return { ok: true };
+            },
+          }),
+        },
+      },
+      sessionId: "sess-real",
+      storage: memory(),
+    });
+
+    try {
+      await session.runtime.deliver(session.sessionId, { auth: alice, message: "First turn" });
+      await session.runtime.deliver(session.sessionId, { auth: bob, message: "Second turn" });
+    } finally {
+      session.close();
+    }
+
+    expect(seen.map((context) => context.session)).toEqual(toolSessions);
+    expect(seen[0]?.session).toEqual({
+      auth: { current: alice, initiator: alice },
+      id: "sess-real",
+    });
+    expect(seen[1]?.session).toEqual({
+      auth: { current: bob, initiator: alice },
+      id: "sess-real",
+    });
+    expect(downstream.ended).toHaveLength(1);
   });
 });

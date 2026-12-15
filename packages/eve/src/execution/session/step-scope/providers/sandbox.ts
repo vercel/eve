@@ -16,7 +16,11 @@ import {
   type SessionAuthContext,
 } from "#context/keys.js";
 import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { runtimeNodeId, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import {
+  runtimeNodeId,
+  type AgentSandbox,
+  type SessionAgent,
+} from "#runtime/sessions/session-agent.js";
 import type { FrameworkContextProvider } from "#execution/session/step-scope/provider.js";
 import type { SessionPrewarmer } from "#execution/session/step-scope/prewarm.js";
 import { createLogger, logError } from "#context/logging.js";
@@ -33,8 +37,13 @@ export const sandboxPrewarmer: SessionPrewarmer = {
   },
 };
 
+export type StepSandboxSource = {
+  readonly nodeId?: string;
+  readonly sandbox: () => Promise<AgentSandbox | undefined>;
+};
+
 async function selectSessionSandbox(input: {
-  readonly agent: SessionAgent | undefined;
+  readonly agent: StepSandboxSource | undefined;
   readonly channelState: unknown;
   readonly sessionId: string;
 }) {
@@ -71,38 +80,54 @@ export async function sessionSandboxIdleTimeoutMs(input: {
   );
 }
 
+export async function createStepSandboxAccess(
+  ctx: ContextContainer,
+  session: HarnessSessionBase,
+  source: StepSandboxSource | undefined,
+): Promise<
+  | {
+      readonly nodeId: string;
+      readonly sandbox: AgentSandbox;
+      readonly value: EnsuredSandboxAccess;
+    }
+  | undefined
+> {
+  const selected = await selectSessionSandbox({
+    agent: source,
+    channelState: ctx.get(ChannelKey)?.state,
+    sessionId: ctx.require(SessionIdKey),
+  });
+  if (selected === undefined) return undefined;
+  const { agent, sandbox } = selected;
+  const nodeId = runtimeNodeId(agent);
+
+  const sessionContext = ctx.get(SessionKey);
+  const pool =
+    sessionContext === undefined
+      ? undefined
+      : {
+          authScope: sandboxAuthScope(sessionContext.auth),
+          pool: sandboxConnectionPool,
+        };
+
+  const access = await ensureSandboxAccess({
+    ...sandbox.template,
+    nodeId,
+    ownsSandbox: selected.ownsSandbox,
+    ...(pool !== undefined && { pool }),
+    registry: sandbox.registry,
+    sessionId: selected.sandboxSessionId,
+    state: session.sandboxState ?? selected.parentSandboxState ?? null,
+  });
+  ctx.setVirtualContext(SandboxTerminalCleanupKey, (reason) => access.end(reason));
+  return { nodeId, sandbox, value: access };
+}
+
 export const sandboxProvider: FrameworkContextProvider<SandboxAccess> = {
   key: SandboxKey,
 
-  async create(ctx: ContextContainer, session: HarnessSessionBase) {
-    const selected = await selectSessionSandbox({
-      agent: ctx.get(SessionAgentKey),
-      channelState: ctx.get(ChannelKey)?.state,
-      sessionId: ctx.require(SessionIdKey),
-    });
-    if (selected === undefined) return undefined;
-    const { agent, sandbox } = selected;
-
-    const sessionContext = ctx.get(SessionKey);
-    const pool =
-      sessionContext === undefined
-        ? undefined
-        : {
-            authScope: sandboxAuthScope(sessionContext.auth),
-            pool: sandboxConnectionPool,
-          };
-
-    const access = await ensureSandboxAccess({
-      ...sandbox.template,
-      nodeId: runtimeNodeId(agent),
-      ownsSandbox: selected.ownsSandbox,
-      ...(pool !== undefined && { pool }),
-      registry: sandbox.registry,
-      sessionId: selected.sandboxSessionId,
-      state: session.sandboxState ?? selected.parentSandboxState ?? null,
-    });
-    ctx.setVirtualContext(SandboxTerminalCleanupKey, (reason) => access.end(reason));
-    return { value: access };
+  create(ctx: ContextContainer, session: HarnessSessionBase) {
+    return createStepSandboxAccess(ctx, session, ctx.get(SessionAgentKey));
   },
 
   async commit(access, session) {

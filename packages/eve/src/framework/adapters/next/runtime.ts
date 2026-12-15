@@ -119,10 +119,10 @@ export function createQueueRoute(runtime: EveRuntime): NextQueueRouteHandlers {
 
 export function createChannelRoute(
   runtime: EveRuntime,
-  channel: ChannelHandlerInput,
+  channelName: string,
   options?: ChannelHandlerOptions,
 ): NextChannelRouteHandlers {
-  const handle = createChannelHandler(runtime, channel, options);
+  const handle = createChannelHandler(runtime, channelName, options);
   const run = async (request: Request): Promise<Response> => {
     if (options?.waitUntil !== undefined) {
       return await handle(request);

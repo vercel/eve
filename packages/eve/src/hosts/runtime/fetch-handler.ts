@@ -3,15 +3,19 @@ import { EVE_OBSERVATION_KEY_HEADER } from "#protocol/descendant-observation.js"
 import { EVE_ROUTE_PREFIX, parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import {
   HEARTBEAT_RECORD,
+  isLiveProgress,
   LEASE_ENDED_RECORD,
   STREAM_ENDED_RECORD,
+  type StoredLine,
 } from "#protocol/session-events/envelope.js";
 import {
+  EVE_DELIVERY_ID_HEADER,
   EVE_MESSAGE_STREAM_CONTENT_TYPE,
   EVE_MESSAGE_STREAM_FORMAT,
   EVE_MESSAGE_STREAM_VERSION,
   EVE_SESSION_ID_HEADER,
   EVE_STREAM_FORMAT_HEADER,
+  EVE_STREAM_START_INDEX_HEADER,
   EVE_STREAM_TAIL_INDEX_HEADER,
   EVE_STREAM_VERSION_HEADER,
 } from "#protocol/session-http.js";
@@ -35,6 +39,8 @@ import type { EveRuntime } from "./types.js";
 export type { FetchAttachmentOptions };
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_BUFFERED_TAIL_LINES = 512;
+const MAX_BUFFERED_TAIL_BYTES = 2 * 1024 * 1024;
 const SESSION_STREAM_HEARTBEAT_MS = 10_000;
 const SESSION_STREAM_LEASE_MS = 60_000;
 const utf8 = new TextEncoder();
@@ -128,6 +134,62 @@ function parseStartIndex(raw: string | null): number | undefined {
   return Number.isSafeInteger(num) ? num : undefined;
 }
 
+function routePrefixOf(url: URL, basePath?: string): string {
+  if (basePath !== undefined && basePath.length > 0) {
+    return basePath.replace(/\/+$/, "");
+  }
+  const prefixIndex = url.pathname.indexOf(`${EVE_ROUTE_PREFIX}/`);
+  if (prefixIndex > 0) return url.pathname.slice(0, prefixIndex);
+  if (url.pathname.endsWith(EVE_ROUTE_PREFIX)) {
+    return url.pathname.slice(0, -EVE_ROUTE_PREFIX.length);
+  }
+  return "";
+}
+
+function mergeExposeHeaders(existing: string | undefined, ...exposed: readonly string[]): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of [existing, ...exposed]) {
+    if (raw === undefined) continue;
+    for (const header of raw.split(",")) {
+      const name = header.trim().toLowerCase();
+      if (name.length === 0 || seen.has(name)) continue;
+      seen.add(name);
+      out.push(name);
+    }
+  }
+  return out.join(", ");
+}
+
+function acceptsNdjsonStream(request: Request): boolean {
+  return (request.headers.get("accept") ?? "").toLowerCase().includes("application/x-ndjson");
+}
+
+function parsePostStartIndex(request: Request, url: URL): number | undefined {
+  const raw =
+    request.headers.get(EVE_STREAM_START_INDEX_HEADER) ?? url.searchParams.get("startIndex");
+  const parsed = parseStartIndex(raw);
+  return parsed !== undefined && parsed >= 0 ? parsed : undefined;
+}
+
+function deliveryBoundaryOf(
+  line: StoredLine,
+  deliveryId: string,
+): "delivery-settled" | "session-ended" | undefined {
+  if (!("facts" in line) || !Array.isArray(line.facts)) return undefined;
+  let settled = false;
+  for (const fact of line.facts) {
+    if (fact === null || typeof fact !== "object") continue;
+    const rec = fact as {
+      readonly data?: { readonly deliveryId?: unknown };
+      readonly type?: unknown;
+    };
+    if (rec.type === "session.ended") return "session-ended";
+    if (rec.type === "delivery.settled" && rec.data?.deliveryId === deliveryId) settled = true;
+  }
+  return settled ? "delivery-settled" : undefined;
+}
+
 function parseAnswers(raw: unknown): readonly Answer[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const out: Answer[] = [];
@@ -196,17 +258,7 @@ export function createFetchHandler(
       ? Math.ceil((attachmentLimits.maxTotalBytes * 4) / 3) + 64 * 1024
       : Math.max(MAX_BODY_BYTES, Math.ceil((attachmentLimits.maxTotalBytes * 4) / 3) + 64 * 1024);
 
-  const blobRoutePrefix = (url: URL): string => {
-    if (options.basePath !== undefined && options.basePath.length > 0) {
-      return options.basePath.replace(/\/+$/, "");
-    }
-    const prefixIndex = url.pathname.indexOf(`${EVE_ROUTE_PREFIX}/`);
-    if (prefixIndex > 0) return url.pathname.slice(0, prefixIndex);
-    if (url.pathname.endsWith(EVE_ROUTE_PREFIX)) {
-      return url.pathname.slice(0, -EVE_ROUTE_PREFIX.length);
-    }
-    return "";
-  };
+  const blobRoutePrefix = (url: URL): string => routePrefixOf(url, options.basePath);
 
   const formatUploadedBlobs = (
     url: URL,
@@ -253,7 +305,7 @@ export function createFetchHandler(
     request: Request,
     sessionId?: string,
   ): Promise<
-    | { readonly auth?: SessionAuthContext; readonly ok: true }
+    | { readonly auth?: SessionAuthContext; readonly caller?: AuthorizedCaller; readonly ok: true }
     | { readonly ok: false; readonly response: Response }
   > => {
     const pre = await authenticateCaller(request);
@@ -262,7 +314,7 @@ export function createFetchHandler(
       const denied = await authorizeSessionAccess(request, pre.caller, sessionId);
       if (denied !== undefined) return { ok: false, response: denied };
     }
-    return { auth: pre.auth, ok: true };
+    return { auth: pre.auth, caller: pre.caller, ok: true };
   };
 
   const checkAccess = async (
@@ -278,13 +330,22 @@ export function createFetchHandler(
     targetSessionId: string,
     url: URL,
     extraHeaders: Record<string, string> = {},
+    streamOptions?: {
+      readonly follow?: boolean;
+      readonly startIndex?: number;
+      readonly stopAfterDeliveryId?: string;
+    },
   ): Promise<Response> => {
-    const startIndex = parseStartIndex(url.searchParams.get("startIndex"));
+    const startIndex =
+      streamOptions?.startIndex ?? parseStartIndex(url.searchParams.get("startIndex"));
     if (startIndex === undefined) {
       return jsonError(400, "Invalid startIndex query parameter.");
     }
-    const follow = url.searchParams.get("follow") !== "false";
-    const wantsTail = url.searchParams.get("includeTailIndex") === "1" || !follow || startIndex < 0;
+    const follow = streamOptions?.follow ?? url.searchParams.get("follow") !== "false";
+    const stopAfterDeliveryId = streamOptions?.stopAfterDeliveryId;
+    const wantsTail =
+      stopAfterDeliveryId === undefined &&
+      (url.searchParams.get("includeTailIndex") === "1" || !follow || startIndex < 0);
 
     const headers: Record<string, string> = {
       "cache-control": "no-store",
@@ -295,21 +356,42 @@ export function createFetchHandler(
       [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
       ...extraHeaders,
     };
+    headers["access-control-expose-headers"] = mergeExposeHeaders(
+      extraHeaders["access-control-expose-headers"],
+      EVE_DELIVERY_ID_HEADER,
+      EVE_SESSION_ID_HEADER,
+      EVE_STREAM_TAIL_INDEX_HEADER,
+    );
 
+    type TailLine = { readonly bytes: Uint8Array; readonly seq: number };
     let effectiveStartIndex = startIndex;
+    let bufferedTail: TailLine[] | undefined;
+    let tailCount = 0;
     if (wantsTail) {
-      let count = 0;
-      for await (const { seq } of backend.streamLines(targetSessionId, {
+      bufferedTail = startIndex < -MAX_BUFFERED_TAIL_LINES ? undefined : [];
+      let bufferedBytes = 0;
+      for await (const { line, seq } of backend.streamLines(targetSessionId, {
         follow: false,
         signal: request.signal,
         startIndex: 0,
       })) {
-        if (seq + 1 > count) count = seq + 1;
+        tailCount = Math.max(tailCount, seq + 1);
+        if (bufferedTail === undefined || seq < startIndex) continue;
+        const bytes = utf8.encode(`${JSON.stringify(line)}\n`);
+        bufferedTail.push({ bytes, seq });
+        bufferedBytes += bytes.byteLength;
+        if (startIndex < 0 && bufferedTail.length > -startIndex) {
+          bufferedBytes -= bufferedTail.shift()!.bytes.byteLength;
+        }
+        if (
+          bufferedTail.length > MAX_BUFFERED_TAIL_LINES ||
+          bufferedBytes > MAX_BUFFERED_TAIL_BYTES
+        ) {
+          bufferedTail = undefined;
+        }
       }
-      headers[EVE_STREAM_TAIL_INDEX_HEADER] = String(count - 1);
-      if (startIndex < 0) {
-        effectiveStartIndex = Math.max(0, count + startIndex);
-      }
+      headers[EVE_STREAM_TAIL_INDEX_HEADER] = String(tailCount - 1);
+      if (startIndex < 0) effectiveStartIndex = Math.max(0, tailCount + startIndex);
     }
 
     const abort = new AbortController();
@@ -317,12 +399,29 @@ export function createFetchHandler(
     request.signal.addEventListener("abort", onRequestAbort, { once: true });
     if (request.signal.aborted) abort.abort(request.signal.reason);
 
-    const iterable = backend.streamLines(targetSessionId, {
-      follow,
-      signal: abort.signal,
-      startIndex: effectiveStartIndex,
-    });
+    const iterable: AsyncIterable<TailLine | { readonly line: StoredLine; readonly seq: number }> =
+      bufferedTail !== undefined
+        ? {
+            async *[Symbol.asyncIterator]() {
+              for (const entry of bufferedTail) {
+                if (abort.signal.aborted) return;
+                if (entry.seq >= effectiveStartIndex) yield entry;
+              }
+              if (!follow || abort.signal.aborted) return;
+              yield* backend.streamLines(targetSessionId, {
+                follow: true,
+                signal: abort.signal,
+                startIndex: Math.max(effectiveStartIndex, tailCount),
+              });
+            },
+          }
+        : backend.streamLines(targetSessionId, {
+            follow,
+            signal: abort.signal,
+            startIndex: effectiveStartIndex,
+          });
     const iterator = iterable[Symbol.asyncIterator]();
+    let expectedSeq = effectiveStartIndex;
     let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
     let leaseTimer: ReturnType<typeof setTimeout> | undefined;
     let closed = false;
@@ -394,7 +493,31 @@ export function createFetchHandler(
             controller.close();
             return;
           }
-          controller.enqueue(utf8.encode(`${JSON.stringify(next.value.line)}\n`));
+          const entry = next.value;
+          if (entry.seq > expectedSeq) {
+            controller.enqueue(
+              utf8.encode(`${JSON.stringify({ $eve: "position", next: entry.seq })}\n`),
+            );
+          }
+          if ("bytes" in entry || !isLiveProgress(entry.line)) expectedSeq = entry.seq + 1;
+          controller.enqueue(
+            "bytes" in entry ? entry.bytes : utf8.encode(`${JSON.stringify(entry.line)}\n`),
+          );
+          if (stopAfterDeliveryId !== undefined && "line" in entry) {
+            const boundary = deliveryBoundaryOf(entry.line, stopAfterDeliveryId);
+            if (boundary !== undefined) {
+              cleanup();
+              abort.abort();
+              void iterator.return?.().catch(() => undefined);
+              controller.enqueue(
+                utf8.encode(
+                  `${JSON.stringify(boundary === "session-ended" ? STREAM_ENDED_RECORD : LEASE_ENDED_RECORD)}\n`,
+                ),
+              );
+              controller.close();
+              return;
+            }
+          }
           scheduleHeartbeat(controller);
         } catch (error) {
           if (closed) return;
@@ -413,22 +536,82 @@ export function createFetchHandler(
     return new Response(body, { headers, status: 200 });
   };
 
+  const acceptedTurn = (
+    url: URL,
+    responseSessionId: string,
+    deliveryId: string,
+    blobs: readonly StoredBlobRecord[] = [],
+  ) =>
+    Response.json(
+      {
+        ...(blobs.length > 0 && {
+          blobs: formatUploadedBlobs(url, responseSessionId, blobs),
+        }),
+        deliveryId,
+        ok: true,
+        sessionId: responseSessionId,
+      },
+      {
+        headers: { "cache-control": "no-store", [EVE_SESSION_ID_HEADER]: responseSessionId },
+        status: 202,
+      },
+    );
+
+  const canReadSessionHistory = async (
+    request: Request,
+    url: URL,
+    caller: AuthorizedCaller | undefined,
+    targetSessionId: string,
+  ): Promise<boolean> => {
+    if (options.public === true || caller === undefined) {
+      return true;
+    }
+    const streamUrl = new URL(url);
+    const prefix = routePrefixOf(url, options.basePath);
+    streamUrl.pathname = `${prefix}${EVE_ROUTE_PREFIX}/session/${encodeURIComponent(targetSessionId)}/stream`;
+    const readRequest = new Request(streamUrl, {
+      headers: request.headers,
+      method: "GET",
+    });
+    return (await authorizeRequest(readRequest, targetSessionId)).ok;
+  };
+
+  const postTurnResponse = async (
+    request: Request,
+    url: URL,
+    caller: AuthorizedCaller | undefined,
+    responseSessionId: string,
+    blobs: readonly StoredBlobRecord[],
+    dispatch: () => Promise<{ readonly deliveryId: string; readonly sessionId: string }>,
+  ): Promise<Response> => {
+    const wantsStream =
+      acceptsNdjsonStream(request) &&
+      blobs.length === 0 &&
+      (await canReadSessionHistory(request, url, caller, responseSessionId));
+    const hasExplicitStartIndex =
+      request.headers.has(EVE_STREAM_START_INDEX_HEADER) || url.searchParams.has("startIndex");
+    const streamStartIndex =
+      wantsStream && hasExplicitStartIndex ? parsePostStartIndex(request, url) : undefined;
+    if (wantsStream && hasExplicitStartIndex && streamStartIndex === undefined) {
+      return jsonError(400, "Invalid startIndex parameter.");
+    }
+    const delivery = await dispatch();
+    if (wantsStream && hasExplicitStartIndex && delivery.sessionId === responseSessionId) {
+      return await streamResponse(
+        request,
+        responseSessionId,
+        url,
+        { [EVE_DELIVERY_ID_HEADER]: delivery.deliveryId },
+        { follow: true, startIndex: streamStartIndex, stopAfterDeliveryId: delivery.deliveryId },
+      );
+    }
+    return acceptedTurn(url, responseSessionId, delivery.deliveryId, blobs);
+  };
+
   const captureCallbackBaseUrl = (url: URL, sessionId: string): void => {
     if (backend.setCallbackBaseUrl === undefined) return;
     if (url.protocol !== "http:" && url.protocol !== "https:") return;
-    if (options.basePath !== undefined && options.basePath.length > 0) {
-      const normalized = options.basePath.replace(/\/+$/, "");
-      backend.setCallbackBaseUrl(`${url.origin}${normalized}`, sessionId);
-      return;
-    }
-    const prefixIndex = url.pathname.indexOf(`${EVE_ROUTE_PREFIX}/`);
-    const prefix =
-      prefixIndex > 0
-        ? url.pathname.slice(0, prefixIndex)
-        : url.pathname.endsWith(EVE_ROUTE_PREFIX)
-          ? url.pathname.slice(0, -EVE_ROUTE_PREFIX.length)
-          : "";
-    backend.setCallbackBaseUrl(`${url.origin}${prefix}`, sessionId);
+    backend.setCallbackBaseUrl(`${url.origin}${routePrefixOf(url, options.basePath)}`, sessionId);
   };
 
   return async (request: Request, ctx?: FetchHandlerContext): Promise<Response> => {
@@ -511,19 +694,11 @@ export function createFetchHandler(
           turnPolicy: parsedMulti.payload.turnPolicy as TurnMode | undefined,
           waitUntil: ctx?.waitUntil,
         });
-        return Response.json(
-          {
-            ...(parsedMulti.payload.storedBlobs.length > 0 && {
-              blobs: formatUploadedBlobs(url, delivery.sessionId, parsedMulti.payload.storedBlobs),
-            }),
-            deliveryId: delivery.deliveryId,
-            ok: true,
-            sessionId: delivery.sessionId,
-          },
-          {
-            headers: { "cache-control": "no-store", [EVE_SESSION_ID_HEADER]: delivery.sessionId },
-            status: 202,
-          },
+        return acceptedTurn(
+          url,
+          delivery.sessionId,
+          delivery.deliveryId,
+          parsedMulti.payload.storedBlobs,
         );
       }
 
@@ -558,26 +733,20 @@ export function createFetchHandler(
         typeof parsed.body.deliveryId === "string" && parsed.body.deliveryId.length > 0
           ? parsed.body.deliveryId
           : undefined;
-      const delivery = await runtime.session(requestedId).send(normalized.message, {
-        ...(preAuth.auth !== undefined && { auth: preAuth.auth }),
-        deliveryId,
-        outputSchema: parsed.body.outputSchema as JsonObject | undefined,
-        turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
-        waitUntil: ctx?.waitUntil,
-      });
-      return Response.json(
-        {
-          ...(normalized.blobs.length > 0 && {
-            blobs: formatUploadedBlobs(url, delivery.sessionId, normalized.blobs),
+      return await postTurnResponse(
+        request,
+        url,
+        preAuth.caller,
+        requestedId,
+        normalized.blobs,
+        () =>
+          runtime.session(requestedId).send(normalized.message, {
+            ...(preAuth.auth !== undefined && { auth: preAuth.auth }),
+            deliveryId,
+            outputSchema: parsed.body.outputSchema as JsonObject | undefined,
+            turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
+            waitUntil: ctx?.waitUntil,
           }),
-          deliveryId: delivery.deliveryId,
-          ok: true,
-          sessionId: delivery.sessionId,
-        },
-        {
-          headers: { "cache-control": "no-store", [EVE_SESSION_ID_HEADER]: delivery.sessionId },
-          status: 202,
-        },
       );
     }
 
@@ -593,13 +762,7 @@ export function createFetchHandler(
       if (!authResult.ok) return authResult.response;
       if (method === "DELETE") {
         const delivery = await runtime.session(sessionId).end({ waitUntil: ctx?.waitUntil });
-        return Response.json(
-          { deliveryId: delivery.deliveryId, ok: true, sessionId },
-          {
-            headers: { "cache-control": "no-store", [EVE_SESSION_ID_HEADER]: sessionId },
-            status: 202,
-          },
-        );
+        return acceptedTurn(url, sessionId, delivery.deliveryId);
       }
       if (method !== "POST") return jsonError(405, "Method not allowed.");
       captureCallbackBaseUrl(url, sessionId);
@@ -619,13 +782,7 @@ export function createFetchHandler(
             outputSchema: parsedMulti.payload.outputSchema as JsonObject | undefined,
             waitUntil: ctx?.waitUntil,
           });
-          return Response.json(
-            { deliveryId: delivery.deliveryId, ok: true, sessionId },
-            {
-              headers: { "cache-control": "no-store", [EVE_SESSION_ID_HEADER]: sessionId },
-              status: 202,
-            },
-          );
+          return acceptedTurn(url, sessionId, delivery.deliveryId);
         }
         if (parsedMulti.payload.messageParts.length === 0) {
           return jsonError(400, "A session turn requires a non-empty message, file, or answers.");
@@ -637,20 +794,7 @@ export function createFetchHandler(
           turnPolicy: parsedMulti.payload.turnPolicy as TurnMode | undefined,
           waitUntil: ctx?.waitUntil,
         });
-        return Response.json(
-          {
-            ...(parsedMulti.payload.storedBlobs.length > 0 && {
-              blobs: formatUploadedBlobs(url, sessionId, parsedMulti.payload.storedBlobs),
-            }),
-            deliveryId: delivery.deliveryId,
-            ok: true,
-            sessionId,
-          },
-          {
-            headers: { "cache-control": "no-store", [EVE_SESSION_ID_HEADER]: sessionId },
-            status: 202,
-          },
-        );
+        return acceptedTurn(url, sessionId, delivery.deliveryId, parsedMulti.payload.storedBlobs);
       }
 
       const parsed = await readJsonBody(request, maxSessionJsonBytes);
@@ -671,18 +815,13 @@ export function createFetchHandler(
           : undefined;
       const answers = parseAnswers(parsed.body.answers);
       if (answers !== undefined) {
-        const delivery = await runtime.session(sessionId).respond(answers, {
-          ...(authResult.auth !== undefined && { auth: authResult.auth }),
-          deliveryId,
-          outputSchema: parsed.body.outputSchema as JsonObject | undefined,
-          waitUntil: ctx?.waitUntil,
-        });
-        return Response.json(
-          { deliveryId: delivery.deliveryId, ok: true, sessionId },
-          {
-            headers: { "cache-control": "no-store", [EVE_SESSION_ID_HEADER]: sessionId },
-            status: 202,
-          },
+        return await postTurnResponse(request, url, authResult.caller, sessionId, [], () =>
+          runtime.session(sessionId).respond(answers, {
+            ...(authResult.auth !== undefined && { auth: authResult.auth }),
+            deliveryId,
+            outputSchema: parsed.body.outputSchema as JsonObject | undefined,
+            waitUntil: ctx?.waitUntil,
+          }),
         );
       }
       if (parsed.body.message === undefined) {
@@ -695,26 +834,20 @@ export function createFetchHandler(
         sessionId,
       });
       if (!normalized.ok) return jsonError(normalized.status, normalized.error);
-      const delivery = await runtime.session(sessionId).send(normalized.message, {
-        ...(authResult.auth !== undefined && { auth: authResult.auth }),
-        deliveryId,
-        outputSchema: parsed.body.outputSchema as JsonObject | undefined,
-        turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
-        waitUntil: ctx?.waitUntil,
-      });
-      return Response.json(
-        {
-          ...(normalized.blobs.length > 0 && {
-            blobs: formatUploadedBlobs(url, sessionId, normalized.blobs),
+      return await postTurnResponse(
+        request,
+        url,
+        authResult.caller,
+        sessionId,
+        normalized.blobs,
+        () =>
+          runtime.session(sessionId).send(normalized.message, {
+            ...(authResult.auth !== undefined && { auth: authResult.auth }),
+            deliveryId,
+            outputSchema: parsed.body.outputSchema as JsonObject | undefined,
+            turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
+            waitUntil: ctx?.waitUntil,
           }),
-          deliveryId: delivery.deliveryId,
-          ok: true,
-          sessionId,
-        },
-        {
-          headers: { "cache-control": "no-store", [EVE_SESSION_ID_HEADER]: sessionId },
-          status: 202,
-        },
       );
     }
 
@@ -729,11 +862,12 @@ export function createFetchHandler(
       if (action === "cancel") {
         const parsed = await readJsonBody(request);
         if (!parsed.ok) return parsed.response;
+        const { turnId } = parsed.body;
+        if (turnId != null && (typeof turnId !== "string" || turnId.length === 0)) {
+          return jsonError(400, "turnId must be a non-empty string or null.");
+        }
         const delivery = await runtime.session(sessionId).cancel({
-          turnId:
-            typeof parsed.body.turnId === "string" || parsed.body.turnId === null
-              ? parsed.body.turnId
-              : undefined,
+          turnId,
           waitUntil: ctx?.waitUntil,
         });
         return Response.json(
@@ -741,22 +875,8 @@ export function createFetchHandler(
           { headers: { "cache-control": "no-store" }, status: 202 },
         );
       }
-      if (action === "compact") {
-        const delivery = await runtime.session(sessionId).compact({ waitUntil: ctx?.waitUntil });
-        return Response.json(
-          { deliveryId: delivery.deliveryId, ok: true, sessionId },
-          { headers: { "cache-control": "no-store" }, status: 202 },
-        );
-      }
-      if (action === "clear") {
-        const delivery = await runtime.session(sessionId).clear({ waitUntil: ctx?.waitUntil });
-        return Response.json(
-          { deliveryId: delivery.deliveryId, ok: true, sessionId },
-          { headers: { "cache-control": "no-store" }, status: 202 },
-        );
-      }
-      if (action === "end") {
-        const delivery = await runtime.session(sessionId).end({ waitUntil: ctx?.waitUntil });
+      if (action === "compact" || action === "clear" || action === "end") {
+        const delivery = await runtime.session(sessionId)[action]({ waitUntil: ctx?.waitUntil });
         return Response.json(
           { deliveryId: delivery.deliveryId, ok: true, sessionId },
           { headers: { "cache-control": "no-store" }, status: 202 },

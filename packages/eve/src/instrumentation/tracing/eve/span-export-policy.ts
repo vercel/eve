@@ -1,13 +1,22 @@
+import type { SessionAuth } from "#context/keys.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 
 /**
- * The span a {@link SpanExportPolicy} decides on: its name, IDs, attributes, and conversation
- * audience.
+ * The span a {@link SpanExportPolicy} decides on: its name, IDs, attributes, conversation
+ * audience, and active session when started inside one.
  */
 export interface SpanExportContext {
   readonly attributes: Readonly<Record<string, unknown>>;
   readonly audience: ChannelAudience;
   readonly name: string;
+  /**
+   * The active session when the span started: its `id` and caller `auth` (`current`, `initiator`,
+   * and `steeredBy`). Absent for spans started outside a session.
+   */
+  readonly session?: {
+    readonly auth: SessionAuth;
+    readonly id: string;
+  };
   readonly spanId: string;
   readonly traceId: string;
 }

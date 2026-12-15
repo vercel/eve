@@ -1,5 +1,8 @@
-allowBuilds:
-  esbuild: true
+virtualStoreType: project
+
+permissions:
+  esbuild:
+    build: true
 minimumReleaseAgeExclude:
   - "@ai-sdk/*"
   - "@github-tools/*"

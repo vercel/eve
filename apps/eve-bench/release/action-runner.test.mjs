@@ -110,6 +110,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { selectTasks } from "../src/options.ts";
 import { claudeCodeSettings } from "../src/harnesses/claude-code.ts";
+import { NODE_VERSION } from "../src/harnesses/node-runtime.ts";
 import { hermesSettings } from "../src/harnesses/hermes.ts";
 import { publishComment } from "./github-publication.mjs";
 import "./action-runner-store-tests.mjs";
@@ -166,13 +167,13 @@ const provenance = (revision, run = "1") => ({
     model: "openai/test",
     reasoning: "high",
     workerModel: "eve authored default",
-    nodeVersion: "24.19.0",
+    nodeVersion: NODE_VERSION,
     adapterSha256: `adapter-${run}`,
   },
   harnessSettings: {
     reasoning: "high",
     workerModel: "eve authored default",
-    nodeVersion: "24.19.0",
+    nodeVersion: NODE_VERSION,
   },
   verifiers: { "fix-git": "sha256:fixture" },
 });
@@ -526,7 +527,11 @@ test("baselines compare declared harness settings only: build keys, source hashe
 
 test("claude-code and hermes baselines stay compatible across reasoning levels they do not apply", () => {
   for (const [harness, settings, before] of [
-    ["claude-code", claudeCodeSettings("2.1.267"), { version: "2.1.267", nodeVersion: "24.19.0" }],
+    [
+      "claude-code",
+      claudeCodeSettings("2.1.267"),
+      { version: "2.1.267", nodeVersion: NODE_VERSION },
+    ],
     [
       "hermes",
       hermesSettings("0.19.0"),

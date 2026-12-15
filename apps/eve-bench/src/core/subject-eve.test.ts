@@ -93,7 +93,7 @@ test("undeclared environment/setup.sh files in upstream tasks are ignored by loa
   await mkdir(join(dir, "tests"), { recursive: true });
   await writeFile(join(dir, "task.toml"), '[task]\nname = "fix-git"\n');
   await writeFile(join(dir, "instruction.md"), "Fix git.\n");
-  await writeFile(join(dir, "environment", "Dockerfile"), "FROM node:24-bookworm-slim\n");
+  await writeFile(join(dir, "environment", "Dockerfile"), "FROM node:26-bookworm-slim\n");
   await writeFile(join(dir, "environment", "setup.sh"), "#!/bin/bash\nexit 0\n");
   await writeFile(join(dir, "tests", "test.sh"), "#!/bin/bash\nexit 0\n");
 

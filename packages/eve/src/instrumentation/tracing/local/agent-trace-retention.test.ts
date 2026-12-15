@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { serializeContext } from "#context/serialize.js";
+import { serializeContext } from "#runtime/sessions/serialize-context.js";
 import {
   ContextAgentTraceStateStore,
   pruneAgentTraceState,

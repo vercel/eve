@@ -7,7 +7,7 @@ import { HistoryStateKey, SessionIdKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import type { CatalogSkill } from "#execution/catalog/skills.js";
-import type { WrittenEvent } from "#execution/publish-session-events.js";
+import type { WrittenEvent } from "#protocol/session-event.js";
 import { type Announcement, announcementDigest } from "#harness/announcements.js";
 import { withUsageInEffect } from "#harness/usage-sink.js";
 import { createLogger } from "#context/logging.js";
@@ -17,6 +17,7 @@ import { eveGlobal } from "#shared/eve-global.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";
 import { REACTIONS_STATE_KEY, type Continuation, type SessionEndRequest } from "./continuation.js";
 import { sessionFrameOf } from "./frame.js";
+import { sessionHarness } from "#definitions/agent.js";
 import {
   chooseModel,
   DefinitionFailedError,
@@ -27,7 +28,6 @@ import {
   invalidateHarnessCaches,
   liveSessionKeyOf,
   recordBlockingFailure,
-  sessionHarness,
   touchLiveSession,
   type CommitInput,
   type Effect,
@@ -289,6 +289,7 @@ type LayerResolvers = {
     below: () => Promise<ModelChoice | undefined>,
     kept: Kept | undefined,
   ) => Promise<ModelChoice | undefined>;
+  readonly modelPurpose?: "turn" | "compaction";
   readonly system?: (lower: readonly Section[], kept: Kept | undefined) => readonly Section[];
   readonly tools?: (lower: ToolTable, kept: Kept | undefined, run: InternalLayerRun) => ToolTable;
 };
@@ -296,7 +297,7 @@ type LayerResolvers = {
 export function dynamicSlotLayer(
   spec: SlotSpec,
   evaluate: Evaluate,
-  { announcements, choosesModel, model, system, tools }: LayerResolvers,
+  { announcements, choosesModel, model, modelPurpose, system, tools }: LayerResolvers,
 ): HarnessLayer {
   const read = (run: InternalLayerRun) =>
     cachedSlot(run, spec, evaluate, choosesModel ? { choosesModel } : undefined);
@@ -305,7 +306,12 @@ export function dynamicSlotLayer(
     ...(announcements && {
       resolveAnnouncements: async (run, below) => announcements(await below(), await read(run)),
     }),
-    ...(model && { resolveModel: async (run, below) => model(below, await read(run)) }),
+    ...(model && {
+      resolveModel: async (run, below) =>
+        (run.where.model?.purpose ?? "turn") !== (modelPurpose ?? "turn")
+          ? await below()
+          : await model(below, await read(run)),
+    }),
     ...(system && { resolveSystem: async (run, below) => system(await below(), await read(run)) }),
     ...(tools && {
       resolveTools: async (run, below) => tools(await below(), await read(run), run),
@@ -436,9 +442,13 @@ export function cachedSlot(
   return pending;
 }
 
-export async function runEffects(ctx: ContextContainer, input: RunEffectsInput): Promise<void> {
+export async function runEffects(
+  ctx: ContextContainer,
+  input: RunEffectsInput,
+  resolvedStack?: HarnessStack,
+): Promise<void> {
   if (input.written.length === 0) return;
-  const stack = await sessionHarness(ctx);
+  const stack = resolvedStack ?? (await sessionHarness(ctx));
   writeDefinitionsState(
     ctx,
     bindOpeningCancel(withLatest(readDefinitionsState(ctx), input.written), input.written),
@@ -506,9 +516,9 @@ export async function restoreStack(
   await draft.system();
 }
 
-export async function installStack(ctx: ContextContainer): Promise<void> {
-  const stack = await sessionHarness(ctx);
-  for (const install of new Set([...stack.layers].reverse().map((l) => l.install)))
+export async function installStack(ctx: ContextContainer, stack?: HarnessStack): Promise<void> {
+  const active = stack ?? (await sessionHarness(ctx));
+  for (const install of new Set([...active.layers].reverse().map((l) => l.install)))
     await install?.(ctx);
 }
 

@@ -49,9 +49,11 @@ function rebuildSlackContext(
   session: ChannelContext,
   api: SlackTransportOptions | undefined,
   credentials: SlackChannelCredentials | undefined,
+  unfurls: SlackChannelConfig["unfurls"],
 ): SlackChannelContext {
   const { thread, slack } = buildSlackBinding({
     api,
+    ...(unfurls !== undefined && { unfurls }),
     botToken: credentials?.botToken,
     channelId: state.channelId ?? "",
     threadTs: state.threadTs ?? "",
@@ -178,7 +180,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     space: ({ state }) => slackConversationSpace(state),
 
     context(state, session) {
-      return rebuildSlackContext(state, session, api, config.credentials);
+      return rebuildSlackContext(state, session, api, config.credentials, config.unfurls);
     },
 
     deliver(

@@ -134,7 +134,7 @@ describe("AgentGraph (module-free IR and buildAgentGraph)", () => {
       expect(prompts[0]).toContain("rollout");
       expect(hookEvents).toEqual(["turn.started", "turn.settled"]);
     } finally {
-      await session.end().catch(() => {});
+      await (await session.end()).result().catch(() => {});
     }
   });
 
@@ -221,7 +221,7 @@ describe("AgentGraph (module-free IR and buildAgentGraph)", () => {
       expect(result.reply).toBe("Ran bash.");
       expect(outputs[0]).toContain("hello-from-agent-graph");
     } finally {
-      await session.end().catch(() => {});
+      await (await session.end()).result().catch(() => {});
     }
   });
 
@@ -304,7 +304,16 @@ describe("AgentGraph (module-free IR and buildAgentGraph)", () => {
       expect(replyB.reply).toContain('"tripled":63');
       expect(replyB.reply).toContain('"tag":"B"');
     } finally {
-      await Promise.all([sessionA.end().catch(() => {}), sessionB.end().catch(() => {})]);
+      await Promise.all([
+        sessionA
+          .end()
+          .then((delivery) => delivery.result())
+          .catch(() => {}),
+        sessionB
+          .end()
+          .then((delivery) => delivery.result())
+          .catch(() => {}),
+      ]);
     }
   });
 
@@ -441,7 +450,7 @@ describe("AgentGraph (module-free IR and buildAgentGraph)", () => {
       expect(childPrompts[0]).toContain("Delegate verification to verifier.");
       expect(grandchildPrompts[0]).toContain("Run bash and return GRANDCHILD_VERIFIED.");
     } finally {
-      await session.end().catch(() => {});
+      await (await session.end()).result().catch(() => {});
     }
   });
 
@@ -596,7 +605,7 @@ export default defineHook({ events: { "turn.started": async () => {} } });
       expect(prompts[0]).toContain("Always check billing status before refunds.");
       expect(prompts[0]).toContain("Follow package extension policy.");
     } finally {
-      await session.end().catch(() => {});
+      await (await session.end()).result().catch(() => {});
     }
   });
 
@@ -779,7 +788,7 @@ export default defineHook({ events: { "turn.started": async () => {} } });
     for await (const event of turn.stream()) events.push(event);
     await turn.result();
     expect(JSON.stringify(events)).toContain("Run checks.");
-    await session.end();
+    await (await session.end()).result();
   });
 
   it("does not auto-hold unserved memory graphs in the process-global held session agent map", async () => {

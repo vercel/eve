@@ -20,6 +20,7 @@ import {
 import { always } from "#public/tools/approval/index.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { installWorkflowSandboxLoader } from "#shared/workflow-sandbox.js";
+import { traceTestPhases } from "#testing/test-phase-trace.js";
 import { defineTool } from "#tools/definition.js";
 import { agent as agentTool } from "#tools/framework/agent-entry.js";
 import { askQuestion } from "#tools/provided/ask-question.js";
@@ -29,6 +30,9 @@ const ROUTER_AUTH = "Bearer e2e-subagents-router";
 const BOB_AUTH = "Bearer e2e-subagents-bob";
 const TENANT_ALPHA_AUTH = "Bearer e2e-subagents-tenant-alpha";
 const REMOTE_AUTH_TOKEN = "remote-auth-token-9X4M";
+const TASK_WAIT_CALL = {
+  toolCalls: [{ input: { timeoutSeconds: 20 }, name: "eve__task_wait" }],
+};
 
 function hasToolAfterLastUser(request: MockModelRequest): boolean {
   const roles = request.messages.map((m) => m.role);
@@ -101,8 +105,13 @@ function fixtureUser(principalId: string): SessionAuthContext {
 }
 
 describe("agent-subagents deterministic defineEval suite (in-process over createAgent)", () => {
-  it("covers local/remote delegation, continuation, descendant budget, model-selecting agent, principal forwarding, remote HITL relay, and workflow subagent limit", async () => {
+  it("covers local/remote delegation, continuation, descendant budget, model-selecting agent, principal forwarding, remote HITL relay, and workflow subagent limit", async ({
+    signal,
+  }) => {
+    const trace = traceTestPhases("subagents deterministic evals", signal);
     let loopbackUrl = "";
+    let inLocalDelegation = false;
+    let detachEvalAbort: (() => void) | undefined;
 
     const remoteAuth = defineInteractiveAuthorization<{ marker: string }>({
       completeAuthorization: async ({ callback, resume }) => {
@@ -188,7 +197,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           const res = latestTaskResult(request, "nested-worker");
           if (res !== undefined) return `NESTED_APPROVAL_DONE:${res}`;
           if (request.toolResults.some((r) => r.name === "nested-worker")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [{ input: { message: "RUN_NESTED_GATE" }, name: "nested-worker" }],
@@ -198,10 +207,13 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
         if (message.includes("DELEGATE_LOCAL_ECHO:")) {
           const marker = message.split("DELEGATE_LOCAL_ECHO:")[1]!.trim();
           const res = latestTaskResult(request, "echo-marker");
+          if (inLocalDelegation)
+            trace.mark(res === undefined ? "root model call" : "root model saw child result");
           if (res !== undefined) return res;
           if (request.toolResults.some((r) => r.name === "echo-marker")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
+          if (inLocalDelegation) trace.mark("root model requested delegation tool");
           return {
             toolCalls: [{ input: { message: `Return ${marker}` }, name: "echo-marker" }],
           };
@@ -210,7 +222,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           const res = latestTaskResult(request, "agent");
           if (res !== undefined) return res;
           if (request.toolResults.some((r) => r.name === "agent")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [{ input: { message: "CHECK_ROOT_ONLY_CHILD" }, name: "agent" }],
@@ -221,7 +233,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           const res = latestTaskResult(request, "notebook-keeper");
           if (res !== undefined) return res;
           if (request.toolResults.some((r) => r.name === "notebook-keeper")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [{ input: { message: `NOTEBOOK_STORE:${fact}` }, name: "notebook-keeper" }],
@@ -234,7 +246,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           );
           if (recalled !== undefined) return recalled.text;
           if (request.toolResults.filter((r) => r.name === "notebook-keeper").length >= 2) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [{ input: { message: "NOTEBOOK_RECALL", taskId }, name: "notebook-keeper" }],
@@ -245,7 +257,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           const res = latestTaskResult(request, "remote-loopback");
           if (res !== undefined) return res;
           if (request.toolResults.some((r) => r.name === "remote-loopback")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [{ input: { message: `NOTEBOOK_STORE:${fact}` }, name: "remote-loopback" }],
@@ -258,7 +270,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           );
           if (recalled !== undefined) return recalled.text;
           if (request.toolResults.filter((r) => r.name === "remote-loopback").length >= 2) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [{ input: { message: "NOTEBOOK_RECALL", taskId }, name: "remote-loopback" }],
@@ -275,7 +287,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           const res = latestTaskResult(request, "limited-worker");
           if (res !== undefined) return res;
           if (request.toolResults.some((r) => r.name === "limited-worker")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [{ input: { message: "Do two steps." }, name: "limited-worker" }],
@@ -292,7 +304,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           const selRes = latestTaskResult(request, "model_agent");
           if (defRes !== undefined && selRes !== undefined) return `${defRes}\n${selRes}`;
           if (request.toolResults.some((r) => r.name === "agent" || r.name === "model_agent")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [
@@ -326,7 +338,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           if (
             request.toolResults.filter((r) => r.name === "remote-loopback").length >= expectedCount
           ) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [
@@ -341,7 +353,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           const res = latestTaskResult(request, "tenant-remote");
           if (res !== undefined) return res;
           if (request.toolResults.some((r) => r.name === "tenant-remote")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [{ input: { message: "WHOAMI_PROBE" }, name: "tenant-remote" }],
@@ -391,7 +403,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           const res = latestTaskResult(request, "workflow");
           if (res !== undefined) return res;
           if (request.toolResults.some((r) => r.name === "workflow")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [
@@ -459,7 +471,10 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
         "echo-marker": {
           description: "Echoes a requested marker.",
           instructions: "Echo markers.",
-          model: mockModel((req) => `CHILD_ECHO:${req.lastUserMessage ?? ""}`),
+          model: mockModel((req) => {
+            if (inLocalDelegation) trace.mark("delegation tool reached the child model");
+            return `CHILD_ECHO:${req.lastUserMessage ?? ""}`;
+          }),
           modelContextWindowTokens: 128_000,
         },
         "limited-worker": {
@@ -581,7 +596,16 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
     const restoreSandboxLoader = installWorkflowSandboxLoader(
       () => import("#compiled/run/index.js"),
     );
-    const harness = await createInProcessEvalHarness(agent);
+    const restoreEnvironment = () => {
+      restoreSandboxLoader();
+      vi.unstubAllEnvs();
+    };
+    const harness = await trace
+      .run("eval server setup", () => createInProcessEvalHarness(agent))
+      .catch((error) => {
+        restoreEnvironment();
+        throw error;
+      });
     loopbackUrl = harness.url;
     try {
       const cases = [
@@ -589,7 +613,15 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           evaluation: defineEval({
             description: "Local subagent delegation returns child output verbatim.",
             async test(t) {
-              const turn = (await t.send("DELEGATE_LOCAL_ECHO:TOKEN-7K2M")).expectOk();
+              detachEvalAbort = trace.snapshotOnAbort(
+                t.abortSignal,
+                "eval deadline: cleanup pending",
+              );
+              const turn = (
+                await trace.run("local delegation:session admission and turn result", () =>
+                  t.send("DELEGATE_LOCAL_ECHO:TOKEN-7K2M"),
+                )
+              ).expectOk();
               turn.messageIncludes("TOKEN-7K2M");
               turn.event("child.opened", { count: 1, data: { name: "echo-marker" } });
             },
@@ -792,16 +824,27 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
       ];
 
       for (const { evaluation, id } of cases) {
-        const res = await harness.run({ ...evaluation, id }, { timeoutMs: 60_000 });
-        expect(res.error, `${id} failed: ${res.error}`).toBeUndefined();
-        expect(res.verdict, `${id} verdict: assertions=${JSON.stringify(res.assertions)}`).toBe(
-          "passed",
-        );
+        inLocalDelegation = id === "subagents/local-delegation";
+        try {
+          const res = await trace.run(id, () =>
+            harness.run({ ...evaluation, id }, { timeoutMs: 60_000 }),
+          );
+          expect(res.error, `${id} failed: ${res.error}`).toBeUndefined();
+          expect(res.verdict, `${id} verdict: assertions=${JSON.stringify(res.assertions)}`).toBe(
+            "passed",
+          );
+        } finally {
+          inLocalDelegation = false;
+          detachEvalAbort?.();
+          detachEvalAbort = undefined;
+        }
       }
     } finally {
-      await harness.close();
-      restoreSandboxLoader();
-      vi.unstubAllEnvs();
+      try {
+        await trace.run("eval server cleanup", () => harness.close());
+      } finally {
+        restoreEnvironment();
+      }
     }
   }, 120_000);
 });

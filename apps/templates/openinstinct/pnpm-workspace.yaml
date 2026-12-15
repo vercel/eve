@@ -1,3 +1,4 @@
+virtualStoreType: project
 minimumReleaseAgeStrict: true
 minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
@@ -17,12 +18,15 @@ minimumReleaseAgeExclude:
   - mermaid
   - picomatch
   - systeminformation
-allowBuilds:
-  "@google/genai": false
-  cbor-extract: false
-  esbuild: true
-  protobufjs: false
-  sharp: true
+permissions:
+  "@google/genai":
+    build: false
+  esbuild:
+    build: true
+  protobufjs:
+    build: false
+  sharp:
+    build: true
 patchedDependencies:
   "@linqapp/chat-sdk-adapter@0.5.1": patches/@linqapp__chat-sdk-adapter@0.5.1.patch
 overrides:

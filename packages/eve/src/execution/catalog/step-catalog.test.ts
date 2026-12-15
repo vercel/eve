@@ -20,6 +20,8 @@ import {
 import { captureLogRecords } from "#testing/log-records.js";
 
 import { writeDefinitionsState } from "#definitions/cached-slot.js";
+import { sessionHarness } from "#definitions/agent.js";
+import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import { evaluateStepValues } from "#definitions/harness/stack.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
@@ -215,7 +217,12 @@ describe("buildStepCatalog", () => {
       enterSessionProjection(ctx, undefined);
       await evaluateStepValues(
         {
-          config: { tools: toolMap(inlineTool("refund_invoice", { deferred: true })) },
+          config: {
+            harness: withCompiledStaticTools(
+              await sessionHarness(ctx),
+              toolMap(inlineTool("refund_invoice", { deferred: true })),
+            ),
+          },
           ctx,
           finalReplyOnly: false,
           session: {},

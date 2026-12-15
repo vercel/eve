@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { agentTimeoutFailure, SUPERVISE_MJS } from "./agent-deadline.ts";
+import { NODE_VERSION } from "./node-runtime.ts";
 import {
   createFxHarness,
   deriveFxResult,
@@ -117,7 +118,7 @@ test("records its reasoning level and web tools, so baselines differing in eithe
   assert.deepEqual(fxSettings("0.0.18", "low"), {
     version: "0.0.18",
     reasoning: "low",
-    nodeVersion: "24.19.0",
+    nodeVersion: NODE_VERSION,
     usageSemantics: 2,
     webAccess: true,
   });

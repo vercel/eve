@@ -4,7 +4,6 @@ import { ContextContainer } from "#context/container.js";
 import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
 import { agentLimits, agentSettings } from "#execution/core/effective-agent-config.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 
 const bundle = {
   resolvedAgent: {
@@ -23,19 +22,29 @@ const bundle = {
 describe("the agent's settings", () => {
   it("are agent.ts's", () => {
     const ctx = new ContextContainer();
-    ctx.set(SessionAgentKey, fromCompiledBundle(bundle));
+    const compiled = fromCompiledBundle(bundle);
+    const defaultSettings = {
+      compactionModel: compiled.settings.compaction?.model,
+      reasoning: compiled.settings.reasoning,
+      thresholdPercent: compiled.settings.compaction?.thresholdPercent,
+    };
 
-    expect(agentSettings({ ctx })).toEqual({
+    expect(agentSettings({ config: { defaultSettings }, ctx })).toEqual({
       compactionModel: { id: "openai/gpt-5.4-mini" },
       reasoning: "low",
       thresholdPercent: 0.9,
     });
-    expect(agentLimits(fromCompiledBundle(bundle), ctx)?.sessionTimeoutMs).toBe(60_000);
+    expect(agentLimits(compiled, ctx)?.sessionTimeoutMs).toBe(60_000);
   });
 
   it("are a dynamic subagent config's, in its session", () => {
     const ctx = new ContextContainer();
-    ctx.set(SessionAgentKey, fromCompiledBundle(bundle));
+    const compiled = fromCompiledBundle(bundle);
+    const defaultSettings = {
+      compactionModel: compiled.settings.compaction?.model,
+      reasoning: compiled.settings.reasoning,
+      thresholdPercent: compiled.settings.compaction?.thresholdPercent,
+    };
     ctx.set(DynamicSubagentAgentConfigKey, {
       compaction: { model: { id: "anthropic/claude-sonnet-4.5" }, thresholdPercent: 0.75 },
       description: "Perform deep research.",
@@ -44,11 +53,11 @@ describe("the agent's settings", () => {
       reasoning: "high",
     });
 
-    expect(agentSettings({ ctx })).toEqual({
+    expect(agentSettings({ config: { defaultSettings }, ctx })).toEqual({
       compactionModel: { id: "anthropic/claude-sonnet-4.5" },
       reasoning: "high",
       thresholdPercent: 0.75,
     });
-    expect(agentLimits(fromCompiledBundle(bundle), ctx)).toEqual({ sessionTimeoutMs: 120_000 });
+    expect(agentLimits(compiled, ctx)).toEqual({ sessionTimeoutMs: 120_000 });
   });
 });

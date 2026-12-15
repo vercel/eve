@@ -27,8 +27,12 @@ export function estimateMediaTokens(metadata: MediaMetadata): number {
 const GENERIC_MEDIA_TYPE = "application/octet-stream";
 const PDF_MEDIA_TYPE = "application/pdf";
 
+export function mediaTypeEssence(value: string): string {
+  return value.split(";", 1)[0]!.trim().toLowerCase();
+}
+
 export function verifyMediaType(bytes: Uint8Array, declared: string): string {
-  const normalized = declared.toLowerCase();
+  const normalized = mediaTypeEssence(declared);
   const checkable =
     normalized.startsWith("image/") ||
     normalized === PDF_MEDIA_TYPE ||

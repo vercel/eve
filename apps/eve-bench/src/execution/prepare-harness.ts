@@ -2,6 +2,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import type { CompactionOptions } from "../core/harness.ts";
 import { collectMcpServers } from "../core/job.ts";
 import { loadTask } from "../core/task.ts";
 import { syncDataset, taskDirs } from "../core/dataset.ts";
@@ -17,6 +18,7 @@ const request = JSON.parse(await readFile(requestPath, "utf8")) as {
   readonly agent?: string;
   readonly model: string;
   readonly reasoning?: "low" | "medium" | "high";
+  readonly compaction?: CompactionOptions;
   readonly dataset?: string;
   readonly cohort?: string;
   readonly tasks?: readonly string[];
@@ -37,6 +39,7 @@ const harness = selectHarness(request.harness, {
   eve: request.eve,
   agentDir: request.agent,
   reasoning: request.reasoning ?? "high",
+  compaction: request.compaction,
 });
 const bundle = await harness.prepare({
   model: request.model,

@@ -1,4 +1,4 @@
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import type {
   AgentLimitsDefinition,
   AgentReasoningDefinition,
@@ -26,4 +26,13 @@ export interface DynamicRemoteAgentConfig {
   readonly tool?: AgentToolExposure;
   readonly url: string;
   readonly credentials?: true;
+}
+
+export function assertDynamicSubagentConfigSelected(
+  configResolver: boolean | undefined,
+  config: unknown,
+): void {
+  if (configResolver === true && config === undefined) {
+    throw new Error("Dynamic subagent execution requires a selected concrete agent config.");
+  }
 }
