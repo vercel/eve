@@ -195,7 +195,7 @@ export function createConnectionSession<Extensions extends object>(
   const connectionSkillsRoot = fastPaths?.skillsRoot;
   const connectionSpawnBounded = fastPaths?.spawnBounded;
   const connectionWriteCanonicalFiles = fastPaths?.writeCanonicalFiles;
-  if (connectionJobsRoot !== undefined && !posix.isAbsolute(connectionJobsRoot)) {
+  if (typeof connectionJobsRoot === "string" && !posix.isAbsolute(connectionJobsRoot)) {
     throw new Error(
       `Sandbox connection jobsRoot must be an absolute path, but received "${connectionJobsRoot}".`,
     );

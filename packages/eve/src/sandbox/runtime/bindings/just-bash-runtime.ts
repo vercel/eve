@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { pathExists } from "#sandbox/runtime/bindings/local-provider-utils.js";
+import { withConnectionFastPaths } from "#sandbox/runtime/internal-shell.js";
 import { adaptMultiplexedCommandToSandboxProcess } from "#sandbox/runtime/multiplexed-command.js";
 import { shellQuote } from "#sandbox/runtime/shell-quote.js";
 import { importOptionalEnginePackage } from "#internal/application/optional-package-import.js";
@@ -131,7 +132,7 @@ export async function createBashSandbox(input: {
     python: input.python,
   });
 
-  return {
+  const connection: BashSandbox = {
     async captureState() {
       await writeLocalMetadata(metadataPath, {
         env: { ...sandbox.bashEnvInstance.getEnv() },
@@ -183,6 +184,7 @@ export async function createBashSandbox(input: {
       }
     },
   };
+  return withConnectionFastPaths(connection, { jobsRoot: false });
 }
 
 function resolveLocalSandboxFilesystemRootPath(rootPath: string): string {

@@ -3,14 +3,14 @@ import { chmod, cp, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promis
 import { dirname, join } from "node:path";
 
 import { decodeBytesToUtf8, defineCommand, InMemoryFs, MountableFs, ReadWriteFs } from "just-bash";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { createSandboxEnvironmentHarness } from "#testing/sandbox/sandbox-provider-harness.js";
 import { SandboxSessionGoneError } from "#public/sandbox/provider.js";
 import { JustBashSandbox, type JustBashEnvironmentOptions } from "#sandbox/providers/just-bash.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
-import { executeBashOnSandbox } from "#sandbox/runtime/bash.js";
+import { BASH_YIELD_SECONDS, executeBashOnSandbox } from "#sandbox/runtime/bash.js";
 import { executeGlobOnSandbox } from "#sandbox/runtime/glob-tool.js";
 import { executeGrepSearch } from "#sandbox/runtime/grep-search.js";
 
@@ -200,6 +200,45 @@ describe("just-bash sandbox file API", () => {
       stdout: "out\n",
       truncated: false,
     });
+  });
+
+  it("times out a bash call when its write and every subsequent write stall", async () => {
+    const writing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    class StalledWrites extends InMemoryFs {
+      private stalled = false;
+
+      override async writeFile(...args: Parameters<InMemoryFs["writeFile"]>) {
+        if (args[0].endsWith("/held.txt")) {
+          this.stalled = true;
+          writing.resolve();
+        }
+        if (this.stalled) await release.promise;
+        await super.writeFile(...args);
+      }
+    }
+    const provider = createJustBashProvider({
+      experimental: { filesystem: () => new StalledWrites() },
+    });
+    const handle = await provider.openSession({
+      appRoot: await createTemporaryCacheDirectory("stalled-writes"),
+      sandboxName: "session-stalled-writes",
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const result = executeBashOnSandbox(handle.sandbox, { command: "printf x > held.txt" });
+      await writing.promise;
+      await vi.advanceTimersByTimeAsync((BASH_YIELD_SECONDS + 10) * 1000);
+      expect(await Promise.race([result, "pending"])).toMatchObject({
+        status: "completed",
+        exitCode: 124,
+      });
+    } finally {
+      release.resolve();
+      vi.useRealTimers();
+      await handle.connection.stop();
+    }
   });
 
   it(

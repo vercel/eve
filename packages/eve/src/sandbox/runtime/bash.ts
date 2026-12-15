@@ -353,10 +353,12 @@ async function runCommand(
   const id = randomUUID();
   const jobId = id.slice(0, 8);
   const retainedMarker = `eve-bash-retained:${id}`;
-  const directory = `${getSessionJobsRoot(sandbox) ?? JOB_ROOT}/${jobId}`;
+  const jobsRoot = getSessionJobsRoot(sandbox) ?? JOB_ROOT;
+  const directory = jobsRoot === false ? undefined : `${jobsRoot}/${jobId}`;
   const controller = new AbortController();
   const cancel = () => {
     controller.abort(signal?.reason);
+    if (directory === undefined) return;
     const quotedDir = shellQuote(directory);
     void Promise.resolve(
       runInternalCommand(sandbox, {
@@ -381,7 +383,10 @@ async function runCommand(
     ]).then(([stdout, stderr, { exitCode }]) => ({ exitCode, stderr, stdout }));
     const done = await waitUpTo(finished, waitSeconds * 1000);
     if (done !== undefined) return completed(directory, done);
-    const running = await claimRunningJob(sandbox, directory, jobId, waitSeconds);
+    const running =
+      directory === undefined
+        ? undefined
+        : await claimRunningJob(sandbox, directory, jobId, waitSeconds);
     if (running === undefined) {
       const raced = await waitUpTo(finished, FALLBACK_FINISH_GRACE_MS);
       if (raced !== undefined) return completed(directory, raced);
@@ -439,13 +444,19 @@ async function runCommand(
   }
 }
 
-function launchCommand(command: string, directory: string, retainedMarker: string): string {
+function launchCommand(
+  command: string,
+  directory: string | undefined,
+  retainedMarker: string,
+): string {
+  const direct = `eval ${shellQuote(command)}`;
+  if (directory === undefined) return direct;
   return [
     `if command -v bash >/dev/null 2>&1 && kill -0 "$$" 2>/dev/null; then`,
     `  set -- ${shellQuote(directory)} ${shellQuote(command)} ${shellQuote(retainedMarker)}`,
     `  eval ${shellQuote(LAUNCHER)}`,
     `fi`,
-    `eval ${shellQuote(command)}`,
+    direct,
   ].join("\n");
 }
 
@@ -569,7 +580,7 @@ async function waitUpTo<T>(promise: Promise<T>, ms: number): Promise<T | undefin
 }
 
 function completed(
-  directory: string,
+  directory: string | undefined,
   done: { readonly exitCode: number; readonly stderr: BoundedTail; readonly stdout: BoundedTail },
 ): BashCompletedResult {
   return {

@@ -26,7 +26,7 @@ export type ConnectionBoundedSpawner = (
 export type ConnectionCanonicalFileWriter = (options: SandboxWriteFilesOptions) => Promise<void>;
 
 export interface ConnectionFastPaths {
-  readonly jobsRoot?: string;
+  readonly jobsRoot?: string | false;
   readonly runFast?: ConnectionCommandRunner;
   readonly runLogin?: ConnectionCommandRunner;
   readonly skillsRoot?: string;
@@ -56,7 +56,7 @@ export interface CanonicalWriteTextFileOptions extends SandboxWriteTextFileOptio
 export type SessionCanonicalFileWriter = (options: CanonicalWriteFilesOptions) => Promise<void>;
 
 export interface SessionFastPaths {
-  readonly jobsRoot?: string;
+  readonly jobsRoot?: string | false;
   readonly runFast?: SessionCommandRunner;
   readonly skillsRoot?: string;
   readonly spawnBounded?: SessionBoundedSpawner;
@@ -88,7 +88,7 @@ export function withSessionFastPaths<Session extends object>(
   return session;
 }
 
-export function getSessionJobsRoot(sandbox: object): string | undefined {
+export function getSessionJobsRoot(sandbox: object): SessionFastPaths["jobsRoot"] {
   return sessionFastPaths.get(sandbox)?.jobsRoot;
 }
 

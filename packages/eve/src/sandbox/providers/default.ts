@@ -12,6 +12,10 @@ import {
   type SandboxProviderImplementation,
 } from "#public/sandbox/provider.js";
 import type { VercelSandboxCreateOptions } from "#sandbox/contracts/vercel-sandbox.js";
+import {
+  getConnectionFastPaths,
+  withConnectionFastPaths,
+} from "#sandbox/runtime/internal-shell.js";
 import { withAdoptedSandboxSessionStates, withRecordedSandboxProvider } from "#sandbox/state.js";
 import { isObject } from "#shared/guards.js";
 import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
@@ -263,10 +267,11 @@ function withNetworkPolicy(connection: SandboxConnection<object>) {
   if (typeof Reflect.get(extensions, "setNetworkPolicy") === "function") {
     return connection as SandboxConnection<NetworkPolicyExtensions>;
   }
-  return {
+  const wrapped = {
     ...connection,
     extensions: { ...extensions, setNetworkPolicy: rejectJustBashNetworkPolicy },
   } as SandboxConnection<NetworkPolicyExtensions>;
+  return withConnectionFastPaths(wrapped, getConnectionFastPaths(connection) ?? {});
 }
 
 async function rejectJustBashNetworkPolicy(policy: SandboxNetworkPolicy): Promise<void> {
