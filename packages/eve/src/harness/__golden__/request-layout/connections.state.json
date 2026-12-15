@@ -119,11 +119,12 @@
       "revision": "bundled",
       "slots": {
         "connection::notion": {
-          "digest": "J0-PtNirH7MYvUeYANymIT",
+          "digest": "leGEGAZxkBZQJkwP3bIg5R",
           "live": true,
           "since": 1,
           "value": [
             {
+              "description": "Alice's Notion workspace.",
               "instanceId": "connection:kM8bOXL0l6DY2Ps4I9aopykjoIG5SCLJ7WfGTOl3kc4",
               "name": "notion",
               "protocol": "mcp",

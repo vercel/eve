@@ -41,6 +41,7 @@ import type { CallRow } from "#protocol/session-projection/tables.js";
 import { nextTaskHold } from "#kernel/session-state.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import {
+  MODEL_ONLY_NEXT_STAGE,
   type HarnessAction,
   type HarnessContext,
   type HarnessLastStep,
@@ -88,7 +89,10 @@ export async function runNextStage(
   const nextLayers = hasStage(stack, "next")
     ? stack.layers.flatMap((layer, index) => {
         const fn = layer.definition?.next;
-        return typeof fn === "function" ? [{ fn, key: `${layer.label}:${index}` }] : [];
+        return typeof fn === "function" &&
+          (input.reason === "model" || !(MODEL_ONLY_NEXT_STAGE in fn))
+          ? [{ fn, key: `${layer.label}:${index}` }]
+          : [];
       })
     : [];
   const workingTasks = workingTaskIds(store.session());
@@ -109,7 +113,9 @@ export async function runNextStage(
     if (baseCtx !== undefined) return baseCtx;
     let snapshot = input.snapshot;
     if (snapshot === undefined) {
-      const draft = await stepDraft(stepSourceOf(runtime, store));
+      const draft = await stepDraft(stepSourceOf(runtime, store), undefined, undefined, {
+        metadataOnly: true,
+      });
       snapshot = {
         instructions: partsOf(await draft.system()),
         model: modelSnapshotOf(currentModel(runtime.ctx)),
