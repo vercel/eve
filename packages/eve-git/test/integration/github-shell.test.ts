@@ -1580,32 +1580,40 @@ test("folds githubConfig and bodyFile cleanup into finishReleaseCommand without 
       },
     };
 
-    const output = await executeGitHubShell(
-      {
-        ...READ,
-        command: "gh pr create --repo vercel/internal-agents --body-file body.md",
-      },
-      {
-        ...CONFIG,
-        attribution: () => ({ name: "octocat", email: "1+octocat@users.noreply.github.com" }),
-      },
-      {
-        context: {} as ToolContext,
-        sessionId: "session-cleanup",
-        async getConnectToken() {
-          return "token";
+    for (const command of [
+      "gh pr create --repo vercel/internal-agents --body-file body.md",
+      "gh api repos/vercel/internal-agents/pulls/1/comments/2/replies -F body=@reply.md",
+      "gh api repos/vercel/internal-agents/issues/1/comments --field=body=@reply.md",
+    ]) {
+      createdConfigDir = undefined;
+      createdBodyFile = undefined;
+      const output = await executeGitHubShell(
+        {
+          ...READ,
+          command,
         },
-        async getSandbox() {
-          return sandbox;
+        {
+          ...CONFIG,
+          attribution: () => ({ name: "octocat", email: "1+octocat@users.noreply.github.com" }),
         },
-      },
-    );
-    assert.equal(output.exitCode, 0);
-    assert.deepEqual(removePaths, []);
-    assert.ok(createdConfigDir);
-    assert.ok(createdBodyFile);
-    assert.equal(existsSync(createdConfigDir), false);
-    assert.equal(existsSync(createdBodyFile), false);
+        {
+          context: {} as ToolContext,
+          sessionId: "session-cleanup",
+          async getConnectToken() {
+            return "token";
+          },
+          async getSandbox() {
+            return sandbox;
+          },
+        },
+      );
+      assert.equal(output.exitCode, 0);
+      assert.deepEqual(removePaths, []);
+      assert.ok(createdConfigDir);
+      assert.ok(createdBodyFile);
+      assert.equal(existsSync(createdConfigDir), false);
+      assert.equal(existsSync(createdBodyFile), false);
+    }
 
     const fallbackRemoved: string[] = [];
     const fallbackSandbox: SandboxSession = {

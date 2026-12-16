@@ -295,7 +295,9 @@ export async function executeGitHubShell(
   }
   const wroteBodyFile =
     commandArgv !== argv &&
-    commandArgv.some((arg) => arg === bodyFile || arg.endsWith(`=${bodyFile}`));
+    commandArgv.some(
+      (arg) => arg === bodyFile || arg.endsWith(`=${bodyFile}`) || arg.endsWith(`=@${bodyFile}`),
+    );
 
   const executable = executablePath(commandArgv[0]!);
   const command = `mkdir -m 0700 -- "$GH_CONFIG_DIR" && cd ${shellQuote(workingDirectory)} && exec ${shellQuote(executable)} ${commandArgv
