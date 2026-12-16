@@ -61,6 +61,9 @@ export { VERCEL_TRUSTED_OIDC_IDP_TOKEN_HEADER } from "#shared/vercel-oidc-header
 /** Redirect modes supported by the configured fetch implementation. */
 export type ClientRedirectPolicy = NonNullable<RequestInit["redirect"]>;
 
+/** Fetch credentials mode, used by browsers to decide whether to include cookies. */
+export type ClientCredentialsPolicy = NonNullable<RequestInit["credentials"]>;
+
 /**
  * Configuration for creating a new {@link Client}.
  */
@@ -83,6 +86,9 @@ export interface ClientOptions {
    * that need to be refreshed alongside the bearer credential).
    */
   readonly headers?: HeadersValue;
+
+  /** Fetch credentials mode for every request. Defaults to the platform's fetch behavior. */
+  readonly credentials?: ClientCredentialsPolicy;
 
   /**
    * Redirect policy for every request, including streams. Defaults to

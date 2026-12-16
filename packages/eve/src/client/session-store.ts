@@ -95,6 +95,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
       : (init.client ??
         new Client({
           auth: init.auth,
+          credentials: init.credentials,
           headers: init.headers,
           baseUrl: init.baseUrl ?? "",
         }));

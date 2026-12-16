@@ -117,9 +117,13 @@ describe("Client request policy", () => {
     }
   });
 
-  it.each([undefined, "manual", "error"] as const)(
-    "enforces redirect policy %s for info, health, raw fetch, and sessions",
-    async (redirect) => {
+  it.each([
+    { redirect: undefined, credentials: undefined },
+    { redirect: "manual", credentials: "include" },
+    { redirect: "error", credentials: "same-origin" },
+  ] as const)(
+    "applies request policies ($redirect, $credentials) to info, health, raw fetch, and sessions",
+    async ({ redirect, credentials }) => {
       const fetchMock = vi
         .spyOn(globalThis, "fetch")
         .mockResolvedValueOnce(Response.json(AGENT_INFO))
@@ -132,6 +136,7 @@ describe("Client request policy", () => {
       const client = new Client({
         baseUrl: "https://eve.test",
         headers: { "x-client-credential": "test-only-credential" },
+        credentials,
         redirect,
       });
 
@@ -142,6 +147,7 @@ describe("Client request policy", () => {
 
       expect(fetchMock.mock.calls).toHaveLength(5);
       for (const [, init] of fetchMock.mock.calls) {
+        expect(init?.credentials).toBe(credentials);
         expect(init?.redirect).toBe(redirect ?? "error");
         expect(new Headers(init?.headers).get("x-client-credential")).toBe("test-only-credential");
       }
@@ -172,6 +178,20 @@ describe("Client request policy", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("allows a raw fetch to override credentials but not redirect", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
+    const client = new Client({ baseUrl: "https://eve.test", credentials: "include" });
+
+    await client.fetch("/custom", { credentials: "omit", redirect: "follow" });
+    await client.fetch("/custom");
+
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ credentials: "omit", redirect: "error" });
+    expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({
+      credentials: "include",
+      redirect: "error",
+    });
   });
 
   it("expands vercelOidc auth into the bearer and trusted-oidc headers", async () => {
