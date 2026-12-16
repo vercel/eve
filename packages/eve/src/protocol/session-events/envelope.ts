@@ -144,7 +144,6 @@ export function encodeLineBytes(line: StoredLine | TransportRecord): Uint8Array 
 }
 
 const REFERENCEABLE_FIELDS: Readonly<Record<string, readonly [inline: string, ref: string]>> = {
-  "call.requested": ["input", "inputRef"],
   "call.settled": ["output", "outputRef"],
   "content.completed": ["value", "valueRef"],
 };
