@@ -1,11 +1,15 @@
 import { closestNames } from "#execution/catalog/rank.js";
-import type { ChannelEventCatalog, ChannelEventDefinition } from "#shared/channel-subscriptions.js";
+import type {
+  ChannelEventCatalog,
+  ChannelEventDefinition,
+  ResolvableChannelEvent,
+} from "#shared/channel-subscriptions.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { toInputSchema } from "#tools/schema.js";
 
 export async function readEventCatalog(
   catalog: ChannelEventCatalog,
-): Promise<readonly ChannelEventDefinition[]> {
+): Promise<readonly ResolvableChannelEvent[]> {
   return typeof catalog === "function" ? await catalog() : catalog;
 }
 

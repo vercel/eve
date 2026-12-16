@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import type { SessionAuthContext } from "#channel/types.js";
+import {
+  buildGatewayAttributionHeaders,
+  gatewayAgentTag,
+} from "#execution/model-port/call/model.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import {
+  mergeGatewayTranscriptSuppression,
   mergeProviderSafetyIdentifier,
   resolveCallProviderOptions,
 } from "#execution/model-port/provider-safety.js";
@@ -222,5 +227,105 @@ describe("resolveCallProviderOptions", () => {
         promptCache: "none",
       }),
     ).toBe(alreadyDisabled);
+  });
+
+  it("adds the agent tag to Gateway calls after authored tags, once, within the limit", () => {
+    const gateway = { ...openai, gateway: true };
+    const tagged = (providerOptions?: Record<string, unknown>) =>
+      resolveCallProviderOptions({
+        agentTag: "agent:support",
+        auth: null,
+        profile: gateway,
+        providerOptions,
+        session: { sessionId: "session-1" },
+      });
+    const full = Array.from({ length: 10 }, (_, index) => `team:${index}`);
+
+    expect(tagged()).toEqual({ gateway: { tags: ["agent:support"], sessionId: "session-1" } });
+    expect(tagged({ gateway: { tags: ["team:billing"] } })).toEqual({
+      gateway: { tags: ["team:billing", "agent:support"], sessionId: "session-1" },
+    });
+    expect(tagged({ gateway: { tags: ["agent:support"] } })).toEqual({
+      gateway: { tags: ["agent:support"], sessionId: "session-1" },
+    });
+    expect(tagged({ gateway: { tags: full } })).toEqual({
+      gateway: { tags: full, sessionId: "session-1" },
+    });
+    expect(
+      resolveCallProviderOptions({
+        agentTag: "agent:support",
+        auth: null,
+        profile: openai,
+        providerOptions: undefined,
+        session: { sessionId: "session-1" },
+      }),
+    ).not.toHaveProperty("gateway");
+  });
+
+  it("names the agent tag after the runtime agent, only when opted in and within 64 characters", () => {
+    const identity = { agentId: "support-id", agentName: "support", eveVersion: "0.0.0" };
+
+    const headers = (agentName: string | undefined) =>
+      buildGatewayAttributionHeaders({ ...openai, gateway: true }, { ...identity, agentName });
+
+    expect(gatewayAgentTag(true, headers(identity.agentName))).toBe("agent:support");
+    expect(gatewayAgentTag(true, headers(undefined))).toBe("agent:support-id");
+    expect(gatewayAgentTag(undefined, headers(identity.agentName))).toBeUndefined();
+    expect(gatewayAgentTag(true, headers("a".repeat(59)))).toBeUndefined();
+  });
+
+  it("suppresses Gateway transcripts when requested and overrides authored values", () => {
+    const gateway = { ...openai, gateway: true };
+
+    expect(mergeGatewayTranscriptSuppression(undefined, false)).toBeUndefined();
+    expect(
+      mergeGatewayTranscriptSuppression(
+        { gateway: { tags: ["team:a"], transcripts: true } },
+        false,
+      ),
+    ).toEqual({ gateway: { tags: ["team:a"], transcripts: true } });
+    expect(
+      mergeGatewayTranscriptSuppression(
+        { gateway: { tags: ["team:a"], transcripts: { enabled: true } } },
+        true,
+      ),
+    ).toEqual({ gateway: { tags: ["team:a"], transcripts: false } });
+
+    expect(
+      resolveCallProviderOptions({
+        auth: null,
+        profile: gateway,
+        providerOptions: { gateway: { tags: ["team:a"], transcripts: true } },
+        overrides: { gateway: { transcripts: { enabled: true } } },
+        session: { sessionId: "session-1" },
+        suppressGatewayTranscripts: true,
+      }),
+    ).toEqual({
+      gateway: { sessionId: "session-1", tags: ["team:a"], transcripts: false },
+    });
+
+    expect(
+      resolveCallProviderOptions({
+        auth: null,
+        profile: gateway,
+        providerOptions: undefined,
+        session: { sessionId: "session-1" },
+        suppressGatewayTranscripts: false,
+      }),
+    ).toEqual({
+      gateway: { sessionId: "session-1" },
+    });
+
+    expect(
+      resolveCallProviderOptions({
+        auth: null,
+        profile: openai,
+        providerOptions: { openai: { reasoningEffort: "low" } },
+        session: { sessionId: "session-1" },
+        suppressGatewayTranscripts: true,
+      }),
+    ).toEqual({
+      openai: { promptCacheKey: expect.any(String), reasoningEffort: "low" },
+    });
   });
 });

@@ -8,7 +8,7 @@ import {
 } from "#hosts/workflow/runtime/terminate-child-sessions-step.js";
 import { takeSessionUsageDelta } from "#harness/session-usage.js";
 import { withSessionUsage } from "#testing/session-usage.js";
-import { registerWorkflowToolRun } from "#execution/tools/workflow/runs.js";
+import { registerWorkflowToolRun } from "#execution/core/workflow-tool-runs.js";
 import type { HarnessSession } from "#harness/types.js";
 import { closeSessionStreamStep } from "#hosts/workflow/runtime/close-session-stream-step.js";
 import { emitTerminalSessionCompletionStep } from "#hosts/workflow/runtime/terminal-session-completion-step.js";

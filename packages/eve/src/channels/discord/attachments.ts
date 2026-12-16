@@ -1,8 +1,8 @@
 import type { MessageContent, MessageFilePart, MessagePart } from "#shared/message-content.js";
 
 import type { FetchFileResult } from "#channel/adapter.js";
-import { EveAttachmentError } from "#internal/attachments/errors.js";
-import { readLimitedBytes } from "#internal/attachments/limited-read.js";
+import { EveAttachmentError } from "#attachments/errors.js";
+import { readLimitedBytes } from "#attachments/limited-read.js";
 import type { DiscordFetch } from "#channels/discord/api.js";
 import type { DiscordAttachment } from "#channels/discord/inbound.js";
 import { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";

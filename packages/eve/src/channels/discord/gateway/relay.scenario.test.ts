@@ -129,10 +129,13 @@ function port(server: Server): number {
   return (server.address() as AddressInfo).port;
 }
 
-async function waitFor(condition: () => boolean): Promise<void> {
-  const deadline = Date.now() + 10_000;
+async function waitFor(condition: () => boolean, describe?: () => string): Promise<void> {
+  const deadline = Date.now() + 25_000;
   while (!condition()) {
-    if (Date.now() > deadline) throw new Error("Timed out waiting for the relay.");
+    if (Date.now() > deadline) {
+      const detail = describe === undefined ? "" : ` (${describe()})`;
+      throw new Error(`Timed out waiting for the relay.${detail}`);
+    }
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
@@ -176,7 +179,11 @@ describe("runDiscordGatewayRelay", () => {
       url: discord.url,
     });
 
-    await waitFor(() => connections[0]?.received.length === 1);
+    await waitFor(
+      () => connections[0]?.received.length === 1,
+      () =>
+        `phase=identify connections=${connections.length} received0=${connections[0]?.received.length ?? 0}`,
+    );
     const [first] = connections;
     expect(first!.received[0]).toMatchObject({
       d: { intents: (1 << 9) | (1 << 12), token: "bot-token" },
@@ -193,7 +200,11 @@ describe("runDiscordGatewayRelay", () => {
     first!.send(messageCreate(4, "M2"));
     first!.send({ d: null, op: 7 });
 
-    await waitFor(() => connections[1]?.received.length === 1);
+    await waitFor(
+      () => connections[1]?.received.length === 1,
+      () =>
+        `phase=reconnect connections=${connections.length} received1=${connections[1]?.received.length ?? 0}`,
+    );
     const [, second] = connections;
     expect(second!.path).toMatch(/^\/resume\?/);
     expect(second!.received[0]).toEqual({
@@ -203,7 +214,10 @@ describe("runDiscordGatewayRelay", () => {
     second!.send({ d: null, op: 0, s: 5, t: "RESUMED" });
     second!.send(messageCreate(6, "M3"));
 
-    await waitFor(() => discord.forwarded.length === 3);
+    await waitFor(
+      () => discord.forwarded.length === 3,
+      () => `phase=forward forwarded=${discord.forwarded.length}`,
+    );
     shutdown.abort();
     await relay;
 

@@ -6,7 +6,7 @@ import type {
 } from "#protocol/session-events/families/interaction.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
 import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
-import { authHookToken } from "#harness/authorization-attempts.js";
+import { authHookToken } from "#execution/hitl/authorization-attempts.js";
 import { createEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import { callsBackFor, sameRelayedSignIn, waitingSignIn } from "./sign-in-callbacks.js";
 

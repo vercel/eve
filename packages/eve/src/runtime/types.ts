@@ -1,29 +1,18 @@
-import type { ConnectionEvents } from "#public/definitions/connections/events.js";
-import type { ConnectionEventsBackend } from "#shared/connection-events.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import type { CompiledChannel } from "#channel/compiled-channel.js";
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import type { HeadersValue } from "#client/types.js";
 import type { DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
-import type { ChannelRouteMethod, RouteContext } from "#public/definitions/channel.js";
+import type { ChannelRouteMethod, RouteContext } from "#definitions/authoring/channel.js";
 import type { RouteHandler, WebSocketRouteHandler } from "#channel/routes.js";
-import type { OutboundAuthFn } from "#public/agents/auth.js";
-import type { StreamEventHook } from "#public/definitions/hook.js";
-import type { ScheduleRunHandler } from "#public/definitions/schedule.js";
+import type { OutboundAuthFn } from "#shared/outbound-auth.js";
+import type { StreamEventHook } from "#definitions/authoring/hook.js";
+import type { ScheduleRunHandler } from "#definitions/authoring/schedule.js";
 import type { ApprovalPolicy, Approval } from "#approval/definition.js";
 import type { ToolModelOutput, ToolModelOutputContext } from "#tools/definition.js";
 import type { WorkflowProgramOptions } from "#tools/workflow-program-input.js";
-import type { ConnectionToolCallDefinition } from "#public/definitions/connections/tool-call.js";
-import type {
-  AuthorizationDefinition,
-  ConnectionAuthResolver,
-  ConnectionProtocol,
-  HeadersDefinition,
-  ToolFilterDefinition,
-} from "#shared/connection-types.js";
-import type { OpenAPISpecSource } from "#public/definitions/connections/openapi.js";
-import type { WorkspaceRuntimeSpec } from "#runtime/workspace/types.js";
+import type { WorkspaceRuntimeSpec } from "#sandbox/workspace-types.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { Optional } from "#shared/optional.js";
 import type { Node } from "#shared/node.js";
@@ -48,12 +37,20 @@ import type {
 } from "#runtime/agent/bootstrap.js";
 import type { InternalToolDefinitionWithExecuteFn } from "#tools/definition.js";
 import type { CompiledToolBehavior } from "#tools/behavior.js";
-import type { SandboxEnvironmentIdentity, SandboxSelector } from "#shared/sandbox-environment.js";
+import type { SandboxEnvironmentIdentity, SandboxSelector } from "#context/sandbox-environment.js";
 import type { ToolSchema } from "#tools/schema.js";
-import type { AgentSourceOwner } from "#compiler/source-graph.js";
-import type { DynamicSchedulesDefinition } from "#public/schedules/subscription.js";
-import type { MemoryDefinition } from "#public/memory/index.js";
+import type { AgentSourceOwner } from "#shared/agent-source.js";
+import type { DynamicSchedulesDefinition } from "#schedules/subscription.js";
+import type { MemoryDefinition } from "#memory/index.js";
+export type { MemoryDefinition };
 import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
+import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
+
+export type {
+  CoreConnectionDescriptor,
+  ResolvedConnectionDefinition,
+  ResolvedConnectionEvents,
+} from "#shared/resolved-connection.js";
 
 export interface WorkspaceResourceRoot {
   readonly contentHash?: string;
@@ -92,31 +89,6 @@ export type ResolvedScheduleDefinition = Readonly<
     readonly sourceKind: "markdown" | "module";
   } & (Omit<MarkdownSourceRef<undefined>, "definition"> | ModuleSourceRef)
 >;
-
-export interface ResolvedConnectionEvents {
-  readonly callbacks: ConnectionEvents;
-  readonly authorization: Readonly<AuthorizationDefinition>;
-  readonly connector: string;
-  readonly backend: ConnectionEventsBackend;
-}
-
-export interface ResolvedConnectionDefinition extends ResolvedModuleSourceRef {
-  readonly experimental_events?: ResolvedConnectionEvents;
-  readonly protocolVersionDiscovery?: boolean;
-  readonly forwardPrincipal?: boolean;
-  readonly approval?: Approval;
-  readonly authorization?: Readonly<AuthorizationDefinition> | ConnectionAuthResolver;
-  readonly connectionName: string;
-  readonly description: string;
-  readonly headers?: Readonly<HeadersDefinition>;
-  readonly instanceId?: string;
-  readonly toolCall?: Readonly<ConnectionToolCallDefinition>;
-  readonly protocol: ConnectionProtocol;
-  readonly spec?: OpenAPISpecSource;
-  readonly tools?: Readonly<ToolFilterDefinition>;
-  readonly url: string;
-  readonly vercelConnect?: VercelConnectMetadata;
-}
 
 type ResolvedSandboxDefinitionBase = ResolvedModuleSourceRef & {
   readonly environmentExportName?: string;

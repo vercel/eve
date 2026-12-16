@@ -7,5 +7,5 @@ export type {
   SessionRespondOptions,
 } from "#channel/session.js";
 export { EveError } from "#shared/eve-error.js";
-export { SessionNotActiveError } from "#channel/session-not-active-error.js";
+export { SessionNotActiveError } from "#shared/session-not-active-error.js";
 export type { PrewarmSessionResult } from "#protocol/prewarm-session.js";

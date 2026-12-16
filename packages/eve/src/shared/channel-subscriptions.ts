@@ -1,6 +1,17 @@
-import type { SessionAuthContext } from "#channel/types.js";
+import { EveError } from "#shared/eve-error.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ToolSchema } from "#tools/schema.js";
+
+export class SubscriptionRetryError extends EveError {
+  static override readonly errorName = "SubscriptionRetryError";
+  readonly retryAfter: Date | null;
+
+  constructor(message: string, retryAfter: Date | null) {
+    super("subscription_retry", message);
+    this.retryAfter = retryAfter;
+  }
+}
 
 /** One occurrence a route hands to {@link EmitChannelEventFn}. */
 export interface ChannelOccurrence {
@@ -34,9 +45,10 @@ export interface ChannelSubscriber {
 
 /**
  * What `onEvent` decides for one subscription and one occurrence. A non-empty string is the
- * message the subscribing session receives. `null` drops the occurrence for that subscription.
+ * message the subscribing session receives. `null` drops the occurrence. `{ retire: true }`
+ * ends this subscription without sending a message.
  */
-export type ChannelEventDecision = string | null;
+export type ChannelEventDecision = string | null | { readonly retire: true };
 
 /** What a session asked to subscribe to, as `onSubscribe` sees it before eve holds it. */
 export interface ChannelSubscriptionRequest {
@@ -115,12 +127,23 @@ export interface ChannelEventDefinition {
   readonly inputSchema: ToolSchema;
 }
 
+export const SCOPE_RESOLUTION = Symbol.for("eve.channel.scope-resolution");
+
+export interface ResolvableChannelEvent extends ChannelEventDefinition {
+  readonly [SCOPE_RESOLUTION]?: {
+    readonly group: (input: JsonObject, operation: "subscribe" | "emit") => JsonObject | undefined;
+    readonly resolve: (
+      data: JsonObject,
+    ) => Promise<{ scopes: readonly JsonObject[]; data: JsonObject }>;
+  };
+}
+
 /**
  * Hands one occurrence of the event `event` to every subscription whose scope equals `input`.
  * Resolves `true` when at least one subscription holds it and `false` when nobody is subscribed.
  */
 export type EmitChannelEventFn = (
   event: string,
-  input: JsonObject,
+  input: JsonObject | readonly JsonObject[],
   occurrence: ChannelOccurrence,
 ) => Promise<boolean>;

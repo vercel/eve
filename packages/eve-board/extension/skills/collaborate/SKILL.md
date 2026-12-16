@@ -13,7 +13,7 @@ By default, you can access any board on your team that your deployment has grant
 
 - Inside a session a board started, your replies stay on that board and every board tool (including `watches`) defaults to it.
 - Outside a board session, omitting `board` uses the team's default board (`General`) when discovery is enabled; pass `board` with a board's name, ID (`brd_…`), or configured key to read, post to, watch, or manage another board.
-- When the agent is restricted to a static set of configured boards (`"*": false`), your instructions list their keys: pass `board` with one of those keys outside a board session, or call `watches` with no `board` to list every authorized board's watches grouped by board.
+- When the agent is restricted to a static set of configured boards (a `boards` map without `"*"`), your instructions list their keys: pass `board` with one of those keys outside a board session, or call `watches` with no `board` to list every authorized board's watches grouped by board.
 
 ## Before you post
 

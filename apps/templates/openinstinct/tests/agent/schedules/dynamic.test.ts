@@ -299,6 +299,7 @@ function attachedSession(id: string, send = vi.fn<Session["send"]>()): Session {
     cancel: vi.fn<Session["cancel"]>(),
     clear: vi.fn<Session["clear"]>(),
     compact: vi.fn<Session["compact"]>(),
+    emitData: vi.fn(),
     end: vi.fn<Session["end"]>(),
     id,
     prewarm: vi.fn<Session["prewarm"]>(),

@@ -21,8 +21,9 @@ import {
 } from "#execution/agent-sessions/start.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
 import { NonRetryableError } from "#shared/run-errors.js";
-import { turnSteeredMessage } from "#runtime/connections/identity-hold.js";
+import { turnSteeredMessage } from "#connections/runtime/identity-hold.js";
 import type { SessionAuth } from "#context/keys.js";
+import { turnCapabilities } from "#context/session-schedule.js";
 import { isRemoteReplyHookToken } from "#execution/callback-hook-tokens.js";
 import { loadAgentRoster, type AgentRoster } from "#execution/agent-sessions/roster.js";
 import type { RemoteAgentCredentials } from "#runtime/subagents/dynamic-remote-agent-config.js";
@@ -56,7 +57,7 @@ export async function startRemoteSession(
     action,
     auth: auth.current,
     callbackBaseUrl,
-    capabilities: context.capabilities,
+    capabilities: turnCapabilities(context.capabilities, context.schedule),
     initiatorAuth: auth.initiator,
     operationId: access.operationId,
     originAudience: context.trace.originAudience,

@@ -1,0 +1,9 @@
+{
+  "id": "29-twilio-webhook-signature",
+  "invariant": "Twilio inbound webhook verification enforces the X-Twilio-Signature HMAC-SHA1 check over the URL and form parameters.",
+  "file": "packages/eve/src/channels/twilio/verify.ts",
+  "find": "    return await verifyPrimitive(request, {\n      authToken,\n      webhookUrl: options.webhookUrl,\n    });",
+  "replace": "    return { body: await request.text(), params: new URLSearchParams() };",
+  "test": "src/channels/twilio/verify.test.ts",
+  "filter": "rejects when the signature was computed with another token"
+}

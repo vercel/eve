@@ -11,7 +11,7 @@ import {
   disposeHook,
   isHookConflictError,
 } from "#hosts/workflow/runtime/hook-ownership.js";
-import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 import type {
   SessionHandoverPayload,
   SessionInboxHandle,

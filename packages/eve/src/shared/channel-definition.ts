@@ -1,4 +1,4 @@
-import { type ChannelCors } from "#channel/cors.js";
+import type { ChannelCors } from "#channel/cors.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { ChannelReceiveContext } from "#channel/channel-operations.js";
 import type { RouteDefinition } from "#channel/routes.js";
@@ -12,7 +12,7 @@ import type {
   AudienceContext,
   ConversationSpace,
   ConversationSpaceContext,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import type { ChannelSubscriptionsDefinition } from "#shared/channel-subscriptions.js";
 

@@ -3,6 +3,8 @@ export type { TeamsChannelCredentials } from "#channels/teams/credentials.js";
 
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { isObject } from "#shared/guards.js";
+import { parseResponseBody } from "#channel/http.js";
+import { splitMessageText } from "#channel/text.js";
 
 /** Microsoft application id, materialized directly or from an async secret provider. */
 export type TeamsAppId = string | (() => string | Promise<string>);
@@ -341,20 +343,7 @@ export async function triggerTeamsTypingIndicator(
 }
 
 export function splitTeamsMessageText(content: string): readonly string[] {
-  if (content.length <= TEAMS_MESSAGE_TEXT_MAX_LENGTH) return [content];
-
-  const chunks: string[] = [];
-  let rest = content;
-  while (rest.length > TEAMS_MESSAGE_TEXT_MAX_LENGTH) {
-    let cut = rest.lastIndexOf("\n\n", TEAMS_MESSAGE_TEXT_MAX_LENGTH);
-    if (cut <= 0) cut = rest.lastIndexOf("\n", TEAMS_MESSAGE_TEXT_MAX_LENGTH);
-    if (cut <= 0) cut = rest.lastIndexOf(" ", TEAMS_MESSAGE_TEXT_MAX_LENGTH);
-    if (cut <= 0) cut = TEAMS_MESSAGE_TEXT_MAX_LENGTH;
-    chunks.push(rest.slice(0, cut).trimEnd());
-    rest = rest.slice(cut).trimStart();
-  }
-  chunks.push(rest);
-  return chunks;
+  return splitMessageText(content, TEAMS_MESSAGE_TEXT_MAX_LENGTH, { preferBlankLine: true });
 }
 
 export function normalizeTeamsPostInput(message: string | TeamsMessageBody): TeamsMessageBody {
@@ -393,14 +382,4 @@ function formatConnectorErrorBody(body: unknown): string {
 
 function trimTrailingSlash(value: string): string {
   return value.replace(/\/+$/, "");
-}
-
-async function parseResponseBody(response: Response): Promise<unknown> {
-  const text = await response.text();
-  if (!text) return null;
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return text;
-  }
 }

@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
+import type { FrictionReport } from "./friction-types.js";
 import type { Storage } from "./storage.js";
 import { getVercelOidcToken } from "@vercel/oidc";
 import { namespace, type Config } from "./config.js";
@@ -71,17 +72,46 @@ export class PostgresStore implements Storage {
       [this.scope, key, JSON.stringify(value), days],
     );
   }
-  async observe(observation: Observation): Promise<void> {
+  async markFriction(week: number, marks: readonly string[]): Promise<void> {
     await this.init();
     await this.sql.query(
-      `INSERT INTO eve_evolution_records(namespace,key,value,expires_at) VALUES($1,$2,$3,to_timestamp($5/1000.0)+$4*interval '1 day') ON CONFLICT DO NOTHING`,
-      [
-        this.scope,
-        `observation:${observation.id}`,
-        JSON.stringify(observation),
-        this.retentionDays,
-        observation.at,
-      ],
+      `INSERT INTO eve_evolution_records(namespace,key,value,expires_at)
+       SELECT $1, $2 || mark, '{}'::jsonb, to_timestamp($3) + interval '336 hours'
+       FROM unnest($4::text[]) AS mark ON CONFLICT DO NOTHING`,
+      [this.scope, `friction-mark:${week}:`, week, marks],
+    );
+  }
+  async frictionMarks(week: number, limit: number): Promise<string[]> {
+    await this.init();
+    const prefix = `friction-mark:${week}:`;
+    const { rows } = await this.sql.query(
+      `SELECT key FROM eve_evolution_records WHERE namespace=$1 AND key LIKE $2
+       AND expires_at>clock_timestamp() LIMIT $3`,
+      [this.scope, `${prefix}%`, limit],
+    );
+    return rows.map((row) => row.key.slice(prefix.length));
+  }
+  async sealFriction(report: FrictionReport): Promise<FrictionReport> {
+    await this.init();
+    const key = `friction:${report.window.from}`;
+    await this.sql.query(
+      `INSERT INTO eve_evolution_records(namespace,key,value,expires_at)
+       VALUES($1,$2,$3,clock_timestamp()+$4*interval '1 day') ON CONFLICT DO NOTHING`,
+      [this.scope, key, JSON.stringify(report), this.ledgerDays],
+    );
+    const saved = await this.get<FrictionReport>(key);
+    if (!saved) throw new Error("Friction snapshot was not confirmed");
+    return saved;
+  }
+  async observe(observation: Observation): Promise<void> {
+    await this.observeMany([observation]);
+  }
+  async observeMany(observations: readonly Observation[]): Promise<void> {
+    if (!observations.length) return;
+    await this.init();
+    await this.sql.query(
+      `INSERT INTO eve_evolution_records(namespace,key,value,expires_at) SELECT $1,'observation:'||(v->>'id'),v,to_timestamp((v->>'at')::double precision/1000.0)+$2*interval '1 day' FROM jsonb_array_elements($3::jsonb) AS v ON CONFLICT DO NOTHING`,
+      [this.scope, this.retentionDays, JSON.stringify(observations)],
     );
   }
   async list<T>(prefix: string, limit = 100): Promise<T[]> {

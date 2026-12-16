@@ -7,9 +7,9 @@ import {
 } from "#execution/model-port/call/errors.js";
 import type { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import type { CompactionOverflowError } from "#shared/compaction-strategy.js";
-import { createErrorId, createLogger, formatError } from "#internal/logging.js";
+import { createErrorId, createLogger, formatError } from "#context/logging.js";
 import { toErrorMessage } from "#shared/errors.js";
-import type { SessionStore, StepRuntime } from "#execution/step-session.js";
+import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import type { StepResult } from "#harness/types.js";
 import type { ErrorInfo, Usage } from "#protocol/session-events/envelope.js";
 import { extractWorkflowStreamWriteErrorDetails } from "#harness/workflow-stream-error.js";

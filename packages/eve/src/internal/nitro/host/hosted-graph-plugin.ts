@@ -10,7 +10,7 @@ import {
   checkExternalDependencyOutput,
 } from "#internal/nitro/host/external-dependency-output-check.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
 
 const QUERY_SUFFIX = String.raw`(?:[?#].*)?$`;
@@ -24,7 +24,7 @@ const PRUNED_ROLLDOWN_SOURCE =
 
 const PRUNED_DEVELOPMENT_LAZY_PREWARM_ID = "\0eve-pruned-development-lazy-prewarm";
 const DEVELOPMENT_LAZY_PREWARM_SOURCE_RE = new RegExp(
-  String.raw`(?:^|[/\\#])sandbox[/\\]runtime[/\\]development-lazy-prewarm\.(?:js|ts)` +
+  String.raw`(?:^|[/\\#])runtime[/\\]sandbox[/\\]development-lazy-prewarm\.(?:js|ts)` +
     QUERY_SUFFIX,
 );
 const PRUNED_OPTIONAL_ENGINE_INSTALL_ID = "\0eve-pruned-optional-engine-install";

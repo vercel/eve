@@ -8,8 +8,8 @@ import type { Readable } from "node:stream";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { EVE_HEALTH_ROUTE_PATH } from "../../src/protocol/routes.js";
-import { WEATHER_AGENT_DESCRIPTOR } from "../../src/testing/scenario-apps/weather-agent.js";
-import { materializeScenarioApp, useScenarioApp } from "../../src/testing/scenario-app.js";
+import { WEATHER_AGENT_DESCRIPTOR } from "#testing/scenario-apps/weather-agent.js";
+import { materializeScenarioApp, useScenarioApp } from "#testing/scenario-app.js";
 
 const scenarioApp = useScenarioApp();
 const PROCESS_DEADLINE_MS = 180_000;
@@ -396,8 +396,8 @@ describe("production build isolation", () => {
       try {
         await expectHealthy(server);
         const builds = [
-          startEveProcess({ appRoot: app.appRoot, args: ["build"] }),
-          startEveProcess({ appRoot: app.appRoot, args: ["build"] }),
+          startEveProcess({ appRoot: app.appRoot, args: ["build", "--skip-sandbox-prewarm"] }),
+          startEveProcess({ appRoot: app.appRoot, args: ["build", "--skip-sandbox-prewarm"] }),
         ];
         processes.push(...builds);
         continueProbing = true;
@@ -450,7 +450,10 @@ describe("production build isolation", () => {
       const app = await materializeScenarioApp(WEATHER_AGENT_DESCRIPTOR);
       cleanupBuiltApp = app.cleanup;
       appRoot = app.appRoot;
-      const successfulResult = await startEveProcess({ appRoot, args: ["build"] }).result;
+      const successfulResult = await startEveProcess({
+        appRoot,
+        args: ["build", "--skip-sandbox-prewarm"],
+      }).result;
       expect(successfulResult.code).toBe(0);
       expect(successfulResult.signal).toBeNull();
     }, SCENARIO_DEADLINE_MS);
@@ -481,7 +484,10 @@ describe("production build isolation", () => {
         );
 
         try {
-          const failedResult = await startEveProcess({ appRoot, args: ["build"] }).result;
+          const failedResult = await startEveProcess({
+            appRoot,
+            args: ["build", "--skip-sandbox-prewarm"],
+          }).result;
 
           expect(failedResult.code).toBe(1);
           expect(failedResult.signal).toBeNull();
@@ -505,7 +511,10 @@ describe("production build isolation", () => {
       async () => {
         const firstCompilation = await readPublishedCompilationState(appRoot);
 
-        const secondBuild = startEveProcess({ appRoot, args: ["build"] });
+        const secondBuild = startEveProcess({
+          appRoot,
+          args: ["build", "--skip-sandbox-prewarm"],
+        });
         await expect(secondBuild.result).resolves.toMatchObject({ code: 0, signal: null });
         const secondCompilation = await readPublishedCompilationState(appRoot);
 

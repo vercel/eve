@@ -7,7 +7,7 @@ import { deployServiceWorkflow } from "#testing/workflow-tool-fixtures.js";
 import {
   buildWorkflowToolSerializedContext,
   createWorkflowToolRuntime,
-} from "#testing/workflow-tool-run-harness.js";
+} from "#testing/workflow-fixtures/workflow-tool-run-harness.js";
 import { startSessionOwner } from "#testing/workflow-test-helpers.js";
 
 describe("a workflow tool's endsTurn", () => {

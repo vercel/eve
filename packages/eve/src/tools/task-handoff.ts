@@ -1,10 +1,8 @@
-import { contextScopeValue, withContextScopeValue } from "#context/container.js";
 import type { Clearance } from "#harness/clearance.js";
 import type { JsonObject } from "#shared/json.js";
 
 const TASK_PROMOTION = Symbol.for("eve.tools.taskPromotion");
 const TASK_PROMOTION_CANCEL = Symbol.for("eve.tools.taskPromotionCancel");
-const TASK_PROMOTION_ALLOWED = Symbol.for("eve.tools.taskPromotionAllowed");
 
 export type TaskPromotionCancel = () => Promise<void> | void;
 
@@ -55,14 +53,6 @@ export function isTaskPromotion(value: unknown): value is TaskPromotion {
 export function readTaskPromotionCancel(promotion: TaskPromotion): TaskPromotionCancel | undefined {
   const callback = Reflect.get(promotion, TASK_PROMOTION_CANCEL);
   return typeof callback === "function" ? (callback as TaskPromotionCancel) : undefined;
-}
-
-export function canPromoteToTask(): boolean {
-  return contextScopeValue<boolean>(TASK_PROMOTION_ALLOWED) === true;
-}
-
-export function withTaskPromotionAllowed<T>(allowed: boolean, fn: () => T): T {
-  return withContextScopeValue(TASK_PROMOTION_ALLOWED, allowed, fn);
 }
 
 export async function cancelPromotedTasks(tasks: readonly PromotedTaskCall[]): Promise<void> {

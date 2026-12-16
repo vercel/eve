@@ -42,7 +42,7 @@ vi.mock("#compiled/@chat-adapter/state-memory/index.js", () => ({ createMemorySt
 vi.mock("#compiled/@photon-ai/chat-adapter-imessage/index.js", () => ({
   createiMessageAdapter,
 }));
-vi.mock("#channels/auth.js", () => ({ vercelOidc }));
+vi.mock("#channel/auth/definitions.js", () => ({ vercelOidc }));
 
 import {
   defaultPhotonAuth,

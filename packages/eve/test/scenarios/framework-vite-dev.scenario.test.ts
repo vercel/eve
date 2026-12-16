@@ -4,8 +4,8 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { createViteEveServiceDescriptor } from "../../src/testing/scenario-apps/vite-eve-service.js";
-import { useScenarioApp } from "../../src/testing/scenario-app.js";
+import { createViteEveServiceDescriptor } from "#testing/scenario-apps/vite-eve-service.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
 import {
   fetchStatus,
   fetchText,

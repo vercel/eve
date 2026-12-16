@@ -5,24 +5,24 @@ import { REMOTE_AGENT_PROTOCOL_VERSION } from "#protocol/remote-agent-protocol.j
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import type { RunInput, SessionAuthContext } from "#channel/types.js";
 import { contextStorage } from "#context/container.js";
-import { serializeContext } from "#context/serialize.js";
+import { serializeContext } from "#runtime/sessions/serialize-context.js";
 import {
   AuthKey,
   InitiatorAuthKey,
   ParentTraceContextKey,
   SessionTraceSeedKey,
 } from "#context/keys.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 import { buildRunContext } from "#execution/runtime-context.js";
 import { setChannelContext } from "#execution/channel-context.js";
 import { buildSessionAttributes } from "#execution/eve-workflow-attributes.js";
 import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { isConnectionAuthorizationFailedError } from "#public/connections/errors.js";
-import { principalKey, resolveConnectionPrincipal } from "#runtime/connections/principal.js";
+import { principalKey, resolveConnectionPrincipal } from "#connections/runtime/principal.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { eveChannel, type EveChannelConfig } from "#channels/eve.js";
-import { attachRouteSessionCreator } from "#internal/nitro/routes/channel-route-context.js";
+import { attachRouteSessionCreator } from "#channel/route-context.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 

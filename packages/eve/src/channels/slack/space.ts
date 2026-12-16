@@ -2,7 +2,7 @@ import type {
   ConversationSpace,
   ConversationSpaceType,
   ConversationSpaceVisibility,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 
 export function readSlackSpaceType(
   raw: Readonly<Record<string, unknown>> | undefined,

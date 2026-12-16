@@ -4,7 +4,7 @@ import { readSlackSpaceType } from "#channels/slack/space.js";
 import type {
   ConversationSpaceType,
   ConversationSpaceVisibility,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 
 type SlackConversationPrivacy = "private" | "public" | "unknown";
 
@@ -97,12 +97,6 @@ async function fetchSlackConversationKind(
   } catch {
     return { isPrivate: true };
   }
-}
-
-export async function isPrivateSlackConversation(
-  input: Parameters<typeof readSlackConversationKind>[0],
-): Promise<boolean> {
-  return (await readSlackConversationKind(input)).isPrivate;
 }
 
 function readConversationInfoSpaceType(

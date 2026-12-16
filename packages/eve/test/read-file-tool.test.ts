@@ -8,6 +8,7 @@ import { ContextContainer, contextStorage } from "../src/context/container.js";
 import { SandboxKey } from "../src/context/keys.js";
 import type { ReadFileResult } from "../src/sandbox/runtime/read-file.js";
 import { executeReadFileOnSandbox } from "../src/sandbox/runtime/read-file.js";
+import { bufferToStream } from "../src/sandbox/runtime/stream-utils.js";
 import type { SandboxAccess } from "../src/sandbox/state.js";
 import type { SandboxSession } from "../src/shared/sandbox-session.js";
 
@@ -28,12 +29,12 @@ function createFakeAccess(files: Record<string, string | null>): SandboxAccess {
     async get() {
       return {
         id: "test-read-file-sandbox",
-        async readFile() {
-          return null;
-        },
-        async readBinaryFile({ path }: { path: string }) {
+        async readFile({ path }: { path: string }) {
           const content = files[path];
-          return content == null ? null : new TextEncoder().encode(content);
+          return content == null ? null : bufferToStream(new TextEncoder().encode(content));
+        },
+        async readBinaryFile() {
+          throw new Error("read_file must use the bounded readFile stream");
         },
         async readTextFile({ path }: { path: string }) {
           const content = files[path];

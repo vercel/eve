@@ -4,33 +4,25 @@ import { createRequire } from "node:module";
 import type { AddressInfo, Socket } from "node:net";
 import { pathToFileURL } from "node:url";
 
-import {
-  H3,
-  getRouterParams,
-  handleCors,
-  toNodeHandler,
-  type CorsOptions,
-  type H3Event,
-} from "nitro/h3";
+import { H3, getRouterParams, toNodeHandler, type H3Event } from "nitro/h3";
 
-import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import type { WebSocketRouteHooks } from "#channel/routes.js";
 import type { Runtime } from "#channel/types.js";
 import type { LocalRuntime } from "#hosts/local/runtime.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
-import { DEVELOPMENT_MODEL_CREDENTIAL_ROUTE } from "#internal/model-auth/development-broker-protocol.js";
+import { DEVELOPMENT_MODEL_CREDENTIAL_ROUTE } from "#models/auth/development-broker-protocol.js";
 import {
   markEveDevHttpServer,
   resolveDevelopmentClientAddress,
   stampDevelopmentClientAddress,
-} from "#internal/nitro/dev-client-address.js";
+} from "#internal/http/dev-client-address.js";
 import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
 import type { DevelopmentNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import {
   EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH,
   WORKFLOW_WEBHOOK_ROUTE_PATTERN,
 } from "#protocol/routes.js";
-import { localDev, routeAuth } from "#channels/auth.js";
+import { localDev, routeAuth } from "#channel/auth/definitions.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 
@@ -71,28 +63,6 @@ interface MountedRouterState {
 }
 
 const localDevAuth = localDev();
-
-function toH3CorsOptions(cors: NormalizedChannelCorsOptions): CorsOptions {
-  return {
-    ...(cors.origin !== undefined && {
-      origin: typeof cors.origin === "string" ? cors.origin : [...cors.origin],
-    }),
-    ...(cors.allowHeaders !== undefined && {
-      allowHeaders:
-        typeof cors.allowHeaders === "string" ? cors.allowHeaders : [...cors.allowHeaders],
-    }),
-    ...(cors.exposeHeaders !== undefined && {
-      exposeHeaders:
-        typeof cors.exposeHeaders === "string" ? cors.exposeHeaders : [...cors.exposeHeaders],
-    }),
-    ...(cors.methods !== undefined && {
-      methods: typeof cors.methods === "string" ? cors.methods : [...cors.methods],
-    }),
-    ...(cors.credentials !== undefined && { credentials: cors.credentials }),
-    ...(cors.maxAge !== undefined && { maxAge: cors.maxAge }),
-    ...(cors.preflight !== undefined && { preflight: { ...cors.preflight } }),
-  };
-}
 
 async function ensureLocalDevRequest(
   request: Request,
@@ -289,7 +259,7 @@ export async function startInProcessHttpServer(
           new URL(event.req.url).pathname === DEVELOPMENT_MODEL_CREDENTIAL_ROUTE
         ) {
           const { handleDevelopmentModelCredentialRequest } =
-            await import("#internal/model-auth/development-broker-server.js");
+            await import("#models/auth/development-broker-server.js");
           const credentialResponse = await handleDevelopmentModelCredentialRequest(event.req, {
             appRoot: options.appRoot,
             secret: devSecret,
@@ -363,12 +333,7 @@ export async function startInProcessHttpServer(
             });
             continue;
           }
-          const corsOptions = route.cors === undefined ? undefined : toH3CorsOptions(route.cors);
           httpApp.on(route.method, route.path, async (event: H3Event) => {
-            if (corsOptions !== undefined) {
-              const corsResponse = handleCors(event, corsOptions);
-              if (corsResponse !== false) return corsResponse;
-            }
             if (
               route.allow !== undefined &&
               event.req.method === "HEAD" &&
@@ -386,10 +351,10 @@ export async function startInProcessHttpServer(
           continue;
         }
         if (route.kind === "channel-preflight") {
-          const corsOptions = toH3CorsOptions(route.cors);
-          httpApp.on("OPTIONS", route.path, (event) => {
-            const corsResponse = handleCors(event, corsOptions);
-            return corsResponse !== false ? corsResponse : new Response(null, { status: 204 });
+          httpApp.on("OPTIONS", route.path, async (event) => {
+            const { dispatchChannelPreflightRequest } =
+              await import("#internal/nitro/routes/channel-dispatch.js");
+            return await dispatchChannelPreflightRequest(event, route.path, artifactsConfig);
           });
           continue;
         }

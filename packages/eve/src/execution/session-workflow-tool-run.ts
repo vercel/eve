@@ -25,7 +25,7 @@ import {
 import {
   findBlockingWorkflowToolRun,
   isInboxToolResultFromRecordedWorkflowToolRun,
-} from "#execution/tools/workflow/runs.js";
+} from "#execution/core/workflow-tool-runs.js";
 import { runProxySubagentEventStep } from "#hosts/workflow/subagents/event-proxy-step.js";
 import type { WorkflowAskRoute } from "#harness/hitl/relays.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";

@@ -5,7 +5,7 @@ import {
   HOST_PROVIDER_NAME,
   resolveHostEnvironment,
 } from "#sandbox/runtime/bindings/host.js";
-import { createSandboxPrepareContext } from "#sandbox/runtime/prewarm.js";
+import { createSandboxPrepareContext } from "#runtime/sandbox/prewarm.js";
 import { createSandboxProviderFiles } from "#sandbox/runtime/provider-files.js";
 import type { SandboxProviderResourceFile } from "#shared/sandbox-provider.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
@@ -203,6 +203,27 @@ describe("HostSandbox environment and preparation", () => {
           }),
         ),
       ).rejects.toThrow(/does not run build-time `prepare` scripts/u);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each([
+    ["backslash traversal", "investigate\\..\\escape.md"],
+    ["null byte", "investigate/a\0b.md"],
+    ["empty normalized segment", "."],
+    ["parent traversal", "../escape.md"],
+  ])(
+    "rejects unsafe or traversing skill paths during preparation (%s)",
+    async (_label, relativePath) => {
+      const provider = createHostSandboxProvider();
+      await expect(
+        provider.prepare(
+          prepareContext({
+            skills: [{ content: "x\n", relativePath }],
+          }),
+        ),
+      ).rejects.toThrow(
+        /Invalid HostSandbox skill file path|HostSandbox preparation cannot write/u,
+      );
     },
   );
 });

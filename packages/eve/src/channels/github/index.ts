@@ -1,7 +1,9 @@
 export {
   GitHubApiError,
+  callGitHubApi,
   type GitHubApiMethod,
   type GitHubApiOptions,
+  type GitHubApiRequest,
   type GitHubApiResponse,
   type GitHubJsonObject,
   type GitHubPostedComment,

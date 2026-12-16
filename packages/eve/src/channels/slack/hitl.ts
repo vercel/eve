@@ -12,7 +12,7 @@ import type { SlackInteractionCardParts } from "#channels/slack/renderers.js";
 import { type Answer, parseAnswer, type ValidatedAnswer } from "#shared/input.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 import { truncate as truncateWithEllipsis } from "#channel/text.js";
-import type { SlackSessionTarget } from "#channels/slack/slackChannel.js";
+import type { SlackSessionTarget } from "#channels/slack/types.js";
 
 /**
  * Wire-format prefix every framework HITL widget mints onto its

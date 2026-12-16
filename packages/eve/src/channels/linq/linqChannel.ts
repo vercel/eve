@@ -1,6 +1,6 @@
+import type { ChannelInboundResult } from "#channel/inbound-result.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
-import { sameEnvironmentVercelOidc } from "#channels/same-environment-oidc.js";
+import { sameEnvironmentVercelOidc } from "#channel/auth/same-environment-oidc.js";
 import {
   chatSdkChannel,
   type ChatSdkChannelBridge,
@@ -10,7 +10,7 @@ import {
   type ChatSdkReceiveTarget,
 } from "#channels/chat-sdk/index.js";
 import { createMemoryState } from "#compiled/@chat-adapter/state-memory/index.js";
-import type { Channel } from "#public/definitions/channel.js";
+import type { Channel } from "#definitions/authoring/channel.js";
 import {
   dispatchIMessageTapbacks,
   iMessageTapbackTool,
@@ -18,8 +18,8 @@ import {
   type IMessageTapbackContext,
   type IMessageTapbackResult,
   type IMessageTapbackToolInput,
-} from "#channels/imessage-tapbacks.js";
-import type { ToolDefinition } from "#public/tools/index.js";
+} from "#channels/imessage/tapbacks.js";
+import type { ToolDefinition } from "#tools/definition.js";
 import {
   createLinqAdapter,
   type LinqAdapterConfig,
@@ -41,18 +41,7 @@ export interface LinqInboundMessageContext {
 }
 
 /** Result of {@link LinqChannelConfig.onMessage}. Return `null` to drop the message. */
-export type LinqInboundResult = {
-  readonly auth: SessionAuthContext | null;
-  readonly context?: readonly string[];
-  /** Prior conversation added as user and assistant turns before this message. */
-  readonly history?: readonly SessionHistoryMessage[];
-  /** Overrides the workflow run title without changing the message sent to the model. */
-  readonly title?: string;
-  /** How this one message treats a running turn, replacing the channel's `turnPolicy` as a whole. */
-  readonly turnPolicy?: TurnPolicy;
-} | null;
-
-/** Sync or async {@link LinqInboundResult}. */
+export type LinqInboundResult = ChannelInboundResult;
 
 /** The Chat SDK adapter eve builds for Linq. */
 export type LinqAdapter = ReturnType<typeof createLinqAdapter>;
@@ -191,7 +180,7 @@ function normalizeCredentials(
 ): Partial<Pick<LinqAdapterConfig, "credentials" | "webhookVerifier">> {
   const { apiKey, signingSecret, webhookVerifier } = credentials ?? {};
   const config: Partial<Pick<LinqAdapterConfig, "credentials" | "webhookVerifier">> = {};
-  if (apiKey !== undefined) {
+  if (apiKey !== undefined || signingSecret !== undefined) {
     config.credentials = createCredentialProvider(apiKey, signingSecret);
   }
   const verifier =
@@ -206,11 +195,13 @@ function rejectFalsyResults(verifier: LinqWebhookVerifier): LinqWebhookVerifier 
 }
 
 function createCredentialProvider(
-  apiKey: LinqCredentialValue,
+  apiKey: LinqCredentialValue | undefined,
   signingSecret: LinqCredentialValue | undefined,
 ): LinqCredentialProvider {
   return async () => {
-    const credentials: LinqCredentials = { apiKey: await resolveCredentialValue(apiKey) };
+    const credentials: LinqCredentials = {
+      apiKey: apiKey !== undefined ? await resolveCredentialValue(apiKey) : "",
+    };
     if (signingSecret !== undefined) {
       credentials.signingSecret = await resolveCredentialValue(signingSecret);
     }

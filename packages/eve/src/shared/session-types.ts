@@ -1,6 +1,17 @@
-import type { RemoteAgentBinding } from "#eve-channel/support.js";
-import type { SessionInboxAddress } from "#execution/session-inbox/address.js";
+import type { TurnPolicy } from "#protocol/turn-mode.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionInboxAddress } from "#shared/session-inbox-address.js";
 import type { ForwardedTraceAssertion, InstrumentationDecision } from "#shared/trace-policy.js";
+
+export interface RemoteAgentBinding {
+  readonly forwardPrincipal?: boolean;
+  readonly name: string;
+  readonly resolverId?: string;
+  readonly dynamicBinding?: JsonValue;
+  readonly url: string;
+  readonly earlierProtocol?: number;
+}
 
 /**
  * Identifies one turn within a session.
@@ -94,4 +105,33 @@ export interface SessionCapabilities {
 export interface ExternalInvocation {
   readonly continuationToken: string;
   readonly ownerKey: string;
+}
+
+/**
+ * Options every server-side message send accepts: `Session.send()`,
+ * `from(address).send()`, `to(channel, target).send()`, and the input a
+ * channel's `receive()` hook gets.
+ */
+export interface SessionSendOptions {
+  /** Who the session runs as. */
+  readonly auth: SessionAuthContext | null;
+  /** Strings added as user messages before the message, kept in session history. */
+  readonly context?: readonly string[];
+  /** Prior conversation added as user and assistant turns before this message and its `context`. */
+  readonly history?: readonly SessionHistoryMessage[];
+  /**
+   * Stable delivery identity. Deduplicated within the receiving session's recent-key window, which
+   * every sender to that session shares, so make it unique across senders, for example by
+   * prefixing the source. A threadless Slack target also derives its session from it.
+   */
+  readonly idempotencyKey?: string;
+  /** JSON Schema for a structured final answer. */
+  readonly outputSchema?: JsonObject;
+  /** Workflow run title for a session this send starts. Defaults to one derived from the message. */
+  readonly title?: string;
+  /**
+   * How the message treats a running turn. `{ mode: "steer", principal }` also decides what it
+   * does to a turn that runs as someone else. Replaces the channel's `turnPolicy` as a whole.
+   */
+  readonly turnPolicy?: TurnPolicy;
 }

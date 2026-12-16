@@ -1,6 +1,6 @@
 import { postedIn, signInChallengeText, type SignInSurface } from "#channel/sign-in.js";
 import type { Thread } from "#compiled/chat/index.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { isNotImplemented } from "#channels/chat-sdk/notImplemented.js";
 import type { ChatSdkChannelEvents } from "#channels/chat-sdk/chatSdkChannel.js";
 

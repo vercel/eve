@@ -1,0 +1,12 @@
+virtualStoreType: project
+
+minimumReleaseAgeExclude:
+  - "@ai-sdk/*"
+  - "@vercel/*"
+  - "@workflow/*"
+  - ai
+  - eve
+  - workflow
+
+overrides:
+  "zod@>=4.0.0 <4.6.6": "4.6.7"

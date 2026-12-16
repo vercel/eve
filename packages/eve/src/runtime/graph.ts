@@ -13,7 +13,7 @@ import type {
   ResolvedChannelDefinition,
   ResolvedRuntimeDelegationNode,
 } from "#runtime/types.js";
-import type { WorkspaceRuntimeSpec } from "#runtime/workspace/types.js";
+import type { WorkspaceRuntimeSpec } from "#sandbox/workspace-types.js";
 
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 

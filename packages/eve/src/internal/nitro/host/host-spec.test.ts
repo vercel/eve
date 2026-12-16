@@ -1,15 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { resolveCompilerArtifactPaths } from "#compiler/artifacts.js";
-import type { HostBuildMetadata } from "#compiler/host-metadata.js";
+import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import { createHostSpec, type HostMode } from "#internal/nitro/host/host-spec.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/nitro/host/vercel-build-output-config.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
-import { defineChannel, WS } from "#public/definitions/channel.js";
-import { defineSandbox } from "#public/definitions/sandbox.js";
-import { defineDynamicSchedules } from "#public/schedules/subscription.js";
+import { defineChannel, WS } from "#definitions/authoring/channel.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
+import { defineDynamicSchedules } from "#schedules/subscription.js";
 import { HostSandbox } from "#sandbox/providers/host.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { VercelSandbox } from "#sandbox/providers/vercel.js";
@@ -278,6 +278,12 @@ describe("createHostSpec", () => {
     const plain = await compileAgent();
     expect(spec(plain, VERCEL).websocket).toBe(false);
     expect(spec(await compileAgent({ websocket: true }), VERCEL).websocket).toBe(true);
+  });
+
+  it("enables lazy workflow world installation only for Vercel builds", async () => {
+    const manifest = await compileAgent();
+    expect(spec(manifest, VERCEL).runtime.lazyWorkflowWorld).toBe(true);
+    expect(spec(manifest, PRODUCTION).runtime.lazyWorkflowWorld).toBe(false);
   });
 
   it("configures Vercel build output, including the queue-triggered flow function, only on Vercel", async () => {

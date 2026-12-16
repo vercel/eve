@@ -1,7 +1,6 @@
 import { decideAfterModel } from "#kernel/after-model.js";
 import { changeHistory } from "#harness/session-machine/history.js";
-import { coreAttachments } from "#execution/core-host.js";
-import type { ModelMessage, ToolSet, TypedToolCall, TypedToolError } from "ai";
+import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
 
 import type { StepResult } from "#harness/types.js";
 import { FINAL_OUTPUT_BESIDE_PENDING_CALLS } from "#harness/final-output.js";
@@ -16,34 +15,39 @@ import type { ModelResponse } from "#execution/model-port/call/run.js";
 import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
 import type { JsonValue } from "#shared/json.js";
 import {
+  renderFinalOutputWhileWorkingError,
+  workingTaskIds,
+} from "#execution/core/background-tasks.js";
+import {
   failTurnForEffect,
   hasQueuedTurnInput,
   type SessionStore,
   type StepRuntime,
-} from "#execution/step-session.js";
+} from "#execution/core/step-session.js";
 import { complete, fail } from "#harness/session-machine/transitions.js";
 import { type ToolResultPart, withResult } from "#harness/session-machine/suspended-steps.js";
 import { clearTurnClientContextState } from "#harness/turn-client-context.js";
 import {
   createToolResultMessagePartFromToolError,
   isToolResultError,
+  type ToolCallError,
 } from "#harness/action-result-helpers.js";
 import { parkBatch } from "#execution/hitl/intake.js";
 import {
   getInvalidToolCallInputError,
   isInvalidToolCall,
 } from "#execution/tool-port/tool-call-input-errors.js";
-import { runNextStage } from "#execution/harness-next.js";
+import { runNextStage } from "#execution/core/harness-next.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 
 const log = createLogger("harness.tool-loop");
 
 function getInvalidToolCallInputErrors(input: {
   readonly toolCalls: readonly TypedToolCall<ToolSet>[];
-}): readonly TypedToolError<ToolSet>[] {
-  const errors: TypedToolError<ToolSet>[] = [];
+}): readonly ToolCallError[] {
+  const errors: ToolCallError[] = [];
 
   for (const toolCall of input.toolCalls) {
     if (toolCall.toolName === REPLY_TOOL_NAME) {
@@ -91,8 +95,9 @@ export async function handleStepResult(
     profile: input.profile,
     providerExecutedOutcomeIds,
   });
-  const responseMessages = await coreAttachments().stageToolResultMedia(
+  const responseMessages = await runtime.hostPorts.attachments.stageToolResultMedia(
     normalizedProviderHistory.messages,
+    runtime.ctx,
   );
 
   store.setSession({
@@ -150,19 +155,17 @@ export async function handleStepResult(
 
   const finalOutput =
     store.session().outputSchema === undefined ? undefined : extractFinalOutput(result);
-  const workingTasks = runtime.hostPorts.backgroundTasks.workingTaskIds(store.session());
+  const workingTasks = workingTaskIds(store.session());
   const calledFinalOutput = finalOutput !== undefined;
   const endsTurn = await stepEndsTurn(result, responseMessages, input.endsTurnTools);
   const rejectOutput = calledFinalOutput && workingTasks.length > 0;
   const responseTail: readonly ModelMessage[] = rejectOutput
-    ? rejectFinalOutput(runtime, responseMessages, result, workingTasks)
+    ? rejectFinalOutput(responseMessages, result, workingTasks)
     : responseMessages;
   const hasOutputSchema = store.session().outputSchema !== undefined;
   const decision = decideAfterModel({
     calledFinalOutput,
     endsTurn,
-    finishReason: result.finishReason,
-    hasOutputSchema,
     hasQueuedTurnInput: hasQueuedTurnInput(store.view()),
     lastResponseRoleIsTool: responseTail.at(-1)?.role === "tool",
     outcomeEndsResponse: normalizedProviderHistory.outcomeEndsResponse,
@@ -181,7 +184,10 @@ export async function handleStepResult(
       return { settle: { ...(stepOutput !== null && !endsTurn && { text: stepOutput }) } };
     },
     lastStep: () => ({
+      deliveredFinalOutput: decision.kind === "settle_turn" && decision.deliverFinalOutput,
+      endedTurn: endsTurn,
       finishReason: result.finishReason,
+      hasOutputSchema,
       text: result.text ?? "",
       toolCalls: ((result.toolCalls ?? []) as TypedToolCall<ToolSet>[]).map((call) => ({
         input: call.input,
@@ -189,11 +195,10 @@ export async function handleStepResult(
       })),
     }),
     modelResult: result,
-    ...(decision.kind === "settle_turn" &&
-      decision.retry !== undefined && { modelRetry: decision.retry }),
     modelTextEmitted: !endsTurn && stepOutput !== null && stepOutput.length > 0,
     reason: "model",
     settle: (settled) => settleTurn(runtime, store, settled),
+    ...(input.snapshot !== undefined && { snapshot: input.snapshot }),
   });
 }
 
@@ -287,7 +292,6 @@ async function callEndsTurn(
 }
 
 function rejectFinalOutput(
-  runtime: StepRuntime,
   responseMessages: readonly ModelMessage[],
   result: HarnessStepResult,
   workingTasks: readonly string[],
@@ -297,7 +301,7 @@ function rejectFinalOutput(
   const rejection: ToolResultPart = {
     output: {
       type: "error-text",
-      value: runtime.hostPorts.backgroundTasks.renderFinalOutputWhileWorkingError(workingTasks),
+      value: renderFinalOutputWhileWorkingError(workingTasks),
     },
     toolCallId: call.toolCallId,
     toolName: REPLY_TOOL_NAME,

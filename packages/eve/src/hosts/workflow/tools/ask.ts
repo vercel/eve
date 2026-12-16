@@ -1,4 +1,5 @@
 import type { SessionAuth } from "#context/session-context.js";
+import { turnCapabilities } from "#context/session-schedule.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type { RunHost } from "#execution/run-host.js";
 import type {
@@ -137,7 +138,8 @@ export function ask(
       `ctx.ask(): \`initialOptionId\` ${JSON.stringify(initialOptionId)} must match one of the question's \`options\` ids.`,
     );
   }
-  if (context.agentContext.capabilities?.requestInput !== true) {
+  const { capabilities, schedule } = context.agentContext;
+  if (turnCapabilities(capabilities, schedule)?.requestInput !== true) {
     return Promise.resolve(UNAVAILABLE);
   }
   const signals = [ctx.abortSignal];

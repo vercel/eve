@@ -172,4 +172,112 @@ describe("normalizeToolModelOutput", () => {
       /Invalid discriminator value. Expected 'text' \| 'error-text' \| 'json' \| 'content' at "type"/u,
     );
   });
+
+  it("strips extra keys from top-level outputs, content parts, and file data", () => {
+    for (const [input, expected] of [
+      [
+        { type: "text", value: "ok", extra: 1 },
+        { type: "text", value: "ok" },
+      ],
+      [
+        { type: "error-text", value: "bad", extra: 1 },
+        { type: "error-text", value: "bad" },
+      ],
+      [
+        { type: "json", value: { a: 1 }, extra: 1 },
+        { type: "json", value: { a: 1 } },
+      ],
+      [
+        {
+          type: "content",
+          extra: 1,
+          value: [
+            { type: "text", text: "hi", extra: 2 },
+            {
+              type: "file",
+              data: { type: "data", data: "aGVsbG8=", extra: 3 },
+              mediaType: "image/png",
+              filename: "a.png",
+              extra: 4,
+            },
+            {
+              type: "file",
+              data: { type: "url", url: "https://example.com/a.pdf", extra: 5 },
+              mediaType: "application/pdf",
+              extra: 6,
+            },
+          ],
+        },
+        {
+          type: "content",
+          value: [
+            { type: "text", text: "hi" },
+            {
+              type: "file",
+              data: { type: "data", data: "aGVsbG8=" },
+              mediaType: "image/png",
+              filename: "a.png",
+            },
+            {
+              type: "file",
+              data: { type: "url", url: new URL("https://example.com/a.pdf") },
+              mediaType: "application/pdf",
+            },
+          ],
+        },
+      ],
+    ] as const) {
+      expect(normalize(input)).toEqual(expected);
+    }
+  });
+
+  it("requires a value property on json outputs and rejects non-JSON values", () => {
+    expect(() => normalize({ type: "json" })).toThrow();
+    expect(normalize({ type: "json", value: undefined })).toEqual({ type: "json", value: null });
+    expect(() => normalize({ type: "json", value: new Date("2026-01-02T03:04:05.000Z") })).toThrow(
+      /JSON-serializable/u,
+    );
+  });
+
+  it("rejects malformed shapes, sparse arrays, invalid file metadata, and raw binary bytes", () => {
+    const sparse: unknown[] = [];
+    sparse[1] = { type: "text", text: "after hole" };
+    const cases: readonly unknown[] = [
+      null,
+      [],
+      { type: "text", value: 42 },
+      { type: "content", value: "not-an-array" },
+      { type: "content", value: sparse },
+      {
+        type: "content",
+        value: [{ type: "file", data: { type: "data", data: "aGVsbG8=" }, mediaType: "" }],
+      },
+      {
+        type: "content",
+        value: [
+          {
+            type: "file",
+            data: { type: "data", data: "aGVsbG8=" },
+            mediaType: "image/png",
+            filename: 123,
+          },
+        ],
+      },
+    ];
+    for (const bad of cases) {
+      expect(() => normalize(bad)).toThrow();
+    }
+    expect(() =>
+      normalize({
+        type: "content",
+        value: [
+          {
+            type: "file",
+            data: { type: "data", data: new ArrayBuffer(4) },
+            mediaType: "image/png",
+          },
+        ],
+      }),
+    ).toThrow(/base64|raw bytes/u);
+  });
 });

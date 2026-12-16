@@ -7,7 +7,7 @@ export {
   defineDynamic,
   type DynamicModelResult,
   type ModelSelection,
-} from "#public/definitions/model.js";
+} from "#definitions/authoring/model.js";
 export type {
   DynamicKey,
   DynamicModelContext,

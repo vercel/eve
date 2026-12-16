@@ -2,20 +2,19 @@ import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
 import type { RunInput } from "#channel/types.js";
 import { SessionPredecessorKey } from "#context/keys.js";
-import { serializeContext } from "#context/serialize.js";
+import { serializeContext } from "#runtime/sessions/serialize-context.js";
 import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
-import { agentLimits } from "#execution/effective-agent-config.js";
+import { agentLimits } from "#execution/core/effective-agent-config.js";
 import { buildRunContext } from "#execution/runtime-context.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { initializeSessionInstrumentation } from "#instrumentation/runtime.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { loadCompiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import {
   assertDynamicSubagentConfigSelected,
   type DynamicSubagentAgentConfig,
-} from "#runtime/subagents/dynamic-agent-config.js";
+} from "#shared/dynamic-agent-config.js";
 import { validateToolStubTargets } from "#tool-stubs/validate-targets.js";
 
 export interface CompiledSessionRuntimeConfig {
@@ -68,7 +67,9 @@ export async function prepareInitialEntry(
   }
   const agent =
     config.agent ??
-    (await loadCompiledSessionAgent({
+    (await (
+      await import("#runtime/sessions/compiled-session-agent.js")
+    ).loadCompiledSessionAgent({
       compiledArtifactsSource: config.compiledArtifactsSource,
       nodeId: config.nodeId,
     }));

@@ -2,7 +2,7 @@
 import { transition } from "#harness/session-machine/commit.js";
 import { expect, it, vi } from "vitest";
 
-import { sandboxProvider } from "#context/providers/sandbox.js";
+import { sandboxProvider } from "#execution/session/step-scope/providers/sandbox.js";
 import { readDurableSession } from "#execution/durable-session-store.js";
 import { commitSessionStep } from "#execution/publish-session-events.js";
 import { readTurnState } from "#harness/session-machine/state.js";

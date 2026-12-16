@@ -8,9 +8,9 @@ import {
   ClientSessionStrandedError,
   createClientError,
 } from "#client/client-error.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { throwIfAborted } from "#client/abort-signal.js";
-import { isStreamDisconnectError, readNdjsonStream } from "#client/ndjson.js";
+import { cancelUnlockedStream, isStreamDisconnectError, readNdjsonStream } from "#client/ndjson.js";
 import { readMessageStreamVersion } from "#client/stream-version.js";
 import type { ClientRedirectPolicy, ReconnectOptions } from "#client/types.js";
 import { createClientUrl } from "#client/url.js";
@@ -154,12 +154,12 @@ export async function* followStreamLines(input: FollowStreamInput): AsyncGenerat
       if (startIndex < 0) startIndex = Math.max(0, tailIndex + 1 + startIndex);
     }
     try {
-      input.onOpen?.(connection.headers);
+      input.onOpen?.(connection.response.headers);
     } catch (error) {
       connection.close();
       throw error;
     }
-    if (noteProgress()) {
+    if (input.signal?.aborted || noteProgress()) {
       connection.close();
       return;
     }
@@ -168,13 +168,18 @@ export async function* followStreamLines(input: FollowStreamInput): AsyncGenerat
     let leaseEnded = false;
     let disconnected = false;
     try {
-      for await (const record of readNdjsonStream(connection.body, {
+      for await (const record of readNdjsonStream(connection.response.body!, {
         signal: input.signal,
         idleTimeoutMs: input.streamReadIdleTimeoutMs ?? DEFAULT_STREAM_READ_IDLE_TIMEOUT_MS,
       })) {
         switch (record.kind) {
           case "transport":
             switch (record.record.$eve) {
+              case "progress":
+                failures = 0;
+                reconnectDelayMs = RECONNECT_BACKOFF.baseDelayMs;
+                yield { line: record.record, position: startIndex - 1 };
+                break;
               case "position":
                 if (record.record.next > startIndex) startIndex = record.record.next;
                 input.onPosition?.(startIndex);
@@ -252,6 +257,7 @@ export async function* followStreamIterable(
     if (line === undefined) continue;
     const lineEvents = events.read(line, position);
     for (const [index, event] of lineEvents.entries()) {
+      if (input.signal?.aborted) return;
       yield { cursor: index === lineEvents.length - 1 ? position + 1 : position, event };
     }
   }
@@ -263,10 +269,33 @@ export interface PendingStream {
 }
 
 export interface OpenedStream {
-  readonly headers: Headers;
-  readonly body: ReadableStream<Uint8Array>;
+  readonly response: Response;
   close(): void;
   readonly tailIndex: number | undefined;
+}
+
+export function openedStreamFromResponse(response: Response, onClose?: () => void): OpenedStream {
+  if (!response.body) {
+    throw new ClientError(response.status, "Response body is null.", response.headers);
+  }
+  try {
+    readMessageStreamVersion(response.headers);
+  } catch (error) {
+    cancelUnlockedStream(response.body);
+    onClose?.();
+    throw error;
+  }
+  let closed = false;
+  return {
+    response,
+    close: () => {
+      if (closed) return;
+      closed = true;
+      cancelUnlockedStream(response.body);
+      onClose?.();
+    },
+    tailIndex: parseTailIndexHeader(response.headers),
+  };
 }
 
 export async function openStreamBody(
@@ -334,29 +363,14 @@ export async function openStreamBody(
       continue;
     }
 
+    if (input.signal?.aborted) {
+      cancelUnlockedStream(response.body);
+      connectionController.abort();
+      throwIfAborted(input.signal);
+    }
+
     if (response.ok) {
-      if (!response.body) {
-        throw new ClientError(response.status, "Response body is null.", response.headers);
-      }
-      try {
-        readMessageStreamVersion(response.headers);
-      } catch (error) {
-        response.body.cancel().catch(() => {});
-        connectionController.abort();
-        throw error;
-      }
-      let closed = false;
-      return {
-        headers: response.headers,
-        body: response.body,
-        close: () => {
-          if (closed) return;
-          closed = true;
-          response.body?.cancel().catch(() => {});
-          connectionController.abort();
-        },
-        tailIndex: parseTailIndexHeader(response.headers),
-      };
+      return openedStreamFromResponse(response, () => connectionController.abort());
     }
 
     lastStatus = response.status;

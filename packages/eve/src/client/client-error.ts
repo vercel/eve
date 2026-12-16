@@ -1,6 +1,6 @@
 import { EveError } from "#shared/eve-error.js";
 import { isObject } from "#shared/guards.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 
 /**
  * Codes eve's HTTP routes return. Custom auth and proxies can return others, and `http_error`

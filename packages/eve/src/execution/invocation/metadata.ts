@@ -1,12 +1,9 @@
-import { principalIdentity } from "#channel/principal-identity.js";
+import { principalIdentity } from "#shared/principal-identity.js";
 import type { ExternalInvocation, SessionAuthContext } from "#shared/session-types.js";
-import {
-  INVOCATION_OWNER_ATTRIBUTE,
-  INVOCATION_TOKEN_ATTRIBUTE,
-} from "#execution/invocation/attributes.js";
 import { sha256Hex } from "#shared/sha256.js";
 
-export { INVOCATION_OWNER_ATTRIBUTE, INVOCATION_TOKEN_ATTRIBUTE };
+export const INVOCATION_TOKEN_ATTRIBUTE = "$eve.invocation_token";
+export const INVOCATION_OWNER_ATTRIBUTE = "$eve.invocation_owner";
 
 export function invocationOwnerKey(auth: SessionAuthContext | null): string {
   const identity = auth === null ? ["anonymous"] : principalIdentity(auth);

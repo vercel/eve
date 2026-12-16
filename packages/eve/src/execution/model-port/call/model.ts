@@ -29,6 +29,18 @@ export function buildGatewayAttributionHeaders(
   return headers;
 }
 
+const MAX_GATEWAY_TAG_LENGTH = 64;
+
+export function gatewayAgentTag(
+  enabled: boolean | undefined,
+  headers: Record<string, string> | undefined,
+): string | undefined {
+  const title = headers?.["x-title"];
+  if (enabled !== true || !title) return undefined;
+  const tag = `agent:${title}`;
+  if (tag.length <= MAX_GATEWAY_TAG_LENGTH) return tag;
+}
+
 export function withGatewayTraceContext(
   model: LanguageModel,
   profile: ModelProfile,

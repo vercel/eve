@@ -1,4 +1,4 @@
-import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
+import { WORKSPACE_ROOT } from "#sandbox/workspace-types.js";
 
 export function buildDockerBaseSetupScript(): string {
   return [

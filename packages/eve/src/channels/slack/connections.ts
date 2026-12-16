@@ -6,13 +6,8 @@ import {
   SIGN_IN_CONNECT_ACTION_ID,
   type SignInCancelTarget,
 } from "#channels/slack/sign-in-cancel.js";
-import { displayProperName } from "#protocol/session-projection/display-name.js";
 
 export type { InteractionOutcome };
-
-export function formatConnectionDisplayName(connectionName: string): string {
-  return displayProperName(connectionName);
-}
 
 export function buildAuthRequiredPublicText(input: {
   readonly displayName: string;

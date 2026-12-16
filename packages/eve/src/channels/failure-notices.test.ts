@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { failureNotice } from "#channels/reply.js";
+import { failureNotice } from "#channel/reply.js";
 import { defaultEvents } from "#channels/slack/defaults.js";
 
 const keyRejected = {

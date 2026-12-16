@@ -3,7 +3,7 @@ import {
   createHook as workflowCreateHook,
   getWorkflowMetadata as workflowGetMetadata,
 } from "#compiled/@workflow/core/index.js";
-import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
+import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type { AuthorizationCallback } from "#shared/connection-types.js";
 import type { ToolContext } from "#tools/definition.js";

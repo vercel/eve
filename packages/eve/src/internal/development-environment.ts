@@ -11,12 +11,6 @@ import { readProviderSettingsSync } from "#shared/provider-settings.js";
 interface DevelopmentEnvironmentLoader {
   readonly environmentRoot: string;
   reload(): void;
-  stageReload(): DevelopmentEnvironmentReload;
-}
-
-export interface DevelopmentEnvironmentReload {
-  commit(): void;
-  rollback(): void;
 }
 
 const developmentEnvironmentLoaders = new Map<string, DevelopmentEnvironmentLoader>();
@@ -31,10 +25,6 @@ export async function loadDevelopmentEnvironmentFiles(appRoot: string): Promise<
   const resolvedAppRoot = resolve(appRoot);
   const environmentRoot = await findEveProjectRoot(resolvedAppRoot);
   getDevelopmentEnvironmentLoader(resolvedAppRoot, environmentRoot).reload();
-}
-
-export function stageDevelopmentEnvironmentFiles(appRoot: string): DevelopmentEnvironmentReload {
-  return getDevelopmentEnvironmentLoader(appRoot).stageReload();
 }
 
 export function readDevelopmentEnvironmentHostValues(
@@ -73,71 +63,30 @@ function createDevelopmentEnvironmentLoader(environmentRoot: string): Developmen
   const protectedKeys = new Set(Object.keys(process.env));
   const managedValues = new Map<string, string>();
 
-  const stageReload = (): DevelopmentEnvironmentReload => {
-    const previousManagedValues = new Map(managedValues);
-    const nextValues = readDevelopmentEnvironmentValues(environmentRoot);
-    const settings = readProviderSettingsSync(environmentRoot);
-    const affectedKeys = new Set([
-      ...managedValues.keys(),
-      ...nextValues.keys(),
-      MODEL_CONNECTION_ENV,
-      "EVE_MODEL_TEAM",
-      "EVE_MODEL_TEAM_NAME",
-      "EVE_MODEL_KEY_SOURCE",
-    ]);
-    const previousEnvironment = new Map(
-      [...affectedKeys].map((key) => [key, process.env[key]] as const),
-    );
-    let settled = false;
-    if (settings) process.env[MODEL_CONNECTION_ENV] = settings.selected;
-    else delete process.env[MODEL_CONNECTION_ENV];
-    const keySource = settings?.keySource;
-    if (keySource) process.env.EVE_MODEL_KEY_SOURCE = keySource;
-    else delete process.env.EVE_MODEL_KEY_SOURCE;
-    if (settings?.teamId && settings.teamName) {
-      process.env.EVE_MODEL_TEAM = settings.teamId;
-      process.env.EVE_MODEL_TEAM_NAME = settings.teamName;
-    } else {
-      delete process.env.EVE_MODEL_TEAM;
-      delete process.env.EVE_MODEL_TEAM_NAME;
-    }
-
-    applyDevelopmentEnvironmentValues({
-      managedValues,
-      nextValues,
-      protectedKeys,
-    });
-
-    return {
-      commit() {
-        settled = true;
-      },
-      rollback() {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        managedValues.clear();
-        for (const [key, value] of previousManagedValues) {
-          managedValues.set(key, value);
-        }
-        for (const [key, value] of previousEnvironment) {
-          if (value === undefined) {
-            delete process.env[key];
-          } else {
-            process.env[key] = value;
-          }
-        }
-      },
-    };
-  };
-
   return {
     environmentRoot,
     reload() {
-      stageReload().commit();
+      const nextValues = readDevelopmentEnvironmentValues(environmentRoot);
+      const settings = readProviderSettingsSync(environmentRoot);
+      if (settings) process.env[MODEL_CONNECTION_ENV] = settings.selected;
+      else delete process.env[MODEL_CONNECTION_ENV];
+      const keySource = settings?.keySource;
+      if (keySource) process.env.EVE_MODEL_KEY_SOURCE = keySource;
+      else delete process.env.EVE_MODEL_KEY_SOURCE;
+      if (settings?.teamId && settings.teamName) {
+        process.env.EVE_MODEL_TEAM = settings.teamId;
+        process.env.EVE_MODEL_TEAM_NAME = settings.teamName;
+      } else {
+        delete process.env.EVE_MODEL_TEAM;
+        delete process.env.EVE_MODEL_TEAM_NAME;
+      }
+
+      applyDevelopmentEnvironmentValues({
+        managedValues,
+        nextValues,
+        protectedKeys,
+      });
     },
-    stageReload,
   };
 }
 

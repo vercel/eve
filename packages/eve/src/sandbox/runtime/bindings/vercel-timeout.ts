@@ -1,5 +1,5 @@
 import type { VercelSandbox } from "#sandbox/runtime/bindings/vercel-sdk-types.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 
 const log = createLogger("execution.sandbox.vercel");
 

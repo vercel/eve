@@ -7,17 +7,17 @@ import type {
 } from "#shared/runtime-action-types.js";
 import { SKILL_ENTRY_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { skillTarget } from "#shared/action-request-name.js";
-import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import {
   findBlockingWorkflowToolRun,
   removeBlockingWorkflowToolRuns,
-} from "#execution/tools/workflow/runs.js";
+} from "#execution/core/workflow-tool-runs.js";
 import {
   normalizeToolModelOutput,
   toolModelOutputContext,
 } from "#execution/tool-port/tool-model-output.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import type { ContextAccessor } from "#context/key.js";
 import { startsTasks } from "#execution/tasks/tool-entry-point.js";
 import type { HarnessSession, HarnessToolLookup } from "#harness/types.js";
 type ToolResponsePart = Extract<ModelMessage, { role: "tool" }>["content"][number];
@@ -57,6 +57,7 @@ export function forgetFinishedRuns(
 export async function runtimeResultCalls(
   results: readonly RuntimeActionResult[],
   tools: HarnessToolLookup | undefined,
+  ctx: Pick<ContextAccessor, "get" | "set">,
   programCalls: ReadonlySet<string> = new Set(),
 ): Promise<{ readonly part: ToolResultPart; readonly result: RuntimeActionResult }[]> {
   const settled: { part: ToolResultPart; result: RuntimeActionResult }[] = [];
@@ -81,7 +82,7 @@ export async function runtimeResultCalls(
             result.toolName,
             programCalls.has(result.callId)
               ? toToolResultOutput(result)
-              : await projectToolResultOutput(result, tools?.get(result.toolName)),
+              : await projectToolResultOutput(result, tools?.get(result.toolName), ctx),
           ),
           result,
         });
@@ -162,32 +163,13 @@ export function createRuntimeActionRequestFromToolCall(input: {
   return definition?.workflowId === undefined ? action : markRuntimeWorkflowToolAction(action);
 }
 
-export function resolveToolCallInputObject(
-  value: unknown,
-  context: { readonly callId: string; readonly toolName: string },
-): JsonObject {
-  if (value === undefined || value === null) {
-    return {};
-  }
-
-  if (typeof value === "string" && value.trim() === "") {
-    return {};
-  }
-
-  try {
-    return parseJsonObject(typeof value === "string" ? JSON.parse(value) : value);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new TypeError(
-      `Failed to parse tool-call arguments for "${context.toolName}" (${context.callId}): ${detail}`,
-      { cause: error },
-    );
-  }
-}
+import { resolveToolCallInputObject } from "#shared/tool-call-input.js";
+export { resolveToolCallInputObject };
 
 async function projectToolResultOutput(
   result: Extract<RuntimeActionResult, { kind: "tool-result" }>,
   definition: HarnessToolDefinition | undefined,
+  ctx: Pick<ContextAccessor, "get" | "set">,
 ): Promise<ToolResultPart["output"]> {
   if (
     result.isError === true ||
@@ -199,7 +181,7 @@ async function projectToolResultOutput(
   return normalizeToolModelOutput({
     output: await definition.toModelOutput(
       result.output,
-      toolModelOutputContext(result.toolName, result.callId),
+      toolModelOutputContext(ctx, result.toolName, result.callId),
     ),
     toolCallId: result.callId,
     toolName: result.toolName,

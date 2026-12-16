@@ -1,4 +1,5 @@
-import { connectionToolName } from "#connections/ownership.js";
+import { connectionToolName } from "#shared/connection-ownership.js";
+import type { AlsContext } from "#context/container.js";
 import type { OfferedCatalogTools } from "#context/keys.js";
 import type { ToolEntry } from "#definitions/harness/stack.js";
 import type { Route, RouteMiss } from "./step-catalog.js";
@@ -18,6 +19,7 @@ import { createSearchTool, type SearchOutput } from "./search.js";
 import { subscriptionSources, subscriptionTools } from "./subscription-tools.js";
 import { entrySignature } from "./signatures.js";
 import { unknownSkillMessage } from "./skills.js";
+import type { Callable as CoreCallable } from "#shared/step-catalog.js";
 import type { Callable } from "./step-catalog.js";
 
 const CALL_TOOL_DESCRIPTION = `Call a tool that isn't in your tool list by its exact name from ${SEARCH_TOOL_NAME}, with \`input\` matching its signature.`;
@@ -32,7 +34,7 @@ import { callableByName, programEntry, unknownEntryMessage } from "./program-ent
 export { programEntry };
 
 export function programInputIssue(
-  callable: Callable,
+  callable: CoreCallable,
   entry: HarnessToolDefinition,
   message: string,
 ): string {
@@ -41,7 +43,11 @@ export function programInputIssue(
     : `${message}\nSignature: ${entrySignature(entry)}`;
 }
 
-export async function programSearch(callable: Callable, input: unknown): Promise<SearchOutput> {
+export async function programSearch(
+  callable: CoreCallable,
+  input: unknown,
+  ctx?: AlsContext,
+): Promise<SearchOutput> {
   const skills = [...callable.skills.values()].filter((skill) => skill.deferred);
   const tool = createSearchTool({
     connections: callable.connections,
@@ -57,7 +63,7 @@ export async function programSearch(callable: Callable, input: unknown): Promise
     skills,
     subscriptions: { channels: [], connections: [] },
   });
-  return (await tool.execute!(input ?? {}, undefined as never)) as SearchOutput;
+  return (await tool.execute!(input ?? {}, { ctx, messages: [], toolCallId: "" })) as SearchOutput;
 }
 
 export function catalogReach(callable: Callable): OfferedCatalogTools {

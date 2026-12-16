@@ -5,17 +5,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { captureTurnEvents } from "#testing/events.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { startTestSession } from "#testing/test-session-hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineTool } from "#tools/definition.js";
 
-import { defineDynamic } from "#public/definitions/model.js";
+import { defineDynamic } from "#definitions/authoring/model.js";
 
 import { auto } from "./auto.js";
 
@@ -115,7 +116,7 @@ async function runTwoTurns(): Promise<{ readonly log: string[]; readonly decisio
   });
   const continuationToken = "http:auto-routing";
   await runtime.run(async () => {
-    const run = await startTestSession("in-process", {
+    const run = await startInProcessTestSession({
       input: { message: "Alice needs a routine summary." },
       kind: "initial",
       ownerDeploymentId: "dpl_inline",
@@ -126,6 +127,7 @@ async function runTwoTurns(): Promise<{ readonly log: string[]; readonly decisio
       }),
     });
     const inbox = sessionInboxHookToken(continuationToken);
+    const events = captureTurnEvents(run);
     try {
       await until(log, "tool:lookup", 1);
       await resumeRoutedHook(inbox, {
@@ -135,17 +137,16 @@ async function runTwoTurns(): Promise<{ readonly log: string[]; readonly decisio
         payload: { message: "Actually, make it a difficult one." },
       });
       log.push("steered");
-      await until(log, "call:small", 2);
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await events.nextUntil((event) => event.type === "turn.settled");
       await resumeRoutedHook(inbox, {
         auth: ALICE,
         delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
         kind: "send",
         payload: { message: "Bob needs a difficult investigation." },
       });
-      await until(log, "call:large", 2);
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await events.nextUntil((event) => event.type === "turn.settled");
     } finally {
+      events.dispose();
       await run.cancel().catch(() => {});
     }
   });
@@ -208,7 +209,7 @@ describe("auto() as the agent's model", () => {
       },
     });
     await runtime.run(async () => {
-      const run = await startTestSession("in-process", {
+      const run = await startInProcessTestSession({
         input: { message: "Alice needs a routine summary." },
         kind: "initial",
         ownerDeploymentId: "dpl_inline",

@@ -181,9 +181,9 @@ describe("hosted graph substitutions", () => {
     const plugin = hostedGraph({});
 
     for (const specifier of [
-      "/repo/packages/eve/dist/src/sandbox/runtime/development-lazy-prewarm.js",
-      "/repo/packages/eve/src/sandbox/runtime/development-lazy-prewarm.ts?query",
-      "#sandbox/runtime/development-lazy-prewarm.js",
+      "/repo/packages/eve/dist/src/runtime/sandbox/development-lazy-prewarm.js",
+      "/repo/packages/eve/src/runtime/sandbox/development-lazy-prewarm.ts?query",
+      "#runtime/sandbox/development-lazy-prewarm.js",
     ]) {
       expect(await bundleImport(plugin, specifier), specifier).toContain(
         "async function ensureDevelopmentSandboxesPrepared() {}",

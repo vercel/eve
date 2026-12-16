@@ -5,20 +5,23 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { isLinuxDockerDaemonAvailableSync } from "#sandbox/runtime/bindings/local.js";
-import { ensureSandboxAccess, sandboxIdleTimeoutMs } from "#sandbox/runtime/ensure.js";
-import { createSandboxPrepareContext } from "#sandbox/runtime/prewarm.js";
+import { ensureSandboxAccess, sandboxIdleTimeoutMs } from "#runtime/sandbox/ensure.js";
+import { createSandboxPrepareContext } from "#runtime/sandbox/prewarm.js";
 import { createSandboxProviderFiles } from "#sandbox/runtime/provider-files.js";
 import { TOOL_SESSION_ID_PREFIX } from "#execution/tool-session/id.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
-import { defineSandbox } from "#public/definitions/sandbox.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/bundled-artifacts.js";
 import { writeSandboxPreparedArtifactsManifest } from "#runtime/sandbox/prepared-artifacts.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { DefaultSandbox, type DefaultSandboxSession } from "#sandbox/providers/default.js";
 import type { SandboxState } from "#sandbox/state.js";
-import { getSandboxEnvironmentRuntime, type SandboxSelector } from "#shared/sandbox-environment.js";
+import {
+  getSandboxEnvironmentRuntime,
+  type SandboxSelector,
+} from "#context/sandbox-environment.js";
 
 vi.mock("#sandbox/runtime/bindings/local.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#sandbox/runtime/bindings/local.js")>()),

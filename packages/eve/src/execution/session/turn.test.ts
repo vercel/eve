@@ -39,7 +39,7 @@ import {
   writeTaskTable,
   type TaskTable,
 } from "#execution/tasks/table.js";
-import { registerWorkflowToolRun } from "#execution/tools/workflow/runs.js";
+import { registerWorkflowToolRun } from "#execution/core/workflow-tool-runs.js";
 import { startTaskToolCallsStep } from "#hosts/workflow/session/task-tool-tracing-step.js";
 import { interruptWorkflowToolRun } from "#hosts/workflow/tools/interrupt.js";
 import { applyRunMessagesStep } from "#hosts/workflow/tools/apply-run-messages-step.js";
@@ -982,6 +982,16 @@ describe("SessionExecution checkpoints", () => {
   it.each([
     { capabilities: undefined, holds: false, serializedContext: {} },
     { capabilities: { requestInput: true }, holds: true, serializedContext: {} },
+    {
+      capabilities: { requestInput: true },
+      holds: true,
+      serializedContext: { "eve.scheduleId": "daily-summary" },
+    },
+    {
+      capabilities: { requestInput: true },
+      holds: false,
+      serializedContext: { "eve.scheduleId": "workflows", "eve.scheduleInstance": "daily-summary" },
+    },
     {
       capabilities: undefined,
       holds: true,

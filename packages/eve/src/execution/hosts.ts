@@ -3,10 +3,10 @@ import {
   logicalSessionToken,
   sessionInboxHookToken,
   type SessionInboxAddress,
-} from "#execution/session-inbox/address.js";
+} from "#shared/session-inbox-address.js";
 import type { CreateRuntime } from "#execution/node-step.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
-import type { SessionLineStore } from "#execution/session-line-store.js";
+import type { SessionLineStore } from "#shared/session-line-store.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
 import { eveGlobal } from "#shared/eve-global.js";

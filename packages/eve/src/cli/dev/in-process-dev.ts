@@ -21,7 +21,7 @@ import type { LocalRuntime } from "#hosts/local/runtime.js";
 import type { createInProcessSubscriptionOwners } from "#hosts/local/subscriptions.js";
 import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
 import { findEveProjectRoot } from "#internal/eve-project-root.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
 import { readEnvironmentPort } from "#internal/nitro/host/start-production-server.js";
 import type {
@@ -544,12 +544,12 @@ export function createInProcessDevelopmentServer(
                 : await (
                     await bootSubscriptionsPromise
                   ).owners.deliver(bindingId, from, occurrence, source),
-            emit: async (channelName, key, occurrence, source) =>
+            emit: async (channelName, keys, occurrence, source) =>
               bootSubscriptionsPromise === undefined
                 ? false
                 : await (
                     await bootSubscriptionsPromise
-                  ).owners.emit(channelName, key, occurrence, source),
+                  ).owners.emit(channelName, keys, occurrence, source),
             find: async (bindingId) =>
               bootSubscriptionsPromise === undefined
                 ? undefined
@@ -625,7 +625,7 @@ export function createInProcessDevelopmentServer(
             ] = await Promise.all([
               import("#compiled/@vercel/queue/index.js"),
               import("#internal/nitro/routes/schedule-collection-consumer.js"),
-              import("#internal/schedules/consumer-route.js"),
+              import("#schedules/internal/consumer-route.js"),
               import("#runtime/types.js"),
             ]);
             assertOpen();
@@ -835,5 +835,5 @@ async function loadInProcessInstrumentation(
       await registerInstrumentationProvider({ agentName, slot, value: mod.default });
     }
   }
-  finalizeInstrumentationProviders({ serviceName: agentName });
+  await finalizeInstrumentationProviders({ serviceName: agentName });
 }

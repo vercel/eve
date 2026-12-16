@@ -22,11 +22,23 @@ Injects each pinned safety bug from scripts/safety-mutations.d into its module
 in memory, runs the unit test that guards the invariant, and fails unless that
 test fails. The worktree is never modified.
 
-  --dry-run        validate the catalog only; run no tests
-  --only <id>      run one mutation, named by its id or a unique prefix of it
-  --no-baseline    skip proving the targeted tests pass without the mutation
-  --verbose        print the first failure each mutation produced
+  --dry-run            validate the catalog only; run no tests
+  --only <id>          run one mutation, named by its id or a unique prefix of it
+  --concurrency <n>    run up to n mutations concurrently (default: min(6, CPUs))
+  --no-baseline        skip proving the targeted tests pass without the mutation
+  --verbose            print the first failure each mutation produced
 `;
+
+export function defaultConcurrency(parallelism = os.availableParallelism()) {
+  return Math.max(1, Math.min(6, parallelism));
+}
+
+export function parseConcurrency(value) {
+  if (!/^[1-9]\d*$/.test(value ?? "")) {
+    throw new Error(`--concurrency must be a positive integer; got "${value ?? ""}".`);
+  }
+  return Number(value);
+}
 
 function count(haystack, needle) {
   return needle === "" ? 0 : haystack.split(needle).length - 1;
@@ -213,10 +225,12 @@ function firstLine(text) {
   return stripVTControlCharacters(text).split("\n", 1)[0].trim();
 }
 
-function runVitest(scratch, label, tests, pattern, mutation) {
+function runVitest(scratch, label, tests, pattern, mutation, extraArgs = [], cacheDir = undefined) {
   const outputFile = path.join(scratch, `${label}.json`);
   const env = { ...process.env };
   delete env.EVE_SAFETY_MUTATION;
+  delete env.EVE_SAFETY_MUTATION_CACHE_DIR;
+  if (cacheDir !== undefined) env.EVE_SAFETY_MUTATION_CACHE_DIR = cacheDir;
   if (mutation !== undefined) env.EVE_SAFETY_MUTATION = JSON.stringify(mutation);
   const started = performance.now();
   return new Promise((resolve, reject) => {
@@ -227,6 +241,7 @@ function runVitest(scratch, label, tests, pattern, mutation) {
         "run",
         "--config",
         CONFIG,
+        ...extraArgs,
         ...tests,
         "-t",
         pattern,
@@ -261,13 +276,15 @@ function runVitest(scratch, label, tests, pattern, mutation) {
   });
 }
 
-async function runBaseline(scratch, specs) {
+async function runBaseline(scratch, specs, cacheDir) {
   const run = await runVitest(
     scratch,
     "baseline",
     [...new Set(specs.map((spec) => spec.test))],
     specs.map((spec) => `(?:${spec.filter})`).join("|"),
     undefined,
+    [],
+    cacheDir,
   );
   const passing = new Map();
   for (const spec of specs) {
@@ -296,18 +313,27 @@ async function runBaseline(scratch, specs) {
   return { durationMs: run.durationMs, passing };
 }
 
-async function runMutation(scratch, spec, baseline) {
+async function runMutation(scratch, spec, baseline, cacheDir) {
   if (baseline?.reason !== undefined) {
     return { durationMs: 0, reason: baseline.reason, result: "error" };
   }
   const marker = path.join(scratch, `${spec.id}.applied`);
-  const run = await runVitest(scratch, spec.id, [spec.test], spec.filter, {
-    file: spec.file,
-    find: spec.find,
-    id: spec.id,
-    marker,
-    replace: spec.replace,
-  });
+  const run = await runVitest(
+    scratch,
+    spec.id,
+    [spec.test],
+    spec.filter,
+    {
+      file: spec.file,
+      find: spec.find,
+      id: spec.id,
+      marker,
+      replace: spec.replace,
+      test: spec.test,
+    },
+    ["--maxWorkers=1"],
+    cacheDir,
+  );
   return {
     durationMs: run.durationMs,
     ...classifyMutationRun({ ...run, applied: fs.existsSync(marker) }, baseline?.names),
@@ -337,13 +363,23 @@ function tableOf(specs) {
 }
 
 function parseArgs(argv) {
-  const options = { baseline: true, dryRun: false, only: undefined, verbose: false };
+  const options = {
+    baseline: true,
+    concurrency: defaultConcurrency(),
+    dryRun: false,
+    only: undefined,
+    verbose: false,
+  };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--no-baseline") options.baseline = false;
     else if (arg === "--verbose") options.verbose = true;
-    else if (arg === "--only") {
+    else if (arg === "--concurrency") {
+      options.concurrency = parseConcurrency(argv[(index += 1)]);
+    } else if (arg.startsWith("--concurrency=")) {
+      options.concurrency = parseConcurrency(arg.slice("--concurrency=".length));
+    } else if (arg === "--only") {
       options.only = argv[(index += 1)];
       if (options.only === undefined) throw new Error("--only needs a mutation id or id prefix.");
     } else if (arg.startsWith("--only=")) options.only = arg.slice("--only=".length);
@@ -351,6 +387,21 @@ function parseArgs(argv) {
     else throw new Error(`Unknown argument "${arg}".\n\n${USAGE}`);
   }
   return options;
+}
+
+export async function runWithConcurrency(items, concurrency, worker) {
+  const results = Array.from({ length: items.length });
+  let nextIndex = 0;
+  const runWorker = async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      results[index] = await worker(items[index], index);
+    }
+  };
+  const workers = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(Array.from({ length: workers }, runWorker));
+  return results;
 }
 
 async function main(argv) {
@@ -384,9 +435,10 @@ async function main(argv) {
   process.once("SIGTERM", () => process.exit(143));
 
   const started = performance.now();
+  const cacheDir = options.baseline ? path.join(scratch, "vitest-cache") : undefined;
   let baseline;
   if (options.baseline) {
-    baseline = await runBaseline(scratch, specs);
+    baseline = await runBaseline(scratch, specs, cacheDir);
     const proven = specs.filter((spec) => baseline.passing.get(spec.id).names !== undefined);
     console.log(
       `baseline: the targeted tests of ${proven.length} / ${specs.length} mutations pass unmutated (${seconds(baseline.durationMs)})`,
@@ -395,12 +447,11 @@ async function main(argv) {
 
   console.log("");
   const printRow = tableOf(specs);
-  const outcomes = [];
-  for (const spec of specs) {
-    const outcome = await runMutation(scratch, spec, baseline?.passing.get(spec.id));
-    outcomes.push({ outcome, spec });
+  const outcomes = await runWithConcurrency(specs, options.concurrency, async (spec) => {
+    const outcome = await runMutation(scratch, spec, baseline?.passing.get(spec.id), cacheDir);
     printRow(spec, outcome);
-  }
+    return { outcome, spec };
+  });
   const explained = outcomes.filter(
     ({ outcome }) => outcome.result !== "caught" || options.verbose,
   );

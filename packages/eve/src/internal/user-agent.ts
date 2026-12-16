@@ -1,4 +1,4 @@
-import { resolvedCoreHost } from "#execution/core-host.js";
+import { resolvedCoreHost } from "#context/core-host.js";
 
 export function buildPackageUserAgent(): string {
   return resolvedCoreHost().telemetry.packageUserAgent();

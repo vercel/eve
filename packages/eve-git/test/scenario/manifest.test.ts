@@ -25,7 +25,11 @@ before(async () => {
   root = await mkdtemp(join(tmpdir(), "eve-git-manifest-"));
   extensionRoot = join(root, "extension-package");
   await mkdir(extensionRoot);
-  for (const path of ["package.json", "tsconfig.json", "extension"]) {
+  await cp(
+    join(packageRoot, "..", "tsconfig.extension.json"),
+    join(root, "tsconfig.extension.json"),
+  );
+  for (const path of ["package.json", "tsconfig.json", "raw-assets.d.ts", "extension"]) {
     await cp(join(packageRoot, path), join(extensionRoot, path), { recursive: true });
   }
   await symlink(join(packageRoot, "node_modules"), join(extensionRoot, "node_modules"), "dir");

@@ -31,11 +31,11 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-vi.mock("#runtime/schedules/register.js", () => ({
+vi.mock("#schedules/runtime/register.js", () => ({
   createScheduleRegistrations: mocks.createScheduleRegistrations,
 }));
 
-vi.mock("#runtime/schedules/resolve-schedule.js", () => ({
+vi.mock("#schedules/runtime/resolve-schedule.js", () => ({
   loadResolvedCompiledSchedules: mocks.loadResolvedCompiledSchedules,
 }));
 

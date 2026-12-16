@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { loadDevelopmentEnvironmentFiles } from "#internal/development-environment.js";
 import type { ProductionServerHandle } from "#internal/nitro/host/types.js";
-import { EVE_SCHEDULES_DISABLED_ENV } from "#internal/schedules/disabled.js";
+import { EVE_SCHEDULES_DISABLED_ENV } from "#schedules/internal/disabled.js";
 import {
   BuiltServerPortInUseError,
   readBuiltServerStartFailure,

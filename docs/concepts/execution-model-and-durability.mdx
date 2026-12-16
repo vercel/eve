@@ -38,13 +38,13 @@ If the target deployment rejects the session, the previous deployment keeps it. 
 | `session handoff refused` | The target deployment, when it can't read the checkpoint | The checkpoint version and reason |
 | `session handoff failed`  | The previous deployment                                  | The target deployment and reason  |
 
-eve doesn't move live work between deployments. A session stays on its current deployment while it has a running turn, pending human input or authorization, queued messages, or active tasks and subagents. After that work finishes, the next delivery can move the idle session.
+eve doesn't move live work between deployments. A session stays on its current deployment while it has a running turn, pending human input or authorization, queued messages, or working tasks and subagents. After that work finishes, the next delivery or prewarm can move the idle session. Moving to a new deployment ends idle resumable tasks—subagents, built-in `agent` copies, and `serve` workflow tools—on the previous deployment (`task.ended` with `reason: "deployment-handoff"`), so the model starts fresh ones on the new deployment instead of calling runs on the old build.
 
 ### Compaction handoff
 
 After [compaction](./default-harness#compaction) rewrites the history, eve moves the session to a fresh workflow run on its current deployment. This keeps the run history of a long session bounded. It applies to automatic compaction and to compaction a client or channel requested.
 
-The move happens once the turn ends and nothing is waiting: no queued messages, running tasks or subagents, or pending human input. If work is pending, eve tries again after a later turn ends. The new run continues with the compacted history and saved state. A message that arrives during the move is accepted right away and runs once, on the new run.
+The move happens once the turn ends and nothing is waiting: no queued messages, working tasks or subagents, or pending human input. Idle resumable tasks stay running across a compaction handoff because the session stays on the same deployment. If work is pending, eve tries again after a later turn ends. The new run continues with the compacted history and saved state. A message that arrives during the move is accepted right away and runs once, on the new run.
 
 The session keeps its ID, event stream, and channel addresses. Its [`sessionTimeoutMs`](../agent-config#runtime-limits) idle window still counts from the turn that compacted. If the new run can't take over the session, the current run keeps it, logs a `session handoff failed` warning, and tries again later.
 

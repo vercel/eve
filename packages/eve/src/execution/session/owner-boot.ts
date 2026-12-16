@@ -14,7 +14,7 @@ import { isHookConflictError } from "#hosts/workflow/runtime/hook-ownership.js";
 import {
   SESSION_INBOX_CONTEXT_KEY,
   sessionCommandHookToken,
-} from "#execution/session-inbox/address.js";
+} from "#shared/session-inbox-address.js";
 import {
   createSessionInbox,
   type InboxHook,
@@ -27,8 +27,8 @@ import { DEFAULT_SESSION_TIMEOUT_MS } from "#execution/session/timeout.js";
 import type { SessionTimeoutControl, SessionTimeouts } from "#execution/session/timeout.js";
 import { createTurnControl, type TurnControl } from "#execution/session/turn-control.js";
 import { SESSION_CALLBACK_CONTEXT_KEY_NAME } from "#context/key-names.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
-import { attachInputText, readInputText } from "#internal/input-text.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
+import { attachInputText, readInputText } from "#shared/input-text.js";
 import { resolveLocalInitialTurnCaller } from "#subagents/initial-caller.js";
 import { resolveInitialTurnCallerStep } from "#hosts/workflow/subagents/parent-notification.js";
 

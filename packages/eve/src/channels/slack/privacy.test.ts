@@ -2,10 +2,15 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   createSlackConversationKindReader,
-  isPrivateSlackConversation,
   readSlackConversationKind,
   readSlackConversationPrivacy,
 } from "#channels/slack/privacy.js";
+
+async function isPrivateSlackConversation(
+  input: Parameters<typeof readSlackConversationKind>[0],
+): Promise<boolean> {
+  return (await readSlackConversationKind(input)).isPrivate;
+}
 
 describe("Slack conversation privacy", () => {
   it("reads explicit conversation types without an API lookup", async () => {

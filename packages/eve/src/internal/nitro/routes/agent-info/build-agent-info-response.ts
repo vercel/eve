@@ -1,12 +1,12 @@
 import type { AgentInfoResult, AgentInfoSource } from "#client/agent-info-schema.js";
-import type { HostBuildMetadata, HostNodeMetadata } from "#compiler/host-metadata.js";
+import type { HostBuildMetadata, HostNodeMetadata } from "#shared/host-metadata.js";
 import type { AgentSourceOwner, CompiledModuleBinding } from "#compiler/source-graph.js";
 import type { AgentInfoData } from "#internal/nitro/routes/agent-info/load-agent-info-data.js";
 import {
   type GatewayCredentialPresence,
   resolveModelEndpointStatus,
 } from "#internal/resolve-model-endpoint-status.js";
-import type { ChatGptAuthState } from "#public/models/openai/chatgpt/token-broker.js";
+import type { ChatGptAuthState } from "#models/openai/chatgpt/token-broker.js";
 import type { ResolvedRuntimeAgentNode } from "#runtime/graph.js";
 import { declared } from "#runtime/types.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";

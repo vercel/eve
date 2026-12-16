@@ -3,7 +3,7 @@ import { mintClearance } from "#harness/clearance.js";
 import { describe, expect, it } from "vitest";
 
 import { SessionKey, ToolStubsKey } from "#context/keys.js";
-import { ToolStubPlaybackKey } from "#context/providers/tool-stubs-key.js";
+import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
 import { toolStubPlayback } from "#execution/tool-stub-host.js";
 import { createInProcessToolStubs } from "#hosts/local/tool-stubs.js";
 import { invokeTool, isRunnableTool } from "#harness/tools.js";
@@ -88,7 +88,7 @@ describe("tool stubs through eve__tool", () => {
             if (resolved === undefined || !isRunnableTool(resolved.definition)) {
               throw new Error(`eve__tool ${JSON.stringify(input)} reached no runnable entry.`);
             }
-            const options = { messages: [], toolCallId };
+            const options = { ctx, messages: [], toolCallId };
             return await settle(
               invokeTool(
                 resolved.definition,

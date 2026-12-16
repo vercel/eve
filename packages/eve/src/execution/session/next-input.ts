@@ -3,6 +3,7 @@ import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js"
 import { pendingContinuation, pendingSessionEnd } from "#definitions/continuation.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 import type { ControlSettlement } from "#harness/facts.js";
+import type { DataEmittedData } from "#protocol/session-events/families/data.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import { ingestDelivery } from "#execution/session/ingest-delivery.js";
@@ -33,6 +34,7 @@ export async function nextTurnDelivery(input: {
   readonly cursor: SessionStateCursor;
   readonly hasWorkingTasks: () => boolean;
   readonly queue: SessionInputQueue;
+  readonly emitData?: (data: DataEmittedData) => Promise<void>;
   readonly ignore: (settlement: ControlSettlement) => Promise<void>;
   readonly whileWaiting?: () => Promise<void>;
 }): Promise<NextTurnInstruction> {

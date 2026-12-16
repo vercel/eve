@@ -1,6 +1,6 @@
 import { createSign } from "node:crypto";
 
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { isObject } from "#shared/guards.js";
 import type { GitHubWebhookVerifier } from "#channels/github/verify.js";
 

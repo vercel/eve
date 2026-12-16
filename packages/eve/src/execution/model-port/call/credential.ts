@@ -3,22 +3,17 @@ import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
 import { type LanguageModel, wrapLanguageModel } from "ai";
 
 import { isDefinedModel, type ModelDefinition, modelSignInName } from "#models/definition.js";
-import type { RuntimeModel } from "#runtime/agent/resolve-model.js";
+import type { CredentialedModel } from "#context/core-host.js";
 import {
   createAuthorizationExecution,
   evictScopedToken,
   isScopedAuthorizationRequiredError,
   type ScopedAuthorization,
-} from "#runtime/connections/scoped-authorization.js";
+} from "#connections/runtime/scoped-authorization.js";
 import type { TokenResult } from "#shared/connection-types.js";
 import { isRuntimeLanguageModel } from "#internal/runtime-model.js";
+import type { RuntimeModel } from "#shared/agent-definition.js";
 import { ModelCredentialFailure, type ModelCredentialFailureCode } from "./errors.js";
-
-export interface CredentialedModel {
-  readonly model: LanguageModel;
-  readonly renew?: (rejection: unknown) => Promise<void>;
-  readonly scoped?: ScopedAuthorization;
-}
 
 export async function credentialedModel(model: RuntimeModel): Promise<CredentialedModel> {
   if (!isDefinedModel(model)) return { model };

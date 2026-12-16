@@ -1,5 +1,5 @@
 import type { WorkflowToolRunControlMessage } from "#execution/tools/workflow/messages.js";
-import type { WorkflowToolRunAddress } from "#hosts/workflow/tools/types.js";
+import type { WorkflowToolRunAddress } from "#execution/tools/workflow/types.js";
 import { isRunTargetGone } from "#shared/run-errors.js";
 import { pollUntil } from "#shared/poll-until.js";
 import { resumeRoutedHook, routedRunEnded } from "#execution/hosts.js";

@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { packageInstallResult } from "#testing/package-process.js";
+import { packageInstallResult } from "#testing/process-cli/package-process.js";
 import { detectPackageManager } from "#setup/package-manager.js";
 import {
   scaffoldExtensionProject,

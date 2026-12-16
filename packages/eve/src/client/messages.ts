@@ -13,7 +13,12 @@ import type {
   SessionPreviews,
   SessionView,
 } from "#protocol/session-projection/tables.js";
-import { callPlace, partPlace, runPlace } from "#protocol/session-projection/ui-selectors.js";
+import {
+  callPlace,
+  partPlace,
+  runPlace,
+  turnStepAt,
+} from "#protocol/session-projection/ui-selectors.js";
 import { displayTitle } from "#protocol/session-projection/display-name.js";
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -50,23 +55,37 @@ export function assistantMessages(
     else entries.push(entry);
   };
 
+  const placeInteraction = (interaction: Interaction) => {
+    const row = view.interactions[interaction.interactionId];
+    if (row === undefined || !shows(interaction.turnId)) return;
+    place(interaction.turnId, {
+      at: row.introducedAt,
+      part: { ...interaction, type: "interaction" },
+      rank: 2,
+    });
+  };
+
   const onCall = new Map<string, Interaction>();
   for (const interaction of Object.values(interactions)) {
     const row = view.interactions[interaction.interactionId];
     const callId = row !== undefined && "callId" in row.subject ? row.subject.callId : undefined;
+    const call = callId === undefined ? undefined : view.calls[callId];
     const kind = interaction.request.kind;
     if (
       callId !== undefined &&
-      view.calls[callId] !== undefined &&
+      call !== undefined &&
       (kind === "approval" || kind === "question")
     ) {
+      const previous = onCall.get(callId);
+      if (
+        call.capability.kind === "agent" &&
+        previous !== undefined &&
+        view.interactions[previous.interactionId]?.origin !== undefined
+      )
+        placeInteraction(previous);
       onCall.set(callId, interaction);
-    } else if (row !== undefined && shows(interaction.turnId)) {
-      place(interaction.turnId, {
-        at: row.introducedAt,
-        part: { ...interaction, type: "interaction" },
-        rank: 2,
-      });
+    } else {
+      placeInteraction(interaction);
     }
   }
 
@@ -84,6 +103,22 @@ export function assistantMessages(
       at: row.introducedAt,
       part: { id: row.partId, state: "done", stepIndex: at.stepIndex, text: row.value, type },
       rank: 0,
+    });
+  }
+
+  for (const row of view.data ?? []) {
+    if (!shows(row.turnId)) continue;
+    if (abandonedRun(row.runId)) continue;
+    place(row.turnId, {
+      at: row.introducedAt,
+      part: {
+        ...(row.id !== undefined && { id: row.id }),
+        kind: row.kind,
+        stepIndex: turnStepAt(view, row.turnId, row.introducedAt),
+        type: "data",
+        value: row.value,
+      },
+      rank: 1,
     });
   }
 

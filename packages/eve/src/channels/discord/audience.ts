@@ -1,5 +1,5 @@
 import type { ChannelAudience } from "#shared/channel-audience.js";
-import type { ConversationSpace } from "#shared/conversation-context.js";
+import type { ConversationSpace } from "#context/conversation-context.js";
 import type { DiscordChannelState } from "#channels/discord/discordChannel.js";
 import type { DiscordInstrumentationMetadata } from "#channels/discord/index.js";
 

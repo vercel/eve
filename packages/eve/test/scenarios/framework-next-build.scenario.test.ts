@@ -3,10 +3,10 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import type { ScenarioAppDescriptor } from "../../src/testing/scenario-app.js";
-import { createNextEveProxyDescriptor } from "../../src/testing/scenario-apps/next-eve-proxy.js";
-import { useScenarioApp } from "../../src/testing/scenario-app.js";
-import { runPnpmCommand } from "../../src/testing/run-pnpm-command.js";
+import type { ScenarioAppDescriptor } from "#testing/scenario-app.js";
+import { createNextEveProxyDescriptor } from "#testing/scenario-apps/next-eve-proxy.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 
 const VERCEL_GENERATED_SERVICES_VERSION = "65.14.0";
 const VERCEL_PNPM_10_PROJECT_CREATED_AT = Date.UTC(2026, 6, 13);
@@ -20,7 +20,7 @@ const NEXT_EVE_MIDDLEWARE_DESCRIPTOR = {
   ...NEXT_EVE_PROXY_DESCRIPTOR,
   files: {
     ...NEXT_EVE_PROXY_DESCRIPTOR.files,
-    "next.config.mjs": `import { withEve } from "eve/next";\n\nexport default withEve({}, { eveBuildCommand: "pnpm exec eve build --skip-sandbox-prewarm" });\n`,
+    "next.config.mjs": `import { withEve } from "eve/next";\n\nexport default withEve({ experimental: { turbopackDetectGlobalVirtualStore: true } }, { eveBuildCommand: "pnpm exec eve build --skip-sandbox-prewarm" });\n`,
     ".vercel/project.json": `${JSON.stringify(
       {
         orgId: "team_eve_scenario",
@@ -86,7 +86,11 @@ Triage the support queue.
 `,
     "next.config.mjs": `import { withEve } from "eve/next";
 
-export default withEve({}, {
+export default withEve({
+  experimental: {
+    turbopackDetectGlobalVirtualStore: true,
+  },
+}, {
   eveBuildCommand: "pnpm exec eve build --skip-sandbox-prewarm",
   agents: {
     billing: "./agents/billing",

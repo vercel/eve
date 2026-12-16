@@ -6,7 +6,7 @@ import {
   type AgentInfoResult,
   type Client,
 } from "#client/index.js";
-import { createTestAgentInfoResult } from "#testing/agent-info-fixture.js";
+import { createTestAgentInfoResult } from "#testing/channel-fixtures/agent-info-fixture.js";
 
 import { probeAgentInfo } from "./agent-info-probe.js";
 

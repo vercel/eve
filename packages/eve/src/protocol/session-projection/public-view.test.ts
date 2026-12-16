@@ -67,6 +67,23 @@ it("keeps snapshots opaque and immutable through later folds and consumer mutati
   expect(events.calls(ended, { turnId: "turn_0" })).toHaveLength(1);
 });
 
+it("exposes the model that served a run next to the model it requested", () => {
+  const view = events.foldEvents(
+    events.emptySessionView(),
+    stampTestEvents([
+      ...opening.slice(0, 3),
+      { type: "model.started", data: { runId: "r", modelId: "openai/gpt-6.3-astra", attempt: 0 } },
+      {
+        type: "model.settled",
+        data: { runId: "r", outcome: "completed", responseModelId: "openai/gpt-6.2-sol" },
+      },
+    ]),
+  );
+  expect(events.runs(view, { turnId: "turn_0" })).toMatchObject([
+    { modelId: "openai/gpt-6.3-astra", responseModelId: "openai/gpt-6.2-sol", status: "settled" },
+  ]);
+});
+
 it("publishes complete commits and retains partial lines across replay overlap", () => {
   const [first, last] = stampTestEvents(opening.slice(0, 2));
   const line = { ...first!, meta: { ...first!.meta, endOfLine: false } };
@@ -176,4 +193,25 @@ it.each([
     ] as SessionEvent[]),
   );
   expect(events.activity(view)).toMatchObject(activity);
+});
+
+it("preserves a call row whose id is __proto__ in snapshot tables", () => {
+  const view = events.foldEvents(
+    events.emptySessionView(),
+    stampTestEvents([
+      ...opening.slice(0, 3),
+      {
+        type: "call.requested",
+        data: {
+          callId: "__proto__",
+          owner: { runId: "r" },
+          capability: { kind: "tool", name: "lookup" },
+          input: {},
+        },
+      },
+      { type: "call.started", data: { callId: "__proto__" } },
+    ] as SessionEvent[]),
+  );
+  expect(events.call(view, "__proto__")).toMatchObject({ callId: "__proto__", name: "lookup" });
+  expect(events.calls(view).map((c) => c.callId)).toContain("__proto__");
 });

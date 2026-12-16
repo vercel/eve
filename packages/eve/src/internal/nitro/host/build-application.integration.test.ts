@@ -9,8 +9,8 @@ import { BUILD_DEPLOYMENT_ID_PLACEHOLDER } from "./build-deployment-id.js";
 import {
   APPLICATION_BUILD_PROFILE_SCHEMA_VERSION,
   type ApplicationBuildProfile,
-} from "#internal/application/build-profile.js";
-import type { ApplicationBuildWorkspace } from "#internal/application/build-workspace.js";
+} from "#internal/nitro/host/build-profile.js";
+import type { ApplicationBuildWorkspace } from "#internal/nitro/host/build-workspace.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import type { HostSpec } from "./host-spec.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
@@ -129,11 +129,11 @@ vi.mock("./vercel-build-prewarm.js", () => ({
   runVercelBuildPrewarm: runVercelBuildPrewarmMock,
 }));
 
-vi.mock("#sandbox/runtime/prewarm.js", () => ({
+vi.mock("#runtime/sandbox/prewarm.js", () => ({
   prewarmAppSandboxes: prewarmAppSandboxesMock,
 }));
 
-const createScratchDirectory = useTemporaryDirectories();
+const createScratchDirectory = useTemporaryDirectories({ scope: "file" });
 const DEPLOYABLE_BUILD_OPTIONS = { skipSandboxPrewarm: false } as const;
 
 async function createPreparedHost(appRoot: string): Promise<PreparedApplicationHost> {
@@ -842,7 +842,7 @@ describe("buildApplication", () => {
     vi.stubEnv("VERCEL", "1");
     const appRoot = await createScratchDirectory("eve-build-application-unreachable-route-");
     const agentRoot = join(appRoot, "agent");
-    const { defineChannel, POST } = await import("#public/definitions/channel.js");
+    const { defineChannel, POST } = await import("#definitions/authoring/channel.js");
     const { eveChannel } = await import("#eve-channel/index.js");
     const { none } = await import("#channels/auth.js");
     const { graph, hostMetadata } = await compileFromMemory({

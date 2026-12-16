@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type AnySetupBox, RetryableSetupError, runHeadless, runInteractive } from "./runner.js";
+import { type AnySetupBox, runHeadless, runInteractive } from "./runner.js";
 import { WizardCancelledError, type OutputSink, type SetupBox } from "./step.js";
 
 interface TestState {
@@ -79,26 +79,7 @@ describe("runInteractive", () => {
     expect(apply).not.toHaveBeenCalled();
   });
 
-  it("re-gathers and retries when perform throws a RetryableSetupError", async () => {
-    let attempts = 0;
-    const gather = vi.fn(async () => "x");
-    const flaky = box("flaky", {
-      gather,
-      async perform() {
-        attempts += 1;
-        if (attempts === 1) throw new RetryableSetupError("transient");
-        return "recovered";
-      },
-    });
-
-    const result = await runInteractive([flaky], { log: [] }, silentSink);
-
-    expect(attempts).toBe(2);
-    expect(gather).toHaveBeenCalledTimes(2);
-    expect(result).toEqual({ kind: "done", state: { log: ["recovered"] } });
-  });
-
-  it("propagates a non-retryable error", async () => {
+  it("propagates an error thrown by perform", async () => {
     const boom = box("boom", {
       async perform() {
         throw new Error("fatal");
@@ -154,25 +135,5 @@ describe("unified boxes", () => {
 
     expect(result).toEqual({ kind: "cancelled" });
     expect(performSpy).not.toHaveBeenCalled();
-  });
-
-  it("re-gathers with the prior input on a RetryableSetupError", async () => {
-    let attempts = 0;
-    const gather = vi.fn(async ({ initial }: { initial?: string }) => initial ?? "first");
-    const flaky = box("flaky", {
-      gather,
-      async perform({ input }) {
-        attempts += 1;
-        if (attempts === 1) throw new RetryableSetupError("transient");
-        return `did:${input}`;
-      },
-    });
-
-    const result = await runInteractive([flaky], { log: [] }, silentSink);
-
-    expect(attempts).toBe(2);
-    expect(gather).toHaveBeenCalledTimes(2);
-    expect(gather.mock.calls[1]?.[0]).toEqual(expect.objectContaining({ initial: "first" }));
-    expect(result).toEqual({ kind: "done", state: { log: ["did:first"] } });
   });
 });

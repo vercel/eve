@@ -3,7 +3,7 @@ import type {
   ChannelRouteDescriptor,
   ChannelRoutePlan,
   ShadowedChannelRoute,
-} from "#compiler/host-metadata.js";
+} from "#shared/host-metadata.js";
 import type {
   AgentModuleBinding,
   AgentSourceDescriptor,

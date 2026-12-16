@@ -13,6 +13,7 @@ import type { StoredLine, Usage } from "#protocol/session-events/envelope.js";
 import type { Fact, Progress } from "#protocol/session-events/facts.js";
 import type {
   CallPreview,
+  DataRow,
   PartPreview,
   SessionPreviews,
   SessionView,
@@ -49,6 +50,7 @@ export function emptySessionView(): SessionView {
     calls: dictionary(),
     changes: dictionary(),
     children: dictionary(),
+    data: [],
     deliveries: dictionary(),
     interactions: dictionary(),
     parts: dictionary(),
@@ -123,6 +125,7 @@ export function copyView(view: SessionView): SessionView {
     calls: dictionary(view.calls),
     changes: dictionary(view.changes),
     children: dictionary(view.children),
+    data: [...(view.data ?? [])],
     deliveries: dictionary(view.deliveries),
     interactions: dictionary(view.interactions),
     parts: dictionary(view.parts),
@@ -213,6 +216,37 @@ function foldFact(
       };
       return;
     }
+    case "data.emitted": {
+      const { id, kind, value } = fact.data;
+      if (typeof kind !== "string" || kind.length === 0) return;
+      const scope = fact.scope;
+      const existingData = view.data ?? [];
+      const index =
+        id === undefined
+          ? -1
+          : existingData.findIndex(
+              (row) => row.kind === kind && row.id === id && row.turnId === scope?.turnId,
+            );
+      const prev = index === -1 ? undefined : existingData[index];
+      const row = {
+        introducedAt: prev?.introducedAt ?? introduced.introducedAt,
+        startedAt: prev?.startedAt ?? introduced.startedAt,
+        ...(id !== undefined && { id }),
+        kind,
+        ...(scope?.turnId !== undefined && { turnId: scope.turnId }),
+        ...(scope?.taskId !== undefined && { taskId: scope.taskId }),
+        ...(scope?.runId !== undefined && { runId: scope.runId }),
+        ...(scope?.changeId !== undefined && { changeId: scope.changeId }),
+        updatedAt: at.position,
+        updatedAtTime: at.at,
+        value,
+      };
+      const next = [...existingData];
+      if (index === -1) next.push(row);
+      else next[index] = row;
+      view.data = next;
+      return;
+    }
     case "usage.recorded": {
       const { kind, owner, usage } = fact.data;
       if (usage === null || typeof usage !== "object") return;
@@ -293,13 +327,15 @@ function foldLifecycle(
   const rule = LIFECYCLE[fact.type];
   if (rule === undefined) return false;
   const { idField, role } = FACT_CATALOG[fact.type];
-  const data = Object.fromEntries(
-    Object.entries(fact.data).flatMap(([key, value]) =>
-      rule.omit?.includes(key) === true || FOLD_FIELDS.has(key)
-        ? []
-        : [[rule.rename?.[key] ?? key, value]],
-    ),
-  );
+  const rawData = fact.data as Record<string, unknown>;
+  const omit = rule.omit;
+  const rename = rule.rename;
+  const data = Object.create(null) as Record<string, unknown>;
+  for (const key in rawData) {
+    if (!Object.hasOwn(rawData, key)) continue;
+    if (FOLD_FIELDS.has(key) || (omit !== undefined && omit.includes(key))) continue;
+    data[rename?.[key] ?? key] = rawData[key];
+  }
   const id = data[idField];
   if (typeof id !== "string") return false;
   const rows = view[rule.table] as Record<
@@ -307,23 +343,23 @@ function foldLifecycle(
     { readonly status?: unknown; closedAt?: number; endedAt?: string }
   >;
   const row = rows[id];
-  const status = rule.status === undefined ? {} : { status: rule.status };
   const closed = (entry: { readonly status?: unknown }) =>
     entry.status === "settled" || entry.status === "ended";
+  if (rule.status !== undefined) data.status = rule.status;
   switch (role) {
     case "introduces":
     case "complete":
       if (row !== undefined) return false;
-      rows[id] = { ...introduced, ...data, ...status };
+      rows[id] = { ...introduced, ...data } as (typeof rows)[string];
       return true;
     case "updates":
       if (row === undefined || (rule.from !== undefined ? row.status !== rule.from : closed(row)))
         return false;
-      rows[id] = { ...row, ...data, ...status };
+      rows[id] = { ...row, ...data };
       return true;
     case "terminal":
       if (row === undefined || closed(row) || typeof data.outcome !== "string") return false;
-      rows[id] = { ...row, ...data, closedAt: at.position, endedAt: at.at, ...status };
+      rows[id] = { ...row, ...data, closedAt: at.position, endedAt: at.at };
       return true;
     default:
       return false;
@@ -497,11 +533,13 @@ function prune(view: MutableView, keep: FoldOptions["keep"]): void {
     }
   };
   for (const family of ["call", "run", "change", "interaction", "delivery"] as const) {
-    for (const id of Object.keys(view[tableOf(family)])) {
+    const table = view[tableOf(family)];
+    for (const id in table) {
       if (isOpen(view, { family, id })) pinPath({ family, id });
     }
   }
-  for (const row of Object.values(view.responses)) {
+  for (const id in view.responses) {
+    const row = view.responses[id]!;
     if (row.status === "settled") continue;
     pinPath({ family: "response", id: row.responseId });
     pinPath({ family: "delivery", id: row.deliveryId });
@@ -511,7 +549,8 @@ function prune(view: MutableView, keep: FoldOptions["keep"]): void {
   for (const partId of (latest === undefined ? undefined : view.turns[latest]?.reply) ?? [])
     pinned.add(`parts:${partId}`);
   const retained = (family: Family, id: string) => {
-    if (pinned.has(`${tableOf(family)}:${id}`) || keep?.(tableOf(family), id) === true) return true;
+    const tableName = tableOf(family);
+    if (pinned.has(`${tableName}:${id}`) || keep?.(tableName, id) === true) return true;
     const turnId =
       family === "part"
         ? undefined
@@ -525,34 +564,63 @@ function prune(view: MutableView, keep: FoldOptions["keep"]): void {
     rows: Record<string, TRow>,
     closed: (row: TRow) => boolean,
   ) => {
-    for (const [id, row] of Object.entries(rows)) {
-      if (closed(row) && !retained(family, id)) delete rows[id];
+    for (const id in rows) {
+      if (closed(rows[id]!) && !retained(family, id)) delete rows[id];
     }
   };
-  dropWhere("delivery", view.deliveries, (row) => row.status === "settled");
-  dropWhere("turn", view.turns, (row) => row.status === "settled");
-  dropWhere("run", view.runs, (row) => row.status === "settled");
+  const isSettled = (row: { readonly status?: unknown }) => row.status === "settled";
+  dropWhere("delivery", view.deliveries, isSettled);
+  dropWhere("turn", view.turns, isSettled);
+  dropWhere("run", view.runs, isSettled);
   dropWhere("part", view.parts, () => true);
-  dropWhere("call", view.calls, (row) => row.status === "settled");
+  dropWhere("call", view.calls, isSettled);
   dropWhere("task", view.tasks, (row) => row.status === "ended");
-  dropWhere("interaction", view.interactions, (row) => row.status === "settled");
-  dropWhere("response", view.responses, (row) => row.status === "settled");
-  dropWhere("change", view.changes, (row) => row.status === "settled");
-  for (const [id, row] of Object.entries(view.children)) {
+  dropWhere("interaction", view.interactions, isSettled);
+  dropWhere("response", view.responses, isSettled);
+  dropWhere("change", view.changes, isSettled);
+  for (const id in view.children) {
+    const row = view.children[id]!;
     const owner =
       "callId" in row.owner ? view.calls[row.owner.callId] : view.tasks[row.owner.taskId];
     if (owner === undefined) delete view.children[id];
     else if (row.deliveries !== undefined) view.children[id] = { ...row, deliveries: undefined };
   }
-  for (const row of Object.values(view.calls)) {
+  for (const id in view.calls) {
+    const row = view.calls[id]!;
     if (row.status === "settled" && !pinned.has(`calls:${row.callId}`)) withholdLarge(view, row);
+  }
+  const dataRows = view.data ?? [];
+  if (dataRows.length > 0) {
+    const kept = dataRows.filter((row) => {
+      const size =
+        row.kind.length + (row.id?.length ?? 0) + (JSON.stringify(row.value)?.length ?? 0);
+      if (size > MAX_KEPT_VALUE_LENGTH) return false;
+      if (row.turnId !== undefined) return turns.has(row.turnId);
+      return row.id !== undefined;
+    });
+    const sessionRows = kept.filter((row) => row.turnId === undefined);
+    const turnRows = kept.filter((row) => row.turnId !== undefined);
+    const retainLatest = (rows: readonly DataRow[]) =>
+      rows.length <= MAX_KEPT_DATA_ROWS
+        ? new Set(rows)
+        : new Set([...rows].sort((a, b) => a.updatedAt - b.updatedAt).slice(-MAX_KEPT_DATA_ROWS));
+    if (sessionRows.length > MAX_KEPT_DATA_ROWS || turnRows.length > MAX_KEPT_DATA_ROWS) {
+      const retainedSession = retainLatest(sessionRows);
+      const retainedTurn = retainLatest(turnRows);
+      view.data = kept.filter((row) =>
+        row.turnId === undefined ? retainedSession.has(row) : retainedTurn.has(row),
+      );
+    } else {
+      view.data = kept;
+    }
   }
 }
 
 function liveTurns(view: SessionView): ReadonlySet<string> {
   const turns = new Set<string>();
   if (view.session.latestTurnId !== undefined) turns.add(view.session.latestTurnId);
-  for (const row of Object.values(view.calls)) {
+  for (const id in view.calls) {
+    const row = view.calls[id]!;
     if (row.status === "settled") continue;
     const turnId = turnOf(view, { family: "call", id: row.callId });
     if (turnId !== undefined) turns.add(turnId);
@@ -561,12 +629,18 @@ function liveTurns(view: SessionView): ReadonlySet<string> {
 }
 
 const MAX_KEPT_VALUE_LENGTH = 16_384;
+const MAX_KEPT_DATA_ROWS = 64;
+const checkedSmallCalls = new WeakSet<object>();
 
 function withholdLarge(view: MutableView, row: SessionView["calls"][string]): void {
+  if (checkedSmallCalls.has(row)) return;
   const size = (value: unknown) => (value === undefined ? 0 : (JSON.stringify(value)?.length ?? 0));
   const inputSize = size(row.input);
   const outputSize = size(row.output);
-  if (inputSize <= MAX_KEPT_VALUE_LENGTH && outputSize <= MAX_KEPT_VALUE_LENGTH) return;
+  if (inputSize <= MAX_KEPT_VALUE_LENGTH && outputSize <= MAX_KEPT_VALUE_LENGTH) {
+    checkedSmallCalls.add(row);
+    return;
+  }
   const { input, output, ...rest } = row;
   const next: {
     -readonly [K in keyof SessionView["calls"][string]]: SessionView["calls"][string][K];
@@ -581,6 +655,7 @@ function withholdLarge(view: MutableView, row: SessionView["calls"][string]): vo
   } else {
     next.outputRef = { size: outputSize, mediaType: "application/json" };
   }
+  checkedSmallCalls.add(next);
   view.calls[row.callId] = next;
 }
 

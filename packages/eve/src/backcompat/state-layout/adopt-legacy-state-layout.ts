@@ -1,7 +1,7 @@
 import { resolveKey } from "#context/key.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import { IncompatibleStateLayoutError } from "#context/serialize.js";
-import { mountedStateKeyName } from "#public/definitions/state.js";
+import { mountedStateKeyName } from "#definitions/authoring/state.js";
 import { loadHostMetadata } from "#runtime/loaders/bundled-artifacts.js";
 import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
 

@@ -4,7 +4,7 @@ import {
   type CoordinationDispatchInput,
   type CoordinationDispatchResult,
 } from "#execution/coordination-dispatch-shared.js";
-import { sessionSandboxIdleTimeoutMs } from "#context/providers/sandbox.js";
+import { sessionSandboxIdleTimeoutMs } from "#execution/session/step-scope/providers/sandbox.js";
 import { createDurableSessionState } from "#execution/durable-session-store.js";
 import { markSandboxRunning } from "#sandbox/state.js";
 import { commitSessionStep, type SessionStepInput } from "#execution/publish-session-events.js";
@@ -18,7 +18,7 @@ import {
   startWorkflowToolCallRun,
   type StartWorkflowTaskInput,
   type StartWorkflowToolRun,
-} from "#hosts/workflow/tools/start.js";
+} from "#execution/tools/workflow/start.js";
 import {
   runEntryToStart,
   sendToTask,
@@ -32,7 +32,7 @@ import {
   type TaskTable,
 } from "#execution/tasks/table.js";
 import { createRuntimeToolResultFromValue } from "#harness/action-result-helpers.js";
-import { hasWorkflowAdmission } from "#harness/workflow-admission.js";
+import { hasWorkflowAdmission } from "#execution/core/background-tasks.js";
 import { captureAgentSessionContext } from "#execution/agent-sessions/context.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import {

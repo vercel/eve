@@ -7,7 +7,7 @@ import {
   handleAuthorizationError,
   type ScopedAuthorization,
   type ScopedAuthorizationRequiredError,
-} from "#runtime/connections/scoped-authorization.js";
+} from "#connections/runtime/scoped-authorization.js";
 import { supportsInteractiveAuthorization } from "#shared/connection-types.js";
 import { credentialFailureCode } from "./credential.js";
 import { ModelCredentialFailure, rejectsCredential } from "./errors.js";

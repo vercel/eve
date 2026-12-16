@@ -5,7 +5,10 @@ import {
   type LocalRuntimeOptions,
   type StepHost,
 } from "#hosts/local/runtime.js";
-import { type StepBoundary, workflowStepBoundary } from "#hosts/workflow/host/step-boundary.js";
+import {
+  type StepBoundary,
+  workflowStepBoundary,
+} from "#testing/workflow-emulator/step-boundary-codec.js";
 import { batchedDeliveries } from "./deliveries.js";
 import { createStepAttempts, type StepAttempts } from "./step-attempts.js";
 import { acrossStepBoundary } from "./step-boundary.js";

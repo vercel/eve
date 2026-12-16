@@ -1,7 +1,7 @@
 // @linux-only: a remote reply hook on Workflow, behind the callback route
 import { expect, it } from "vitest";
 
-import { remoteReplyWorkflow } from "#testing/remote-reply-workflow.js";
+import { remoteReplyWorkflow } from "#testing/workflow-fixtures/remote-reply-workflow.js";
 import { waitForHook } from "#testing/workflow-test-helpers.js";
 import { getWorld, start } from "#hosts/workflow/runtime/runtime.js";
 import { handleSessionCallbackRequest } from "#hosts/workflow/subagents/callback-route.js";

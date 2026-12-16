@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
 import { AuthKey, SandboxKey, SessionIdKey } from "#context/keys.js";
-import { withContextScope } from "#context/run-step.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { withContextScope } from "#execution/session/step-scope/run-step.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { withSandboxConnectionDisposal } from "#sandbox/runtime/connection-disposal.js";
 import {
@@ -11,13 +11,13 @@ import {
   sandboxConnectionPool,
   type SandboxConnectionPoolScope,
 } from "#sandbox/runtime/connection-pool.js";
-import { ensureSandboxAccess } from "#sandbox/runtime/ensure.js";
+import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { defineSandbox } from "#public/definitions/sandbox.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
 import type { SandboxConnection } from "#sandbox/provider.js";
 import type { SandboxState } from "#sandbox/state.js";

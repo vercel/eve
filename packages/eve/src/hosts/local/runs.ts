@@ -1,5 +1,5 @@
 import type { Runtime } from "#channel/types.js";
-import { ContextContainer, contextStorage } from "#context/container.js";
+import { ContextContainer, contextStorage, withoutActiveContextScope } from "#context/container.js";
 import {
   agentSessionsOver,
   type LocalAgentSessions,
@@ -9,14 +9,14 @@ import { FRAMEWORK_WORKFLOW_BODIES } from "#hosts/workflow/runtime/framework-wor
 import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
 import type { RunHost } from "#execution/run-host.js";
 import type { ToolStubHost } from "#execution/tool-stub-host.js";
-import { resumeHookWherever } from "#hosts/workflow/tools/resume-hook.js";
+import { resumeHookWherever } from "#execution/tools/workflow/resume-hook.js";
 import { runWorkflowToolRun } from "#hosts/workflow/tools/run.js";
 import {
   workflowToolRunHookToken,
   type StartWorkflowToolRun,
-} from "#hosts/workflow/tools/start.js";
-import type { WorkflowToolRunInput } from "#hosts/workflow/tools/types.js";
-import { createLogger, logError } from "#internal/logging.js";
+} from "#execution/tools/workflow/start.js";
+import type { WorkflowToolRunInput } from "#execution/tools/workflow/types.js";
+import { createLogger, logError } from "#context/logging.js";
 import { createUlid } from "#shared/ulid.js";
 import type { ActorMailbox, ActorTimers } from "./actor.js";
 import { lookupCodeWorkflow } from "./code-workflows.js";
@@ -50,9 +50,10 @@ export function createInProcessRuns(host: {
       : { callbackBaseUrl: () => host.callbackBaseUrl! };
   const local: LocalAgentSessions = {
     async start(prepared, { context }) {
-      const started = await contextStorage.run(
-        new ContextContainer({ localDevRequest: context.localDevRequest }),
-        () => host.runtimeFor(prepared.runtime).createSession(prepared.runInput),
+      const started = await withoutActiveContextScope(() =>
+        contextStorage.run(new ContextContainer({ localDevRequest: context.localDevRequest }), () =>
+          host.runtimeFor(prepared.runtime).createSession(prepared.runInput),
+        ),
       );
       return { address: prepared.address(started.sessionId), deliveryId: prepared.deliveryId };
     },
@@ -81,7 +82,7 @@ export function createInProcessRuns(host: {
         const hook = createHook<T>(token);
         return { ...hook, dispose: async () => (release(), await hook.dispose()) };
       },
-      sleep: (ms) => host.timers.until(Date.now() + ms),
+      sleep: (ms) => host.timers.until(host.timers.now() + ms),
       resumeHook: resumeHookWherever,
       resolveWorkflow: (id) => bodies.get(id) ?? FRAMEWORK_BODIES.get(id) ?? lookupCodeWorkflow(id),
       toolStubs: host.toolStubs,
@@ -112,8 +113,10 @@ export function createInProcessRuns(host: {
       host.mailbox.reserve(runId, { prefix: runHookPrefix(runId) }),
     ];
     const currentRunHost = runHost(runId);
-    run.finished = runWithInProcessWorkflowHost(currentRunHost, () =>
-      runWorkflowToolRun(crossed, currentRunHost),
+    run.finished = withoutActiveContextScope(() =>
+      runWithInProcessWorkflowHost(currentRunHost, () =>
+        runWorkflowToolRun(crossed, currentRunHost),
+      ),
     )
       .catch((error: unknown) => {
         logError(log, "workflow tool run failed", error, { runId });

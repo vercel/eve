@@ -1,4 +1,5 @@
 import type { MessageContent } from "#shared/message-content.js";
+import { createContextTagNeutralizer } from "#channel/context-block.js";
 
 import {
   parseTwilioWebhookBody,
@@ -119,16 +120,18 @@ export function parseTwilioVoiceTranscription(
   };
 }
 
+const twilioTag = createContextTagNeutralizer(["twilio_context"]);
+
 export function formatTwilioContextBlock(context: TwilioInboundContext): string {
   const lines = [
     "<twilio_context>",
     `channel: ${context.channel}`,
     "response_medium: sms",
     `response_instructions: ${TWILIO_SMS_RESPONSE_INSTRUCTIONS}`,
-    `from: ${context.from}`,
-    ...(context.to ? [`to: ${context.to}`] : []),
-    ...(context.messageSid ? [`message_sid: ${context.messageSid}`] : []),
-    ...(context.callSid ? [`call_sid: ${context.callSid}`] : []),
+    `from: ${twilioTag.field(context.from)}`,
+    ...(context.to ? [`to: ${twilioTag.field(context.to)}`] : []),
+    ...(context.messageSid ? [`message_sid: ${twilioTag.field(context.messageSid)}`] : []),
+    ...(context.callSid ? [`call_sid: ${twilioTag.field(context.callSid)}`] : []),
     "</twilio_context>",
   ];
   return lines.join("\n");

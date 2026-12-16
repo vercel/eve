@@ -4,19 +4,19 @@ import { dirname, join, relative } from "node:path";
 
 import type { NitroEventHandler } from "nitro/types";
 
-import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
+import { isBuiltInHealthHandler } from "#eve-channel/support.js";
 import { normalizeRoutePattern } from "#compiler/channel-route-plan.js";
-import type { ChannelRoutePlan } from "#compiler/host-metadata.js";
+import type { ChannelRoutePlan } from "#shared/host-metadata.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import { declared } from "#runtime/types.js";
-import type { ChannelRouteMethod } from "#public/definitions/channel.js";
+import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
 import {
   EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
   EVE_DEV_SESSION_ROUTE_PATH,
 } from "#protocol/routes.js";
 import { connectionEventRoute } from "#runtime/subscriptions/path.js";
 import { createVercelScheduleName } from "#internal/nitro/host/vercel-schedule-name.js";
-import type { ScheduleRegistration } from "#runtime/schedules/register.js";
+import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
 import {
@@ -33,8 +33,8 @@ import type { ProductionNitroArtifactsConfig } from "#internal/nitro/routes/runt
 import {
   EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH,
   hasVercelScheduleCollections,
-} from "#internal/schedules/consumer-route.js";
-import type { WorkflowArtifacts } from "#hosts/workflow/build.js";
+} from "#schedules/internal/consumer-route.js";
+import type { WorkflowArtifacts } from "#internal/workflow-build/builder.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
 import { deriveEveWorkflowQueuePrefix } from "#hosts/workflow/queue.js";
 
@@ -45,14 +45,14 @@ type HostRoute =
       readonly kind: "channel";
       readonly method: ChannelRouteMethod;
       readonly path: string;
-      readonly cors?: NormalizedChannelCorsOptions;
+      readonly builtInHealth?: boolean;
+      readonly channelName?: string;
       readonly allow?: readonly string[];
     }
   | {
       readonly kind: "channel-preflight";
       readonly method: "OPTIONS";
       readonly path: string;
-      readonly cors: NormalizedChannelCorsOptions;
     }
   | {
       readonly kind: "connection-event";
@@ -99,15 +99,27 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
   const rootAgent = graph.root.agent;
   const agentName = rootAgent.config?.name ?? "agent";
   const development = input.mode === "development";
+  const builtInHealthKeys = new Set(
+    (Array.isArray(graph.root.channels) ? graph.root.channels : [])
+      .filter(
+        (channel) =>
+          (channel.method.toUpperCase() === "GET" || channel.method.toUpperCase() === "HEAD") &&
+          isBuiltInHealthHandler(channel.handler),
+      )
+      .map((channel) => `${channel.method.toUpperCase()} ${channel.urlPath}`),
+  );
   const routes: HostRoute[] = [
-    ...channelRoutes.effective.map((route): HostRoute => ({
-      cors: route.cors,
-      kind: "channel",
-      method: route.method,
-      path: route.urlPath,
-    })),
+    ...channelRoutes.effective.map((route): HostRoute => {
+      const routeKey = `${route.method} ${route.urlPath}`;
+      const builtInHealth = route.cors === undefined && builtInHealthKeys.has(routeKey);
+      return {
+        ...(builtInHealth && { builtInHealth: true, channelName: route.name }),
+        kind: "channel",
+        method: route.method,
+        path: route.urlPath,
+      };
+    }),
     ...channelRoutes.preflight.map((route): HostRoute => ({
-      cors: route.cors,
       kind: "channel-preflight",
       method: "OPTIONS",
       path: route.urlPath,
@@ -289,7 +301,10 @@ export async function renderHostRoutes(
           name,
           renderChannelHandler({
             allow: route.allow,
-            cors: route.cors,
+            ...(route.builtInHealth === true && {
+              builtInHealth: true,
+              ...(route.channelName !== undefined && { channelName: route.channelName }),
+            }),
             routeKey,
             ...(websocketRouteKey !== undefined && { websocketRouteKey }),
           }),
@@ -300,7 +315,7 @@ export async function renderHostRoutes(
       case "channel-preflight":
         addVirtualHandler(
           `channel/OPTIONS ${route.path}`,
-          renderChannelPreflightHandler({ cors: route.cors }),
+          renderChannelPreflightHandler({ urlPath: route.path }),
           { method: "OPTIONS", route: route.path },
         );
         break;

@@ -9,8 +9,8 @@ const mocks = vi.hoisted(() => ({
   open: vi.fn(),
 }));
 vi.mock("node:timers/promises", () => ({ setTimeout: vi.fn(async () => {}) }));
-vi.mock("#internal/model-auth/vercel.js", async (original) => ({
-  ...(await original<typeof import("#internal/model-auth/vercel.js")>()),
+vi.mock("#models/auth/vercel.js", async (original) => ({
+  ...(await original<typeof import("#models/auth/vercel.js")>()),
   authJson: mocks.json,
   vercelOAuthEndpoints: async () => ({
     device: "https://api.vercel.com/login/oauth/device-authorization",
@@ -19,8 +19,8 @@ vi.mock("#internal/model-auth/vercel.js", async (original) => ({
   vercelApiJson: mocks.json,
   validateVercelAccess: mocks.validate,
 }));
-vi.mock("#internal/model-auth/store.js", () => ({ writeVercelSession: mocks.write }));
-vi.mock("#internal/model-auth/vercel-cli.js", () => ({ readVercelCliTeam: mocks.cli }));
+vi.mock("#models/auth/store.js", () => ({ writeVercelSession: mocks.write }));
+vi.mock("#models/auth/vercel-cli.js", () => ({ readVercelCliTeam: mocks.cli }));
 vi.mock("#setup/primitives/open-url.js", () => ({ openUrl: mocks.open }));
 import { loginVercelModel } from "./vercel-model-login.js";
 beforeEach(() => {
@@ -138,7 +138,7 @@ it("returns the validated team and retains its slug for the footer", async () =>
     teamName: "Alice Inc",
   });
   expect(mocks.validate).toHaveBeenCalledOnce();
-  const { resolveModelTeamSlug } = await import("#internal/model-auth/vercel-team.js");
+  const { resolveModelTeamSlug } = await import("#models/auth/vercel-team.js");
   vi.stubEnv("EVE_MODEL_CONNECTION", "vercel");
   vi.stubEnv("EVE_MODEL_TEAM", "team_cached");
   try {

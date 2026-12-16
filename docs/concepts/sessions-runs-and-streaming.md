@@ -139,7 +139,9 @@ A read sees only recorded events. A hook runs after its line is written, so a bo
 
 `sessions.prewarm(sessionId)` prepares an idle session to move onto the current deployment without starting a model turn. It returns a `PrewarmSessionResult` whose `status` is `"ready"`, `"accepted"`, `"unsupported"`, or `"no_active_session"`.
 
-`sessions` operates on any session ID without channel auth, so check that a caller may read, end, or prewarm a session before passing an ID from a request. It's available only in code that runs inside the eve server.
+`sessions.emitData(sessionId, kind, value, options?)` appends a session-scoped `data.emitted` event to an active session's stream by ID without waiting behind an in-flight model step. Pass `{ id }` via `SessionEmitDataOptions` from `eve/server` to reconcile updates in place. It throws `SessionNotActiveError` (from `eve/sessions`) when the session is not active.
+
+`sessions` operates on any session ID without channel auth, so check that a caller may read, end, prewarm, or emit data to a session before passing an ID from a request. It's available only in code that runs inside the eve server.
 
 ## Inspect the agent over HTTP
 

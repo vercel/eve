@@ -6,7 +6,7 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { startSessionOwner } from "#testing/workflow-test-helpers.js";
 import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
-import { defineChannel, POST } from "#public/definitions/channel.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
 
 let failAnchorStreamWrites = false;
 let terminalEvents: string[] = [];

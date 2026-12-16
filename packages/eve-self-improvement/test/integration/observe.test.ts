@@ -41,6 +41,14 @@ let purgeScope = "observe-fixture";
 let purgeGate: (() => Promise<void>) | undefined;
 const purges: string[] = [];
 const purgeRecords = new Map<string, unknown>();
+async function writeBatch(values: readonly Observation[]) {
+  observeAttempts++;
+  if (observeGate) await observeGate(values[0]!);
+  if (storageFailure) throw storageFailure;
+  const failing = values.find((value) => failIds.has(value.id));
+  if (failing) throw new Error(`transient failure for ${failing.id}`);
+  samples.push(...values);
+}
 mock.module("../../extension/lib/store.js", {
   exports: {
     storageBackend: () => "postgres",
@@ -58,13 +66,27 @@ mock.module("../../extension/lib/store.js", {
         return 0;
       },
       async observe(sample: Observation) {
-        observeAttempts++;
-        if (observeGate) await observeGate(sample);
-        if (storageFailure) throw storageFailure;
-        if (failIds.has(sample.id)) throw new Error(`transient failure for ${sample.id}`);
-        samples.push(sample);
+        await writeBatch([sample]);
       },
+      observeMany: writeBatch,
     }),
+  },
+});
+const requests: {
+  state: unknown;
+  providerOptions: unknown;
+  maxRetries: number;
+  signal: AbortSignal;
+}[] = [];
+let choice = "ignored_constraint";
+mock.module("eve/ai", {
+  exports: {
+    decide: async (input: (typeof requests)[number]) => {
+      requests.push(input);
+      if (choice === "hang") return new Promise(() => {});
+      if (choice === "throw") throw new Error("PRIVATE provider error");
+      return { answers: { pattern: { choice } } };
+    },
   },
 });
 const hook = (await import("../../extension/hooks/observe.js")).default;
@@ -257,7 +279,7 @@ test("turn.started preserves buffered observations, >8 observations span batches
   assert.equal(samples.length, 200);
 });
 
-test("observeBatch stops early on full-batch outage, keeps writing on partial failure, and respects AbortSignal", async () => {
+test("observeBatch writes a whole flush in one storage call and reports it as one unit", async () => {
   const { observeBatch } = await import("../../extension/lib/observe.js");
   const batch: Observation[] = Array.from({ length: 16 }, (_, i) => ({
     at: 1000 + i,
@@ -272,28 +294,19 @@ test("observeBatch stops early on full-batch outage, keeps writing on partial fa
 
   samples.length = 0;
   observeAttempts = 0;
-  storageFailure = new Error("outage");
-  try {
-    const result = await observeBatch(c, batch);
-    assert.deepEqual(result, { status: "failed", unwritten: 16 });
-    assert.equal(observeAttempts, 8);
-  } finally {
-    storageFailure = undefined;
-  }
+  assert.deepEqual(await observeBatch(c, batch), { status: "ok", unwritten: 0 });
+  assert.equal(observeAttempts, 1);
+  assert.equal(samples.length, 16);
 
   samples.length = 0;
   observeAttempts = 0;
-  failIds.clear();
-  failIds.add("obs-1");
-  failIds.add("obs-10");
+  storageFailure = new Error("outage");
   try {
-    const result = await observeBatch(c, batch);
-    assert.deepEqual(result, { status: "failed", unwritten: 2 });
-    assert.equal(observeAttempts, 16);
-    assert.equal(samples.length, 14);
-    assert.ok(!samples.some((sample) => sample.id === "obs-1" || sample.id === "obs-10"));
+    assert.deepEqual(await observeBatch(c, batch), { status: "failed", unwritten: 16 });
+    assert.equal(observeAttempts, 1);
+    assert.equal(samples.length, 0);
   } finally {
-    failIds.clear();
+    storageFailure = undefined;
   }
 
   samples.length = 0;
@@ -304,7 +317,6 @@ test("observeBatch stops early on full-batch outage, keeps writing on partial fa
     status: "aborted",
     unwritten: 16,
   });
-  assert.equal(observeAttempts, 0);
   assert.equal(samples.length, 0);
 
   samples.length = 0;
@@ -320,45 +332,10 @@ test("observeBatch stops early on full-batch outage, keeps writing on partial fa
     await Promise.resolve();
     inFlightAbort.abort();
     assert.deepEqual(await flushing, { status: "aborted", unwritten: 2 });
-    assert.equal(observeAttempts, 2);
+    assert.equal(observeAttempts, 1);
   } finally {
     observeGate = undefined;
     releaseHung();
-    await Promise.resolve();
-    await Promise.resolve();
-  }
-
-  samples.length = 0;
-  observeAttempts = 0;
-  const midBatchAbort = new AbortController();
-  const partialBatch = batch.slice(0, 10);
-  let releaseChunk2!: () => void;
-  const chunk2Gate = new Promise<void>((resolve) => {
-    releaseChunk2 = resolve;
-  });
-  let chunk2Started!: () => void;
-  const chunk2Entered = new Promise<void>((resolve) => {
-    chunk2Started = resolve;
-  });
-  observeGate = async () => {
-    if (observeAttempts > 4) {
-      chunk2Started();
-      await chunk2Gate;
-    }
-  };
-  try {
-    const flushing = observeBatch(c, partialBatch, {
-      concurrency: 4,
-      signal: midBatchAbort.signal,
-    });
-    await chunk2Entered;
-    midBatchAbort.abort();
-    const result = await flushing;
-    assert.deepEqual(result, { status: "aborted", unwritten: 6 });
-    assert.equal(samples.length, 4);
-  } finally {
-    observeGate = undefined;
-    releaseChunk2();
     await Promise.resolve();
     await Promise.resolve();
   }
@@ -518,6 +495,7 @@ test("call.settled records delegated subagent targets for observations and expli
   assert.equal(samples.length, 1);
   assert.equal(samples[0].target, "analyst");
   assert.equal(samples[0].outcome, "failed");
+  assert.equal(samples[0].attributes?.errorTextMissing, true);
 });
 
 test("observation hooks skip recording on non-production Vercel deployments", async () => {
@@ -591,6 +569,39 @@ test("thrown errors keep their class and code but never their message", async ()
   assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
 });
 
+test("a host classifier sees a failed call's message but only its category is stored", async () => {
+  samples.length = 0;
+  const seen: { error?: { message?: string } }[] = [];
+  activeConfig = config({
+    telemetry: {
+      classify: (facts: { error?: { message?: string } }) => {
+        seen.push(facts);
+        return {
+          attributes: {
+            errorCategory: /ratelimited/.test(facts.error?.message ?? "") ? "rate_limit" : "other",
+          },
+        };
+      },
+    },
+  });
+  try {
+    await settle(
+      viewWith({
+        outcome: "failed",
+        error: { name: "KitError", code: "ACTION_RESULT_FAILED", message: "PRIVATE ratelimited" },
+      }),
+      "failed",
+    );
+    assert.equal(seen[0]!.error?.message, "PRIVATE ratelimited");
+    assert.equal(samples.length, 1);
+    assert.deepEqual(samples[0].error, { name: "KitError", code: "ACTION_RESULT_FAILED" });
+    assert.equal(samples[0].attributes?.errorCategory, "rate_limit");
+    assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+  } finally {
+    activeConfig = c;
+  }
+});
+
 test("error classes and codes that are not short identifiers are never stored", async () => {
   samples.length = 0;
   await settle(
@@ -616,8 +627,55 @@ test("a non-zero exit code is a degraded result that is written immediately with
   );
   assert.equal(samples.length, 1);
   assert.equal(samples[0].degraded, true);
-  assert.deepEqual(samples[0].attributes, { exitCode: 1, status: "done" });
+  const { errorShape, ...attributes } = samples[0].attributes ?? {};
+  assert.deepEqual(attributes, { exitCode: 1, status: "done", failure: "git__gh:other" });
+  assert.match(String(errorShape), /^[0-9a-f]{12}$/);
   assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+});
+
+test("fallback categories preserve flags and distinguish missing error text from unknown messages", async () => {
+  samples.length = 0;
+  activeConfig = config({
+    telemetry: {
+      classify: () => ({
+        attributes: {
+          program: "gh",
+          subcommand: "run view",
+          flags: "--log",
+          errorCategory: "other",
+          failure: "gh run view --log:other",
+        },
+      }),
+    },
+  });
+  try {
+    for (const [exitCode, stderr] of [
+      [1, "HTTP 503"],
+      [124, ""],
+      [1, "  \n"],
+      [1, "PRIVATE unexpected"],
+    ] as const) {
+      await settle(
+        viewWith({ outcome: "completed", output: { exitCode, stderr, stdout: "PRIVATE" } }),
+        "completed",
+      );
+    }
+    assert.deepEqual(
+      samples.map((s) => s.attributes?.failure),
+      [
+        "gh run view --log:unavailable",
+        "gh run view --log:timeout",
+        "gh run view --log:other",
+        "gh run view --log:other",
+      ],
+    );
+    assert.equal(samples[2].attributes?.errorTextMissing, true);
+    assert.equal(samples[2].attributes?.errorShape, undefined);
+    assert.match(String(samples[3].attributes?.errorShape), /^[0-9a-f]{12}$/);
+    assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+  } finally {
+    activeConfig = c;
+  }
 });
 
 test("host classification adds bounded attributes and can override degraded", async () => {
@@ -769,7 +827,7 @@ test("observations that cannot be written leave a gap record with their count", 
   }
   const gaps = samples.filter((s) => s.kind === "gap");
   assert.equal(gaps.length, 1);
-  assert.equal(gaps[0]!.count, 1);
+  assert.equal(gaps[0]!.count, 3, "a failed flush loses the whole batch");
   assert.equal(gaps[0]!.target, "telemetry");
 });
 
@@ -839,5 +897,261 @@ test("observeBatch stops waiting on a slow purge when the flush signal aborts", 
     purgeGate = undefined;
     releasePurge();
     purgeScope = "observe-fixture";
+  }
+});
+
+test("default failure attributes categorize errors, record HTTP status and group unknown errors", async () => {
+  const { failureAttributes } = await import("../../extension/lib/classify.js");
+  const secret = "s".repeat(32);
+  const facts = (error: string, extra: Record<string, unknown> = {}) => ({
+    name: "git__gh",
+    outcome: "failed",
+    delegated: false,
+    error: { code: "ACTION_RESULT_FAILED", message: error },
+    ...extra,
+  });
+  const categorize = (error: string) => failureAttributes(facts(error), {}, secret).errorCategory;
+  assert.deepEqual(failureAttributes(facts("Action failed."), {}, secret), {
+    failure: "git__gh:other",
+    errorTextMissing: true,
+  });
+  assert.equal(
+    failureAttributes(facts("Action failed.", { output: { stderr: "HTTP 503" } }), {}, secret)
+      .errorCategory,
+    "unavailable",
+  );
+  assert.deepEqual(
+    failureAttributes(
+      facts("gh: Not Found (HTTP 404) PRIVATE repo"),
+      { program: "gh", subcommand: "run view" },
+      secret,
+    ),
+    { httpStatus: 404, errorCategory: "not_found", failure: "gh run view:not_found" },
+  );
+  assert.deepEqual(
+    failureAttributes(
+      facts("You have exceeded a secondary rate limit"),
+      {
+        service: "weather",
+        capability: "forecast",
+        errorCategory: "other",
+        failure: "weather.forecast:other",
+      },
+      secret,
+    ),
+    { errorCategory: "rate_limit", failure: "weather.forecast:rate_limit" },
+  );
+  assert.deepEqual(
+    failureAttributes(
+      {
+        name: "bash",
+        outcome: "completed",
+        delegated: false,
+        output: { exitCode: 127, stderr: "bash: pnpmx: command not found" },
+      },
+      { exitCode: 127, program: "pnpmx" },
+      secret,
+    ),
+    { errorCategory: "command_not_found", failure: "pnpmx:command_not_found" },
+    "a fixed shell exit code wins over error text",
+  );
+  assert.deepEqual(
+    failureAttributes(facts("HTTP 503"), { program: "gh", failure: "custom:other" }, secret),
+    { httpStatus: 503, errorCategory: "unavailable" },
+    "a custom signature is not a placeholder for the observed command",
+  );
+  const longCommand = "x".repeat(92);
+  const refined = failureAttributes(
+    facts("HTTP 503"),
+    { program: longCommand, failure: `${longCommand}:other` },
+    secret,
+  );
+  assert.equal(refined.failure, `${"x".repeat(88)}:unavailable`);
+  assert.equal(categorize("Request failed with status code 503"), "unavailable");
+  assert.deepEqual(
+    failureAttributes(facts("upstream said no"), { httpStatus: 403 }, secret),
+    { errorCategory: "permission", failure: "git__gh:permission" },
+    "a host HTTP status selects the category",
+  );
+  assert.equal(
+    categorize("GraphQL: Could not resolve to a PullRequest with the number of 401."),
+    "not_found",
+    "a bare number is not an HTTP status",
+  );
+  assert.equal(categorize("log line 429: build failed"), undefined);
+  assert.equal(categorize("Invalid API key provided"), "auth");
+  assert.equal(categorize("invalid token"), "auth");
+  assert.equal(categorize("Could not resolve host: github.com"), "network");
+  assert.equal(
+    failureAttributes(facts("exit status 128"), {}, secret).httpStatus,
+    undefined,
+    "an exit status is not an HTTP status",
+  );
+  const first = failureAttributes(
+    facts("frobnicate: gizmo 42 at /PRIVATE/a.ts wobbled"),
+    {},
+    secret,
+  );
+  const second = failureAttributes(facts("frobnicate: gizmo 7 at /other/b.ts wobbled"), {}, secret);
+  const rekeyed = failureAttributes(
+    facts("frobnicate: gizmo 42 at /PRIVATE/a.ts wobbled"),
+    {},
+    "t".repeat(32),
+  );
+  assert.match(String(first.errorShape), /^[0-9a-f]{12}$/);
+  assert.equal(first.errorShape, second.errorShape, "the same unknown error groups together");
+  assert.notEqual(first.errorShape, rekeyed.errorShape, "the shape is keyed, not a plain hash");
+  assert.equal(first.failure, "git__gh:other");
+  assert.ok(!JSON.stringify(first).includes("PRIVATE"));
+  assert.deepEqual(
+    failureAttributes(facts("PRIVATE ratelimited"), { errorCategory: "permission" }, secret),
+    { failure: "git__gh:permission" },
+    "a host category wins",
+  );
+});
+
+test("transcript review limits model input to the selected request and reply and keeps only a validated label", async () => {
+  const current = {
+    authenticator: "basic",
+    principalType: "user",
+    principalId: "PRIVATE-user",
+    attributes: {},
+  };
+  async function settle(
+    sender = current.principalId,
+    request = "PRIVATE question",
+    abortSignal = new AbortController().signal,
+    sessionId = "session",
+  ) {
+    const events = [
+      facts[0],
+      {
+        type: "delivery.admitted",
+        data: {
+          deliveryId: "delivery",
+          source: { channel: "chat" },
+          principal: { type: "user", id: sender },
+        },
+      },
+      facts[1],
+      {
+        type: "delivery.consumed",
+        data: {
+          turnId: "turn",
+          deliveryId: "delivery",
+          parts: [{ kind: "text", text: request }],
+          history: [{ role: "user", text: "PRIVATE history" }],
+        },
+      },
+      { type: "model.requested", data: { runId: "run", owner: { turnId: "turn" } } },
+      {
+        type: "content.completed",
+        data: {
+          runId: "run",
+          partId: "other",
+          kind: "text",
+          phase: "commentary",
+          value: "PRIVATE aside",
+        },
+      },
+      {
+        type: "content.completed",
+        data: {
+          runId: "run",
+          partId: "answer",
+          kind: "text",
+          phase: "reply",
+          value: "PRIVATE reply",
+        },
+      },
+      { type: "model.settled", data: { runId: "run", outcome: "completed" } },
+      { type: "turn.settled", data: { turnId: "turn", outcome: "completed", reply: ["answer"] } },
+    ];
+    const snapshot = foldEvents(
+      emptySessionView(),
+      events.map((fact, line) => ({
+        ...fact,
+        meta: { position: { line, index: 0 }, at: "2026-11-20T00:00:00Z", endOfLine: true },
+      })) as ReceivedEvent[],
+    );
+    await hook.events!["turn.settled"]!(
+      events.at(-1) as never,
+      {
+        view: snapshot,
+        now: new Date(),
+        session: { id: sessionId, auth: { current } },
+        occurrence: { idempotencyKey: "turn", abortSignal },
+      } as never,
+    );
+  }
+  samples.length = 0;
+  requests.length = 0;
+  try {
+    await settle();
+    activeConfig = config({ telemetry: { transcripts: { model: "fixture/reviewer" } } });
+    await settle("other");
+    await settle(undefined, "x".repeat(10000));
+    activeConfig = config({
+      telemetry: {
+        transcripts: {
+          model: "fixture/reviewer",
+          selectRequest: ({ channel, text }: { channel: string; text: string }) =>
+            channel === "chat" && text.startsWith("wrapper: ") ? text.slice(9) : undefined,
+        },
+      },
+    });
+    await settle();
+    assert.equal(requests.length, 0);
+    await settle(undefined, "wrapper: PRIVATE question");
+    assert.equal(requests.length, 1);
+    assert.deepEqual(requests[0].state, { request: "PRIVATE question", reply: "PRIVATE reply" });
+    assert.deepEqual(requests[0].providerOptions, {
+      gateway: { transcripts: false, zeroDataRetention: true },
+    });
+    assert.equal(requests[0].maxRetries, 0);
+    assert.ok(requests[0].signal instanceof AbortSignal);
+    activeConfig = config({ telemetry: { transcripts: { model: "fixture/reviewer" } } });
+    choice = "PRIVATE invented label";
+    await settle();
+    choice = "throw";
+    await settle();
+    choice = "hang";
+    const controller = new AbortController();
+    const pending = settle(undefined, undefined, controller.signal);
+    await new Promise((resolve) => setImmediate(resolve));
+    controller.abort();
+    await pending;
+    assert.equal(requests.length, 4);
+    assert.equal(requests.at(-1)?.signal.aborted, true);
+    assert.deepEqual(
+      samples.map((s) => s.transcript),
+      [
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "ignored_constraint",
+        "unavailable",
+        "unavailable",
+        "unavailable",
+      ],
+    );
+    assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+    assert.ok(samples.every((s) => s.kind === "turn" && s.outcome === "completed"));
+    samples.length = 0;
+    choice = "none";
+    activeConfig = config({
+      telemetry: { transcripts: { model: "fixture/reviewer", sampleRate: 0.5 } },
+    });
+    for (let i = 0; i < 20; i++) await settle(undefined, undefined, undefined, `session-${i}`);
+    const sampled = samples.filter((s) => s.transcript === "none").length;
+    assert.ok(
+      sampled > 0 && sampled < 20,
+      `expected session-scoped sampling for shared turnId, got ${sampled}/20`,
+    );
+  } finally {
+    activeConfig = c;
+    choice = "ignored_constraint";
+    samples.length = 0;
   }
 });

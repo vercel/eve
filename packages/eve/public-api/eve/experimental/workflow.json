@@ -1,1 +1,7 @@
-["RateLimitMaxWaitError", "RateLimitOptions", "rateLimit"]
+[
+  "RateLimitMaxWaitError",
+  "RateLimitOptions",
+  "SubscriptionKeyIndex",
+  "rateLimit",
+  "setSubscriptionKeyIndex"
+]

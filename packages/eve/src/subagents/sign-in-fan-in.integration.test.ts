@@ -15,12 +15,12 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
 import { buildSerializedContext, captureEvents } from "#testing/entry-test-helpers.js";
 import { filterEventsByType } from "#testing/events.js";
-import { startTestSession, type TestSessionHostKind } from "#testing/test-session-hosts.js";
+import { startTestSession, type TestHostKind } from "#testing/test-session-hosts.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import type { AuthorizationDefinition, TokenResult } from "#shared/connection-types.js";
 import { defineTool } from "#tools/definition.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
@@ -845,7 +845,7 @@ async function createApp(
   };
 }
 
-async function startParent(name: string, host: TestSessionHostKind = "in-process") {
+async function startParent(name: string, host: TestHostKind = "in-process") {
   return await startTestSession(host, {
     kind: "initial",
     ownerDeploymentId: "dpl_inline",

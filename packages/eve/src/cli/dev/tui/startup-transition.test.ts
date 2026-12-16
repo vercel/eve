@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { TerminalRenderer } from "./terminal-renderer.js";
-import { MockScreen, MockUserInput } from "./test/mock-terminal.js";
+import { MockScreen, MockUserInput } from "#testing/tui/mock-terminal.js";
 
 let screen: MockScreen;
 let input: MockUserInput;

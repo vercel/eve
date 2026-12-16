@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 
-import { contextScopeValue, withContextScopeValue } from "#context/container.js";
+import {
+  contextScopeValue,
+  withContextScopeValue,
+  withoutActiveContextScope,
+} from "#context/container.js";
 import { deliverToHostedHook } from "#execution/hosts.js";
 import type { RunHost } from "#execution/run-host.js";
 import { workflowToolStep } from "#hosts/workflow/tools/step.js";
@@ -9,7 +13,7 @@ import { eveGlobal } from "#shared/eve-global.js";
 import {
   setInProcessWorkflowShim,
   type InProcessWorkflowShim,
-} from "#shared/in-process-workflow-shim.js";
+} from "#hosts/in-process-workflow-shim.js";
 import { createUlid } from "#shared/ulid.js";
 import type { ToolContext } from "#tools/definition.js";
 
@@ -38,8 +42,12 @@ const DURATION_UNITS: Record<string, number> = {
   d: 86_400_000,
 };
 
+function currentHost(): RunHost | undefined {
+  return contextScopeValue<RunHost>(IN_PROCESS_WORKFLOW_HOST_KEY);
+}
+
 function requireHost(api: string): RunHost {
-  const host = contextScopeValue<RunHost>(IN_PROCESS_WORKFLOW_HOST_KEY);
+  const host = currentHost();
   if (host === undefined) throw new Error(`${api}() requires an active in-process workflow run.`);
   return host;
 }
@@ -161,7 +169,7 @@ const workflowShim: InProcessWorkflowShim = {
       workflowStartedAt: startedAt,
     };
   },
-  hasHost: () => contextScopeValue<RunHost>(IN_PROCESS_WORKFLOW_HOST_KEY) !== undefined,
+  hasHost: () => currentHost() !== undefined,
   resumeHook: (token, payload) => deliverToHostedHook(token, payload),
   resumeWebhook: dispatchInProcessWebhook,
   runBody: async <T>(ctx: ToolContext, fn: () => Promise<T>): Promise<T> =>
@@ -173,11 +181,17 @@ const workflowShim: InProcessWorkflowShim = {
     let rejectCancel!: (error: Error) => void;
     const cancelled = new Promise<never>((_r, reject) => (rejectCancel = reject));
     void cancelled.catch(() => {});
+    const host = currentHost();
+    const runWorkflow = async () => {
+      if (status === "cancelled") throw new Error(`Workflow run "${runId}" was cancelled.`);
+      return await workflow(...(args ?? []));
+    };
     const execution = Promise.resolve()
-      .then(() => {
-        if (status === "cancelled") throw new Error(`Workflow run "${runId}" was cancelled.`);
-        return workflow(...(args ?? []));
-      })
+      .then(() =>
+        withoutActiveContextScope(() =>
+          host === undefined ? runWorkflow() : runWithInProcessWorkflowHost(host, runWorkflow),
+        ),
+      )
       .then(
         (value) => (status !== "cancelled" && (status = "completed"), value),
         (error) => {

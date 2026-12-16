@@ -1,5 +1,6 @@
 import { pendingSessionEnd } from "#definitions/continuation.js";
 import { EARLIER_REMOTE_CALLER_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { readSerializedSessionSchedule, turnCapabilities } from "#context/session-schedule.js";
 import { formatEarlierRemoteCallerInputError } from "#protocol/remote-agent-protocol.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 
@@ -12,7 +13,7 @@ import type {
 } from "#execution/coordination-dispatch-shared.js";
 import type { WithSessionStateDelta } from "#execution/session/state-delta.js";
 import type { SessionInputQueue } from "#execution/session/input-queue.js";
-import { taskToolResult, type TaskToolCall } from "#execution/tasks/calls.js";
+import { taskToolResult, type TaskToolCall } from "#protocol/task-calls.js";
 import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { resolveTurnPrincipal } from "#execution/session/principal.js";
 import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
@@ -21,12 +22,10 @@ import {
   answerTaskCancel,
   cancelWorkingTasks,
   sessionTaskTable,
+  sessionTaskWaitResult,
 } from "#execution/tasks/session.js";
-import { taskWaitResult } from "#execution/tasks/table.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { taskPauseWake } from "#execution/tasks/table.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import type { SessionInboxReader } from "#execution/session-inbox/inbox.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
 import {
@@ -59,9 +58,9 @@ import type { TurnControl } from "#execution/session/turn-control.js";
 import {
   findBlockingWorkflowToolRun,
   isInboxToolResultFromRecordedWorkflowToolRun,
-} from "#execution/tools/workflow/runs.js";
+} from "#execution/core/workflow-tool-runs.js";
 import { nextTaskHold } from "#kernel/session-state.js";
-import { resolveRuntimeActionResultsForCallIds } from "#runtime/actions/results.js";
+import { resolveRuntimeActionResultsForCallIds } from "#shared/action-results.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import { startTaskToolCallsStep } from "#hosts/workflow/session/task-tool-tracing-step.js";
@@ -100,6 +99,9 @@ export interface SessionExecutionInput {
   readonly inbox: SessionInboxReader;
   readonly queue: SessionInputQueue;
   readonly sessionId: string;
+  readonly emitData?: (
+    data: import("#protocol/session-events/families/data.js").DataEmittedData,
+  ) => Promise<void>;
 }
 
 function wakeTaskHold(state: DurableSessionState): DurableSessionState {
@@ -302,7 +304,10 @@ export class SessionExecution {
     if (
       paused.on === "interaction" &&
       paused.requestIds.length > 0 &&
-      this.input.capabilities?.requestInput !== true &&
+      turnCapabilities(
+        this.input.capabilities,
+        readSerializedSessionSchedule(this.input.cursor.serializedContext),
+      )?.requestInput !== true &&
       !hasDelegatedCallerContext(this.input.cursor.serializedContext)
     ) {
       throw new Error(NO_INPUT_CAPABILITY_ERROR_MESSAGE);
@@ -330,13 +335,10 @@ export class SessionExecution {
         if (steering !== undefined) return steering;
       }
       if (paused.on === "tasks") {
-        const ready = taskWaitResult(sessionTaskTable(this.input.cursor), {
-          interrupted,
-          timedOut: false,
-        });
-        if (ready !== undefined) {
+        const wake = taskPauseWake(sessionTaskTable(this.input.cursor), interrupted);
+        if (wake !== undefined) {
           const input = this.withSteering(turn, {});
-          return ready.status === "settled" ? { taskWake: true, input } : input;
+          return wake === "settled" ? { taskWake: true, input } : input;
         }
       }
       const runtimeResults = await calls?.ready(interrupted);
@@ -526,10 +528,9 @@ class CallWait {
   }
 
   private async resolveTaskWaits(interrupted: boolean): Promise<TaskWait[]> {
-    const table = sessionTaskTable(this.cursor);
     const waiting: TaskWait[] = [];
     for (const wait of this.taskWaits) {
-      const result = taskWaitResult(table, { interrupted, timedOut: wait.timedOut });
+      const result = sessionTaskWaitResult(this.cursor, { interrupted, timedOut: wait.timedOut });
       if (result === undefined) {
         waiting.push(wait);
         continue;

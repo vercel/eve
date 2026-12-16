@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -13,7 +13,7 @@ import { streamToBuffer } from "#sandbox/runtime/stream-utils.js";
 import type {
   HostSandboxEnvironmentOptions,
   HostSandboxRuntimeOptions,
-} from "#public/sandbox/host-sandbox.js";
+} from "#sandbox/contracts/host-sandbox.js";
 import type {
   SandboxCommandResult,
   SandboxProcess,
@@ -34,7 +34,7 @@ import {
   invalidPreparedSandboxArtifactError,
   invalidSandboxSessionStateError,
 } from "#shared/sandbox-recorded-data-error.js";
-import { HOST_SKILL_ROOT_ENV } from "#shared/skill-paths.js";
+import { HOST_SKILL_ROOT_ENV } from "#sandbox/skill-paths.js";
 
 export const HOST_PROVIDER_NAME = "host";
 
@@ -402,7 +402,12 @@ function createHostConnection(input: {
     async readFile({ path, signal }) {
       signal?.throwIfAborted();
       try {
-        return await readFile(path, { signal });
+        const handle = await open(path, "r");
+        if ((await handle.stat()).isDirectory()) {
+          await handle.close();
+          throw new Error(`EISDIR: illegal operation on a directory, read '${path}'`);
+        }
+        return Readable.toWeb(handle.createReadStream({ signal })) as ReadableStream<Uint8Array>;
       } catch (error) {
         if (isErrnoCode(error, "ENOENT")) return null;
         throw error;

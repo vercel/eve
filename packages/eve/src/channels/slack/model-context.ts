@@ -1,3 +1,4 @@
+import { createContextTagNeutralizer } from "#channel/context-block.js";
 import type { SlackThreadMessage } from "#channels/slack/api.js";
 import type { SlackInboundContext } from "#channels/slack/inbound.js";
 import { slackMrkdwnToGfm } from "#channels/slack/mrkdwn.js";
@@ -53,15 +54,25 @@ function formatSlackModelMessage(input: SlackModelMessageInput): string {
   ].join("\n");
 }
 
+const slackTag = createContextTagNeutralizer([
+  "slack_message_edit",
+  "slack_message",
+  "slack_thread_context",
+  "sender",
+  "bot",
+  "thread",
+  "edit",
+  "diff",
+  "guidance",
+  "content",
+]);
+
 function oneLine(value: string): string {
-  return neutralizeBlockTags(value.replace(/[\r\n]+/gu, " "));
+  return slackTag.field(value);
 }
 
-const BLOCK_TAG =
-  /<(?=\s*\/?\s*(?:slack_message_edit|slack_message|slack_thread_context|sender|bot|thread|edit|diff|guidance|content)\b)/giu;
-
 function neutralizeBlockTags(value: string): string {
-  return value.replace(BLOCK_TAG, "&lt;");
+  return slackTag.block(value);
 }
 
 export function formatSlackInboundMessage(

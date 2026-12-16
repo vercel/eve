@@ -6,11 +6,11 @@ import {
   evictScopedToken,
   handleAuthorizationError,
   resolveScopedToken,
-} from "#runtime/connections/scoped-authorization.js";
+} from "#connections/runtime/scoped-authorization.js";
 import { loadContext } from "#context/container.js";
 import { AuthKey, SessionIdKey } from "#context/keys.js";
 import { PendingAuthorizationResultKey, isAuthorizationSignal } from "#harness/authorization.js";
-import { CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
+import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import type { ToolContext } from "#tools/definition.js";
@@ -359,6 +359,83 @@ describe("tool-hosted authorization", () => {
       name: "sync_ticket__oauth_linear",
       challenge: { displayName: "Linear", url: "https://idp.example/auth" },
     });
+  });
+
+  it("never reuses an inline token across providers or resource URLs", async () => {
+    const providerFor = (name: string): AuthorizationDefinition => ({
+      principalType: "user",
+      vercelConnect: { connector: "oauth/mcp" },
+      async getToken({ connection }): Promise<TokenResult> {
+        return { token: `${name}@${connection.url}` };
+      },
+    });
+    const alice = providerFor("alice");
+    const tool = authoredTool({
+      name: "call_resources",
+      async execute(_input, ctx) {
+        const at = (url: string) => ({ connection: { url } });
+        return [
+          (await ctx.getToken(alice, at("https://a.example"))).token,
+          (await ctx.getToken(alice, at("https://b.example"))).token,
+          (await ctx.getToken(providerFor("bob"), at("https://a.example"))).token,
+        ];
+      },
+    });
+    const runtime = await createTestRuntime({ tools: [tool] });
+
+    const result = await runtime.runAsSession({ sessionId: "session_inline_keys" }, async () => {
+      seedUserPrincipal();
+      return runtime.executeTool(tool, {});
+    });
+
+    expect(result).toEqual([
+      "alice@https://a.example",
+      "alice@https://b.example",
+      "bob@https://a.example",
+    ]);
+  });
+
+  it("asks a second Connect provider to sign in after the first one finishes", async () => {
+    const connectFor = (resource: string): AuthorizationDefinition => ({
+      principalType: "user",
+      vercelConnect: { connector: "oauth/mcp" },
+      async getToken(): Promise<TokenResult> {
+        throw requiredError();
+      },
+      async startAuthorization() {
+        return { challenge: { url: `https://idp.example/${resource}` }, resume: {} };
+      },
+      async completeAuthorization(): Promise<TokenResult> {
+        return { token: `minted-for:${resource}` };
+      },
+    });
+    const tool = authoredTool({
+      name: "call_two_resources",
+      async execute(_input, ctx) {
+        await ctx.getToken(connectFor("alice"));
+        return await ctx.getToken(connectFor("bob"));
+      },
+    });
+    const runtime = await createTestRuntime({ tools: [tool] });
+
+    const result = await runtime.runAsSession({ sessionId: "session_two_signins" }, async () => {
+      seedUserPrincipal();
+      loadContext().set(CallbackBaseUrlKey, "https://app.example");
+      loadContext().set(PendingAuthorizationResultKey, [
+        {
+          attemptId: "attempt-alice",
+          callback: { method: "GET", params: { code: "abc" } },
+          hookUrl: "https://app.example/callback",
+          name: "call_two_resources__oauth_mcp",
+          principal: TEST_USER_PRINCIPAL,
+        },
+      ]);
+      return runtime.executeTool(tool, {});
+    });
+
+    expect(isAuthorizationSignal(result)).toBe(true);
+    if (!isAuthorizationSignal(result)) throw new Error("expected signal");
+    expect(result.challenges[0]?.challenge).toMatchObject({ url: "https://idp.example/bob" });
   });
 
   it("uses a localhost callback URL for a Vercel Connect inline provider", async () => {

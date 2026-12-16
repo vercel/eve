@@ -1,15 +1,15 @@
 import type { SessionCapabilities } from "#shared/session-types.js";
 import type { CoreAgentInput } from "#embed/core-agent.js";
-import type { ContinuationDriver } from "#execution/continuation-driver.js";
-import type { HostPorts } from "#execution/core-host.js";
-import { createCoreActorRuntime } from "#hosts/fenced/core-subagents.js";
+import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
+import type { HostPorts } from "#context/core-host.js";
+import { createCoreActorRuntime } from "#embed/core-subagents.js";
 import type {
   ActorDeliverResult,
   FencedActorConfig,
   FencedActorRuntime,
 } from "#hosts/fenced/fenced-actor.js";
 import {
-  createStoredLineStore,
+  createActorLineStore,
   streamStoredEvents,
   type StoredEventStreamOptions,
 } from "#hosts/fenced/session-lines.js";
@@ -79,7 +79,7 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
   const storage = options.storage ?? createMemoryStorage();
   const sessionId = options.sessionId ?? `session_${crypto.randomUUID()}`;
   const now = options.now ?? (() => Date.now());
-  const lines = createStoredLineStore(storage);
+  const lines = createActorLineStore(storage);
 
   const runtime = createCoreActorRuntime(options.agent, {
     capabilities: options.capabilities ?? { requestInput: true },

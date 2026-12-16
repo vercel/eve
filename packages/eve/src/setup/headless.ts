@@ -5,14 +5,15 @@ import type {
   SingleSelectOptions,
 } from "./prompter.js";
 
+const DEFAULT_HEADLESS_HINT =
+  "Pass the answer with `--answer <key=value>` (or rerun interactively in a terminal) and retry.";
+
 export class HeadlessPromptError extends Error {
   readonly promptMessage: string;
 
-  constructor(promptMessage: string) {
+  constructor(promptMessage: string, hint: string = DEFAULT_HEADLESS_HINT) {
     super(
-      `Headless run needs every decision up front, but the flow tried to ask: "${promptMessage}". ` +
-        "Provide the matching flag (--model, --channels, --skip-vercel, --project, --team, " +
-        "--gateway-api-key, --chat) and re-run.",
+      `Non-interactive run needs every decision up front, but the flow tried to ask: "${promptMessage}". ${hint}`,
     );
     this.name = "HeadlessPromptError";
     this.promptMessage = promptMessage;
@@ -21,9 +22,16 @@ export class HeadlessPromptError extends Error {
 
 export type HeadlessLogSink = (text: string) => void;
 
-export function createHeadlessPrompter(sink: HeadlessLogSink): Prompter {
+export interface CreateHeadlessPrompterOptions {
+  readonly hint?: string;
+}
+
+export function createHeadlessPrompter(
+  sink: HeadlessLogSink,
+  options: CreateHeadlessPrompterOptions = {},
+): Prompter {
   const fail = (message: string): never => {
-    throw new HeadlessPromptError(message);
+    throw new HeadlessPromptError(message, options.hint);
   };
   function select<T extends PrompterValue>(opts: SingleSelectOptions<T>): Promise<T>;
   function select<T extends PrompterValue>(opts: MultiSelectOptions<T>): Promise<T[]>;
@@ -49,25 +57,4 @@ export function createHeadlessPrompter(sink: HeadlessLogSink): Prompter {
       commandOutput: (text) => sink(text),
     },
   };
-}
-
-export interface HeadlessNextStep {
-  command: string;
-}
-
-export type HeadlessEvent =
-  | { type: "done"; projectPath: string; channels: string[]; model: string }
-  | {
-      type: "action-required";
-      status: "action_required";
-      kind: string;
-      reason: string;
-      message: string;
-      command: string;
-      next: HeadlessNextStep[];
-    }
-  | { type: "error"; status: "error"; reason: string; message: string; hint?: string };
-
-export function formatHeadlessEvent(event: HeadlessEvent): string {
-  return JSON.stringify(event);
 }

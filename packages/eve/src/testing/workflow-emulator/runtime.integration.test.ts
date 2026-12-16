@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { defineDynamic } from "#dynamic/definition.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -25,8 +25,8 @@ import { schemaViolation } from "#protocol/session-events/schemas.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 const answerTexts = vi.hoisted((): string[] => []);
-vi.mock("#channel/resolve-text.js", async (importOriginal) => {
-  const original = await importOriginal<typeof import("#channel/resolve-text.js")>();
+vi.mock("#shared/resolve-text.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("#shared/resolve-text.js")>();
   return {
     ...original,
     answerFromText: (...args: Parameters<typeof original.answerFromText>) => {

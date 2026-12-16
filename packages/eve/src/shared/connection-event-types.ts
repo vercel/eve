@@ -1,4 +1,4 @@
-import type { Session } from "#channel/session.js";
+import type { Session } from "#shared/session.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 
 /** Framework-owned origin captured when the authorized caller subscribes. */

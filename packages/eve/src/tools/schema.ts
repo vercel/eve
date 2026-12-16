@@ -15,9 +15,10 @@ import {
   readJsonSchemaEmitter,
   type SchemaDirection,
   type SchemaResult,
-} from "#tools/schema-emission.js";
+  type ToolSchemaSource,
+} from "#shared/schema-emission.js";
 
-export { serializeOutputSchema } from "#tools/schema-emission.js";
+export { serializeOutputSchema, type ToolSchemaSource } from "#shared/schema-emission.js";
 
 /**
  * eve-owned schema contract for tool input and output schemas: a Standard
@@ -27,8 +28,6 @@ export { serializeOutputSchema } from "#tools/schema-emission.js";
  */
 export type ToolSchema<Input = unknown, Output = Input> = StandardSchemaV1<Input, Output> &
   StandardJSONSchemaV1<Input, Output>;
-
-export type ToolSchemaSource = StandardJSONSchemaV1 | StandardSchemaV1 | Record<string, unknown>;
 
 export function toInputSchema<T extends ToolSchemaSource | null | undefined>(
   source: T,
@@ -156,6 +155,11 @@ function loadLegacyZodAsSchema(): AiAsSchema {
   return cachedAsSchema;
 }
 
+const modelSchemaCache: Record<SchemaDirection, WeakMap<object, Schema>> = {
+  input: new WeakMap(),
+  output: new WeakMap(),
+};
+
 export function toModelSchema(schema: FlexibleSchema, direction: SchemaDirection): FlexibleSchema;
 export function toModelSchema(
   schema: FlexibleSchema | undefined,
@@ -169,6 +173,9 @@ export function toModelSchema(
     return schema;
   }
   const source = schema as StandardSchemaV1;
+  const cache = modelSchemaCache[direction];
+  const cached = cache.get(source);
+  if (cached !== undefined) return cached;
   let resolvedJsonSchema: JSONSchema7 | undefined;
   const lowered: Record<PropertyKey, unknown> = {
     [AI_SDK_SCHEMA]: true,
@@ -187,7 +194,9 @@ export function toModelSchema(
           };
     },
   };
-  return lowered as Schema;
+  const result = lowered as Schema;
+  cache.set(source, result);
+  return result;
 }
 
 function toModelJsonSchema(source: StandardSchemaV1, direction: SchemaDirection): JsonObject {

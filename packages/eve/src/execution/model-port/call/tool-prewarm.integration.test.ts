@@ -1,10 +1,10 @@
 import { jsonSchema } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SandboxKey, SessionKey, SteeredByKey } from "#context/keys.js";
-import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
 import {
   createToolExecuteWithAuth,
   createToolPrewarmWithAuth,
@@ -17,7 +17,7 @@ import type { HarnessSession } from "#harness/types.js";
 import { createTestKernel } from "#testing/kernel.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
-import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type {
   ConnectionClient,
@@ -26,7 +26,7 @@ import type {
 } from "#shared/connection-types.js";
 import type { ToolAuthProvider, ToolContext } from "#tools/definition.js";
 
-type StreamResult = Awaited<ReturnType<MockLanguageModelV3["doStream"]>>;
+type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
 type StreamPart = StreamResult["stream"] extends ReadableStream<infer Part> ? Part : never;
 
 afterEach(() => {
@@ -110,7 +110,7 @@ describe("speculative tool resource prewarming (real AI SDK)", () => {
     const runStep = createTestKernel({
       agent: { model: { id: "m" } },
       handleEvent: async (pub) => void foldPublication(ctx, pub),
-      resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
+      resolveModel: async () => new MockLanguageModelV4({ doStream: async () => stream.result }),
       tools: new Map([
         [
           "bash",
@@ -187,7 +187,7 @@ describe("speculative tool resource prewarming (real AI SDK)", () => {
     const runStep = createTestKernel({
       agent: { model: { id: "m" } },
       handleEvent: async (pub) => void foldPublication(ctx, pub),
-      resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
+      resolveModel: async () => new MockLanguageModelV4({ doStream: async () => stream.result }),
       tools: new Map([
         [
           "git__gh",
@@ -265,7 +265,7 @@ describe("speculative tool resource prewarming (real AI SDK)", () => {
     const runStep = createTestKernel({
       agent: { model: { id: "m" } },
       handleEvent: async (pub) => void foldPublication(ctx, pub),
-      resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
+      resolveModel: async () => new MockLanguageModelV4({ doStream: async () => stream.result }),
       tools: new Map(),
     });
 
@@ -356,7 +356,7 @@ describe("speculative tool resource prewarming (real AI SDK)", () => {
       const runStep = createTestKernel({
         agent: { model: { id: "m" } },
         handleEvent: async (pub) => void foldPublication(ctx, pub),
-        resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
+        resolveModel: async () => new MockLanguageModelV4({ doStream: async () => stream.result }),
         tools,
       });
 
@@ -387,7 +387,7 @@ describe("speculative tool resource prewarming (real AI SDK)", () => {
       abortSignal: abortController.signal,
       agent: { model: { id: "m" } },
       handleEvent: async (pub) => void foldPublication(ctx, pub),
-      resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
+      resolveModel: async () => new MockLanguageModelV4({ doStream: async () => stream.result }),
       tools: new Map([
         [
           "lookup",

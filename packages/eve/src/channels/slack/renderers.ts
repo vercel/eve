@@ -2,8 +2,8 @@ import type { Interaction } from "#channel/interaction-prompts.js";
 import type { TaskCard } from "#channel/task-card.js";
 import type { SessionView } from "#protocol/session-projection/session-view.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
-import { removedEventKeyMessage } from "#public/definitions/removed-event-keys.js";
-import type { ChannelEventContext, ChannelEventOf } from "#public/definitions/channel.js";
+import { removedEventKeyMessage } from "#definitions/authoring/removed-event-keys.js";
+import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import type { SlackMessage } from "#channels/slack/inbound.js";
 import type {
@@ -12,7 +12,7 @@ import type {
   SlackChannelInternalEvents,
   SlackContext,
   SlackEventContext,
-} from "#channels/slack/slackChannel.js";
+} from "#channels/slack/types.js";
 
 /** The session events a Slack renderer can handle, in no particular order. */
 const SLACK_RENDERED_EVENTS = [

@@ -5,7 +5,7 @@ import type {
   AudienceContext,
   ConversationSpace,
   ConversationSpaceContext,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 
 function telegramInstrumentationMetadata(
   state: TelegramChannelState,

@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eveVercelOidc, type EveAuthFn, type EveVercelOidcOptions } from "#channels/eve.js";
 import { httpBasic, routeAuth } from "#channels/auth.js";
-import { installMockedVercelIssuer } from "#testing/mock-vercel-oidc-issuer.js";
+import { installMockedVercelIssuer } from "#testing/auth-oidc/mock-vercel-oidc-issuer.js";
 
 const ROUTE_URL = "https://agent.test/eve/v1/session";
 const CURRENT_PROJECT = { projectId: "prj_agent", environment: "preview" };

@@ -1,5 +1,5 @@
-import type { ContinuationDriver } from "#execution/continuation-driver.js";
-import { workflowToolContinuations } from "#execution/tools/workflow/runs.js";
+import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
+import { workflowToolContinuations } from "#execution/core/workflow-tool-runs.js";
 
 export const workflowToolContinuationDriver: ContinuationDriver = {
   kind: "workflow-tool",

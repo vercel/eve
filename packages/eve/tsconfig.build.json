@@ -7,13 +7,13 @@
     "emitDeclarationOnly": true,
     "stripInternal": true
   },
-  "include": ["src/**/*.ts", "bin/**/*.ts"],
+  "include": ["raw-assets.d.ts", "src/**/*.ts", "bin/**/*.ts"],
   "exclude": [
     "src/**/*.test.ts",
     "src/**/*.integration.test.ts",
+    "src/**/*.fixtures.ts",
     "src/testing/**/*.ts",
     "src/hosts/local/**/*.ts",
-    "src/hosts/workflow/host/step-boundary.ts",
     "src/setup/build.ts"
   ]
 }

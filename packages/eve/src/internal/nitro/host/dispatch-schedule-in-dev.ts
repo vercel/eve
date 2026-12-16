@@ -1,7 +1,7 @@
 import type { DevelopmentNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
-import { createScheduleRegistrations } from "#runtime/schedules/register.js";
-import { loadResolvedCompiledSchedules } from "#runtime/schedules/resolve-schedule.js";
+import { createScheduleRegistrations } from "#schedules/runtime/register.js";
+import { loadResolvedCompiledSchedules } from "#schedules/runtime/resolve-schedule.js";
 
 export interface DispatchScheduleInDevResult {
   readonly scheduleId: string;

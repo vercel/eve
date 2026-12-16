@@ -1,4 +1,3 @@
-export { CUSTOM_CHANNEL_PORTABILITY_DESCRIPTOR } from "#testing/scenario-apps/custom-channel-portability.js";
 export { DISCORD_ROUTE_PORTABILITY_DESCRIPTOR } from "#testing/scenario-apps/discord-route-portability.js";
 export { EXTENSION_AGENT_DESCRIPTOR } from "#testing/scenario-apps/extension-agent.js";
 export { GITHUB_ROUTE_PORTABILITY_DESCRIPTOR } from "#testing/scenario-apps/github-route-portability.js";

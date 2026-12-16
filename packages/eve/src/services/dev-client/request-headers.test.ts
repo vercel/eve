@@ -1,5 +1,5 @@
 import { getVercelOidcToken } from "#compiled/@vercel/oidc/index.js";
-import { createFakeVercelOidcToken } from "#testing/vercel-oidc-token.js";
+import { createFakeVercelOidcToken } from "#testing/auth-oidc/vercel-oidc-token.js";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 

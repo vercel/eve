@@ -1,8 +1,6 @@
-import { timingSafeEqual } from "node:crypto";
+import { constantTimeCompare, readVerifiedWebhookBody } from "#channel/webhook-verify.js";
 
-import { createLogger } from "#internal/logging.js";
-
-const log = createLogger("telegram.verify");
+const MAX_TELEGRAM_WEBHOOK_BYTES = 1024 * 1024;
 
 /** Secret token you set on Telegram's `setWebhook` call. */
 export type TelegramWebhookSecretToken = string | (() => string | Promise<string>);
@@ -39,15 +37,13 @@ export async function verifyTelegramRequest(
   request: Request,
   options: TelegramVerifyOptions,
 ): Promise<string> {
-  const body = await request.text();
-
-  if (options.webhookVerifier !== undefined) {
-    const result = await options.webhookVerifier(request, body);
-    if (!result) {
-      throw new Error("telegramChannel: inbound webhook verifier rejected the request.");
-    }
-    return typeof result === "string" ? result : body;
-  }
+  const { body, verified } = await readVerifiedWebhookBody(
+    request,
+    options.webhookVerifier,
+    "telegramChannel: inbound webhook verifier rejected the request.",
+    { maxBytes: MAX_TELEGRAM_WEBHOOK_BYTES },
+  );
+  if (verified) return body;
 
   const secretToken = await resolveTelegramWebhookSecretToken(options.secretToken);
   const header = request.headers.get("x-telegram-bot-api-secret-token") ?? "";
@@ -58,14 +54,4 @@ export async function verifyTelegramRequest(
     throw new Error("telegramChannel: inbound request secret-token mismatch.");
   }
   return body;
-}
-
-function constantTimeCompare(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  try {
-    return timingSafeEqual(Buffer.from(a), Buffer.from(b));
-  } catch (error) {
-    log.debug("timingSafeEqual threw", { error });
-    return false;
-  }
 }

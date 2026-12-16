@@ -33,7 +33,7 @@ import type {
 import type { WorkflowToolRunInbox } from "#hosts/workflow/tools/owner.js";
 import { agentModelsServeWorkflow } from "#hosts/workflow/subagents/workflow.js";
 import { agentToolServeWorkflowReference } from "#runtime/subagents/workflow-reference.js";
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import type { JsonValue } from "#shared/json.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
 import type { TokenUsage } from "#shared/token-usage.js";

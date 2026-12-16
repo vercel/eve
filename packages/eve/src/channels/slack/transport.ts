@@ -61,12 +61,109 @@ function confineFetch(
   };
 }
 
+export const DEFAULT_SLACK_API_TIMEOUT_MS = 15_000;
+export const SLACK_UPLOAD_TIMEOUT_MS = 60_000;
+const MAX_SLACK_RETRY_AFTER_MS = 10_000;
+const DEFAULT_SLACK_RETRY_AFTER_MS = 1_000;
+const MAX_SLACK_RATE_LIMIT_RETRIES = 1;
+
+export interface SlackApiOptionsOverrides {
+  readonly timeoutMs?: number;
+}
+
 export function slackApiOptions(
   api: SlackTransportOptions | undefined,
   token: SlackApiOptions["token"],
+  overrides?: SlackApiOptionsOverrides,
 ): SlackApiOptions {
   const resolved = resolveSlackTransportOptions(api);
-  return { apiUrl: resolved?.apiBaseUrl, fetch: resolved?.fetch, token };
+  return {
+    apiUrl: resolved?.apiBaseUrl,
+    fetch: wrapSlackApiFetch(resolved?.fetch, overrides?.timeoutMs ?? DEFAULT_SLACK_API_TIMEOUT_MS),
+    token,
+  };
+}
+
+function wrapSlackApiFetch(baseFetch: SlackFetch | undefined, timeoutMs: number): SlackFetch {
+  return async (target, init) => {
+    const rawFetch = baseFetch ?? globalThis.fetch;
+    for (let attempt = 0; ; attempt += 1) {
+      const response = await fetchWithTimeout(rawFetch, target, init, timeoutMs);
+      if (response.status !== 429) return response;
+
+      const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+      if (attempt < MAX_SLACK_RATE_LIMIT_RETRIES && retryAfterMs <= MAX_SLACK_RETRY_AFTER_MS) {
+        await response.body?.cancel();
+        await waitWithSignal(retryAfterMs, init?.signal ?? undefined);
+        continue;
+      }
+
+      const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+      if (contentType.includes("json")) return response;
+      await response.body?.cancel();
+      return Response.json(
+        { error: "ratelimited", ok: false },
+        { headers: response.headers, status: 429 },
+      );
+    }
+  };
+}
+
+async function fetchWithTimeout(
+  rawFetch: SlackFetch,
+  target: Parameters<SlackFetch>[0],
+  init: Parameters<SlackFetch>[1],
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const callerSignal = init?.signal ?? undefined;
+  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal !== undefined) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+    } else {
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException("The Slack API request timed out.", "TimeoutError"));
+  }, timeoutMs);
+  timer.unref?.();
+  try {
+    return await rawFetch(target, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener("abort", onCallerAbort);
+  }
+}
+
+function parseRetryAfterMs(header: string | null): number {
+  if (header === null || header.trim() === "") return DEFAULT_SLACK_RETRY_AFTER_MS;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds)) return Math.max(0, Math.round(seconds * 1_000));
+  const atMs = Date.parse(header);
+  if (Number.isFinite(atMs)) return Math.max(0, atMs - Date.now());
+  return DEFAULT_SLACK_RETRY_AFTER_MS;
+}
+
+function waitWithSignal(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 export function isConfiguredSlackFileUrl(

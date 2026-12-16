@@ -22,6 +22,7 @@ export type Family =
   | "response"
   | "child"
   | "context"
+  | "data"
   | "usage";
 
 /**
@@ -132,6 +133,7 @@ export const FACT_CATALOG: { readonly [TType in Fact["type"]]: FactDescriptor } 
   "content.completed": { family: "content", idField: "partId", role: "complete" },
   "context.settled": { family: "context", idField: "changeId", role: "terminal" },
   "context.started": { family: "context", idField: "changeId", role: "introduces" },
+  "data.emitted": { family: "data", idField: "", role: "record" },
   "delivery.admitted": { family: "delivery", idField: "deliveryId", role: "introduces" },
   "delivery.consumed": { family: "delivery", idField: "deliveryId", role: "updates" },
   "delivery.settled": { family: "delivery", idField: "deliveryId", role: "terminal" },

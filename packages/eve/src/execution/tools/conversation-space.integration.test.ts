@@ -12,7 +12,7 @@ import { slackChannel } from "#channels/slack/slackChannel.js";
 import { defineTool } from "#public/tools/index.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
-import type { ConversationContext } from "#shared/conversation-context.js";
+import type { ConversationContext } from "#context/conversation-context.js";
 import type { ToolContext } from "#tools/definition.js";
 
 afterEach(() => {

@@ -5,12 +5,13 @@ import type {
   AgentSkillSpec,
   AgentSubagentSpec,
   AgentToolSpec,
-} from "#agent-graph/spec.js";
+} from "#compiler/agent-graph/spec.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import { buildAgentGraph } from "#compiler/build-agent-graph.js";
-import type { HostBuildMetadata } from "#compiler/host-metadata.js";
+import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import type { SessionParent, SessionTurn } from "#context/keys.js";
-import { fromAgentGraph } from "#definitions/compiled-agent.js";
+import type { ContextContainer } from "#context/container.js";
+import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
 import { createNodeHarnessTools } from "#execution/node-step.js";
 import {
   buildActiveSessionContext,
@@ -19,7 +20,7 @@ import {
 } from "#testing/active-session-context.js";
 import { toToolSpecRecord } from "#testing/compile-from-memory.js";
 import { mockSandbox, type MockSandbox } from "#testing/mocks/mock-sandbox.js";
-import { defineSandbox } from "#public/definitions/sandbox.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import type { AgentGraph } from "#runtime/graph.js";
 import { installBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
 import {
@@ -39,7 +40,7 @@ import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared
 
 interface TestAppDescriptor {
   readonly agent?: {
-    readonly definition?: import("#public/definitions/agent.js").AgentDefinition;
+    readonly definition?: import("#definitions/authoring/agent.js").AgentDefinition;
     readonly limits?: import("#shared/agent-definition.js").AgentLimitsDefinition;
     readonly model?: string;
     readonly name?: string;
@@ -77,7 +78,10 @@ export interface TestRuntime {
   readonly session: RuntimeSession;
   readonly tools: readonly ResolvedToolDefinition[];
   run<T>(fn: () => Promise<T> | T): Promise<T>;
-  runAsSession<T>(init: RunAsSessionInit | undefined, fn: () => Promise<T> | T): Promise<T>;
+  runAsSession<T>(
+    init: RunAsSessionInit | undefined,
+    fn: (ctx: ContextContainer) => Promise<T> | T,
+  ): Promise<T>;
   executeTool(
     tool: string | Pick<ResolvedToolDefinition, "name">,
     input: unknown,
@@ -227,7 +231,7 @@ export async function createTestRuntime(descriptor: TestAppDescriptor = {}): Pro
 
   async function runAsSession<T>(
     init: RunAsSessionInit | undefined,
-    fn: () => Promise<T> | T,
+    fn: (ctx: ContextContainer) => Promise<T> | T,
   ): Promise<T> {
     const sandbox = init?.sandboxAccess ?? init?.sandbox?.access;
     const sessionInit: ActiveSessionInit = {

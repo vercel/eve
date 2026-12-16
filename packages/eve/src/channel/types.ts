@@ -3,7 +3,7 @@ import type { MessageContent } from "#shared/message-content.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 
 import type { RemoteChildBinding } from "#execution/child-binding.js";
-import type { SessionStreamTailInfo } from "#execution/session-line-store.js";
+import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
 import type { CancelTurnResult as ProtocolCancelTurnResult } from "#protocol/cancel-turn.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type {
@@ -19,7 +19,7 @@ import type { ResponseOutcome } from "#protocol/session-events/families/response
 import type { ChannelAdapter } from "#channel/adapter.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
-import type { ConversationContext } from "#shared/conversation-context.js";
+import type { ConversationContext } from "#context/conversation-context.js";
 import type { StubScope } from "#tool-stubs/types.js";
 
 import type {
@@ -85,30 +85,8 @@ export interface DeliverPayload extends Omit<ChannelDelivery, "state"> {
   readonly [key: string]: unknown;
 }
 
-/** Whether a message joins a running turn (`"steer"`) or waits for it to end (`"queue"`). */
-export type TurnMode = "steer" | "queue";
-
-/**
- * What a steering message does when the running turn runs as another principal.
- * - `"match"` (the default): it joins only a turn whose caller is its sender.
- * - `"retain"`: it also joins another principal's turn as input, and the turn retains its caller.
- */
-export type PrincipalPolicy = "match" | "retain";
-
-/**
- * Controls how a channel message interacts with an active turn: `"steer"` joins it, and
- * `"queue"` waits for it to end. `"steer"` is `{ mode: "steer" }`, and `"queue"` is
- * `{ mode: "queue" }`.
- *
- * A steering policy's `principal` decides what the message does when the turn runs as someone
- * else:
- * - `"match"` (the default): the message waits for the turn to end, then starts a turn as its sender.
- * - `"retain"`: the message joins as input, and the turn retains its caller.
- */
-export type TurnPolicy =
-  | TurnMode
-  | { readonly mode: "queue" }
-  | { readonly mode: "steer"; readonly principal?: PrincipalPolicy };
+import type { PrincipalPolicy, TurnMode, TurnPolicy } from "#protocol/turn-mode.js";
+export type { PrincipalPolicy, TurnMode, TurnPolicy };
 
 export const DEFAULT_TURN_POLICY: TurnMode = "steer";
 
@@ -147,15 +125,14 @@ export type SessionCommand =
   | { readonly kind: "prewarm"; readonly targetDeploymentId?: string }
   | ({ readonly kind: "compact" } & SessionControlIdentity)
   | ({ readonly kind: "clear" } & SessionControlIdentity)
-  | ({ readonly kind: "reset"; readonly reason?: string } & SessionControlIdentity);
+  | ({ readonly kind: "reset"; readonly reason?: string } & SessionControlIdentity)
+  | {
+      readonly kind: "emit-data";
+      readonly data: import("#protocol/session-events/families/data.js").DataEmittedData;
+    };
 
 export interface SessionControlIdentity {
   readonly deliveryId: string;
-  readonly auth?: SessionAuthContext | null;
-}
-
-/** Who sends a control, so the delivery it arrives as names them. */
-export interface SessionControlOptions {
   readonly auth?: SessionAuthContext | null;
 }
 
@@ -184,6 +161,10 @@ export type EndSessionResult =
   | { readonly status: "reset"; readonly previousSessionId: string }
   | { readonly status: "no_active_session" };
 
+export type EmitDataSessionResult =
+  | { readonly status: "accepted"; readonly sessionId: string }
+  | { readonly status: "no_active_session" };
+
 export type SessionCommandResult<TCommand extends SessionCommand = SessionCommand> =
   TCommand extends { readonly kind: "prewarm" }
     ? import("#protocol/prewarm-session.js").PrewarmSessionResult
@@ -195,7 +176,9 @@ export type SessionCommandResult<TCommand extends SessionCommand = SessionComman
           ? CompactSessionResult
           : TCommand extends { readonly kind: "clear" }
             ? ClearSessionResult
-            : EndSessionResult;
+            : TCommand extends { readonly kind: "emit-data" }
+              ? EmitDataSessionResult
+              : EndSessionResult;
 
 export interface DispatchContinuationInput<TCommand extends SessionCommand = SessionCommand> {
   readonly command: TCommand;
@@ -389,5 +372,5 @@ export interface Runtime {
   prewarmSession?(sessionId: string): Promise<PrewarmSessionResult>;
 }
 
-export type { SessionStreamOptions } from "#shared/session.js";
-import type { SessionStreamOptions } from "#shared/session.js";
+export type { SessionControlOptions, SessionStreamOptions } from "#shared/session.js";
+import type { SessionControlOptions, SessionStreamOptions } from "#shared/session.js";

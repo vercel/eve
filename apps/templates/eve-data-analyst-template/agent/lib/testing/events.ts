@@ -30,19 +30,26 @@ export const eventView = (events: readonly HookEvent[]): SessionView =>
 export const hookContext = (
   overrides: Partial<HookContext<"turn.started">> = {}
 ): HookContext<"turn.started"> => {
-  const context: HookContext<"turn.started"> & {
-    end: (reason?: string) => void;
-  } = {
+  const context = {
     ...sessionContext(),
     agent: { name: "test" },
     cancel: () => {
       throw new Error("Unexpected cancellation.");
     },
-    channel: { kind: "channel:slack", metadata: {} },
+    channel: { kind: "channel:slack" as const, metadata: {} },
+    emitData: () => {
+      throw new Error("Unexpected custom data emit.");
+    },
     end: () => {
       throw new Error("Unexpected session end.");
     },
-    memo: (_key, fn) =>
+    memo: (
+      _key: string,
+      fn: (attempt: {
+        abortSignal: AbortSignal;
+        idempotencyKey: string;
+      }) => unknown
+    ) =>
       Promise.resolve(
         fn({
           abortSignal: new AbortController().signal,
@@ -59,5 +66,5 @@ export const hookContext = (
     view: emptySessionView(),
     ...overrides,
   };
-  return context;
+  return context as HookContext<"turn.started">;
 };

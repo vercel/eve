@@ -1,6 +1,6 @@
 import type { DiscordChannelCredentials } from "#channels/discord/credentials.js";
 export type { DiscordChannelCredentials } from "#channels/discord/credentials.js";
-import type { ChannelEventContext, ChannelEventOf } from "#public/definitions/channel.js";
+import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { DiscordInstrumentationMetadata } from "#channels/discord/index.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
@@ -10,9 +10,10 @@ import {
   INACTIVE_REQUEST_NOTICE,
   respondOrRetireInactivePrompt,
 } from "#channel/inactive-prompt.js";
+import { WebhookBodyTooLargeError } from "#channel/webhook-verify.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
-import type { ChannelContinuationOps } from "#public/definitions/channel.js";
-import { createLogger, logError } from "#internal/logging.js";
+import type { ChannelContinuationOps } from "#definitions/authoring/channel.js";
+import { createLogger, logError } from "#context/logging.js";
 import {
   callDiscordApi,
   createDiscordFollowupMessage,
@@ -74,7 +75,7 @@ import {
   POST,
   type Channel,
   type ChannelDelivery,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import { createDiscordFetchFile, discordCommandContent } from "#channels/discord/attachments.js";
 import type { ValidatedAnswer } from "#shared/input.js";
 import type { InteractionOption } from "#protocol/session-events/families/interaction.js";
@@ -167,8 +168,6 @@ export type DiscordCommandResult = {
   /** How this one command treats a running turn, replacing the channel's `turnPolicy` as a whole. */
   readonly turnPolicy?: TurnPolicy;
 } | null;
-
-/** Sync or async {@link DiscordCommandResult}. */
 
 /** Result of {@link DiscordChannelConfig.onAnswers}: `{ auth }` to accept the answer, or `null` to drop it. */
 export type DiscordAnswerResult = { readonly auth: SessionAuthContext | null } | null;
@@ -326,7 +325,13 @@ export function discordChannel(config: DiscordChannelConfig = {}): DiscordChanne
       POST<DiscordChannelState>(
         config.route ?? "/eve/v1/discord",
         async (req, { from, resolveSession, waitUntil }) => {
-          const body = await verifyDiscordInbound(req, config.credentials);
+          let body: string | null;
+          try {
+            body = await verifyDiscordInbound(req, config.credentials);
+          } catch (error) {
+            if (!(error instanceof WebhookBodyTooLargeError)) throw error;
+            return Response.json({ error: "Body exceeds 1 MB." }, { status: 413 });
+          }
           if (body === null) return new Response("unauthorized", { status: 401 });
 
           let raw: JsonObject;

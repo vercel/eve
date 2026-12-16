@@ -1,4 +1,4 @@
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { buildSlackBinding } from "#channels/slack/api.js";
 import { buildSlackAuthContext } from "#channels/slack/auth.js";
 import type {
@@ -7,7 +7,7 @@ import type {
   SlackAnswerResult,
   SlackAnswerSubmission,
   SlackSessionTarget,
-} from "#channels/slack/slackChannel.js";
+} from "#channels/slack/types.js";
 import type { SlackTransportOptions } from "#channels/slack/transport.js";
 
 const log = createLogger("slack.interactions");

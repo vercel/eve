@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createApplicationBuildWorkspace,
   removeApplicationBuildWorkspace,
-} from "#internal/application/build-workspace.js";
+} from "#internal/nitro/host/build-workspace.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import {
   prepareProductionApplicationHost,

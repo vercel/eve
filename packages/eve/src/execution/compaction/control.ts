@@ -3,14 +3,14 @@ import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { decideHistory, lazyChange } from "#execution/compaction/step.js";
 import { effectiveSessionUsage } from "#execution/hitl/intake.js";
 import { resolveEffectiveRuntimeModel } from "#execution/model-port/call/model.js";
-import { credentialedModelOf } from "#execution/model-port/call/run.js";
-import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/step-session.js";
+import { credentialedModelOf } from "#execution/model-port/call/credentialed-model.js";
+import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import { checkSessionUsageLimit, DEFAULT_SESSION_USAGE_LIMIT } from "#harness/hitl/index.js";
 import { validateHarnessModelMessages } from "#harness/messages.js";
 import { admitControl, settleDelivery } from "#harness/session-machine/deliveries.js";
 import { controlDeliveryFor } from "#harness/session-machine/transitions.js";
 import type { StepResult } from "#harness/types.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { nextChangeId, nextRunId } from "#protocol/session-projection.js";
 
 const log = createLogger("harness.tool-loop");
@@ -59,7 +59,7 @@ export async function compactHistory(
       betweenTurns: true,
       change,
       messages,
-      turnModel: () => credentialedModelOf(resolvedModel.model),
+      turnModel: () => credentialedModelOf(resolvedModel.model, runtime.hostPorts.modelCredentials),
       turnReference,
       promptMessages: messages,
       requested: true,

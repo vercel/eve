@@ -6,7 +6,7 @@ import { createChannelOperations } from "#channel/channel-operations.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
 import { workflowEntry } from "#hosts/workflow/session/entry.js";
-import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 import { resumeSessionInbox } from "#hosts/workflow/session-inbox/resume.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { getRun } from "#hosts/workflow/runtime/runtime.js";
@@ -17,7 +17,7 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import {
   buildWorkflowToolSerializedContext,
   createWorkflowToolRuntime,
-} from "#testing/workflow-tool-run-harness.js";
+} from "#testing/workflow-fixtures/workflow-tool-run-harness.js";
 import { startSessionOwner } from "#testing/workflow-test-helpers.js";
 import { defineChannel, isChannel, POST } from "#channels/index.js";
 import { callSlackApi, openCodeChannel } from "#channels/slack/index.js";
@@ -257,7 +257,9 @@ describe("ctx.to() in tools", () => {
       ]);
       const sourceTurns = captureTurnEvents(source);
       try {
-        const codeSession = forkedSessionId(await sourceTurns.nextTurn());
+        const opened = forkResult(await sourceTurns.nextTurn());
+        expect(opened).toMatchObject({ channelId: "C_CODE", status: "opened" });
+        const codeSession = opened.sessionId;
         await waitForCompletedTurns(codeSession, 1);
         expect(lastModelInput(modelInputs, codeSession)).toContain("Run open_code_channel");
         expect(lastModelInput(modelInputs, codeSession)).toContain("Start by reproducing it.");
@@ -500,8 +502,16 @@ async function sendToSession(sessionId: string, message: string): Promise<void> 
 }
 
 function forkedSessionId(turn: readonly SessionStreamEvent[]): string {
+  return forkResult(turn).sessionId;
+}
+
+function forkResult(turn: readonly SessionStreamEvent[]): {
+  readonly channelId?: string;
+  readonly sessionId: string;
+  readonly status?: string;
+} {
   const reply = String(summarizeTurnEvents(turn).message);
-  return (JSON.parse(reply.slice(reply.indexOf("{"))) as { sessionId: string }).sessionId;
+  return JSON.parse(reply.slice(reply.indexOf("{"))) as { sessionId: string };
 }
 
 async function waitForCompletedTurns(sessionId: string, count: number): Promise<void> {

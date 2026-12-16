@@ -4,8 +4,8 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { WEATHER_AGENT_DESCRIPTOR } from "../../src/testing/scenario-apps/weather-agent.js";
-import { useScenarioApp } from "../../src/testing/scenario-app.js";
+import { WEATHER_AGENT_DESCRIPTOR } from "#testing/scenario-apps/weather-agent.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
 import { startEveDev } from "#testing/dev-server-harness.js";
 import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
 

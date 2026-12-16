@@ -14,12 +14,12 @@ import { createStreamChecker, type Violation } from "#protocol/session-events/ch
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { schemaViolation } from "#protocol/session-events/schemas.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 import { toolOutput } from "#tools/model-output-builders.js";
-import { canPromoteToTask, promoteToTask } from "#tools/task-handoff.js";
+import { promoteToTask } from "#tools/task-handoff.js";
 import type { WorkflowToolContext } from "#tools/workflow-definition.js";
 
 const PROMOTED_WORKFLOW_ID = "workflow//test//promotedLongJob";
@@ -141,7 +141,6 @@ describe("inline tool task promotion and deferred task guidance", () => {
       inputSchema: z.object({ mode: z.enum(["fast", "slow"]) }),
       async execute(input) {
         if (input.mode === "fast") return { exitCode: 0, summary: "instant ok" };
-        expect(canPromoteToTask()).toBe(true);
         return promoteToTask<{ readonly exitCode: number; readonly summary: string }>({
           handoff: { job: "build-42" },
           onCancel: () => {
@@ -243,7 +242,6 @@ describe("inline tool task promotion and deferred task guidance", () => {
       description: "Requires approval and promotes to a durable task.",
       inputSchema: z.object({}),
       async execute() {
-        expect(canPromoteToTask()).toBe(true);
         return promoteToTask<{ readonly summary: string }>({
           handoff: { job: "approved-1" },
           preview: "Approved job running...",

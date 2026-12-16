@@ -153,4 +153,24 @@ describe("writeAuthoredModuleCacheFile", () => {
       expect(tempFiles()).toEqual([]);
     },
   );
+
+  it("retries transient EPERM/EBUSY rename collisions and succeeds once the lock clears", () => {
+    const dir = join("/", "cache", "transient-rename-collision");
+    const target = join(dir, "bundle.mjs");
+    const content = "export default 'retried';\n";
+    let renameAttempts = 0;
+
+    state.onRename = (_from, to) => {
+      if (to === target) {
+        renameAttempts += 1;
+        if (renameAttempts === 1) throw errno("EPERM", `rename -> '${to}'`);
+        if (renameAttempts === 2) throw errno("EBUSY", `rename -> '${to}'`);
+      }
+    };
+
+    expect(writeAuthoredModuleCacheFile(dir, "bundle.mjs", content)).toBe(target);
+    expect(renameAttempts).toBe(3);
+    expect(state.entries.get(target)).toEqual({ kind: "file", content });
+    expect(tempFiles()).toEqual([]);
+  });
 });

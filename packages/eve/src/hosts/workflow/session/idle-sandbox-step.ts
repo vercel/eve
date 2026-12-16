@@ -1,16 +1,16 @@
 import { SandboxKey } from "#context/keys.js";
-import { withContextScope } from "#context/run-step.js";
-import { deserializeContext } from "#context/serialize.js";
+import { withContextScope } from "#execution/session/step-scope/run-step.js";
+import { deserializeContext } from "#runtime/sessions/serialize-context.js";
 import {
   readDurableSession,
   replaceDurableSessionSnapshot,
   type DurableSessionState,
 } from "#execution/durable-session-store.js";
-import type { EnsuredSandboxAccess } from "#sandbox/runtime/ensure.js";
+import type { EnsuredSandboxAccess } from "#runtime/sandbox/ensure.js";
 import { hydrateDurableSession } from "#execution/session.js";
 import type { SessionStateTransition } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { clearSandboxRunning } from "#sandbox/state.js";
 
 const log = createLogger("execution.session.idle-sandbox");
@@ -47,6 +47,7 @@ export async function stopIdleSessionSandboxStep(
   "use step";
   return await withSessionStateDelta(input, stopIdleSessionSandbox);
 }
+stopIdleSessionSandboxStep.maxRetries = 0;
 
 async function stopIdleSessionSandbox(
   input: IdleSandboxInput,

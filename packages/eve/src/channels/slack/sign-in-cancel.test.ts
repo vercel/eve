@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createChannelOperations } from "#channel/channel-operations.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { Runtime } from "#channel/types.js";
 import type { SlackChannelState } from "#channels/slack/slackChannel.js";
 import {
@@ -12,8 +12,8 @@ import {
 
 const logger = vi.hoisted(() => ({ error: vi.fn(), warn: vi.fn() }));
 
-vi.mock("#internal/logging.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("#internal/logging.js")>();
+vi.mock("#context/logging.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("#context/logging.js")>();
   return {
     ...actual,
     createLogger: (namespace: string) =>

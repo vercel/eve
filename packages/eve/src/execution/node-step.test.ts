@@ -5,7 +5,7 @@ import type { RuntimeToolRegistry } from "#runtime/tools/registry.js";
 import { createRuntimeToolRegistry } from "#runtime/tools/registry.js";
 import { createPreparedRuntimeSubagentTool } from "#runtime/subagents/registry.js";
 import { createNodeHarnessTools } from "#execution/node-step.js";
-import { createStubSandboxRegistry } from "#testing/stub-sandbox-registry.js";
+import { createStubSandboxRegistry } from "#testing/sandbox/stub-sandbox-registry.js";
 import {
   AGENT_TOOL_DESCRIPTION,
   AGENT_TOOL_NAME,

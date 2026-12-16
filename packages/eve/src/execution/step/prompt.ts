@@ -1,17 +1,19 @@
 import { stepCatalog, type StepSource } from "#definitions/harness/stack.js";
+import { appendTaskContext } from "#execution/core/background-tasks.js";
+import { TaskOutputObserverKey } from "#context/keys.js";
 import { changeHistory } from "#harness/session-machine/history.js";
-import { resolvedCoreHost } from "#execution/core-host.js";
 import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import {
   anchorToTurn,
   createFrameworkUserMessage,
-  followsToolResults,
   type HarnessModelMessage,
   normalizeModelMessages,
   turnAnchorOf,
   validateHarnessModelMessages,
 } from "#harness/messages.js";
 import { hasUnansweredToolCall } from "#execution/model-port/call/response.js";
+import { toAiSdkMessage } from "#execution/model-port/message-codec.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import { awaitedProviderToolCallIndex } from "#shared/provider-tool-history.js";
 import { repairToolHistory } from "#execution/model-port/tool-history-repair.js";
 import {
@@ -19,7 +21,7 @@ import {
   setTurnClientContextState,
 } from "#harness/turn-client-context.js";
 import type { HarnessSession } from "#harness/types.js";
-import { followingToolResults, type TurnInput } from "./intake.js";
+import type { TurnInput } from "./intake.js";
 
 type ClientContext = NonNullable<ReturnType<typeof getTurnClientContextState>>;
 
@@ -54,9 +56,11 @@ async function settleHistory(
     session = setTurnClientContextState(session, storedClientContext);
   }
   if (!hasUnansweredToolCall(messages)) {
-    const taskContext = await resolvedCoreHost().backgroundTasks.appendTaskContext({
+    const observeOutput = step.ctx.get(TaskOutputObserverKey);
+    const taskContext = await appendTaskContext({
       messages,
-      outputContext: toolModelOutputContext,
+      observeOutput,
+      outputContext: (toolName, callId) => toolModelOutputContext(step.ctx, toolName, callId),
       session,
       tools: () => stepCatalog(step),
     });
@@ -70,7 +74,10 @@ async function settleHistory(
   return { messages, session, turn };
 }
 
-export function commitTurnInput(prepared: PreparedPrompt): {
+export function commitTurnInput(
+  prepared: PreparedPrompt,
+  turnContext: readonly EveModelMessage[] = [],
+): {
   readonly prompt: Prompt;
   readonly session: HarnessSession;
 } {
@@ -78,7 +85,20 @@ export function commitTurnInput(prepared: PreparedPrompt): {
   if (prepared.clientContext !== undefined) {
     session = setTurnClientContextState(session, prepared.clientContext);
   }
-  session = changeHistory(session, { extend: prepared.messages });
+  const injected = normalizeInjectedTurnContext(turnContext, prepared.turn.turnId);
+  let messages = prepared.messages;
+  if (injected.length > 0) {
+    const anchorIndex = prepared.messages.findIndex(
+      (message) => turnAnchorOf(message) === prepared.turn.turnId,
+    );
+    const insertAt = anchorIndex === -1 ? prepared.turnInputStart : anchorIndex;
+    messages = [
+      ...prepared.messages.slice(0, insertAt),
+      ...injected,
+      ...prepared.messages.slice(insertAt),
+    ];
+  }
+  session = changeHistory(session, { extend: messages });
   return {
     prompt: {
       clientContext: getTurnClientContextState(session.state, prepared.turn.turnId),
@@ -86,6 +106,21 @@ export function commitTurnInput(prepared: PreparedPrompt): {
     },
     session,
   };
+}
+
+function normalizeInjectedTurnContext(
+  messages: readonly EveModelMessage[],
+  turnId: string,
+): HarnessModelMessage[] {
+  if (messages.length === 0) return [];
+  return validateHarnessModelMessages(
+    messages.map((message) =>
+      anchorToTurn(
+        toAiSdkMessage({ ...message, origin: "injected" }) as HarnessModelMessage,
+        turnId,
+      ),
+    ),
+  );
 }
 
 export async function previewPrompt(
@@ -98,12 +133,14 @@ export async function previewPrompt(
     ...settled,
     clientContext: turnClientContext(messages, settled.turn),
     messages: withTurnInput(messages, settled.turn),
+    turnInputStart: messages.length,
   };
 }
 
 interface PreparedPrompt extends Prompt {
   readonly session: HarnessSession;
   readonly turn: TurnInput;
+  readonly turnInputStart: number;
 }
 
 function turnClientContext(
@@ -125,10 +162,7 @@ function withTurnInput(
   messages: readonly HarnessModelMessage[],
   turn: TurnInput,
 ): HarnessModelMessage[] {
-  return [
-    ...messages,
-    ...(followsToolResults(messages) ? followingToolResults(turn) : turn.messages),
-  ];
+  return [...messages, ...turn.messages];
 }
 
 export function withClientContext(

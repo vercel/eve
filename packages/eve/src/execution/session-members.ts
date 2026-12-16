@@ -1,6 +1,7 @@
 import type { RunInput, SessionAuthContext } from "#channel/types.js";
 import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { readInProcessRun } from "#execution/hosts.js";
+import { SESSION_AGENT_ATTRIBUTE } from "#execution/request-agent.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { invocationOwnerKey } from "#execution/invocation/metadata.js";
 import { readWorldRun } from "#hosts/workflow/invocation/owned-run.js";
@@ -12,7 +13,11 @@ const FIRST_SESSION_MEMBERS_VERSION: readonly [number, number, number] = [1, 10,
 const SEMVER_PREFIX = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/;
 
 export type SessionMembers =
-  | { readonly kind: "members"; includes(auth: SessionAuthContext): boolean }
+  | {
+      readonly kind: "members";
+      readonly agent: string | undefined;
+      includes(auth: SessionAuthContext): boolean;
+    }
   | { readonly kind: "legacy" }
   | { readonly kind: "denied" };
 
@@ -37,22 +42,27 @@ export async function readSessionMembers(sessionId: string): Promise<SessionMemb
   const inProcess = readInProcessRun(sessionId);
   if (inProcess !== undefined) {
     const attribute = inProcess.attributes[SESSION_MEMBERS_ATTRIBUTE];
-    return attribute === undefined ? { kind: "denied" } : sessionMembers(attribute);
+    return attribute === undefined
+      ? { kind: "denied" }
+      : sessionMembers(attribute, inProcess.attributes[SESSION_AGENT_ATTRIBUTE]);
   }
   const run = await readWorldRun(sessionId, { resolveData: "none" });
   if (run === undefined) return { kind: "denied" };
   const attribute = run.attributes?.[SESSION_MEMBERS_ATTRIBUTE];
-  if (attribute !== undefined) return sessionMembers(attribute);
+  if (attribute !== undefined) {
+    return sessionMembers(attribute, run.attributes?.[SESSION_AGENT_ATTRIBUTE]);
+  }
   return isLegacySessionRun(run) ? { kind: "legacy" } : { kind: "denied" };
 }
 
-function sessionMembers(attribute: string): SessionMembers {
+function sessionMembers(attribute: string, agent: string | undefined): SessionMembers {
   const creators =
     attribute === NO_MEMBERS || attribute.length === 0
       ? new Set<string>()
       : new Set(attribute.split(" "));
   return {
     kind: "members",
+    agent,
     includes: (auth) => creators.has(invocationOwnerKey(auth)),
   };
 }

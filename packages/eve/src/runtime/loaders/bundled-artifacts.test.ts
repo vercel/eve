@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { createCompileMetadata, resolveCompilerArtifactPaths } from "#compiler/artifacts.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";

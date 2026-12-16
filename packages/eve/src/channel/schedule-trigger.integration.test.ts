@@ -10,15 +10,15 @@ import type { ChannelAdapter } from "#channel/adapter.js";
 import { SCHEDULE_ADAPTER_KIND, ScheduleDispatcher } from "#channel/schedule.js";
 import type { RunHandle, Runtime } from "#channel/types.js";
 import { ContextContainer } from "#context/container.js";
-import { fromAgentGraph } from "#definitions/compiled-agent.js";
+import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { buildMemoryAgentProject } from "#testing/memory-agent-source.js";
 import { createMemoryRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { createScheduleRegistrations } from "#runtime/schedules/register.js";
+import { createScheduleRegistrations } from "#schedules/runtime/register.js";
 import {
   loadResolvedCompiledScheduleByTaskName,
   loadResolvedCompiledSchedules,
-} from "#runtime/schedules/resolve-schedule.js";
+} from "#schedules/runtime/resolve-schedule.js";
 import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { createRuntimeSession, withRuntimeSession } from "#runtime/sessions/runtime-session.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";

@@ -30,6 +30,7 @@ describe("Slack app manifests", () => {
       settings: {
         event_subscriptions: {
           bot_events: [
+            "agent_session_stopped",
             "app_mention",
             "message.channels",
             "message.groups",
@@ -76,12 +77,12 @@ describe("Slack app manifests", () => {
       settings: {
         event_subscriptions: {
           bot_events: [
+            "agent_session_stopped",
             "app_mention",
             "message.channels",
             "message.groups",
             "message.im",
             "message.mpim",
-            "agent_session_stopped",
             "message.session",
           ],
         },

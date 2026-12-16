@@ -1,15 +1,15 @@
-import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type {
   ChannelEventContext,
   ChannelEventOf,
   CommittedLine,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { PromptQueueState } from "#channel/prompt-queue.js";
 import type { ChannelContext } from "#shared/channel-context.js";
-import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
+import type { ChannelInboundResult } from "#channel/inbound-result.js";
+import type { TurnPolicy } from "#channel/types.js";
 import type { ChannelFrom } from "#channel/channel-operations.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import {
   createLinearAgentActivity,
   createLinearAgentSessionOnComment,
@@ -39,7 +39,7 @@ import {
   POST,
   type Channel,
   type ChannelContinuationOps,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import { isObject, readNonEmptyString } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 
@@ -158,18 +158,7 @@ export interface LinearChannelEvents {
  * dispatching; return `{ auth }` to dispatch. Optional `context` strings are
  * added as `role: "user"` messages before the dispatched turn.
  */
-export type LinearInboundResult = {
-  readonly auth: SessionAuthContext | null;
-  readonly context?: readonly string[];
-  /** Prior conversation added as user and assistant turns before this message. */
-  readonly history?: readonly SessionHistoryMessage[];
-  /** Overrides the workflow run title without changing the message sent to the model. */
-  readonly title?: string;
-  /** How this one prompt treats a running turn, replacing the channel's `turnPolicy` as a whole. */
-  readonly turnPolicy?: TurnPolicy;
-} | null;
-
-/** Sync or async {@link LinearInboundResult}. */
+export type LinearInboundResult = ChannelInboundResult;
 
 /** Configuration for {@link linearChannel}. */
 export interface LinearChannelConfig {
@@ -336,6 +325,42 @@ function buildLinearHandle(input: {
   };
 }
 
+const MAX_LINEAR_PREVIOUS_COMMENTS = 20;
+const MAX_LINEAR_PREVIOUS_COMMENT_CHARS = 4_000;
+const MAX_LINEAR_PREVIOUS_COMMENTS_TOTAL_CHARS = 32_000;
+
+function boundLinearPreviousComments(comments: readonly string[]): readonly string[] {
+  if (comments.length === 0) return [];
+  const start = Math.max(0, comments.length - MAX_LINEAR_PREVIOUS_COMMENTS);
+  const selected = comments.slice(start);
+  let truncated = start > 0;
+  let remaining = MAX_LINEAR_PREVIOUS_COMMENTS_TOTAL_CHARS;
+  const bounded: string[] = [];
+
+  for (const comment of selected) {
+    if (remaining <= 0) {
+      truncated = true;
+      break;
+    }
+    const cap = Math.min(MAX_LINEAR_PREVIOUS_COMMENT_CHARS, remaining);
+    if (comment.length > cap) {
+      bounded.push(`${comment.slice(0, cap)}\n[truncated]`);
+      remaining -= cap;
+      truncated = true;
+    } else {
+      bounded.push(comment);
+      remaining -= comment.length;
+    }
+  }
+
+  if (truncated) {
+    bounded.push(
+      `previous_comments_truncated: true (showing ${bounded.length} of ${comments.length})`,
+    );
+  }
+  return bounded;
+}
+
 async function dispatchAgentSession(input: {
   readonly from: ChannelFrom<LinearChannelState>;
   readonly config: LinearChannelConfig;
@@ -363,7 +388,7 @@ async function dispatchAgentSession(input: {
       auth: result.auth,
       context: [
         formatLinearContextBlock(event),
-        ...event.previousComments,
+        ...boundLinearPreviousComments(event.previousComments),
         ...(result.context ?? []),
       ],
       history: result.history,

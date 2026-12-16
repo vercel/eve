@@ -1,5 +1,6 @@
 import type { Delivery } from "#shared/delivery.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
+import type { AppDataMap } from "#protocol/session-projection/public-view.js";
 import { shallowRef, computed, onScopeDispose, type ComputedRef } from "vue";
 import type { MessageContent } from "#shared/message-content.js";
 
@@ -47,19 +48,20 @@ export type UseEveAgentStatus = SessionStoreStatus;
  * `useEveAgent` passes this shape to callbacks such as `onFinish`, but exposes
  * the same fields as individual reactive refs on its return value.
  */
-export type UseEveAgentSnapshot = SessionStoreSnapshot;
+export type UseEveAgentSnapshot<TData extends AppDataMap = AppDataMap> =
+  SessionStoreSnapshot<TData>;
 
 /**
  * Reactive return value from `useEveAgent`.
  */
-export interface UseEveAgentReturn {
+export interface UseEveAgentReturn<TData extends AppDataMap = AppDataMap> {
   /**
    * Request durable cancellation of the active turn while continuing to receive its events.
    * Offer it while `activeTurn(view)` returns a turn, including one waiting on a person.
    */
   readonly cancel: () => Promise<Delivery>;
   /** Rendered messages, local answers, native lifecycle tables, and followed agents. */
-  readonly messages: ComputedRef<SessionStoreSnapshot["messages"]>;
+  readonly messages: ComputedRef<SessionStoreSnapshot<TData>["messages"]>;
   readonly agents: ComputedRef<SessionStoreSnapshot["agents"]>;
   /** Last transport-level error, or `undefined` when healthy. */
   readonly error: ComputedRef<Error | undefined>;
@@ -109,7 +111,9 @@ export interface UseEveAgentReturn {
  * `prepareSend`) are inherited from {@link SessionStoreCallbacks} and synced on
  * every render.
  */
-export interface UseEveAgentOptions extends SessionStoreCallbacks {
+export interface UseEveAgentOptions<
+  TData extends AppDataMap = AppDataMap,
+> extends SessionStoreCallbacks<TData> {
   /**
    * Selects a named route on the current origin. The host must mount it,
    * for example from an `agents/` workspace.
@@ -170,11 +174,13 @@ export interface UseEveAgentOptions extends SessionStoreCallbacks {
  * remount to change it. On scope dispose, the in-flight request is detached and
  * the store unsubscribed.
  */
-export function useEveAgent(options: UseEveAgentOptions = {}): UseEveAgentReturn {
+export function useEveAgent<TData extends AppDataMap = AppDataMap>(
+  options: UseEveAgentOptions<TData> = {},
+): UseEveAgentReturn<TData> {
   if (options.resume && options.initialSession === undefined && options.session === undefined) {
     throw new Error("useEveAgent({ resume: true }) requires initialSession or session.");
   }
-  const store = new SessionStore({
+  const store = new SessionStore<TData>({
     auth: options.auth,
     headers: options.headers,
     baseUrl: resolveEveAgentBaseUrl({ agent: options.agent, baseUrl: options.baseUrl }),
@@ -188,6 +194,7 @@ export function useEveAgent(options: UseEveAgentOptions = {}): UseEveAgentReturn
   });
 
   store.setCallbacks({
+    onData: options.onData,
     onError: options.onError,
     onEvent: options.onEvent,
     onFinish: options.onFinish,
@@ -195,7 +202,7 @@ export function useEveAgent(options: UseEveAgentOptions = {}): UseEveAgentReturn
     prepareSend: options.prepareSend,
   });
 
-  const snapshot = shallowRef<SessionStoreSnapshot>(store.snapshot);
+  const snapshot = shallowRef<SessionStoreSnapshot<TData>>(store.snapshot);
 
   if ("window" in globalThis) {
     const unsubscribe = store.subscribe(() => {

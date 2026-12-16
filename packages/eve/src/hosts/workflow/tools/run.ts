@@ -21,7 +21,7 @@ import { openWorkflowToolRunOwnerInbox } from "#hosts/workflow/tools/owner.js";
 import { createBlockingWorkflow } from "#hosts/workflow/tools/workflow-owner-blocking.js";
 import type { RunHost } from "#execution/run-host.js";
 import { startServeBody } from "#hosts/workflow/tools/serve.js";
-import type { WorkflowToolRunInput } from "#hosts/workflow/tools/types.js";
+import type { WorkflowToolRunInput } from "#execution/tools/workflow/types.js";
 
 const SERVE_CLEANUP_EXPIRED =
   "The task was cancelled and its serve body didn't return to receive() within 30 seconds.";

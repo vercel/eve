@@ -1,5 +1,5 @@
 import { type CliRow, createCliTheme, renderCliSection } from "#cli/ui/output.js";
-import type { HostSubagentMetadata } from "#compiler/host-metadata.js";
+import type { HostSubagentMetadata } from "#shared/host-metadata.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import type { ResolvedInstructionsDefinition, ResolvedToolDefinition } from "#runtime/types.js";
 import { type ApplicationInspection, inspectApplication } from "#services/inspect-application.js";

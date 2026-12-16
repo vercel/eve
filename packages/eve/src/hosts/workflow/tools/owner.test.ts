@@ -6,7 +6,7 @@ import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.
 import { raceChannelReads } from "#hosts/workflow/tools/owner-channels.js";
 import { openWorkflowToolRunOwnerInbox } from "#hosts/workflow/tools/owner.js";
 import { createBlockingWorkflow } from "#hosts/workflow/tools/workflow-owner-blocking.js";
-import type { WorkflowToolRunInput } from "#hosts/workflow/tools/types.js";
+import type { WorkflowToolRunInput } from "#execution/tools/workflow/types.js";
 
 const mocks = vi.hoisted(() => ({ resumeHookStep: vi.fn(async () => {}) }));
 

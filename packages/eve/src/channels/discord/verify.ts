@@ -1,10 +1,12 @@
 import { createPublicKey, verify } from "node:crypto";
 
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
+import { readVerifiedWebhookBody } from "#channel/webhook-verify.js";
 
 const log = createLogger("discord.verify");
 
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+const MAX_DISCORD_WEBHOOK_BYTES = 1024 * 1024;
 
 /** Discord application public key, materialized directly or from an async secret provider. */
 export type DiscordPublicKey = string | (() => string | Promise<string>);
@@ -36,15 +38,13 @@ export async function verifyDiscordRequest(
   request: Request,
   options: DiscordVerifyOptions,
 ): Promise<string> {
-  const body = await request.text();
-
-  if (options.webhookVerifier !== undefined) {
-    const result = await options.webhookVerifier(request, body);
-    if (!result) {
-      throw new Error("discordChannel: inbound webhook verifier rejected the request.");
-    }
-    return typeof result === "string" ? result : body;
-  }
+  const { body, verified } = await readVerifiedWebhookBody(
+    request,
+    options.webhookVerifier,
+    "discordChannel: inbound webhook verifier rejected the request.",
+    { maxBytes: MAX_DISCORD_WEBHOOK_BYTES },
+  );
+  if (verified) return body;
 
   const publicKey = await resolveDiscordPublicKey(options.publicKey);
   const signature = request.headers.get("x-signature-ed25519") ?? "";

@@ -2,14 +2,17 @@ import type { JsonValue } from "#shared/json.js";
 import type { MessageContent } from "#shared/message-content.js";
 
 import { HttpError } from "#channel/http-error.js";
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { DeliveryReceipt } from "#protocol/delivery.js";
 import { EVE_SESSION_ID_HEADER } from "#protocol/session-http.js";
 import type { SessionAuthContext, TurnMode, TurnPolicy } from "#channel/types.js";
+import type { RemoteAgentBinding } from "#shared/session-types.js";
+
+export type { RemoteAgentBinding } from "#shared/session-types.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { workflowEntryReference } from "#hosts/workflow/references.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import {
   type ClientContextValue,
   defaultEveAuth,
@@ -23,6 +26,20 @@ const log = createLogger("eve.channel");
 
 const CLIENT_CONTEXT_PREFIX = "Client context:\n";
 const EVE_CHANNEL_AUTH = Symbol.for("eve.channel.eveAuth");
+const EVE_BUILT_IN_HEALTH_HANDLER = Symbol.for("eve.channel.builtInHealthHandler");
+
+export function markBuiltInHealthHandler<T extends Function>(handler: T): T {
+  Object.defineProperty(handler, EVE_BUILT_IN_HEALTH_HANDLER, {
+    configurable: true,
+    enumerable: false,
+    value: true,
+  });
+  return handler;
+}
+
+export function isBuiltInHealthHandler(value: unknown): boolean {
+  return typeof value === "function" && Reflect.get(value, EVE_BUILT_IN_HEALTH_HANDLER) === true;
+}
 
 export function setEveChannelAuth(channel: object, auth: EveChannelConfig["auth"]): void {
   Object.defineProperty(channel, EVE_CHANNEL_AUTH, {
@@ -81,15 +98,6 @@ export function deliveryResponse(receipt: DeliveryReceipt): Response {
       status: 202,
     },
   );
-}
-
-export interface RemoteAgentBinding {
-  readonly forwardPrincipal?: boolean;
-  readonly name: string;
-  readonly resolverId?: string;
-  readonly dynamicBinding?: JsonValue;
-  readonly url: string;
-  readonly earlierProtocol?: number;
 }
 
 interface RemoteAgentStreamCoordinates {

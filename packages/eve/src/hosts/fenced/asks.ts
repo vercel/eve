@@ -1,8 +1,9 @@
-import { continuationsOfKind } from "#execution/continuation-driver.js";
-import type { SessionStore } from "#execution/step-session.js";
+import { continuationsOfKind } from "#execution/core/continuation-driver.js";
+import type { SessionStore } from "#execution/core/step-session.js";
 import {
   acceptAnswers,
   askInteractions,
+  refuseAnswers,
   withdrawInteractions,
 } from "#harness/session-machine/transitions.js";
 import type { ContinuationSummary } from "#kernel/continuation.js";
@@ -47,6 +48,9 @@ export const openAsks = (store: SessionStore, asks: readonly InteractionOpenedDa
 
 export const settleAsks = (store: SessionStore, answers: readonly ResponseRow[]) =>
   store.apply(acceptAnswers(store.view(), answers));
+
+export const refuseAsks = (store: SessionStore, answers: readonly ResponseRow[], reason: string) =>
+  store.apply(refuseAnswers(store.view(), answers, reason));
 
 export function asksAbout(store: SessionStore, callId: string): InteractionRow[] {
   return Object.values(tablesOf(store).interactions).filter(

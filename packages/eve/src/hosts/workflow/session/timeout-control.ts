@@ -4,7 +4,7 @@ import {
   cancelSessionTimeoutStep,
   startSessionTimeoutStep,
 } from "#hosts/workflow/session/timeout-steps.js";
-import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 
 import type { SessionTimeoutControl, SessionTimeoutInput } from "#execution/session/timeout.js";
 

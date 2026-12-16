@@ -10,6 +10,7 @@ export interface ActorOptions {
   readonly cross?: <T>(value: T) => Promise<T>;
   readonly deliveries?: DeliveryScheduler;
   readonly disposeGraceMs?: number;
+  readonly now?: () => number;
 }
 
 function wakeAll(waiters: Set<() => void>): void {
@@ -17,8 +18,7 @@ function wakeAll(waiters: Set<() => void>): void {
   waiters.clear();
 }
 
-export function createActorTimers() {
-  const now = Date.now;
+export function createActorTimers(now: () => number = Date.now) {
   const pending = new Set<ReturnType<typeof setTimeout>>();
   let disposed = false;
   const schedule = (deadline: number, onFire: () => void): (() => void) => {
@@ -50,6 +50,7 @@ export function createActorTimers() {
     };
   };
   return {
+    now,
     schedule,
     until: (deadline: number): Promise<void> =>
       disposed
@@ -265,7 +266,7 @@ export function createActorMailbox(options: Omit<ActorOptions, "disposeGraceMs">
 export type ActorMailbox = ReturnType<typeof createActorMailbox>;
 
 export function createLocalActor(options: ActorOptions = {}) {
-  const timers = createActorTimers();
+  const timers = createActorTimers(options.now);
   const rawMailbox = createActorMailbox(options);
   const running = new Map<string, Promise<void>>();
   const steps = new Map<string, number>();

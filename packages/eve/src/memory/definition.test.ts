@@ -11,10 +11,16 @@ import { createAgentRun, otelTelemetry } from "#compiled/@vercel/agent-runs/inde
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SteeredByKey } from "#context/keys.js";
 import { byPrincipal } from "#public/memory/scope.js";
-import { withModelCall } from "#runtime/connections/identity-hold.js";
+import { withModelCall } from "#connections/runtime/identity-hold.js";
 import { defineTool } from "#tools/definition.js";
 
-import { accumulate, memoryTools, memoryToolsLayer, resolveMemoryScope } from "./definition.js";
+import {
+  accumulate,
+  formatRecalledMemoryMessage,
+  memoryTools,
+  memoryToolsLayer,
+  resolveMemoryScope,
+} from "./definition.js";
 
 const recalled = (turnId: string, overrides: { cleared?: number; scope?: string } = {}) => ({
   cleared: overrides.cleared ?? null,
@@ -35,8 +41,9 @@ describe("accumulate", () => {
     ]);
 
     expect(second.batches).toEqual([
-      { messages: [{ content: "Asked about invoices." }], turnId: "turn_0" },
+      { delimited: true, messages: [{ content: "Asked about invoices." }], turnId: "turn_0" },
       {
+        delimited: true,
         messages: [
           { content: "Prefers French.", id: "language" },
           { content: "Asked about refunds." },
@@ -61,7 +68,9 @@ describe("accumulate", () => {
     const first = accumulate(null, recalled("turn_0"), [{ content: "Once." }]);
     const again = accumulate(first as never, recalled("turn_0"), [{ content: "Once." }]);
 
-    expect(again.batches).toEqual([{ messages: [{ content: "Once." }], turnId: "turn_0" }]);
+    expect(again.batches).toEqual([
+      { delimited: true, messages: [{ content: "Once." }], turnId: "turn_0" },
+    ]);
   });
 
   it("starts over after a clear or under another scope", () => {
@@ -74,9 +83,97 @@ describe("accumulate", () => {
     ]);
 
     expect(cleared.batches).toEqual([
-      { messages: [{ content: "After the clear." }], turnId: "turn_1" },
+      { delimited: true, messages: [{ content: "After the clear." }], turnId: "turn_1" },
     ]);
-    expect(bob.batches).toEqual([{ messages: [{ content: "Bob's note." }], turnId: "turn_1" }]);
+    expect(bob.batches).toEqual([
+      { delimited: true, messages: [{ content: "Bob's note." }], turnId: "turn_1" },
+    ]);
+  });
+
+  it("preserves unmarked pre-upgrade batches across turns and same-turn resumes while marking new turns", () => {
+    const legacy = {
+      batches: [{ messages: [{ content: "Prefers Spanish.", id: "language" }], turnId: "turn_0" }],
+      cleared: null,
+      scope: "alice",
+    };
+    const resumed = accumulate(legacy as never, recalled("turn_0"), [
+      { content: "Prefers Spanish.", itemKey: "language" },
+    ]);
+    expect(resumed.batches).toEqual([
+      { messages: [{ content: "Prefers Spanish.", id: "language" }], turnId: "turn_0" },
+    ]);
+
+    const next = accumulate(
+      resumed as never,
+      recalled("turn_1"),
+      [{ content: "Prefers Spanish.", itemKey: "language" }, { content: "Asked about refunds." }],
+      true,
+    );
+
+    expect(next.batches).toEqual([
+      { messages: [{ content: "Prefers Spanish.", id: "language" }], turnId: "turn_0" },
+      { delimited: true, messages: [{ content: "Asked about refunds." }], turnId: "turn_1" },
+    ]);
+  });
+});
+
+describe("formatRecalledMemoryMessage", () => {
+  it("wraps delimited recalled content in closing recalled_memory tags", () => {
+    expect(
+      formatRecalledMemoryMessage({
+        append: false,
+        content: "0: Prefers dark mode.",
+        delimited: true,
+        slot: "profile",
+      }),
+    ).toBe('<recalled_memory slot="profile">\n0: Prefers dark mode.\n</recalled_memory>');
+  });
+
+  it("includes the latest-version notice inside the envelope when supersede is append", () => {
+    expect(
+      formatRecalledMemoryMessage({
+        append: true,
+        content: "Project owner: Bob.",
+        delimited: true,
+        itemId: "owner",
+        slot: "project",
+      }),
+    ).toBe(
+      '<recalled_memory slot="project">\nMemory record project/owner. Use only the latest version of this record.\n\nProject owner: Bob.\n</recalled_memory>',
+    );
+  });
+
+  it("preserves legacy unwrapped formatting when delimited is omitted", () => {
+    expect(
+      formatRecalledMemoryMessage({
+        append: false,
+        content: "0: Prefers dark mode.",
+        slot: "profile",
+      }),
+    ).toBe("0: Prefers dark mode.");
+    expect(
+      formatRecalledMemoryMessage({
+        append: true,
+        content: "Project owner: Bob.",
+        itemId: "owner",
+        slot: "project",
+      }),
+    ).toBe(
+      "Memory record project/owner. Use only the latest version of this record.\n\nProject owner: Bob.",
+    );
+  });
+
+  it("escapes closing recalled_memory tags while preserving case", () => {
+    expect(
+      formatRecalledMemoryMessage({
+        append: false,
+        content: "Note </recalled_memory> and </RECALLED_MEMORY>",
+        delimited: true,
+        slot: "notes",
+      }),
+    ).toBe(
+      '<recalled_memory slot="notes">\nNote <\\/recalled_memory> and <\\/RECALLED_MEMORY>\n</recalled_memory>',
+    );
   });
 });
 

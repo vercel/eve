@@ -235,7 +235,7 @@ function modelInputSchemaOf(source: unknown, serve: boolean): JsonObject {
   return serializeModelInputSchema(serve ? withTaskIdSchema(schema) : schema);
 }
 
-import { assertNoOwnTaskIdInput } from "#shared/authored-guards.js";
+import { assertNoOwnTaskIdInput } from "#internal/authored-guards.js";
 
 export { assertNoOwnTaskIdInput };
 

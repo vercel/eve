@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
-import type { AgentSourceOwner } from "#compiler/source-graph.js";
+import type { AgentSourceOwner } from "#shared/agent-source.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
@@ -14,7 +14,7 @@ import {
   toolCallsStreamResult,
 } from "#testing/approval-resume.js";
 import { createTestRuntime, type TestRuntime } from "#testing/app-harness.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineSkill } from "#public/skills/index.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { setRuntimeSessionCompiledArtifacts } from "#runtime/sessions/runtime-session.js";

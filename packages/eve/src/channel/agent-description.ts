@@ -14,7 +14,7 @@ import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-
 import { getActiveRuntimeSession } from "#runtime/sessions/runtime-session.js";
 import type { ResolvedAgent } from "#runtime/types.js";
 import type { JsonObject } from "#shared/json.js";
-import { normalizeSkillPackage } from "#shared/skill-package.js";
+import { normalizeSkillPackage } from "#sandbox/skill-package.js";
 import { serializeInputSchema, serializeOutputSchema } from "#tools/schema.js";
 
 /** One compiled tool a caller can invoke outside a turn. */

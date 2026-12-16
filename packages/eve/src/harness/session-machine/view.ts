@@ -1,6 +1,6 @@
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type { PendingResponder } from "#harness/hitl/index.js";
-import type { TaskToolCall } from "#execution/tasks/calls.js";
+import type { TaskToolCall } from "#protocol/task-calls.js";
 import type { SessionStateMap, HarnessStepInput } from "#harness/types.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
@@ -62,7 +62,12 @@ export function storedProjection(state: SessionStateMap | undefined): SessionPro
   const initial = initialSessionProjection();
   const projection: SessionProjection = {
     counters: stored.counters ?? initial.counters,
-    view: stored.view ?? initial.view,
+    view:
+      stored.view === undefined
+        ? initial.view
+        : stored.view.data === undefined
+          ? { ...stored.view, data: [] }
+          : stored.view,
     usageWindow: stored.usageWindow,
   };
   return stored.outputStarted === undefined

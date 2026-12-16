@@ -4,27 +4,12 @@ import {
   buildAuthCompletedText,
   buildAuthEphemeralBlocks,
   buildAuthRequiredPublicText,
-  formatConnectionDisplayName,
 } from "#channels/slack/connections.js";
 import {
   parseSignInCancelTarget,
   SIGN_IN_CANCEL_ACTION_ID,
   SIGN_IN_CONNECT_ACTION_ID,
 } from "#channels/slack/sign-in-cancel.js";
-
-describe("formatConnectionDisplayName", () => {
-  it("title-cases the first character", () => {
-    expect(formatConnectionDisplayName("linear")).toBe("Linear");
-  });
-
-  it("returns empty strings unchanged", () => {
-    expect(formatConnectionDisplayName("")).toBe("");
-  });
-
-  it("leaves already-capitalized names alone", () => {
-    expect(formatConnectionDisplayName("GitHub")).toBe("GitHub");
-  });
-});
 
 describe("buildAuthRequiredPublicText", () => {
   it("names who the thread is waiting on when the link was sent privately", () => {

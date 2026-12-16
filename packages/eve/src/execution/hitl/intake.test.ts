@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
-import { withCoreHost } from "#execution/core-host.js";
+import { withCoreHost } from "#context/core-host.js";
 import { weighResponders } from "#harness/hitl/responders.js";
 import {
   type AuthorizationChallenge,
@@ -15,7 +15,7 @@ import { applyHumanDecisions } from "#execution/hitl/intake.js";
 import { eventsOf } from "#harness/publication.js";
 import type { ApprovedCall, Batch } from "#harness/session-machine/state.js";
 import type { SessionView } from "#harness/session-machine/view.js";
-import type { SessionStore, StepRuntime } from "#execution/step-session.js";
+import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import type { HarnessSession, KernelConfig } from "#harness/types.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
@@ -26,7 +26,7 @@ import {
   BUILTIN_DURABLE_CONTINUATION_KIND,
   createBuiltinDurableDriver,
 } from "#hosts/fenced/durable-tools.js";
-import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
+import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 
 const catalog = vi.hoisted(() => ({ tools: new Map<string, unknown>() }));
 
@@ -293,6 +293,7 @@ it("gives approval response policies an editable copy of frozen tool input", asy
 
   const weighed = await contextStorage.run(ctx, () =>
     weighResponders(view, {
+      ctx,
       now: 100,
       tools: async () => new Map([["sorter", definition]]),
     }),
@@ -439,7 +440,11 @@ it("lets a response policy approve on the responder's identity when no full eve 
   });
   const weighed = await withCoreHost({}, () =>
     contextStorage.run(ctx, () =>
-      weighResponders(view, { now: 100, tools: async () => new Map([["deploy", definition]]) }),
+      weighResponders(view, {
+        ctx,
+        now: 100,
+        tools: async () => new Map([["deploy", definition]]),
+      }),
     ),
   );
   expect(weighed.events.map((event) => event.type)).toEqual(["response.admitted"]);

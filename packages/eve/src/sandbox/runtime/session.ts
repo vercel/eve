@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 
 import type { SandboxConnection } from "#sandbox/provider.js";
-import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
+import { WORKSPACE_ROOT } from "#sandbox/workspace-types.js";
 import type {
   SandboxCommandResult,
   SandboxProcess,
@@ -194,6 +194,7 @@ export function createConnectionSession<Extensions extends object>(
   const connectionRunFast = fastPaths?.runFast;
   const connectionSkillsRoot = fastPaths?.skillsRoot;
   const connectionSpawnBounded = fastPaths?.spawnBounded;
+  const connectionWriteCanonicalFiles = fastPaths?.writeCanonicalFiles;
   if (connectionJobsRoot !== undefined && !posix.isAbsolute(connectionJobsRoot)) {
     throw new Error(
       `Sandbox connection jobsRoot must be an absolute path, but received "${connectionJobsRoot}".`,
@@ -250,6 +251,24 @@ export function createConnectionSession<Extensions extends object>(
             workingDirectory: resolveSandboxPath(options.workingDirectory ?? "."),
           }),
         ),
+    }),
+    ...(connectionWriteCanonicalFiles !== undefined && {
+      writeCanonicalFiles: async (options) => {
+        try {
+          await connectionWriteCanonicalFiles({
+            files: options.files,
+            signal: options.signal,
+          });
+        } finally {
+          const paths = options.files.map((file) => file.path);
+          if (options.evictPaths !== undefined) {
+            for (const path of options.evictPaths) {
+              paths.push(resolveSandboxPath(path));
+            }
+          }
+          evict(paths);
+        }
+      },
     }),
   });
   return combined;

@@ -6,9 +6,9 @@ import type {
   AgentDefinition,
   AgentBuildDefinition,
   AgentWorkflowDefinition,
-} from "#public/definitions/agent.js";
-import type { ScheduleDefinition, ScheduleRunHandler } from "#public/definitions/schedule.js";
-import type { SkillDefinition, SkillFileContent } from "#public/definitions/skill.js";
+} from "#definitions/authoring/agent.js";
+import type { ScheduleDefinition, ScheduleRunHandler } from "#definitions/authoring/schedule.js";
+import type { SkillDefinition, SkillFileContent } from "#definitions/authoring/skill.js";
 import {
   expectAgentToolExposure,
   expectBoolean,
@@ -46,6 +46,23 @@ export function normalizeAgentDefinition(
     );
   }
   const record = expectObjectRecord(value, message);
+  const inlineFields = (
+    [
+      "instructions",
+      "tools",
+      "subagents",
+      "sandbox",
+      "memory",
+      "skills",
+      "hooks",
+      "connections",
+    ] as const
+  ).filter((field) => record[field] !== undefined);
+  if (inlineFields.length > 0) {
+    throw new Error(
+      `${message} Filesystem agent.ts cannot declare inline ${inlineFields.map((f) => `"${f}"`).join(", ")}; author them on disk under agent/ instead.`,
+    );
+  }
   expectOnlyKnownKeys(
     record,
     [
@@ -257,7 +274,7 @@ function normalizeAgentExperimentalDefinition(
   message: string,
 ): NonNullable<NormalizedAgentDefinition["experimental"]> {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["compaction", "workflow"], message);
+  expectOnlyKnownKeys(record, ["compaction", "eagerToolExecution", "workflow"], message);
   const normalizedDefinition: Mutable<NonNullable<NormalizedAgentDefinition["experimental"]>> = {};
 
   if (record.compaction !== undefined) {
@@ -269,6 +286,10 @@ function normalizeAgentExperimentalDefinition(
     } catch (error) {
       throw new Error(`${message} ${(error as Error).message}`, { cause: error });
     }
+  }
+
+  if (record.eagerToolExecution !== undefined) {
+    normalizedDefinition.eagerToolExecution = expectBoolean(record.eagerToolExecution, message);
   }
 
   if (record.workflow !== undefined) {
@@ -283,7 +304,7 @@ function normalizeAgentModelOptions(
   message: string,
 ): NonNullable<NormalizedAgentDefinition["modelOptions"]> {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["promptCache", "providerOptions"], message);
+  expectOnlyKnownKeys(record, ["gatewayAgentTag", "promptCache", "providerOptions"], message);
   const options: Mutable<NonNullable<NormalizedAgentDefinition["modelOptions"]>> = {};
 
   if (record.providerOptions !== undefined) {
@@ -294,13 +315,17 @@ function normalizeAgentModelOptions(
     options.promptCache = normalizeAgentPromptCache(record.promptCache, message);
   }
 
+  if (record.gatewayAgentTag !== undefined) {
+    options.gatewayAgentTag = expectBoolean(record.gatewayAgentTag, message);
+  }
+
   return options;
 }
 
 import {
   normalizeAgentPromptCache,
   normalizeInstructionsDefinition,
-} from "#shared/authored-guards.js";
+} from "#internal/authored-guards.js";
 
 export { normalizeAgentPromptCache, normalizeInstructionsDefinition };
 

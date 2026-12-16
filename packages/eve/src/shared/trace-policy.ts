@@ -1,5 +1,8 @@
 import { CHANNEL_AUDIENCES, type ChannelAudience } from "#shared/channel-audience.js";
-import type { ConversationContext, ConversationEnvironment } from "#shared/conversation-context.js";
+import type {
+  ConversationContext,
+  ConversationEnvironment,
+} from "#context/conversation-context.js";
 
 export type InstrumentationDecision =
   | { readonly action: "drop" }
@@ -73,6 +76,15 @@ export function shouldCaptureInstrumentationContent(
   context: InstrumentationContentContext,
 ): boolean {
   return context.audience === "public" || context.environment === "development";
+}
+
+export function shouldSuppressGatewayTranscripts(
+  decision: InstrumentationDecision | TraceContentCeiling,
+): boolean {
+  if ("action" in decision) {
+    return decision.action === "drop" || !decision.recordInputs || !decision.recordOutputs;
+  }
+  return !decision.recordInputs || !decision.recordOutputs;
 }
 
 export function readInstrumentationDecision(value: unknown): InstrumentationDecision | undefined {

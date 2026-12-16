@@ -5,6 +5,8 @@ import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { isObject } from "#shared/guards.js";
 
 import { resolveDiscordPublicKey } from "#channels/discord/verify.js";
+import { parseResponseBody } from "#channel/http.js";
+import { splitMessageText } from "#channel/text.js";
 
 /** Discord application id, materialized directly or from an async secret provider. */
 export type DiscordApplicationId = string | (() => string | Promise<string>);
@@ -202,21 +204,7 @@ export interface DiscordMessageBody {
 }
 
 export function splitDiscordMessageContent(content: string): readonly string[] {
-  if (content.length <= DISCORD_MESSAGE_CONTENT_MAX_LENGTH) return [content];
-
-  const chunks: string[] = [];
-  let rest = content;
-  while (rest.length > DISCORD_MESSAGE_CONTENT_MAX_LENGTH) {
-    let cut = rest.lastIndexOf("\n", DISCORD_MESSAGE_CONTENT_MAX_LENGTH);
-    if (cut <= 0) {
-      cut = rest.lastIndexOf(" ", DISCORD_MESSAGE_CONTENT_MAX_LENGTH);
-    }
-    if (cut <= 0) cut = DISCORD_MESSAGE_CONTENT_MAX_LENGTH;
-    chunks.push(rest.slice(0, cut).trimEnd());
-    rest = rest.slice(cut).trimStart();
-  }
-  chunks.push(rest);
-  return chunks;
+  return splitMessageText(content, DISCORD_MESSAGE_CONTENT_MAX_LENGTH);
 }
 
 function normalizeMessageBody(body: DiscordMessageBody): JsonObject {
@@ -238,14 +226,4 @@ function toPostedMessage(body: unknown): DiscordPostedMessage {
 
 function parseMaybeObject(value: unknown): Record<string, unknown> {
   return isObject(value) ? value : {};
-}
-
-async function parseResponseBody(response: Response): Promise<unknown> {
-  const text = await response.text();
-  if (!text) return null;
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return text;
-  }
 }

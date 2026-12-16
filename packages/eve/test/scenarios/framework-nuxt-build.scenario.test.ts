@@ -3,9 +3,9 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { createNuxtEveServiceDescriptor } from "../../src/testing/scenario-apps/nuxt-eve-service.js";
-import { useScenarioApp } from "../../src/testing/scenario-app.js";
-import { runPnpmCommand } from "../../src/testing/run-pnpm-command.js";
+import { createNuxtEveServiceDescriptor } from "#testing/scenario-apps/nuxt-eve-service.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 
 const scenarioApp = useScenarioApp();
 

@@ -1,4 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { SCOPE_RESOLUTION, SubscriptionRetryError } from "#shared/channel-subscriptions.js";
+import { RetryableError } from "#hosts/workflow/retryable-error.js";
 
 import type { SessionAuthContext } from "#channel/types.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -31,7 +33,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("#channel/session.js", () => ({ createAttachSessionFn: mocks.attachFactory }));
-vi.mock("#context/serialize.js", () => ({
+vi.mock("#runtime/sessions/serialize-context.js", () => ({
   deserializeContext: async (data: { bundle: unknown; auth: SessionAuthContext | null }) => {
     const ctx = new ContextContainer();
     ctx.setVirtualContext(SessionAgentKey, { compiled: data.bundle } as never);
@@ -61,11 +63,13 @@ vi.mock("#hosts/workflow/runtime/workflow-references.js", () => ({
 }));
 vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
   getHookByToken: mocks.getHookByToken,
-  resumeHook: mocks.resumeHook,
+  resumeHook: (target: string | { token: string }, message: unknown) =>
+    mocks.resumeHook(typeof target === "string" ? target : target.token, message),
 }));
 vi.mock("./published-outcome.js", () => ({ readFirstPublished: mocks.readFirstPublished }));
 vi.mock("#compiled/@workflow/core/index.js", () => ({
   getWorkflowMetadata: () => ({ workflowRunId: "owner-run" }),
+  getStepMetadata: () => ({ attempt: 2 }),
   getWritable: ({ namespace }: { namespace: string }) => ({
     getWriter: () => ({
       write: async (value: unknown) => {
@@ -81,12 +85,15 @@ const {
   dispatchSubscriptionStep,
   fanOutEventStep,
   forwardJoinStep,
+  indexKeyStep,
   joinKeyStep,
   leaveKeyStep,
   retireOwnersStep,
   retireSessionSubscriptionsStep,
   startSubscriptionDeliveryStep,
+  unindexKeyStep,
 } = await import("./steps.js");
+const { setSubscriptionKeyIndex } = await import("./key-index.js");
 
 const subscriberAuth: SessionAuthContext = {
   attributes: {},
@@ -144,7 +151,7 @@ beforeEach(() => {
   mocks.getHookByToken.mockReset();
   mocks.getHookByToken.mockImplementation(async (token: string) => {
     if (!mocks.hooks.has(token)) throw notFound();
-    return { runId: "run-holding" };
+    return { token, runId: "run-holding" };
   });
   mocks.resumeHook.mockReset();
   mocks.resumeHook.mockImplementation(async (token: string) => {
@@ -214,6 +221,36 @@ it("runs onEvent inside the subscriber's context", async () => {
   expect(seen).toEqual(subscriberAuth);
 });
 
+it("retries a throttled shared scope lookup without dispatching a subscriber", async () => {
+  const retryAfter = new Date(Date.now() + 90_000);
+  const resolve = vi.fn().mockRejectedValue(new SubscriptionRetryError("Throttled", retryAfter));
+  const catalog = [{ name: "status", [SCOPE_RESOLUTION]: { resolve } }];
+  mocks.bundles.set("/virtual", {
+    resolvedAgent: { channels: [{ name: "github", definition: { catalog } }] },
+  });
+  const result = dispatchSubscriptionStep({
+    channelName: "github",
+    event: { id: "e1", origin: origin(), data: {}, resolveEvent: "status" },
+  });
+  await expect(result).rejects.toBeInstanceOf(RetryableError);
+  await expect(result).rejects.toMatchObject({ retryAfter });
+  expect(mocks.send).not.toHaveBeenCalled();
+});
+
+it("backs off to two minutes on the second attempt without a retry hint", async () => {
+  vi.useFakeTimers({ now: 1700000000000 });
+  try {
+    useSubscriptions(() => {
+      throw new SubscriptionRetryError("Throttled", null);
+    });
+    await expect(dispatchSubscriptionStep(delivery("e1"))).rejects.toMatchObject({
+      retryAfter: new Date(Date.now() + 120_000),
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("sends nothing when onEvent returns null", async () => {
   useSubscriptions(() => null);
   await dispatchSubscriptionStep(delivery("e1"));
@@ -245,8 +282,18 @@ it("sends nothing once the channel no longer defines onEvent", async () => {
   expect(mocks.send).not.toHaveBeenCalled();
 });
 
+it("retires only the matching subscription without waking the session when onEvent requests it", async () => {
+  useSubscriptions(() => ({ retire: true }));
+  mocks.hooks.add(subscriptionHookToken(binding.id));
+  await dispatchSubscriptionStep(delivery("e1"));
+  expect(mocks.resumeHook).toHaveBeenCalledExactlyOnceWith(subscriptionHookToken(binding.id), {
+    kind: "retire",
+  });
+  expect(mocks.send).not.toHaveBeenCalled();
+});
+
 it("retires the subscription when its session has ended, and fails a send that may be retried", async () => {
-  const { SessionNotActiveError } = await import("#channel/session-not-active-error.js");
+  const { SessionNotActiveError } = await import("#shared/session-not-active-error.js");
   mocks.hooks.add(subscriptionHookToken("binding-1"));
   mocks.send.mockRejectedValueOnce(new SessionNotActiveError());
 
@@ -489,7 +536,7 @@ it("forwards a join to the winning run and publishes where it went", async () =>
 
 it("publishes the run that took the forwarded join, not the run that lost the claim", async () => {
   mocks.hooks.add(keyToken);
-  mocks.getHookByToken.mockResolvedValue({ runId: "run-third" });
+  mocks.getHookByToken.mockResolvedValue({ token: keyToken, runId: "run-third" });
 
   await forwardJoinStep({
     source,
@@ -512,4 +559,49 @@ it("publishes nothing when the winning run is already gone, so the owner joins a
   });
 
   expect(mocks.writes).toEqual([]);
+});
+
+it("adds a key to the subscription key index, and fails the step when the index refuses it", async () => {
+  const add = vi.fn(async (_token: string) => {});
+  setSubscriptionKeyIndex({
+    isReady: async () => true,
+    add,
+    remove: async () => {},
+    filterActive: async (tokens) => tokens,
+  });
+  try {
+    await indexKeyStep("token-1");
+    expect(add).toHaveBeenCalledExactlyOnceWith("token-1");
+
+    add.mockRejectedValueOnce(new Error("redis down"));
+    await expect(indexKeyStep("token-2")).rejects.toThrow("redis down");
+  } finally {
+    setSubscriptionKeyIndex(undefined);
+  }
+});
+
+it("removes a key from the subscription key index without failing when the index refuses", async () => {
+  const logging = vi.spyOn(console, "error").mockImplementation(() => {});
+  const remove = vi.fn(async (_token: string) => {});
+  setSubscriptionKeyIndex({
+    isReady: async () => true,
+    add: async () => {},
+    remove,
+    filterActive: async (tokens) => tokens,
+  });
+  try {
+    await unindexKeyStep("token-1");
+    expect(remove).toHaveBeenCalledExactlyOnceWith("token-1");
+
+    remove.mockRejectedValueOnce(new Error("redis down"));
+    await expect(unindexKeyStep("token-2")).resolves.toBeUndefined();
+  } finally {
+    setSubscriptionKeyIndex(undefined);
+    logging.mockRestore();
+  }
+});
+
+it("does nothing for the key index steps when no index is installed", async () => {
+  await expect(indexKeyStep("token-1")).resolves.toBeUndefined();
+  await expect(unindexKeyStep("token-1")).resolves.toBeUndefined();
 });

@@ -7,7 +7,7 @@ import { createAgent } from "#embed/create-agent.js";
 import { createSession } from "#hosts/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult } from "#testing/approval-resume.js";
-import { startTuiRunner, waitForScreenCondition } from "#testing/tui-runner-harness.js";
+import { startTuiRunner, waitForScreenCondition } from "#testing/process-cli/tui-runner-harness.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import type { SessionHandle } from "#shared/session.js";
 
@@ -183,7 +183,10 @@ describe("EveTUIRunner steer and Esc cancellation", () => {
       tidesGate.resolve();
       lighthousesGate.resolve();
       await stop();
-      await session.end().catch(() => {});
+      await session
+        .end()
+        .then((delivery) => delivery.result())
+        .catch(() => {});
     }
   });
 });

@@ -26,7 +26,7 @@ import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
   sessionInboxHookToken,
   type SessionInboxAddress,
-} from "#execution/session-inbox/address.js";
+} from "#shared/session-inbox-address.js";
 import {
   assertDirectReplyOwner,
   assertRunnableSessionOwner,

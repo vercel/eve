@@ -4,7 +4,7 @@ import { ContinuationTokenKey, SessionIdKey, SessionInboxKey } from "#context/ke
 import { relayedInteractionEvents } from "#execution/hitl/interaction-relay.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { SUBAGENT_ADAPTER_KIND, isSubagentAdapterState } from "#subagents/adapter-state.js";
-import { createErrorId, createLogger } from "#internal/logging.js";
+import { createErrorId, createLogger } from "#context/logging.js";
 import { formatCapabilityError } from "#internal/capability-error.js";
 
 const log = createLogger("execution.subagent-adapter");

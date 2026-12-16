@@ -5,12 +5,12 @@ import { describe, expect, it } from "vitest";
 
 import { discoverAgent } from "../../src/discover/discover-agent.js";
 import { resolveDiscoveryProject } from "../../src/discover/project.js";
-import { createSandboxEnvironmentHarness } from "../../src/testing/sandbox-provider-harness.js";
-import { useScenarioApp } from "../../src/testing/scenario-app.js";
-import { SANDBOX_WORKSPACES_DESCRIPTOR } from "../../src/testing/scenario-apps/sandbox-workspaces.js";
+import { createSandboxEnvironmentHarness } from "#testing/sandbox/sandbox-provider-harness.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import { SANDBOX_WORKSPACES_DESCRIPTOR } from "#testing/scenario-apps/sandbox-workspaces.js";
 import { materializeWorkspaceDirectory } from "../../src/runtime/workspace/seed-files.js";
 import { JustBashSandbox } from "../../src/sandbox/providers/just-bash.js";
-import { useTemporaryDirectories } from "../../src/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const scenarioApp = useScenarioApp();
 const createScratchDirectory = useTemporaryDirectories();

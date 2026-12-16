@@ -7,7 +7,7 @@ import {
   EmptyModelResponseError,
 } from "#execution/model-port/call/errors.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
-import type { StepRuntime } from "#execution/step-session.js";
+import type { StepRuntime } from "#execution/core/step-session.js";
 import { isInvalidToolCall } from "#execution/tool-port/tool-call-input-errors.js";
 import { createRuntimeToolResultFromMessagePart } from "#harness/action-result-helpers.js";
 import { toJsonValue } from "#harness/call-facts.js";
@@ -17,11 +17,16 @@ import { settleCall } from "#harness/session-machine/calls.js";
 import { settleRun } from "#harness/session-machine/runs.js";
 import type { TurnPosition } from "#harness/session-machine/view.js";
 import type { HarnessEmitFn } from "#harness/types.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { HarnessTool } from "#shared/harness-definition.js";
 import { extractToolResultCallIds } from "./response.js";
-import { extractGatewayCostUsd, readGatewayGenerationId, runUsageOf } from "./usage.js";
+import {
+  extractGatewayCostUsd,
+  readGatewayGenerationId,
+  readResponseModelId,
+  runUsageOf,
+} from "./usage.js";
 
 const log = createLogger("harness.tool-loop");
 const REASONING_TAIL_CHARS = 1_500;
@@ -80,7 +85,7 @@ export function createToolPrewarmer(
     if (run === undefined || prewarmed.has(key)) return;
     prewarmed.add(key);
     void Promise.resolve()
-      .then(() => run({ abortSignal: signal }))
+      .then(() => run({ abortSignal: signal, ctx: runtime.ctx }))
       .catch((error: unknown) => log.debug("tool prewarm failed", { error, toolName }));
   };
 }
@@ -105,6 +110,7 @@ export async function emitStepActions(
         finishReason: normalizeAssistantStepFinishReason(step.finishReason),
         generationId: readGatewayGenerationId(step.providerMetadata),
         outcome: "completed",
+        responseModelId: readResponseModelId(step),
         runId: state.runId,
         usage: runUsageOf({
           costUsd: extractGatewayCostUsd(step.providerMetadata),

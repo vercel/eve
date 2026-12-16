@@ -4,7 +4,7 @@ import {
   COMPILE_METADATA_KIND,
   COMPILE_METADATA_VERSION,
   type CompileMetadata,
-} from "#compiler/artifact-contract.js";
+} from "#shared/compile-artifact.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";

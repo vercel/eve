@@ -186,13 +186,16 @@ function toolContext() {
     .fn<ToolContext["getToken"]>()
     .mockResolvedValue({ token: "google-access-token" });
   const requireAuth = vi.fn<ToolContext["requireAuth"]>();
-  return {
+  const context = {
     async getSandbox() {
       throw new Error("Sandbox access is outside this focused test.");
     },
     abortSignal: new AbortController().signal,
     callId: "call-1",
-    channel: { kind: "channel:eve", metadata: {} },
+    channel: { kind: "channel:eve" as const, metadata: {} },
+    emitData() {
+      throw new Error("Custom data emission is outside this focused test.");
+    },
     getToken,
     messages: [],
     requireAuth,
@@ -205,7 +208,8 @@ function toolContext() {
       throw new Error("Cross-channel delivery is outside this focused test.");
     },
     toolName: "google-workspace-test",
-  } satisfies ToolContext;
+  };
+  return context satisfies ToolContext;
 }
 
 function googleClients(clients: {

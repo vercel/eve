@@ -6,16 +6,16 @@ import {
   sessionCommandHookToken,
   sessionInboxHookToken,
   type SessionInboxAddress,
-} from "#execution/session-inbox/address.js";
+} from "#shared/session-inbox-address.js";
 import { waitForSessionHooksRelease } from "#hosts/workflow/session-inbox/hook-release.js";
 import {
   findSessionHookHolder,
   type StrandedSessionOwnerError,
 } from "#hosts/workflow/session-inbox/owner.js";
-import { logicalSessionToken } from "#execution/session-inbox/address.js";
+import { logicalSessionToken } from "#shared/session-inbox-address.js";
 import { requireSessionId } from "#hosts/workflow/session-inbox/resume.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { streamSessionEvents } from "#execution/session-event-stream.js";
 import { createLineCommitter } from "#harness/session-machine/lines.js";
 import { isRunInactive } from "#shared/run-errors.js";

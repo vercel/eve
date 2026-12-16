@@ -1,13 +1,10 @@
 {
   "history": [
     {
-      "content": "Summary of our conversation so far:",
+      "content": "Summary of our conversation so far:\n\nSummary of the conversation so far.",
       "kind": "context.compaction",
-      "role": "user"
-    },
-    {
-      "content": "Summary of the conversation so far.",
-      "role": "assistant"
+      "role": "user",
+      "summary": true
     },
     {
       "content": [
@@ -87,7 +84,7 @@
     "eve.conversationId": "wrun_<ulid0>",
     "eve.harness.stackShape": {
       "revision": "bundled",
-      "shape": "Tcb3s7OAVdW7ATr55vMfq1"
+      "shape": "-nV6qDw4PvSDPNiO6MCEV0"
     },
     "eve.historyState": {
       "announcements": {
@@ -193,18 +190,18 @@
     "snapshot": {
       "session": {
         "compaction": {
-          "estimateRatio": 0.0005299417064122947,
+          "estimateRatio": 0.0005288207297726071,
           "lastKnownInputTokens": 1,
-          "lastKnownPromptMessageCount": 6,
+          "lastKnownPromptMessageCount": 5,
           "measurementsByModel": {
             "eve-test/layout": {
               "inputTokens": 1,
-              "promptMessageCount": 6,
-              "requestEnvelopeTokens": 1763
+              "promptMessageCount": 5,
+              "requestEnvelopeTokens": 1770
             }
           },
           "recentRewrite": true,
-          "requestEnvelopeTokens": 1763
+          "requestEnvelopeTokens": 1770
         },
         "continuationToken": "http:layout-release",
         "sandboxState": {
@@ -228,6 +225,7 @@
               "calls": {},
               "changes": {},
               "children": {},
+              "data": [],
               "deliveries": {
                 "<uuid1>": {
                   "closedAt": "<closedAt>",
@@ -276,6 +274,7 @@
                   "owner": {
                     "turnId": "turn_3"
                   },
+                  "responseModelId": "layout",
                   "runId": "run_6",
                   "startedAt": "<time>",
                   "status": "settled",

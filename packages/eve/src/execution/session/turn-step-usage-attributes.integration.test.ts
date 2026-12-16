@@ -9,9 +9,9 @@ import { stampSessionIdentity } from "#execution/session/owner-boot.js";
 import { turnStepOn, type SessionStepHost } from "#execution/session/turn-step.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineChannel, POST } from "#public/definitions/channel.js";
-import type { EveAttributeValue } from "#runtime/attributes/normalize.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
+import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import { defineTool } from "#tools/definition.js";
 
 const routes = [POST("/messages", async () => new Response(null, { status: 204 }))];

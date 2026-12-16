@@ -1,6 +1,6 @@
 import type { ChannelResolveSession } from "#channel/channel-operations.js";
 import { findPendingAuthorization } from "#channel/pending-authorization.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import {
   TELEGRAM_AUTHORIZATION_CALLBACK_PREFIX,
   renderTelegramAuthorizationPrompt,

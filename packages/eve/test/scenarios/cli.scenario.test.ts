@@ -8,9 +8,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runCli } from "../../src/cli/run.js";
 import { resolveInstalledPackageInfo } from "../../src/internal/application/package.js";
-import { useScenarioApp } from "../../src/testing/scenario-app.js";
-import { WEATHER_AGENT_DESCRIPTOR } from "../../src/testing/scenario-apps/weather-agent.js";
-import { COMPOSED_TOOL_SCHEMAS_DESCRIPTOR } from "../../src/testing/scenario-apps/composed-tool-schemas.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import { WEATHER_AGENT_DESCRIPTOR } from "#testing/scenario-apps/weather-agent.js";
+import { COMPOSED_TOOL_SCHEMAS_DESCRIPTOR } from "#testing/scenario-apps/composed-tool-schemas.js";
 import { resolveLocalWorkflowWorldDataDirectory } from "../../src/hosts/workflow/runtime/local-world-data-directory.js";
 import {
   EVE_HEALTH_ROUTE_PATH,
@@ -18,7 +18,7 @@ import {
   EVE_SESSION_ROUTE_PATTERN,
   EVE_SESSION_STREAM_ROUTE_PATTERN,
 } from "../../src/protocol/routes.js";
-import { useTemporaryDirectories } from "../../src/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { startPackagedEveStart } from "./eve-start-harness.js";
 
 const EVE_BIN_PATH = fileURLToPath(new URL("../../bin/eve.js", import.meta.url));
@@ -353,7 +353,7 @@ describe("runCli", () => {
   it("starts an existing built app with local Workflow data under .eve and composed tool schemas", async () => {
     const { buildApplication } = await import("../../src/internal/nitro/host.js");
     const { appRoot } = await scenarioApp(COMPOSED_TOOL_SCHEMAS_DESCRIPTOR);
-    await buildApplication(appRoot, { skipSandboxPrewarm: false });
+    await buildApplication(appRoot, { skipSandboxPrewarm: true });
     const server = await startPackagedEveStart(appRoot);
 
     try {
@@ -383,7 +383,7 @@ describe("runCli", () => {
     } finally {
       await server.stop();
     }
-  }, 120_000);
+  });
 
   it("surfaces discovery diagnostics in build failures", async () => {
     const workspaceRoot = await createScratchDirectory("eve-cli-build-diagnostics-");

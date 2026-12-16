@@ -1,6 +1,6 @@
-import { startSessionPrewarmers } from "#context/prewarm.js";
-import { withContextScope } from "#context/run-step.js";
-import { deserializeContext, serializeContext } from "#context/serialize.js";
+import { startSessionPrewarmers } from "#execution/session/step-scope/prewarm.js";
+import { withContextScope } from "#execution/session/step-scope/run-step.js";
+import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
 import {
   readDurableSession,
   replaceDurableSessionSnapshot,
@@ -9,7 +9,7 @@ import {
 import { hydrateDurableSession, projectToDurableSession } from "#execution/session.js";
 import type { SessionStateTransition } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import type { SandboxRunning } from "#sandbox/state.js";
 
 const log = createLogger("execution.session.prewarm");

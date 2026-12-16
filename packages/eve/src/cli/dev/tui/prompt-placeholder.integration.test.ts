@@ -6,7 +6,7 @@ import { buildAgentGraphFromSource } from "#compiler/build-agent-graph.js";
 import { createAgentSourceManifest } from "#discover/manifest.js";
 import { buildAgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
 import { AGENT_INSTRUCTIONS_TEMPLATE } from "#setup/scaffold/create/instructions-template.js";
-import { initialPromptPlaceholder } from "./prompt-placeholder.js";
+import { initialPromptPlaceholder } from "./composer/prompt-placeholder.js";
 
 it("recognizes scaffold instructions and bundled capabilities through compiled agent info", async () => {
   const source = createAgentSourceManifest({

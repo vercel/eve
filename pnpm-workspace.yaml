@@ -1,5 +1,6 @@
 autoDedupe: true
-enableGlobalVirtualStore: false
+addMissingPeerTypes: true
+virtualStoreType: global
 
 lockfile:
   includeResolutionSettings: true
@@ -13,34 +14,53 @@ packages:
   - examples/*
   - packages/*
 
-allowBuilds:
-  "@google/genai": false # No-op preinstall.
-  braintrust: false # Installs an optional CLI binary; the SDK does not need it.
-  bufferutil: false # The package already includes the supported prebuilt bindings.
-  core-js-pure: false # Not needed at runtime; avoids unapproved lifecycle scripts.
-  cpu-features: false # Optional ssh2 acceleration; JavaScript fallback is sufficient.
-  esbuild: true # Verifies the installed platform binary.
-  phase: false # Would install its own Git hooks.
-  protobufjs: false # Only checks the package version.
-  sharp: false # Prebuilt platform packages need no install script.
-  ssh2: false # Optional native acceleration; JavaScript fallback is sufficient.
-  unrs-resolver: false # Prebuilt platform packages need no repair script.
-  webgpu: true # Clears macOS quarantine from its packaged native binding.
+permissions:
+  braintrust:
+    build: false # Installs an optional CLI binary; the SDK does not need it.
+  core-js-pure:
+    build: false # Not needed at runtime; avoids unapproved lifecycle scripts.
+  esbuild:
+    build: true # Verifies the installed platform binary.
+  phase:
+    build: false # Would install its own Git hooks.
+  protobufjs:
+    build: false # Only checks the package version.
+  sharp:
+    build: false # Prebuilt platform packages need no install script.
+  unrs-resolver:
+    build: false # Prebuilt platform packages need no repair script.
 
-ignoredOptionalDependencies:
-  - "@braintrust/bt-*"
-  - "@mongodb-js/zstd"
-  - cbor-extract
-  - node-liblzma
+packageExtensions:
+  "@ai-sdk/provider":
+    dependencies:
+      "@types/json-schema": "^7.0.15" # Published index.d.ts imports json-schema types.
+  "@mdx-js/mdx":
+    dependencies:
+      "@types/mdast": "^4.0.0" # Published core.d.ts imports mdast without declaring it.
+  "@vue/compiler-core":
+    dependencies:
+      "@babel/types": "^7.29.0" # Published compiler-core.d.ts imports @babel/types.
+  chat:
+    dependencies:
+      "@types/mdast": "^4.0.0" # Published declarations import mdast without declaring it.
+  nitro:
+    peerDependencies:
+      rolldown: "*" # Published Nitro types import rolldown without declaring it.
+    peerDependenciesMeta:
+      rolldown:
+        optional: true
+  remark-stringify:
+    dependencies:
+      vfile: "^6.0.0" # Published index.d.ts imports vfile without declaring it.
 
 catalog:
-  "@ai-sdk/anthropic": "^4.0.104"
-  "@ai-sdk/google": "^4.0.120"
-  "@ai-sdk/mcp": "^2.0.99"
-  "@ai-sdk/openai": "^4.0.117"
-  "@ai-sdk/otel": "^1.0.177"
-  "@ai-sdk/provider": "^4.0.38"
-  "@ai-sdk/provider-utils": "^5.0.81"
+  "@ai-sdk/anthropic": "^4.0.119"
+  "@ai-sdk/google": "^4.0.138"
+  "@ai-sdk/mcp": "^2.0.114"
+  "@ai-sdk/openai": "^4.0.133"
+  "@ai-sdk/otel": "^1.0.195"
+  "@ai-sdk/provider": "^4.0.40"
+  "@ai-sdk/provider-utils": "^5.0.91"
   "@opentelemetry/context-async-hooks": "2.12.1"
   "@opentelemetry/core": "2.12.1"
   "@opentelemetry/sdk-trace-base": "2.12.1"
@@ -50,11 +70,11 @@ catalog:
   "@vercel/connect": "2.9.2"
   "@vercel/otel": "2.3.0"
   "@vercel/sandbox": "4.0.0"
-  "@workflow/world-postgres": "5.5.3"
-  ai: "^7.0.172"
+  "@workflow/world-postgres": "5.7.0"
+  ai: "^7.1.4"
   better-auth: "1.7.21"
   marked: "18.2.0"
-  next: "16.4.6"
+  next: "16.5.1"
   phase: "0.0.1"
   picocolors: "1.1.1"
   react: "19.3.1"
@@ -87,6 +107,10 @@ overrides:
   # `pnpm update` re-resolves that peer to the workspace version, which is
   # unpublished on release PRs and fails the install.
   eve: "workspace:*"
+  "@braintrust/bt-*:optional": "-"
+  "@mongodb-js/zstd:optional": "-"
+  "cbor-extract:optional": "-"
+  "node-liblzma:optional": "-"
 
 minimumReleaseAge: 2880 # 2 days
 

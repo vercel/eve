@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { authHookToken } from "#harness/authorization-attempts.js";
+import { authHookToken } from "#execution/hitl/authorization-attempts.js";
 import { createEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";

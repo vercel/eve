@@ -1,9 +1,9 @@
 import { SandboxTerminalCleanupKey } from "#context/keys.js";
-import { withContextScope } from "#context/run-step.js";
-import { deserializeContext } from "#context/serialize.js";
+import { withContextScope } from "#execution/session/step-scope/run-step.js";
+import { deserializeContext } from "#runtime/sessions/serialize-context.js";
 import { readDurableSession, type DurableSessionState } from "#execution/durable-session-store.js";
 import { hydrateDurableSession } from "#execution/session.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { SandboxSessionEndReason } from "#sandbox/state.js";
 
 const log = createLogger("execution.session.finalization");

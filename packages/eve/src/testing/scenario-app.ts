@@ -6,10 +6,13 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  rename,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -17,11 +20,57 @@ import { promisify } from "node:util";
 
 import { afterEach } from "vitest";
 
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import { resolvePackageRoot } from "#internal/application/package.js";
-import { runPnpmCommand } from "#testing/run-pnpm-command.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 
 const SCENARIO_APP_CLEANUP_TIMEOUT_MS = 60_000;
+const PACK_LOCK_WAIT_MS = 90_000;
+const PACK_LOCK_POLL_MS = 100;
+const PACK_LOCK_GRACE_MS = 30_000;
+
+interface PackLockOwner {
+  readonly pid: number;
+  readonly startedAt: number;
+  readonly token: string;
+}
+
+async function readPackLockOwner(path: string): Promise<PackLockOwner | undefined> {
+  try {
+    const parsed = JSON.parse(await readFile(path, "utf8")) as Partial<PackLockOwner>;
+    if (typeof parsed.pid !== "number" || typeof parsed.token !== "string") return undefined;
+    return {
+      pid: parsed.pid,
+      startedAt: typeof parsed.startedAt === "number" ? parsed.startedAt : 0,
+      token: parsed.token,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+async function packLockIsStale(lockDir: string, ownerPath: string): Promise<boolean> {
+  const owner = await readPackLockOwner(ownerPath);
+  if (owner !== undefined) {
+    if (!isProcessAlive(owner.pid)) return true;
+    return owner.startedAt > 0 && Date.now() - owner.startedAt > PACK_LOCK_WAIT_MS;
+  }
+  try {
+    return Date.now() - (await stat(lockDir)).mtimeMs > PACK_LOCK_GRACE_MS;
+  } catch {
+    return false;
+  }
+}
+
 const require = createRequire(import.meta.url);
 const SCENARIO_AI_PACKAGE_VERSION = resolvePackageVersion("ai");
 
@@ -107,11 +156,12 @@ async function writePackageManifest(input: {
   readonly appRoot: string;
   readonly descriptor: ScenarioAppDescriptor;
 }): Promise<void> {
-  const tarballFileName = await resolveScenarioEveTarballFileName();
+  const needsTarball = input.descriptor.installDependencies === true;
+  const tarballFileName = needsTarball ? await resolveScenarioEveTarballFileName() : undefined;
   const packageJson: Record<string, unknown> = {
     dependencies: {
       ai: SCENARIO_AI_PACKAGE_VERSION,
-      [EVE_PACKAGE_NAME]: `file:./${tarballFileName}`,
+      ...(tarballFileName !== undefined && { [EVE_PACKAGE_NAME]: `file:./${tarballFileName}` }),
       ...input.descriptor.dependencies,
     },
     name: input.descriptor.name,
@@ -125,7 +175,9 @@ async function writePackageManifest(input: {
     "utf8",
   );
 
-  await cp(await ensureScenarioEveTarballPath(), join(input.appRoot, tarballFileName));
+  if (tarballFileName !== undefined) {
+    await cp(await ensureScenarioEveTarballPath(), join(input.appRoot, tarballFileName));
+  }
 }
 
 function resolvePackageVersion(packageName: string): string {
@@ -274,8 +326,6 @@ async function resolveOrPackScenarioEveTarball(): Promise<string> {
 }
 
 async function packScenarioEveTarball(): Promise<string> {
-  const cacheRoot = await resolveScenarioWorkerCacheDirectory();
-  const tarballsRoot = join(cacheRoot, "tarballs");
   const packageRoot = resolvePackageRoot();
   const prebuiltEntryPath = join(packageRoot, "dist", "src", "index.js");
 
@@ -285,33 +335,106 @@ async function packScenarioEveTarball(): Promise<string> {
     );
   }
 
-  await rm(tarballsRoot, {
-    force: true,
-    recursive: true,
-  });
-  await mkdir(tarballsRoot, {
-    recursive: true,
-  });
+  const stagedPackageRoot = join(packageRoot, ".package");
+  const [entryStat, manifestStat, stagedManifestStat, stagedRootStat] = await Promise.all([
+    stat(prebuiltEntryPath),
+    stat(join(packageRoot, "package.json")),
+    stat(join(stagedPackageRoot, "package.json")).catch(() => undefined),
+    stat(stagedPackageRoot).catch(() => undefined),
+  ]);
+  const stamp = [
+    Math.trunc(entryStat.mtimeMs),
+    Math.trunc(manifestStat.mtimeMs),
+    Math.trunc(stagedManifestStat?.mtimeMs ?? 0),
+    Math.trunc(stagedRootStat?.mtimeMs ?? 0),
+  ].join("-");
+  const sharedRoot = join(tmpdir(), "eve-scenario-cache", `shared-${stamp}`);
+  await mkdir(sharedRoot, { recursive: true });
 
-  await runPnpmCommand({
-    args: ["pack", "--config.ignore-scripts=true", "--pack-destination", tarballsRoot],
-    cwd: packageRoot,
-  });
+  const findTarball = async (): Promise<string | undefined> => {
+    const entries = await readdir(sharedRoot);
+    const tarballPrefix = EVE_PACKAGE_NAME.replace(/^@/, "").replaceAll("/", "-");
+    const latestTarballName = entries
+      .filter((entry) => entry.startsWith(`${tarballPrefix}-`) && entry.endsWith(".tgz"))
+      .sort((left, right) => left.localeCompare(right))
+      .at(-1);
+    return latestTarballName === undefined ? undefined : join(sharedRoot, latestTarballName);
+  };
 
-  const entries = await readdir(tarballsRoot);
-  const tarballPrefix = EVE_PACKAGE_NAME.replace(/^@/, "").replaceAll("/", "-");
-  const latestTarballName = entries
-    .filter((entry) => entry.startsWith(`${tarballPrefix}-`) && entry.endsWith(".tgz"))
-    .sort((left, right) => left.localeCompare(right))
-    .at(-1);
+  const existing = await findTarball();
+  if (existing !== undefined) return existing;
 
-  if (latestTarballName === undefined) {
-    throw new Error(
-      `Expected pnpm pack to emit a ${tarballPrefix}-*.tgz tarball in "${tarballsRoot}".`,
-    );
+  const lockDir = join(sharedRoot, ".pack.lock");
+  const lockOwnerPath = join(lockDir, "owner.json");
+  const lockOwner: PackLockOwner = { pid: process.pid, startedAt: Date.now(), token: randomUUID() };
+  const ownsLock = async (): Promise<boolean> =>
+    (await readPackLockOwner(lockOwnerPath))?.token === lockOwner.token;
+  const lockDeadline = Date.now() + PACK_LOCK_WAIT_MS;
+  while (true) {
+    const ready = await findTarball();
+    if (ready !== undefined) return ready;
+    try {
+      await mkdir(lockDir);
+      await writeFile(lockOwnerPath, JSON.stringify(lockOwner), "utf8");
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    if (await packLockIsStale(lockDir, lockOwnerPath)) {
+      await rm(lockDir, { force: true, recursive: true });
+      continue;
+    }
+    if (Date.now() >= lockDeadline) {
+      throw new Error(
+        `Timed out waiting for the shared eve tarball lock at "${lockDir}". Delete it and rerun if no scenario worker is packing.`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, PACK_LOCK_POLL_MS));
   }
 
-  return join(tarballsRoot, latestTarballName);
+  try {
+    const ready = await findTarball();
+    if (ready !== undefined) return ready;
+
+    const stagingDir = await mkdtemp(join(sharedRoot, "staging-"));
+    try {
+      await runPnpmCommand({
+        args: [
+          "pack",
+          "--config.ignore-scripts=true",
+          "--pack-destination",
+          stagingDir,
+          "--config.minimum-release-age=0",
+        ],
+        cwd: packageRoot,
+      });
+
+      const entries = await readdir(stagingDir);
+      const tarballPrefix = EVE_PACKAGE_NAME.replace(/^@/, "").replaceAll("/", "-");
+      const latestTarballName = entries
+        .filter((entry) => entry.startsWith(`${tarballPrefix}-`) && entry.endsWith(".tgz"))
+        .sort((left, right) => left.localeCompare(right))
+        .at(-1);
+
+      if (latestTarballName === undefined) {
+        throw new Error(
+          `Expected pnpm pack to emit a ${tarballPrefix}-*.tgz tarball in "${stagingDir}".`,
+        );
+      }
+
+      const targetPath = join(sharedRoot, latestTarballName);
+      try {
+        await rename(join(stagingDir, latestTarballName), targetPath);
+      } catch (error) {
+        if (!(await isFilePresent(targetPath))) throw error;
+      }
+      return targetPath;
+    } finally {
+      await rm(stagingDir, { force: true, recursive: true });
+    }
+  } finally {
+    if (await ownsLock()) await rm(lockDir, { force: true, recursive: true });
+  }
 }
 
 let cachedScenarioEveTarballFileNamePromise: Promise<string> | null = null;
@@ -323,22 +446,6 @@ async function resolveScenarioEveTarballFileName(): Promise<string> {
   })();
 
   return await cachedScenarioEveTarballFileNamePromise;
-}
-
-let cachedScenarioWorkerCacheDirectoryPromise: Promise<string> | null = null;
-
-async function resolveScenarioWorkerCacheDirectory(): Promise<string> {
-  cachedScenarioWorkerCacheDirectoryPromise ??= (async () => {
-    const workerId = process.env.VITEST_WORKER_ID ?? process.env.VITEST_POOL_ID ?? "main";
-    const root = join(tmpdir(), "eve-scenario-cache", `worker-${workerId}`);
-
-    await mkdir(root, {
-      recursive: true,
-    });
-    return root;
-  })();
-
-  return await cachedScenarioWorkerCacheDirectoryPromise;
 }
 
 async function isFilePresent(path: string): Promise<boolean> {

@@ -3,19 +3,24 @@ import { z } from "#compiled/zod/index.js";
 
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createBuiltinDurableDriver } from "#hosts/fenced/durable-tools.js";
-import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
+import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
+import { storedProjection } from "#harness/session-machine/view.js";
+import { projectActorCheckpoint } from "#hosts/fenced/actor-shared.js";
 import { createFencedActorRuntime, type FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import {
+  canAdmitDuringActiveTurn,
+  createInitialSessionRecord,
   deleteHistoryChunks,
+  joinSessionContext,
   loadHistoryChunks,
   saveHistoryChunks,
   type SessionRecord,
 } from "#hosts/fenced/session-record.js";
-import { anchorToTurn, createUserMessage } from "#harness/messages.js";
+import { anchorToTurn, createUserMessage, type HarnessModelMessage } from "#harness/messages.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
-import { defineState } from "#public/definitions/state.js";
+import { defineState } from "#definitions/authoring/state.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -77,11 +82,9 @@ describe("FencedActor + chunked SessionRecord", () => {
 
     const core1 = makeAgent();
     const actor1 = createFencedActorRuntime({
-      agent: core1.agent,
+      ...core1,
       capabilities: { requestInput: true },
-      resolveModel: core1.resolveModel,
       storage,
-      tools: core1.tools,
     });
 
     const first = await actor1.deliver("sess-mem-1", { message: "Record my visit" });
@@ -93,16 +96,14 @@ describe("FencedActor + chunked SessionRecord", () => {
     const core2 = makeAgent();
     const beforeViews: (string | undefined)[] = [];
     const actor2 = createFencedActorRuntime({
-      agent: core2.agent,
+      ...core2,
       capabilities: { requestInput: true },
       onEvent(_sessionId, publication, _messages, context) {
         if (Array.isArray(publication)) {
           beforeViews.push(context?.beforeView.interactions[interactionId]?.status);
         }
       },
-      resolveModel: core2.resolveModel,
       storage,
-      tools: core2.tools,
     });
 
     const second = await actor2.deliver("sess-mem-1", {
@@ -123,7 +124,7 @@ describe("FencedActor + chunked SessionRecord", () => {
 
     const record = await actor2.getRecord("sess-mem-1");
     expect(record?.historyChunkIds.length).toBeGreaterThan(0);
-    expect(record?.serializedContext?.["actor-visits-mem"]).toBe(1);
+    expect(record?.userState?.["actor-visits-mem"]).toBe(1);
   });
 
   it("enqueues concurrent deliveries into the durable mailbox when another owner holds an active lease", async () => {
@@ -137,22 +138,18 @@ describe("FencedActor + chunked SessionRecord", () => {
     });
 
     const actorA = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       leaseMs: 10_000,
       now: () => clock,
       ownerId: "owner-A",
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
     const actorB = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       leaseMs: 10_000,
       now: () => clock,
       ownerId: "owner-B",
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
 
     await actorA.deliver("sess-concurrent", { message: "Turn 1" });
@@ -210,11 +207,9 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "same-owner-serial",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       ownerId: "same-owner",
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
 
     const firstPromise = actor.deliver("sess-serial", { message: "First" });
@@ -270,12 +265,10 @@ describe("FencedActor + chunked SessionRecord", () => {
       tools: { sleep: sleepTool.tool },
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       continuations: [createBuiltinDurableDriver({ sleep: sleepTool.body }, { now: () => clock })],
       now: () => clock,
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
 
     const parked = await actor.deliver("sess-wake-q", { message: "Sleep" });
@@ -294,6 +287,53 @@ describe("FencedActor + chunked SessionRecord", () => {
     expect(done?.settledTurn?.output).toBe("Reply 3");
     expect((await queued).settledTurn?.output).toBe("Reply 3");
     expect(calls).toBe(3);
+  });
+
+  it("requires a fenced checkpoint before a superseded local slice can execute a tool", async () => {
+    const storage = createMemoryStorage();
+    let clock = 1_000;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const call = { toolCall: { id: "once", name: "record", input: {} } };
+    let executions = 0;
+    const core = createCoreAgent({
+      model: createScriptedModel([
+        async () => {
+          entered.resolve();
+          await release.promise;
+          return call;
+        },
+        call,
+        "Done.",
+      ]).model,
+      modelContextWindowTokens: 128_000,
+      tools: {
+        record: defineTool({
+          description: "Record once.",
+          inputSchema: z.object({}),
+          execute: () => ++executions,
+        }),
+      },
+    });
+    const actor = createFencedActorRuntime({ ...core, storage, now: () => clock });
+    await storage.cas(
+      "session:race",
+      null,
+      JSON.stringify({
+        ...createInitialSessionRecord("race", clock),
+        pendingInputs: [
+          { deliveryId: "d", deliveries: [{ deliveryId: "d", parts: [] }], message: "Record" },
+        ],
+      }),
+    );
+    const old = actor.wake("race");
+    await entered.promise;
+    clock += 60_000;
+    const newer = await actor.wake("race");
+    release.resolve();
+    await expect(old).rejects.toThrow(/Lost fenced actor lease/);
+    expect(newer?.settledTurn?.output).toBe("Done.");
+    expect(executions).toBe(1);
   });
 
   it("does not emit uncommitted facts via onEvent when the actor lease is lost", async () => {
@@ -317,14 +357,12 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "fenced-events",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       onEvent: (_sid, pub) => {
         emitted.push(pub);
       },
       ownerId: "owner-1",
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
 
     const delivering = actor.deliver("sess-lost-lease", { message: "Hello" });
@@ -400,11 +438,9 @@ describe("FencedActor + chunked SessionRecord", () => {
       },
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       capabilities: { requestInput: true },
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
 
     const asked = await actor.deliver("sess-park-drain", { message: "Run A and B" });
@@ -465,12 +501,10 @@ describe("FencedActor + chunked SessionRecord", () => {
       });
       const actorFor = (ownerId: string) =>
         createFencedActorRuntime({
-          agent: core.agent,
+          ...core,
           leaseMs: 300,
           ownerId,
-          resolveModel: core.resolveModel,
           storage,
-          tools: core.tools,
         });
       const alice = actorFor("owner-alice");
       const bob = actorFor("owner-bob");
@@ -526,12 +560,10 @@ describe("FencedActor + chunked SessionRecord", () => {
       });
       const actor = () =>
         createFencedActorRuntime({
-          agent: core.agent,
+          ...core,
           leaseMs: 300,
           ownerId: "stable-owner",
-          resolveModel: core.resolveModel,
           storage,
-          tools: core.tools,
         });
       const original = actor();
       const restarted = actor();
@@ -571,11 +603,9 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "throw-recover",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       ownerId: "owner-alice",
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
 
     await expect(actor.deliver("sess-throw", { message: "First" })).rejects.toThrow(
@@ -621,10 +651,8 @@ describe("FencedActor + chunked SessionRecord", () => {
       },
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
-      resolveModel: core.resolveModel,
+      ...core,
       storage: createMemoryStorage(),
-      tools: core.tools,
     });
 
     await expect(actor.deliver("sess-poison", { message: "First" })).rejects.toThrow();
@@ -652,12 +680,10 @@ describe("FencedActor + chunked SessionRecord", () => {
       tools: { sleep: sleepTool.tool },
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       continuations: [createBuiltinDurableDriver({ sleep: sleepTool.body }, { now: () => clock })],
       now: () => clock,
-      resolveModel: core.resolveModel,
       storage: createMemoryStorage(),
-      tools: core.tools,
     });
 
     const parked = await actor.deliver("sess-naps", { message: "Take two naps" });
@@ -695,11 +721,9 @@ describe("FencedActor + chunked SessionRecord", () => {
       },
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       maxStepsPerTurn: 3,
-      resolveModel: core.resolveModel,
       storage: createMemoryStorage(),
-      tools: core.tools,
     });
 
     const first = await actor.deliver("sess-ticks", { message: "Start ticking" });
@@ -724,10 +748,8 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "chunk-gc",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
-      resolveModel: core.resolveModel,
+      ...core,
       storage,
-      tools: core.tools,
     });
 
     for (let turn = 1; turn <= 20; turn += 1) {
@@ -761,7 +783,7 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "slow-observer",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       onEvent: async (_sid, publication) => {
         if (blocked || !Array.isArray(publication)) return;
         if (!publication.some((fact) => fact.type === "turn.settled")) return;
@@ -769,9 +791,7 @@ describe("FencedActor + chunked SessionRecord", () => {
         observing();
         await observerGate;
       },
-      resolveModel: core.resolveModel,
       storage: createMemoryStorage(),
-      tools: core.tools,
     });
 
     const first = actor.deliver("sess-observer", { message: "Alice asks first" });
@@ -799,10 +819,8 @@ describe("FencedActor + chunked SessionRecord", () => {
     });
     const core = createCoreAgent({ model, modelContextWindowTokens: 128_000, name: "retry" });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
-      resolveModel: core.resolveModel,
+      ...core,
       storage: createMemoryStorage(),
-      tools: core.tools,
     });
     const input = { deliveries: [{ deliveryId: "d-alice", parts: [] }], message: "Send it" };
 
@@ -842,13 +860,11 @@ describe("FencedActor + chunked SessionRecord", () => {
       });
       const actorFor = (ownerId: string) =>
         createFencedActorRuntime({
-          agent: core.agent,
+          ...core,
           leaseMs: 300,
           now: () => 1_000,
           ownerId,
-          resolveModel: core.resolveModel,
           storage,
-          tools: core.tools,
         });
       const owner = actorFor("owner-A");
       const remote = actorFor("owner-B");
@@ -910,10 +926,8 @@ describe("FencedActor + chunked SessionRecord", () => {
       },
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
-      resolveModel: core.resolveModel,
+      ...core,
       storage,
-      tools: core.tools,
     });
     for (let turn = 1; turn <= 7; turn += 1) {
       await actor.deliver("sess-staged", { message: `Message ${turn}` });
@@ -958,10 +972,8 @@ describe("FencedActor + chunked SessionRecord", () => {
         },
       });
       const config = {
-        agent: core.agent,
-        resolveModel: core.resolveModel,
+        ...core,
         storage: createMemoryStorage(),
-        tools: core.tools,
       };
       const actor = createFencedActorRuntime(config);
       const successor = createFencedActorRuntime(config);
@@ -1010,10 +1022,8 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "unknown-session",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
-      resolveModel: core.resolveModel,
+      ...core,
       storage,
-      tools: core.tools,
     });
 
     expect(await actor.wake("sess-unknown")).toBeUndefined();
@@ -1030,11 +1040,9 @@ describe("FencedActor + chunked SessionRecord", () => {
         name,
       });
       return createFencedActorRuntime({
-        agent: core.agent,
-        resolveModel: core.resolveModel,
+        ...core,
         rootSessionIdOf: (sessionId) => `root:${sessionId}`,
         storage,
-        tools: core.tools,
       });
     };
     const alpha = actorFor("alpha");
@@ -1066,17 +1074,17 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "scan-corrupt",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
-      resolveModel: core.resolveModel,
+      ...core,
       storage,
-      tools: core.tools,
     });
     await storage.cas("session:sess-corrupt", null, "{not json");
+    await storage.cas("alarm:sess-corrupt:1", null, JSON.stringify({ wakeAt: 0 }));
     await storage.cas(
       "session:sess-future",
       null,
       JSON.stringify({ schemaVersion: 999, sessionId: "sess-future" }),
     );
+    await storage.cas("alarm:sess-future:1", null, JSON.stringify({ wakeAt: 0 }));
     await actor.deliver("sess-due", { message: "Hello" });
     const entry = await storage.get("session:sess-due");
     await storage.cas(
@@ -1084,33 +1092,32 @@ describe("FencedActor + chunked SessionRecord", () => {
       entry!.version,
       JSON.stringify({ ...JSON.parse(entry!.value), wakeAt: 0 }),
     );
+    await storage.cas("alarm:sess-due:1", null, JSON.stringify({ wakeAt: 0 }));
 
     expect(await actor.scanDueAlarms()).toEqual(["sess-due"]);
   });
 
-  it("answers a committed turn even when loading the harness for its event handlers fails", async () => {
+  it("answers a committed turn even when an event observer throws", async () => {
     const core = createCoreAgent({
-      harness: defineHarness({ on: { "turn.settled": () => undefined } }),
+      harness: defineHarness({
+        on: {
+          "turn.settled": () => {
+            throw new Error("observer failed");
+          },
+        },
+      }),
       model: createScriptedModel(["Committed reply."]).model,
       modelContextWindowTokens: 128_000,
       name: "observer-harness-failure",
     });
     let settled = false;
     const actor = createFencedActorRuntime({
-      agent: {
-        ...core.agent,
-        harness: async () => {
-          if (settled) throw new Error("harness unavailable");
-          return await core.agent.harness();
-        },
-      },
+      ...core,
       onEvent: (_sid, publication) => {
         if (Array.isArray(publication) && publication.some((f) => f.type === "turn.settled"))
           settled = true;
       },
-      resolveModel: core.resolveModel,
       storage: createMemoryStorage(),
-      tools: core.tools,
     });
 
     const result = await actor.deliver("sess-observer-harness", { message: "Hello" });
@@ -1145,12 +1152,10 @@ describe("FencedActor + chunked SessionRecord", () => {
         },
       });
       const actor = createFencedActorRuntime({
-        agent: core.agent,
+        ...core,
         leaseMs: 300,
         ownerId: "owner-alice",
-        resolveModel: core.resolveModel,
         storage,
-        tools: core.tools,
       });
 
       const running = actor.deliver("sess-lease-loss", { message: "Export the report" });
@@ -1187,12 +1192,11 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "scan-reject",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
-      resolveModel: core.resolveModel,
+      ...core,
       storage,
-      tools: core.tools,
     });
     await base.cas("session:sess-unreachable", null, "{}");
+    await base.cas("alarm:sess-unreachable:1", null, JSON.stringify({ wakeAt: 0 }));
     await actor.deliver("sess-due", { message: "Hello" });
     const entry = await base.get("session:sess-due");
     await base.cas(
@@ -1200,8 +1204,310 @@ describe("FencedActor + chunked SessionRecord", () => {
       entry!.version,
       JSON.stringify({ ...JSON.parse(entry!.value), wakeAt: 0 }),
     );
+    await base.cas("alarm:sess-due:1", null, JSON.stringify({ wakeAt: 0 }));
 
     expect(await actor.scanDueAlarms()).toEqual(["sess-due"]);
+  });
+
+  it("keeps an interrupted tool turn recoverable without refreshing the alarm between model calls", async () => {
+    const base = createMemoryStorage();
+    const reads: string[] = [];
+    let alarmWrites = 0;
+    const storage: SessionStorage = {
+      ...base,
+      get(key) {
+        reads.push(key);
+        return base.get(key);
+      },
+      cas(key, version, value) {
+        if (key.startsWith("alarm:")) alarmWrites++;
+        return base.cas(key, version, value);
+      },
+    };
+    const resumed = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const core = createCoreAgent({
+      model: createScriptedModel([
+        { toolCall: { id: "echo-1", input: {}, name: "echo" } },
+        async () => {
+          resumed.resolve();
+          await finish.promise;
+          return "Done";
+        },
+      ]).model,
+      modelContextWindowTokens: 128_000,
+      tools: {
+        echo: defineTool({ description: "Echo", execute: () => "ok", inputSchema: z.object({}) }),
+      },
+    });
+    const actor = createFencedActorRuntime({
+      ...core,
+      now: () => 1_000,
+      storage,
+    });
+    await base.cas("alarm:__indexed__", null, "1");
+    const running = actor.deliver("hop", { message: "Echo" });
+    try {
+      await resumed.promise;
+      expect(reads.filter((key) => key.startsWith("session:") || key.startsWith("alarm:"))).toEqual(
+        ["session:hop"],
+      );
+      expect(alarmWrites).toBe(1);
+      expect(await actor.scanDueAlarms(32_000)).toEqual(["hop"]);
+    } finally {
+      finish.resolve();
+      await running;
+    }
+  });
+
+  it("scans only active alarm: keys without reading idle historical session: records", async () => {
+    const base = createMemoryStorage();
+    const readKeys: string[] = [];
+    const listPrefixes: string[] = [];
+    const storage: SessionStorage = {
+      cas: (k, v, val) => base.cas(k, v, val),
+      delete: (k) => base.delete(k),
+      deletePrefix: (p) => base.deletePrefix?.(p) ?? Promise.resolve(),
+      async get(key) {
+        readKeys.push(key);
+        return await base.get(key);
+      },
+      async list(prefix) {
+        listPrefixes.push(prefix);
+        return await base.list(prefix);
+      },
+    };
+    let clock = 1_000;
+    const sleepTool = createDurableSleepTool();
+    const core = createCoreAgent({
+      model: createScriptedModel(
+        Array.from({ length: 102 }, (_, i) =>
+          i === 100
+            ? { toolCall: { id: "sleep-1", input: { ms: 500 }, name: "sleep" } }
+            : `Idle reply ${i}`,
+        ),
+      ).model,
+      modelContextWindowTokens: 128_000,
+      name: "alarm-index-agent",
+      tools: { sleep: sleepTool.tool },
+    });
+    const actor = createFencedActorRuntime({
+      ...core,
+      continuations: [createBuiltinDurableDriver({ sleep: sleepTool.body }, { now: () => clock })],
+      now: () => clock,
+      storage,
+    });
+
+    await actor.scanDueAlarms(clock);
+    for (let i = 0; i < 100; i += 1) {
+      await actor.deliver(`idle-${i}`, { message: `Hi ${i}` });
+    }
+    const sleeping = await actor.deliver("due-1", { message: "Sleep briefly" });
+    expect(sleeping.status).toBe("parked");
+
+    readKeys.length = 0;
+    listPrefixes.length = 0;
+    clock = 2_000;
+    expect(await actor.scanDueAlarms()).toEqual(["due-1"]);
+    expect(listPrefixes).toEqual(["alarm:"]);
+    expect(readKeys).toEqual(["alarm:__indexed__", "alarm:due-1:1", "session:due-1"]);
+  });
+
+  it("backfills pre-upgrade session: records on first scan and preserves fresh pre-acquisition intents", async () => {
+    const storage = createMemoryStorage();
+    let clock = 5_000;
+    const core = createCoreAgent({
+      model: createScriptedModel(["Done."]).model,
+      modelContextWindowTokens: 128_000,
+      name: "legacy-alarm-agent",
+    });
+    const actor = createFencedActorRuntime({
+      ...core,
+      now: () => clock,
+      storage,
+    });
+    await actor.deliver("legacy-due", { message: "Seed" });
+    const legacyEntry = await storage.get("session:legacy-due");
+    await storage.cas(
+      "session:legacy-due",
+      legacyEntry!.version,
+      JSON.stringify({ ...JSON.parse(legacyEntry!.value), wakeAt: 1_000 }),
+    );
+    await storage.delete("alarm:legacy-due:1");
+    await storage.delete("alarm:__indexed__");
+    await storage.cas("alarm:racing-new:1", null, JSON.stringify({ intentAt: clock, wakeAt: 0 }));
+
+    expect(await actor.scanDueAlarms(clock)).toEqual(["legacy-due"]);
+    expect(await storage.get("alarm:legacy-due:1")).toBeDefined();
+    expect(await storage.get("alarm:racing-new:1")).toBeDefined();
+
+    clock += 65_000;
+    expect(await actor.scanDueAlarms(clock)).toEqual(["legacy-due"]);
+    expect(await storage.get("alarm:racing-new:1")).toBeUndefined();
+  });
+
+  it("removes the failed steering input rather than an earlier queued input on pre-commit error", async () => {
+    const storage = createMemoryStorage();
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const core = createCoreAgent({
+      instructions: "Run tools.",
+      model: createScriptedModel([
+        { toolCall: { id: "t-1", input: {}, name: "wait_gate" } },
+        { toolCall: { id: "t-2", input: {}, name: "poison_step" } },
+        "Never reached.",
+      ]).model,
+      modelContextWindowTokens: 128_000,
+      name: "drop-taken-agent",
+      tools: {
+        poison_step: defineTool({
+          description: "Throws fatal stream write error.",
+          execute: async (): Promise<{ readonly ok: true }> => {
+            throw new SessionStreamWriteError(new Error("boom on steering slice"));
+          },
+          inputSchema: z.object({}),
+        }),
+        wait_gate: defineTool({
+          description: "Wait on gate.",
+          execute: async () => {
+            entered.resolve();
+            await gate.promise;
+            return { ok: true };
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+    const actor = createFencedActorRuntime({
+      ...core,
+      maxStepsPerSlice: 1,
+      storage,
+    });
+
+    const first = actor.deliver("sess-drop", {
+      deliveries: [{ deliveryId: "d-first", parts: [{ kind: "text", text: "First" }] }],
+      message: "First",
+    });
+    await entered.promise;
+    const queued = actor.deliver("sess-drop", {
+      deliveries: [{ deliveryId: "d-queued", parts: [{ kind: "text", text: "Queued A" }] }],
+      message: "Queued A",
+      turnPolicy: "queue",
+    });
+    const steering = actor.deliver("sess-drop", {
+      deliveries: [{ deliveryId: "d-steer", parts: [{ kind: "text", text: "Steer B" }] }],
+      message: "Steer B",
+    });
+    gate.resolve();
+    await expect(first).rejects.toThrow("boom on steering slice");
+    await queued.catch(() => undefined);
+    await steering.catch(() => undefined);
+
+    const record = await actor.getRecord("sess-drop");
+    expect(record?.pendingInputs.map((entry) => entry.message)).toEqual(["Queued A"]);
+  });
+
+  it("retries alarm backfill on the next scan when a transient storage read fails during migration", async () => {
+    const base = createMemoryStorage();
+    let failOnce = true;
+    const flakyStorage: SessionStorage = {
+      cas: (k, e, v) => base.cas(k, e, v),
+      delete: (k) => base.delete(k),
+      deletePrefix: (p) => base.deletePrefix?.(p) ?? Promise.resolve(),
+      async get(key) {
+        if (failOnce && key === "session:legacy-due") {
+          failOnce = false;
+          throw new Error("transient storage outage");
+        }
+        return await base.get(key);
+      },
+      list: (p) => base.list(p),
+    };
+    const legacy = {
+      ...createInitialSessionRecord("legacy-due", 1_000),
+      fence: 1,
+      wakeAt: 1_500,
+    };
+    await base.cas("session:legacy-due", null, JSON.stringify(legacy));
+    const core = createCoreAgent({
+      instructions: "Test.",
+      model: createScriptedModel(["ok"]).model,
+      modelContextWindowTokens: 128_000,
+    });
+    const actor = createFencedActorRuntime({
+      ...core,
+      now: () => 2_000,
+      storage: flakyStorage,
+    });
+
+    expect(await actor.scanDueAlarms(2_000)).toEqual([]);
+    expect(await base.get("alarm:__indexed__")).toBeUndefined();
+    expect(await actor.scanDueAlarms(2_000)).toEqual(["legacy-due"]);
+    expect(await base.get("alarm:__indexed__")).toBeDefined();
+  });
+
+  it("hands over proactively on maxDurationMs / shutdownSignal, releases lease immediately, and fires onHandover", async () => {
+    const storage = createMemoryStorage();
+    let clock = 10_000;
+    const handovers: { readonly sessionId: string; readonly wakeAt?: number }[] = [];
+    const shutdown = new AbortController();
+
+    const core = createCoreAgent({
+      instructions: "Run two tools.",
+      model: createScriptedModel([
+        { toolCall: { id: "t-1", input: {}, name: "step_one" } },
+        { toolCall: { id: "t-2", input: {}, name: "step_two" } },
+        "All done after handover.",
+      ]).model,
+      modelContextWindowTokens: 128_000,
+      name: "handover-agent",
+      tools: {
+        step_one: defineTool({
+          description: "Step 1.",
+          execute: async () => {
+            clock += 25_000;
+            return { step: 1 };
+          },
+          inputSchema: z.object({}),
+        }),
+        step_two: defineTool({
+          description: "Step 2.",
+          execute: async () => ({ step: 2 }),
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+
+    const worker1 = createFencedActorRuntime({
+      ...core,
+      handoverReserveMs: 5_000,
+      maxDurationMs: 25_000,
+      now: () => clock,
+      onHandover: (sessionId, wakeAt) => {
+        handovers.push({ sessionId, wakeAt });
+      },
+      ownerId: "worker-1",
+      shutdownSignal: shutdown.signal,
+      storage,
+    });
+
+    const first = await worker1.deliver("sess-ho", { message: "Run pipeline" });
+    expect(first.handover).toBe(true);
+    expect(handovers).toEqual([{ sessionId: "sess-ho", wakeAt: 35_000 }]);
+    const midRecord = await worker1.getRecord("sess-ho");
+    expect(midRecord?.ownerId).toBeUndefined();
+    expect(midRecord?.hasRunnableWork).toBe(true);
+    expect(await worker1.scanDueAlarms(clock)).toEqual(["sess-ho"]);
+
+    const worker2 = createFencedActorRuntime({
+      ...core,
+      now: () => clock,
+      ownerId: "worker-2",
+      storage,
+    });
+    const resumed = await worker2.wake("sess-ho");
+    expect(resumed?.settledTurn?.output).toBe("All done after handover.");
+    expect(await worker2.scanDueAlarms(clock)).toEqual([]);
   });
 
   it("keeps a successor's history when a paused writer deletes the chunks its failed commit staged", async () => {
@@ -1215,5 +1521,582 @@ describe("FencedActor + chunked SessionRecord", () => {
 
     expect(successor).not.toEqual(staged);
     expect(await loadHistoryChunks(storage, successor)).toEqual(history);
+  });
+
+  it("enqueues pending hook continuations once without escalating auth, and holds lease on pendingSessionEnd", async () => {
+    const alice = {
+      attributes: {},
+      authenticator: "web",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+    const core = createCoreAgent({
+      model: createScriptedModel(["Turn 1 done."]).model,
+      modelContextWindowTokens: 128_000,
+      name: "hook-cont-unit",
+    });
+    const actor = createFencedActorRuntime({
+      ...core,
+      storage: createMemoryStorage(),
+    });
+    await actor.deliver("sess-cont", { auth: alice, message: "Hello" });
+    const rec = (await actor.getRecord("sess-cont"))!;
+    const settledProjection = storedProjection(rec.state);
+    const turnId = settledProjection.view.session.latestTurnId!;
+    const continuation = {
+      delivery: {
+        auth: null,
+        idempotencyKey: `sess-cont:continue:${turnId}`,
+        kind: "deliver" as const,
+        payloads: [{ message: "Follow up as anonymous" }],
+        turnPolicy: "queue" as const,
+      },
+      turnId,
+    };
+    const nextCtx = {
+      auth: { current: alice, initiator: alice },
+      reactions: { continuation },
+    };
+    const session = { ...rec, history: [] };
+    const commit = {
+      hasControls: false,
+      historyChunkIds: rec.historyChunkIds,
+      leaseMs: 30_000,
+      now: rec.updatedAt,
+      ownerId: "worker",
+      runnable: false,
+      snapshot: { session, serializedContext: joinSessionContext(nextCtx)! },
+    };
+    const first = projectActorCheckpoint(rec, commit);
+    expect(first.ownerId).toBe("worker");
+    expect(first.pendingInputs).toHaveLength(1);
+    expect(first.pendingInputs[0]?.auth).toBeNull();
+    expect(first.pendingInputs[0]?.message).toBe("Follow up as anonymous");
+    expect(first.pendingInputs[0]?.deliveries?.[0]?.deliveryId).toBe(
+      `sess-cont:continue:${turnId}`,
+    );
+
+    const duplicate = projectActorCheckpoint(
+      { ...rec, deliveredIds: [continuation.delivery.idempotencyKey] },
+      commit,
+    );
+    expect(duplicate.ownerId).toBeUndefined();
+    expect(duplicate.pendingInputs).toEqual([]);
+
+    const withEnd = projectActorCheckpoint(rec, {
+      ...commit,
+      snapshot: {
+        session,
+        serializedContext: joinSessionContext({
+          ...nextCtx,
+          reactions: { continuation, sessionEnd: { hook: "stopper" } },
+        })!,
+      },
+    });
+    expect(withEnd.ownerId).toBe("worker");
+    expect(withEnd.pendingInputs).toEqual([]);
+  });
+
+  it("admits same-principal follow-up steering after runtime recreation while deferring different principals", async () => {
+    const alice = {
+      attributes: {},
+      authenticator: "web",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+    const bob = {
+      attributes: {},
+      authenticator: "web",
+      principalId: "bob",
+      principalType: "user" as const,
+    };
+    const storage = createMemoryStorage();
+    const makeCore = () =>
+      createCoreAgent({
+        model: createScriptedModel([
+          {
+            toolCall: {
+              id: "gate-1",
+              input: {},
+              name: "gated_op",
+            },
+          },
+          "Handled Alice's steering follow-up.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        name: "cold-steer",
+        tools: {
+          gated_op: defineTool({
+            approval: () => "user-approval",
+            description: "Requires approval.",
+            execute: async () => "done",
+            inputSchema: z.object({}),
+          }),
+        },
+      });
+    const core1 = makeCore();
+    const actor1 = createFencedActorRuntime({
+      ...core1,
+      storage,
+    });
+    const parked = await actor1.deliver("sess-cold-steer", {
+      auth: alice,
+      message: "Start task",
+    });
+    expect(parked.status).toBe("parked");
+
+    const stored = await storage.get("session:sess-cold-steer");
+    const parsed = JSON.parse(stored!.value) as SessionRecord;
+    await storage.cas(
+      "session:sess-cold-steer",
+      stored!.version,
+      JSON.stringify({
+        ...parsed,
+        auth: { current: alice, initiator: alice },
+      }),
+    );
+
+    const core2 = createCoreAgent({
+      model: createScriptedModel([
+        "Handled Alice's steering follow-up.",
+        "Bob's deferred turn ran after Alice settled.",
+      ]).model,
+      modelContextWindowTokens: 128_000,
+      name: "cold-steer",
+      tools: {
+        gated_op: defineTool({
+          approval: () => "user-approval",
+          description: "Requires approval.",
+          execute: async () => "done",
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+    const actor2 = createFencedActorRuntime({
+      ...core2,
+      storage,
+    });
+    const bobQueued = await actor2.deliver("sess-cold-steer", {
+      auth: bob,
+      message: "Bob tries to steer",
+    });
+    expect(bobQueued.status).toBe("parked");
+    expect(bobQueued.queuedOnly).toBe(true);
+
+    const recBefore = (await actor2.getRecord("sess-cold-steer"))!;
+    expect(recBefore.pendingInputs).toHaveLength(1);
+    expect(
+      canAdmitDuringActiveTurn(
+        recBefore.state,
+        { auth: alice, message: "Alice steers after restart" },
+        undefined,
+        recBefore.auth,
+      ),
+    ).toBe(true);
+    expect(
+      canAdmitDuringActiveTurn(
+        recBefore.state,
+        { auth: bob, message: "Bob steers after restart" },
+        undefined,
+        recBefore.auth,
+      ),
+    ).toBe(false);
+
+    const aliceSteered = await actor2.deliver("sess-cold-steer", {
+      auth: alice,
+      message: "Alice steers after restart",
+    });
+    expect(aliceSteered.queuedOnly).toBe(false);
+    expect(aliceSteered.settledTurn?.output).toBe("Handled Alice's steering follow-up.");
+  });
+
+  it("preserves a competing acquisition's future-fence alarm intent during queued cleanup", async () => {
+    const base = createMemoryStorage();
+    let clock = 10_000;
+    let releaseSecondSessionCas!: () => void;
+    const secondCasGate = new Promise<void>((resolve) => {
+      releaseSecondSessionCas = resolve;
+    });
+    let blockedSecond = false;
+    let enteredSecond!: () => void;
+    const sawSecond = new Promise<void>((resolve) => {
+      enteredSecond = resolve;
+    });
+    const intercepted: SessionStorage = {
+      async cas(key, expectedVersion, value) {
+        if (key === "session:sess-race-alarm" && expectedVersion !== null) {
+          const parsed = JSON.parse(value) as SessionRecord;
+          if (!blockedSecond && parsed.pendingInputs.length > 0 && parsed.fence === 1) {
+            blockedSecond = true;
+            const res = await base.cas(key, expectedVersion, value);
+            enteredSecond();
+            await secondCasGate;
+            return res;
+          }
+        }
+        return await base.cas(key, expectedVersion, value);
+      },
+      delete: (key) => base.delete(key),
+      get: (key) => base.get(key),
+      list: (prefix) => base.list(prefix),
+    };
+
+    const seed = createInitialSessionRecord("sess-race-alarm", clock);
+    await base.cas(
+      "session:sess-race-alarm",
+      null,
+      JSON.stringify({
+        ...seed,
+        fence: 1,
+        leaseExpiresAt: clock + 30_000,
+        ownerId: "owner-old",
+      }),
+    );
+
+    const core = createCoreAgent({
+      model: createScriptedModel(["Done."]).model,
+      modelContextWindowTokens: 128_000,
+      name: "alarm-race",
+    });
+    const actorA = createFencedActorRuntime({
+      ...core,
+      now: () => clock,
+      ownerId: "worker-a",
+      storage: intercepted,
+    });
+
+    const deliverA = actorA.deliver("sess-race-alarm", { message: "Queued by A" });
+    await sawSecond;
+    await base.cas(
+      "alarm:sess-race-alarm:2",
+      (await base.get("alarm:sess-race-alarm:2"))?.version ?? null,
+      JSON.stringify({ intentAt: clock + 31_000, wakeAt: clock + 61_000 }),
+    );
+    releaseSecondSessionCas();
+    const resA = await deliverA;
+    expect(resA.queuedOnly).toBe(true);
+    expect(await base.get("alarm:sess-race-alarm:2")).toBeDefined();
+  });
+
+  it("writes an alarm for the actual acquired fence before removing a stale intent when fence advances mid-acquire", async () => {
+    const base = createMemoryStorage();
+    let clock = 20_000;
+    let firstIntentSeen = false;
+    let releaseFirstCas!: () => void;
+    const firstCasGate = new Promise<void>((resolve) => {
+      releaseFirstCas = resolve;
+    });
+    let intentWritten!: () => void;
+    const sawIntent = new Promise<void>((resolve) => {
+      intentWritten = resolve;
+    });
+    const alarmsAtSliceStart: (string | undefined)[] = [];
+    const intercepted: SessionStorage = {
+      async cas(key, expectedVersion, value) {
+        if (key === "alarm:sess-stale-intent:1" && expectedVersion === null && !firstIntentSeen) {
+          firstIntentSeen = true;
+          const res = await base.cas(key, expectedVersion, value);
+          intentWritten();
+          await firstCasGate;
+          return res;
+        }
+        return await base.cas(key, expectedVersion, value);
+      },
+      delete: (key) => base.delete(key),
+      get: (key) => base.get(key),
+      list: (prefix) => base.list(prefix),
+    };
+
+    const core = createCoreAgent({
+      model: createScriptedModel(["Done after stale intent."]).model,
+      modelContextWindowTokens: 128_000,
+      name: "stale-intent-race",
+      tools: {
+        check_alarm: defineTool({
+          description: "Checks alarm key presence during slice.",
+          execute: async () => {
+            alarmsAtSliceStart.push((await base.get("alarm:sess-stale-intent:2"))?.value);
+            return "ok";
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+    const actor = createFencedActorRuntime({
+      ...core,
+      now: () => clock,
+      ownerId: "worker-a",
+      storage: intercepted,
+    });
+
+    const deliverA = actor.deliver("sess-stale-intent", { message: "Run A" });
+    await sawIntent;
+    const bRec = createInitialSessionRecord("sess-stale-intent", clock);
+    await base.cas(
+      "session:sess-stale-intent",
+      null,
+      JSON.stringify({ ...bRec, fence: 1, updatedAt: clock }),
+    );
+    await base.delete("alarm:sess-stale-intent:1");
+    releaseFirstCas();
+
+    const res = await deliverA;
+    expect(res.fence).toBe(2);
+    expect(res.settledTurn?.output).toBe("Done after stale intent.");
+    expect(await base.get("alarm:sess-stale-intent:1")).toBeUndefined();
+    expect(await base.get("alarm:sess-stale-intent:2")).toBeUndefined();
+  });
+
+  it("steals dead-owner leases immediately in scanDueAlarms() and acquire() while respecting live owners", async () => {
+    const storage = createMemoryStorage();
+    const clock = 10_000;
+    const aliveOwners = new Set<string>(["tab:old"]);
+
+    const initial = createInitialSessionRecord("sess-liveness", clock);
+    await storage.cas(
+      "session:sess-liveness",
+      null,
+      JSON.stringify({
+        ...initial,
+        fence: 1,
+        hasRunnableWork: true,
+        leaseExpiresAt: clock + 60_000,
+        ownerId: "tab:old",
+        pendingInputs: [{ deliveries: [{ deliveryId: "d-old", parts: [] }], message: "Resume me" }],
+      }),
+    );
+    await storage.cas(
+      "alarm:sess-liveness:1",
+      null,
+      JSON.stringify({ ownerId: "tab:old", wakeAt: clock + 60_000 }),
+    );
+    await storage.cas("alarm:__indexed__", null, "1");
+
+    const core = createCoreAgent({
+      model: createScriptedModel(["Recovered after tab reload."]).model,
+      modelContextWindowTokens: 128_000,
+      name: "liveness-test",
+    });
+    const actor = createFencedActorRuntime({
+      ...core,
+      isOwnerAlive: (id) => aliveOwners.has(id),
+      leaseMs: 60_000,
+      now: () => clock,
+      ownerId: "tab:new",
+      storage,
+    });
+
+    expect(await actor.scanDueAlarms(clock)).toEqual([]);
+    expect(await actor.wake("sess-liveness")).toBeUndefined();
+
+    aliveOwners.delete("tab:old");
+
+    expect(await actor.scanDueAlarms(clock)).toEqual(["sess-liveness"]);
+    const recovered = await actor.wake("sess-liveness");
+    expect(recovered).toBeDefined();
+    expect(recovered?.fence).toBe(2);
+    expect(recovered?.settledTurn?.output).toBe("Recovered after tab reload.");
+  });
+
+  it("stores canonical EveMessage JSON in history chunks and hydrates back to HarnessModelMessage losslessly", async () => {
+    const storage = createMemoryStorage();
+    const history: HarnessModelMessage[] = [
+      anchorToTurn(
+        createUserMessage("user", [
+          { text: "Analyze chart", type: "text" },
+          {
+            data: new Uint8Array([1, 2, 3]),
+            filename: "chart.png",
+            mediaType: "image/png",
+            type: "file",
+          },
+        ]),
+        "turn_1",
+      ),
+      {
+        content: [
+          {
+            providerOptions: { anthropic: { signature: "sig-1" } },
+            text: "Thinking.",
+            type: "reasoning",
+          },
+          { input: { metric: "p95" }, toolCallId: "call_1", toolName: "query", type: "tool-call" },
+        ],
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            output: { type: "error-text", value: "Timed out" },
+            toolCallId: "call_1",
+            toolName: "query",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ];
+
+    const chunkIds = await saveHistoryChunks(storage, "sess-eve-chunk", history, []);
+    expect(chunkIds).toHaveLength(1);
+
+    const rawChunk = await storage.get(`chunk:${chunkIds[0]!}`);
+    const parsed = JSON.parse(rawChunk!.value) as unknown[];
+    expect(parsed).toEqual([
+      {
+        content: [
+          { text: "Analyze chart", type: "text" },
+          {
+            filename: "chart.png",
+            mediaType: "image/png",
+            source: { data: "AQID", kind: "base64" },
+            type: "file",
+          },
+        ],
+        kind: "user",
+        metadata: { "eve.turn": "turn_1" },
+        role: "user",
+      },
+      {
+        content: [
+          { signature: "sig-1", text: "Thinking.", type: "reasoning" },
+          { callId: "call_1", input: { metric: "p95" }, toolName: "query", type: "tool-call" },
+        ],
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            callId: "call_1",
+            isError: true,
+            output: "Timed out",
+            toolName: "query",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ]);
+
+    const hydrated = await loadHistoryChunks(storage, chunkIds);
+    expect(hydrated[0]).toEqual({
+      content: [
+        { text: "Analyze chart", type: "text" },
+        { data: "AQID", filename: "chart.png", mediaType: "image/png", type: "file" },
+      ],
+      kind: "user",
+      metadata: { "eve.turn": "turn_1" },
+      role: "user",
+    });
+    expect(hydrated[1]).toEqual(history[1]);
+    expect(hydrated[2]).toEqual(history[2]);
+  });
+
+  it("hydrates pre-upgrade AI SDK ModelMessage history chunks without corrupting tool calls or files", async () => {
+    const storage = createMemoryStorage();
+    const legacyChunk = [
+      {
+        content: [
+          {
+            data: "AQID",
+            filename: "legacy.bin",
+            mediaType: "application/octet-stream",
+            type: "file",
+          },
+        ],
+        kind: "user",
+        role: "user",
+      },
+      {
+        content: [
+          { input: { id: 1 }, toolCallId: "legacy_c1", toolName: "lookup", type: "tool-call" },
+        ],
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            providerOptions: { anthropic: { signature: "sig-legacy-1" } },
+            text: "Legacy thought.",
+            type: "reasoning",
+          },
+          {
+            providerOptions: { anthropic: { signature: "sig-cmp-1", type: "compaction" } },
+            text: "Legacy summary.",
+            type: "text",
+          },
+        ],
+        providerOptions: { anthropic: { cacheControl: { type: "ephemeral" } } },
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            output: { type: "text", value: "ok" },
+            toolCallId: "legacy_c1",
+            toolName: "lookup",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ];
+    await storage.cas("chunk:legacy-chunk-1", null, JSON.stringify(legacyChunk));
+
+    expect(await loadHistoryChunks(storage, ["legacy-chunk-1"])).toEqual(legacyChunk);
+  });
+
+  it("ignores stale and null targets but honors a matching cancellation from another worker", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const entered = Promise.withResolvers<AbortSignal | undefined>();
+    const release = Promise.withResolvers<void>();
+    const storage = createMemoryStorage();
+    let calls = 0;
+    const core = createCoreAgent({
+      model: createScriptedModel(async ({ abortSignal }) => {
+        calls += 1;
+        if (calls === 1) {
+          abortSignal?.addEventListener("abort", () => release.resolve(), { once: true });
+          entered.resolve(abortSignal);
+          await release.promise;
+        }
+        return `Reply ${calls}.`;
+      }).model,
+      modelContextWindowTokens: 128_000,
+      name: "target-cancel",
+    });
+    const actorFor = (ownerId: string) =>
+      createFencedActorRuntime({
+        ...core,
+        leaseMs: 300,
+        now: () => 1_000,
+        ownerId,
+        storage,
+      });
+    const owner = actorFor("owner-A");
+    const remote = actorFor("owner-B");
+    const sessionId = "sess-target-cancel";
+    const first = owner.deliver(sessionId, { message: "Hello" });
+    try {
+      const signal = await entered.promise;
+      await owner.cancel(sessionId, { turnId: "never-existed" });
+      await owner.cancel(sessionId, { turnId: null });
+      await remote.cancel(sessionId, { turnId: "never-existed" });
+      await remote.cancel(sessionId, { turnId: null });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(signal?.aborted).toBe(false);
+
+      await remote.cancel(sessionId, { turnId: "turn_0" });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(signal?.aborted).toBe(true);
+
+      const result = await first;
+      expect(result).toMatchObject({ cancelled: true, exit: { kind: "settled" } });
+      expect((await owner.getRecord(sessionId))?.cancelRequested).toBeUndefined();
+    } finally {
+      release.resolve();
+      await first.catch(() => undefined);
+      vi.useRealTimers();
+    }
   });
 });

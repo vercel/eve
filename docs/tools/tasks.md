@@ -176,9 +176,9 @@ Stopped researcher-7k2m9q; it won't report back.
 researcher-7k2m9q had no work to stop.
 ```
 
-**`[Tasks]` note.** Before the model's next step, eve tells the model which tasks are working. The
-note then lists the 10 most recently used idle resumable tasks, so the model can find them again.
-The note returns after [compaction](/docs/concepts/default-harness#compaction).
+**`[Tasks]` note.** Before the model's next step, eve lists the working tasks, marking one paused on
+the person's answer `status="waiting_on_person"`, then the 10 most recently used idle resumable tasks
+so the model can find them again. It returns after [compaction](/docs/concepts/default-harness#compaction).
 
 **Errors.** Two error codes are specific to tasks:
 
@@ -234,6 +234,9 @@ message, or a message from another caller under `principal: "match"`, waits for 
   history.
 - **A failed turn** cancels every working task.
 - **The end of the session** ends every task.
+- **A cross-deployment handoff** ends every idle resumable task (`reason: "deployment-handoff"`) so
+  the moved session starts fresh tasks on the new deployment; unread results are still delivered,
+  and same-deployment compaction handoffs keep idle tasks alive.
 
 Cancelled agent and one-shot tasks end immediately. A `serve` task stays available if its body
 catches the abort and returns to `receive()` within 30 seconds; otherwise it ends. Usage from

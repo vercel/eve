@@ -6,7 +6,7 @@ import {
   WORKFLOW_ENTRY_NAME,
   WORKFLOW_TOOL_RUN_WORKFLOW_NAME,
 } from "#hosts/workflow/runtime/stable-workflow-names.js";
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 
 const STABLE_ID_BASE = EVE_PACKAGE_NAME;
 

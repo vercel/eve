@@ -23,7 +23,7 @@ import {
   selectStaleTemplateEntries,
 } from "#sandbox/runtime/bindings/local-template-prune.js";
 import { createSandboxProviderIdentity } from "#sandbox/runtime/provider-identity.js";
-import type { JustBashSandboxCreateOptions } from "#public/sandbox/just-bash-sandbox.js";
+import type { JustBashSandboxCreateOptions } from "#sandbox/contracts/just-bash-sandbox.js";
 import {
   SandboxSessionGoneError,
   SandboxTemplateNotProvisionedError,

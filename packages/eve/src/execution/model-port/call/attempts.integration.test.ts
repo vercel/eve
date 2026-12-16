@@ -1,18 +1,18 @@
 // @linux-only: model attempt retry accounting
 import { APICallError, jsonSchema, TypeValidationError } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AgentSessionRuntimeOverridesKey, SandboxKey } from "#context/keys.js";
 import { createTestKernel } from "#testing/kernel.js";
-import { pngBytes } from "#testing/media-fixtures.js";
+import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import type { HarnessSession } from "#harness/types.js";
 import { eachEvent } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
-type StreamResult = Awaited<ReturnType<MockLanguageModelV3["doStream"]>>;
+type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
 type StreamPart = StreamResult["stream"] extends ReadableStream<infer Part> ? Part : never;
 
 afterEach(() => {
@@ -50,7 +50,7 @@ const overloaded = (): StreamResult =>
   ]);
 
 async function runStep(
-  doStream: MockLanguageModelV3["doStream"],
+  doStream: MockLanguageModelV4["doStream"],
   options: {
     readonly execute?: () => Promise<string>;
     readonly onEvent?: (event: SessionEvent) => void;
@@ -72,7 +72,7 @@ async function runStep(
       events.push(event);
       options.onEvent?.(event);
     }),
-    resolveModel: async () => new MockLanguageModelV3({ doStream }),
+    resolveModel: async () => new MockLanguageModelV4({ doStream }),
     steeringSignal: options.steeringSignal,
     tools: new Map([
       [
@@ -95,7 +95,7 @@ async function runStep(
 }
 
 async function runTurn(
-  doStream: MockLanguageModelV3["doStream"],
+  doStream: MockLanguageModelV4["doStream"],
   execute?: () => Promise<string>,
 ): Promise<SessionEvent[]> {
   return (await runStep(doStream, { execute })).facts;
@@ -158,6 +158,33 @@ const malformed = (): StreamResult => ({
 });
 
 describe("model attempts", () => {
+  it("records the model the AI Gateway served on the settled run", async () => {
+    const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async () =>
+      streamOf([
+        { type: "stream-start", warnings: [] },
+        { id: "t", type: "text-start" },
+        { delta: "Here it is.", id: "t", type: "text-delta" },
+        { id: "t", type: "text-end" },
+        {
+          finishReason: { raw: undefined, unified: "stop" },
+          providerMetadata: {
+            gateway: { generationId: "gen_1", routing: { canonicalSlug: "openai/gpt-6.2-sol" } },
+          },
+          type: "finish",
+          usage,
+        },
+      ]),
+    );
+
+    const facts = await runTurn(doStream);
+
+    expect(facts.find((fact) => fact.type === "model.settled")?.data).toMatchObject({
+      generationId: "gen_1",
+      outcome: "completed",
+      responseModelId: "openai/gpt-6.2-sol",
+    });
+  });
+
   it.each([
     { failure: overloaded, message: "overloaded" },
     { failure: terminated, message: "ended before the response finished" },
@@ -166,7 +193,7 @@ describe("model attempts", () => {
     "retries an attempt that published nothing in the same run, and says so ($message)",
     async ({ failure, message }) => {
       const doStream = vi
-        .fn<MockLanguageModelV3["doStream"]>()
+        .fn<MockLanguageModelV4["doStream"]>()
         .mockResolvedValueOnce(failure())
         .mockImplementation(async () => streamOf(reply("Here it is.")));
 
@@ -191,7 +218,7 @@ describe("model attempts", () => {
   it("gives up a run whose attempt published output, and its replacement counts on", async () => {
     const execute = vi.fn(async () => "The weekly summary.");
     const doStream = vi
-      .fn<MockLanguageModelV3["doStream"]>()
+      .fn<MockLanguageModelV4["doStream"]>()
       .mockResolvedValueOnce(
         terminated([
           { id: "t", type: "text-start" },
@@ -217,7 +244,7 @@ describe("model attempts", () => {
 
   it("records what an empty answer it reissued spent, beside the kept answer's usage", async () => {
     const doStream = vi
-      .fn<MockLanguageModelV3["doStream"]>()
+      .fn<MockLanguageModelV4["doStream"]>()
       .mockResolvedValueOnce(billedEmpty("other"))
       .mockImplementation(async () => streamOf(reply("Here it is.")));
 
@@ -236,7 +263,7 @@ describe("model attempts", () => {
 
   it("records what an empty answer that published reasoning spent on the run it gave up", async () => {
     const doStream = vi
-      .fn<MockLanguageModelV3["doStream"]>()
+      .fn<MockLanguageModelV4["doStream"]>()
       .mockResolvedValueOnce(
         billedEmpty("other", [
           { id: "r", type: "reasoning-start" },
@@ -273,8 +300,8 @@ describe("model attempts", () => {
   it("stops before requesting a replacement run when steering arrived during a failed tool-input attempt", async () => {
     const steering = new AbortController();
     const doStream = vi
-      .fn<MockLanguageModelV3["doStream"]>()
-      .mockResolvedValueOnce(
+      .fn<MockLanguageModelV4["doStream"]>()
+      .mockImplementationOnce(async () =>
         terminated([
           { id: "call_0", toolName: "lookup", type: "tool-input-start" },
           { delta: '{"query":', id: "call_0", type: "tool-input-delta" },
@@ -288,6 +315,8 @@ describe("model attempts", () => {
       },
       steeringSignal: steering.signal,
     });
+
+    expect(steering.signal.aborted).toBe(true);
 
     expect(result.outcome).toEqual({ kind: "continue", checkpoint: true });
     expect(doStream).toHaveBeenCalledTimes(1);
@@ -326,7 +355,7 @@ describe("run attributes", () => {
       agent: { model: { id: "m" } },
       handleEvent: async () => {},
       resolveModel: async () =>
-        new MockLanguageModelV3({ doStream: async () => streamOf(reply("Here it is.")) }),
+        new MockLanguageModelV4({ doStream: async () => streamOf(reply("Here it is.")) }),
       setAttributes,
       tools: lookupTools(),
     })(
@@ -356,7 +385,7 @@ describe("run attributes", () => {
       agent: { model: { id: "m" } },
       handleEvent: async () => {},
       resolveModel: async () =>
-        new MockLanguageModelV3({ doStream: async () => billedEmpty("content-filter") }),
+        new MockLanguageModelV4({ doStream: async () => billedEmpty("content-filter") }),
       setAttributes,
       tools: new Map(),
     })(
@@ -386,7 +415,7 @@ describe("run attributes", () => {
     const abortController = new AbortController();
     const setAttributes = vi.fn(async () => {});
     const doStream = vi
-      .fn<MockLanguageModelV3["doStream"]>()
+      .fn<MockLanguageModelV4["doStream"]>()
       .mockResolvedValueOnce(billedEmpty("other"))
       .mockResolvedValueOnce(lookupCall());
 
@@ -395,7 +424,7 @@ describe("run attributes", () => {
         abortSignal: abortController.signal,
         agent: { model: { id: "m" } },
         handleEvent: async () => {},
-        resolveModel: async () => new MockLanguageModelV3({ doStream }),
+        resolveModel: async () => new MockLanguageModelV4({ doStream }),
         setAttributes,
         tools: lookupTools(async () => {
           abortController.abort();
@@ -427,7 +456,7 @@ describe("run attributes", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const setAttributes = vi.fn(async () => {});
     const doStream = vi
-      .fn<MockLanguageModelV3["doStream"]>()
+      .fn<MockLanguageModelV4["doStream"]>()
       .mockResolvedValueOnce(lookupCall())
       .mockRejectedValueOnce(
         new APICallError({
@@ -441,7 +470,7 @@ describe("run attributes", () => {
     const kernel = createTestKernel({
       agent: { model: { id: "m" } },
       handleEvent: async () => {},
-      resolveModel: async () => new MockLanguageModelV3({ doStream }),
+      resolveModel: async () => new MockLanguageModelV4({ doStream }),
       setAttributes,
       tools: lookupTools(),
     });
@@ -476,7 +505,7 @@ describe("a failed model call", () => {
         events.push(event);
       }),
       resolveModel: async () =>
-        new MockLanguageModelV3({
+        new MockLanguageModelV4({
           doStream: async () => {
             throw new APICallError({
               isRetryable: false,
@@ -515,7 +544,7 @@ describe("image rejection recovery", () => {
     const sandbox = mockSandbox();
     const fileCounts: number[] = [];
     const prompts: string[] = [];
-    const doStream = vi.fn<MockLanguageModelV3["doStream"]>(async (options) => {
+    const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async (options) => {
       prompts.push(JSON.stringify(options.prompt));
       fileCounts.push(
         options.prompt.flatMap((msg) =>
@@ -547,7 +576,7 @@ describe("image rejection recovery", () => {
     const kernel = createTestKernel({
       agent: { model: { id: "anthropic/claude-sonnet-4" } },
       handleEvent: async () => {},
-      resolveModel: async () => new MockLanguageModelV3({ doStream }),
+      resolveModel: async () => new MockLanguageModelV4({ doStream }),
       tools: new Map(),
     });
     const initial: HarnessSession = {
@@ -588,7 +617,7 @@ describe("image rejection recovery", () => {
 
   it("applies AgentSessionRuntimeOverridesKey.reasoning over reference/agent reasoning while letting length-truncation recovery lower it", async () => {
     const seenReasoning: Array<unknown> = [];
-    const doStream = vi.fn<MockLanguageModelV3["doStream"]>(async (options) => {
+    const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async (options) => {
       seenReasoning.push((options as { readonly reasoning?: unknown }).reasoning);
       if (seenReasoning.length === 1) {
         return streamOf([
@@ -607,7 +636,7 @@ describe("image rejection recovery", () => {
     const kernel = createTestKernel({
       agent: { model: { id: "anthropic/claude-opus-5.5", reasoning: "medium" }, reasoning: "high" },
       handleEvent: async () => {},
-      resolveModel: async () => new MockLanguageModelV3({ doStream }),
+      resolveModel: async () => new MockLanguageModelV4({ doStream }),
       tools: new Map(),
     });
     const session: HarnessSession = {

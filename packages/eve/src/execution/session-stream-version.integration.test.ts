@@ -10,7 +10,7 @@ import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.
 import { createTestRuntime } from "#testing/app-harness.js";
 import { sessionCommandInboxWorkflow } from "#testing/session-inbox-workflow.js";
 import { waitForHook } from "#testing/workflow-test-helpers.js";
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { getRun, getWorld, start } from "#hosts/workflow/runtime/runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 

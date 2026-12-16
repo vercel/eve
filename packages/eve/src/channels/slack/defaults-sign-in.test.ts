@@ -220,6 +220,37 @@ describe("showSlackSignIn", () => {
     expect(thread.post).toHaveBeenCalledWith("Paused: waiting for <@U777> to connect GitHub…");
     expect(thread.postEphemeral).toHaveBeenCalledOnce();
   });
+
+  it("delivers a second user's private ephemeral prompt without duplicating the public status post", async () => {
+    const { channel, state, thread } = context({ threadTs: "1700000000.000001" });
+    state.slackUsersByPrincipal = Object.assign({}, state.slackUsersByPrincipal, {
+      "slack:T1:U888": "U888",
+    });
+
+    await showSlackSignIn(signIn, channel);
+    await showSlackSignIn(
+      {
+        ...signIn,
+        interactionId: "int_1",
+        principalId: "slack:T1:U888",
+        url: "https://connect.example/u888",
+      },
+      channel,
+    );
+
+    expect(thread.post).toHaveBeenCalledOnce();
+    expect(thread.postEphemeral).toHaveBeenCalledTimes(2);
+    expect(thread.postEphemeral).toHaveBeenNthCalledWith(
+      1,
+      "U777",
+      expect.objectContaining({ text: expect.stringContaining(signIn.url!) }),
+    );
+    expect(thread.postEphemeral).toHaveBeenNthCalledWith(
+      2,
+      "U888",
+      expect.objectContaining({ text: expect.stringContaining("https://connect.example/u888") }),
+    );
+  });
 });
 
 describe("settleSlackSignIn", () => {

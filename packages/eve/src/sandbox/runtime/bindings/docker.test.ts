@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createDockerSandboxHarness } from "#testing/docker-sandbox-runtime.js";
+import { createDockerSandboxHarness } from "#testing/sandbox/docker-sandbox-runtime.js";
 import type { DockerCli } from "#sandbox/runtime/bindings/docker-cli.js";
 import { ensureDockerBaseImage } from "#sandbox/runtime/bindings/docker-templates.js";
 

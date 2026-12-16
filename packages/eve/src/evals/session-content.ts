@@ -1,5 +1,5 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { replyTextOf } from "#channels/reply.js";
+import { replyTextOf } from "#channel/reply.js";
 import { extname } from "node:path";
 
 export function formatEvalTranscript(events: readonly SessionStreamEvent[]): string {

@@ -1,12 +1,12 @@
 import { type parseSlackWebhookBody } from "#compiled/@chat-adapter/slack/webhook.js";
 
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { buildSlackWorkspaceHandle } from "#channels/slack/api.js";
 import type {
   SlackChannelConfig,
   SlackSlashCommand,
   SlackSlashCommandContext,
-} from "#channels/slack/slackChannel.js";
+} from "#channels/slack/types.js";
 import type { SlackTransportOptions } from "#channels/slack/transport.js";
 
 const log = createLogger("slack.slash-command");

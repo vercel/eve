@@ -1,4 +1,4 @@
-import type { LanguageModelV3CallOptions } from "@ai-sdk/provider";
+import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
@@ -175,7 +175,7 @@ const TOOL_OF: Readonly<Record<Exclude<Mode, "text">, string>> = {
   tool: "read_status",
 };
 
-function scriptedReply(options: LanguageModelV3CallOptions): ScriptedTurn {
+function scriptedReply(options: LanguageModelV4CallOptions): ScriptedTurn {
   let command: { readonly mode: Mode; readonly serial: string } | undefined;
   let commandAt = -1;
   options.prompt.forEach((message, index) => {

@@ -27,7 +27,7 @@ import { stepCatalog } from "#definitions/harness/stack.js";
 import {
   createPresentedRuntimeActionRequestFromToolCall,
   projectToolLabel,
-} from "#harness/action-presentation.js";
+} from "#execution/tool-port/action-presentation.js";
 import { createRuntimeToolResultFromValue } from "#harness/action-result-helpers.js";
 import {
   approvalRequest,
@@ -72,14 +72,14 @@ import {
   stepSourceOf,
   type SessionStore,
   type StepRuntime,
-} from "#execution/step-session.js";
+} from "#execution/core/step-session.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import { decideApproval, isRunnableTool } from "#harness/tools.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { StepResult } from "#harness/types.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
-import { isMcpContentBlockList } from "#runtime/connections/tool-result.js";
+import { isMcpContentBlockList } from "#connections/runtime/tool-result.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
@@ -213,6 +213,10 @@ export async function runProgramStep(
         {
           abortSignal: runtime.config.abortSignal,
           approvalMemory: humanInputContext(store).approvalMemory,
+          beforeToolStart: async () => {
+            await runtime.config.checkpoint?.(store.session());
+          },
+          ctx: runtime.ctx,
           definition: withoutModelOutput(entry),
           messages: store.session().history,
           publish: store.publish,
@@ -285,6 +289,10 @@ export async function runProgramStep(
           {
             abortSignal: runtime.config.abortSignal,
             approvalMemory: humanInputContext(store).approvalMemory,
+            beforeToolStart: async () => {
+              await runtime.config.checkpoint?.(store.session());
+            },
+            ctx: runtime.ctx,
             definition: withoutModelOutput(searchEntry),
             messages: store.session().history,
             publish: store.publish,
@@ -316,7 +324,7 @@ export async function runProgramStep(
     }
 
     try {
-      return toJsonValue(await programSearch(catalog.callable, input));
+      return toJsonValue(await programSearch(catalog.callable, input, runtime.ctx));
     } catch (error) {
       throw new ProgramCallError(toErrorMessage(error));
     }

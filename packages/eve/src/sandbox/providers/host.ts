@@ -2,14 +2,14 @@ import { createHostSandboxProvider, HOST_PROVIDER_NAME } from "#sandbox/runtime/
 import type {
   HostSandboxEnvironmentOptions,
   HostSandboxRuntimeOptions,
-} from "#public/sandbox/host-sandbox.js";
+} from "#sandbox/contracts/host-sandbox.js";
 import type { SandboxSession } from "#public/sandbox/index.js";
 import { defineSandboxProvider, type SandboxProvider } from "#public/sandbox/provider.js";
 
 export type {
   HostSandboxEnvironmentOptions,
   HostSandboxRuntimeOptions,
-} from "#public/sandbox/host-sandbox.js";
+} from "#sandbox/contracts/host-sandbox.js";
 
 /**
  * Sandbox provider that connects directly to the host filesystem and shell

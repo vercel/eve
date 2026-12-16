@@ -8,7 +8,7 @@ import { contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { queuedInput } from "#harness/session-machine/view.js";
-import { attachClientContext } from "#internal/client-context.js";
+import { attachClientContext } from "#shared/client-context.js";
 import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 import {

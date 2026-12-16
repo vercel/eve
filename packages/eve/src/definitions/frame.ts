@@ -13,7 +13,7 @@ import type { SessionFrame } from "#dynamic/session-frame.js";
 import { currentView } from "#harness/session-machine/current.js";
 import { snapshotOf } from "#protocol/session-projection/session-view.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 import { isNonEmptyString } from "#shared/guards.js";
 import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
 import { latestTurn } from "./turn.js";
@@ -37,9 +37,9 @@ export function channelOf(ctx: ContextReader): SessionFrame["channel"] {
 
 export function sessionFrameOf(
   ctx: ContextReader,
-  input: { readonly view?: SessionView; readonly at?: string } = {},
+  input: { readonly view?: SessionView; readonly at?: string; readonly sessionId?: string } = {},
 ): SessionFrame {
-  const id = ctx.get(SessionIdKey);
+  const id = ctx.get(SessionIdKey) ?? input.sessionId;
   if (!isNonEmptyString(id)) throw new Error("Reaction state requires a session ID.");
   const conversation = ctx.get(ConversationContextKey);
   const parent = ctx.get(ParentSessionKey);

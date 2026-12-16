@@ -1,6 +1,6 @@
 import { onTestFinished, vi } from "vitest";
 
-import { setLogRecordSubscriber, type LogRecord } from "#internal/logging.js";
+import { setLogRecordSubscriber, type LogRecord } from "#context/logging.js";
 
 export function captureLogRecords(): { readonly records: LogRecord[] } {
   const records: LogRecord[] = [];

@@ -1,4 +1,4 @@
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { SlackRequest } from "#channels/slack/code-channel.js";
 import type { SlackMessage } from "#channels/slack/inbound.js";
 import { createSlackLookupCache } from "#channels/slack/lookup-cache.js";

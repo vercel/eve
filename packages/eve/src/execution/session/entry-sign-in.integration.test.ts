@@ -7,15 +7,12 @@ import {
   ConnectionAuthorizationFailedError,
   ConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext, captureEvents } from "#testing/entry-test-helpers.js";
 import { filterEventsByType } from "#testing/events.js";
-import { startTestSession } from "#testing/test-session-hosts.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { ResolvedToolDefinition } from "#runtime/types.js";
@@ -489,7 +486,7 @@ async function startWeatherRun(
   message = "Use the get_weather tool to check the weather in Lisbon.",
   serializedContext: Record<string, unknown> = {},
 ) {
-  return await startTestSession("in-process", {
+  return await startInProcessTestSession({
     kind: "initial",
     ownerDeploymentId: "dpl_inline",
     input: { message },

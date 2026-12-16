@@ -23,6 +23,7 @@ export interface ChannelSubscriptionSource {
   readonly name: string;
   readonly event: string;
   readonly key: string;
+  readonly resolutionKey?: string;
   readonly input: JsonObject;
   readonly ttlMs: number | null;
 }
@@ -81,6 +82,7 @@ export const SUBSCRIPTION_OUTCOME_NAMESPACE = "eve.subscription.outcome";
 export interface SubscriptionOccurrence {
   readonly id: string;
   readonly data: JsonValue;
+  readonly resolveEvent?: string;
   readonly requestTraceContext?: SpanContext;
 }
 

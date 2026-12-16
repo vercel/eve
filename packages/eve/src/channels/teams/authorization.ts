@@ -5,7 +5,7 @@ import type { SignIn } from "#channel/sign-in.js";
 import type { TeamsChannelAccount, TeamsMessageBody } from "#channels/teams/api.js";
 import { TEAMS_ADAPTIVE_CARD_CONTENT_TYPE, teamsInvokeResponse } from "#channels/teams/hitl.js";
 import type { TeamsInvokeActivity } from "#channels/teams/inbound.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 
 import { isObject } from "#shared/guards.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";

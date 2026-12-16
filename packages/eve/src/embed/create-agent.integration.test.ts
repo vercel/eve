@@ -7,9 +7,9 @@ import { createAgent } from "#embed/create-agent.js";
 import { createSession } from "#hosts/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
-import { defineRemoteAgent } from "#public/definitions/remote-agent.js";
-import { defineParentSandbox } from "#public/definitions/sandbox.js";
-import { defineSkill } from "#public/definitions/skill.js";
+import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";
+import { defineParentSandbox } from "#definitions/authoring/sandbox.js";
+import { defineSkill } from "#definitions/authoring/skill.js";
 import { defineTool, defineWorkflowTool } from "#public/tools/index.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 
@@ -100,7 +100,7 @@ describe("createAgent (thin ergonomic wrapper over AgentSpec + buildAgentGraph)"
       expect(outputs[0]).toContain("42");
       expect(outputs[1]).toContain("release");
     } finally {
-      await session.end().catch(() => {});
+      await (await session.end()).result().catch(() => {});
     }
   });
 
@@ -189,7 +189,16 @@ describe("createAgent (thin ergonomic wrapper over AgentSpec + buildAgentGraph)"
         .poll(() => parentMessages.join("\n"), { timeout: 10_000 })
         .toContain("CHILD_REVIEW_OK");
     } finally {
-      await Promise.all([sessionA.end().catch(() => {}), sessionB.end().catch(() => {})]);
+      await Promise.all([
+        sessionA
+          .end()
+          .then((delivery) => delivery.result())
+          .catch(() => {}),
+        sessionB
+          .end()
+          .then((delivery) => delivery.result())
+          .catch(() => {}),
+      ]);
     }
   });
 

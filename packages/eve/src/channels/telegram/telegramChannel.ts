@@ -1,19 +1,20 @@
 import type { TelegramChannelCredentials } from "#channels/telegram/credentials.js";
 export type { TelegramChannelCredentials } from "#channels/telegram/credentials.js";
-import type { ChannelEventContext, ChannelEventOf } from "#public/definitions/channel.js";
+import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { TelegramInstrumentationMetadata } from "#channels/telegram/index.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { defaultDeliverResult, type ChannelAdapterContext } from "#channel/adapter.js";
 import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
 import {
   INACTIVE_REQUEST_NOTICE,
   respondOrRetireInactivePrompt,
 } from "#channel/inactive-prompt.js";
+import { WebhookBodyTooLargeError } from "#channel/webhook-verify.js";
+import type { ChannelInboundResult } from "#channel/inbound-result.js";
 import type { DeliverPayload, SessionAuthContext, TurnPolicy } from "#channel/types.js";
-import type { ChannelContinuationOps } from "#public/definitions/channel.js";
+import type { ChannelContinuationOps } from "#definitions/authoring/channel.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import {
   answerTelegramCallbackQuery,
   callTelegramApi,
@@ -72,7 +73,7 @@ import {
   telegramUserName,
 } from "#channels/telegram/state.js";
 import { verifyTelegramRequest } from "#channels/telegram/verify.js";
-import { defineChannel, POST, type Channel } from "#public/definitions/channel.js";
+import { defineChannel, POST, type Channel } from "#definitions/authoring/channel.js";
 import { telegramInstrumentation } from "#channels/telegram/audience.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 
@@ -129,18 +130,7 @@ export interface TelegramReceiveTarget {
 }
 
 /** Result of an inbound Telegram message hook. Return `null` to drop the update. */
-export type TelegramInboundResult = {
-  readonly auth: SessionAuthContext | null;
-  readonly context?: readonly string[];
-  /** Prior conversation added as user and assistant turns before this message. */
-  readonly history?: readonly SessionHistoryMessage[];
-  /** Overrides the workflow run title without changing the message sent to the model. */
-  readonly title?: string;
-  /** How this one message treats a running turn, replacing the channel's `turnPolicy` as a whole. */
-  readonly turnPolicy?: TurnPolicy;
-} | null;
-
-/** Sync or async {@link TelegramInboundResult}. */
+export type TelegramInboundResult = ChannelInboundResult;
 
 type TelegramEventHandler<T extends SessionEvent["type"]> = (
   event: ChannelEventOf<T>,
@@ -265,7 +255,13 @@ export function telegramChannel(config: TelegramChannelConfig = {}): TelegramCha
       POST<TelegramChannelState>(
         config.route ?? "/eve/v1/telegram",
         async (req, { from, resolveSession, waitUntil }) => {
-          const body = await verifyInbound(req, config.credentials);
+          let body: string | null;
+          try {
+            body = await verifyInbound(req, config.credentials);
+          } catch (error) {
+            if (!(error instanceof WebhookBodyTooLargeError)) throw error;
+            return new Response("payload too large", { status: 413 });
+          }
           if (body === null) return new Response("unauthorized", { status: 401 });
 
           let raw: JsonObject;
@@ -509,6 +505,7 @@ async function verifyInbound(
       webhookVerifier: credentials?.webhookVerifier,
     });
   } catch (error) {
+    if (error instanceof WebhookBodyTooLargeError) throw error;
     log.warn("telegram inbound verification failed", { error });
     return null;
   }

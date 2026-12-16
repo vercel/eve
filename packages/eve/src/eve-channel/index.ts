@@ -3,19 +3,19 @@ import { readInProcessRun } from "#execution/hosts.js";
 import { getRun } from "#hosts/workflow/world.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
 import { admitToSession } from "#eve-channel/session-access.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { handleExpiredLegacyAuthorization } from "#backcompat/v26/legacy-session/authorization.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import type { SessionAuthContext, SessionParent, SessionTraceSeed } from "#channel/types.js";
 import { internalSession, type Session } from "#channel/session.js";
 import { resolveForwardedPrincipal } from "#channel/forwarded-principal.js";
 import { createRemoteAgentRouteUrl } from "#subagents/remote-route-url.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import {
   readAgentInfoRouteResponse,
   readRemoteAgentStreamHeadersResolver,
   readRouteSessionCreator,
-} from "#internal/nitro/routes/channel-route-context.js";
+} from "#channel/route-context.js";
 import { EVE_SESSION_ID_HEADER } from "#protocol/session-http.js";
 import {
   AGENT_INFO_FORBIDDEN_CODE,
@@ -44,14 +44,13 @@ import {
   readForwardedAudienceBaggage,
   readForwardedParentSessionBaggage,
 } from "#protocol/baggage.js";
-import { agentDelegation } from "#tracing/eve/delegation.js";
+import { agentDelegation } from "#instrumentation/tracing/eve/delegation.js";
 import {
   FAIL_CLOSED_FORWARDED_TRACE_ASSERTION,
   formatTraceContentCeiling,
 } from "#shared/trace-policy.js";
 import { sessionAuthFromResult } from "#channel/auth/result.js";
-import { localDev, routeAuth } from "#channels/auth.js";
-import { isLocalDevAuth } from "#channel/auth/definitions.js";
+import { isLocalDevAuth, localDev, routeAuth } from "#channel/auth/definitions.js";
 import { defaultEveAudience } from "#eve-channel/audience.js";
 import { turnPolicyForRequest } from "#eve-channel/turn-policy-request.js";
 import { mergeUploadPolicy } from "#channel/upload-policy.js";
@@ -64,7 +63,7 @@ import {
   POST,
   PUT,
   type RouteContext,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import {
   checkUploadPolicy,
   createSessionStreamResponse,
@@ -82,7 +81,7 @@ import {
 } from "#eve-channel/request.js";
 import { prepareSessionHistory } from "#channel/send-input.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
-import { attachClientContext } from "#internal/client-context.js";
+import { attachClientContext } from "#shared/client-context.js";
 import { deliveryIdForIdempotencyKey } from "#channel/delivery-idempotency.js";
 import {
   REMOTE_AGENT_PROTOCOL_MISMATCH,
@@ -93,6 +92,7 @@ import type { ParsedCreateBody } from "#eve-channel/create-request.js";
 import {
   findRemoteAgentBinding,
   healthResponse,
+  markBuiltInHealthHandler,
   type RemoteAgentBinding,
   resolveOnMessage,
   sessionCommandErrorResponse,
@@ -225,8 +225,14 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
       return typeof audience === "function" ? audience(classifierInput) : audience;
     },
     routes: [
-      GET(EVE_HEALTH_ROUTE_PATH, async () => healthResponse()),
-      HEAD(EVE_HEALTH_ROUTE_PATH, async () => healthResponse()),
+      GET(
+        EVE_HEALTH_ROUTE_PATH,
+        markBuiltInHealthHandler(async () => healthResponse()),
+      ),
+      HEAD(
+        EVE_HEALTH_ROUTE_PATH,
+        markBuiltInHealthHandler(async () => healthResponse()),
+      ),
 
       GET(EVE_INFO_ROUTE_PATH, async (req, args) => {
         const authResult = await routeAuth(req, input.auth);

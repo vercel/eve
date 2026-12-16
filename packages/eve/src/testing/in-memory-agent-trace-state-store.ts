@@ -1,4 +1,7 @@
-import type { AgentTraceStateStore, AgentTraceValues } from "#tracing/eve/agent-trace-state.js";
+import type {
+  AgentTraceStateStore,
+  AgentTraceValues,
+} from "#instrumentation/tracing/eve/agent-trace-state.js";
 
 export class InMemoryAgentTraceStateStore implements AgentTraceStateStore {
   readonly #entries = new Map<string, AgentTraceValues[keyof AgentTraceValues]>();

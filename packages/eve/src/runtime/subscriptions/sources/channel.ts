@@ -1,7 +1,7 @@
 import { deliveryIdempotencyKey } from "#runtime/subscriptions/keys.js";
 import { SUBSCRIPTION_CHANNEL_KIND } from "#channel/delivery-metadata.js";
 import { createAttachSessionFn } from "#channel/session.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import {
   activeSessionRuntime,
   installedInProcessRuntime,
@@ -42,6 +42,12 @@ function subscriptionOf(binding: SubscriptionBinding): ChannelSubscription {
   };
 }
 
+async function retire(bindingId: string): Promise<void> {
+  const owners = installedSubscriptionOwners();
+  if (owners !== undefined) await owners.retire(bindingId);
+  else await retireSubscriptionOwner(bindingId);
+}
+
 export const channelSource: SubscriptionSourceRuntime = {
   async open({ binding }) {
     const { key, ttlMs } = channelOf(binding);
@@ -74,9 +80,10 @@ export const channelSource: SubscriptionSourceRuntime = {
       subscription: subscriptionOf(binding),
     });
     if (decision === null) return;
+    if (typeof decision === "object" && decision.retire === true) return retire(binding.id);
     if (typeof decision !== "string" || decision === "")
       throw new Error(
-        `The "${source.name}" channel's onEvent must return a message or null, not ${decision === "" ? "an empty string" : typeof decision}.`,
+        `The "${source.name}" channel's onEvent must return a message or null or { retire: true }, not ${decision === "" ? "an empty string" : typeof decision}.`,
       );
     if (
       installedInProcessRuntime() === undefined &&
@@ -106,9 +113,7 @@ export const channelSource: SubscriptionSourceRuntime = {
       });
     } catch (error) {
       if (!SessionNotActiveError.is(error) || error.retryable) throw error;
-      const owners = installedSubscriptionOwners();
-      if (owners !== undefined) await owners.retire(binding.id);
-      else await retireSubscriptionOwner(binding.id);
+      await retire(binding.id);
     }
   },
 };

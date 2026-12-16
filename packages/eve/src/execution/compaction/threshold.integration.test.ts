@@ -9,7 +9,7 @@ import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.j
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult } from "#testing/approval-resume.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 async function eventTypes(runtime: Runtime, sessionId: string): Promise<string[]> {

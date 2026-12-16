@@ -1,3 +1,4 @@
+import { createContextTagNeutralizer } from "#channel/context-block.js";
 import {
   getGitHubPullRequest,
   listGitHubCompareFiles,
@@ -139,26 +140,33 @@ function readNonEmptySha(value: string | null | undefined): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
 
+const githubPrTag = createContextTagNeutralizer([
+  "github_pull_request",
+  "github_pull_request_files",
+]);
+
 function renderPullRequestMetadata(details: GitHubPullRequestDetails): string[] {
   return [
     "<github_pull_request>",
     `number: ${details.number}`,
-    `title: ${details.title}`,
-    `state: ${details.state ?? "unknown"}`,
+    `title: ${githubPrTag.field(details.title)}`,
+    `state: ${githubPrTag.field(details.state ?? "unknown")}`,
     `draft: ${details.draft ? "true" : "false"}`,
-    ...(details.author?.login ? [`author: ${details.author.login}`] : []),
-    ...(details.htmlUrl ? [`url: ${details.htmlUrl}`] : []),
-    ...(details.base.ref ? [`base_ref: ${details.base.ref}`] : []),
-    ...(details.base.sha ? [`base_sha: ${details.base.sha}`] : []),
-    ...(details.head.ref ? [`head_ref: ${details.head.ref}`] : []),
-    ...(details.head.sha ? [`head_sha: ${details.head.sha}`] : []),
+    ...(details.author?.login ? [`author: ${githubPrTag.field(details.author.login)}`] : []),
+    ...(details.htmlUrl ? [`url: ${githubPrTag.field(details.htmlUrl)}`] : []),
+    ...(details.base.ref ? [`base_ref: ${githubPrTag.field(details.base.ref)}`] : []),
+    ...(details.base.sha ? [`base_sha: ${githubPrTag.field(details.base.sha)}`] : []),
+    ...(details.head.ref ? [`head_ref: ${githubPrTag.field(details.head.ref)}`] : []),
+    ...(details.head.sha ? [`head_sha: ${githubPrTag.field(details.head.sha)}`] : []),
     ...(details.mergeable === null || details.mergeable === undefined
       ? []
       : [`mergeable: ${details.mergeable ? "true" : "false"}`]),
     ...(details.changedFiles === undefined ? [] : [`changed_files: ${details.changedFiles}`]),
     ...(details.additions === undefined ? [] : [`additions: ${details.additions}`]),
     ...(details.deletions === undefined ? [] : [`deletions: ${details.deletions}`]),
-    ...(details.body ? ["", "body:", indent(truncateText(details.body, PR_BODY_MAX_LENGTH))] : []),
+    ...(details.body
+      ? ["", "body:", indent(githubPrTag.block(truncateText(details.body, PR_BODY_MAX_LENGTH)))]
+      : []),
     "</github_pull_request>",
   ];
 }
@@ -189,7 +197,7 @@ function renderPullRequestFiles(
     }
 
     const patch = truncateByBytes(file.patch, remainingPatchBytes);
-    lines.push("patch:", indent(patch.text));
+    lines.push("patch:", indent(githubPrTag.block(patch.text)));
     remainingPatchBytes -= patch.bytes;
     if (patch.truncated) {
       truncated = true;
@@ -206,11 +214,11 @@ function renderPullRequestFiles(
 
 function renderFileSummary(file: GitHubPullRequestFile): string {
   const stats = [
-    file.status ?? "modified",
+    githubPrTag.field(file.status ?? "modified"),
     file.additions === undefined ? undefined : `+${file.additions}`,
     file.deletions === undefined ? undefined : `-${file.deletions}`,
   ].filter((part): part is string => part !== undefined);
-  return `- ${file.filename}${stats.length > 0 ? ` (${stats.join(", ")})` : ""}`;
+  return `- ${githubPrTag.field(file.filename)}${stats.length > 0 ? ` (${stats.join(", ")})` : ""}`;
 }
 
 function fileMatchesAnyGlob(filename: string, patterns: readonly string[]): boolean {

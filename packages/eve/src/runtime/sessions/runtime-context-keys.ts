@@ -3,7 +3,14 @@ import { getAdapterKind } from "#channel/adapter.js";
 import { ContextKey } from "#context/key.js";
 import { CHANNEL_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import { deserializeRuntimeAdapter } from "#runtime/channels/registry.js";
-import { loadCompiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
+import {
+  type CompiledBundle,
+  compiledBundleOf,
+  readAgentReference,
+  requireCompiledBundle,
+  SessionAgentKey,
+  writeAgentReference,
+} from "#runtime/sessions/session-agent-key.js";
 import {
   resolveHeldSessionAgent,
   type SessionAgent,
@@ -14,15 +21,6 @@ interface SerializedAdapter {
   readonly kind: string;
   readonly state: Record<string, unknown>;
 }
-
-import {
-  type CompiledBundle,
-  compiledBundleOf,
-  readAgentReference,
-  requireCompiledBundle,
-  SessionAgentKey,
-  writeAgentReference,
-} from "#runtime/sessions/session-agent-key.js";
 
 export {
   type CompiledBundle,
@@ -55,11 +53,14 @@ export const ChannelKey = new ContextKey<ChannelAdapter>(CHANNEL_CONTEXT_KEY_NAM
 
 export async function resolveSessionAgent(reference: SessionAgentReference): Promise<SessionAgent> {
   switch (reference.kind) {
-    case "bundle":
+    case "bundle": {
+      const { loadCompiledSessionAgent } =
+        await import("#runtime/sessions/compiled-session-agent.js");
       return await loadCompiledSessionAgent({
         compiledArtifactsSource: reference.source,
         nodeId: reference.nodeId,
       });
+    }
     case "runtime":
       return resolveHeldSessionAgent(reference.id);
   }

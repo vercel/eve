@@ -50,7 +50,7 @@ Choose **Use portable credentials** when the agent doesn't run on Vercel or you 
 
 1. Add the `app_mentions:read` and `chat:write` bot scopes, plus `channels:history`, `groups:history`, `im:history`, and `mpim:history` for DMs and [message edits](#message-edits), `files:read` for inbound attachments, and `files:write` for long-response snippets.
 2. Install the app, then set `SLACK_BOT_TOKEN` to its Bot User OAuth Token and `SLACK_SIGNING_SECRET` to the signing secret from **Basic Information**. Put both in `.env.local` for local development or in the deployed runtime's environment.
-3. Set the Request URL to `https://your-agent.example/eve/v1/slack` under **Event Subscriptions** (subscribe to `app_mention`, plus `message.channels`, `message.groups`, `message.im`, and `message.mpim` for DMs and message edits), **Interactivity & Shortcuts**, and each **Slash Command**.
+3. Set the Request URL to `https://your-agent.example/eve/v1/slack` under **Event Subscriptions** (subscribe to `app_mention`, `agent_session_stopped` for Slack's native Stop button when Agents are enabled on the app, plus `message.channels`, `message.groups`, `message.im`, and `message.mpim` for DMs and message edits), **Interactivity & Shortcuts**, and each **Slash Command**.
 
 For an app installed in several workspaces, pass a function as `botToken`. It receives the installation workspace as `{ teamId }`: `credentials: { botToken: ({ teamId }) => loadInstallationToken(teamId) }`. Reject a missing `teamId` instead of falling back to a default installation.
 
@@ -92,11 +92,14 @@ Public channels are `public`; DMs, group DMs, and private channels are `private`
 | `onMessage`       | None                                                        | `(ctx, message)` hook for other posted messages. See [Message hooks](#message-hooks).                                                            |
 | `onMessageEdited` | Run the message hook a new message of the same kind reaches | `(ctx, edit)` hook for message edits. See [Message edits](#message-edits).                                                                       |
 | `onAnswers`       | Accept with `ctx.defaultAuth`                               | `(ctx, submission)` hook that authorizes HITL answers.                                                                                           |
+| `onStop`          | Turn owner only (`onEvent` first when set)                  | `(ctx, event)` hook that authorizes Slack's native Stop button (`agent_session_stopped`).                                                        |
 | `onEvent`         | None                                                        | `(ctx, event)` hook for other Events API callbacks. See [Other Events API callbacks](#other-events-api-callbacks).                               |
 | `onInteraction`   | None                                                        | `(action, ctx)` hook for your own `block_actions` callbacks.                                                                                     |
 | `onView`          | Close the modal                                             | `(event, ctx)` hook for submissions and closes of your own modals. See [Custom modals](#custom-modals).                                          |
 | `onShortcut`      | None                                                        | `(shortcut, ctx)` hook for message and global shortcuts.                                                                                         |
 | `onSlashCommand`  | None                                                        | `(command, ctx)` hook for slash commands.                                                                                                        |
+
+Slack link and media previews are off by default. To enable either for session replies, set `unfurls: { unfurlLinks: true, unfurlMedia: true }` in `slackChannel(config)` and omit any preview you want to keep off. A `thread.post` object can override either setting.
 
 The channel mounts `POST /eve/v1/slack`. It reads `SLACK_BOT_TOKEN` when `credentials` has no bot token, and `SLACK_SIGNING_SECRET` when it has neither a signing secret nor a `webhookVerifier`.
 
@@ -147,15 +150,16 @@ Slack must reach the preview route without an authentication challenge. For a Co
 
 ## Troubleshoot Slack delivery
 
-| What you see                                            | What to do                                                                                                                              |
-| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `eve add channel/slack` stops before finishing          | Fix the step the error names, then rerun `eve add channel/slack`.                                                                       |
-| Setup says the Slack app isn't installed in a workspace | Rerun `eve add channel/slack`, then finish the install in the browser page it opens while setup waits.                                  |
-| Setup says a connector is used by another project       | Let setup create a new Slack app, or remove the existing app from the other project in the Connect dashboard first.                     |
-| Setup says the connector has too many destinations      | Remove an unused destination in the Connect dashboard, then rerun setup.                                                                |
-| Mentions never reach the deployment                     | Rerun `eve add channel/slack` to repair the production destination, and check branch destinations in the Connect dashboard.             |
-| A preview request receives an authentication page       | Exempt the branch domain from Deployment Protection, or add the bypass secret to a self-managed app's Request URLs.                     |
-| Mentions work but DMs or thread replies don't           | Add `message.im` and `im:history` for DMs, or the matching message event and history scope for channel replies, then reinstall the app. |
-| A long response can't be uploaded as a snippet          | Add the `files:write` bot scope and reinstall the app.                                                                                  |
-| The thread says the agent couldn't deliver its answer   | Search the Vercel runtime logs for the notice's error id on the `final reply was not delivered to Slack` line.                          |
-| The webhook arrives but the agent doesn't reply         | Check the Vercel runtime logs, then the session in [**Agent Runs**](/docs/observability/agent-runs) when your team has access.          |
+| What you see                                            | What to do                                                                                                                                                                                                    |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `eve add channel/slack` stops before finishing          | Fix the step the error names, then rerun `eve add channel/slack`.                                                                                                                                             |
+| Setup says the Slack app isn't installed in a workspace | Rerun `eve add channel/slack`, then finish the install in the browser page it opens while setup waits.                                                                                                        |
+| Setup says a connector is used by another project       | Let setup create a new Slack app, or remove the existing app from the other project in the Connect dashboard first.                                                                                           |
+| Setup says the connector has too many destinations      | Remove an unused destination in the Connect dashboard, then rerun setup.                                                                                                                                      |
+| Mentions never reach the deployment                     | Rerun `eve add channel/slack` to repair the production destination, and check branch destinations in the Connect dashboard.                                                                                   |
+| A preview request receives an authentication page       | Exempt the branch domain from Deployment Protection, or add the bypass secret to a self-managed app's Request URLs.                                                                                           |
+| Mentions work but DMs or thread replies don't           | Add `message.im` and `im:history` for DMs, or the matching message event and history scope for channel replies, then reinstall the app.                                                                       |
+| Hovering shows "Stop isn't available for this agent"    | Enable **Agents** in Slack app settings, subscribe to the `agent_session_stopped` bot event (`chat:write`), and reinstall the app. For Vercel Connect, subscribe to `agent_session_stopped` on the connector. |
+| A long response can't be uploaded as a snippet          | Add the `files:write` bot scope and reinstall the app.                                                                                                                                                        |
+| The thread says the agent couldn't deliver its answer   | Search the Vercel runtime logs for the notice's error id on the `final reply was not delivered to Slack` line.                                                                                                |
+| The webhook arrives but the agent doesn't reply         | Check the Vercel runtime logs, then the session in [**Agent Runs**](/docs/observability/agent-runs) when your team has access.                                                                                |

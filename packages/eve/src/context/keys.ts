@@ -1,6 +1,10 @@
-import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
+import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
+import type { TaskOutputObserver } from "#execution/core/background-tasks.js";
 
-import type { ChannelInstrumentationProjection } from "#channel/instrumentation.js";
+import type {
+  ChannelInstrumentationProjection,
+  CrossChannelToFn,
+} from "#shared/channel-context.js";
 import type {
   ChannelDeliveryMetadata,
   SessionAuthContext,
@@ -16,25 +20,22 @@ import type { StubScope } from "#shared/tool-stubs.js";
 import {
   SESSION_INBOX_CONTEXT_KEY,
   type SessionInboxAddress,
-} from "#execution/session-inbox/address.js";
+} from "#shared/session-inbox-address.js";
 import {
   EARLIER_REMOTE_CALLER_CONTEXT_KEY_NAME,
   SESSION_CALLBACK_CONTEXT_KEY_NAME,
   STUB_CONTEXT_KEY,
 } from "#context/key-names.js";
 import type { HandleEventFn } from "#harness/types.js";
-import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
+import type { UploadPolicy } from "#shared/upload-policy.js";
+import type { Scope } from "#protocol/session-events/envelope.js";
+import type { DataEmittedData } from "#protocol/session-events/families/data.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
-import type {
-  DynamicRemoteAgentConfig,
-  DynamicSubagentAgentConfig,
-} from "#shared/dynamic-agent-config.js";
-import type { DynamicRemoteBinding } from "#definitions/remote.js";
-import type { SandboxAccess, SandboxSessionEndReason } from "#sandbox/state.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import type { RuntimeModel } from "#internal/runtime-model.js";
-import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
+import type { DynamicSubagentAgentConfig } from "#shared/dynamic-agent-config.js";
+import type { SandboxAccess, SandboxSessionEndReason } from "#shared/sandbox-session.js";
+import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 
 export type {
   SessionAuthContext,
@@ -73,9 +74,12 @@ export interface Session {
 
 export const AuthKey = new ContextKey<SessionAuthContext | null>("eve.auth");
 export const ToolStubsKey = new ContextKey<StubScope>(STUB_CONTEXT_KEY);
+
+export const TaskOutputObserverKey = new ContextKey<TaskOutputObserver>("eve.taskOutputObserver");
 export const InitiatorAuthKey = new ContextKey<SessionAuthContext | null>("eve.initiatorAuth");
 export const SteeredByKey = new ContextKey<readonly SessionAuthContext[]>("eve.steeredBy");
 export const SessionIdKey = new ContextKey<string>("eve.sessionId");
+export const LiveCacheScopeKey = new ContextKey<string>("eve.liveCacheScope");
 export const ConversationIdKey = new ContextKey<string>("eve.conversationId");
 export const SessionInboxKey = new ContextKey<SessionInboxAddress>(SESSION_INBOX_CONTEXT_KEY);
 export const ContinuationTokenKey = new ContextKey<string>("eve.continuationToken");
@@ -102,12 +106,6 @@ export interface HistoryState {
   readonly messages?: Readonly<Record<string, string>>;
 }
 export const HistoryStateKey = new ContextKey<HistoryState>("eve.historyState");
-export const DisabledProviderToolsKey = new ContextKey<Readonly<Record<string, readonly string[]>>>(
-  "eve.disabledProviderTools",
-);
-export const ModelMaxOutputTokensKey = new ContextKey<Readonly<Record<string, number | null>>>(
-  "eve.modelMaxOutputTokens",
-);
 export interface OfferedCatalogTools {
   readonly connections: boolean;
   readonly searchableSkills: boolean;
@@ -152,22 +150,6 @@ export interface LiveDynamicModelSelection {
   readonly reference: RuntimeModelReference;
 }
 
-export type DurableDynamicSubagentSelection =
-  | {
-      readonly agentConfig: DynamicSubagentAgentConfig;
-      readonly kind: "subagent";
-      readonly prepared: PreparedRuntimeDelegationTool;
-      readonly remoteAgent?: never;
-    }
-  | {
-      readonly agentConfig?: never;
-      readonly kind: "remote";
-      readonly prepared: PreparedRuntimeDelegationTool;
-      readonly remoteAgent: DynamicRemoteAgentConfig;
-      readonly binding?: DynamicRemoteBinding;
-    }
-  | null;
-
 export const DynamicSubagentAgentConfigKey = new ContextKey<DynamicSubagentAgentConfig>(
   "eve.dynamicSubagentAgentConfig",
 );
@@ -187,3 +169,10 @@ export interface DurableDynamicSkillMetadata {
 export const DynamicSkillSandboxKey = new ContextKey<Readonly<Record<string, string>>>(
   "eve.dynamicSkillSandbox",
 );
+
+export const PendingDataPublicationsKey = new ContextKey<
+  { readonly data: DataEmittedData; readonly scope?: Scope }[]
+>("eve.pendingDataPublications");
+
+export const ConnectionRegistryKey = new ContextKey<ConnectionRegistry>("eve.connectionRegistry");
+export const UploadPolicyKey = new ContextKey<UploadPolicy>("eve.uploadPolicy");

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { compileAgent } from "../../src/compiler/compile-agent.js";
 import { resolveCompiledRuntimeModelCatalogCachePath } from "../../src/compiler/model-catalog.js";
-import { useTemporaryAppRoots } from "../../src/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "../../src/runtime/compiled-artifacts-source.js";
 import { loadModelMetadata } from "../../src/runtime/loaders/model-metadata.js";
 

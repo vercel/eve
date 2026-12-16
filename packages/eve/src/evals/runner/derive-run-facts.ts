@@ -88,7 +88,7 @@ export function deriveRunFacts(
   const skillLoads: EveEvalSkillLoad[] = [];
   for (const [callId, turnIndex] of callTurns) {
     const row = view.calls[callId];
-    if (row === undefined) continue;
+    if (row === undefined || row.inputError !== undefined) continue;
     if (row.capability.kind === "skill") {
       skillLoads.push({ sessionId, skill: row.capability.name, turnIndex, ...settled(row) });
       continue;

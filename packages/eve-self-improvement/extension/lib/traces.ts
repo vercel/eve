@@ -6,6 +6,8 @@ import type { Finding, Run, TraceInsights, Window } from "./types.js";
 const endpoint = "https://vercel.com/api/observability/agent-runs";
 const toolName = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/;
 const word = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
+const modelId = /^(?=.{1,80}$)(?:[A-Za-z0-9][A-Za-z0-9_.-]*\/)?[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
+const version = /^[A-Za-z0-9][A-Za-z0-9_.+-]{0,79}$/;
 const BURST = 8;
 const MAX_TURN_CHUNKS = 20;
 const MAX_RETRY_DELAY_MS = 5_000;
@@ -57,6 +59,7 @@ interface ToolTotals {
 }
 
 export class TraceAccumulator {
+  constructor(private readonly window?: Window) {}
   private runs = 0;
   private contentOmitted = 0;
   private runStatus = new Map<string, number>();
@@ -92,12 +95,21 @@ export class TraceAccumulator {
     if (record(body?.meta)?.contentOmitted === true) this.contentOmitted++;
     const turns = list(record(trace?.eve)?.turns);
     if (!trace || !turns.length) return "unavailable";
+    const inWindow = turns.filter((raw) => {
+      const started = time(record(raw)?.startedAt);
+      return (
+        !this.window ||
+        started === undefined ||
+        (started >= this.window.from * 1000 && started < this.window.to * 1000)
+      );
+    });
     this.runs++;
     bump(this.runStatus, run.status);
     bump(this.runTrigger, run.trigger ?? "unknown");
     const metadata = record(trace.metadata);
-    bump(this.runModel, matching(metadata?.model, code) ?? run.model ?? "unknown");
-    if (run.frameworkVersion) bump(this.runFramework, run.frameworkVersion);
+    bump(this.runModel, matching(metadata?.model, modelId) ?? run.model ?? "unknown");
+    const frameworkVersion = run.frameworkVersion ?? matching(metadata?.frameworkVersion, version);
+    if (frameworkVersion) bump(this.runFramework, frameworkVersion);
     const commit = (matching(metadata?.commitSha, /^[0-9a-f]{7,40}$/) ?? run.commitSha)?.slice(
       0,
       12,
@@ -108,7 +120,7 @@ export class TraceAccumulator {
       if (run.status === "failed") entry.failed++;
       this.commits.set(commit, entry);
     }
-    for (const raw of turns) this.addTurn(record(raw) ?? {});
+    for (const raw of inWindow) this.addTurn(record(raw) ?? {});
     return "read";
   }
 
@@ -256,7 +268,7 @@ export async function readTraces(
   const options = c.telemetry.traces || { maxRuns: 0, concurrency: 1 };
   const selected = [...runs].sort((a, b) => b.createdAt - a.createdAt).slice(0, options.maxRuns);
   const token = await credential(c, "vercel");
-  const accumulator = new TraceAccumulator();
+  const accumulator = new TraceAccumulator(window);
   const reasons = new Map<string, number>();
   let unavailable = 0,
     failed = 0,

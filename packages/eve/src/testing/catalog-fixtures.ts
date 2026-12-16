@@ -1,16 +1,18 @@
 import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey } from "#context/keys.js";
-import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
+import { withCompiledStaticTools } from "#compiler/stack/tools.js";
+import { sessionHarness } from "#definitions/agent.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
 import type { HarnessToolMap } from "#harness/types.js";
-import { CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
+import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
-import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { type CompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import {
@@ -333,7 +335,9 @@ export async function nativeCatalog(input: {
   readonly tasks?: Readonly<Record<string, { readonly status: "running" | "ended" }>>;
 }): Promise<StepCatalog> {
   return await stepCatalog({
-    config: { tools: input.agentTools },
+    config: {
+      harness: withCompiledStaticTools(await sessionHarness(input.ctx), input.agentTools),
+    },
     ctx: input.ctx,
     endsTurn: input.endsTurn,
     finalReplyOnly: false,

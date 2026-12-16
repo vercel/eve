@@ -12,13 +12,13 @@ Every self-hosted deployment needs:
 - A model credential and a production route policy; see [Configure model access and route auth](#configure-model-access-and-route-auth)
 - Persistent storage for the Workflow world; see [Choose a Workflow world](#choose-a-workflow-world)
 - A Node process serving the build; see [Build and start the server](#build-and-start-the-server)
-- A reverse proxy that forwards both runtime route prefixes; see [Configure proxy routes](#configure-proxy-routes)
+- A reverse proxy; see [Configure proxy routes](#configure-proxy-routes)
 
 The sections below follow that order and end by verifying a real turn. Configure [additional features](#configure-additional-features) as your agent needs them.
 
 ## Configure model access and route auth
 
-Set `AI_GATEWAY_API_KEY` to use a string model ID through the Vercel AI Gateway. To call a provider directly, install its [AI SDK provider package](https://ai-sdk.dev/docs/foundations/providers-and-models), pass its model object in `agent.ts`, and set its API key. See [Agent configuration](/docs/agent-config#set-the-model) for examples.
+Set `AI_GATEWAY_API_KEY` to use a string model ID through the Vercel AI Gateway. It takes precedence over a `VERCEL_OIDC_TOKEN` pulled into `.env.local`, which expires and can't refresh on a server without a Vercel CLI login. To call a provider directly, install its [AI SDK provider package](https://ai-sdk.dev/docs/foundations/providers-and-models), pass its model object in `agent.ts`, and set its API key. See [Agent configuration](/docs/agent-config#set-the-model) for examples.
 
 Outside Vercel, use an authenticator your host can validate as the production route policy, such as Basic auth, JSON Web Token (JWT) verification, generic OpenID Connect (OIDC), or a custom verifier, rather than `vercelOidc()` alone. See [Authentication](/docs/guides/auth-and-route-protection).
 
@@ -59,12 +59,10 @@ You can instead run `eve build` where Docker is reachable and copy the output in
 
 ## Configure proxy routes
 
-Forward both runtime route prefixes through your reverse proxy or ingress without rewriting their paths:
+Forward these prefixes through your reverse proxy or ingress without rewriting paths:
 
-- `/eve/` serves health, sessions, streams, channels, tools, and subagents
-- `/.well-known/workflow/` receives workflow callbacks
-
-If the proxy forwards only `/eve/`, a session starts but the run stalls because its workflow callback can’t reach eve.
+- **Local world:** `/eve/` and `/.well-known/workflow/`. Runs stall if workflow callbacks can't reach eve.
+- **[Postgres world](/docs/guides/deployment/workflow-worlds#use-the-postgres-world):** `/eve/` only. Add `/.well-known/workflow/v1/webhook/` if your agent calls `createWebhook()`.
 
 ## Verify the service
 

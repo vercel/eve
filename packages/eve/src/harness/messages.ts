@@ -5,8 +5,10 @@ import type { MessageContent, MessagePart } from "#shared/message-content.js";
 import type { Answer } from "#shared/input.js";
 import type { HistoryMessageKind } from "#shared/history-message.js";
 import type { HarnessStepInput } from "#harness/types.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
-import { attachInputText, readInputText } from "#internal/input-text.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
+import { attachInputText, readInputText } from "#shared/input-text.js";
+import { mediaTypeEssence } from "#shared/attachments/media-metadata.js";
+import type { UploadPolicy } from "#shared/upload-policy.js";
 import type {
   SessionHistoryAssistantPart,
   SessionHistoryMessage,
@@ -61,9 +63,6 @@ export function createImportedHistoryMessages(
   const lowered: HarnessModelMessage[] = [];
   for (const message of history) {
     if (message.role === "user") {
-      if (lowered.at(-1)?.role === "tool") {
-        lowered.push({ content: TOOL_RESULT_BOUNDARY, role: "assistant" });
-      }
       const content =
         message.text !== undefined
           ? message.text
@@ -175,15 +174,26 @@ export function createFrameworkUserMessage(
 }
 
 const TURN_ANCHOR_KEY = "eve.turn";
+export const MESSAGE_ORIGIN_KEY = "eve.origin";
+export const AUTHOR_KIND_KEY = "eve.kind";
 
-export function anchorToTurn<T extends UserModelMessage>(message: T, turnId: string): T {
-  return { ...message, metadata: { ...message.metadata, [TURN_ANCHOR_KEY]: turnId } };
+export function anchorToTurn<T extends HarnessModelMessage>(message: T, turnId: string): T {
+  const metadata = (message as { readonly metadata?: Record<string, unknown> }).metadata;
+  return { ...message, metadata: { ...metadata, [TURN_ANCHOR_KEY]: turnId } };
 }
 
 export function turnAnchorOf(message: HarnessModelMessage): string | undefined {
-  if (message.role !== "user") return undefined;
-  const turnId = message.metadata?.[TURN_ANCHOR_KEY];
+  const turnId = (message as { readonly metadata?: Record<string, unknown> }).metadata?.[
+    TURN_ANCHOR_KEY
+  ];
   return typeof turnId === "string" ? turnId : undefined;
+}
+
+export function messageOriginOf(message: HarnessModelMessage): "injected" | undefined {
+  const origin = (message as { readonly metadata?: Record<string, unknown> }).metadata?.[
+    MESSAGE_ORIGIN_KEY
+  ];
+  return origin === "injected" ? "injected" : undefined;
 }
 
 export function isUserMessageKind(value: unknown): value is UserMessageKind {
@@ -247,6 +257,41 @@ export function frameworkMessageKindForStepInput(
 
 type TurnInput = Omit<HarnessStepInput, "answers"> & { readonly answers?: readonly Answer[] };
 
+function intersectAllowedMediaTypes(
+  a: readonly string[] | "*",
+  b: readonly string[] | "*",
+): readonly string[] | "*" {
+  if (a === "*") return b;
+  if (b === "*") return a;
+  const left = a.map(mediaTypeEssence);
+  const right = b.map(mediaTypeEssence);
+  const matches = (pattern: string, candidate: string): boolean => {
+    if (pattern === "*/*" || pattern === candidate) return true;
+    return pattern.endsWith("/*") && candidate.startsWith(pattern.slice(0, -1));
+  };
+  const out = new Set<string>();
+  for (const item of left) {
+    if (right.some((other) => matches(other, item))) out.add(item);
+  }
+  for (const item of right) {
+    if (left.some((other) => matches(other, item))) out.add(item);
+  }
+  return [...out];
+}
+
+export function mergeUploadPolicies(
+  a: UploadPolicy | undefined,
+  b: UploadPolicy | undefined,
+): UploadPolicy | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  if (a === "disabled" || b === "disabled") return "disabled";
+  return {
+    allowedMediaTypes: intersectAllowedMediaTypes(a.allowedMediaTypes, b.allowedMediaTypes),
+    maxBytes: Math.min(a.maxBytes, b.maxBytes),
+  };
+}
+
 export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
   const answers = coalesceAnswers({
     a: a.answers,
@@ -267,6 +312,7 @@ export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
     b: readClientContext(b),
   });
   const outputSchema = b.outputSchema ?? a.outputSchema;
+  const uploadPolicy = mergeUploadPolicies(a.uploadPolicy, b.uploadPolicy);
 
   const result: {
     history?: HarnessStepInput["history"];
@@ -275,6 +321,7 @@ export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
     message?: MessageContent;
     context?: readonly string[];
     outputSchema?: HarnessStepInput["outputSchema"];
+    uploadPolicy?: HarnessStepInput["uploadPolicy"];
   } = {};
   const deliveries = [...(a.deliveries ?? []), ...(b.deliveries ?? [])];
   if (deliveries.length > 0) result.deliveries = deliveries;
@@ -296,6 +343,10 @@ export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
 
   if (outputSchema !== undefined) {
     result.outputSchema = outputSchema;
+  }
+
+  if (uploadPolicy !== undefined) {
+    result.uploadPolicy = uploadPolicy;
   }
 
   const inputText =
@@ -332,10 +383,6 @@ export function normalizeMessage(content: MessageContent | undefined): MessageCo
 }
 
 export const TOOL_RESULT_BOUNDARY = "…";
-
-export function followsToolResults(messages: readonly ModelMessage[]): boolean {
-  return messages.findLast((message) => message.role !== "user")?.role === "tool";
-}
 
 export function normalizeModelMessages(messages: readonly ModelMessage[]): ModelMessage[] {
   return messages.flatMap((message) => {

@@ -1,3 +1,4 @@
+// @linux-only: requires ./apps/docs/registry adapter deps (installed on Linux CI only to keep Windows integration shards scoped to eve...)
 import { generateKeyPairSync } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";

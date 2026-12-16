@@ -12,8 +12,8 @@ import {
 } from "#compiled/@chat-adapter/twilio/api.js";
 
 import type { FetchFileResult } from "#channel/adapter.js";
-import { EveAttachmentError } from "#internal/attachments/errors.js";
-import { limitedFetch } from "#internal/attachments/limited-read.js";
+import { EveAttachmentError } from "#attachments/errors.js";
+import { limitedFetch } from "#attachments/limited-read.js";
 import { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";
 import { resolveTwilioAuthToken } from "#channels/twilio/verify.js";
 

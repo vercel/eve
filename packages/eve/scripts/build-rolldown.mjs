@@ -1,10 +1,14 @@
 import { readdir } from "node:fs/promises";
 import { isBuiltin } from "node:module";
 import { join, parse, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { buildWithRolldown } from "./rolldown.mjs";
 import vendoredZod from "./vendor-compiled/zod.mjs";
+import { createAuthoredAssetImportPlugin } from "../src/internal/authored-asset-import-plugin.ts";
 import { onVendoredDependencyLog } from "../src/internal/bundler/vendored-dependency-log.ts";
+
+const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 const ROLLDOWN_RUNTIME_HELPER_NAMES = [
   "__commonJS",
@@ -80,7 +84,7 @@ function createWorkflowMetadataTransformPlugin() {
     name: "eve:workflow-metadata-transform",
     async transform(code, id) {
       if (!code.includes("use workflow")) return null;
-      transformPromise ??= import("../src/hosts/workflow/bundle/workflow-builders.ts").then(
+      transformPromise ??= import("../src/internal/workflow-build/workflow-builders.ts").then(
         (mod) => mod.applyWorkflowTransform,
       );
       const transformFn = await transformPromise;
@@ -99,8 +103,8 @@ const EXCLUDED_FILE_PATTERNS = [
   /\.integration\.test\.ts$/,
   /\.scenario\.test\.ts$/,
   /\.e2e\.test\.ts$/,
+  /\.fixtures\.ts$/,
   /\/setup\/build\.ts$/,
-  /\/hosts\/workflow\/host\/step-boundary\.ts$/,
 ];
 
 const EXCLUDED_DIRECTORIES = new Set(["testing"]);
@@ -248,6 +252,7 @@ await buildWithRolldown({
   external: isExternalPackageSpecifier,
   platform: "node",
   plugins: [
+    createAuthoredAssetImportPlugin({ packageRoot: PACKAGE_ROOT }),
     createVendoredZodPlugin(),
     createVendoredConnectPlugin(),
     createVendoredTelemetryPlugin(),
@@ -263,7 +268,8 @@ await buildWithRolldown({
   output: {
     comments: false,
     dir: OUTPUT_DIR,
-    entryFileNames: (chunk) => `${chunk.name.replaceAll("node_modules", "vendor")}.js`,
+    entryFileNames: (chunk) =>
+      `${chunk.name.replaceAll("node_modules", "vendor").replaceAll("?", ".")}.js`,
     format: "esm",
     minify: {
       compress: { joinVars: false },
@@ -304,7 +310,7 @@ function isFrameworkBindingBuildExternal(source) {
 }
 
 for (const binding of ["vue", "svelte", "solid"]) {
-  const bindingSourceFiles = await collectSourceFiles(join(SRC_ROOT, binding));
+  const bindingSourceFiles = await collectSourceFiles(join(SRC_ROOT, "public", binding));
 
   if (bindingSourceFiles.length === 0) {
     continue;

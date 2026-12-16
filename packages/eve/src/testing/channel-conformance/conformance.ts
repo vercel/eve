@@ -13,7 +13,7 @@ import {
   withChannelConversation,
 } from "#testing/channel-conformance/harness.js";
 import { chatSdkDriver, chatSdkTextDriver } from "#testing/channel-conformance/chat-sdk-driver.js";
-import type { ConformanceHostKind } from "#testing/channel-conformance/hosts.js";
+import type { TestHostKind } from "#testing/test-host-kind.js";
 import { discordDriver } from "#testing/channel-conformance/discord-driver.js";
 import { githubDriver } from "#testing/channel-conformance/github-driver.js";
 import { linearDriver } from "#testing/channel-conformance/linear-driver.js";
@@ -288,7 +288,8 @@ const channelConformance = {
   ],
 } satisfies Record<string, readonly ConformanceChannel[]>;
 
-const BROKEN_WAIT_TIMEOUT_MS = 3_000;
+const BROKEN_TIMEOUT_SYMPTOM_MS = 2_500;
+const BROKEN_NON_TIMEOUT_MS = 8_000;
 
 type Cell =
   | { readonly kind: "pass" }
@@ -342,36 +343,37 @@ function inProcessGap(rule: string): string | undefined {
 
 const WORKFLOW_CHANNEL = "web-chat";
 
-function runsOn(host: ConformanceHostKind, channel: string | undefined, rule: string): boolean {
-  if (host === "in-process") return true;
-  return channel === WORKFLOW_CHANNEL || inProcessGap(rule) !== undefined;
-}
-
-const HOSTS: readonly ConformanceHostKind[] = ["in-process", "workflow"];
-
-export function describeChannelConformance(channel: keyof typeof channelConformance): void {
-  describeConformance(channelConformance[channel], channel);
-}
-
-export function describeConformance(
+function describeConformanceForHost(
   entries: readonly ConformanceChannel[],
+  host: TestHostKind,
   channel?: string,
+  filterRule?: (rule: string) => boolean,
 ): void {
+  const created: (ChannelDriver | ClientDriver)[] = [];
+  const driverFor = (entry: ConformanceChannel) => {
+    const driver = entry.driver();
+    created.push(driver);
+    return driver;
+  };
   afterAll(async () => {
-    for (const entry of entries) await entry.driver().dispose?.();
+    for (const driver of created.splice(0)) await driver.dispose?.();
   });
-  const cases = entries.flatMap((entry) =>
-    HOSTS.map((host) => ({ entry, host, name: entry.driver().name })),
-  );
-  describe.each(cases)("$name channel contract ($host)", ({ entry, host }) => {
+  const cases = entries.map((entry) => ({ entry, host, name: driverFor(entry).name }));
+  describe.each(cases)("$name channel contract ($host)", ({ entry }) => {
     for (const rule of channelContract) {
-      if (!runsOn(host, channel, rule.rule)) continue;
+      if (filterRule !== undefined && !filterRule(rule.rule)) continue;
+      if (
+        host === "workflow" &&
+        channel !== WORKFLOW_CHANNEL &&
+        inProcessGap(rule.rule) === undefined
+      )
+        continue;
       const gap = host === "in-process" ? inProcessGap(rule.rule) : undefined;
       const cell: Cell =
         gap === undefined ? cellOf(entry, rule) : { kind: "unsupported", reason: gap };
       const { agent } = rule as ContractRule;
-      const run = (options?: { readonly waitTimeoutMs: number }) =>
-        withChannelConversation(entry.driver(), (c) => rule.run(c), {
+      const run = (options?: { readonly waitTimeoutMs?: number }) =>
+        withChannelConversation(driverFor(entry), (c) => rule.run(c), {
           ...agent,
           ...options,
           host,
@@ -381,17 +383,54 @@ export function describeConformance(
       } else if (cell.kind === "pass") {
         it(rule.rule, () => run(), 60_000);
       } else {
+        const waitsForTimeout = cell.broken.symptom.source.includes("Timed out");
         it(
           `${rule.rule} (broken: ${cell.broken.reason})`,
           () =>
-            expect(run({ waitTimeoutMs: BROKEN_WAIT_TIMEOUT_MS })).rejects.toThrow(
-              cell.broken.symptom,
-            ),
+            expect(
+              run({
+                waitTimeoutMs: waitsForTimeout ? BROKEN_TIMEOUT_SYMPTOM_MS : BROKEN_NON_TIMEOUT_MS,
+              }),
+            ).rejects.toThrow(cell.broken.symptom),
           60_000,
         );
       }
     }
   });
+}
+
+export function describeChannelConformance(channel: keyof typeof channelConformance): void {
+  describeConformance(channelConformance[channel], channel);
+}
+
+export function describeWorkflowChannelConformance(channel: keyof typeof channelConformance): void {
+  describeConformanceForHost(channelConformance[channel], "workflow", channel);
+}
+
+export function describeWorkflowRunEndedConformance(): void {
+  for (const [channel, entries] of Object.entries(channelConformance)) {
+    if (channel === WORKFLOW_CHANNEL) continue;
+    const relevant = entries.filter((entry) =>
+      channelContract.some(
+        (rule) =>
+          inProcessGap(rule.rule) !== undefined && cellOf(entry, rule).kind !== "unsupported",
+      ),
+    );
+    if (relevant.length === 0) continue;
+    describeConformanceForHost(
+      relevant,
+      "workflow",
+      channel,
+      (rule) => inProcessGap(rule) !== undefined,
+    );
+  }
+}
+
+export function describeConformance(
+  entries: readonly ConformanceChannel[],
+  channel?: string,
+): void {
+  describeConformanceForHost(entries, "in-process", channel);
 }
 
 const MATRIX_SYMBOLS = { broken: "❌", pass: "✅", unsupported: "—" } as const;

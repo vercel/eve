@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
-import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 import { encodeLegacyCommand, resumeLegacyInbox, UnsupportedLegacySessionError } from "./inbox.js";
 const { get, resume } = vi.hoisted(() => ({ get: vi.fn(), resume: vi.fn() }));
 vi.mock("#hosts/workflow/runtime/runtime.js", () => ({ getHookByToken: get, resumeHook: resume }));

@@ -5,7 +5,7 @@ import { createModelMetadata } from "#internal/model-catalog.js";
 import { auto } from "#models/auto.js";
 import { defineModel, isDefinedModel, modelSignInName } from "#models/definition.js";
 import { resolveRuntimeModelSelection } from "#runtime/agent/resolve-model.js";
-import type { AgentDefinition } from "#public/definitions/agent.js";
+import type { AgentDefinition } from "#definitions/authoring/agent.js";
 import type { EveLanguageModel } from "#shared/agent-definition.js";
 import type { TokenResult } from "#shared/connection-types.js";
 

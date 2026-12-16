@@ -1,4 +1,4 @@
-import type { HostBuildMetadata } from "#compiler/host-metadata.js";
+import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import { loadHostMetadata } from "#runtime/loaders/bundled-artifacts.js";

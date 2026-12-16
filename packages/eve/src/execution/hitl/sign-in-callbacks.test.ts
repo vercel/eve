@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
-import { authHookToken, CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
+import { authHookToken, CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { interactionSettled } from "#harness/interaction-facts.js";
 import { createEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";

@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { Drive } from "#compiled/@vercel/sandbox/index.js";
 import type { SessionContext } from "#context/session-context.js";
-import type { RuntimeSandboxSession } from "#public/definitions/sandbox.js";
+import type { RuntimeSandboxSession } from "#definitions/authoring/sandbox.js";
 import {
   VercelSandbox,
   type VercelSandboxMount,

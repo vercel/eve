@@ -16,7 +16,7 @@ import {
   type BashJobHandoff,
 } from "#sandbox/runtime/bash.js";
 import { bashJobTaskWorkflowReference } from "#sandbox/runtime/bash-job-reference.js";
-import { ensureSandboxAccess } from "#sandbox/runtime/ensure.js";
+import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
 import { emitSandboxLifecycle } from "#sandbox/runtime/lifecycle.js";
 import type {
   WorkflowStepContext,

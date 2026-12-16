@@ -3,8 +3,8 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { createNuxtEveServiceDescriptor } from "../../src/testing/scenario-apps/nuxt-eve-service.js";
-import { useScenarioApp } from "../../src/testing/scenario-app.js";
+import { createNuxtEveServiceDescriptor } from "#testing/scenario-apps/nuxt-eve-service.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
 import {
   fetchStatus,
   findFreePort,

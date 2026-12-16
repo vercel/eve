@@ -53,12 +53,71 @@ it does not fetch conversation transcripts or raw tool arguments. Pass optional 
 content-free attributes to each tool observation, such as a subcommand or an
 error category, and to mark calls whose result reports a failure. Failed calls
 keep their error class and code, a non-zero `exitCode` counts as a failure,
-and delegated subagent calls are observed too. The analyst receives a
-pseudonymous breakdown of each finding and can close it with a `no-action`
-decision. Set `telemetry.traces` to also read recent Agent Runs traces and keep
-only content-free aggregates such as statuses, error codes, finish reasons,
-step counts and token usage. Pass optional `signals(window)` to merge host findings
-(such as thumbs-down feedback or online eval drops) into ranking.
+and delegated subagent calls are observed too. Before choosing `no-action`,
+the analyst checks for gaps in evidence collection. A reproducible gap can
+trigger a tested draft PR without a separate request. Set `telemetry.traces`
+to read recent Agent Runs traces and keep only content-free aggregates such as
+statuses, error codes, finish reasons, step counts and token usage. Pass optional
+`signals(window)` to rank host findings such as thumbs-down feedback or eval drops.
+
+## Find shared chat problems
+
+A reply can be wrong even when every tool succeeds. To count problems across
+people, add `telemetry.friction` to the mount. It's off by default. Supply two
+policies based on verified identity: `include` for participants who opted in
+and `authorize` for people who may read the report. For example, if your
+authenticator sets these attributes:
+
+```ts title="agent/extensions/self-improvement.ts"
+export default selfImprovement({
+  // ...
+  telemetry: {
+    friction: {
+      include: (caller) => caller.attributes.frictionOptIn === "yes",
+      authorize: (caller) => caller.attributes.frictionReviewer === "yes",
+    },
+  },
+});
+```
+
+In a private conversation, ask for the weekly top three chat problems
+(`self-improvement__status` with `friction: true`). You need both normal
+status access and `friction.authorize` approval. The report covers the
+previous Monday through Sunday in UTC. Each account counts once per issue,
+even across sessions. Percentages use all measured accounts that week.
+
+The extension checks short final replies locally, for example when the agent
+asks for a direct message in an existing direct conversation. It also accepts
+fixed categories for explicit corrections. The report separates feedback
+without a matching answer and possible patterns such as repeated requests
+after handoffs. These are leads, not proof of a cause. The report contains
+no chat text, account identifiers, or links to conversations.
+
+The report requires activity on all seven days and at least 20 measured
+accounts. It omits categories with fewer than five people on either side.
+Ordinary cycles don't see the counts unless you explicitly list issue codes
+in `friction.shareWithCycles`. Check who can read cycle results before
+enabling that option. See the [package README](https://github.com/vercel/eve/tree/main/packages/eve-self-improvement#weekly-chat-friction)
+for eligibility, retention, and coverage limits.
+
+## Learn from completed conversations
+
+Set `telemetry.transcripts` on the host to review new exchanges as turns finish. This is independent of `telemetry.traces` and `telemetry.friction`: it works with `privateTelemetry`, never fetches saved chats or changes trace capture, and does not inherit `friction.include` or `friction.shareWithCycles`. It is off by default.
+
+```ts
+telemetry: {
+  transcripts: {
+    model: "typesafe-ai/jev",
+    sampleRate: 0.25,
+  },
+},
+```
+
+Each sampled exchange adds one [decision model](/docs/guides/decide) call at turn settlement. It can add cost and latency. The extension passes a 2.5-second abort signal, disables retries and requests zero data retention and no transcripts from AI Gateway. The host's model routing and instrumentation policies still apply. Sampling is stable per turn and defaults to all eligible exchanges.
+
+The model sees one authenticated user's text request and the final text reply, each at most 6,000 characters. The extension skips mixed senders, multiple deliveries, attachments, schedules, delegated turns and missing replies. It does not include tool calls, reasoning or prior messages. Channel text can contain a wrapper. Use `selectRequest({ channel, caller, text })` to strip it or return `undefined` to skip a channel or sender. The hook ignores inputs over 32,000 characters before selection.
+
+The private observation keeps only the selected label or an unavailable marker, not the exchange. Each cycle reports review coverage and counts a pattern once per session. It takes at least three sessions and two distinct callers to rank a `friction` finding. These are possible problems, not explicit feedback: missed intent, ignored constraints, redundant questions, unfulfilled actions or excessive detail. The analyst must reproduce a problem before proposing a change.
 
 ## Choose who can run it
 

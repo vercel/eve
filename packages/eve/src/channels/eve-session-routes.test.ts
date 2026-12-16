@@ -1,14 +1,14 @@
 import { deliveryIdForIdempotencyKey } from "#channel/delivery-idempotency.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StreamDelivery } from "#client/delivery.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { registerInProcessRun } from "#execution/hosts.js";
 import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import { REMOTE_AGENT_PROTOCOL_VERSION } from "#protocol/remote-agent-protocol.js";
 
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import type { InternalSession as Session } from "#channel/session.js";
-import { attachRouteSessionCreator } from "#internal/nitro/routes/channel-route-context.js";
+import { attachRouteSessionCreator } from "#channel/route-context.js";
 import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { writeForwardedParentSessionBaggage } from "#protocol/baggage.js";
 import { HttpError, none, TooManyRequestsError } from "#channels/auth.js";
@@ -18,10 +18,10 @@ import {
   type EveMessageContext,
   type TrustedForwarders,
 } from "#channels/eve.js";
-import { readClientContext } from "#internal/client-context.js";
+import { readClientContext } from "#shared/client-context.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
 
 const ANONYMOUS_MEMBERS = sessionMembersAttribute({
   auth: {
@@ -76,6 +76,7 @@ function createFixedSession(overrides: Partial<Session> = {}): Session {
     compact: vi.fn().mockResolvedValue(receipt),
     clear: vi.fn().mockResolvedValue(receipt),
     end: vi.fn().mockResolvedValue(receipt),
+    emitData: vi.fn().mockResolvedValue(undefined),
     getLineStream: vi.fn().mockResolvedValue(new ReadableStream()),
     getStreamTailIndex: vi.fn().mockResolvedValue(-1),
     hasRunnableOwner: vi.fn().mockResolvedValue(true),
@@ -635,20 +636,23 @@ describe("eve ID-addressed session routes", () => {
       return { events: new ReadableStream(), sessionId };
     });
     const create = (auth: Parameters<typeof eveChannel>[0]["auth"], operationId: string) => {
-      const args = attachRouteSessionCreator(createArgs(), createSession as never);
+      const args = attachRouteSessionCreator(
+        {
+          ...createArgs(),
+          resolveSession: async (token: string) => {
+            const id = created.get(token);
+            return id === undefined ? undefined : createFixedSession({ id });
+          },
+        } as RouteHandlerArgs,
+        createSession as never,
+      );
       return route("POST", "/eve/v1/session", { auth })(
         new Request("https://eve.test/eve/v1/session", {
           body: JSON.stringify({ message: "Deploy.", operationId }),
           headers: { "content-type": "application/json" },
           method: "POST",
         }),
-        {
-          ...args,
-          resolveSession: async (token: string) => {
-            const id = created.get(token);
-            return id === undefined ? undefined : createFixedSession({ id });
-          },
-        } as RouteHandlerArgs,
+        args,
       );
     };
     const asAlice = () => alice;

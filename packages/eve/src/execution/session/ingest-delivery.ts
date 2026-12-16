@@ -1,4 +1,4 @@
-import { answerFromText } from "#channel/resolve-text.js";
+import { answerFromText } from "#shared/resolve-text.js";
 import type { DeliverHookPayload, DeliverPayload } from "#channel/types.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
@@ -13,7 +13,7 @@ import {
   type TaskRecord,
 } from "#execution/tasks/table.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { readAnswerText } from "#internal/input-text.js";
+import { readAnswerText } from "#shared/input-text.js";
 import type { SteeringTurn } from "#kernel/admission.js";
 import { isStaleRelayedOrBudgetAnswer } from "#kernel/relay.js";
 import { promptQueueHead } from "#protocol/session-projection/reader.js";

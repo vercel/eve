@@ -9,6 +9,7 @@ import type {
 
 import {
   createInvalidToolCallInputError,
+  createRejectedToolCallError,
   isInvalidToolCall,
   resolveProviderToolCallRequest,
 } from "#execution/tool-port/tool-call-input-errors.js";
@@ -18,11 +19,13 @@ import {
   createPresentedRuntimeActionRequestFromToolCall,
   projectToolLabel,
   type RuntimeActionRequestProjection,
-} from "#harness/action-presentation.js";
+} from "#execution/tool-port/action-presentation.js";
+import type { CoordinationToolCall } from "#execution/tool-port/coordination.js";
 import {
   createRuntimeToolResultFromStepResult,
   createRuntimeToolResultFromToolError,
   createToolResultMessagePartFromToolError,
+  type ToolCallError,
 } from "#harness/action-result-helpers.js";
 import { announcedKind } from "#harness/call-facts.js";
 import {
@@ -54,7 +57,10 @@ interface PendingEmission {
   deltaChars: number;
   deltaParts?: string[];
   event: SessionEvent;
+  messages?: readonly ModelMessage[];
   publication?: SessionPublication;
+  reject?: (error: unknown) => void;
+  resolve?: () => void;
   sourceEvents: number;
 }
 
@@ -70,6 +76,7 @@ interface StreamActionEmissionOptions {
   readonly sessionCall: (callId: string) => CallRow | undefined;
   readonly tools: HarnessToolLookup;
   readonly interruptSignal?: AbortSignal;
+  readonly onToolCall?: (toolCall: TypedToolCall<ToolSet>, publish: HarnessEmitFn) => void;
 }
 
 function createCoalescingEmitter(emitFn: HarnessEmitFn) {
@@ -107,13 +114,17 @@ function createCoalescingEmitter(emitFn: HarnessEmitFn) {
                   ...next.event,
                   data: { ...next.event.data, delta: next.deltaParts.join("") },
                 }) as Progress),
+          next.messages,
         );
+        next.resolve?.();
       } catch (error) {
         if (!failed) {
           failure = error;
           failed = true;
           failureController.abort(error);
         }
+        next.reject?.(error);
+        for (const dropped of pending) dropped.reject?.(error);
         pending.length = 0;
         pendingChars = 0;
         pendingCount = 0;
@@ -163,8 +174,33 @@ function createCoalescingEmitter(emitFn: HarnessEmitFn) {
     if (failed) throw failure;
   };
 
+  const emitAndAwait = async (
+    publication: SessionPublication,
+    messages?: readonly ModelMessage[],
+  ) => {
+    if (failed) throw failure;
+    const events = eventsOf(publication);
+    const event = events[0];
+    if (event === undefined) return;
+    const settled = new Promise<void>((resolve, reject) => {
+      pending.push({
+        deltaChars: 0,
+        event,
+        ...(messages !== undefined && { messages }),
+        publication,
+        reject,
+        resolve,
+        sourceEvents: events.length,
+      });
+    });
+    pendingCount += events.length;
+    void pump();
+    await settled;
+  };
+
   return {
     emit,
+    emitAndAwait,
     failureSignal: failureController.signal,
     async drain() {
       void pump();
@@ -182,6 +218,12 @@ export async function emitStreamContent(
   options?: StreamActionEmissionOptions,
 ): Promise<EmittedStreamContent> {
   const emitter = createCoalescingEmitter(emitFn);
+  let drain: Promise<void> | undefined;
+  const coordinatedPublish: HarnessEmitFn = async (publication, messages) => {
+    if (drain === undefined) return await emitter.emitAndAwait(publication, messages);
+    await drain;
+    return await emitFn(publication, messages);
+  };
   const runId = state.runId ?? `${state.turnId}.run`;
   const scope = { runId, turnId: state.turnId };
   const pendingProvider = new Map<string, RuntimeActionRequestProjection>();
@@ -283,53 +325,41 @@ export async function emitStreamContent(
     await emitter.emit(settleCall(result, { label }));
   };
 
-  const emitInvalidCall = async (
-    toolCall: { readonly toolCallId: string; readonly toolName: string },
-    toolError: Parameters<typeof createRuntimeToolResultFromToolError>[0],
-  ) => {
-    invalidInputToolCallIds.add(toolCall.toolCallId);
-    emittedActionCallIds.add(toolCall.toolCallId);
+  const emitInvalidCall = async (toolError: ToolCallError, sdkRejected = false) => {
+    await flushPart("text");
+    const { toolCallId: callId, toolName } = toolError;
+    invalidInputToolCallIds.add(callId);
+    emittedActionCallIds.add(callId);
     const result = createRuntimeToolResultFromToolError(toolError);
     await emitter.emit(
       requestCall({
-        action: {
-          callId: toolCall.toolCallId,
-          input: {},
-          kind: "tool-call",
-          toolName: toolCall.toolName,
-        },
-        hidden: options?.tools.get(toolCall.toolName)?.label === false,
+        action: { callId, input: {}, kind: "tool-call", toolName },
+        hidden: options?.tools.get(toolName)?.label === false,
         inputError: {
           code: "INVALID_TOOL_INPUT",
-          message:
-            typeof result.output === "string"
-              ? result.output
-              : JSON.stringify(result.output ?? null),
+          message: String(result.output),
         },
         owner: { runId },
       }),
     );
     await emitActionResult(result);
-    trailingInlineToolResultParts.push(createToolResultMessagePartFromToolError(toolError));
+    if (!sdkRejected) {
+      trailingInlineToolResultParts.push(createToolResultMessagePartFromToolError(toolError));
+    }
   };
 
-  const collectProviderToolCall = async (toolCall: {
-    readonly input?: unknown;
-    readonly toolCallId: string;
-    readonly toolName: string;
-  }) => {
+  const collectProviderToolCall = async (toolCall: CoordinationToolCall) => {
     if (emittedActionCallIds.has(toolCall.toolCallId)) return;
     emittedActionCallIds.add(toolCall.toolCallId);
-    await flushPart("text");
     const resolved = resolveProviderToolCallRequest(toolCall, options?.tools ?? new Map());
-    if (resolved.toolError !== undefined)
-      return await emitInvalidCall(toolCall, resolved.toolError);
+    if (resolved.toolError !== undefined) return emitInvalidCall(resolved.toolError);
+    await flushPart("text");
     actionInputs.set(resolved.request.action.callId, resolved.request.action.input);
     observeProvider(resolved.request);
   };
 
   const settleProviderCall = async (
-    toolCall: Parameters<typeof collectProviderToolCall>[0],
+    toolCall: CoordinationToolCall,
     result: RuntimeToolResultActionResult,
   ) => {
     const held = options?.sessionCall(toolCall.toolCallId);
@@ -340,15 +370,21 @@ export async function emitStreamContent(
   };
 
   const emitToolCall = async (toolCall: TypedToolCall<ToolSet>) => {
-    if (isInvalidToolCall(toolCall)) return void invalidInputToolCallIds.add(toolCall.toolCallId);
-    if (options === undefined || options.excludedActionToolNames.has(toolCall.toolName)) return;
+    const invalid = isInvalidToolCall(toolCall);
+    if (invalid) invalidInputToolCallIds.add(toolCall.toolCallId);
+    if (
+      options === undefined ||
+      options.excludedActionToolNames.has(toolCall.toolName) ||
+      emittedActionCallIds.has(toolCall.toolCallId)
+    )
+      return;
+    if (invalid) return emitInvalidCall(createRejectedToolCallError(toolCall), true);
     try {
       const projection = createPresentedRuntimeActionRequestFromToolCall({
         toolCall,
         tools: options.tools,
       });
       const { action } = projection;
-      if (emittedActionCallIds.has(action.callId)) return;
       await flushPart(
         "text",
         action.kind === "tool-call" ? textPhaseBefore(action.toolName) : "narration",
@@ -363,10 +399,10 @@ export async function emitStreamContent(
           owner: { runId },
         }),
       );
+      options.onToolCall?.(toolCall, coordinatedPublish);
     } catch (error) {
       if (!(error instanceof TypeError)) throw error;
-      await flushPart("text");
-      await emitInvalidCall(toolCall, createInvalidToolCallInputError({ error, toolCall }));
+      await emitInvalidCall(createInvalidToolCallInputError(toolCall, error));
     }
   };
 
@@ -428,7 +464,8 @@ export async function emitStreamContent(
           case "tool-call": {
             const toolCall = part as TypedToolCall<ToolSet>;
             streamingActionInputs.delete(toolCall.toolCallId);
-            if (toolCall.providerExecuted === true) await collectProviderToolCall(toolCall);
+            if (toolCall.providerExecuted === true && !isInvalidToolCall(toolCall))
+              await collectProviderToolCall(toolCall);
             else {
               await flushProviders();
               await emitToolCall(toolCall);
@@ -505,7 +542,9 @@ export async function emitStreamContent(
       pendingProvider.clear();
       await providerFlush;
     } finally {
-      await emitter.drain();
+      drain = emitter.drain();
+      drain.catch(() => {});
+      await drain;
     }
   }
 }

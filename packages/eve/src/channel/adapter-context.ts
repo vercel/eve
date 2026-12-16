@@ -14,7 +14,9 @@ export function buildAdapterContext<
       return channel.continuation;
     },
   } as Parameters<NonNullable<ChannelAdapter<TCtx>["createAdapterContext"]>>[0];
-  return adapter.createAdapterContext
-    ? adapter.createAdapterContext(baseCtx)
-    : (baseCtx as unknown as TCtx);
+  return (
+    adapter.createAdapterContext
+      ? adapter.createAdapterContext(baseCtx)
+      : (baseCtx as ChannelAdapterContext)
+  ) as TCtx;
 }

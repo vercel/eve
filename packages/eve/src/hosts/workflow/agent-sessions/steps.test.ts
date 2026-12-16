@@ -43,8 +43,8 @@ vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#hosts/workflow/runtime/runtime.js")>()),
   resumeHook: mocks.resumeHook,
 }));
-vi.mock("#internal/logging.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#internal/logging.js")>()),
+vi.mock("#context/logging.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#context/logging.js")>()),
   logError: mocks.logError,
 }));
 vi.mock("#hosts/workflow/session-inbox/resume.js", async (importOriginal) => ({
@@ -114,14 +114,57 @@ describe("openAgentSessionStep", () => {
 
     await expect(open()).resolves.toEqual({
       address: {
-        continuationToken: "subagent:run-1:0",
+        continuationToken: expect.stringMatching(/^subagent:run-1:0:[A-Za-z0-9_-]{16}$/),
         kind: "local",
         name: "reviewer",
         nodeId: "reviewer",
         sessionId: "child-1",
       },
-      deliveryId: "agent-session:run-1:0:initial",
+      deliveryId: expect.stringMatching(/^agent-session:run-1:0:[A-Za-z0-9_-]{16}:initial$/),
     });
+  });
+
+  it("saves a served agent's child address under the scoped token its session registers", async () => {
+    mocks.createSession.mockResolvedValue({ sessionId: "child-1" });
+    mocks.bundle = { compiledArtifactsSource: { agentId: "alpha", kind: "bundled" }, graph: {} };
+
+    const { address } = await open();
+
+    expect(address).toMatchObject({
+      continuationToken: expect.stringMatching(/^subagent@alpha:run-1:0:[A-Za-z0-9_-]{16}$/),
+    });
+  });
+
+  it("repeats the same key on retries and diverges when message or replyTo changes", async () => {
+    mocks.createSession.mockResolvedValue({ sessionId: "child-1" });
+
+    const first = await open();
+    const retry = await open();
+    const differentMessage = await openAgentSessionStep({
+      ...message,
+      message: "Alice asks for a fresh review.",
+      name: "reviewer",
+    });
+    const differentReplyTo = await openAgentSessionStep({
+      ...message,
+      name: "reviewer",
+      replyTo: "reply-2",
+    });
+
+    expect(retry).toEqual(first);
+    expect(differentMessage.deliveryId).not.toBe(first.deliveryId);
+    expect(differentReplyTo.deliveryId).not.toBe(first.deliveryId);
+    expect(first.address.kind).toBe("local");
+    expect(differentMessage.address.kind).toBe("local");
+    expect(differentReplyTo.address.kind).toBe("local");
+    if (
+      first.address.kind === "local" &&
+      differentMessage.address.kind === "local" &&
+      differentReplyTo.address.kind === "local"
+    ) {
+      expect(differentMessage.address.continuationToken).not.toBe(first.address.continuationToken);
+      expect(differentReplyTo.address.continuationToken).not.toBe(first.address.continuationToken);
+    }
   });
 
   it("binds a model override to the local child runtime", async () => {

@@ -23,7 +23,7 @@ import type { ToolModelOutput, ToolModelOutputContext } from "#tools/model-outpu
 import {
   WORKFLOW_TOOL_ENTRY_POINTS,
   type WorkflowToolEntryPoint,
-} from "#tools/workflow-entry-point.js";
+} from "#execution/core/workflow-entry-point.js";
 
 export type { WorkflowToolEntryPoint };
 
