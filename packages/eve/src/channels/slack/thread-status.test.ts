@@ -517,4 +517,32 @@ describe("Slack thread status active-step keepalive", () => {
     await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS * 3);
     expect(startTyping).toHaveBeenCalledTimes(1);
   });
+
+  it("cancels a pending keepalive before showStatus writes so a slow write cannot be overwritten by stale text", async () => {
+    vi.useFakeTimers();
+    const { calls, channel, gates } = createHarness();
+
+    const first = showStatus(channel, "Thinking...");
+    await Promise.resolve();
+    gates[0]!.resolve();
+    await first;
+
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS - 1_000);
+    const second = showStatus(channel, "Waiting for sign-in...");
+    await Promise.resolve();
+    expect(calls).toEqual(["Thinking...", "Waiting for sign-in..."]);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(calls).toEqual(["Thinking...", "Waiting for sign-in..."]);
+
+    gates[1]!.resolve();
+    await second;
+    expect(channel.state.threadStatus?.text).toBe("Waiting for sign-in...");
+
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS);
+    expect(calls).toEqual(["Thinking...", "Waiting for sign-in...", "Waiting for sign-in..."]);
+    gates[2]!.resolve();
+    await statusWritesSettled(channel);
+    stopStatusKeepalive(channel.state, { close: true });
+  });
 });

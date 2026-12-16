@@ -252,6 +252,7 @@ async function writeStatus(
   const tasks: Promise<void>[] = [];
   if (needsSession) tasks.push(updateSessionStatus(channel, "processing", now));
   if (needsTyping) {
+    stopStatusKeepalive(channel.state);
     tasks.push(
       channel.thread.startTyping(status).then(() => {
         channel.state.threadStatus = { atMs: now, text: status };
