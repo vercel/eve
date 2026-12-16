@@ -182,10 +182,6 @@ const ANSWER_FENCE = `${INTERACTION_ANSWER_SCHEMA}@${INTERACTION_SCHEMA_VERSION}
 const TITLE_LIMIT = 300;
 const DESCRIPTION_LIMIT = 4_000;
 
-function clip(value: string, limit: number): string {
-  return value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
-}
-
 function fenced(schema: string, data: object): string {
   // A backtick only occurs inside a JSON string, where \u0060 reads the same and can't close the fence.
   const json = JSON.stringify(data, null, 2).replaceAll("`", "\\u0060");
@@ -238,16 +234,23 @@ function settlementLine(card: InteractionCard): string {
   }
 }
 
-/** The Board message text for a card: prose, then the typed `eve-interaction@1` fence. */
+/** The Board message text for a card: prose, then the typed `eve-interaction@1` fence. Nothing is clipped. */
 export function renderInteractionMessage(card: InteractionCard): string {
-  const bounded: InteractionCard = {
-    ...card,
-    title: clip(card.title, TITLE_LIMIT),
-    ...(card.description !== undefined && {
-      description: clip(card.description, DESCRIPTION_LIMIT),
-    }),
-  };
-  return `${renderInteractionProse(bounded)}\n\n${fenced(CARD_FENCE, bounded)}`;
+  return `${renderInteractionProse(card)}\n\n${fenced(CARD_FENCE, card)}`;
+}
+
+/**
+ * Whether a card can show its request in full: the title and description fit a card's fields and
+ * the whole message fits `messageLimit`. A card that doesn't fit must not be posted, because a
+ * person approving from a cut-off prompt consents to targets they never saw. It goes as the
+ * prompt's plain text instead, which a reader can scroll in full.
+ */
+export function fitsCard(card: InteractionCard, messageLimit: number): boolean {
+  return (
+    card.title.length <= TITLE_LIMIT &&
+    (card.description?.length ?? 0) <= DESCRIPTION_LIMIT &&
+    renderInteractionMessage(card).length <= messageLimit
+  );
 }
 
 /** The card with its answer recorded. Its text replaces the open card's, in place. */
