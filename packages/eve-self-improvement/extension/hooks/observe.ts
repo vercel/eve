@@ -2,6 +2,7 @@ import { defineHook } from "eve/hooks";
 import { call, turn } from "eve/events";
 import { isScheduleAuth } from "eve/schedules";
 import extension from "../extension.js";
+import { recordFriction } from "../lib/friction.js";
 import { classifyCall, errorIdentity } from "../lib/classify.js";
 import {
   ensurePseudonymKey,
@@ -127,11 +128,11 @@ export default defineHook({
         state.current === event.data.turnId
           ? state
           : {
-              ...state,
               current: event.data.turnId,
               previous: state.current,
               currentTargets: [],
               previousTargets: state.currentTargets,
+              pendingObservations: state.pendingObservations ?? [],
             },
       );
     },
@@ -249,7 +250,12 @@ export default defineHook({
       } catch {
         warnTelemetry();
       }
-      await flushObservations(ctx, event.data.turnId, sample);
+      await Promise.all([
+        flushObservations(ctx, event.data.turnId, sample),
+        extension.config.telemetry.friction && event.data.outcome === "completed"
+          ? recordFriction(extension.config, ctx, event.data.turnId, ctx.now.getTime())
+          : undefined,
+      ]);
     },
   },
 });

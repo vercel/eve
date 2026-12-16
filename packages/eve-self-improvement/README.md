@@ -89,6 +89,32 @@ telemetry: {
 },
 ```
 
+### Weekly chat friction
+
+Set `telemetry.friction` on the mount to measure common problems even on successful turns. Omit it to disable collection and reporting. No transcript backfill or model call runs. Keep each instance and its store scoped to one population.
+
+```ts
+telemetry: {
+  friction: {
+    include: (caller) => caller.attributes.frictionOptIn === "yes",
+    authorize: (caller) => caller.attributes.frictionReviewer === "yes",
+    fileTool: "send_file",
+  },
+},
+```
+
+Use attributes assigned by your authenticator. `include(caller, conversation)` must synchronously confirm consent before analysis. The extension checks completed production root turns from one authenticated user in private direct spaces or private HTTP sessions without a space. It skips child sessions, schedules, mixed authors, and unknown audiences. Map linked accounts to the same authenticator, issuer, and user ID before admission. The report measures accounts with eligible short text replies or categorized feedback, not delivery receipts or all active users.
+
+- The built-in English checks look for a request to move to a DM in a direct conversation and a false attachment claim. The second requires one completed call to `fileTool` with `success: false`. Only set this option for a tool where that result means delivery definitely failed. Missing receipts and retries don't qualify.
+- `classify({ reply, direct })` can return an additional `issue` or `pattern` locally. Only a single uninterrupted, inline text reply of at most 4,096 characters reaches this callback. Never log, persist, or forward that text. Use synchronous, bounded code and abstain when unsure. No message history, tool arguments, or reasoning goes to the callback.
+- `self-improvement__feedback` accepts optional `issue` and `repair` (symptom and stage) fields for explicit corrections and failures with confidence at least 0.8. A report without a matching answer counts separately in `unlinked`, not against an invented previous answer. `discovery` groups symptom and stage pairs, such as `repeat_request:handoff`. Don't infer a problem from silence. `FrictionIssue`, `FrictionPattern`, `FrictionOptions`, and `FrictionReport` are available from `@eve/self-improvement/core`.
+
+Ask for `self-improvement__status` with `friction: true` in a private conversation. It requires both status permission and `friction.authorize(caller)`. The only window is the last completed UTC calendar week starting Monday. Each list returns up to three categories by distinct people, then code. A person counts once per category and may appear in several. Percentages use all measured people. Below 20 participants the result is `withheld`. Categories require at least five people with and five without the signal. `unavailable` includes the first five minutes of Monday, missing days, recorded write gaps, failed reads, and more than 50,000 membership and coverage markers. These checks don't prove full coverage: undetected outages and unsupported phrasing can undercount. A missing category does not mean no one had the problem.
+
+The private store keeps separate weekly HMAC membership keys per category, including the denominator, with no turn or session references. These keys are pseudonymous, not anonymous. They expire two weeks after the start of the measured week (Blob TTL rounds up with a one-day buffer). This fixed lifetime is separate from observation retention. Keep the HMAC secret stable throughout a week. The first successful read seals the aggregate, including withheld results, for `privacy.ledgerDays`. No custom date ranges or person filters are available.
+
+By default the digest stays out of cycle results. `shareWithCycles: ["redundant_dm_redirect"]` explicitly allows this issue's count and cohort size, if in the top three, into normal ranking as a correction signal. **Cycle readers, delegated agents, report recipients, and proposals can then see the shared finding**, independently of private digest access. Its summary names the week, not the rolling cycle window. Unlinked reports and discovery patterns never enter ranking. Verify a signal with synthetic examples before changing behavior.
+
 ### Trace aggregates
 
 Set `telemetry: { traces: { maxRuns: 200, concurrency: 6 } }` to read the Agent Runs trace of up to `maxRuns` of the newest runs in each window with the configured Vercel credential. The token needs Agent Runs observability read access to the project. Each trace is reduced as it arrives to content-free aggregates: run status, trigger, model, framework version and commit; turn status, error code, duration, step count, finish reasons, caller type and session-limit stops; per-tool call statuses, error codes, durations, maximum calls per turn, turns with 8+ calls of one tool and subagent dispatches; decision outcomes by purpose; and token usage, cache hit ratio and cost per turn. Messages, reasoning, tool inputs and outputs, error messages and principal IDs are discarded and never stored. The aggregates become findings (tool failures, tool-call bursts, failed turns by error code, output-length stops, session-limit stops, failed decisions), travel with the experiment as `traces`, and appear as the `Agent Runs traces` check in reports and `doctor`, with how many traces were read, unavailable or failed.
