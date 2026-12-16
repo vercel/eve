@@ -222,6 +222,9 @@ export function createWorldAgentRuntime(
     ...(externalUsage !== undefined && { externalUsage }),
     harness: core.harness,
     ...(hostPorts !== undefined && { hostPorts }),
+    ...(core.maxStepsPerTurn !== undefined && {
+      maxStepsPerTurn: options.maxStepsPerTurn ?? core.maxStepsPerTurn,
+    }),
     onDetachedSettled: async (result) => {
       if (result.exit?.kind === "ended") await stopIfEnded(result.sessionId);
     },

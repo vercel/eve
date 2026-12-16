@@ -17,6 +17,7 @@ import { type SessionAgent, type SessionAgentSettings } from "#runtime/sessions/
 import { declared, type ResolvedScheduleCollection } from "#runtime/types.js";
 import { scheduleCollectionToolSlot } from "#shared/schedule-collection-tools.js";
 import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
+import { toolFilterLayer } from "#execution/tools/tool-filter-layer.js";
 import {
   buildAgentStack,
   compactionModelLayer,
@@ -171,6 +172,7 @@ function compiledSettings(bundle: CompiledBundle): SessionAgentSettings {
     compactionModel: bundle.turnAgent.compactionModel,
     compactionThresholdPercent: config?.compaction?.thresholdPercent,
     eagerToolExecution: config?.experimental?.eagerToolExecution,
+    maxSteps: config?.limits?.maxSteps,
     modelCallsPerStep: config?.experimental?.workflow?.modelCallsPerStep,
     reasoning: bundle.turnAgent.reasoning,
     retention: config?.experimental?.workflow?.retention,
@@ -218,6 +220,10 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentLaye
     instructions: declared(agent, "instructions").map(dynamicInstructionsLayer),
     model: [compactionModel, staticModel, model].filter((layer) => layer !== undefined),
     skills: declared(agent, "skill").map(skillLayer),
+    toolFilter: toolFilterLayer({
+      allowedTools: agent.config?.tools,
+      disallowedTools: agent.config?.disallowedTools,
+    }),
     tools: declared(agent, "tool").map(toolLayer),
   };
 }

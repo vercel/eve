@@ -29,10 +29,12 @@ export function agentSettings(step: {
 
 export function agentLimits(
   agent: {
-    readonly settings: { readonly limits?: Pick<AgentLimitsDefinition, "sessionTimeoutMs"> };
+    readonly settings: {
+      readonly limits?: Pick<AgentLimitsDefinition, "maxSteps" | "sessionTimeoutMs">;
+    };
   },
   ctx: Pick<ContextReader, "get">,
-): Pick<AgentLimitsDefinition, "sessionTimeoutMs"> | undefined {
+): Pick<AgentLimitsDefinition, "maxSteps" | "sessionTimeoutMs"> | undefined {
   const config = ctx.get(DynamicSubagentAgentConfigKey);
   return config === undefined ? agent.settings.limits : config.limits;
 }

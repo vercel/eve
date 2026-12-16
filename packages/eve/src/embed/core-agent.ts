@@ -22,6 +22,7 @@ import type {
   SessionUsageLimit,
 } from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
+import { toolFilterLayer } from "#execution/tools/tool-filter-layer.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { Harness } from "#shared/harness-definition.js";
@@ -85,6 +86,8 @@ export interface CoreAgentInput {
   readonly model?: string | LanguageModel;
   readonly modelContextWindowTokens?: number;
   readonly defaultTools?: boolean;
+  readonly allowedTools?: readonly string[];
+  readonly disallowedTools?: readonly string[];
   readonly instructions?: string | readonly string[];
   readonly tools?: Readonly<Record<string, ToolDefinition<any, any>>>;
   readonly subagents?: Readonly<Record<string, CoreSubagentDefinition>>;
@@ -98,6 +101,7 @@ export interface CoreAgentInput {
     readonly threshold?: number;
   };
   readonly limits?: {
+    readonly maxSteps?: number;
     readonly sessionTimeoutMs?: number | false;
     readonly sessionUsage?: SessionUsageLimit | false;
   };
@@ -255,6 +259,7 @@ export interface CoreAgent {
   readonly cacheScope: string;
   readonly defaultSettings?: KernelConfig["defaultSettings"];
   readonly harness: HarnessStack;
+  readonly maxStepsPerTurn?: number;
   readonly modelReference: RuntimeModelReference;
   readonly resolveModel: KernelConfig["resolveModel"];
   readonly sessionUsageLimit?: SessionUsageLimit;
@@ -400,10 +405,19 @@ export function createCoreAgent(input: CoreAgentInput): CoreAgent {
     } satisfies HarnessLayer,
   ];
 
+  const filterLayer =
+    input.allowedTools !== undefined || input.disallowedTools !== undefined
+      ? toolFilterLayer({
+          allowedTools: input.allowedTools,
+          disallowedTools: input.disallowedTools,
+        })
+      : undefined;
+
   const stack: HarnessStack = {
     activeStages: userHarness.activeStages,
     layers: [
       ...(!userHarness.naked && input.catalogLayer !== undefined ? [input.catalogLayer] : []),
+      ...(filterLayer !== undefined ? [filterLayer] : []),
       ...(input.preLayers ?? []),
       ...userHarness.layers,
       ...baseLayers,
@@ -427,6 +441,7 @@ export function createCoreAgent(input: CoreAgentInput): CoreAgent {
     cacheScope: id,
     ...(defaultSettings !== undefined && { defaultSettings }),
     harness: stack,
+    ...(input.limits?.maxSteps !== undefined && { maxStepsPerTurn: input.limits.maxSteps }),
     modelReference,
     resolveModel: input.resolveModel ?? (async (reference) => reference.id),
     sessionUsageLimit: limit === false ? () => false : limit,

@@ -66,10 +66,12 @@ export async function normalizeDynamicSubagentAgentConfig(input: {
   const config: {
     compaction?: DynamicSubagentAgentConfig["compaction"];
     description: string;
+    disallowedTools?: readonly string[];
     limits?: DynamicSubagentAgentConfig["limits"];
     model: DynamicSubagentModelReference;
     reasoning?: AgentReasoningDefinition;
     tool?: AgentToolExposure;
+    tools?: readonly string[];
   } = {
     description: definition.description,
     model:
@@ -106,6 +108,9 @@ export async function normalizeDynamicSubagentAgentConfig(input: {
     }
     config.compaction = compaction;
   }
+  if (definition.disallowedTools !== undefined) {
+    config.disallowedTools = definition.disallowedTools;
+  }
   if (definition.limits !== undefined) {
     config.limits = definition.limits;
   }
@@ -114,6 +119,9 @@ export async function normalizeDynamicSubagentAgentConfig(input: {
   }
   if (definition.tool !== undefined) {
     config.tool = definition.tool;
+  }
+  if (definition.tools !== undefined) {
+    config.tools = definition.tools;
   }
 
   return config;

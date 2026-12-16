@@ -246,6 +246,7 @@ export interface AgentLayers {
   readonly connections: readonly HarnessLayer[];
   readonly tools: readonly HarnessLayer[];
   readonly skills: readonly HarnessLayer[];
+  readonly toolFilter?: HarnessLayer;
   readonly harness?: HarnessStack;
   readonly files: {
     readonly hooks: readonly HarnessLayer[];
@@ -267,6 +268,7 @@ export function buildAgentStack(contents: AgentLayers): HarnessStack {
     layers: [
       parentModelLayer,
       harness.naked ? standaloneCatalogLayer : catalogLayerFor({ trackDynamicTools }),
+      ...(contents.toolFilter !== undefined ? [contents.toolFilter] : []),
       ...harness.layers,
       ...(!harness.naked ? [builtinsLayer] : []),
       approvalsLayer,
@@ -293,6 +295,7 @@ export interface AgentSettingsFields {
   readonly compactionModel?: RuntimeModelReference;
   readonly compactionThresholdPercent?: number;
   readonly eagerToolExecution?: boolean;
+  readonly maxSteps?: number;
   readonly sessionTimeoutMs?: number | false;
   readonly sessionUsage?: () => SessionUsageLimit | false | undefined;
   readonly modelCallsPerStep?: number;
@@ -309,6 +312,7 @@ export function settingsOf(fields: AgentSettingsFields): SessionAgentSettings {
     },
     eagerToolExecution: fields.eagerToolExecution,
     limits: {
+      ...(fields.maxSteps !== undefined && { maxSteps: fields.maxSteps }),
       sessionTimeoutMs: fields.sessionTimeoutMs,
       get sessionUsage() {
         if (sessionUsage === undefined) {

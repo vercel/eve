@@ -57,7 +57,11 @@ export function normalizeAgentDefinition(
       "hooks",
       "connections",
     ] as const
-  ).filter((field) => record[field] !== undefined);
+  ).filter((field) => {
+    if (record[field] === undefined) return false;
+    if (field === "tools" && Array.isArray(record[field])) return false;
+    return true;
+  });
   if (inlineFields.length > 0) {
     throw new Error(
       `${message} Filesystem agent.ts cannot declare inline ${inlineFields.map((f) => `"${f}"`).join(", ")}; author them on disk under agent/ instead.`,
@@ -71,6 +75,7 @@ export function normalizeAgentDefinition(
       "compaction",
       "defaultTools",
       "description",
+      "disallowedTools",
       "experimental",
       "limits",
       "model",
@@ -78,6 +83,7 @@ export function normalizeAgentDefinition(
       "modelOptions",
       "reasoning",
       "tool",
+      "tools",
     ],
     message,
   );
@@ -103,6 +109,14 @@ export function normalizeAgentDefinition(
 
   if (record.defaultTools !== undefined) {
     definition.defaultTools = expectBoolean(record.defaultTools, message);
+  }
+
+  if (record.disallowedTools !== undefined) {
+    definition.disallowedTools = normalizeToolNameList(record.disallowedTools, message);
+  }
+
+  if (record.tools !== undefined) {
+    definition.tools = normalizeToolNameList(record.tools, message);
   }
 
   if (record.build !== undefined) {
@@ -169,14 +183,32 @@ function expectPositiveIntegerOrFalse(value: unknown, message: string): number |
   return expectPositiveInteger(value, message);
 }
 
+function normalizeToolNameList(value: unknown, message: string): readonly string[] {
+  if (!Array.isArray(value)) {
+    throw new Error(message);
+  }
+  return Object.freeze(
+    value.map((entry) => {
+      const name = expectString(entry, message);
+      if (name.trim().length === 0) {
+        throw new Error(message);
+      }
+      return name;
+    }),
+  );
+}
+
 function normalizeAgentLimitsDefinition(
   value: unknown,
   message: string,
 ): NonNullable<NormalizedAgentDefinition["limits"]> {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["sessionTimeoutMs", "sessionUsage"], message);
+  expectOnlyKnownKeys(record, ["maxSteps", "sessionTimeoutMs", "sessionUsage"], message);
   const normalizedDefinition: Mutable<NonNullable<NormalizedAgentDefinition["limits"]>> = {};
 
+  if (record.maxSteps !== undefined) {
+    normalizedDefinition.maxSteps = expectPositiveInteger(record.maxSteps, message);
+  }
   if (record.sessionTimeoutMs !== undefined) {
     normalizedDefinition.sessionTimeoutMs = expectPositiveIntegerOrFalse(
       record.sessionTimeoutMs,

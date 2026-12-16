@@ -138,8 +138,12 @@ export async function compileFromMemory(
   const tools = toToolSpecRecord(input.tools);
   const skills = toSkillSpecRecord(input.skills);
   const config = input.agent ?? { limits: input.limits, model: input.model };
+  const { tools: allowedTools, ...restConfig } = config as typeof config & {
+    readonly tools?: readonly string[];
+  };
   const root: AgentNodeSpec = {
-    ...config,
+    ...restConfig,
+    ...(allowedTools !== undefined && { allowedTools }),
     model: config.model as AgentNodeSpec["model"],
     name: input.name ?? "memory-agent",
     ...(input.channels !== undefined && { channels: input.channels }),

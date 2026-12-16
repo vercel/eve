@@ -493,6 +493,7 @@ function toAgentConfigDef(spec: AgentNodeSpec) {
     ...(spec.compaction !== undefined && { compaction: spec.compaction }),
     ...(spec.defaultTools !== undefined && { defaultTools: spec.defaultTools }),
     ...(spec.description !== undefined && { description: spec.description }),
+    ...(spec.disallowedTools !== undefined && { disallowedTools: spec.disallowedTools }),
     ...(experimental !== undefined && { experimental }),
     ...(spec.limits !== undefined && { limits: spec.limits }),
     model: spec.model,
@@ -501,6 +502,7 @@ function toAgentConfigDef(spec: AgentNodeSpec) {
     }),
     ...(spec.reasoning !== undefined && { reasoning: spec.reasoning }),
     ...(spec.tool !== undefined && { tool: spec.tool }),
+    ...(spec.allowedTools !== undefined && { tools: spec.allowedTools }),
   } as Parameters<typeof defineAgent>[0]);
 }
 
