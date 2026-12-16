@@ -261,6 +261,71 @@ describe("classifyModelCallError", () => {
     }
   });
 
+  it.each([
+    {
+      title: "a provider tool",
+      error:
+        "tools.0: Input tag 'web_search_20250305' found using 'type' does not match any of the expected tags",
+      omitData: true,
+    },
+    {
+      title: "a history block",
+      error: "messages.5.content.0: Invalid encrypted_content in search_result block",
+    },
+  ])(
+    "retries an AI Gateway 400 when a fallback rejects $title during an outage",
+    ({ error, omitData }) => {
+      expect(
+        classifyModelCallError(
+          gatewayRoutedError({
+            gatewayName: "GatewayInternalServerError",
+            gatewayType: "internal_server_error",
+            omitData,
+            providerAttempts: [
+              { credentialType: "system", provider: "anthropic", statusCode: 503 },
+              { credentialType: "system", error, provider: "bedrock", statusCode: 400 },
+            ],
+            upstreamMessage: "Bad Request",
+            upstreamType: "AI_APICallError",
+          }),
+        ),
+      ).toBe("retry");
+    },
+  );
+
+  it.each([
+    {
+      title: "all providers reject the request",
+      primaryStatus: 400,
+      fallbackError: "tool type 'web_search_20250305' is not supported",
+    },
+    {
+      title: "the fallback only gives a generic rejection",
+      primaryStatus: 503,
+      fallbackError: "Bad Request",
+    },
+  ])("keeps an AI Gateway 400 terminal when $title", ({ primaryStatus, fallbackError }) => {
+    expect(
+      classifyModelCallError(
+        gatewayRoutedError({
+          gatewayName: "GatewayInternalServerError",
+          gatewayType: "internal_server_error",
+          providerAttempts: [
+            { credentialType: "system", provider: "anthropic", statusCode: primaryStatus },
+            {
+              credentialType: "system",
+              error: fallbackError,
+              provider: "bedrock",
+              statusCode: 400,
+            },
+          ],
+          upstreamMessage: "Bad Request",
+          upstreamType: "AI_APICallError",
+        }),
+      ),
+    ).toBe("terminal");
+  });
+
   it("returns recoverable for ambiguous GatewayInternalServerError 400 responses", () => {
     const err = gatewayModelCallError({
       gatewayName: "GatewayInternalServerError",
