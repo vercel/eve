@@ -17,7 +17,7 @@ import { createAgent } from "#embed/create-agent.js";
 import { createSession } from "#hosts/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestAgentInfoResult } from "#testing/channel-fixtures/agent-info-fixture.js";
-import { textStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { stripAnsi } from "#shared/terminal-text.js";
 import {

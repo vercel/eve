@@ -1,4 +1,3 @@
-// @linux-only: in-process instrumentation lifecycle event pairing across approvals, retries, and cancellation
 import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +6,8 @@ import { z } from "#compiled/zod/index.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { resumeRoutedHook } from "#execution/hosts.js";
+import { resumeRoutedHook, sessionLineStore } from "#execution/hosts.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { attemptIdempotencyKey, type InstrumentationEvent } from "#instrumentation/lifecycle.js";
 import {
   finalizeInstrumentationProviders,
@@ -16,13 +16,13 @@ import {
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { ALICE } from "#testing/core-session.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
-import { startTestSession } from "#testing/test-session-hosts.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -172,17 +172,22 @@ describe("instrumentation lifecycle event pairs", () => {
     const continuationToken = `http:${agentName}`;
     const events: SessionStreamEvent[] = [];
     const sessionId = await runtime.run(async () => {
-      const run = await startTestSession("in-process", {
+      const local = createLocalRuntime({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      });
+      const { sessionId: runId } = await local.startEntry({
         input: { message: "Deploy it." },
         kind: "initial",
-        ownerDeploymentId: "dpl_inline",
         serializedContext: {
           ...buildSerializedContext({ auth: { ...ALICE }, channelKind: "http", continuationToken }),
           "eve.capabilities": { requestInput: true },
         },
       });
-      const commandInbox = sessionInboxHookToken(sessionCommandHookToken(run.runId));
-      const stream = captureTurnEvents(run);
+      const commandInbox = sessionInboxHookToken(sessionCommandHookToken(runId));
+      const stream = captureTurnEvents({
+        cancel: () => local.dispose(),
+        readable: sessionLineStore(runId).readable(runId),
+      });
       try {
         events.push(...(await stream.nextTurn()));
         const approval = events.find(
@@ -216,18 +221,18 @@ describe("instrumentation lifecycle event pairs", () => {
           kind: "cancel",
         });
         events.push(...(await stream.nextTurn()));
-        await vi.waitFor(() => expectInstrumentationPairs(events, heard, run.runId));
+        await vi.waitFor(() => expectInstrumentationPairs(events, heard, runId));
       } finally {
         stream.dispose();
         const beforeCleanup = heard.length;
-        await run.cancel().catch(() => {});
+        await local.dispose().catch(() => {});
         heard.splice(beforeCleanup);
       }
-      return run.runId;
+      return runId;
     });
 
     expectInstrumentationPairs(events, heard, sessionId);
     expect(heard.some((e) => e.type === "model.retried")).toBe(true);
     expect(heard.filter((e) => e.type === "turn.settled")).toHaveLength(2);
-  }, 60_000);
+  });
 });

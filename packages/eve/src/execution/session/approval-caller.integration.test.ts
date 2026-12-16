@@ -1,10 +1,10 @@
 // @linux-only: workflow tool and stub/schedule approval requester identity; in-process
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { startInProcessTestSession } from "#testing/in-process-session-host.js";
+import { startInProcessEntry } from "#testing/session-host/in-process-host.js";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic } from "#definitions/authoring/model.js";
 import type { ApprovalResponsePolicy } from "#approval/definition.js";
@@ -79,7 +79,7 @@ async function runWorkflowApprovalScenario(options: {
   const stages: Stage[] = [];
 
   await runtime.run(async () => {
-    const run = await startInProcessTestSession(
+    const run = await startInProcessEntry(
       {
         kind: "initial",
         ownerDeploymentId: "dpl_inline",

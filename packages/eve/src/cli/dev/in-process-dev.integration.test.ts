@@ -16,7 +16,7 @@ import {
 } from "#cli/dev/tui/runner.js";
 import { installedInProcessRuntime, installedSubscriptionOwners } from "#execution/hosts.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 import { resetTestRealm } from "#testing/reset-test-realm.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
@@ -230,7 +230,7 @@ export default defineTool({
 });
 `;
     const toolOutputs: string[] = [];
-    const { toolCallStreamResult } = await import("#testing/approval-resume.js");
+    const { toolCallStreamResult } = await import("#testing/scripted-model.js");
     const hasToolResultAfterLastUser = (prompt: LanguageModelV4CallOptions["prompt"]): boolean => {
       let lastUser = -1;
       let lastTool = -1;

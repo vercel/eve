@@ -5,7 +5,7 @@ import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
 import { Client } from "#client/index.js";
 import { createAgent } from "#embed/create-agent.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 import { defineChannel, WS } from "#definitions/authoring/channel.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 
