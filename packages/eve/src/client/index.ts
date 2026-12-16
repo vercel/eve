@@ -74,6 +74,7 @@ export type {
   AgentInfoToolEntry,
   AgentInfoTools,
   ClientAuth,
+  ClientCredentialsPolicy,
   ClientOptions,
   ClientRedirectPolicy,
   CreateSessionOptions,
