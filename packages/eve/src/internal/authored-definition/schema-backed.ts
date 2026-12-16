@@ -148,7 +148,8 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
   const outputSchema = serializeOutputSchema(record.outputSchema as ToolSchemaSource | undefined);
   const behavior = readToolBehavior(value);
   const workflowProgram = readWorkflowProgramOptions(value);
-  const hasExecute = workflow !== undefined || record.execute !== undefined;
+  const hasExecute =
+    workflow !== undefined || record.execute !== undefined || workflowProgram?.tools === true;
   if (!hasExecute && behavior?.handling?.kind !== "dispatch") {
     expectFunction(record.execute, message);
   }
@@ -182,7 +183,7 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
   }
   if (workflow !== undefined) {
     definition.workflow = workflow;
-  } else if (hasExecute) {
+  } else if (record.execute !== undefined) {
     definition.execute = expectFunction(record.execute, message) as ToolExecuteFn;
   }
   if (outputSchema !== undefined) {

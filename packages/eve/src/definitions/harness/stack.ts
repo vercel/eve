@@ -93,6 +93,7 @@ export type ToolEntry = {
 };
 export type ToolTable = {
   readonly agentApproval?: ApprovalPolicy;
+  readonly buildCatalog?: (table: ToolTable) => StepCatalog;
   readonly catalog?: StepCatalog;
   readonly channels?: readonly CatalogChannel[];
   readonly entries: ReadonlyMap<string, ToolEntry>;
@@ -139,7 +140,9 @@ export const section = (
 export type StepInfo = {
   readonly endsTurn: boolean;
   readonly finalReplyOnly: boolean;
-  readonly session: Pick<HarnessSession, "rootSessionId">;
+  readonly session: Pick<HarnessSession, "outputSchema" | "rootSessionId"> & {
+    readonly state?: HarnessSession["state"];
+  };
   readonly view?: () => SessionView;
 };
 export type StepSource = {
@@ -150,8 +153,9 @@ export type StepSource = {
   readonly ctx: ContextAccessor;
   readonly finalReplyOnly: boolean;
   readonly endsTurn?: boolean;
-  readonly session: Pick<HarnessSession, "rootSessionId"> & {
+  readonly session: Pick<HarnessSession, "outputSchema" | "rootSessionId"> & {
     readonly history?: readonly ModelMessage[];
+    readonly state?: HarnessSession["state"];
   };
   readonly view?: () => SessionView;
 };
@@ -160,7 +164,6 @@ export type ValueRun = {
   readonly conversation: readonly ModelMessage[];
 };
 export type CallInput = {
-  readonly skillCatalog?: ReadonlyMap<string, CatalogSkill>;
   readonly record: readonly HarnessModelMessage[];
   readonly currentInput: ReadonlySet<HarnessModelMessage>;
   readonly historyState: HistoryState;
@@ -404,12 +407,16 @@ const ctxFor = (run: InternalLayerRun): HarnessContext =>
     ...(run.where.step?.view !== undefined && { view: run.where.step.view().projection.view }),
   });
 
+export const INTERNAL_HARNESS_LAYER: unique symbol = Symbol.for("eve:internal-harness-layer");
+
 function publicLayer(
   definition: HarnessDefinition,
   label: string,
   index: number,
   resolveModel: ResolveHarnessModel,
 ): HarnessLayer {
+  const internal = Reflect.get(definition, INTERNAL_HARNESS_LAYER) as HarnessLayer | undefined;
+  if (internal !== undefined) return internal;
   const id = `harness:${label}:${index}`;
   const { provideTools, tools, instructions, turnContext, model } = definition;
   const provided =
@@ -600,7 +607,7 @@ export const runOnion = <TLayer, TState, TResult>(
   memoize = true,
 ): Promise<TResult> => onion(layers, invoke, bottom, memoize)(0, initial);
 
-const blockingFailures = new WeakMap<object, unknown>();
+const blockingFailures = /*#__PURE__*/ new WeakMap<object, unknown>();
 
 export function recordBlockingFailure(ctx: object, error: unknown): void {
   if (!blockingFailures.has(ctx)) blockingFailures.set(ctx, error);
@@ -613,10 +620,16 @@ export function takeBlockingFailure(ctx: object): unknown {
   return error ?? new Error("A blocking effect failed.");
 }
 
+const requestToolTables = /*#__PURE__*/ new WeakMap<HarnessRequestContext, ToolTable>();
+
+export const requestToolTableOf = (ctx: HarnessRequestContext): ToolTable | undefined =>
+  requestToolTables.get(ctx);
+
 export function runRequestStage(
   stack: HarnessStack,
   makeCtx: () => HarnessRequestContext,
   bottom: () => Promise<HarnessRequest>,
+  options?: { readonly toolTable?: ToolTable },
 ): Promise<HarnessRequest> {
   if (!hasStage(stack, "request")) return bottom();
   const layers = stack.layers.flatMap((layer) =>
@@ -631,8 +644,15 @@ export function runRequestStage(
       runOnion(
         layers,
         undefined,
-        async ({ fn, label }, _, below) =>
-          validateHarnessRequest(await fn((ctx ??= makeCtx()), () => below()), label),
+        async ({ fn, label }, _, below) => {
+          if (ctx === undefined) {
+            ctx = makeCtx();
+            if (options?.toolTable !== undefined) {
+              requestToolTables.set(ctx, finalizeToolTable(options.toolTable));
+            }
+          }
+          return validateHarnessRequest(await fn(ctx, () => below()), label);
+        },
         bottom,
       ),
     "request",
@@ -983,9 +1003,10 @@ export function harnessStepDraft(
     system,
     tools,
   });
-  const loadTools = runStageLayers<ToolTable>(EMPTY_TOOLS, "Tools", async () =>
+  const runTools = runStageLayers<ToolTable>(EMPTY_TOOLS, "Tools", async () =>
     baseRun(EMPTY_TOOLS, []),
   );
+  const loadTools = once(async () => finalizeToolTable(await runTools()));
   const loadSystem = runStageLayers<readonly Section[]>([], "System", async () =>
     baseRun(await loadTools(), []),
   );
@@ -1093,11 +1114,17 @@ export const evaluateStepModel = (step: StepSource, run: ValueRun) =>
   runStepModel(step, "evaluate", run);
 export const stepModel = (step: StepSource) => runStepModel(step, "read");
 
+const finalizeToolTable = (table: ToolTable): ToolTable =>
+  table.catalog === undefined && table.buildCatalog !== undefined
+    ? { ...table, catalog: table.buildCatalog(table) }
+    : table;
+
 export function stepCatalogFromTable(table: ToolTable, subagent: boolean): StepCatalog {
-  if (table.catalog !== undefined) return table.catalog;
+  const finalized = finalizeToolTable(table);
+  if (finalized.catalog !== undefined) return finalized.catalog;
   return buildCoreStepCatalog(
     new Map(
-      [...table.entries]
+      [...finalized.entries]
         .filter(([, e]) => !subagent || !isRootOnlyTool(e.definition))
         .map(([name, e]) => [name, e.definition]),
     ),

@@ -1372,7 +1372,6 @@ export function toServerCoreAgentInput(
   return bindCoreAgentStepLifecycle(
     {
       ...(effectiveApproval !== undefined && { approval: effectiveApproval }),
-      ...(catalogLayer !== undefined && { catalogLayer }),
       ...(def.compaction?.threshold !== undefined && {
         compaction: { threshold: def.compaction.threshold },
       }),
@@ -1396,6 +1395,7 @@ export function toServerCoreAgentInput(
       name,
       nodeId: resolvedNodeId,
       ...(postLayers.length > 0 && { postLayers }),
+      ...(catalogLayer !== undefined && { preLayers: [catalogLayer] }),
       ...(def.reasoning !== undefined && { reasoning: def.reasoning }),
       resolveModel: async (reference) => {
         if (reference.liveModelId !== undefined || reference.credentialed === true) {

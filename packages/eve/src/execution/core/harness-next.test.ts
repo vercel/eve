@@ -15,9 +15,14 @@ import {
   writeTaskTable,
 } from "#execution/core/background-tasks.js";
 import { runNextStage } from "#execution/core/harness-next.js";
+import { settleTurn } from "#execution/step/after-model.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import { anchorToTurn, createUserMessage } from "#harness/messages.js";
-import { FINAL_OUTPUT_MISSING } from "#harness/final-output.js";
+import {
+  missingStructuredOutputNotice,
+  structuredOutputHarness,
+} from "#execution/core/structured-output-harness.js";
+import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { eventsOf } from "#harness/publication.js";
 import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
@@ -177,38 +182,46 @@ describe("runNextStage default policies", () => {
       3,
       "reached the output length limit",
       { finishReason: "length", text: "", toolCalls: [] as const },
+      undefined,
     ],
     [
       "missing_final_output",
       2,
-      FINAL_OUTPUT_MISSING,
-      { finishReason: "stop", hasOutputSchema: true, text: "", toolCalls: [] as const },
+      missingStructuredOutputNotice(REPLY_TOOL_NAME),
+      { finishReason: "stop", text: "", toolCalls: [] as const },
+      { properties: { answer: { type: "string" } }, required: ["answer"], type: "object" },
     ],
-  ] as const)("applies and caps the %s next policy", async (_kind, max, notice, lastStep) => {
-    const { runtime, store } = setupHarnessTurn(
-      defineHarness({
-        async next(_ctx, below) {
-          return structuredClone(await below());
-        },
-      }),
-    );
-    const request = () =>
-      runNextStage(runtime, store, {
-        defaultAction: () => ({ settle: {} }),
-        lastStep: () => lastStep,
-        reason: "model",
-        settle: async () => ({ outcome: { kind: "idle" }, session: store.session() }),
-      });
-    for (let index = 0; index < max; index += 1)
-      expect((await request()).outcome.kind).toBe("continue");
-    expect((await request()).outcome.kind).not.toBe("continue");
-    const history = store.session().history;
-    expect(
-      history.filter(
-        (message) => typeof message.content === "string" && message.content.includes(notice),
-      ),
-    ).toHaveLength(max);
-  });
+  ] as const)(
+    "applies and caps the %s next policy",
+    async (_kind, max, notice, lastStep, outputSchema) => {
+      const { runtime, store } = setupHarnessTurn(
+        defineHarness({
+          async next(_ctx, below) {
+            return structuredClone(await below());
+          },
+        }),
+      );
+      if (outputSchema !== undefined) {
+        store.setSession({ ...store.session(), outputSchema });
+      }
+      const request = () =>
+        runNextStage(runtime, store, {
+          defaultAction: () => ({ settle: {} }),
+          lastStep: () => lastStep,
+          reason: "model",
+          settle: async () => ({ outcome: { kind: "idle" }, session: store.session() }),
+        });
+      for (let index = 0; index < max; index += 1)
+        expect((await request()).outcome.kind).toBe("continue");
+      expect((await request()).outcome.kind).not.toBe("continue");
+      const history = store.session().history;
+      expect(
+        history.filter(
+          (message) => typeof message.content === "string" && message.content.includes(notice),
+        ),
+      ).toHaveLength(max);
+    },
+  );
 });
 
 describe("runNextStage loop step accounting", () => {
@@ -733,5 +746,150 @@ describe("runNextStage actions", () => {
     );
     expect(dynamicRuns).toBe(2);
     expect(seenTools?.billing).toMatchObject({ deferred: true, description: "Check billing." });
+  });
+
+  it("fails with OUTPUT_SCHEMA_NOT_FULFILLED when length continuations are exhausted on an outputSchema turn", async () => {
+    const setup = setupHarnessTurn(defineHarness({}));
+    setup.store.setSession({
+      ...setup.store.session(),
+      outputSchema: {
+        properties: { answer: { type: "string" } },
+        required: ["answer"],
+        type: "object",
+      },
+    });
+    const outcomes: string[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const result = await contextStorage.run(setup.runtime.ctx, () =>
+        runNextStage(setup.runtime, setup.store, {
+          defaultAction: () => ({ settle: { text: "truncated prose" } }),
+          lastStep: () => ({
+            endedTurn: false,
+            finishReason: "length",
+            text: "truncated prose",
+            toolCalls: [],
+          }),
+          reason: "model",
+          runModel: async () => ({
+            outcome: { kind: "continue" },
+            session: setup.store.session(),
+          }),
+          settle: async (input) => settleTurn(setup.runtime, setup.store, input),
+        }),
+      );
+      outcomes.push(result.outcome.kind);
+    }
+
+    expect(outcomes).toEqual(["continue", "continue", "continue", "settled"]);
+    expect(setup.emitted.find((event) => event.type === "turn.settled")?.data).toMatchObject({
+      error: { code: "OUTPUT_SCHEMA_NOT_FULFILLED" },
+      outcome: "failed",
+    });
+  });
+
+  it("refuses prose settlement in settleTurn when outputSchema is active without structuredOutput", async () => {
+    const setup = setupHarnessTurn();
+    setup.store.setSession({
+      ...setup.store.session(),
+      outputSchema: {
+        properties: { ok: { type: "boolean" } },
+        required: ["ok"],
+        type: "object",
+      },
+    });
+    const result = await contextStorage.run(setup.runtime.ctx, () =>
+      settleTurn(setup.runtime, setup.store, { stepOutput: "plain prose" }),
+    );
+    expect(result.outcome).toEqual({
+      kind: "settled",
+      turn: {
+        isError: true,
+        output: "The agent could not produce a result matching the requested schema.",
+      },
+    });
+    expect(setup.store.session().outputSchema).toBeUndefined();
+    expect(setup.emitted.find((event) => event.type === "turn.settled")?.data).toMatchObject({
+      error: { code: "OUTPUT_SCHEMA_NOT_FULFILLED" },
+      outcome: "failed",
+    });
+  });
+
+  it("ignores earlier completed reply receipts when this step's reply call did not complete", async () => {
+    const schema = {
+      properties: { answer: { type: "string" } },
+      required: ["answer"],
+      type: "object",
+    };
+    const setup = setupHarnessTurn(structuredOutputHarness(schema));
+    const current = setup.store.session();
+    const seeded = withPublished(current, [
+      {
+        data: {
+          callId: "reply-old",
+          capability: { kind: "tool", name: "structured_reply" },
+          input: { answer: "stale" },
+          owner: { turnId: "turn_0" },
+        },
+        type: "call.requested",
+      },
+      {
+        data: {
+          callId: "reply-old",
+          clearedBy: { policy: "auto" },
+        },
+        type: "call.started",
+      },
+      {
+        data: {
+          callId: "reply-old",
+          outcome: "completed",
+          output: { answer: "stale" },
+        },
+        type: "call.settled",
+      },
+      {
+        data: {
+          callId: "reply-new",
+          capability: { kind: "tool", name: "structured_reply" },
+          input: { answer: 123 },
+          owner: { turnId: "turn_0" },
+        },
+        type: "call.requested",
+      },
+      {
+        data: {
+          callId: "reply-new",
+          error: { code: "INVALID_INPUT", message: "Expected string" },
+          outcome: "failed",
+        },
+        type: "call.settled",
+      },
+    ]);
+    setup.store.setSession(seeded);
+
+    let settled = false;
+    const result = await contextStorage.run(setup.runtime.ctx, () =>
+      runNextStage(setup.runtime, setup.store, {
+        defaultAction: () => ({ model: true }),
+        lastStep: () => ({
+          endedTurn: false,
+          finishReason: "tool-calls",
+          text: "",
+          toolCalls: [{ callId: "reply-new", input: { answer: 123 }, tool: "structured_reply" }],
+        }),
+        reason: "model",
+        runModel: async () => ({
+          outcome: { kind: "continue" },
+          session: setup.store.session(),
+        }),
+        settle: async (input) => {
+          settled = true;
+          return settleTurn(setup.runtime, setup.store, input);
+        },
+      }),
+    );
+
+    expect(settled).toBe(false);
+    expect(result.outcome.kind).toBe("continue");
   });
 });

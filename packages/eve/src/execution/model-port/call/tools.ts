@@ -4,8 +4,6 @@ import type { StepCatalog } from "#shared/step-catalog.js";
 import { CALL_TOOL_NAME, SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
 import { isNoSuchToolError } from "#execution/tool-port/tool-call-input-errors.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { buildFinalOutputTool } from "#harness/final-output.js";
-import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import {
   applyLastToolCacheBreakpoint,
   type ModelProfile,
@@ -13,14 +11,12 @@ import {
 import { buildToolSetWithProviderTools } from "#harness/tools.js";
 import type { HarnessTool } from "#shared/harness-definition.js";
 import { isObject } from "#shared/guards.js";
-import type { JsonObject } from "#shared/json.js";
 import { toModelSchema } from "#tools/schema.js";
 
 export async function prepareModelTools(input: {
   readonly applyCacheBreakpoint?: boolean;
   readonly catalog: StepCatalog;
   readonly disabledProviderTools?: ReadonlySet<string>;
-  readonly outputSchema?: JsonObject;
   readonly profile: ModelProfile;
   readonly selectedTools?: Readonly<Record<string, HarnessTool>>;
 }): Promise<ToolSet> {
@@ -44,9 +40,6 @@ export async function prepareModelTools(input: {
     profile,
     tools: advertised,
   });
-  if (input.outputSchema !== undefined) {
-    modelTools[REPLY_TOOL_NAME] = buildFinalOutputTool(input.outputSchema);
-  }
 
   const effectiveTools =
     input.applyCacheBreakpoint !== false && profile.anthropicCache
@@ -89,10 +82,11 @@ export function repairDeferredToolCall(catalog: StepCatalog): ToolCallRepairFunc
 }
 
 export function endsTurnTools(catalog: StepCatalog, applies: boolean): EndsTurnTools {
-  if (!applies) return new Map();
   return new Map(
     [...catalog.entries].flatMap(([name, definition]) =>
-      definition.endsTurn === undefined || definition.endsTurn === false
+      definition.endsTurn === undefined ||
+      definition.endsTurn === false ||
+      (!applies && definition.frameworkTool !== true)
         ? []
         : [[name, definition.endsTurn] as const],
     ),

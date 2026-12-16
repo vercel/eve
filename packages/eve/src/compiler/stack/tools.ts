@@ -9,6 +9,8 @@ import {
   createToolPrewarmWithAuth,
   readToolPrewarm,
 } from "#execution/tool-auth.js";
+import { withStackCodeModeContinuation } from "#execution/code-mode/continuation-driver.js";
+import { STACK_CONTINUATION_BUILDER } from "#execution/core/continuation-driver.js";
 import { startsTasks } from "#execution/tasks/tool-entry-point.js";
 import { createWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -138,54 +140,57 @@ export function toolsLayer(
   node?: DynamicToolNodeInfo,
 ): HarnessLayer {
   const id = `tool:${source.extensionNamespace ?? ""}:${source.slug}`;
-  return dynamicSlotLayer({ id, label: source.logicalPath }, (evaluation) => evaluate(evaluation), {
-    finalize: (raw, ctx) => contributeTools(source, raw, ctx, node),
-    tools: (lower, kept, run) => {
-      const declarations = Array.isArray(kept?.value) ? kept.value : [];
-      const versionOf = entryVersions(run.container, id);
-      const built = (kept?.live as readonly HarnessToolDefinition[] | undefined) ?? [];
-      const added =
-        built.length === 0 && run.where.metadataOnly === true && declarations.length > 0
-          ? new Map(
-              declarations.map((decl): [string, ToolEntry] => {
-                const info = decl as {
-                  readonly availableInSubagents?: boolean;
-                  readonly deferred?: boolean;
-                  readonly description?: string;
-                  readonly endsTurn?: boolean;
-                  readonly name: string;
-                  readonly promotesToTask?: boolean;
-                };
-                return [
-                  info.name,
-                  {
-                    definition: {
-                      ...(info.availableInSubagents === false && { availableInSubagents: false }),
-                      ...(info.deferred === true && { deferred: true }),
-                      description: info.description ?? "",
-                      ...(info.endsTurn === true && { endsTurn: true }),
-                      inputSchema: UNSPECIFIED_INPUT_SCHEMA,
-                      name: info.name,
-                      ...(info.promotesToTask === true && { promotesToTask: true }),
-                      version: versionOf(decl),
+  return Object.assign(
+    dynamicSlotLayer({ id, label: source.logicalPath }, (evaluation) => evaluate(evaluation), {
+      finalize: (raw, ctx) => contributeTools(source, raw, ctx, node),
+      tools: (lower, kept, run) => {
+        const declarations = Array.isArray(kept?.value) ? kept.value : [];
+        const versionOf = entryVersions(run.container, id);
+        const built = (kept?.live as readonly HarnessToolDefinition[] | undefined) ?? [];
+        const added =
+          built.length === 0 && run.where.metadataOnly === true && declarations.length > 0
+            ? new Map(
+                declarations.map((decl): [string, ToolEntry] => {
+                  const info = decl as {
+                    readonly availableInSubagents?: boolean;
+                    readonly deferred?: boolean;
+                    readonly description?: string;
+                    readonly endsTurn?: boolean;
+                    readonly name: string;
+                    readonly promotesToTask?: boolean;
+                  };
+                  return [
+                    info.name,
+                    {
+                      definition: {
+                        ...(info.availableInSubagents === false && { availableInSubagents: false }),
+                        ...(info.deferred === true && { deferred: true }),
+                        description: info.description ?? "",
+                        ...(info.endsTurn === true && { endsTurn: true }),
+                        inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+                        name: info.name,
+                        ...(info.promotesToTask === true && { promotesToTask: true }),
+                        version: versionOf(decl),
+                      },
+                      source: id,
                     },
+                  ];
+                }),
+              )
+            : new Map(
+                built.map((definition, index): [string, ToolEntry] => [
+                  definition.name,
+                  {
+                    definition: { ...definition, version: versionOf(declarations[index] ?? null) },
                     source: id,
                   },
-                ];
-              }),
-            )
-          : new Map(
-              built.map((definition, index): [string, ToolEntry] => [
-                definition.name,
-                {
-                  definition: { ...definition, version: versionOf(declarations[index] ?? null) },
-                  source: id,
-                },
-              ]),
-            );
-      return { ...lower, entries: mergeToolEntries(lower.entries, added) };
-    },
-  });
+                ]),
+              );
+        return { ...lower, entries: mergeToolEntries(lower.entries, added) };
+      },
+    }),
+    { [STACK_CONTINUATION_BUILDER]: withStackCodeModeContinuation },
+  );
 }
 
 export function dynamicToolNames(ctx: Pick<ContextReader, "get">): readonly string[] {
@@ -411,13 +416,16 @@ function liveTool(
         : toOutputSchema(entry.outputSchema as ToolSchemaSource),
     toModelOutput: entry.toModelOutput as HarnessToolDefinition["toModelOutput"],
   };
+  const workflowProgram = readWorkflowProgramOptions(entry);
   if (isWorkflowToolDefinition(entry)) {
     const { entryPoint, workflowId } = compiledWorkflow(source, name, entry);
-    const workflowProgram = readWorkflowProgramOptions(entry);
     return createWorkflowToolHarnessDefinition({
       definition: {
         ...common,
         ...(workflowProgram !== undefined && { workflowProgram }),
+        ...(workflowProgram?.tools === true && {
+          [STACK_CONTINUATION_BUILDER]: withStackCodeModeContinuation,
+        }),
         behavior: {
           availability: [],
           handling: {
@@ -432,6 +440,15 @@ function liveTool(
       },
       workflowId,
     });
+  }
+  if (workflowProgram?.tools === true) {
+    return Object.assign(
+      {
+        ...common,
+        workflowProgram,
+      },
+      { [STACK_CONTINUATION_BUILDER]: withStackCodeModeContinuation },
+    );
   }
   const prewarm = readToolPrewarm(entry);
   return {

@@ -53,15 +53,18 @@ export function withAttachedStackContinuations(
 ): readonly ContinuationDriver[] | undefined {
   let result = continuations;
   let seen: Set<StackContinuationBuilder> | undefined;
+  const applyBuilder = (builder: unknown) => {
+    if (typeof builder !== "function") return;
+    seen ??= new Set();
+    if (seen.has(builder as StackContinuationBuilder)) return;
+    seen.add(builder as StackContinuationBuilder);
+    result = (builder as StackContinuationBuilder)(result, harness, now);
+  };
   for (const layer of harness.layers) {
+    applyBuilder(Reflect.get(layer, STACK_CONTINUATION_BUILDER));
     if (layer.staticTools === undefined) continue;
     for (const entry of layer.staticTools.values()) {
-      const builder = Reflect.get(entry.definition, STACK_CONTINUATION_BUILDER);
-      if (typeof builder !== "function") continue;
-      seen ??= new Set();
-      if (seen.has(builder as StackContinuationBuilder)) continue;
-      seen.add(builder as StackContinuationBuilder);
-      result = (builder as StackContinuationBuilder)(result, harness, now);
+      applyBuilder(Reflect.get(entry.definition, STACK_CONTINUATION_BUILDER));
     }
   }
   return result;

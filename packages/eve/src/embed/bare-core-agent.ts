@@ -21,7 +21,7 @@ import type {
   SessionUsageLimit,
 } from "#shared/agent-definition.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
-import type { Harness } from "#shared/harness-definition.js";
+import { stagesOf, type Harness } from "#shared/harness-definition.js";
 import type { defineTool as DefineToolFn, ToolDefinition } from "#tools/definition.js";
 
 const DEFINITION_KEY = Symbol.for("eve.definition-source-key");
@@ -82,10 +82,16 @@ export interface CoreAgentInput {
   readonly modelContextWindowTokens?: number;
   readonly defaultTools?: boolean;
   readonly instructions?: string | readonly string[];
-  readonly tools?: Readonly<Record<string, ToolDefinition<any, any>>>;
+  readonly tools?: Readonly<
+    Record<
+      string,
+      Omit<ToolDefinition<any, any>, "execute"> & {
+        readonly execute?: (...args: any[]) => unknown;
+      }
+    >
+  >;
   readonly subagents?: Readonly<Record<string, CoreSubagentDefinition>>;
   readonly harness?: Harness;
-  readonly catalogLayer?: HarnessLayer;
   readonly preLayers?: readonly HarnessLayer[];
   readonly postLayers?: readonly HarnessLayer[];
   readonly resolveModel?: KernelConfig["resolveModel"];
@@ -131,23 +137,40 @@ export function assembleCoreAgent(
   input: CoreAgentInput,
   defaults?: CoreAgentAssemblyDefaults,
 ): CoreAgent {
-  const id = input.id ?? input.name ?? "agent";
+  const {
+    approval,
+    compaction,
+    eagerToolExecution,
+    harness: inputHarness,
+    instructions,
+    limits,
+    model,
+    modelContextWindowTokens,
+    name: actorName,
+    nodeId,
+    postLayers = [],
+    preLayers = [],
+    reasoning,
+    resolveModel,
+    tools,
+  } = input;
+  const id = input.id ?? actorName ?? "agent";
   const modelId =
-    typeof input.model === "string"
-      ? input.model
-      : typeof input.model === "object" && input.model !== null && "modelId" in input.model
-        ? String(input.model.modelId)
+    typeof model === "string"
+      ? model
+      : typeof model === "object" && model !== null && "modelId" in model
+        ? String(model.modelId)
         : "custom-model";
   const modelReference: RuntimeModelReference = {
     id: modelId,
-    ...(input.modelContextWindowTokens !== undefined && {
-      contextWindowTokens: input.modelContextWindowTokens,
+    ...(modelContextWindowTokens !== undefined && {
+      contextWindowTokens: modelContextWindowTokens,
     }),
-    ...(input.reasoning !== undefined && { reasoning: input.reasoning }),
+    ...(reasoning !== undefined && { reasoning }),
   };
 
   const toolMap = new Map<string, HarnessToolDefinition>();
-  for (const [name, def] of Object.entries(input.tools ?? {})) {
+  for (const [name, def] of Object.entries(tools ?? {})) {
     toolMap.set(name, coreToolDefinition(name, def));
     if (Object.isExtensible(def)) {
       Object.defineProperty(def, DEFINITION_KEY, {
@@ -158,7 +181,7 @@ export function assembleCoreAgent(
   }
 
   const userHarness = stackOf([
-    ...(input.harness === undefined ? [] : [{ harness: input.harness, label: id }]),
+    ...(inputHarness === undefined ? [] : [{ harness: inputHarness, label: id }]),
     ...(defaults?.implicitHarness === undefined
       ? []
       : [{ harness: defaults.implicitHarness, implicit: true as const, label: "eve" }]),
@@ -166,11 +189,7 @@ export function assembleCoreAgent(
 
   if (defaults?.applyDefaults !== undefined) {
     const harnessProvidedToolNames = new Set<string>();
-    for (const layer of [
-      ...userHarness.layers,
-      ...(input.preLayers ?? []),
-      ...(input.postLayers ?? []),
-    ]) {
+    for (const layer of [...userHarness.layers, ...preLayers, ...postLayers]) {
       if (layer.staticTools === undefined) continue;
       for (const name of layer.staticTools.keys()) harnessProvidedToolNames.add(name);
     }
@@ -178,11 +197,11 @@ export function assembleCoreAgent(
   }
 
   const instructionList =
-    input.instructions === undefined
+    instructions === undefined
       ? []
-      : typeof input.instructions === "string"
-        ? [input.instructions]
-        : [...input.instructions];
+      : typeof instructions === "string"
+        ? [instructions]
+        : [...instructions];
 
   const staticEntries = new Map<string, ToolEntry>(
     [...toolMap.entries()].map(([name, definition]) => [name, { definition, source: "eve.tools" }]),
@@ -227,56 +246,59 @@ export function assembleCoreAgent(
           const reference = run.container.get(DynamicSubagentAgentConfigKey)?.compaction?.model;
           return reference !== undefined ? { reference } : below();
         }
-        if (input.model === undefined) return below();
-        return typeof input.model === "string"
+        if (model === undefined) return below();
+        return typeof model === "string"
           ? { reference: modelReference }
-          : { model: input.model, reference: modelReference };
+          : { model, reference: modelReference };
       },
     } satisfies HarnessLayer,
   ];
 
+  let activeStages = userHarness.activeStages;
+  for (const layer of [...preLayers, ...postLayers]) {
+    if (layer.definition !== undefined) activeStages |= stagesOf(layer.definition);
+  }
   const stack: HarnessStack = {
-    activeStages: userHarness.activeStages,
+    activeStages,
     layers: [
-      ...(!userHarness.naked && input.catalogLayer !== undefined ? [input.catalogLayer] : []),
-      ...(input.approval !== undefined && defaults?.approvalLayer !== undefined
-        ? [defaults.approvalLayer(input.approval)]
+      ...preLayers,
+      ...(approval !== undefined && defaults?.approvalLayer !== undefined
+        ? [defaults.approvalLayer(approval)]
         : []),
-      ...(input.preLayers ?? []),
       ...userHarness.layers,
       ...baseLayers,
-      ...(input.postLayers ?? []),
+      ...postLayers,
     ],
     naked: userHarness.naked,
   };
 
-  const limit = input.limits?.sessionUsage;
+  const limit = limits?.sessionUsage;
   const defaultSettings: KernelConfig["defaultSettings"] =
-    input.reasoning !== undefined ||
-    input.compaction?.threshold !== undefined ||
-    input.compaction?.model !== undefined
+    reasoning !== undefined ||
+    compaction?.threshold !== undefined ||
+    compaction?.model !== undefined
       ? {
-          ...(input.compaction?.model !== undefined && { compactionModel: input.compaction.model }),
-          ...(input.reasoning !== undefined && { reasoning: input.reasoning }),
-          ...(input.compaction?.threshold !== undefined && {
-            thresholdPercent: input.compaction.threshold,
+          ...(compaction?.model !== undefined && { compactionModel: compaction.model }),
+          ...(reasoning !== undefined && { reasoning }),
+          ...(compaction?.threshold !== undefined && {
+            thresholdPercent: compaction.threshold,
           }),
         }
       : undefined;
   return {
-    ...(input.name !== undefined && { actorName: input.name }),
+    ...(actorName !== undefined && { actorName }),
     agentIdentity: {
-      ...(input.model !== undefined && { defaultModelId: modelId }),
+      ...(model !== undefined && { defaultModelId: modelId }),
       id,
-      ...(input.name !== undefined && { name: input.name }),
-      ...(input.nodeId !== undefined && { nodeId: input.nodeId }),
+      ...(actorName !== undefined && { name: actorName }),
+      ...(nodeId !== undefined && { nodeId }),
     },
     cacheScope: id,
     ...(defaultSettings !== undefined && { defaultSettings }),
-    ...(input.eagerToolExecution === true && { eagerToolExecution: true }),
+    ...(eagerToolExecution === true && { eagerToolExecution: true }),
     harness: stack,
     modelReference,
-    resolveModel: input.resolveModel ?? (async (reference) => reference.id),
+    resolveModel: resolveModel ?? (async (reference) => reference.id),
     sessionUsageLimit: limit === false ? () => false : limit,
     tools: toolMap,
   };

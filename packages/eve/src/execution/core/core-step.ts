@@ -554,7 +554,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             await createKernel({
               ...activeKernelConfig,
               control: async (runtime, store) => {
-                for (const { callId, kind } of pending) {
+                for (const { callId, kind } of [...pending].reverse()) {
                   await input
                     .continuations!.find((d) => d.kind === kind)
                     ?.cancel(runtime, store, callId);

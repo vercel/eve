@@ -8,9 +8,7 @@ import {
 } from "#execution/model-port/call/errors.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import type { StepRuntime } from "#execution/core/step-session.js";
-import { isInvalidToolCall } from "#execution/tool-port/tool-call-input-errors.js";
 import { createRuntimeToolResultFromMessagePart } from "#harness/action-result-helpers.js";
-import { toJsonValue } from "#harness/call-facts.js";
 import { normalizeAssistantStepFinishReason } from "#harness/finish-reason.js";
 import { type HarnessModelMessage, resolveAssistantStepText } from "#harness/messages.js";
 import { settleCall } from "#harness/session-machine/calls.js";
@@ -18,7 +16,6 @@ import { settleRun } from "#harness/session-machine/runs.js";
 import type { TurnPosition } from "#harness/session-machine/view.js";
 import type { HarnessEmitFn } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
-import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { HarnessTool } from "#shared/harness-definition.js";
 import { extractToolResultCallIds } from "./response.js";
 import {
@@ -93,33 +90,18 @@ export async function emitStepActions(
     await emitFn(settleCall(createRuntimeToolResultFromMessagePart(part, part.toolName)));
   }
   if (state.runId === undefined) return;
-  const replyCall = (step.toolCalls ?? []).find(
-    (candidate) => candidate.toolName === REPLY_TOOL_NAME && !isInvalidToolCall(candidate),
-  );
-  const value = replyCall === undefined ? undefined : toJsonValue(replyCall.input);
   await emitFn(
-    settleRun(
-      {
-        finishReason: normalizeAssistantStepFinishReason(step.finishReason),
-        generationId: readGatewayGenerationId(step.providerMetadata),
-        outcome: "completed",
-        responseModelId: readResponseModelId(step),
-        runId: state.runId,
-        usage: runUsageOf({
-          costUsd: extractGatewayCostUsd(step.providerMetadata),
-          usage: step.usage,
-        }),
-      },
-      value === undefined
-        ? undefined
-        : {
-            kind: "result",
-            partId: `${state.runId}.result`,
-            phase: "reply",
-            runId: state.runId,
-            value,
-          },
-    ),
+    settleRun({
+      finishReason: normalizeAssistantStepFinishReason(step.finishReason),
+      generationId: readGatewayGenerationId(step.providerMetadata),
+      outcome: "completed",
+      responseModelId: readResponseModelId(step),
+      runId: state.runId,
+      usage: runUsageOf({
+        costUsd: extractGatewayCostUsd(step.providerMetadata),
+        usage: step.usage,
+      }),
+    }),
   );
 }
 
@@ -173,9 +155,6 @@ export function narrowRequestTools(
       typeof existing.description === "string" && existing.description !== tool.description
         ? { ...existing, description: tool.description }
         : existing;
-  }
-  if (available[REPLY_TOOL_NAME] !== undefined && out[REPLY_TOOL_NAME] === undefined) {
-    out[REPLY_TOOL_NAME] = available[REPLY_TOOL_NAME];
   }
   return out;
 }

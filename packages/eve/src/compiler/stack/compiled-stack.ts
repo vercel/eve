@@ -20,6 +20,7 @@ import type {
   SessionUsageLimit,
 } from "#shared/agent-definition.js";
 import { parseJsonValue } from "#shared/json.js";
+import { stagesOf } from "#shared/harness-definition.js";
 import type {
   AgentToolModelResolver,
   AgentToolResolvedModelSelection,
@@ -271,36 +272,41 @@ export function buildAgentStack(contents: AgentLayers): HarnessStack {
     ...(contents.agentApproval !== undefined && { agentApproval: contents.agentApproval }),
     ...(contents.channels !== undefined && { channels: contents.channels }),
   };
+  const layers: HarnessLayer[] = [
+    contents.layers?.parentModel ?? parentModelLayer,
+    harness.naked
+      ? (contents.layers?.standaloneCatalog ?? standaloneCatalogLayerFor(catalogOptions))
+      : (contents.layers?.catalog ?? catalogLayerFor({ ...catalogOptions, trackDynamicTools })),
+    ...harness.layers,
+    ...(!harness.naked
+      ? [
+          contents.layers?.builtins ??
+            builtinsLayerFor({ hasDynamicSubagents: files.dynamicSubagents.length > 0 }),
+        ]
+      : []),
+    approvalsLayer,
+    ...(!harness.naked ? [contents.layers?.workspace ?? workspaceLayer] : []),
+    contents.layers?.skills ?? skillsLayer,
+    ...[...contents.skills].reverse(),
+    connectionsLayer,
+    ...[...files.scheduleTools].reverse(),
+    ...[...contents.tools].reverse(),
+    ...[...files.memory].reverse(),
+    ...[...files.dynamicSubagents].reverse(),
+    contents.layers?.staticTools ?? staticToolsLayer,
+    ...[...contents.connections].reverse(),
+    ...[...contents.instructions].reverse(),
+    contents.layers?.instructions ?? instructionsLayer,
+    ...[...contents.model].reverse(),
+    ...[...files.hooks].reverse(),
+  ];
+  let activeStages = harness.activeStages;
+  for (const layer of layers) {
+    if (layer.definition !== undefined) activeStages |= stagesOf(layer.definition);
+  }
   return {
-    activeStages: harness.activeStages,
-    layers: [
-      contents.layers?.parentModel ?? parentModelLayer,
-      harness.naked
-        ? (contents.layers?.standaloneCatalog ?? standaloneCatalogLayerFor(catalogOptions))
-        : (contents.layers?.catalog ?? catalogLayerFor({ ...catalogOptions, trackDynamicTools })),
-      ...harness.layers,
-      ...(!harness.naked
-        ? [
-            contents.layers?.builtins ??
-              builtinsLayerFor({ hasDynamicSubagents: files.dynamicSubagents.length > 0 }),
-          ]
-        : []),
-      approvalsLayer,
-      ...(!harness.naked ? [contents.layers?.workspace ?? workspaceLayer] : []),
-      contents.layers?.skills ?? skillsLayer,
-      ...[...contents.skills].reverse(),
-      connectionsLayer,
-      ...[...files.scheduleTools].reverse(),
-      ...[...contents.tools].reverse(),
-      ...[...files.memory].reverse(),
-      ...[...files.dynamicSubagents].reverse(),
-      contents.layers?.staticTools ?? staticToolsLayer,
-      ...[...contents.connections].reverse(),
-      ...[...contents.instructions].reverse(),
-      contents.layers?.instructions ?? instructionsLayer,
-      ...[...contents.model].reverse(),
-      ...[...files.hooks].reverse(),
-    ],
+    activeStages,
+    layers,
     naked: harness.naked,
   };
 }
