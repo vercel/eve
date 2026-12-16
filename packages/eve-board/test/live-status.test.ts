@@ -7,11 +7,22 @@ import {
   drainMatches,
   liveTyping,
   type BoardChannelState,
+  type BoardEventContext,
 } from "../extension/lib/board-channel.ts";
 import { defineBoardWatchTool } from "../extension/lib/tools.ts";
 import { compiledChannel, fakeFrom, runTool, startBoard } from "./helpers.ts";
 
 const settings = () => ({ profile: "helper" });
+
+function eventContextFor(sessionId: string, state: BoardChannelState) {
+  const { session: _session, ...channel } = compiledChannel(
+    createBoardChannel(settings),
+  ).adapter.createAdapterContext({ session: { id: sessionId }, state }) as BoardEventContext & {
+    session?: unknown;
+  };
+  assert.equal("session" in channel, false);
+  return { channel, session: { id: sessionId } };
+}
 
 async function liveThread(t: TestContext, options: { typingStatus?: number } = {}) {
   const { as } = await startBoard();
@@ -35,10 +46,7 @@ async function liveThread(t: TestContext, options: { typingStatus?: number } = {
   };
   const root = (await as("alice", "/messages", { channel: "work", text: "hi" })).message;
   const state: BoardChannelState = { channel: "work", threadId: root.id };
-  const channel = compiledChannel(createBoardChannel(settings)).adapter.createAdapterContext({
-    session: { id: "s-1" },
-    state,
-  });
+  const channel = eventContextFor("s-1", state);
   let now = 1_000_000;
   t.mock.method(Date, "now", () => now);
   t.after(async () => await liveTyping.clear(channel));
@@ -83,10 +91,7 @@ async function liveThread(t: TestContext, options: { typingStatus?: number } = {
       }),
     settled: () => liveTyping.clear(channel),
     resumed: () => {
-      const slice = compiledChannel(createBoardChannel(settings)).adapter.createAdapterContext({
-        session: { id: "s-1" },
-        state: JSON.parse(JSON.stringify(state)) as BoardChannelState,
-      });
+      const slice = eventContextFor("s-1", JSON.parse(JSON.stringify(state)) as BoardChannelState);
       return {
         release: (callId: string) => liveTyping.callSettled(slice, callId),
         settled: () => liveTyping.clear(slice),
@@ -94,10 +99,7 @@ async function liveThread(t: TestContext, options: { typingStatus?: number } = {
       };
     },
     other: () => {
-      const slice = compiledChannel(createBoardChannel(settings)).adapter.createAdapterContext({
-        session: { id: "s-2" },
-        state: JSON.parse(JSON.stringify(state)) as BoardChannelState,
-      });
+      const slice = eventContextFor("s-2", JSON.parse(JSON.stringify(state)) as BoardChannelState);
       t.after(async () => await liveTyping.clear(slice));
       return {
         hold: (callId: string) => liveTyping.callStarted(slice, callId),
