@@ -70,6 +70,16 @@ async function liveThread(t: TestContext, options: { typingStatus?: number } = {
         text: capability.hidden === true ? undefined : capability.label,
       }),
     settled: () => liveTyping.clear(channel),
+    resumed: () => {
+      const slice = compiledChannel(createBoardChannel(settings)).adapter.createAdapterContext({
+        session: { id: "s-1" },
+        state: JSON.parse(JSON.stringify(state)) as BoardChannelState,
+      });
+      return {
+        release: (callId: string) => liveTyping.callSettled(slice.state, callId),
+        settled: () => liveTyping.clear(slice),
+      };
+    },
   };
 }
 
@@ -256,4 +266,50 @@ test("a match that delivers nothing shows no status", async () => {
   const { events } = await wakeEvents({ "public/": ["read", "post"] });
 
   assert.deepEqual(events, []);
+});
+
+test("a call that pauses across runtime slices stops its timer when the next slice settles it", async (t) => {
+  const thread = await liveThread(t);
+  const tick = intervals(t);
+  await thread.started();
+  thread.hold("c-1");
+  const next = thread.resumed();
+
+  next.release("c-1");
+  thread.advance(30_000);
+  await tick(30_000);
+
+  assert.equal(thread.sent.length, 1, "no renewal after the resumed slice settled the call");
+});
+
+test("a turn that ends in a different runtime slice than the one that started a call stops the timer", async (t) => {
+  const thread = await liveThread(t);
+  const tick = intervals(t);
+  await thread.started();
+  thread.hold("c-1");
+  const next = thread.resumed();
+
+  await next.settled();
+  const afterClear = thread.sent.length;
+  thread.advance(30_000);
+  await tick(30_000);
+
+  assert.equal(thread.sent.length, afterClear, "the clear stopped the timer started by the first slice");
+});
+
+test("a renewal timer stops by itself after ten minutes", async (t) => {
+  const thread = await liveThread(t);
+  const tick = intervals(t);
+  await thread.started();
+  thread.hold("c-1");
+
+  for (let seconds = 0; seconds < 600; seconds += 30) {
+    thread.advance(30_000);
+    await tick(30_000);
+  }
+  const atCap = thread.sent.length;
+  thread.advance(30_000);
+  await tick(30_000);
+
+  assert.equal(thread.sent.length, atCap, "no renewal past the ten minute cap");
 });

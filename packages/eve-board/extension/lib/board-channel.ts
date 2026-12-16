@@ -461,6 +461,7 @@ export function createBoardChannel(
 const TYPING_LEASE_SECONDS = 60;
 const TYPING_CLEAR_LEASE_SECONDS = 1;
 const TYPING_REFRESH_MS = 30_000;
+const TYPING_RENEWAL_MAX_MS = 10 * 60_000;
 const WAKE_TYPING_LEASE_SECONDS = 8;
 const TYPING_STATUS_MAX_LENGTH = 50;
 
@@ -468,8 +469,19 @@ interface LiveTyping {
   readonly live: LiveTurnStatus;
   text: string | undefined;
   sentAtMs: number | null;
-  readonly activeCalls: Set<string>;
-  renewal: ReturnType<typeof setInterval> | undefined;
+}
+
+interface TypingRenewal {
+  readonly timer: ReturnType<typeof setInterval>;
+  readonly calls: Set<string>;
+  readonly startedAtMs: number;
+  channel: BoardChannelContext;
+}
+
+const typingRenewals = new Map<string, TypingRenewal>();
+
+function renewalKey(state: BoardChannelState): string {
+  return JSON.stringify([state.board ?? null, state.channel, state.threadId]);
 }
 
 const typingByState = new WeakMap<BoardChannelState, LiveTyping>();
@@ -479,8 +491,6 @@ function liveTypingOf(state: BoardChannelState): LiveTyping {
   if (typing === undefined) {
     typing = {
       live: new LiveTurnStatus({ maxLength: TYPING_STATUS_MAX_LENGTH, now: () => Date.now() }),
-      activeCalls: new Set(),
-      renewal: undefined,
       sentAtMs: null,
       text: undefined,
     };
@@ -557,23 +567,34 @@ export const liveTyping = {
   },
 
   callStarted(channel: BoardChannelContext, callId: string): void {
-    const typing = liveTypingOf(channel.state);
-    typing.activeCalls.add(callId);
-    if (typing.renewal !== undefined) return;
-    typing.renewal = setInterval(() => void liveTyping.refresh(channel), TYPING_REFRESH_MS);
-    typing.renewal.unref?.();
+    const key = renewalKey(channel.state);
+    const held = typingRenewals.get(key);
+    if (held !== undefined) {
+      held.channel = channel;
+      held.calls.add(callId);
+      return;
+    }
+    const timer = setInterval(() => void renewTyping(key), TYPING_REFRESH_MS);
+    timer.unref?.();
+    typingRenewals.set(key, {
+      calls: new Set([callId]),
+      channel,
+      startedAtMs: Date.now(),
+      timer,
+    });
   },
 
   callSettled(state: BoardChannelState, callId: string): void {
-    const typing = liveTypingOf(state);
-    typing.activeCalls.delete(callId);
-    if (typing.activeCalls.size === 0) stopRenewal(typing);
+    const key = renewalKey(state);
+    const held = typingRenewals.get(key);
+    if (held === undefined) return;
+    held.calls.delete(callId);
+    if (held.calls.size === 0) stopRenewal(key);
   },
 
   async clear(channel: BoardChannelContext): Promise<void> {
     const typing = liveTypingOf(channel.state);
-    typing.activeCalls.clear();
-    stopRenewal(typing);
+    stopRenewal(renewalKey(channel.state));
     typing.live.reset();
     typing.text = undefined;
     typing.sentAtMs = null;
@@ -581,9 +602,21 @@ export const liveTyping = {
   },
 };
 
-function stopRenewal(typing: LiveTyping): void {
-  clearInterval(typing.renewal);
-  typing.renewal = undefined;
+function stopRenewal(key: string): void {
+  const held = typingRenewals.get(key);
+  if (held === undefined) return;
+  clearInterval(held.timer);
+  typingRenewals.delete(key);
+}
+
+async function renewTyping(key: string): Promise<void> {
+  const held = typingRenewals.get(key);
+  if (held === undefined) return;
+  const now = Date.now();
+  if (now - held.startedAtMs >= TYPING_RENEWAL_MAX_MS) return stopRenewal(key);
+  const typing = liveTypingOf(held.channel.state);
+  typing.sentAtMs = now;
+  await sendTyping(held.channel, typing.text, TYPING_LEASE_SECONDS);
 }
 
 function typingLapsing(typing: LiveTyping, now: number): boolean {
