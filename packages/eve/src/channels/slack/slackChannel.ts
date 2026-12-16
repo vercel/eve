@@ -19,6 +19,7 @@ import {
 } from "#channels/slack/transport.js";
 import { composeInteractionCards, composeSlackRenderers } from "#channels/slack/renderers.js";
 import { renderDefaultSlackTaskCard, withTaskCards } from "#channels/slack/task-card.js";
+import { stopStatusKeepalive } from "#channels/slack/thread-status.js";
 import { createSlackConversationKindReader } from "#channels/slack/privacy.js";
 import { createSlackUserResolver } from "#channels/slack/user-info.js";
 import { receiveOnSlack } from "#channels/slack/dispatch.js";
@@ -33,7 +34,7 @@ import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { maxBytesOf } from "#attachments/limited-read.js";
 import { slackConversationSpace } from "#channels/slack/space.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
-import { setChannelBuildMetadata } from "#channel/compiled-channel.js";
+import { isCompiledChannel, setChannelBuildMetadata } from "#channel/compiled-channel.js";
 import type {
   SlackAnswerContext,
   SlackAnswerResult,
@@ -265,6 +266,11 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     externalCredentials: credentials?.vercelConnect,
     manifest: manifest.build(channelName),
   }));
+  if (isCompiledChannel(channel)) {
+    channel.adapter.close = (state) => {
+      stopStatusKeepalive(state as SlackChannelState, { close: true });
+    };
+  }
   return channel;
 }
 
