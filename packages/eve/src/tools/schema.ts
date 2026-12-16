@@ -7,7 +7,7 @@ import type {
 } from "#compiled/@standard-schema/spec/index.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
-import { nodeBuiltin, nodeCwd } from "#shared/node-runtime.js";
+import { requireNodePackage } from "#shared/node-runtime.js";
 import { createCfworkerJsonSchemaValidator } from "#tools/json-schema-validator.js";
 import {
   emitJsonSchema,
@@ -135,21 +135,14 @@ const LEGACY_ZOD_ERROR =
 
 function loadLegacyZodAsSchema(): AiAsSchema {
   if (cachedAsSchema !== undefined) return cachedAsSchema;
-  const nodeModule = nodeBuiltin("node:module");
-  if (nodeModule === undefined) {
-    throw new Error(LEGACY_ZOD_ERROR);
-  }
-  let ai: { readonly asSchema: AiAsSchema };
+  let ai: { readonly asSchema: AiAsSchema } | undefined;
   try {
-    ai = nodeModule.createRequire(import.meta.url)("ai") as { readonly asSchema: AiAsSchema };
-  } catch {
-    try {
-      ai = nodeModule.createRequire(`${nodeCwd()}/package.json`)("ai") as {
-        readonly asSchema: AiAsSchema;
-      };
-    } catch (cause) {
-      throw new Error(LEGACY_ZOD_ERROR, { cause });
-    }
+    ai = requireNodePackage<{ readonly asSchema: AiAsSchema }>("ai", import.meta.url);
+  } catch (cause) {
+    throw new Error(LEGACY_ZOD_ERROR, { cause });
+  }
+  if (ai === undefined) {
+    throw new Error(LEGACY_ZOD_ERROR);
   }
   cachedAsSchema = ai.asSchema;
   return cachedAsSchema;
@@ -197,6 +190,15 @@ export function toModelSchema(
   const result = lowered as Schema;
   cache.set(source, result);
   return result;
+}
+
+export function resolveModelSchema(
+  schema: FlexibleSchema | undefined,
+  direction: SchemaDirection,
+): Schema | undefined {
+  const lowered = toModelSchema(schema, direction);
+  if (lowered === undefined || lowered === null) return undefined;
+  return typeof lowered === "function" ? lowered() : (lowered as Schema);
 }
 
 function toModelJsonSchema(source: StandardSchemaV1, direction: SchemaDirection): JsonObject {

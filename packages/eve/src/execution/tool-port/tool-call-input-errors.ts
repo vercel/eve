@@ -1,4 +1,6 @@
-import { AISDKError, JSONParseError, NoSuchToolError, type ToolSet, type TypedToolCall } from "ai";
+import type { ToolSet, TypedToolCall } from "ai";
+
+import { AISDKError, JSONParseError } from "#compiled/@ai-sdk/provider/index.js";
 
 import {
   createPresentedRuntimeActionRequestFromToolCall,
@@ -14,6 +16,15 @@ import { walkCauseChain } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 
 const MAX_REJECTION_MESSAGE_LENGTH = 500;
+const NO_SUCH_TOOL_ERROR_MARKER = Symbol.for("vercel.ai.error.AI_NoSuchToolError");
+
+export function isNoSuchToolError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    Reflect.get(error, NO_SUCH_TOOL_ERROR_MARKER) === true
+  );
+}
 
 export function isInvalidToolCall(toolCall: TypedToolCall<ToolSet>): boolean {
   return toolCall.invalid === true;
@@ -28,7 +39,7 @@ export function createInvalidToolCallInputError(
 
 export function createRejectedToolCallError(toolCall: TypedToolCall<ToolSet>): ToolCallError {
   const { error } = toolCall;
-  const message = NoSuchToolError.isInstance(error)
+  const message = isNoSuchToolError(error)
     ? `Unknown tool: ${toolCall.toolName}.`
     : rejectionReason(error);
   const rejected = new Error(message.slice(0, MAX_REJECTION_MESSAGE_LENGTH));

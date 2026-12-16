@@ -7,6 +7,7 @@ import {
   UNSPECIFIED_INPUT_SCHEMA,
   defineJsonSchema,
   isToolSchema,
+  resolveModelSchema,
   serializeInputSchema,
   serializeOutputSchema,
   toInputSchema,
@@ -483,6 +484,45 @@ describe("toModelSchema", () => {
     expect(output).not.toBe(first);
     expect(await asSchema(first).jsonSchema).toEqual(await asSchema(second).jsonSchema);
     expect(emitInput).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolves Standard, async, AI SDK, and lazy schemas for validation without asSchema", async () => {
+    const asyncStandard = {
+      "~standard": {
+        jsonSchema: { input: () => ({ type: "object" }), output: () => ({ type: "object" }) },
+        validate: async (value: unknown) =>
+          typeof (value as { readonly count?: unknown })?.count === "number"
+            ? { value }
+            : { issues: [{ message: "count must be a number", path: ["count"] }] },
+        vendor: "async-test",
+        version: 1 as const,
+      },
+    };
+    const lazySchema = () =>
+      jsonSchema(
+        { properties: { ok: { type: "boolean" } }, type: "object" },
+        {
+          validate: (value) =>
+            typeof (value as { readonly ok?: unknown })?.ok === "boolean"
+              ? { success: true, value }
+              : { error: new Error("ok must be a boolean"), success: false },
+        },
+      );
+
+    await expect(
+      resolveModelSchema(asyncStandard, "input")?.validate?.({ count: 3 }),
+    ).resolves.toEqual({ success: true, value: { count: 3 } });
+    await expect(
+      resolveModelSchema(asyncStandard, "input")?.validate?.({ count: "bad" }),
+    ).resolves.toMatchObject({ success: false });
+    expect(await resolveModelSchema(lazySchema, "input")?.validate?.({ ok: true })).toEqual({
+      success: true,
+      value: { ok: true },
+    });
+    expect(await resolveModelSchema(lazySchema, "input")?.validate?.({ ok: "no" })).toMatchObject({
+      success: false,
+    });
+    expect(resolveModelSchema(undefined, "input")).toBeUndefined();
   });
 });
 

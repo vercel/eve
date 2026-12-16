@@ -1,4 +1,4 @@
-import { gateway, type LanguageModel, type LanguageModelMiddleware, wrapLanguageModel } from "ai";
+import { type LanguageModel, type LanguageModelMiddleware, wrapLanguageModel } from "ai";
 
 import type { KernelConfig } from "#harness/types.js";
 import {
@@ -10,7 +10,7 @@ import {
 } from "#definitions/harness/stack.js";
 import type { RuntimeModel } from "#internal/runtime-model.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
-import { readEnv } from "#shared/node-runtime.js";
+import { readEnv, requireNodePackage } from "#shared/node-runtime.js";
 import { appendPackageUserAgent } from "#internal/user-agent.js";
 
 export function buildGatewayAttributionHeaders(
@@ -41,16 +41,44 @@ export function gatewayAgentTag(
   if (tag.length <= MAX_GATEWAY_TAG_LENGTH) return tag;
 }
 
+type DefaultGatewayProvider = {
+  readonly languageModel?: (modelId: string) => Exclude<LanguageModel, string>;
+};
+
+let cachedGatewayProvider: DefaultGatewayProvider | undefined;
+
+function loadDefaultGatewayProvider(): DefaultGatewayProvider | undefined {
+  if (cachedGatewayProvider !== undefined) return cachedGatewayProvider;
+  try {
+    cachedGatewayProvider = requireNodePackage<{ readonly gateway?: DefaultGatewayProvider }>(
+      "ai",
+      import.meta.url,
+    )?.gateway;
+  } catch {
+    return undefined;
+  }
+  return cachedGatewayProvider;
+}
+
+export function resolveDefaultLanguageModel(
+  modelId: string,
+): Exclude<LanguageModel, string> | undefined {
+  const provider =
+    (Reflect.get(globalThis, "AI_SDK_DEFAULT_PROVIDER") as DefaultGatewayProvider | undefined) ??
+    loadDefaultGatewayProvider();
+  return typeof provider?.languageModel === "function"
+    ? provider.languageModel(modelId)
+    : undefined;
+}
+
 export function withGatewayTraceContext(
   model: LanguageModel,
   profile: ModelProfile,
   createTraceContextHeaders?: () => Record<string, string> | undefined,
 ): LanguageModel {
   if (!profile.gateway || createTraceContextHeaders === undefined) return model;
-  const provider = globalThis.AI_SDK_DEFAULT_PROVIDER ?? gateway;
-  if (typeof model === "string" && typeof provider.languageModel !== "function") return model;
-  const gatewayModel = typeof model === "string" ? provider.languageModel(model) : model;
-  if (gatewayModel.provider.split(".")[0] !== "gateway") return model;
+  const gatewayModel = typeof model === "string" ? resolveDefaultLanguageModel(model) : model;
+  if (gatewayModel === undefined || gatewayModel.provider.split(".")[0] !== "gateway") return model;
   const middleware: LanguageModelMiddleware = {
     async transformParams({ params }) {
       const traceHeaders = createTraceContextHeaders();

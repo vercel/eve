@@ -27,6 +27,18 @@ export function nodeBuiltin<const Id extends keyof OptionalNodeBuiltins>(
     : (process.getBuiltinModule?.(id as string) as OptionalNodeBuiltins[Id] | undefined);
 }
 
+export function requireNodePackage<T>(name: string, callerUrl: string): T | undefined {
+  const nodeModule = nodeBuiltin("node:module");
+  if (nodeModule === undefined) return undefined;
+  try {
+    return nodeModule.createRequire(callerUrl)(name) as T;
+  } catch {
+    const cwd = nodeCwd();
+    if (cwd === undefined) return undefined;
+    return nodeModule.createRequire(`${cwd}/package.json`)(name) as T;
+  }
+}
+
 export function requireEveInternal<T>(subpath: string, callerUrl: string, feature: string): T {
   const nodeModule = nodeBuiltin("node:module");
   if (nodeModule === undefined) {

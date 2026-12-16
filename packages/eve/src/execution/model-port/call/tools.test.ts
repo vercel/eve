@@ -1,11 +1,12 @@
-import { jsonSchema } from "ai";
+import { InvalidToolInputError, jsonSchema, NoSuchToolError } from "ai";
 import { describe, expect, it } from "vitest";
 
 import { stepCatalogFromTable, type ToolEntry } from "#definitions/harness/stack.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
-import { prepareModelTools } from "./tools.js";
+import { prepareModelTools, repairDeferredToolCall } from "./tools.js";
 
 const profile: ModelProfile = {
   anthropicCache: undefined,
@@ -69,5 +70,68 @@ describe("prepareModelTools selected tools", () => {
     });
 
     expect(tools.primary?.description).toBe("Call-layer description.");
+  });
+});
+
+describe("repairDeferredToolCall", () => {
+  it("routes a NoSuchToolError for a deferred tool through the call tool", async () => {
+    const deferredTool: HarnessToolDefinition = {
+      deferred: true,
+      description: "Deferred lookup.",
+      inputSchema: jsonSchema({ type: "object" }),
+      name: "lookup",
+    };
+    const callTool = definition(CALL_TOOL_NAME, "Call a deferred tool.");
+    const entries = new Map<string, ToolEntry>([
+      [deferredTool.name, { definition: deferredTool }],
+      [callTool.name, { definition: callTool }],
+    ]);
+    const catalog: StepCatalog = {
+      ...stepCatalogFromTable({ connections: [], entries, skills: new Map() }, false),
+      deferred: new Map([[deferredTool.name, deferredTool]]),
+      describe: (tool: HarnessToolDefinition) => tool.description,
+    };
+    const repair = repairDeferredToolCall(catalog);
+    const tools = {
+      [CALL_TOOL_NAME]: { description: callTool.description, inputSchema: callTool.inputSchema },
+    };
+    const toolCall = {
+      input: JSON.stringify({ id: "42" }),
+      toolCallId: "call-1",
+      toolName: "lookup",
+      type: "tool-call" as const,
+    };
+
+    const repaired = await repair({
+      error: new NoSuchToolError({ toolName: "lookup" }),
+      inputSchema: async () => ({ type: "object" }),
+      instructions: undefined,
+      messages: [],
+      system: undefined,
+      toolCall,
+      tools,
+    });
+
+    expect(repaired).toEqual({
+      ...toolCall,
+      input: JSON.stringify({ name: "lookup", input: { id: "42" } }),
+      toolName: CALL_TOOL_NAME,
+    });
+
+    const ignored = await repair({
+      error: new InvalidToolInputError({
+        cause: new Error("bad input"),
+        toolInput: "{}",
+        toolName: "lookup",
+      }),
+      inputSchema: async () => ({ type: "object" }),
+      instructions: undefined,
+      messages: [],
+      system: undefined,
+      toolCall,
+      tools,
+    });
+
+    expect(ignored).toBeNull();
   });
 });

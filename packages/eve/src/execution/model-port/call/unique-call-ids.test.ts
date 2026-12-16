@@ -112,4 +112,16 @@ describe("withUniqueCallIds", () => {
       Reflect.deleteProperty(globalThis, "AI_SDK_DEFAULT_PROVIDER");
     }
   });
+
+  it("wraps bare Gateway ids without a configured default provider", () => {
+    const previous = Reflect.get(globalThis, "AI_SDK_DEFAULT_PROVIDER");
+    Reflect.deleteProperty(globalThis, "AI_SDK_DEFAULT_PROVIDER");
+    try {
+      const model = withUniqueCallIds("openai/gpt-5", ["call_0"]);
+      expect(typeof model).not.toBe("string");
+      expect(typeof model === "string" ? undefined : model.provider).toBe("gateway");
+    } finally {
+      if (previous !== undefined) Reflect.set(globalThis, "AI_SDK_DEFAULT_PROVIDER", previous);
+    }
+  });
 });
