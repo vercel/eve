@@ -6,6 +6,7 @@ import {
   resolvePackageRoot,
   resolvePackageSourceDirectoryPath,
 } from "#internal/application/package.js";
+import { isVercelBuildEnvironment } from "#shared/vercel-environment.js";
 
 export {
   EVE_INTERNAL_BUILD_OUTPUT_DIRECTORY_ENV,
@@ -26,10 +27,6 @@ export function resolveApplicationRoot(cwd: string = process.cwd()): string {
 
 function getWorkflowBuildCacheKey(appRoot: string): string {
   return createHash("sha256").update(appRoot).digest("hex").slice(0, 12);
-}
-
-function isVercelBuildEnvironment(): boolean {
-  return Boolean(process.env.VERCEL);
 }
 
 export function resolveWorkflowBuildDirectory(appRoot: string): string {

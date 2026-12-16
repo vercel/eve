@@ -5,6 +5,7 @@ import { build as buildNitro, copyPublicAssets, prepare, prerender } from "nitro
 import type { Nitro } from "nitro/types";
 
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import { isVercelBuildEnvironment } from "#shared/vercel-environment.js";
 import {
   createApplicationBuildWorkspace,
   removeApplicationBuildWorkspace,
@@ -93,7 +94,7 @@ async function writeOptionalApplicationBuildProfile(input: {
       createApplicationBuildProfile({
         deploymentId: input.deploymentId,
         output,
-        target: process.env.VERCEL ? "vercel" : "local",
+        target: isVercelBuildEnvironment() ? "vercel" : "local",
         timing,
       }),
     );
@@ -280,7 +281,7 @@ async function buildApplicationInWorkspace(
   const preparedHost = await measureBuildPhase(profiler, "host.prepare", () =>
     prepareProductionApplicationHost(workspace),
   );
-  const isVercelBuild = Boolean(process.env.VERCEL);
+  const isVercelBuild = isVercelBuildEnvironment();
 
   const servicePrefix = isVercelBuild
     ? await measureBuildPhase(profiler, "vercel.service-prefix.resolve", () =>

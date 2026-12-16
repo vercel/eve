@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import type { NextConfig } from "next";
 
 import { assertValidPublicAgentName } from "#internal/agent-name.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import { type AgentWorkspace, findEveProjectContext } from "#internal/project-context.js";
 import { writeMultiAgentSummary } from "#internal/vercel-agent-summary.js";
 import {
@@ -188,7 +189,7 @@ function resolveProductionDestination(input: {
   readonly destinationPrefix: string;
   readonly localServerOrigin?: string;
 } {
-  if (process.env.VERCEL) {
+  if (isVercelEnvironment()) {
     return {
       destinationPrefix: input.servicePrefix,
     };
@@ -439,7 +440,7 @@ export function withEve<TConfig extends object>(
       writeOutput: phase === NEXT_PHASE_PRODUCTION_BUILD,
     });
 
-    if (process.env.VERCEL) {
+    if (isVercelEnvironment()) {
       return nextConfig;
     }
 

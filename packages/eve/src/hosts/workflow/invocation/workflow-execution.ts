@@ -1,3 +1,4 @@
+import { isVercelRuntimeEnvironment } from "#shared/vercel-environment.js";
 import { interactionJson } from "#protocol/interaction-json.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import type { MessageContent } from "#shared/message-content.js";
@@ -431,7 +432,7 @@ function publicInvocationFailure(
 }
 
 function vercelDeploymentId(): string | undefined {
-  if (process.env.VERCEL !== "1") return undefined;
+  if (!isVercelRuntimeEnvironment()) return undefined;
   const deploymentId = process.env.VERCEL_DEPLOYMENT_ID?.trim();
   return deploymentId && deploymentId.length > 0 ? deploymentId : undefined;
 }

@@ -1,3 +1,4 @@
+import { isVercelBuildEnvironment } from "#shared/vercel-environment.js";
 import { prewarmAppSandboxes } from "#runtime/sandbox/prewarm.js";
 
 type PrewarmAppSandboxesInput = Parameters<typeof prewarmAppSandboxes>[0];
@@ -9,7 +10,7 @@ const MISSING_VERCEL_BUILD_OIDC_ERROR =
   "`vercel build`. Do not deploy the generated .vercel/output.";
 
 export async function runVercelBuildPrewarm(input: PrewarmAppSandboxesInput): Promise<boolean> {
-  if (!process.env.VERCEL?.trim()) {
+  if (!isVercelBuildEnvironment()) {
     return false;
   }
 
