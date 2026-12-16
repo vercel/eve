@@ -200,12 +200,13 @@ async function flushMount() {
 
 describe("the framework bindings", () => {
   it.each(Object.keys(bindings))(
-    "%s routes prepared sends and their stream to the named agent",
+    "%s routes prepared sends and their stream to the named agent with credentials",
     async (name) => {
       agent();
       let selected = "amber";
       const binding = bindings[name]!({
         agent: "support",
+        credentials: "include",
         prepareSend: (input) => ({ ...input, clientContext: { selected } }),
       });
       try {
@@ -219,6 +220,8 @@ describe("the framework bindings", () => {
           clientContext: { selected: "violet" },
         });
         expect(String(stream![0])).toMatch(/^\/eve\/support\/v1\/session\/session_1\/stream\?/);
+        expect(post![1]?.credentials).toBe("include");
+        expect(stream![1]?.credentials).toBe("include");
       } finally {
         binding.dispose();
       }
@@ -229,12 +232,18 @@ describe("the framework bindings", () => {
     it.each([undefined, false, true])("honors prewarm=%s before any send", async (prewarm) => {
       vi.useFakeTimers();
       agent();
-      const binding = bindings[name]!({ baseUrl: "https://eve.test", prewarm });
+      const binding = bindings[name]!({
+        baseUrl: "https://eve.test",
+        credentials: "include",
+        prewarm,
+      });
       try {
         await flushMount();
         expect(fetch).toHaveBeenCalledTimes(prewarm === true ? 2 : 0);
         if (prewarm) {
-          const [post] = vi.mocked(fetch).mock.calls;
+          const [post, stream] = vi.mocked(fetch).mock.calls;
+          expect(post![1]?.credentials).toBe("include");
+          expect(stream![1]?.credentials).toBe("include");
           expect(post![1]?.method).toBe("POST");
           expect(post![1]?.body).toBeUndefined();
         }

@@ -30,6 +30,7 @@ import { serializeOutputSchema } from "#shared/schema-emission.js";
 import { createClientUrl } from "#client/url.js";
 import type { Answer } from "#shared/input.js";
 import type {
+  ClientCredentialsPolicy,
   ClientSessionState,
   ClientRedirectPolicy,
   CreateSessionOptions,
@@ -63,6 +64,7 @@ interface FollowSessionOptions extends SessionStreamOptions {
  */
 export interface ClientSessionContext {
   readonly baseUrl: string;
+  readonly credentials?: ClientCredentialsPolicy;
   readonly redirect?: ClientRedirectPolicy;
   resolveHeaders(perRequest?: Readonly<Record<string, string>>): Promise<Headers>;
 }
@@ -225,6 +227,7 @@ export class ClientSession implements SessionHandle {
       openStreamBody({
         baseUrl: this.#context.baseUrl,
         path: createEveSessionStreamRoutePath(this.#state.sessionId),
+        credentials: this.#context.credentials,
         redirect: this.#context.redirect,
         resolveHeaders: () => this.#context.resolveHeaders(input.headers),
         retryPolicy: { ...DEFAULT_STREAM_RECONNECT_POLICY, maxAttempts: 1 },
@@ -401,6 +404,7 @@ export class ClientSession implements SessionHandle {
       baseUrl: this.#context.baseUrl,
       resolveHeaders: () => this.#context.resolveHeaders(input.resolveHeaders?.() ?? input.headers),
       path: createEveSessionStreamRoutePath(this.#state.sessionId),
+      credentials: this.#context.credentials,
       redirect: this.#context.redirect,
       signal: input.signal,
       startIndex: input.startIndex,
@@ -479,6 +483,7 @@ async function postCreateSession(
     body,
     headers,
     method: "POST",
+    credentials: context.credentials,
     redirect: context.redirect,
     signal: options.signal ?? null,
   });
@@ -529,6 +534,7 @@ async function postTurn(
       body: JSON.stringify(body),
       headers,
       method: "POST",
+      credentials: context.credentials,
       redirect: context.redirect,
       signal: input.signal ?? null,
     },

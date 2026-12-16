@@ -10,6 +10,7 @@ import { joinEveRoutePath } from "#shared/eve-route-path.js";
 import {
   addEveVercelServices,
   eveStateFsDeny,
+  normalizeHttpOrigin,
   readEveBaseUrlOrigin,
   resolveEveAgentDevServer,
   resolveEveAgents,
@@ -43,6 +44,12 @@ export interface EveNuxtModuleOptions {
    * (`node <path-to>/eve/bin/eve.js build`).
    */
   eveBuildCommand?: string;
+  /**
+   * HTTP(S) origin of a separately deployed eve agent. When set, `/eve/v1/**`
+   * routes to that agent and no local agent is built, spawned, or deployed.
+   * In dev, `EVE_BASE_URL` takes precedence.
+   */
+  remote?: string;
 }
 
 /** Opaque setup entry consumed by Nuxt. Register it in `modules`, rather than invoking it directly. */
@@ -62,7 +69,8 @@ interface NitroVercelConfigHost {
  * (configured via the `eve` config key). It auto-imports the `useEveAgent()`
  * composable and routes eve transport requests to the eve service: a shared
  * dev server spawned on demand in dev, a generated Vercel service on Vercel
- * deployments, and a configured origin/port in non-Vercel production. Requires
+ * deployments, and a configured origin/port in non-Vercel production. Set
+ * `remote` to route to a separately deployed agent instead. Requires
  * Nuxt >= 4.0.0. Configure via {@link EveNuxtModuleOptions}.
  */
 const eveNuxtModule: EveNuxtModule = defineNuxtModule<EveNuxtModuleOptions>({
@@ -78,6 +86,7 @@ const eveNuxtModule: EveNuxtModule = defineNuxtModule<EveNuxtModuleOptions>({
     const nuxtRoot = nuxt.options.rootDir;
     const devServerTimeoutMs = resolveDevServerTimeout(options.devServerTimeoutMs, EVE_NUXT_HOST);
     const eveProjectRoot = resolve(nuxtRoot, options.eveRoot ?? "");
+    const remote = options.remote?.trim();
 
     addImports({ name: "useEveAgent", from: "eve/vue" });
 
@@ -96,6 +105,22 @@ const eveNuxtModule: EveNuxtModule = defineNuxtModule<EveNuxtModuleOptions>({
 
     if (!nuxt.options.dev && process.env.VERCEL) {
       const nitro = (nuxt.options as typeof nuxt.options & { nitro: NitroVercelConfigHost }).nitro;
+      if (remote) {
+        const origin = normalizeHttpOrigin(remote, "eve.remote");
+        const config = nitro.vercel?.config;
+        nitro.vercel = {
+          ...nitro.vercel,
+          config: {
+            ...config,
+            routes: [
+              { src: `^${EVE_ROUTE_PREFIX}/(.*)$`, dest: `${origin}${EVE_ROUTE_PREFIX}/$1` },
+              ...(config?.routes ?? []),
+            ],
+          },
+        };
+        return;
+      }
+
       const config = await addEveVercelServices(async () => nitro.vercel?.config ?? {}, {
         agents: await resolveEveAgents(eveProjectRoot),
         eveBuildCommand: options.eveBuildCommand,
@@ -109,10 +134,17 @@ const eveNuxtModule: EveNuxtModule = defineNuxtModule<EveNuxtModuleOptions>({
     }
 
     nuxt.hook("modules:done", async () => {
-      const agents =
-        readEveBaseUrlOrigin() === undefined
+      const configuredOrigin = !remote || nuxt.options.dev ? readEveBaseUrlOrigin() : undefined;
+      const agents = remote
+        ? []
+        : configuredOrigin === undefined
           ? await resolveEveAgents(eveProjectRoot)
           : [{ appRoot: eveProjectRoot, publicRoutePrefix: "" }];
+      if (remote) {
+        const origin = configuredOrigin ?? normalizeHttpOrigin(remote, "eve.remote");
+        extendRouteRules(`${EVE_ROUTE_PREFIX}/**`, { proxy: `${origin}${EVE_ROUTE_PREFIX}/**` });
+      }
+
       const children: ChildProcess[] = [];
       await Promise.all(
         agents.map(async (agent, index) => {
@@ -139,12 +171,13 @@ const eveNuxtModule: EveNuxtModule = defineNuxtModule<EveNuxtModuleOptions>({
         }),
       );
       const detachHandlers: (() => void)[] = [];
-      if (nuxt.options.dev && agents.length > 0) {
+      const stampDevPeer = nuxt.options.dev && (Boolean(remote) || agents.length > 0);
+      if (stampDevPeer) {
         nuxt.hook("listen", (server) => {
           detachHandlers.push(attachDevelopmentProxyPeerHeader(server));
         });
       }
-      if (children.length > 0 || (nuxt.options.dev && agents.length > 0)) {
+      if (children.length > 0 || stampDevPeer) {
         nuxt.hook("close", () => {
           for (const detach of detachHandlers.splice(0)) {
             detach();
