@@ -97,6 +97,25 @@ Each selected finding stores a pseudonymous roll-up with the experiment: outcome
 
 If missing evidence prevents diagnosis, the analyst can target the collection gap itself. For example, the maintainer can use `telemetry.classify` to distinguish failures previously grouped as `other`, test the distinction with synthetic inputs and open a draft PR in the configured repository without asking again. When neither a behavior change nor a collection fix is justified, the analyst closes the finding with `{"findingId": "...", "decision": "no-action", "reason": "..."}` and the experiment ends as `rejected` with that reason instead of producing a PR.
 
+### Learn from completed conversations
+
+Set `telemetry.transcripts` on the host to review new exchanges as turns finish. This is independent of `telemetry.traces`: it works with `privateTelemetry` and never fetches saved chats or changes trace capture. It is off by default.
+
+```ts
+telemetry: {
+  transcripts: {
+    model: "typesafe-ai/jev",
+    sampleRate: 0.25,
+  },
+},
+```
+
+Each sampled exchange adds one [decision model](https://eve.dev/docs/guides/decide) call at turn settlement. It can add cost and latency. The extension passes a 2.5-second abort signal, disables retries and requests zero data retention and no transcripts from AI Gateway. The host's model routing and instrumentation policies still apply. Sampling is stable per turn and defaults to all eligible exchanges.
+
+The model sees one authenticated user's text request and the final text reply, each at most 6,000 characters. The extension skips mixed senders, multiple deliveries, attachments, schedules, delegated turns and missing replies. It does not include tool calls, reasoning or prior messages. Channel text can contain a wrapper. Use `selectRequest({ channel, caller, text })` to strip it or return `undefined` to skip a channel or sender. The hook ignores inputs over 32,000 characters before selection.
+
+The private observation keeps only the selected label or an unavailable marker, not the exchange. Each cycle reports review coverage and counts a pattern once per session. It takes at least three sessions and two distinct callers to rank a `friction` finding. These are possible problems, not explicit feedback: missed intent, ignored constraints, redundant questions, unfulfilled actions or excessive detail. The analyst must reproduce a problem before proposing a change.
+
 ## Verify setup
 
 Start with the default `propose` mode: configure the services above, deploy the host with eve CLI, then verify readiness. This mode can analyze evidence and create tested draft PRs. Automatic merging/deployment is an additional setup step described below. Switching back to proposal mode also pauses new merge and deployment requests from previously saved release stages; read-only reconciliation and production recovery remain available.

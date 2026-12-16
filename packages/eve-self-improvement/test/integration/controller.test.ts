@@ -1243,6 +1243,50 @@ test("a long no-action reason is accepted and stored truncated", async () => {
   );
 });
 
+test("recurring transcript patterns reach the analyst and report without counting as explicit feedback", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const turn = (index: number, transcript: string, principal = `PRIVATE-${index}`) => ({
+    ...observation(index, { kind: "turn", target: "agent", outcome: "completed", principal }),
+    transcript,
+  });
+  const { pseudonym } = await import("../../extension/lib/observe.js");
+  const values = [
+    turn(1, "ignored_constraint"),
+    turn(2, "ignored_constraint"),
+    turn(3, "ignored_constraint"),
+    { ...turn(1, "ignored_constraint"), turn: "retry" },
+    turn(4, "none"),
+    turn(5, "unavailable"),
+    ...[6, 7, 8].map((i) => turn(i, "excessive_detail", "PRIVATE-one")),
+    { ...turn(9, "ignored_constraint"), session: pseudonym(c, ctx.session.id) },
+    turn(10, "PRIVATE injected label"),
+  ];
+  observationWindow = { complete: true, values };
+  try {
+    c.telemetry.transcripts = { model: "fixture/reviewer", sampleRate: 1 };
+    const action = await prepare(ctx);
+    assert.equal(action.action, "analyze");
+    const payload = JSON.parse(action.payload!);
+    const { finding, transcripts } = payload.experiment;
+    assert.equal(finding.target, "transcript:ignored_constraint");
+    assert.equal(finding.metric, "friction");
+    assert.deepEqual([finding.count, finding.samples, finding.principals], [3, 7, 3]);
+    assert.deepEqual(transcripts.patterns, [finding]);
+    assert.deepEqual(
+      [transcripts.completed, transcripts.reviewed, transcripts.unavailable],
+      [10, 8, 2],
+    );
+    assert.deepEqual(payload.overview.feedback, {});
+    assert.ok(!action.payload!.includes("PRIVATE"));
+    assert.ok(!action.payload!.includes("excessive_detail"));
+    assert.deepEqual((await finish(action.lease)).transcripts, transcripts);
+  } finally {
+    c.telemetry.transcripts = undefined;
+  }
+});
+
 test("trace insights add findings and travel with the experiment when trace reading is on", async (t) => {
   reset(experiment());
   active.experiment = null;

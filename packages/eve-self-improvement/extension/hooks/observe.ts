@@ -2,8 +2,10 @@ import { defineHook } from "eve/hooks";
 import { call, turn } from "eve/events";
 import { isScheduleAuth } from "eve/schedules";
 import extension from "../extension.js";
+import { reviewExchange } from "../lib/transcripts.js";
 import { classifyCall, errorIdentity } from "../lib/classify.js";
 import {
+  awaitWithSignal,
   ensurePseudonymKey,
   feedbackScope,
   fingerprint,
@@ -248,6 +250,27 @@ export default defineHook({
         });
       } catch {
         warnTelemetry();
+      }
+      const review = extension.config.telemetry.transcripts;
+      if (
+        sample &&
+        review &&
+        event.data.outcome === "completed" &&
+        !ctx.session.schedule &&
+        Number.parseInt(sample.turn.slice(0, 8), 16) / 2 ** 32 < review.sampleRate
+      ) {
+        try {
+          const signal = AbortSignal.any([ctx.occurrence.abortSignal, AbortSignal.timeout(2500)]);
+          signal.throwIfAborted();
+          const result = await awaitWithSignal(
+            reviewExchange(review, ctx.view, event.data.turnId, ctx.session.auth, signal),
+            signal,
+          );
+          if (result.aborted) sample.transcript = "unavailable";
+          else if (result.value) sample.transcript = result.value;
+        } catch {
+          sample.transcript = "unavailable";
+        }
       }
       await flushObservations(ctx, event.data.turnId, sample);
     },

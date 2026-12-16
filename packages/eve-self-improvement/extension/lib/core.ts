@@ -18,6 +18,7 @@ export type {
   ToolCallClassification,
   ToolCallFacts,
   TraceInsights,
+  TranscriptInsights,
   Verdict,
   Window,
 } from "./types.js";

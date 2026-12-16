@@ -12,8 +12,10 @@ import {
   telemetryGaps,
   uncategorizedFailures,
   withObservedPrincipals,
+  withoutRoots,
 } from "./analyze.js";
 import { readAgentRuns } from "./agent-runs.js";
+import { transcriptInsights } from "./transcripts.js";
 import { readTraces, traceFindings } from "./traces.js";
 import { allPassed } from "./gates.js";
 import { createHostedRunner } from "./hosted.js";
@@ -69,7 +71,7 @@ const reviewDecision = z.object({
 const hostFinding = z.object({
   id: z.string().min(1).max(128),
   target: z.string().min(1).max(128),
-  metric: z.enum(["correction", "failure", "latency", "redundancy"]),
+  metric: z.enum(["correction", "friction", "failure", "latency", "redundancy"]),
   count: z.number().int().positive(),
   samples: z.number().int().nonnegative(),
   principals: z.number().int().nonnegative(),
@@ -153,6 +155,7 @@ function reportFor(
         }
       : undefined,
   };
+  if (experiment?.transcripts) report.transcripts = experiment.transcripts;
   if (experiment?.window) report.window = experiment.window;
   return report;
 }
@@ -352,6 +355,10 @@ export async function prepare(
       }
     }
     let extraFindings: Finding[] = traces ? traceFindings(traces) : [];
+    const transcripts = c.telemetry.transcripts
+      ? transcriptInsights(withoutRoots(evidence.observations, excludedRoots))
+      : undefined;
+    if (transcripts) extraFindings.push(...transcripts.patterns);
     let signalCount = 0;
     let signalsCheck: Check | undefined;
     if (c.signals) {
@@ -407,9 +414,7 @@ export async function prepare(
         {
           name: "Agent Runs metadata",
           status: evidence.complete ? "passed" : "unavailable",
-          reason:
-            evidence.reasons.join("; ") ||
-            "Complete fixed-window metadata query; no transcripts fetched",
+          reason: evidence.reasons.join("; ") || "Complete fixed-window metadata query",
         },
         {
           name: "UX/turn evidence",
@@ -420,14 +425,18 @@ export async function prepare(
       if (tracesCheck) reportChecks.push(tracesCheck);
       if (signalsCheck) reportChecks.push(signalsCheck);
       const report = reportFor(null, status, reportChecks, findings, runId);
+      if (transcripts) report.transcripts = transcripts;
       report.usage = summarizeUsage(evidence);
       report.window = evidence.window;
       await db.put(analysisId, report);
       await db.release(active.lease);
       return { action: "done", report };
     }
-    const findingEvidence = describeFinding(evidence, selected, baseline, excludedRoots);
-    selected = withObservedPrincipals(selected, findingEvidence);
+    const findingEvidence =
+      selected.metric === "friction"
+        ? undefined
+        : describeFinding(evidence, selected, baseline, excludedRoots);
+    if (findingEvidence) selected = withObservedPrincipals(selected, findingEvidence);
     active.experiment = {
       id: digest([selected.id, base]).slice(0, 24),
       createdAt: Date.now(),
@@ -437,7 +446,8 @@ export async function prepare(
       window: evidence.window,
       base,
       finding: selected,
-      evidence: findingEvidence,
+      ...(findingEvidence && { evidence: findingEvidence }),
+      ...(transcripts && { transcripts }),
       ...(traces && { traces }),
       context: {
         source: {

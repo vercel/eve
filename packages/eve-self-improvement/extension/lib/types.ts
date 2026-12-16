@@ -1,3 +1,4 @@
+import type { TranscriptLabel } from "./transcripts.js";
 import type { SandboxSession } from "eve/sandbox";
 import type { AgentReasoningDefinition, AgentStaticModelDefinition } from "eve";
 import type { ToolContext } from "eve/tools";
@@ -52,6 +53,7 @@ export interface Observation {
   outcome?: string;
   durationMs?: number;
   fingerprint?: string;
+  transcript?: TranscriptLabel;
   feedback?: "correction" | "success" | "failure";
   confidence?: number;
   revision?: string;
@@ -218,7 +220,15 @@ export interface Evidence {
   observationsComplete: boolean;
 }
 /** A capability or UX signal that can justify an improvement. */
-export type Metric = "correction" | "failure" | "latency" | "redundancy";
+export type Metric = "correction" | "failure" | "latency" | "redundancy" | "friction";
+/** Counts of reviewed exchanges and recurring quality patterns, never the source text. */
+export interface TranscriptInsights {
+  completed: number;
+  reviewed: number;
+  unavailable: number;
+  sessions: number;
+  patterns: Finding[];
+}
 /** An aggregate issue with its supporting sample and principal counts. */
 export interface Finding {
   id: string;
@@ -355,6 +365,7 @@ export interface Experiment {
   finding: Finding;
   evidence?: FindingEvidence;
   traces?: TraceInsights;
+  transcripts?: TranscriptInsights;
   context?: AnalysisContext;
   hypothesis?: Hypothesis;
   attempts: number;
@@ -402,6 +413,7 @@ export interface Report {
     | "interrupted";
   checks: Check[];
   findings: Finding[];
+  transcripts?: TranscriptInsights;
   experiment?: Pick<
     Experiment,
     "id" | "status" | "reason" | "hypothesis" | "candidate" | "release"
@@ -520,6 +532,21 @@ export interface SelfImprovementOptions {
      * and outputs are discarded as each trace is read and are never stored. Off unless set.
      */
     traces?: { maxRuns?: number; concurrency?: number };
+    /**
+     * Review completed text exchanges with an eve decision model at turn settlement. Off unless
+     * set. Sends the request and final reply to the model and retains only a fixed label.
+     * `sampleRate` is the fraction of eligible turns to review (default 1).
+     */
+    transcripts?: {
+      model: string;
+      sampleRate?: number;
+      /** Strip channel wrappers or skip the review by returning undefined. Runs locally before model I/O. */
+      selectRequest?: (input: {
+        channel: string;
+        caller: NonNullable<AccessRequest["auth"]["current"]>;
+        text: string;
+      }) => string | undefined;
+    };
   };
 
   /** Reports through the host bot/connector with a stable idempotency ID and confirmed receipt. */
