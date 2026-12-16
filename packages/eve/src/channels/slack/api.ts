@@ -560,14 +560,16 @@ export function buildSlackBinding(input: {
     return currentThreadTs !== "" && channelId === input.channelId && threadTs === currentThreadTs;
   }
 
-  function recordThreadPost(response: SlackApiResponse): void {
-    if (
-      response.ok &&
-      isObject(response.message) &&
-      response.message.thread_ts === currentThreadTs
-    ) {
-      input.onPosted?.();
-    }
+  function recordThreadPost(
+    operation: "chat.postMessage" | "files.completeUploadExternal",
+    response: SlackApiResponse,
+  ): void {
+    if (!response.ok) return;
+    const posted =
+      operation === "files.completeUploadExternal"
+        ? Array.isArray(response.files) && response.files.length > 0
+        : isObject(response.message) && response.message.thread_ts === currentThreadTs;
+    if (posted) input.onPosted?.();
   }
 
   const request: SlackHandle["request"] = async (operation, body) => {
@@ -581,7 +583,7 @@ export function buildSlackBinding(input: {
     }
     if (await input.threadRootGone?.()) return MISSING_THREAD;
     const response = await send(operation, body);
-    recordThreadPost(response);
+    recordThreadPost(operation, response);
     return response;
   };
 
@@ -606,7 +608,7 @@ export function buildSlackBinding(input: {
       initialComment: options?.initialComment,
       threadTs: slackThreadTsParam(threadTs),
     });
-    if (bound) recordThreadPost(result.raw);
+    if (bound) recordThreadPost("files.completeUploadExternal", result.raw);
     return result;
   }
 
@@ -840,7 +842,7 @@ export function buildSlackBinding(input: {
         }),
       );
       const id = response.id;
-      if (currentThreadTs) recordThreadPost(response.raw);
+      if (currentThreadTs) recordThreadPost("chat.postMessage", response.raw);
       if (hasSessionThread()) threadHasReplies = true;
       handleMessageTs(id);
 

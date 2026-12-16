@@ -1542,12 +1542,17 @@ describe("slackChannel message status and guidance", () => {
     ]);
   });
 
-  it("does not post a failure notice to a deleted thread or block posts elsewhere", async () => {
-    fetchMock.mockImplementation(async (url) =>
+  function deleteThreadRoot() {
+    const respond = fetchMock.getMockImplementation() as typeof fetch;
+    fetchMock.mockImplementation(async (url: string | URL | Request, init?: RequestInit) =>
       String(url).endsWith("chat.getPermalink")
         ? Response.json({ ok: false, error: "message_not_found" })
-        : Response.json({ ok: true, ts: "2.0" }),
+        : respond(url, init),
     );
+  }
+
+  it("does not post a failure notice to a deleted thread or block posts elsewhere", async () => {
+    deleteThreadRoot();
     const { channel, event } = slackRenderingHarness(
       slackChannel({ credentials: { botToken: "xoxb-test" } }),
       { channelId: "C01", threadTs: "1.0" },
@@ -1565,25 +1570,14 @@ describe("slackChannel message status and guidance", () => {
     expect(slackCalls("chat.getPermalink")).toEqual([{ channel: "C01", message_ts: "1.0" }]);
   });
 
-  it("does not share files to a missing root after an upload with no thread receipt", async () => {
-    let deleted = false;
+  it("does not share files to a missing root after an upload to another thread", async () => {
     const { channel } = slackRenderingHarness(
-      slackChannel({
-        credentials: { botToken: "xoxb-test" },
-        api: {
-          async fetch(url, init) {
-            if (deleted && String(url).endsWith("chat.getPermalink")) {
-              return Response.json({ ok: false, error: "message_not_found" });
-            }
-            return globalThis.fetch(url, init);
-          },
-        },
-      }),
+      slackChannel({ credentials: { botToken: "xoxb-test" } }),
       { channelId: "C01", threadTs: "1.0" },
     );
     const files = [{ filename: "notes.txt", data: Buffer.from("Notes") }];
-    await channel.slack.uploadFiles(files);
-    deleted = true;
+    await channel.slack.uploadFiles(files, { threadTs: "2.0" });
+    deleteThreadRoot();
     await channel.slack.request("files.completeUploadExternal", {
       channel_id: "C01",
       thread_ts: "1.0",
@@ -1592,8 +1586,46 @@ describe("slackChannel message status and guidance", () => {
     await channel.thread.post({ text: "Updated notes", files });
 
     expect(slackCalls("files.getUploadURLExternal")).toHaveLength(1);
-    expect(slackCalls("files.completeUploadExternal")).toHaveLength(1);
+    expect(slackCalls("files.completeUploadExternal")).toEqual([
+      expect.objectContaining({ thread_ts: "2.0" }),
+    ]);
   });
+
+  it.each(["thread.post", "files.completeUploadExternal"])(
+    "keeps the final reply threaded when the root is deleted after a file shared via %s",
+    async (method) => {
+      const { channel, event } = slackRenderingHarness(
+        slackChannel({ credentials: { botToken: "xoxb-test" } }),
+        { channelId: "C01", threadTs: "1.0" },
+      );
+      if (method === "thread.post") {
+        await channel.thread.post({
+          text: "Notes",
+          files: [{ filename: "notes.txt", data: Buffer.from("Notes") }],
+        });
+      } else {
+        await channel.slack.request(method, {
+          channel_id: "C01",
+          thread_ts: "1.0",
+          files: [{ id: "F01" }],
+        });
+      }
+      deleteThreadRoot();
+      await event({
+        type: "content.completed",
+        data: { kind: "text", phase: "reply", value: "Done.", runId: "r1", partId: "p1" },
+        scope: { runId: "r1", turnId: "t1" },
+      });
+
+      expect(slackCalls("files.completeUploadExternal")).toEqual([
+        expect.objectContaining({ channel_id: "C01", thread_ts: "1.0" }),
+      ]);
+      expect(slackCalls("chat.postMessage")).toEqual([
+        expect.objectContaining({ markdown_text: "Done.", thread_ts: "1.0" }),
+      ]);
+      expect(slackCalls("chat.getPermalink")).toHaveLength(1);
+    },
+  );
 
   it("prefetches chat.getPermalink on the first text delta and reuses it for that run's final reply", async () => {
     const background: Promise<unknown>[] = [];
