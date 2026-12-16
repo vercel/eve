@@ -17,26 +17,19 @@ import {
   showNextPrompt,
   showRequest,
   type BoardChannelState,
-  type BoardEventContext,
 } from "../extension/lib/board-channel.ts";
 import { createBoardClient } from "../extension/lib/client.ts";
 import { ensureInteractionSchemas, parseInteractionCard } from "../extension/lib/hitl.ts";
-import { startBoard } from "./helpers.ts";
+import { compiledChannel, startBoard } from "./helpers.ts";
 
 const settings = () => ({ profile: "helper" });
 const client = () => createBoardClient(settings());
 
 const contextOf = (state: BoardChannelState) =>
-  (
-    createBoardChannel(settings) as unknown as {
-      adapter: {
-        createAdapterContext(base: {
-          state: BoardChannelState;
-          session: unknown;
-        }): BoardEventContext;
-      };
-    }
-  ).adapter.createAdapterContext({ session: { id: "s-1" }, state });
+  compiledChannel(createBoardChannel(settings)).adapter.createAdapterContext({
+    session: { id: "s-1" },
+    state,
+  });
 
 async function thread(as: (p: string, path: string, body?: unknown) => Promise<any>, name: string) {
   const root = (await as("alice", "/messages", { channel: name, text: "Deploy." })).message;

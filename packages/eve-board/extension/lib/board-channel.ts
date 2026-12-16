@@ -139,7 +139,6 @@ export interface BoardThreadHandle {
   post(channel: string, input: BoardPostOptions): Promise<BoardMessage>;
   edit(messageId: string, text: string): Promise<void>;
   read(messageId: string): Promise<BoardMessage>;
-  /** The handle of the board actor with this ID, or `undefined` when the board doesn't list it. */
   handleOf(actor: string): Promise<string | undefined>;
   typing(status?: string, opts?: { readonly lease?: number }): Promise<void>;
 }
@@ -720,7 +719,6 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
     options?: {
       readonly selfSchedule?: boolean;
       readonly task?: BoardClaim;
-      /** A person's reply, whose text can answer a pending question or approval. */
       readonly reply?: boolean;
     },
   ) => {
@@ -869,8 +867,6 @@ async function respondToPrompt(
     else await source.respond([{ interactionId, text: text ?? "" }], options);
     return "delivered";
   } catch (error) {
-    // `respond` never starts a session, so a prompt whose session ended or was stranded by an
-    // eve upgrade cannot be answered; the click is reported instead of retried.
     if (!SessionStrandedError.is(error) && !SessionNotActiveError.is(error)) throw error;
     log.warn("board prompt answered after its session ended", { error });
     return "inactive";
@@ -985,10 +981,6 @@ const SIGN_IN_UNDELIVERED_NEXT =
   "I couldn't send the sign-in link privately. Continue in a direct message with this agent.";
 const STALE_PROMPT_NOTICE = "That prompt is no longer open. Send a new message to start again.";
 
-/**
- * The challenge (link, code, instructions) belongs only on the `private` card. A card in a shared
- * thread names the provider and says where the link went, or what to do when it went nowhere.
- */
 function signInCard(
   signIn: SignIn,
   where:
@@ -1024,13 +1016,6 @@ function signInCard(
   };
 }
 
-/**
- * Posts a card with its typed block. A prompt that can't be shown in full as a card goes as plain
- * text, in chunks, so no one approves from a cut-off prompt. So does a prompt on a board that
- * hasn't registered the schemas (it refuses the card with `schema_not_found`), so the agent never
- * waits on a prompt nobody saw. Returns the card's message ID, or `undefined` for the plain text,
- * which isn't edited later.
- */
 async function postCard(
   send: (text: string) => Promise<BoardMessage>,
   card: InteractionCard,
@@ -1051,7 +1036,6 @@ async function postCard(
   }
 }
 
-/** Posts a request's card. Returns `false` when the board took only plain text, which no click can answer. */
 export async function showCard(channel: BoardEventContext, request: Interaction): Promise<boolean> {
   const noSync = channel.state.noSync === true;
   const id = await postCard((text) => channel.board.reply({ noSync, text }), cardOf(request));
@@ -1059,12 +1043,6 @@ export async function showCard(channel: BoardEventContext, request: Interaction)
   return id !== undefined;
 }
 
-/**
- * Shows a request as a card. A prompt a click can't answer (the board has no schemas, or the card
- * can't show it in full) is answered by a typed reply, and a typed reply answers the first open
- * request. So when any request of the batch is such a prompt, only the first is shown and
- * `showNextPrompt` shows the next once it settles. Otherwise every request is shown.
- */
 export async function showRequest(
   channel: BoardEventContext,
   request: Interaction,
@@ -1077,7 +1055,6 @@ export async function showRequest(
   }
 }
 
-/** While a plain-text prompt is the one a typed reply answers, shows the next open request after it settles. */
 export async function showNextPrompt(
   _line: unknown,
   { channel, view }: { readonly channel: BoardEventContext; readonly view: SessionView },
@@ -1119,7 +1096,6 @@ export async function settleCard(
     const message = await channel.board.read(id);
     const card = parseInteractionCard(message.text);
     if (card === undefined) return;
-    // A Board-only answer must not be copied into a card that synced platforms can read.
     const redacted = !message.noSync && channel.state.noSync === true;
     const answer = redacted ? undefined : settlement.answer;
     const label = card.options?.find((option) => option.id === answer?.optionId)?.label;
@@ -1140,11 +1116,6 @@ export async function settleCard(
   });
 }
 
-/**
- * Sign-in links never go into a shared thread or to Slack. The link goes to the person's private
- * channel; the thread gets the same card without it. A thread that is already that private channel
- * carries the link itself.
- */
 export function boardSignIns(
   channel: BoardEventContext,
   privateChannelFor: BoardChannelConfig["privateChannelFor"],
@@ -1166,7 +1137,6 @@ export function boardSignIns(
       }),
     );
   return {
-    // A completion is a card too, so a board without the schema gets its plain-text form.
     post: async (text) => {
       const card = parseInteractionCard(text);
       return card === undefined

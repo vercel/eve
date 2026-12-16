@@ -5,7 +5,7 @@ import { local } from "@vercel/board/backend-local";
 import type { ChannelFrom, ChannelSendOptions } from "eve/channels";
 
 import type {
-  BoardChannelContext,
+  BoardEventContext,
   BoardChannelState,
   BoardReceiveTarget,
 } from "../extension/lib/board-channel.ts";
@@ -358,7 +358,7 @@ export interface CompiledMultiBoardChannel {
     ctx: { from: ChannelFrom<BoardChannelState> },
   ): Promise<unknown>;
   readonly adapter: {
-    createAdapterContext(base: { state: BoardChannelState; session: unknown }): BoardChannelContext;
+    createAdapterContext(base: { state: BoardChannelState; session: unknown }): BoardEventContext;
     fetchFile(
       url: string,
       context?: { readonly state: Readonly<Record<string, unknown>> },
@@ -433,7 +433,6 @@ export interface Delivery {
   readonly address: string;
   readonly message: unknown;
   readonly options: ChannelSendOptions<BoardChannelState>;
-  /** `respond` for an answer to a pending request, `send` for a message. */
   readonly via: "respond" | "send";
 }
 
