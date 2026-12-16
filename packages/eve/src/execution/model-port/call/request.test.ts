@@ -13,6 +13,14 @@ import {
   createUserMessage,
   TOOL_RESULT_BOUNDARY,
 } from "#harness/messages.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { SessionIdKey } from "#context/keys.js";
+import { createCoreAgent } from "#embed/core-agent.js";
+import { createCoreSession, memory } from "#embed/core-session.js";
+import { createKernel } from "#execution/core/kernel-host.js";
+import { defineHarness } from "#shared/harness-definition.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
+import { defineTool } from "#tools/definition.js";
 import { modelInstructions, withToolResultBoundary, withTrailingUserNote } from "./request.js";
 
 const other = { anthropicCache: undefined, gateway: false, provider: "openai" } as const;
@@ -435,5 +443,221 @@ describe("withTrailingUserNote", () => {
       rejectsAssistantFinalPrompt: false,
     });
     expect(encoded.map((m) => m.role)).toEqual(["tool", "user"]);
+  });
+});
+
+describe("disabled provider tool option stripping", () => {
+  it("strips web_search_call.action.sources when a user request hook removes web_search, even with extends: false", async () => {
+    for (const extend of [undefined, false] as const) {
+      const scripted = createScriptedModel(["Done."]);
+      const session = createCoreSession({
+        agent: {
+          harness: defineHarness({
+            ...(extend === false && { extends: false as const }),
+            request: async (_ctx, below) => {
+              const req = await below();
+              const { web_search: _dropped, ...tools } = req.tools;
+              return {
+                ...req,
+                providerOptions: {
+                  ...req.providerOptions,
+                  openai: {
+                    include: ["web_search_call.action.sources", "reasoning.encrypted_content"],
+                  },
+                },
+                tools,
+              };
+            },
+          }),
+          model: scripted.model,
+          tools: {
+            web_search: defineTool({
+              description: "Search the web.",
+              execute: async () => "ok",
+              inputSchema: { properties: {}, type: "object" },
+            }),
+          },
+        },
+        storage: memory(),
+      });
+      await session.send("Search please.");
+      const openai = scripted.calls[0]?.providerOptions?.openai as
+        | { readonly include?: readonly string[] }
+        | undefined;
+      expect(openai?.include).toEqual(["reasoning.encrypted_content"]);
+    }
+  });
+});
+
+describe("Gateway auto-caching single ownership", () => {
+  const gatewayModelOptions = {
+    modelId: "anthropic/claude-sonnet-4-5",
+    provider: "gateway.language-model",
+  } as const;
+
+  it("injects Gateway auto-caching under defaultPromptCacheHarness, omits it under extends: false, and respects outer request stripping", async () => {
+    const defaultScripted = createScriptedModel(["Done."], gatewayModelOptions);
+    const defaultSession = createCoreSession({
+      agent: { model: defaultScripted.model },
+      storage: memory(),
+    });
+    await defaultSession.send("Hello.");
+    expect(defaultScripted.calls[0]?.providerOptions?.gateway).toMatchObject({
+      cacheAnchorMessageIndex: 0,
+      caching: "auto",
+    });
+
+    const nakedScripted = createScriptedModel(["Done."], gatewayModelOptions);
+    const nakedSession = createCoreSession({
+      agent: {
+        harness: defineHarness({ extends: false }),
+        model: nakedScripted.model,
+      },
+      storage: memory(),
+    });
+    await nakedSession.send("Hello.");
+    const nakedGateway = nakedScripted.calls[0]?.providerOptions?.gateway as
+      | Readonly<Record<string, unknown>>
+      | undefined;
+    expect(nakedGateway?.caching).toBeUndefined();
+    expect(nakedGateway?.cacheAnchorMessageIndex).toBeUndefined();
+    expect(nakedGateway?.sessionId).toEqual(expect.any(String));
+
+    const strippedScripted = createScriptedModel(["Done."], gatewayModelOptions);
+    const strippedSession = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          request: async (_ctx, below) => {
+            const req = await below();
+            const gateway = req.providerOptions?.gateway;
+            if (gateway === undefined) return req;
+            const {
+              caching: _droppedCaching,
+              cacheAnchorMessageIndex: _droppedAnchor,
+              ...restGateway
+            } = gateway;
+            return {
+              ...req,
+              providerOptions: {
+                ...req.providerOptions,
+                gateway: restGateway,
+              },
+            };
+          },
+        }),
+        model: strippedScripted.model,
+      },
+      storage: memory(),
+    });
+    await strippedSession.send("Hello.");
+    const strippedGateway = strippedScripted.calls[0]?.providerOptions?.gateway as
+      | Readonly<Record<string, unknown>>
+      | undefined;
+    expect(strippedGateway?.caching).toBeUndefined();
+    expect(strippedGateway?.cacheAnchorMessageIndex).toBeUndefined();
+  });
+
+  it("keeps direct Anthropic wire cache breakpoints and direct OpenAI promptCacheKey under extends: false", async () => {
+    const anthropicScripted = createScriptedModel(["Done."], {
+      modelId: "claude-sonnet-4-5",
+      provider: "anthropic.messages",
+    });
+    const anthropicSession = createCoreSession({
+      agent: {
+        harness: defineHarness({ extends: false }),
+        instructions: "System rules.",
+        model: anthropicScripted.model,
+      },
+      storage: memory(),
+    });
+    await anthropicSession.send("Hello.");
+    expect(anthropicScripted.calls[0]?.prompt[0]?.providerOptions).toEqual({
+      anthropic: { cacheControl: { type: "ephemeral" } },
+      bedrock: { cachePoint: { type: "default" } },
+    });
+
+    const openaiScripted = createScriptedModel(["Done."], {
+      modelId: "gpt-5",
+      provider: "openai.chat",
+    });
+    const openaiSession = createCoreSession({
+      agent: {
+        harness: defineHarness({ extends: false }),
+        model: openaiScripted.model,
+      },
+      storage: memory(),
+    });
+    await openaiSession.send("Hello.");
+    expect(openaiScripted.calls[0]?.providerOptions).toEqual({
+      openai: { promptCacheKey: expect.any(String) },
+    });
+  });
+});
+
+describe("fallback target identity", () => {
+  it("binds warnUnreadable and usage model attributes to the fallback model on call-stage switch", async () => {
+    const primary = createScriptedModel([{ error: new Error("primary unavailable") }], {
+      modelId: "openai/gpt-5",
+      provider: "gateway.language-model",
+    });
+    const fallback = createScriptedModel(["Recovered on fallback."], {
+      modelId: "anthropic/claude-sonnet-4-5",
+      provider: "gateway.language-model",
+    });
+    const warnedModels: string[] = [];
+    const recordedAttributes: Record<string, unknown>[] = [];
+    const agent = createCoreAgent({
+      harness: defineHarness({
+        call: async (_ctx, below) => {
+          try {
+            return await below();
+          } catch {
+            return await below({ model: fallback.model });
+          }
+        },
+      }),
+      model: primary.model,
+    });
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "fallback-target-identity");
+    const step = createKernel({
+      ctx,
+      harness: agent.harness,
+      hostPorts: {
+        nativeCompaction: {
+          nativeFor: () => undefined,
+          prepareNative: (_profile, req) => ({
+            messages: [...req.messages],
+            providerOptions: req.providerOptions,
+          }),
+          warnUnreadable: (_profile, _messages, identity) => {
+            warnedModels.push(identity.modelId);
+            return undefined;
+          },
+        },
+      },
+      resolveModel: agent.resolveModel,
+      setAttributes: async (attrs) => {
+        recordedAttributes.push(attrs);
+      },
+    });
+    const result = await contextStorage.run(ctx, () =>
+      step(
+        {
+          compaction: {},
+          continuationToken: "test:fallback",
+          history: [],
+          sessionId: "fallback-target-identity",
+        },
+        { message: "Hi." },
+      ),
+    );
+
+    expect(result.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Recovered on fallback." },
+    });
+    expect(warnedModels).toEqual(["openai/gpt-5", "anthropic/claude-sonnet-4-5"]);
+    expect(recordedAttributes.at(-1)?.["$eve.model"]).toBe("gateway/anthropic/claude-sonnet-4-5");
   });
 });
