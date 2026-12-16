@@ -34,10 +34,33 @@ export function withTrailer(body: string, trailer: string): string {
   return `${trimmed}${extendsTrailers ? "\n" : "\n\n"}${trailer}`;
 }
 
+const API_FIELD_FLAGS = new Set(["-f", "--raw-field", "-F", "--field"]);
+const COMMENT_PATH = /^\/?repos\/\S+\/(?:comments|reviews|replies)(?:\/|\?|$)/u;
+
 export function isAttributable(argv: readonly string[]): boolean {
-  return (
-    argv[0] === "gh-signed-commit" || (argv[0] === "gh" && argv[1] === "pr" && argv[2] === "create")
-  );
+  return argv[0] === "gh-signed-commit" || bodyCommand(argv) || commentApiCall(argv);
+}
+
+function bodyCommand(argv: readonly string[]): boolean {
+  if (argv[0] !== "gh") return false;
+  if (argv[1] === "pr") return ["create", "comment", "review"].includes(argv[2] ?? "");
+  return argv[1] === "issue" && argv[2] === "comment";
+}
+
+function commentApiCall(argv: readonly string[]): boolean {
+  if (argv[0] !== "gh" || argv[1] !== "api") return false;
+  return argv.slice(2).some((value) => COMMENT_PATH.test(value)) && apiBodyField(argv) !== null;
+}
+
+function apiBodyField(argv: readonly string[]): { index: number; inline: boolean } | null {
+  for (let index = argv.length - 1; index >= 2; index -= 1) {
+    const [flag, inline] = splitInline(argv[index]!);
+    if (!API_FIELD_FLAGS.has(flag)) continue;
+    const field = inline ?? argv[index + 1];
+    if (field?.startsWith("body="))
+      return { index: inline === undefined ? index + 1 : index, inline: inline !== undefined };
+  }
+  return null;
 }
 
 export async function attributeCommand(
@@ -54,7 +77,9 @@ export async function attributeCommand(
     else result[index + 1] = withTrailer(result[index + 1] ?? "", trailer);
     return result;
   }
-  if (argv[0] !== "gh" || argv[1] !== "pr" || argv[2] !== "create") return result;
+  if (commentApiCall(argv))
+    return attributeApiBody(result, trailer, sandbox, workingDirectory, bodyFile);
+  if (!bodyCommand(argv)) return result;
   for (let index = result.length - 1; index >= 3; index -= 1) {
     const value = result[index]!;
     const [flag, inline] = splitInline(value);
@@ -76,6 +101,36 @@ export async function attributeCommand(
     }
   }
   return result;
+}
+
+async function attributeApiBody(
+  argv: string[],
+  trailer: string,
+  sandbox: Pick<SandboxSession, "readTextFile" | "writeTextFile">,
+  workingDirectory: string,
+  bodyFile: string,
+): Promise<string[] | { readonly missingBodyFile: string }> {
+  const found = apiBodyField(argv)!;
+  const original = argv[found.index]!;
+  const [flag, inline] = found.inline ? splitInline(original) : [undefined, original];
+  const value = inline!.slice("body=".length);
+  const typed =
+    flag === undefined
+      ? ["-F", "--field"].includes(argv[found.index - 1]!)
+      : ["-F", "--field"].includes(flag);
+  let field: string;
+  if (typed && value.startsWith("@")) {
+    const path = value.slice(1);
+    if (!path || path === "-") return argv;
+    const content = await sandbox.readTextFile({ path: posix.resolve(workingDirectory, path) });
+    if (content === null) return { missingBodyFile: path };
+    await sandbox.writeTextFile({ content: withTrailer(content, trailer), path: bodyFile });
+    field = `body=@${bodyFile}`;
+  } else {
+    field = `body=${withTrailer(value, trailer)}`;
+  }
+  argv[found.index] = flag === undefined ? field : `${flag}=${field}`;
+  return argv;
 }
 
 function splitInline(value: string): [string, string | undefined] {

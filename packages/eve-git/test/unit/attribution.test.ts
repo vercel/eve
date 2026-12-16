@@ -105,9 +105,68 @@ test("adds the trailer to pull request bodies without touching the model's file"
   ]);
 });
 
+test("adds the trailer to comments and reviews the agent posts", async () => {
+  assert.deepEqual(await attribute(["gh", "pr", "comment", "1", "--body", "Fixed."]), [
+    "gh",
+    "pr",
+    "comment",
+    "1",
+    "--body",
+    `Fixed.\n\n${TRAILER}`,
+  ]);
+  assert.deepEqual(await attribute(["gh", "issue", "comment", "1", "-b", "Done."]), [
+    "gh",
+    "issue",
+    "comment",
+    "1",
+    "-b",
+    `Done.\n\n${TRAILER}`,
+  ]);
+  assert.deepEqual(await attribute(["gh", "pr", "review", "1", "--comment", "-b", "Looks off."]), [
+    "gh",
+    "pr",
+    "review",
+    "1",
+    "--comment",
+    "-b",
+    `Looks off.\n\n${TRAILER}`,
+  ]);
+});
+
+test("adds the trailer to a body field sent to a comment endpoint with gh api", async () => {
+  const replies = "repos/o/r/pulls/532/comments/9/replies";
+  assert.deepEqual(await attribute(["gh", "api", replies, "-f", "body=Fixed."]), [
+    "gh",
+    "api",
+    replies,
+    "-f",
+    `body=Fixed.\n\n${TRAILER}`,
+  ]);
+  assert.deepEqual(await attribute(["gh", "api", `/${replies}`, "--raw-field=body=Fixed."]), [
+    "gh",
+    "api",
+    `/${replies}`,
+    `--raw-field=body=Fixed.\n\n${TRAILER}`,
+  ]);
+  const sandbox = files({ "/workspace/repo/reply.md": "Fixed.\n" });
+  assert.deepEqual(
+    await attribute(["gh", "api", "repos/o/r/issues/1/comments", "-F", "body=@reply.md"], sandbox),
+    ["gh", "api", "repos/o/r/issues/1/comments", "-F", "body=@/tmp/body.md"],
+  );
+  assert.equal(sandbox.store.get("/tmp/body.md"), `Fixed.\n\n${TRAILER}`);
+  assert.equal(sandbox.store.get("/workspace/repo/reply.md"), "Fixed.\n");
+  assert.deepEqual(
+    await attribute(["gh", "api", "repos/o/r/issues/1/comments", "-f", "body=@reply.md"]),
+    ["gh", "api", "repos/o/r/issues/1/comments", "-f", `body=@reply.md\n\n${TRAILER}`],
+  );
+});
+
 test("leaves other commands unchanged", async () => {
   for (const argv of [
-    ["gh", "pr", "comment", "1", "--body", "hi"],
+    ["gh", "api", "repos/o/r/pulls/1/comments"],
+    ["gh", "api", "repos/o/r/pulls/1", "-f", "body=Why."],
+    ["gh", "api", "repos/o/r/issues/1/comments", "-f", "title=x"],
+    ["gh", "pr", "review", "1", "--approve"],
     ["gh", "pr", "create", "--fill"],
     ["gh", "pr", "create", "--template", "bug.md"],
     ["git", "push", "origin", "HEAD"],

@@ -44,8 +44,8 @@ export type GitHubAttribution = (
 interface GitHubConfigBase {
   /**
    * Resolves who the current turn publishes for. When it returns a person,
-   * `gh-signed-commit` messages and `gh pr create` bodies end with their
-   * `Co-authored-by` trailer. Return `null` to publish without one. It
+   * `gh-signed-commit` messages, pull request bodies, and the comments and
+   * reviews it posts end with their `Co-authored-by` trailer. Return `null` to publish without one. It
    * receives the `gh` tool's context, so `ctx.getToken` can resolve the
    * requester's linked accounts.
    */
@@ -290,7 +290,7 @@ export async function executeGitHubShell(
     : argv;
   if (!Array.isArray(commandArgv)) {
     throw new GitHubCommandInputError(
-      `Pull request body file ${JSON.stringify(commandArgv.missingBodyFile)} not found.`,
+      `Body file ${JSON.stringify(commandArgv.missingBodyFile)} not found.`,
     );
   }
   const wroteBodyFile =
