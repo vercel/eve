@@ -100,21 +100,12 @@ export const createContentfulEntryWithAssets = async (
       ...current,
       [recoveryId]: structuredClone(value),
     }));
-  const reads = new Map<string, Promise<Uint8Array>>();
-  const readOnce: ReadAssetFile | undefined =
-    readFile &&
-    ((path) => {
-      const read = reads.get(path) ?? readFile(path);
-      reads.set(path, read);
-      return read;
-    });
   if (!plan) {
     plan = await prepareContentfulAssetCreation(
       parsed,
       recoveryId,
       signal,
-      localeContext,
-      readOnce
+      localeContext
     );
     save(plan);
   }
@@ -122,7 +113,7 @@ export const createContentfulEntryWithAssets = async (
     structuredClone(plan),
     save,
     signal,
-    readOnce,
+    readFile,
     localeContext
   );
 };

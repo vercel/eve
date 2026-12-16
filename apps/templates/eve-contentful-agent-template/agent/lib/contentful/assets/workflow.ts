@@ -1,9 +1,11 @@
 /* Asset processing shared by entry creation and field updates; no eve state dependency. */
+import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 
 import { z } from "zod";
 
+import type { JsonObject } from "../../json";
 import { isObject, isString } from "../../values";
 import { ContentfulApiError, callApi } from "../api";
 import { isLive, readString } from "../content";
@@ -13,10 +15,8 @@ import type {
 } from "../input-schemas";
 import type { LocaleContext } from "../locale";
 import { contentLocale } from "../locale";
-import { APP_HOST, CONTENTFUL_ID, QUERY_SPACES, spacePath } from "../model";
+import { APP_HOST, QUERY_SPACES, spacePath } from "../model";
 import type { RawEntry } from "../types";
-import type { AssetFileIdentity } from "./files";
-import { readContentfulUpload } from "./upload-api";
 import { assetFileSource, ensureAssetUpload } from "./uploads";
 import type { AssetUploadState } from "./uploads";
 
@@ -59,41 +59,29 @@ export interface ContentfulAssetPlan {
   input: Pick<ContentfulCreateInput, "space" | "assets">;
 }
 
-const fileBoundIdSuffix = (identity: AssetFileIdentity) =>
-  `-${identity.sha256.slice(0, 12)}`;
+const reservedAssetId = (recoveryId: string, index: number) =>
+  `contentful-${createHash("sha256")
+    .update(JSON.stringify(["asset", recoveryId, index]))
+    .digest("hex")
+    .slice(0, 32)}`;
 
 /**
- * Reserves deterministic asset IDs before any external write.
+ * Reserves deterministic, slot-independent asset IDs before any external write.
  *
  * @param input - Validated operation input containing optional asset declarations.
- * @param recoveryId - Stable operation ID used as the prefix for each reserved asset.
- * @param files - Fingerprints of staged attachments read for this operation, keyed by asset index.
+ * @param recoveryId - Stable operation ID hashed with each slot index so earlier assets do not reveal later IDs.
  * @returns Asset checkpoints in declaration order, initially unattempted with no confirmed version.
- * @remarks A fingerprinted attachment's ID ends with its SHA-256 prefix, so any asset found at that
- * ID was created from the same bytes even when its Upload link came from an attempt whose state was lost.
  */
 export const reserveAssets = (
   input: ContentfulAssetPlan["input"],
-  recoveryId: string,
-  files: ReadonlyMap<number, AssetFileIdentity> = new Map()
+  recoveryId: string
 ): ContentfulAssetPlan["assets"] =>
-  (input.assets ?? []).map(({ key }, index) => {
-    const identity = files.get(index);
-    return {
-      id: `${recoveryId}-asset-${index}${identity ? fileBoundIdSuffix(identity) : ""}`,
-      key,
-      stage: "notAttempted",
-      ...(identity && {
-        upload: {
-          ...identity,
-          expiresAt: null,
-          id: null,
-          status: "notAttempted",
-        },
-      }),
-      version: null,
-    };
-  });
+  (input.assets ?? []).map(({ key }, index) => ({
+    id: reservedAssetId(recoveryId, index),
+    key,
+    stage: "notAttempted",
+    version: null,
+  }));
 
 /**
  * Reads a reserved resource while distinguishing unconfirmed creation from later deletion.
@@ -154,12 +142,11 @@ const processedAssetUrl = (
   return parsed.success ? parsed.data : null;
 };
 
-const verifyCreationAsset = (
+const verifyCreationAssetMetadata = (
   raw: RawEntry,
   expected: z.infer<typeof newContentfulAssetSchema>,
-  upload?: AssetUploadState,
   localeContext?: LocaleContext
-) => {
+): JsonObject => {
   const file = raw.fields?.file?.[contentLocale(localeContext)];
   if (
     !(
@@ -176,15 +163,44 @@ const verifyCreationAsset = (
       `Asset ${raw.sys.id} no longer matches the requested file metadata.`
     );
   }
+  return file;
+};
+
+const verifyCreationAssetSource = (
+  raw: RawEntry,
+  file: JsonObject,
+  expected: z.infer<typeof newContentfulAssetSchema>,
+  upload?: AssetUploadState
+) => {
+  if ("url" in file && file.url !== undefined) {
+    throw new Error(
+      `Asset ${raw.sys.id} has an unexpected file URL before processing.`
+    );
+  }
+  if ("sourcePath" in expected && upload?.status !== "uploaded") {
+    throw new Error(
+      `${raw.sys.id} already exists without a confirmed upload from this operation. Inspect it in Contentful before recovery; no unverified asset will be blindly published.`
+    );
+  }
+  const source = assetFileSource(expected, upload);
+  const actual =
+    "sourceUrl" in expected
+      ? { upload: "upload" in file ? file.upload : null }
+      : { uploadFrom: "uploadFrom" in file ? file.uploadFrom : null };
+  if (!isDeepStrictEqual(actual, source)) {
+    throw new Error(`Asset ${raw.sys.id} no longer matches the file source.`);
+  }
+};
+
+const verifyCreationAsset = (
+  raw: RawEntry,
+  expected: z.infer<typeof newContentfulAssetSchema>,
+  upload?: AssetUploadState,
+  localeContext?: LocaleContext
+) => {
+  const file = verifyCreationAssetMetadata(raw, expected, localeContext);
   if (!processedAssetUrl(raw, localeContext)) {
-    const source = assetFileSource(expected, upload);
-    const actual =
-      "sourceUrl" in expected
-        ? { upload: "upload" in file ? file.upload : null }
-        : { uploadFrom: "uploadFrom" in file ? file.uploadFrom : null };
-    if (!isDeepStrictEqual(actual, source)) {
-      throw new Error(`Asset ${raw.sys.id} no longer matches the file source.`);
-    }
+    verifyCreationAssetSource(raw, file, expected, upload);
   }
 };
 
@@ -251,13 +267,18 @@ const verifyExistingCreatedAsset = (
   raw: Partial<RawEntry>,
   id: string,
   processed: boolean
-): { stage: "created" | "processed" | "published"; version: number } => {
+) => {
   const { sys, version } = creationVersion(raw, id);
-  if (!isLive(sys) && version === (processed ? 2 : 1)) {
-    return { stage: processed ? "processed" : "created", version };
+  if (!isLive(sys) && !processed && version === 1) {
+    return { stage: "created" as const, version: 1 };
   }
   if (isLive(sys) && processed && version === 3 && sys.publishedVersion === 2) {
-    return { stage: "published", version };
+    return { stage: "published" as const, version: 3 };
+  }
+  if (!isLive(sys) && processed) {
+    throw new Error(
+      `${id} was already processed before creation was confirmed, so its file source cannot be verified. Inspect it in Contentful before recovery; no unverified asset will be blindly published.`
+    );
   }
   if (isLive(sys)) {
     throw new Error(`${id} has an unexpected publication state.`);
@@ -267,66 +288,21 @@ const verifyExistingCreatedAsset = (
   );
 };
 
-const uploadLinkSchema = z
-  .object({
-    sys: z
-      .object({
-        id: z.string().regex(CONTENTFUL_ID),
-        linkType: z.literal("Upload"),
-        type: z.literal("Link"),
-      })
-      .strict(),
-  })
-  .strict();
-
-const adoptFileBoundUpload = async (
+const adoptCreatedAsset = (
   plan: ContentfulAssetPlan,
   index: number,
   raw: RawEntry,
-  signal?: AbortSignal,
-  localeContext?: LocaleContext
-) => {
-  const { id, upload } = plan.assets[index];
-  if (!(upload && id.endsWith(fileBoundIdSuffix(upload)))) {
-    return;
-  }
-  const file = raw.fields?.file?.[contentLocale(localeContext)];
-  const link = uploadLinkSchema.safeParse(
-    isObject(file) && "uploadFrom" in file ? file.uploadFrom : null
-  );
-  if (!link.success || link.data.sys.id === upload.id) {
-    return;
-  }
-  Object.assign(
-    upload,
-    await readContentfulUpload(
-      QUERY_SPACES[plan.input.space],
-      link.data.sys.id,
-      signal
-    ),
-    { status: "uploaded" }
-  );
-};
-
-const adoptCreatedAsset = async (
-  plan: ContentfulAssetPlan,
-  index: number,
-  raw: RawEntry,
-  signal?: AbortSignal,
   localeContext?: LocaleContext
 ) => {
   const asset = plan.assets[index];
+  const spec = (plan.input.assets ?? [])[index];
   const processed = processedAssetUrl(raw, localeContext) !== null;
+  const file = verifyCreationAssetMetadata(raw, spec, localeContext);
+  const verified = verifyExistingCreatedAsset(raw, asset.id, processed);
   if (!processed) {
-    await adoptFileBoundUpload(plan, index, raw, signal, localeContext);
+    verifyCreationAssetSource(raw, file, spec, asset.upload);
   }
-  verifyCreationAsset(
-    raw,
-    (plan.input.assets ?? [])[index],
-    asset.upload,
-    localeContext
-  );
-  Object.assign(asset, verifyExistingCreatedAsset(raw, asset.id, processed));
+  Object.assign(asset, verified);
 };
 
 /**
@@ -369,7 +345,7 @@ const refreshCreationAsset = async (
     return;
   }
   if (asset.version === null) {
-    await adoptCreatedAsset(plan, index, raw, signal, localeContext);
+    adoptCreatedAsset(plan, index, raw, localeContext);
     return;
   }
   verifyCreationAsset(
@@ -492,6 +468,13 @@ const createAndPublishAsset = async (
   const asset = plan.assets[index];
   const spec = (plan.input.assets ?? [])[index];
   const path = creationResourcePath(plan, asset, "assets");
+  if (asset.version === null && asset.upload?.status === "notAttempted") {
+    const existing = await readCreationResource(path, asset, signal);
+    if (existing) {
+      adoptCreatedAsset(plan, index, existing, localeContext);
+      record();
+    }
+  }
   if (asset.version === null) {
     await ensureAssetUpload(plan, index, files, record, signal);
     signal?.throwIfAborted();
@@ -525,11 +508,10 @@ const createAndPublishAsset = async (
       if (!(error instanceof ContentfulApiError && error.status === 409)) {
         throw error;
       }
-      await adoptCreatedAsset(
+      adoptCreatedAsset(
         plan,
         index,
         await callApi<RawEntry>(path, {}, signal),
-        signal,
         localeContext
       );
     }

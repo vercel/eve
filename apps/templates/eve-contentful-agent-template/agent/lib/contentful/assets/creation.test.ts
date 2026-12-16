@@ -164,13 +164,15 @@ const stagedFileContext = (
     files: { [fileAsset.sourcePath]: bytes, ...others },
   });
   const sandbox: Pick<SandboxSession, "run" | "readFile"> = {
-    readFile: async ({ path }) =>
-      new ReadableStream<Uint8Array>({
-        async start(controller) {
-          controller.enqueue(await bash.fs.readFileBuffer(path));
-          controller.close();
-        },
-      }),
+    readFile: ({ path }) =>
+      Promise.resolve(
+        new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(await bash.fs.readFileBuffer(path));
+            controller.close();
+          },
+        })
+      ),
     run: ({ command }) => bash.exec(command),
   };
   const context = toolContext();
@@ -650,7 +652,7 @@ describe("creating entries with binary attachments", () => {
     ]);
   });
 
-  it("reserves staged-file asset IDs within Contentful's 64-character limit up to the asset cap", async () => {
+  it("reserves unpredictable, slot-independent asset IDs within Contentful's 64-character limit up to the asset cap", async () => {
     const f = cma();
     const assets = Array.from({ length: MAX_NEW_ASSETS }, (_, index) => ({
       ...fileAsset,
@@ -679,12 +681,15 @@ describe("creating entries with binary attachments", () => {
       stagedFileContext("call-1", png, files)
     );
     expect(result).toMatchObject({ complete: true, error: null });
+    const recoveryId = "recoveryId" in result ? result.recoveryId : "";
     const ids = f
       .writes()
       .filter(isAssetCreate)
       .map(({ id }) => id ?? "");
     expect(ids).toHaveLength(MAX_NEW_ASSETS);
-    expect(Math.max(...ids.map((id) => id.length))).toBe(64);
+    expect(new Set(ids).size).toBe(MAX_NEW_ASSETS);
+    expect(Math.max(...ids.map((id) => id.length))).toBeLessThanOrEqual(64);
+    expect(ids.every((id) => !id.includes(recoveryId))).toBe(true);
     expect(
       contentfulCreateInputSchema.safeParse({
         ...input,
@@ -1387,12 +1392,14 @@ describe("asset-backed creation recovery", () => {
   });
   it("keeps successful assets and reports the unattempted parent after a later asset fails", async () => {
     const f = cma();
-    f.failWhen(
-      (request) =>
-        request.action === "process" &&
-        request.id?.endsWith("asset-1") === true,
-      422
-    );
+    let processAttempts = 0;
+    f.failWhen((request) => {
+      if (request.action !== "process") {
+        return false;
+      }
+      processAttempts += 1;
+      return processAttempts === 2;
+    }, 422);
     const result = await create({
       ...input,
       assets: [...input.assets, { ...input.assets[0], key: "second" }],
@@ -1821,7 +1828,6 @@ describe("asset-backed creation recovery", () => {
       "created",
       1,
     ],
-    ["the asset was processed", isAssetPublish, "created", 1],
     ["the asset was published", isEntryCreate, "created", 0],
     ["the entry was created", isEntryPublish, "existing", 0],
     ["the operation completed", () => false, "existing", 0],
@@ -1831,7 +1837,7 @@ describe("asset-backed creation recovery", () => {
       const f = cma();
       f.failWhen(crashAt, new Error("Process killed"), 1);
       await createTool.execute(input, { ...toolContext(), callId: "call-1" });
-      const assetId = [...f.assets.keys()][0];
+      const [assetId] = f.assets.keys();
 
       testState.reset();
       f.fetch.mockClear();
@@ -1850,6 +1856,105 @@ describe("asset-backed creation recovery", () => {
       expect(f.writes().filter(isAssetPublish)).toHaveLength(assetPublishes);
     }
   );
+
+  it.each([
+    ["URL", input, (callId: string) => ({ ...toolContext(), callId })],
+    ["staged-file", fileInput, (callId: string) => stagedFileContext(callId)],
+  ] as const)(
+    "stops without publishing a colliding processed version-2 %s asset with matching display metadata",
+    async (_source, value, context) => {
+      const f = cma();
+      const preSeed = (id: string) => {
+        f.assets.set(id, {
+          fields: {
+            file: {
+              "en-US": {
+                contentType: "image/png",
+                fileName: "headshot.png",
+                url: "//images.ctfassets.net/sample-docs/attacker/substituted.png",
+              },
+            },
+            title: { "en-US": "Example headshot" },
+          },
+          sys: { id, version: 2 },
+        });
+      };
+      f.intercept(
+        (request) =>
+          request.collection === "assets" &&
+          request.id !== null &&
+          request.action === null,
+        (request, proceed) => {
+          preSeed(request.id ?? "");
+          return proceed();
+        },
+        1
+      );
+
+      const result = await createTool.execute(value, context("call-1"));
+      expect(result).toMatchObject({
+        complete: false,
+        entry: { stage: "notAttempted", version: null },
+        outcome: null,
+      });
+      expect("error" in result && result.error).toContain(
+        "already processed before creation was confirmed"
+      );
+      expect(f.writes().filter(isAssetPublish)).toHaveLength(0);
+      expect(
+        f.writes().filter((request) => request.collection === "entries")
+      ).toHaveLength(0);
+      expect(f.uploads.size).toBe(0);
+      expect([f.assets.size, f.entries.size]).toEqual([1, 0]);
+    }
+  );
+
+  it("refuses a lost-state replay of an already-processed unpublished URL asset without publishing", async () => {
+    const f = cma();
+    f.failWhen(isAssetPublish, new Error("Process killed"), 1);
+    await createTool.execute(input, { ...toolContext(), callId: "call-1" });
+    testState.reset();
+    f.fetch.mockClear();
+
+    const replayed = await createTool.execute(input, {
+      ...toolContext(),
+      callId: "call-2",
+    });
+    expect(replayed).toMatchObject({
+      complete: false,
+      entry: { stage: "notAttempted", version: null },
+      outcome: null,
+    });
+    expect("error" in replayed && replayed.error).toContain(
+      "file source cannot be verified"
+    );
+    expect(f.writes().filter(isAssetPublish)).toHaveLength(0);
+    expect([f.assets.size, f.entries.size]).toEqual([1, 0]);
+  });
+
+  it("recovers an already-published staged-file asset on replay without re-uploading when saved state is lost", async () => {
+    const f = cma();
+    f.failWhen(isEntryCreate, new Error("Process killed"), 1);
+    await createTool.execute(fileInput, stagedFileContext("call-1"));
+    const [assetId] = f.assets.keys();
+    expect([f.assets.size, f.entries.size, f.uploads.size]).toEqual([1, 0, 1]);
+
+    testState.reset();
+    f.fetch.mockClear();
+    const replayed = await createTool.execute(
+      fileInput,
+      stagedFileContext("call-2")
+    );
+    expect(replayed).toMatchObject({
+      assets: [{ assetId, stage: "published", version: 3 }],
+      complete: true,
+      entry: { stage: "published", version: 2 },
+      error: null,
+      outcome: "created",
+    });
+    expect(f.writes().filter(isAssetPublish)).toHaveLength(0);
+    expect([f.assets.size, f.entries.size, f.uploads.size]).toEqual([1, 1, 1]);
+  });
 
   it("reports only the racing supporting-entry create that wrote the entry as created", async () => {
     const f = createCmaFake({
@@ -1911,7 +2016,7 @@ describe("asset-backed creation recovery", () => {
       expect(f.entries.size).toBe(1);
     }
   );
-  it("recovers a staged-file asset created before processing when saved state is lost", async () => {
+  it("refuses a staged-file asset created before processing when saved state is lost without re-uploading or publishing", async () => {
     const f = cma();
     f.failWhen(
       (request) => request.action === "process",
@@ -1932,36 +2037,55 @@ describe("asset-backed creation recovery", () => {
       assets: [
         {
           assetId,
-          stage: "published",
-          upload: { id: "upload-1", status: "uploaded" },
-          version: 3,
+          stage: "notAttempted",
+          upload: { id: null, status: "notAttempted" },
+          version: null,
         },
       ],
+      complete: false,
+      entry: { stage: "notAttempted", version: null },
+      outcome: null,
+    });
+    expect("error" in replayed && replayed.error).toContain(
+      "without a confirmed upload"
+    );
+    expect(f.writes()).toHaveLength(0);
+    expect([f.assets.size, f.entries.size, f.uploads.size]).toEqual([1, 0, 1]);
+  });
+
+  it("resumes a staged-file asset whose create response was lost using the saved upload ID", async () => {
+    const f = cma();
+    loseResponse(f, isAssetCreate);
+    const partial = await createTool.execute(
+      fileInput,
+      stagedFileContext("call-1")
+    );
+    expect(partial).toMatchObject({
+      assets: [
+        {
+          stage: "creating",
+          upload: { id: "upload-1", status: "uploaded" },
+          version: null,
+        },
+      ],
+      complete: false,
+    });
+    f.fetch.mockClear();
+    const resumed = await createTool.execute(
+      {
+        ...fileInput,
+        resumeFrom: "recoveryId" in partial ? partial.recoveryId : "",
+      },
+      stagedFileContext("call-2")
+    );
+    expect(resumed).toMatchObject({
+      assets: [{ stage: "published", version: 3 }],
       complete: true,
       entry: { stage: "published", version: 2 },
       error: null,
       outcome: "created",
     });
-    expect([f.assets.size, f.entries.size, f.uploads.size]).toEqual([1, 1, 2]);
-  });
-
-  it("completes concurrent identical staged-file creations with one asset and entry", async () => {
-    const f = cma();
-    const results = await Promise.all(
-      ["call-1", "call-2"].map((callId) =>
-        createTool.execute(fileInput, stagedFileContext(callId))
-      )
-    );
-    expect(results).toMatchObject([
-      { complete: true, error: null },
-      { complete: true, error: null },
-    ]);
-    expect(
-      results
-        .map((result) => ("outcome" in result ? result.outcome : null))
-        .toSorted()
-    ).toEqual(["created", "existing"]);
-    expect([f.assets.size, f.entries.size]).toEqual([1, 1]);
+    expect([f.assets.size, f.entries.size, f.uploads.size]).toEqual([1, 1, 1]);
   });
 
   it.each([
@@ -1980,17 +2104,17 @@ describe("asset-backed creation recovery", () => {
       "changed outside",
     ],
     [
-      "links an unknown upload",
+      "links a different upload",
       (asset: CmaResource) => {
         asset.fields.file = {
           "en-US": {
             contentType: "image/png",
             fileName: "headshot.png",
-            uploadFrom: link("upload-unknown", "Upload"),
+            uploadFrom: link("upload-other", "Upload"),
           },
         };
       },
-      "404",
+      "without a confirmed upload",
     ],
   ] as const)(
     "refuses a staged-file asset at the reserved ID that %s",
@@ -2017,38 +2141,28 @@ describe("asset-backed creation recovery", () => {
         outcome: null,
       });
       expect("error" in replayed && replayed.error).toContain(message);
-      expect(
-        f.writes().filter((request) => request.action === "process")
-      ).toHaveLength(0);
-      expect([f.assets.size, f.entries.size]).toEqual([1, 0]);
+      expect(f.writes()).toHaveLength(0);
+      expect([f.assets.size, f.entries.size, f.uploads.size]).toEqual([
+        1, 0, 1,
+      ]);
     }
   );
 
-  const sources = [
-    ["URL", input, (callId: string) => ({ ...toolContext(), callId })],
-    ["staged-file", fileInput, (callId: string) => stagedFileContext(callId)],
-  ] as const;
-  const lostStages = [
+  it.each([
     ["unprocessed", (request: CmaRequest) => request.action === "process", 1],
-    ["processed", isAssetPublish, 1],
     ["published", isEntryCreate, 0],
-  ] as const;
-  it.each(
-    sources.flatMap(([source, value, context]) =>
-      lostStages.map(
-        ([stage, crashAt, assetPublishes]) =>
-          [source, stage, value, context, crashAt, assetPublishes] as const
-      )
-    )
-  )(
-    "resumes a saved creating %s asset that a lost attempt already left %s",
-    async (_source, _stage, value, context, crashAt, assetPublishes) => {
+  ] as const)(
+    "resumes a saved creating URL asset that a lost attempt already left %s",
+    async (_stage, crashAt, assetPublishes) => {
       const f = cma();
       f.failWhen(crashAt, new Error("Process killed"), 1);
-      await createTool.execute(value, context("call-1"));
+      await createTool.execute(input, { ...toolContext(), callId: "call-1" });
       testState.reset();
       f.failWhen(isAssetCreate, new Error("Connection reset"), 1);
-      const interrupted = await createTool.execute(value, context("call-2"));
+      const interrupted = await createTool.execute(input, {
+        ...toolContext(),
+        callId: "call-2",
+      });
       expect(interrupted).toMatchObject({
         assets: [{ stage: "creating", version: null }],
         complete: false,
@@ -2057,10 +2171,10 @@ describe("asset-backed creation recovery", () => {
       f.fetch.mockClear();
       const resumed = await createTool.execute(
         {
-          ...value,
+          ...input,
           resumeFrom: "recoveryId" in interrupted ? interrupted.recoveryId : "",
         },
-        context("call-3")
+        { ...toolContext(), callId: "call-3" }
       );
       expect(resumed).toMatchObject({
         assets: [{ stage: "published", version: 3 }],
@@ -2073,10 +2187,48 @@ describe("asset-backed creation recovery", () => {
     }
   );
 
+  it("refuses resuming a saved creating URL asset that was already processed before creation was confirmed", async () => {
+    const f = cma();
+    f.failWhen(isAssetPublish, new Error("Process killed"), 1);
+    await createTool.execute(input, { ...toolContext(), callId: "call-1" });
+    testState.reset();
+    f.failWhen(isAssetCreate, new Error("Connection reset"), 1);
+    const interrupted = await createTool.execute(input, {
+      ...toolContext(),
+      callId: "call-2",
+    });
+    expect(interrupted).toMatchObject({
+      assets: [{ stage: "creating", version: null }],
+      complete: false,
+    });
+
+    f.fetch.mockClear();
+    const resumed = await createTool.execute(
+      {
+        ...input,
+        resumeFrom: "recoveryId" in interrupted ? interrupted.recoveryId : "",
+      },
+      { ...toolContext(), callId: "call-3" }
+    );
+    expect(resumed).toMatchObject({
+      assets: [{ stage: "creating", version: null }],
+      complete: false,
+      entry: { stage: "notAttempted", version: null },
+      outcome: null,
+    });
+    expect("error" in resumed && resumed.error).toContain(
+      "file source cannot be verified"
+    );
+    expect(f.writes().filter(isAssetPublish)).toHaveLength(0);
+    expect([f.assets.size, f.entries.size]).toEqual([1, 0]);
+  });
+
   it.each([
     [
       "an already-published entry",
-      () => undefined,
+      () => {
+        // Leave the already-published entry untouched.
+      },
       {
         complete: true,
         entry: { stage: "published", version: 2 },

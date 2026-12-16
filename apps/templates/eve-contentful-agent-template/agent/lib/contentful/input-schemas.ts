@@ -304,9 +304,6 @@ export const newContentfulAssetSchema = z.union([
 
 /**
  * Most new assets one create or update batch may declare.
- *
- * @remarks Keeps every reserved staged-file asset ID, a 43-character operation ID plus
- * `-asset-<index>-<12 hex>`, within Contentful's 64-character resource ID limit.
  */
 export const MAX_NEW_ASSETS = 5;
 

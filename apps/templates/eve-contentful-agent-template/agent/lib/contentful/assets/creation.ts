@@ -21,7 +21,7 @@ import { APP_HOST } from "../model";
 import type { LocalizedFields, RawEntry } from "../types";
 import type { ReadAssetFile } from "./files";
 import { resolveAssetFields } from "./placeholders";
-import { identifyStagedFiles, prepareAssetUploads } from "./uploads";
+import { prepareAssetUploads } from "./uploads";
 import type { AssetUploadState } from "./uploads";
 import {
   assetResults,
@@ -121,39 +121,29 @@ export const contentfulCreationInputsMatch = (
  * @param recoveryId - Stable operation ID used to derive reserved entry and asset IDs.
  * @param signal - Optional cancellation during model and existing-reference reads.
  * @param localeContext - Explicit locale selection and per-operation schema cache.
- * @param readFile - Session attachment reader used to fingerprint staged files into their reserved IDs.
  * @returns A serializable plan with resolved fields and all resources marked unattempted.
  * @throws {@link Error} If input, placeholders, model fields, or existing references are invalid, or a read fails.
  * @remarks IDs are reserved locally, not created in CMA. Persist the plan before execution;
  * existing references must already be live. Page plans can have no assets and stop at draft creation.
- * Fields are validated before any attachment is read.
  */
 export const prepareContentfulAssetCreation = async (
   input: JsonValue,
   recoveryId: string,
   signal?: AbortSignal,
-  localeContext?: LocaleContext,
-  readFile?: ReadAssetFile
+  localeContext?: LocaleContext
 ): Promise<ContentfulAssetCreationPlan> => {
   const parsed = contentfulCreateInputSchema.parse(input);
   updateFieldIdSchema.parse(recoveryId);
-  const prepareWith = (assets: ContentfulAssetPlan["assets"]) =>
-    prepareCreation(
-      contentfulCreateInputSchema.parse({
-        ...parsed,
-        fields: resolveAssetFields(parsed.fields, assets),
-      }),
-      signal,
-      new Set(assets.map(({ id }) => id)),
-      localeContext
-    );
-  let assets = reserveAssets(parsed, recoveryId);
-  let prepared = await prepareWith(assets);
-  const files = await identifyStagedFiles(parsed, readFile);
-  if (files.size > 0) {
-    assets = reserveAssets(parsed, recoveryId, files);
-    prepared = await prepareWith(assets);
-  }
+  const assets = reserveAssets(parsed, recoveryId);
+  const prepared = await prepareCreation(
+    contentfulCreateInputSchema.parse({
+      ...parsed,
+      fields: resolveAssetFields(parsed.fields, assets),
+    }),
+    signal,
+    new Set(assets.map(({ id }) => id)),
+    localeContext
+  );
   if (!parsed.assets && prepared.publicationTarget !== "draft") {
     throw new Error("A supporting-entry creation plan requires assets.");
   }
@@ -206,6 +196,16 @@ const refreshCreationEntry = async (
   recordCreationRead(raw, plan.entry, false);
 };
 
+const creationOutcome = (
+  wroteEntry: boolean,
+  entryVersion: number | null
+): ContentfulAssetCreationResult["outcome"] => {
+  if (wroteEntry) {
+    return "created";
+  }
+  return entryVersion === null ? null : "existing";
+};
+
 /**
  * Report saved resource progress without reading or writing Contentful.
  *
@@ -235,11 +235,7 @@ export const contentfulAssetCreationResult = (
       version: plan.entry.version,
     },
     error: plan.error,
-    outcome: wroteEntry
-      ? "created"
-      : plan.entry.version === null
-        ? null
-        : "existing",
+    outcome: creationOutcome(wroteEntry, plan.entry.version),
     publicationTarget,
     recoveryId: plan.recoveryId,
   };
