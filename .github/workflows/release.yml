@@ -31,7 +31,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v7
         with:
           # Full history: `changeset version` runs `git fetch --deepen` loops on
           # shallow clones (to find the commit that added each changeset), and those
@@ -41,10 +41,10 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6.0.10
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7.0.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -70,11 +70,11 @@ jobs:
 
       - name: Set up QEMU
         if: github.ref == 'refs/heads/main'
-        uses: docker/setup-qemu-action@v4.2.0
+        uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
         if: github.ref == 'refs/heads/main'
-        uses: docker/setup-buildx-action@v4.2.0
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to Vercel Container Registry
         if: github.ref == 'refs/heads/main'
@@ -85,7 +85,7 @@ jobs:
 
       - name: Log in to GitHub Container Registry
         if: github.ref == 'refs/heads/main'
-        uses: docker/login-action@v4.6.0
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -138,7 +138,7 @@ jobs:
       # republishes nothing until the Dockerfile also changes.
       - name: Build and publish the sandbox image to GitHub Container Registry
         if: github.ref == 'refs/heads/main' && steps.image-state.outputs.build == 'true'
-        uses: docker/build-push-action@v7.3.0
+        uses: docker/build-push-action@v7
         with:
           context: ./packages/eve
           file: ./packages/eve/Dockerfile
@@ -159,7 +159,7 @@ jobs:
       # from the GHCR tag, which holds both platforms.
       - name: Build and publish the eve-git sandbox image to GitHub Container Registry
         if: github.ref == 'refs/heads/main' && steps.image-state.outputs.build-git == 'true'
-        uses: docker/build-push-action@v7.3.0
+        uses: docker/build-push-action@v7
         with:
           context: ./packages/eve
           file: ./packages/eve/Dockerfile.git
@@ -221,7 +221,7 @@ jobs:
 
       - name: Create release pull request or publish
         id: changesets
-        uses: changesets/action@v2.1.1
+        uses: changesets/action@v2
         with:
           version-script: pnpm version-packages
           publish-script: pnpm release

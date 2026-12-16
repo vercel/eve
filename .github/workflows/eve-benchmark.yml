@@ -92,11 +92,11 @@ jobs:
       sha: ${{ steps.request.outputs.sha }}
       pr: ${{ steps.request.outputs.pr }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - id: request
-        uses: actions/github-script@v9.0.0
+        uses: actions/github-script@v9
         env:
           # Sonnet keeps Anthropic's prompt-cache behavior (tools first, cache writes)
           # visible at half Opus's price. GPT and Gemini check that results hold across
@@ -192,7 +192,7 @@ jobs:
       # Same-repo PRs test the branch's apps/eve-bench; issue_comment/main runs execute the
       # trusted base commit's runner.
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && needs.request.outputs.sha || github.sha }}
           persist-credentials: false
@@ -256,10 +256,10 @@ jobs:
       pull-requests: write
       actions: read
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7.0.0
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
       # The branch restarts from the newest main on every refresh, so the PR

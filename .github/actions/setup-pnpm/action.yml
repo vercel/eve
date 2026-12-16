@@ -30,7 +30,7 @@ runs:
     - name: Restore pnpm
       id: cache
       if: runner.os != 'Windows'
-      uses: actions/cache/restore@v6.1.0
+      uses: actions/cache/restore@v6
       with:
         path: ~/setup-pnpm
         key: setup-pnpm-${{ runner.os }}-${{ steps.pnpm.outputs.version }}
@@ -71,7 +71,7 @@ runs:
 
     - name: Install pnpm
       if: (runner.os == 'Windows' && steps.standalone.outputs.installed != 'true') || (runner.os != 'Windows' && steps.cache.outputs.cache-hit != 'true')
-      uses: pnpm/action-setup@v6.0.10
+      uses: pnpm/action-setup@v6
 
     # The same PATH and PNPM_HOME pnpm/action-setup sets: the self-updated pnpm
     # in PNPM_HOME/bin comes first.
@@ -90,7 +90,7 @@ runs:
     # pnpm stores under PNPM_HOME on Linux.
     - name: Save pnpm
       if: runner.os != 'Windows' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6.1.0
+      uses: actions/cache/save@v6
       with:
         path: ~/setup-pnpm
         key: ${{ steps.cache.outputs.cache-primary-key }}

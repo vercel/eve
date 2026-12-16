@@ -145,7 +145,7 @@ jobs:
 
       - name: Restore compiled eve assets
         id: compiled-cache
-        uses: actions/cache/restore@v6.1.0
+        uses: actions/cache/restore@v6
         with:
           path: |
             packages/eve/.generated/compiled
@@ -167,7 +167,7 @@ jobs:
       # files start first instead of trailing the run.
       - name: Restore test file timings
         id: vitest-results
-        uses: actions/cache/restore@v6.1.0
+        uses: actions/cache/restore@v6
         with:
           path: packages/*/node_modules/.vite/vitest
           key: vitest-results-${{ runner.os }}-integration-${{ steps.shard-key.outputs.key }}-${{ github.sha }}
@@ -211,7 +211,7 @@ jobs:
 
       - name: Save compiled eve assets
         if: github.ref == 'refs/heads/main' && matrix.shard == 'wf' && steps.compiled-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6.1.0
+        uses: actions/cache/save@v6
         with:
           path: |
             packages/eve/.generated/compiled
@@ -223,7 +223,7 @@ jobs:
 
       - name: Save test file timings
         if: always() && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v6.1.0
+        uses: actions/cache/save@v6
         with:
           path: packages/*/node_modules/.vite/vitest
           key: ${{ steps.vitest-results.outputs.cache-primary-key }}
@@ -263,7 +263,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -271,7 +271,7 @@ jobs:
         uses: $/.github/actions/setup-pnpm
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7.0.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
 
@@ -286,7 +286,7 @@ jobs:
 
       - name: Check compiled vendor cache
         id: compiled-cache
-        uses: actions/cache/restore@v6.1.0
+        uses: actions/cache/restore@v6
         with:
           path: |
             packages/eve/.generated/compiled
@@ -302,7 +302,7 @@ jobs:
 
       - name: Save compiled vendor artifacts
         if: steps.compiled-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6.1.0
+        uses: actions/cache/save@v6
         with:
           path: |
             packages/eve/.generated/compiled
@@ -324,7 +324,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -332,12 +332,12 @@ jobs:
         uses: $/.github/actions/setup-pnpm
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7.0.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2.2.0
+        uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.4"
 
@@ -376,7 +376,7 @@ jobs:
       # files start first instead of trailing the run.
       - name: Restore test file timings
         id: vitest-results
-        uses: actions/cache/restore@v6.1.0
+        uses: actions/cache/restore@v6
         with:
           path: packages/*/node_modules/.vite/vitest
           key: vitest-results-${{ runner.os }}-scenario-${{ strategy.job-index }}-${{ github.sha }}
@@ -402,7 +402,7 @@ jobs:
 
       - name: Save test file timings
         if: always() && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v6.1.0
+        uses: actions/cache/save@v6
         with:
           path: packages/*/node_modules/.vite/vitest
           key: ${{ steps.vitest-results.outputs.cache-primary-key }}
@@ -447,7 +447,7 @@ jobs:
       relevant: ${{ steps.filter.outputs.relevant }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -476,7 +476,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -484,7 +484,7 @@ jobs:
         uses: $/.github/actions/setup-pnpm
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7.0.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
 
@@ -520,7 +520,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -528,7 +528,7 @@ jobs:
         uses: $/.github/actions/setup-pnpm
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7.0.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
 
@@ -550,7 +550,7 @@ jobs:
 
       - name: Restore the browser
         id: browser-cache
-        uses: actions/cache/restore@v6.1.0
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-chromium-headless-shell-${{ steps.playwright.outputs.version }}
@@ -563,7 +563,7 @@ jobs:
 
       - name: Save the browser
         if: github.ref == 'refs/heads/main' && steps.browser-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6.1.0
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/ms-playwright
           key: ${{ steps.browser-cache.outputs.cache-primary-key }}

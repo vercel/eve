@@ -37,7 +37,7 @@ jobs:
       stress_shards: ${{ steps.discover.outputs.world_shards_stress_vercel }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -107,7 +107,7 @@ jobs:
     steps:
       - name: Checkout code
         if: needs.changes.outputs.relevant == 'true'
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -117,7 +117,7 @@ jobs:
 
       - name: Setup Node.js
         if: needs.changes.outputs.relevant == 'true'
-        uses: actions/setup-node@v7.0.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
 
@@ -142,7 +142,7 @@ jobs:
 
       - name: Restore compiled eve cache
         if: needs.changes.outputs.relevant == 'true'
-        uses: actions/cache/restore@v6.1.0
+        uses: actions/cache/restore@v6
         with:
           path: |
             packages/eve/.generated/compiled
@@ -278,7 +278,7 @@ jobs:
 
       - name: Upload Workflow stress performance
         if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: workflow-stress-performance
           path: |
@@ -291,7 +291,7 @@ jobs:
 
       - name: Upload eval artifacts
         if: (failure()) && needs.changes.outputs.relevant == 'true'
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: eval-artifacts-vercel-${{ matrix.shard_id }}
           path: |
@@ -324,7 +324,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -332,7 +332,7 @@ jobs:
         uses: $/.github/actions/setup-pnpm
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7.0.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
 
@@ -349,7 +349,7 @@ jobs:
             {./e2e/fixtures/*}...
 
       - name: Restore compiled eve cache
-        uses: actions/cache/restore@v6.1.0
+        uses: actions/cache/restore@v6
         with:
           path: |
             packages/eve/.generated/compiled
@@ -386,7 +386,7 @@ jobs:
 
       - name: Upload Workflow stress performance
         if: success()
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: workflow-stress-performance
           path: |
@@ -399,7 +399,7 @@ jobs:
 
       - name: Upload eval artifacts
         if: failure()
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: eval-artifacts-vercel-fixture-agent-workflow-stress
           path: |
