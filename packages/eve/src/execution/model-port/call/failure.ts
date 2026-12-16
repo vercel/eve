@@ -11,8 +11,8 @@ import { createErrorId, createLogger, formatError } from "#context/logging.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import type { StepResult } from "#harness/types.js";
+import { coreHost } from "#context/core-host.js";
 import type { ErrorInfo, Usage } from "#protocol/session-events/envelope.js";
-import { extractWorkflowStreamWriteErrorDetails } from "#harness/workflow-stream-error.js";
 import { fail } from "#harness/session-machine/transitions.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
@@ -40,7 +40,8 @@ export async function reportModelCallFailure(
   const { turnId } = store.position();
   const errorId = createErrorId();
   const coordinates = { errorId, sessionId, turnId };
-  const streamWriteDetails = extractWorkflowStreamWriteErrorDetails(error);
+  const streamWriteDetails =
+    coreHost().modelErrors?.extractWorkflowStreamWriteDetails?.(error) ?? null;
   if (streamWriteDetails !== null) {
     log.error("workflow stream write failed — parking session for retry by the user", {
       ...streamWriteDetails,

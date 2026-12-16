@@ -10,12 +10,11 @@ import type {
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { ContextAccessor } from "#context/key.js";
 import type { HistoryState } from "#context/keys.js";
-import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import {
   applyConversationCacheControl,
   applySystemCacheBreakpoint,
-  mergeGatewayAutoCaching,
-  omitGatewayAutoCaching,
+  effectiveStepProviderOptions,
+  type ModelProfile,
 } from "#execution/model-port/prompt-cache.js";
 import { resolveCallProviderOptions } from "#execution/model-port/provider-safety.js";
 import {
@@ -89,24 +88,20 @@ export function prepareStepRequest(input: {
       : [...input.messages],
   };
 
-  const providerOptions = resolveCallProviderOptions({
-    agentTag: input.agentTag,
-    auth: input.auth ?? null,
-    ctx: input.ctx,
+  const effectiveOptions = effectiveStepProviderOptions(
     profile,
-    providerOptions: input.providerOptions,
-    session: input.session,
-    suppressGatewayTranscripts: input.suppressGatewayTranscripts,
-  });
-  if (profile.gateway && profile.anthropicCache === undefined) {
-    result.providerOptions = mergeGatewayAutoCaching(
-      providerOptions,
-      profile.provider,
-    ) as NonNullable<typeof result.providerOptions>;
-  } else if (providerOptions !== undefined) {
-    result.providerOptions = (
-      profile.gateway ? omitGatewayAutoCaching(providerOptions) : providerOptions
-    ) as NonNullable<typeof result.providerOptions>;
+    resolveCallProviderOptions({
+      agentTag: input.agentTag,
+      auth: input.auth ?? null,
+      ctx: input.ctx,
+      profile,
+      providerOptions: input.providerOptions,
+      session: input.session,
+      suppressGatewayTranscripts: input.suppressGatewayTranscripts,
+    }),
+  );
+  if (effectiveOptions !== undefined) {
+    result.providerOptions = effectiveOptions as NonNullable<typeof result.providerOptions>;
   }
 
   return result;

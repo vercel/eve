@@ -1,5 +1,6 @@
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
-import { decodeStoredMessage, fromAiSdkMessages } from "#execution/model-port/message-codec.js";
+import { fromAiSdkMessages, toAiSdkMessage } from "#execution/model-port/message-codec.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
@@ -735,6 +736,34 @@ export async function deleteHistoryChunks(
   await Promise.all(chunkIds.map((chunkId) => storage.delete(chunkStorageKey(chunkId))));
 }
 
+function decodeHistoryChunkMessage(value: unknown): HarnessModelMessage {
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    ("providerOptions" in value ||
+      (Array.isArray((value as { readonly content?: unknown }).content) &&
+        (value as { readonly content: readonly unknown[] }).content.some(
+          (p) =>
+            p !== null &&
+            typeof p === "object" &&
+            ("providerOptions" in p ||
+              ((p as { readonly type?: unknown }).type === "file" && !("source" in p)) ||
+              (((p as { readonly type?: unknown }).type === "tool-call" ||
+                (p as { readonly type?: unknown }).type === "tool-result") &&
+                typeof (p as { readonly toolCallId?: unknown }).toolCallId === "string" &&
+                !("callId" in p)) ||
+              (p as { readonly type?: unknown }).type === "image" ||
+              (p as { readonly type?: unknown }).type === "custom" ||
+              (p as { readonly type?: unknown }).type === "reasoning-file" ||
+              (p as { readonly type?: unknown }).type === "tool-approval-request" ||
+              (p as { readonly type?: unknown }).type === "tool-approval-response"),
+        )))
+  ) {
+    return value as HarnessModelMessage;
+  }
+  return toAiSdkMessage(value as EveModelMessage) as HarnessModelMessage;
+}
+
 export async function loadHistoryChunks(
   storage: SessionStorage,
   chunkIds: readonly string[],
@@ -749,7 +778,7 @@ export async function loadHistoryChunks(
       throw new Error(`Missing history chunk "${chunkIds[index]}" in session storage.`);
     }
     const parsed = JSON.parse(entry.value) as readonly unknown[];
-    out.push(...parsed.map((message) => decodeStoredMessage(message) as HarnessModelMessage));
+    out.push(...parsed.map(decodeHistoryChunkMessage));
   }
   return out;
 }

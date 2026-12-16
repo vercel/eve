@@ -10,7 +10,6 @@ import {
   stepCatalog,
   stepDraft,
 } from "#definitions/harness/stack.js";
-import { workingTaskIds } from "#execution/core/background-tasks.js";
 import { enforceBudget, humanInputContext, parkBatch } from "#execution/hitl/intake.js";
 import { toAiSdkMessage } from "#execution/model-port/message-codec.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
@@ -95,7 +94,7 @@ export async function runNextStage(
           : [];
       })
     : [];
-  const workingTasks = workingTaskIds(store.session());
+  const workingTasks = runtime.config.backgroundTasks?.workingTaskIds(store.session()) ?? [];
   const currentState = store.view().turn.next ?? {
     continuations: {},
     steps: 0,

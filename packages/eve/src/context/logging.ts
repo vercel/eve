@@ -1,14 +1,9 @@
 import { getErrorMessage } from "#compiled/@ai-sdk/provider/index.js";
 
-import { resolvedCoreHost } from "#context/core-host.js";
+import { coreHost, resolvedCoreHost } from "#context/core-host.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import { readEnv } from "#shared/node-runtime.js";
-
-const MAX_INSPECT_STRING_LENGTH = 8 * 1024;
-const MAX_INSPECT_ARRAY_LENGTH = 100;
-const MAX_DETAIL_BYTES = 16 * 1024;
-const INSPECT_DEPTH = 10;
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -197,77 +192,10 @@ function recordOnActiveSpan(message: string, fields?: LogFields): void {
 }
 
 export function inspectError(error: unknown): string {
-  return truncate(formatDetail(error, 0, []), MAX_DETAIL_BYTES);
-}
-
-type DetailEntry =
-  | readonly [string, { readonly raw: string }]
-  | readonly [string, { readonly value: unknown }];
-
-function descriptorEntry(value: object, key: string, label = key): DetailEntry | undefined {
-  const desc = Object.getOwnPropertyDescriptor(value, key);
-  if (desc === undefined) return undefined;
-  if (desc.get !== undefined) {
-    return [label, { raw: desc.set !== undefined ? "[Getter/Setter]" : "[Getter]" }];
-  }
-  if (desc.set !== undefined) return [label, { raw: "[Setter]" }];
-  return [label, { value: desc.value }];
-}
-
-function errorHeadline(error: Error): string {
-  try {
-    return String(error.stack ?? `${error.name}: ${error.message}`);
-  } catch {
-    return "[Error]";
-  }
-}
-
-function formatDetail(value: unknown, depth: number, ancestors: readonly object[]): string {
-  if (typeof value === "string") {
-    const clipped =
-      value.length > MAX_INSPECT_STRING_LENGTH
-        ? `${value.slice(0, MAX_INSPECT_STRING_LENGTH)}…`
-        : value;
-    return depth === 0 ? clipped : JSON.stringify(clipped);
-  }
-  if (typeof value === "bigint") return `${value}n`;
-  if (typeof value === "function") return `[Function ${value.name || "(anonymous)"}]`;
-  if (typeof value !== "object" || value === null) return String(value);
-  if (ancestors.includes(value)) return "[Circular]";
-  if (depth > INSPECT_DEPTH) return Array.isArray(value) ? "[Array]" : "[Object]";
-  const isArray = Array.isArray(value);
-  const entries: DetailEntry[] = isArray
-    ? value
-        .slice(0, MAX_INSPECT_ARRAY_LENGTH)
-        .map((item: unknown) => ["", { value: item }] as const)
-    : Object.keys(value).flatMap((key) => {
-        const entry = descriptorEntry(value, key);
-        return entry === undefined ? [] : [entry];
-      });
-  if (value instanceof AggregateError) {
-    const entry = descriptorEntry(value, "errors", "[errors]");
-    if (entry !== undefined) entries.unshift(entry);
-  }
-  if (value instanceof Error && "cause" in value) {
-    const entry = descriptorEntry(value, "cause", "[cause]");
-    if (entry !== undefined) entries.push(entry);
-  }
-  const indent = "  ".repeat(depth + 1);
-  const nested = [...ancestors, value];
-  const body = entries.map(([key, item]) => {
-    const rendered = "raw" in item ? item.raw : formatDetail(item.value, depth + 1, nested);
-    return `${indent}${key && `${key}: `}${rendered}`;
-  });
-  if (isArray && value.length > MAX_INSPECT_ARRAY_LENGTH) {
-    body.push(`${indent}... ${value.length - MAX_INSPECT_ARRAY_LENGTH} more`);
-  }
-  const head = value instanceof Error ? errorHeadline(value) : "";
-  const [open, close] = isArray ? ["[", "]"] : ["{", "}"];
-  if (body.length === 0) return head || `${open}${close}`;
-  return `${head && `${head} `}${open}\n${body.join(",\n")}\n${"  ".repeat(depth)}${close}`;
-}
-
-function truncate(value: string, maxBytes: number): string {
-  const { read } = new TextEncoder().encodeInto(value, new Uint8Array(maxBytes));
-  return read === value.length ? value : `${value.slice(0, read)}<…truncated>`;
+  return (
+    coreHost().telemetry?.inspectError?.(error) ??
+    (error instanceof Error
+      ? String(error.stack ?? `${error.name}: ${error.message}`)
+      : String(error))
+  );
 }

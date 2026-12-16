@@ -6,8 +6,10 @@ import { isNoSuchToolError } from "#execution/tool-port/tool-call-input-errors.j
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { buildFinalOutputTool } from "#harness/final-output.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
-import type { ModelProfile } from "#execution/model-port/model-profile.js";
-import { applyLastToolCacheBreakpoint } from "#execution/model-port/prompt-cache.js";
+import {
+  applyLastToolCacheBreakpoint,
+  type ModelProfile,
+} from "#execution/model-port/prompt-cache.js";
 import { buildToolSetWithProviderTools } from "#harness/tools.js";
 import type { HarnessTool } from "#shared/harness-definition.js";
 import { isObject } from "#shared/guards.js";

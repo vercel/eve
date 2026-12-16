@@ -44,18 +44,53 @@ export function verifyMediaType(bytes: Uint8Array, declared: string): string {
   return VERIFIABLE_MEDIA_TYPES.has(normalized) ? GENERIC_MEDIA_TYPE : declared;
 }
 
-export const INLINE_IMAGE_MEDIA_TYPES: ReadonlySet<string> = new Set([
+export const INLINE_IMAGE_MEDIA_TYPES: ReadonlySet<string> = /*#__PURE__*/ new Set([
   "image/gif",
   "image/jpeg",
   "image/png",
   "image/webp",
 ]);
 
-const VERIFIABLE_MEDIA_TYPES: ReadonlySet<string> = new Set([
+const VERIFIABLE_MEDIA_TYPES: ReadonlySet<string> = /*#__PURE__*/ new Set([
   ...INLINE_IMAGE_MEDIA_TYPES,
   "image/jpg",
   PDF_MEDIA_TYPE,
 ]);
+
+export function readSandboxRefMeta(
+  value: unknown,
+): (MediaMetadata & { readonly inlinesAsBytes: boolean; readonly path: string }) | undefined {
+  const url =
+    value instanceof URL
+      ? value
+      : typeof value === "string" && value.startsWith("eve-sandbox:")
+        ? new URL(value)
+        : undefined;
+  if (url?.protocol !== "eve-sandbox:") return undefined;
+  const path = url.searchParams.get("path");
+  const mediaType = url.searchParams.get("type");
+  const size = Number(url.searchParams.get("size"));
+  if (!path || !mediaType || !Number.isInteger(size) || size < 0) return undefined;
+  const num = (key: string) => {
+    const n = Number(url.searchParams.get(key) ?? Number.NaN);
+    return Number.isInteger(n) && n > 0 ? n : undefined;
+  };
+  const width = num("width");
+  const height = num("height");
+  const pages = num("pages");
+  const inlinesAsBytes = INLINE_IMAGE_MEDIA_TYPES.has(mediaType)
+    ? size <= 3 * 1024 * 1024 && (width ?? 0) <= 8000 && (height ?? 0) <= 8000
+    : mediaType === PDF_MEDIA_TYPE && size <= 20 * 1024 * 1024;
+  return {
+    ...(height !== undefined && { height }),
+    inlinesAsBytes,
+    mediaType,
+    ...(pages !== undefined && { pages }),
+    path,
+    size,
+    ...(width !== undefined && { width }),
+  };
+}
 
 export function hasPdfHeader(bytes: Uint8Array): boolean {
   return readAscii(bytes, 0, 5) === "%PDF-";

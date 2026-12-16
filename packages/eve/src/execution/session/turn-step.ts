@@ -6,6 +6,7 @@ import {
   signInsAnswered,
   signInsEnded,
 } from "#execution/hitl/sign-in-callbacks.js";
+import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
 import "#runtime/register-eve-host.js";
 import { assertDynamicSubagentConfigSelected } from "#runtime/subagents/dynamic-agent-config.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
@@ -736,6 +737,7 @@ async function runSessionStepBody(
     ): Promise<StepResult> => {
       const step = createKernel({
         abortSignal,
+        backgroundTasks: defaultBackgroundTasksPort,
         capabilities,
         control:
           input.input?.control === "clear"

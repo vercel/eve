@@ -30,14 +30,6 @@ import {
 
 const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 const REASONING_TAIL_CHARS = 1_500;
-const SANDBOX_FRAMEWORK_TOOLS = new Set([
-  "bash",
-  "edit_file",
-  "glob",
-  "grep",
-  "read_file",
-  "write_file",
-]);
 
 export function keepValidSkillReloadNotice(
   catalog: StepCatalog,
@@ -76,7 +68,8 @@ export function createToolPrewarmer(
     if (def === undefined) return;
     const run =
       def.prewarm ??
-      (def.frameworkTool === true && SANDBOX_FRAMEWORK_TOOLS.has(def.name)
+      (def.frameworkTool === true &&
+      runtime.hostPorts.attachments.isSandboxFrameworkTool?.(def.name) === true
         ? async ({ abortSignal }: { readonly abortSignal: AbortSignal }) => {
             if (!abortSignal.aborted) await runtime.ctx.get(SandboxKey)?.open();
           }
