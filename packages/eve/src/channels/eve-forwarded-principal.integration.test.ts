@@ -5,7 +5,7 @@ import { REMOTE_AGENT_PROTOCOL_VERSION } from "#protocol/remote-agent-protocol.j
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import type { RunInput, SessionAuthContext } from "#channel/types.js";
 import { contextStorage } from "#context/container.js";
-import { serializeContext } from "#context/serialize.js";
+import { serializeContext } from "#runtime/sessions/serialize-context.js";
 import {
   AuthKey,
   InitiatorAuthKey,

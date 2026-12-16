@@ -1338,10 +1338,6 @@ const EXTENDED_LEAF_EXEMPTIONS = [
 ];
 const CONTEXT_CORE_VALUE_PREFIXES =
   /^#(?:context|shared|protocol|approval|kernel|harness|definitions|execution\/core|compiled)\//;
-const CONTEXT_CORE_VALUE_FILES = new Set([
-  "#runtime/sessions/session-agent-key.js",
-  "#runtime/sessions/session-agent.js",
-]);
 const EXECUTION_CORE_FORBIDDEN_VALUE_RE =
   /^#(?:hosts\/workflow|internal|cli|setup|channels|sandbox|execution\/session)\//;
 const CLIENT_ALLOWED_HASH_RE = /^#(?:client|protocol|shared|compiled|backcompat)\//;
@@ -1420,8 +1416,7 @@ export function checkDomainImports(file, violations) {
       from.startsWith("context/") &&
       !imp.isTypeOnly &&
       target.startsWith("#") &&
-      !CONTEXT_CORE_VALUE_PREFIXES.test(target) &&
-      !CONTEXT_CORE_VALUE_FILES.has(target)
+      !CONTEXT_CORE_VALUE_PREFIXES.test(target)
     ) {
       rule = 86;
     }
@@ -1476,7 +1471,6 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "execution/agent-sessions/requests.ts": ["tools/owner.js"],
     "execution/agent-sessions/session.ts": ["tools/ask.js"],
     "execution/child-binding.ts": ["world.js"],
-    "execution/code-mode/program-calls.ts": ["subagents/workflow.js"],
     "execution/connections/callback-route.ts": ["session-inbox/owner.js"],
     "execution/default-continuation-drivers.ts": ["tools/continuation-driver.js"],
     "execution/default-session-runtime.ts": ["runtime.js"],
@@ -1582,18 +1576,28 @@ export function checkWorkflowBoundary(file, violations) {
     file.posix.startsWith(EVE_TESTING_DIR)
   )
     return;
-  const allowed = WORKFLOW_ENTRY_CALLERS.get(from) ?? [];
+  const allowed = WORKFLOW_ENTRY_CALLERS.get(from);
+  const unused = allowed && new Set(allowed);
   const allowBuildTimeRawImport = from.startsWith("internal/workflow-build/");
   checkImports(file, violations, 80, (_imp, resolved) => {
-    if (
-      (!allowBuildTimeRawImport && RAW_WORKFLOW_IMPORT.test(resolved)) ||
-      (resolved.startsWith(`#${WORKFLOW_HOST}`) &&
-        !allowed.includes(resolved.slice(WORKFLOW_HOST.length + 1)))
-    ) {
-      return `imports ${resolved} outside the Workflow host's explicit entry points.`;
-    }
-    return undefined;
+    if (resolved.startsWith(`#${WORKFLOW_HOST}`)) {
+      const target = resolved.slice(WORKFLOW_HOST.length + 1);
+      if (allowed?.includes(target)) {
+        if (!unused.delete(target) && target.includes("/")) {
+          return `imports ${resolved} more than once. Consolidate deep Workflow imports.`;
+        }
+        return;
+      }
+    } else if (allowBuildTimeRawImport || !RAW_WORKFLOW_IMPORT.test(resolved)) return;
+    return `imports ${resolved} outside the Workflow host's explicit entry points.`;
   });
+  for (const target of unused ?? []) {
+    violations.push({
+      rule: 80,
+      file: file.posix,
+      message: `Remove unused ${target} from WORKFLOW_ENTRY_CALLERS.`,
+    });
+  }
   if (!file.content.includes("use step") && !file.content.includes("use workflow")) return;
   const ast = file.getAst();
   walkAst(ast, (node) => {
@@ -1672,7 +1676,7 @@ export function checkAdapterBoundary(file, violations) {
   }
 }
 
-// ---------- Rules 90–91: shrink-only ratchets for internal/, tui/, and deep workflow imports ----------
+// ---------- Rule 90: shrink-only ratchets for internal/ and tui/ ----------
 
 export function checkRule90(file, state) {
   if (!file.posix.startsWith(EVE_SRC) || isTestFile(file.posix)) return;
@@ -1705,27 +1709,6 @@ export function checkRule90(file, state) {
     if (tuiOutbound > 0) {
       state.tuiOutboundByFile.set(file.posix, tuiOutbound);
     }
-  }
-}
-
-export function checkRule91(file, state) {
-  if (!file.posix.startsWith(EVE_SRC) || isTestFile(file.posix)) return;
-  const from = file.posix.slice(EVE_SRC.length);
-  if (
-    from.startsWith(WORKFLOW_HOST) ||
-    from.startsWith("backcompat/v26/") ||
-    file.posix.startsWith(EVE_TESTING_DIR)
-  )
-    return;
-  let deepImports = 0;
-  for (const imp of file.getImports().imports) {
-    const target = aliasOfSpecifier(file.posix, imp.specifier);
-    if (/^#hosts\/workflow\/[^/]+\//.test(target)) {
-      deepImports++;
-    }
-  }
-  if (deepImports > 0) {
-    state.workflowDeepImportsByFile.set(file.posix, deepImports);
   }
 }
 
@@ -1909,7 +1892,6 @@ export function runSyntaxRules(file, state, inlineFactTypes) {
   checkWorkflowBoundary(file, v);
   checkAdapterBoundary(file, v);
   checkRule90(file, state.rule90);
-  checkRule91(file, state.rule91);
   checkRule94(file, state.rule94);
   checkRule95(file, v);
 }

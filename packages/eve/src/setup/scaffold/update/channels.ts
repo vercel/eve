@@ -426,10 +426,7 @@ async function ensureWebChannel(
     };
   }
 
-  const webPackageVersions = resolveWebPackageVersions(
-    options.webPackageVersions,
-    options.webAuthentication,
-  );
+  const webPackageVersions = resolveWebPackageVersions(options.webPackageVersions);
   const packageManager = options.packageManager ?? "pnpm";
   const workspaceProbeRoot = resolve(options.workspaceProbeDirectory ?? options.projectRoot);
   const packageJsonMutations = await patchWebPackageJson(

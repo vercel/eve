@@ -210,7 +210,7 @@ function checkTemplateHygiene() {
   const rootPackageManager = rootManifest.packageManager;
   const rootWorkspace = parseYaml(readFileSync(join(repoRoot, "pnpm-workspace.yaml"), "utf8"));
   const rootSecurityOverrides = Object.entries(rootWorkspace?.overrides ?? {}).filter(
-    ([, value]) => value !== "workspace:*" && value !== "catalog:",
+    ([, value]) => value !== "workspace:*" && value !== "catalog:" && value !== "-",
   );
 
   const eveVersions = new Map();

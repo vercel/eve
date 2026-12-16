@@ -1,5 +1,36 @@
 # @eve/self-improvement
 
+## 0.6.0
+
+Released 2026-12-16 · [Compare with 0.5.1](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.5.1...%40eve%2Fself-improvement%400.6.0)
+
+### Features
+
+- Set `telemetry.transcripts` to identify recurring answer quality issues from completed user requests and agent replies.
+  The extension keeps only a fixed label on each reviewed turn. Reports separate inferred `friction` patterns from explicit feedback and show how many exchanges the model could review. ([#7928](https://github.com/vercel/eve/pull/7928))
+- Add an opt-in weekly report of the three most common chat problems by distinct people, with separate access controls and optional sharing of selected signals with self-improvement cycles. ([#7877](https://github.com/vercel/eve/pull/7877))
+
+### Bug Fixes
+
+- Preserve provider-qualified model IDs in trace summaries and recover missing framework versions from trace metadata. ([#7927](https://github.com/vercel/eve/pull/7927))
+
+### Dependencies
+
+- Updated eve to 1.17.0.
+
+## 0.5.1
+
+Released 2026-12-14 · [Compare with 0.5.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.5.0...%40eve%2Fself-improvement%400.5.1)
+
+### Bug Fixes
+
+- Have authorized self-improvement runs open tested draft PRs for reproducible gaps in evidence collection without asking for separate permission.
+  When missing information prevents diagnosis, the analyst can target the gap itself, such as a missing failure category. The same privacy, verification and release policies apply. Sparse traffic alone still does not justify a PR. ([#7783](https://github.com/vercel/eve/pull/7783))
+
+### Dependencies
+
+- Updated eve to 1.13.0.
+
 ## 0.5.0
 
 Released 2026-12-13 · [Compare with 0.4.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.4.0...%40eve%2Fself-improvement%400.5.0)

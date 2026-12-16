@@ -16,6 +16,8 @@ import {
   bundleAuthoredAgentEntryForGeneration,
   bundleAuthoredModuleCode,
   bundleAuthoredModuleForGeneration,
+  bundleAuthoredRuntimeEntriesForGeneration,
+  COMPILED_AGENT_ENTRY_FILE_NAME,
   loadAuthoredModuleNamespace,
 } from "#internal/authored-module-loader.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
@@ -1172,6 +1174,37 @@ export const result = true;
     }
   });
 
+  it.each([
+    [
+      "a missing optional require",
+      'try { module.exports = require("cardinal"); } catch { module.exports = "fallback"; }',
+      "fallback",
+    ],
+    ["a store-only transitive require", 'module.exports = require("store-only");', "installed"],
+  ])("handles %s from CommonJS in an app-local pnpm store", async (_, source, expected) => {
+    const store = "app/node_modules/.pnpm/driver@1.0.0/node_modules";
+    const { appRoot: workspace } = await createApp({
+      name: "app-local-pnpm-store",
+      files: {
+        "app/package.json": JSON.stringify({ type: "module" }),
+        "app/agent/tool.ts": 'export { result } from "workspace-db";',
+        "db/package.json": JSON.stringify({ name: "workspace-db", exports: "./index.ts" }),
+        "db/index.ts": 'import driver from "driver"; export const result = driver;',
+        [`${store}/driver/package.json`]: JSON.stringify({ name: "driver", type: "commonjs" }),
+        [`${store}/driver/index.js`]: source,
+        [`${store}/store-only/index.js`]: 'module.exports = "installed";',
+      },
+    });
+    const app = join(workspace, "app");
+    const db = join(workspace, "db");
+    await symlink(db, join(app, "node_modules", "workspace-db"), "junction");
+    await mkdir(join(db, "node_modules"));
+    await symlink(join(workspace, store, "driver"), join(db, "node_modules", "driver"), "junction");
+
+    const namespace = await loadAuthoredModuleNamespace(join(app, "agent", "tool.ts"));
+    expect(namespace.result).toBe(expected);
+  });
+
   async function createStoreSiblingInstall(input: {
     readonly appRoot: string;
     readonly storeRoot: string;
@@ -1865,6 +1898,36 @@ export const result = true;
       description: "Legacy tool.",
       execute: expect.any(Function),
     });
+  });
+
+  it("bundles a flat agent with path aliases from its own package", async () => {
+    const { agentRoot, appRoot } = await createAppRoot("eve-flat-agent-", {
+      files: {
+        "instructions.md": "Read notes.",
+        "lib/note.ts": 'export const note = "app note";',
+        "tools/lookup.ts": `import { note } from "@/note";
+export default { description: "Read a note.", execute: () => note };`,
+        "tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "@/*": ["./lib/*"] } } }),
+      },
+    });
+    await rm(agentRoot, { recursive: true });
+    const compiled = await compileAgent({ startPath: appRoot });
+    const { chunks } = await bundleAuthoredRuntimeEntriesForGeneration({
+      agentEntryPath: compiled.paths.agentEntryPath,
+      appRoot,
+      graph: compiled.graph,
+      hostMetadata: compiled.hostMetadata,
+    });
+    for (const [name, code] of Object.entries(chunks)) {
+      await writeFile(join(compiled.paths.compileDirectoryPath, name), code);
+    }
+    const entryPath = join(compiled.paths.compileDirectoryPath, COMPILED_AGENT_ENTRY_FILE_NAME);
+    const entry = (await import(pathToFileURL(entryPath).href)) as {
+      createAgentEntry(data: unknown): BundledAgentEntry;
+    };
+    const graph = await entry.createAgentEntry(createAgentEntryData(compiled)).buildGraph();
+    const tool = graph.root.agent.tools.find((tool) => tool.name === "lookup");
+    expect(await tool?.execute?.({}, {} as never)).toBe("app note");
   });
 
   it("resolves transpiled CommonJS authored modules from the runtime agent entry", async () => {

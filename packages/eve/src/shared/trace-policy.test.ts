@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { resolveTracePolicy, resolveTracePolicyDecision } from "#shared/trace-policy.js";
+import {
+  resolveTracePolicy,
+  resolveTracePolicyDecision,
+  shouldSuppressGatewayTranscripts,
+} from "#shared/trace-policy.js";
 
 const contentContext = (
   audience: "public" | "private" | "unknown",
@@ -123,4 +127,20 @@ describe("resolveTracePolicyDecision", () => {
       });
     },
   );
+});
+
+describe("shouldSuppressGatewayTranscripts", () => {
+  it.each([
+    [{ action: "drop" as const }, true],
+    [{ action: "record" as const, recordInputs: false, recordOutputs: false }, true],
+    [{ action: "record" as const, recordInputs: true, recordOutputs: false }, true],
+    [{ action: "record" as const, recordInputs: false, recordOutputs: true }, true],
+    [{ action: "record" as const, recordInputs: true, recordOutputs: true }, false],
+    [{ recordInputs: false, recordOutputs: false }, true],
+    [{ recordInputs: true, recordOutputs: false }, true],
+    [{ recordInputs: false, recordOutputs: true }, true],
+    [{ recordInputs: true, recordOutputs: true }, false],
+  ])("derives suppression %s -> %s", (decision, expected) => {
+    expect(shouldSuppressGatewayTranscripts(decision)).toBe(expected);
+  });
 });

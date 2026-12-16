@@ -1,5 +1,7 @@
 import { join, resolve } from "node:path";
 
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
+
 export const EVE_DEV_ENV_FLAG = "EVE_DEV";
 
 export const EVE_DEV_STATE_DIR_ENV = "EVE_DEV_STATE_DIR";
@@ -21,7 +23,7 @@ export function isEveDevEnvironment(): boolean {
 }
 
 export function isLocalDevelopmentServer(): boolean {
-  if (process.env.VERCEL && process.env.VERCEL_ENV === "development") {
+  if (isVercelEnvironment() && process.env.VERCEL_ENV === "development") {
     return true;
   }
   return isEveDevEnvironment();

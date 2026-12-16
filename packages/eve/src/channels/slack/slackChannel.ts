@@ -2,19 +2,24 @@ import type { ChannelContext } from "#shared/channel-context.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { createSlackFetchFile } from "#channels/slack/attachments.js";
-import { buildSlackBinding, slackContinuationToken } from "#channels/slack/api.js";
+import {
+  buildSlackBinding,
+  createSlackThreadCache,
+  slackContinuationToken,
+} from "#channels/slack/api.js";
 import {
   defaultEvents,
   defaultInteractionEvents,
   defaultReceived,
 } from "#channels/slack/defaults.js";
-import { withFinalReplyDelivery } from "#channels/slack/reply-delivery.js";
+import { checkThreadRootGone, withFinalReplyDelivery } from "#channels/slack/reply-delivery.js";
 import {
   resolveSlackTransportOptions,
   type SlackTransportOptions,
 } from "#channels/slack/transport.js";
 import { composeInteractionCards, composeSlackRenderers } from "#channels/slack/renderers.js";
 import { renderDefaultSlackTaskCard, withTaskCards } from "#channels/slack/task-card.js";
+import { stopStatusKeepalive } from "#channels/slack/thread-status.js";
 import { createSlackConversationKindReader } from "#channels/slack/privacy.js";
 import { createSlackUserResolver } from "#channels/slack/user-info.js";
 import { receiveOnSlack } from "#channels/slack/dispatch.js";
@@ -29,7 +34,7 @@ import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { maxBytesOf } from "#attachments/limited-read.js";
 import { slackConversationSpace } from "#channels/slack/space.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
-import { setChannelBuildMetadata } from "#channel/compiled-channel.js";
+import { isCompiledChannel, setChannelBuildMetadata } from "#channel/compiled-channel.js";
 import type {
   SlackAnswerContext,
   SlackAnswerResult,
@@ -69,6 +74,7 @@ function rebuildSlackContext(
         );
       }
     },
+    threadRootGone: () => checkThreadRootGone({ slack, state }),
     onPosted() {
       state.postedInThread = true;
     },
@@ -90,6 +96,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
   const usersOption = config.messageContext?.users;
   const userResolver = createSlackUserResolver(usersOption);
   const conversationKindReader = createSlackConversationKindReader();
+  const threadCache = createSlackThreadCache();
   const slackFetchFile = createSlackFetchFile({
     api,
     botToken: config.credentials?.botToken,
@@ -229,6 +236,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
           received: rendering.received,
           userResolver,
           conversationKindReader,
+          threadCache,
           uploadPolicy,
           handledEvents,
           headers: req.headers,
@@ -258,6 +266,11 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     externalCredentials: credentials?.vercelConnect,
     manifest: manifest.build(channelName),
   }));
+  if (isCompiledChannel(channel)) {
+    channel.adapter.close = (state) => {
+      stopStatusKeepalive(state as SlackChannelState, { close: true });
+    };
+  }
   return channel;
 }
 

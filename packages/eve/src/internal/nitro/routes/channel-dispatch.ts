@@ -11,23 +11,21 @@ import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import { getChannelInstrumentationKind } from "#channel/compiled-channel.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
 import type { RouteHandlerArgs, WebSocketRouteHooks } from "#channel/routes.js";
+import type { InvokeToolFn } from "#channel/invoke-tool.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
-import {
-  createAgentDescriptionRouteArgs,
-  createResolvedAgentDescriptionRouteArgs,
-} from "#channel/agent-description.js";
+import type { AgentDescriptionRouteArgs } from "#channel/agent-description.js";
+import type { SkillFileSource } from "#channel/skill-files.js";
 import { createChannelRouteArgs } from "#channel/route-args.js";
+import { HttpError } from "#channel/http-error.js";
 import { createLogger, logError } from "#context/logging.js";
 import { readTrustedDevelopmentClientAddress } from "#internal/http/dev-client-address.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { traceChannelRequest } from "#internal/nitro/routes/channel-request-instrumentation.js";
 import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
-import { createRouteInvokeTool } from "#internal/nitro/routes/route-invoke-tool.js";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
 import { withVercelOidcProjectResolver } from "#channel/auth/vercel-oidc-project.js";
 import { withLocalDevRequestScope } from "#runtime/local-dev-capability.js";
-import { getWorld } from "#hosts/workflow/world.js";
 
 const log = createLogger("channel.dispatch");
 
@@ -262,6 +260,7 @@ async function resolveBundleForRequest(
   try {
     return await resolveNitroChannelRuntimeBundle(config, request);
   } catch (error) {
+    if (HttpError.is(error)) return error.response;
     const errorId = logError(log, "channel runtime bundle resolution failed", error, { routeKey });
     return Response.json(
       { error: "The agent could not be loaded for this request.", errorId, ok: false },
@@ -322,30 +321,70 @@ async function buildRouteArgs(input: {
   const hasPureMemorySkills =
     inProcessSource?.kind === "memory" &&
     inProcessSource.graph.root.agent.workspaceResourceRoot.contentHash === undefined;
-  const agent = hasPureMemorySkills
-    ? createResolvedAgentDescriptionRouteArgs(() => {
-        const current = inProcessGraph!.getAgent();
-        if (current.compiled === undefined) {
-          throw new Error("In-process development agent is missing a compiled runtime bundle.");
-        }
-        return {
-          agent: current.compiled.resolvedAgent,
-          fallbackName: current.name ?? current.id,
-        };
-      })
-    : createAgentDescriptionRouteArgs(() => bundle.compiledArtifactsSource);
+  let agentDescriptionPromise:
+    | Promise<{
+        readonly args: AgentDescriptionRouteArgs;
+        readonly skillFiles: SkillFileSource;
+      }>
+    | undefined;
+  const loadAgentDescription = () =>
+    (agentDescriptionPromise ??= import("#channel/agent-description.js")
+      .then(({ createAgentDescriptionRouteArgs, createResolvedAgentDescriptionRouteArgs }) =>
+        hasPureMemorySkills
+          ? createResolvedAgentDescriptionRouteArgs(() => {
+              const current = inProcessGraph!.getAgent();
+              if (current.compiled === undefined) {
+                throw new Error(
+                  "In-process development agent is missing a compiled runtime bundle.",
+                );
+              }
+              return {
+                agent: current.compiled.resolvedAgent,
+                fallbackName: current.name ?? current.id,
+              };
+            })
+          : createAgentDescriptionRouteArgs(() => bundle.compiledArtifactsSource),
+      )
+      .catch((error) => {
+        agentDescriptionPromise = undefined;
+        throw error;
+      }));
+  const lazySkillFiles: SkillFileSource = {
+    listDirectories: async (skill) =>
+      await (await loadAgentDescription()).skillFiles.listDirectories(skill),
+    listFiles: async (skill) => await (await loadAgentDescription()).skillFiles.listFiles(skill),
+    readFile: async (skill, path) =>
+      await (await loadAgentDescription()).skillFiles.readFile(skill, path),
+  };
+  let invokeToolPromise: Promise<InvokeToolFn> | undefined;
+  const loadInvokeTool = () =>
+    (invokeToolPromise ??= import("#internal/nitro/routes/route-invoke-tool.js")
+      .then(({ createRouteInvokeTool }) =>
+        createRouteInvokeTool({
+          agentName: bundle.agentName,
+          compiledArtifactsSource: bundle.compiledArtifactsSource,
+          config,
+          origin: { adapter, agentName: bundle.agentName, channelName },
+          requestUrl: event.req.url,
+        }),
+      )
+      .catch((error) => {
+        invokeToolPromise = undefined;
+        throw error;
+      }));
   return createChannelRouteArgs({
     adapter,
     compiledArtifactsSource: () => bundle.compiledArtifactsSource,
     agent: {
-      ...agent.args,
-      invokeTool: createRouteInvokeTool({
-        agentName: bundle.agentName,
-        compiledArtifactsSource: bundle.compiledArtifactsSource,
-        config,
-        origin: { adapter, agentName: bundle.agentName, channelName },
-        requestUrl: event.req.url,
-      }),
+      describe: async () => await (await loadAgentDescription()).args.describe(),
+      listSkillFiles: async (skill) =>
+        await (await loadAgentDescription()).args.listSkillFiles(skill),
+      readSkill: async (skill, path) =>
+        await (await loadAgentDescription()).args.readSkill(skill, path),
+      invokeTool: async (name, toolInput, options) =>
+        await (
+          await loadInvokeTool()
+        )(name, toolInput, options),
     },
     agentInfo: async () => {
       const { handleAgentInfoRequest } = await import("#internal/nitro/routes/info.js");
@@ -357,7 +396,7 @@ async function buildRouteArgs(input: {
     remoteAgentStreamHeaders: bundle.resolveRemoteAgentStreamHeaders,
     requestIp,
     runtime: bundle.runtime,
-    skillFiles: agent.skillFiles,
+    skillFiles: lazySkillFiles,
     subscriptionCatalog: channel.definition?.catalog,
     to,
     turnPolicy: channel.turnPolicy,
@@ -374,6 +413,7 @@ export async function resolveAcceptedDeploymentId(
   if (config.kind === "development") {
     return undefined;
   }
+  const { getWorld } = await import("#hosts/workflow/world.js");
   return validateDeploymentId(await (await getWorld()).getDeploymentId());
 }
 

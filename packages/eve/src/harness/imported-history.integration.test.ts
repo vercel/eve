@@ -3,14 +3,11 @@ import { MockLanguageModelV4 } from "ai/test";
 import { expect, it } from "vitest";
 
 import { createTestKernel } from "#testing/kernel.js";
-import { TOOL_RESULT_BOUNDARY } from "#harness/messages.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 import { eachEvent, withPublished } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import {
-  toImportedHistoryMessages,
-  type SessionHistoryMessage,
-} from "#internal/session-history.js";
+import { toImportedHistoryMessages } from "#internal/session-history.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 
 const usage = {
   inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 10, total: 10 },
@@ -216,8 +213,8 @@ it("lowers narration, parallel tool calls, errors, and tool-only steps without r
     "user: Thanks, Alice here.",
   ]);
 
-  const laterTail = (llm.doStreamCalls[1]?.prompt ?? []).slice(-4);
-  expect(laterTail.map(({ role }) => role)).toEqual(["assistant", "tool", "assistant", "user"]);
+  const laterTail = (llm.doStreamCalls[1]?.prompt ?? []).slice(-3);
+  expect(laterTail.map(({ role }) => role)).toEqual(["assistant", "tool", "user"]);
   expect(laterTail[0]?.content).toEqual([
     expect.objectContaining({
       input: { id: "T-1" },
@@ -233,7 +230,6 @@ it("lowers narration, parallel tool calls, errors, and tool-only steps without r
       type: "tool-result",
     }),
   ]);
-  expect(laterTail[2]?.content).toEqual([{ text: TOOL_RESULT_BOUNDARY, type: "text" }]);
 
   expect(events.filter(({ type }) => type.startsWith("call."))).toEqual([]);
 });

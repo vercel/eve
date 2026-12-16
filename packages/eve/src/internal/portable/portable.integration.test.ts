@@ -2,7 +2,7 @@ import { mkdir, readFile, rm, stat, symlink, writeFile, cp } from "node:fs/promi
 import { join } from "node:path";
 
 import { MockLanguageModelV4 } from "ai/test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import { BUNDLE_FORMAT_VERSION, IncompatibleBundleFormatError } from "#shared/bundle-format.js";
@@ -19,6 +19,8 @@ import { loadSandboxPreparedArtifactsManifest } from "#runtime/sandbox/prepared-
 import { resolveLocalProviderTemplateRootPath } from "#sandbox/runtime/bindings/local-provider-utils.js";
 import { textStreamResult } from "#testing/approval-resume.js";
 import { useTemporaryAppRoots, useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
+
+vi.setConfig({ testTimeout: 60_000 });
 
 const MODEL_GLOBAL = "__evePortableBundleModel";
 

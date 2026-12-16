@@ -6,7 +6,9 @@ import {
   evaluationError,
   definitionSession,
 } from "#testing/definition-session.js";
+import { sessionHarness } from "#definitions/agent.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
+import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import { evaluateStepValues, stepSystem } from "#definitions/harness/stack.js";
 import { restoreStack as restoreDefinitions } from "#definitions/cached-slot.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -21,12 +23,12 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 
 const system = async (ctx: ReturnType<typeof definitionSession>["ctx"]) => {
   const prompt = await stepSystem({
-    config: { tools: new Map() },
+    config: { harness: await sessionHarness(ctx) },
     ctx,
     finalReplyOnly: false,
     session: {},
   });
-  return typeof prompt === "string" ? [] : prompt.slice(1);
+  return prompt.map((block) => block.text);
 };
 
 describe("dynamic instructions", () => {
@@ -150,13 +152,13 @@ describe("workspace working directory instruction", () => {
   it("adds Current working directory: /workspace when a sandbox tool exists on an isolated provider without opening the sandbox", async () => {
     const { ctx, getSandbox } = workspaceContext({ provider: "default" });
     const step = {
-      config: { tools: stubTools("bash") },
+      config: { harness: withCompiledStaticTools(await sessionHarness(ctx), stubTools("bash")) },
       ctx,
       finalReplyOnly: false,
       session: {},
     };
     await evaluateStepValues(step, { conversation: [] });
-    const prompt = await stepSystem(step);
+    const prompt = (await stepSystem(step)).map((block) => block.text).join("\n\n");
 
     expect(prompt).toContain("Current working directory: /workspace");
     expect(getSandbox).not.toHaveBeenCalled();
@@ -165,13 +167,15 @@ describe("workspace working directory instruction", () => {
   it("omits Current working directory when no sandbox tools are offered", async () => {
     const { ctx, getSandbox } = workspaceContext({ provider: "host" });
     const step = {
-      config: { tools: stubTools("web_fetch") },
+      config: {
+        harness: withCompiledStaticTools(await sessionHarness(ctx), stubTools("web_fetch")),
+      },
       ctx,
       finalReplyOnly: false,
       session: {},
     };
     await evaluateStepValues(step, { conversation: [] });
-    const prompt = await stepSystem(step);
+    const prompt = (await stepSystem(step)).map((block) => block.text).join("\n\n");
 
     expect(prompt).not.toContain("Current working directory:");
     expect(getSandbox).not.toHaveBeenCalled();
@@ -184,15 +188,17 @@ describe("workspace working directory instruction", () => {
       sandboxCwd: "/testbed",
     });
     const step = {
-      config: { tools: stubTools("read_file") },
+      config: {
+        harness: withCompiledStaticTools(await sessionHarness(ctx), stubTools("read_file")),
+      },
       ctx,
       finalReplyOnly: false,
       session: {},
     };
     await evaluateStepValues(step, { conversation: [] });
-    const first = await stepSystem(step);
+    const first = (await stepSystem(step)).map((block) => block.text).join("\n\n");
     await evaluateStepValues(step, { conversation: [] });
-    const second = await stepSystem(step);
+    const second = (await stepSystem(step)).map((block) => block.text).join("\n\n");
 
     expect(first).toContain("Current working directory: /testbed");
     expect(first).toContain("Workspace\n- You have access to authored files");

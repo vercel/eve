@@ -27,7 +27,7 @@ import { normalizeToolJsonOutput } from "#execution/tool-port/tool-model-output.
 import type { HarnessToolMap } from "#harness/types.js";
 import { createLogger, logError } from "#context/logging.js";
 import type { AgentNodeBundle } from "#runtime/graph.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { AgentSandboxTemplate } from "#runtime/sessions/session-agent.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { compiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
@@ -47,18 +47,13 @@ import type { ToolModelOutput } from "#tools/model-output.js";
 
 const log = createLogger("invoke-tool");
 
-export interface InvokeToolRuntime {
-  readonly appRoot?: string;
+export interface InvokeToolRuntime extends AgentSandboxTemplate {
   readonly bundle?: AgentNodeBundle;
   readonly callbackBaseUrl: string;
-  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
   readonly manifest: InvokeToolManifest;
   readonly nodeId: string;
   readonly agentName: string;
   readonly origin?: InvokeToolTraceOrigin;
-  readonly preparedArtifacts?: () =>
-    | import("#shared/sandbox-prepared-artifacts.js").SandboxPreparedArtifactsManifest
-    | null;
   readonly sandboxRegistry: RuntimeSandboxRegistry;
   readonly tools: HarnessToolMap;
 }
@@ -163,10 +158,8 @@ async function runInvocation(input: {
   }
   if (validated.kind === "invalid") return failed(validated.message, "INVALID_INPUT");
 
-  const sandbox =
-    options.key === undefined
-      ? await callSandbox(runtime, sessionId)
-      : await keyedSandbox(runtime, sessionId);
+  const sandboxOutlivesCall = options.key !== undefined;
+  const sandbox = await callSandbox(runtime, sessionId, sandboxOutlivesCall);
   const context = createCallContext({
     auth: options.auth,
     initiator: options.initiator ?? options.auth,
@@ -187,7 +180,7 @@ async function runInvocation(input: {
         definition,
         input: validated.value,
         observer,
-        sandboxOutlivesCall: options.key !== undefined,
+        sandboxOutlivesCall,
         signal: options.signal,
       }),
     );
@@ -203,36 +196,24 @@ interface CallSandbox {
   release(): Promise<void>;
 }
 
-async function keyedSandbox(runtime: InvokeToolRuntime, sessionId: string): Promise<CallSandbox> {
+async function callSandbox(
+  runtime: InvokeToolRuntime,
+  sessionId: string,
+  sandboxOutlivesCall: boolean,
+): Promise<CallSandbox> {
   const access = await ensureSandboxAccess({
-    ...(runtime.appRoot !== undefined && { appRoot: runtime.appRoot }),
+    appRoot: runtime.appRoot,
     compiledArtifactsSource: runtime.compiledArtifactsSource,
     nodeId: runtime.nodeId,
-    ownsSandbox: false,
-    ...(runtime.preparedArtifacts !== undefined && {
-      preparedArtifacts: runtime.preparedArtifacts,
-    }),
+    ownsSandbox: !sandboxOutlivesCall,
+    prepareSandboxes: runtime.prepareSandboxes,
+    preparedArtifacts: runtime.preparedArtifacts,
     registry: runtime.sandboxRegistry,
     sessionId,
-    shutdownTracking: "call",
+    shutdownTracking: sandboxOutlivesCall ? "call" : "session",
     state: null,
   });
-  return { access, release: () => access.release() };
-}
-
-async function callSandbox(runtime: InvokeToolRuntime, sessionId: string): Promise<CallSandbox> {
-  const access = await ensureSandboxAccess({
-    ...(runtime.appRoot !== undefined && { appRoot: runtime.appRoot }),
-    compiledArtifactsSource: runtime.compiledArtifactsSource,
-    nodeId: runtime.nodeId,
-    ownsSandbox: true,
-    ...(runtime.preparedArtifacts !== undefined && {
-      preparedArtifacts: runtime.preparedArtifacts,
-    }),
-    registry: runtime.sandboxRegistry,
-    sessionId,
-    state: null,
-  });
+  if (sandboxOutlivesCall) return { access, release: () => access.release() };
   let requested = false;
   return {
     access: {

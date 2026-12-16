@@ -171,6 +171,19 @@ describe("sessions.attach().stream()", () => {
     expect(events.map((event) => event.type)).toEqual(["session.started", "delivery.admitted"]);
   });
 
+  it.each(["completed", "failed", "cancelled"] as const)(
+    "ends a following read at the tail when a %s run leaves its stream open",
+    async (status) => {
+      mockSessionStream(storedLines(2), { open: true });
+      getRunMetadataMock.mockResolvedValue({ status });
+
+      const signal = AbortSignal.timeout(500);
+      const events = await collect(sessions.attach(`wrun_${status}`).stream({ signal }));
+      expect(signal.aborted).toBe(false);
+      expect(events.map((event) => event.type)).toEqual(["session.started", "delivery.admitted"]);
+    },
+  );
+
   it("ends a bounded read at the observed tail, even while the underlying stream stays open", async () => {
     const stream = mockSessionStream(storedLines(3), { open: true });
     const events = await collect(

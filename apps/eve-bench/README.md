@@ -4,7 +4,7 @@
 
 ## Quick start
 
-Install Node.js 24+, pnpm, and Docker, then install workspace dependencies from the repository root:
+Install Node.js 26, pnpm, and Docker, then install workspace dependencies from the repository root:
 
 ```sh
 pnpm install

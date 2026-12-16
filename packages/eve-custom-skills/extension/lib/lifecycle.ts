@@ -69,6 +69,14 @@ export interface SaveSkillOptions {
   readonly draft?: boolean;
 }
 
+export interface PinnedSkillRef {
+  readonly id: string;
+  readonly name: string;
+  readonly version: number;
+  readonly latestVersion: number;
+  readonly applicationMode: SkillApplicationMode;
+}
+
 export interface SkillChange {
   readonly skill: StoredSkill;
   readonly previous: SkillLiveState;
@@ -304,6 +312,35 @@ export class SkillLifecycle {
 
   async listLive(scope: SkillScope): Promise<StoredSkill[]> {
     return this.#liveSkills(scope, (await this.#repository.listHeads(scope)).heads);
+  }
+
+  async loadPinned(scope: SkillScope, refs: readonly PinnedSkillRef[]): Promise<StoredSkill[]> {
+    if (refs.length === 0) return [];
+    const versions = await this.#repository.getVersions(
+      scope,
+      refs.map(({ id, version }) => ({ id, version })),
+    );
+    return refs.flatMap((ref, index): StoredSkill[] => {
+      const version = versions[index];
+      if (!version) return [];
+      return [
+        {
+          id: ref.id,
+          name: ref.name,
+          version: version.version,
+          status: "active",
+          liveVersion: ref.version,
+          latestVersion: Math.max(ref.latestVersion, version.version),
+          description: version.description,
+          instructions: version.markdown,
+          applicationMode: ref.applicationMode,
+          checksum: version.checksum,
+          validation: version.validation,
+          savedBy: version.savedBy,
+          createdAt: version.createdAt,
+        },
+      ];
+    });
   }
 
   async listSummaries(scope: SkillScope): Promise<SkillSummary[]> {

@@ -9,7 +9,7 @@ import {
   resolveToolCallInputObject,
   runtimeResultCalls,
 } from "#execution/tool-port/coordination.js";
-import { createCoordinationRequestFromToolCall } from "#execution/tasks/dispatch.js";
+import { createCoordinationRequestFromToolCall } from "#execution/core/background-tasks.js";
 import {
   getBlockingWorkflowToolRuns,
   registerWorkflowToolRun,

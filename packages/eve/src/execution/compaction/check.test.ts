@@ -1,12 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { COMPACTION_CHECKPOINT_MARKER } from "#shared/compaction-checkpoint.js";
-import {
-  createFrameworkUserMessage,
-  createUserMessage,
-  type HarnessModelMessage,
-} from "#harness/messages.js";
+import { createUserMessage, type HarnessModelMessage } from "#harness/messages.js";
 import { checkHistory } from "./check.js";
+import { checkpointHead } from "./strategies/default-engine.js";
 
 const earlier = createUserMessage("user", "Alice asks for the quarterly report.");
 const latest = createUserMessage("user", "Bob asks which sources back the second claim.");
@@ -19,10 +15,7 @@ const automatic = { limit: 10_000 };
 const manual = { limit: Number.POSITIVE_INFINITY };
 
 function checkpoint(summary: string): HarnessModelMessage[] {
-  return [
-    createFrameworkUserMessage("context.compaction", COMPACTION_CHECKPOINT_MARKER),
-    { content: summary, role: "assistant" },
-  ];
+  return checkpointHead(summary) as HarnessModelMessage[];
 }
 
 describe("checkHistory", () => {
@@ -162,7 +155,92 @@ describe("checkHistory", () => {
     expect(checkHistory([...history, pending], [latest, pending], manual)).toHaveLength(2);
   });
 
+  it("keeps a provider-executed call that was still pending in the input", () => {
+    const pendingProvider: HarnessModelMessage = {
+      content: [
+        { input: {}, toolCallId: "c1", toolName: "lookup", type: "tool-call" },
+        {
+          input: {},
+          providerExecuted: true,
+          toolCallId: "srv-1",
+          toolName: "web_search",
+          type: "tool-call",
+        },
+      ],
+      role: "assistant",
+    };
+    const clientResult: HarnessModelMessage = {
+      content: [
+        {
+          output: { type: "text", value: "ok" },
+          toolCallId: "c1",
+          toolName: "lookup",
+          type: "tool-result",
+        },
+      ],
+      role: "tool",
+    };
+    expect(
+      checkHistory(
+        [...history, pendingProvider, clientResult],
+        [latest, pendingProvider, clientResult],
+        manual,
+      ),
+    ).toHaveLength(3);
+  });
+
   it("rejects an automatic result over the limit", () => {
     expect(() => checkHistory(history, [latest], { limit: 1 })).toThrow("the limit is ~1");
+  });
+
+  it("compares calibrated token counts directly against the limit when scaled", () => {
+    const denseTool: HarnessModelMessage = {
+      content: [
+        {
+          output: {
+            type: "json",
+            value: Array.from({ length: 400 }, (_, i) => ({
+              id: 339731 + i,
+              value: 584113 + i * 113,
+            })),
+          },
+          toolCallId: "call-dense",
+          toolName: "lookup",
+          type: "tool-result",
+        },
+      ],
+      role: "tool",
+    };
+    const call: HarnessModelMessage = {
+      content: [{ input: {}, toolCallId: "call-dense", toolName: "lookup", type: "tool-call" }],
+      role: "assistant",
+    };
+    const before = [...history, call, denseTool];
+    const kept = [latest, call, denseTool];
+    const uncalibrated = checkHistory(before, kept, { limit: 100_000, scale: 1.3 });
+    expect(uncalibrated).toHaveLength(3);
+    expect(() => checkHistory(before, kept, { limit: 3_500, scale: 1.3 })).toThrow(
+      "the limit is ~3500",
+    );
+  });
+
+  it("allows a checkpoint immediately after a leading Anthropic compaction block", () => {
+    const anthropicBlock: HarnessModelMessage = {
+      content: [
+        {
+          providerOptions: { anthropic: { signature: "sig_123", type: "compaction" } },
+          text: "Compacted.",
+          type: "text",
+        },
+      ],
+      role: "assistant",
+    };
+    expect(
+      checkHistory(
+        [anthropicBlock, ...history],
+        [anthropicBlock, ...checkpoint("Summary"), latest],
+        automatic,
+      ),
+    ).toHaveLength(3);
   });
 });

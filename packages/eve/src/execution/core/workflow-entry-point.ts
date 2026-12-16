@@ -6,3 +6,8 @@ export const WORKFLOW_TOOL_ENTRY_POINTS: readonly WorkflowToolEntryPoint[] = [
   "task",
   "serve",
 ];
+
+export interface WorkflowProgramOptions {
+  readonly maxSubagents: number;
+  readonly tools?: true;
+}

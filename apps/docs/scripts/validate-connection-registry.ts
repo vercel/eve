@@ -66,7 +66,9 @@ const CONNECT_SERVICES: Readonly<Record<string, string>> = {
   honeycomb: "mcp.honeycomb.io",
   context: "mcp.context.dev",
   flora: "agents.flora.ai/mcp",
+  fly: "mcp.fly.io",
   natural: "mcp.natural.com",
+  klaviyo: "mcp.klaviyo.com",
   upstash: "upstash-redis",
 };
 const CONNECT_CREATION_TYPES: Readonly<Record<string, string>> = {
@@ -79,8 +81,10 @@ const CONNECT_METHODS: Readonly<Record<string, "mcp" | "oauth">> = {
   exa: "mcp",
   fireflies: "mcp",
   inkbox: "mcp",
+  keenable: "mcp",
   resend: "mcp",
   sanity: "mcp",
+  search1api: "mcp",
   tavily: "mcp",
   vercel: "mcp",
 };

@@ -1,8 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { getWorkflowMetadata, getWritable } from "#compiled/@workflow/core/index.js";
+import { RetryableError } from "#hosts/workflow/retryable-error.js";
+import { SubscriptionRetryError } from "#shared/channel-subscriptions.js";
+import {
+  getStepMetadata,
+  getWorkflowMetadata,
+  getWritable,
+} from "#compiled/@workflow/core/index.js";
 import { contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
-import { deserializeContext } from "#context/serialize.js";
+import { deserializeContext } from "#runtime/sessions/serialize-context.js";
 import {
   subscriptionDeliveryWorkflowReference,
   subscriptionKeyWorkflowReference,
@@ -16,7 +22,8 @@ import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-
 import { resumeKey, resumeOwner } from "#hosts/workflow/subscriptions/hooks.js";
 import { getSubscriptionKeyIndex } from "#hosts/workflow/subscriptions/key-index.js";
 import { openIdempotencyKey } from "#runtime/subscriptions/keys.js";
-import { bindingContext } from "#hosts/workflow/subscriptions/owner.js";
+import { bindingContext, emitSubscriptionEvent } from "#hosts/workflow/subscriptions/owner.js";
+import { resolveChannelScopes } from "#runtime/subscriptions/resolve.js";
 import { readFirstPublished } from "#hosts/workflow/subscriptions/published-outcome.js";
 import { subscriptionSource } from "#runtime/subscriptions/sources/index.js";
 import {
@@ -37,10 +44,9 @@ const log = createLogger("runtime.subscriptions");
 const MAX_JOIN_ATTEMPTS = 5;
 const MAX_JOIN_FORWARDS = 2;
 
-export interface SubscriptionDeliveryInput {
-  readonly binding: SubscriptionBinding;
-  readonly event: SubscriptionEvent;
-}
+export type SubscriptionDeliveryInput =
+  | { readonly binding: SubscriptionBinding; readonly event: SubscriptionEvent }
+  | { readonly channelName: string; readonly event: SubscriptionEvent };
 
 export async function openSubscriptionStep(input: {
   readonly binding: SubscriptionBinding;
@@ -213,14 +219,32 @@ export async function startSubscriptionDeliveryStep(
 
 export async function dispatchSubscriptionStep(input: SubscriptionDeliveryInput): Promise<void> {
   "use step";
-  const { binding, event } = input;
-  const bundle = await getCompiledRuntimeAgentBundle({
-    compiledArtifactsSource: event.origin.compiledArtifactsSource,
-  });
-  const ctx = await deserializeContext(await bindingContext(binding, bundle));
-  await contextStorage.run(ctx, async () => {
-    await subscriptionSource(binding.source.kind).deliver({ ctx, binding, event });
-  });
+  const { event } = input;
+  const { compiledArtifactsSource } = event.origin;
+  const bundle = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
+  try {
+    if ("channelName" in input) {
+      await resolveChannelScopes(
+        { emit: emitSubscriptionEvent },
+        bundle,
+        input.channelName,
+        event,
+        compiledArtifactsSource,
+      );
+      return;
+    }
+    const { binding } = input;
+    const ctx = await deserializeContext(await bindingContext(binding, bundle));
+    await contextStorage.run(ctx, () =>
+      subscriptionSource(binding.source.kind).deliver({ ctx, binding, event }),
+    );
+  } catch (error) {
+    if (!SubscriptionRetryError.is(error)) throw error;
+    const retryAfter =
+      error.retryAfter ??
+      new Date(Date.now() + 60_000 * 2 ** Math.min(getStepMetadata().attempt - 1, 5));
+    throw new RetryableError(error.message, { retryAfter });
+  }
 }
 
 export async function closeSubscriptionStep(input: {

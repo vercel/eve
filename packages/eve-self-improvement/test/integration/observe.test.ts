@@ -72,6 +72,23 @@ mock.module("../../extension/lib/store.js", {
     }),
   },
 });
+const requests: {
+  state: unknown;
+  providerOptions: unknown;
+  maxRetries: number;
+  signal: AbortSignal;
+}[] = [];
+let choice = "ignored_constraint";
+mock.module("eve/ai", {
+  exports: {
+    decide: async (input: (typeof requests)[number]) => {
+      requests.push(input);
+      if (choice === "hang") return new Promise(() => {});
+      if (choice === "throw") throw new Error("PRIVATE provider error");
+      return { answers: { pattern: { choice } } };
+    },
+  },
+});
 const hook = (await import("../../extension/hooks/observe.js")).default;
 const { pseudonym } = await import("../../extension/lib/observe.js");
 const facts = [
@@ -991,4 +1008,150 @@ test("default failure attributes categorize errors, record HTTP status and group
     { failure: "git__gh:permission" },
     "a host category wins",
   );
+});
+
+test("transcript review limits model input to the selected request and reply and keeps only a validated label", async () => {
+  const current = {
+    authenticator: "basic",
+    principalType: "user",
+    principalId: "PRIVATE-user",
+    attributes: {},
+  };
+  async function settle(
+    sender = current.principalId,
+    request = "PRIVATE question",
+    abortSignal = new AbortController().signal,
+    sessionId = "session",
+  ) {
+    const events = [
+      facts[0],
+      {
+        type: "delivery.admitted",
+        data: {
+          deliveryId: "delivery",
+          source: { channel: "chat" },
+          principal: { type: "user", id: sender },
+        },
+      },
+      facts[1],
+      {
+        type: "delivery.consumed",
+        data: {
+          turnId: "turn",
+          deliveryId: "delivery",
+          parts: [{ kind: "text", text: request }],
+          history: [{ role: "user", text: "PRIVATE history" }],
+        },
+      },
+      { type: "model.requested", data: { runId: "run", owner: { turnId: "turn" } } },
+      {
+        type: "content.completed",
+        data: {
+          runId: "run",
+          partId: "other",
+          kind: "text",
+          phase: "commentary",
+          value: "PRIVATE aside",
+        },
+      },
+      {
+        type: "content.completed",
+        data: {
+          runId: "run",
+          partId: "answer",
+          kind: "text",
+          phase: "reply",
+          value: "PRIVATE reply",
+        },
+      },
+      { type: "model.settled", data: { runId: "run", outcome: "completed" } },
+      { type: "turn.settled", data: { turnId: "turn", outcome: "completed", reply: ["answer"] } },
+    ];
+    const snapshot = foldEvents(
+      emptySessionView(),
+      events.map((fact, line) => ({
+        ...fact,
+        meta: { position: { line, index: 0 }, at: "2026-11-20T00:00:00Z", endOfLine: true },
+      })) as ReceivedEvent[],
+    );
+    await hook.events!["turn.settled"]!(
+      events.at(-1) as never,
+      {
+        view: snapshot,
+        now: new Date(),
+        session: { id: sessionId, auth: { current } },
+        occurrence: { idempotencyKey: "turn", abortSignal },
+      } as never,
+    );
+  }
+  samples.length = 0;
+  requests.length = 0;
+  try {
+    await settle();
+    activeConfig = config({ telemetry: { transcripts: { model: "fixture/reviewer" } } });
+    await settle("other");
+    await settle(undefined, "x".repeat(10000));
+    activeConfig = config({
+      telemetry: {
+        transcripts: {
+          model: "fixture/reviewer",
+          selectRequest: ({ channel, text }: { channel: string; text: string }) =>
+            channel === "chat" && text.startsWith("wrapper: ") ? text.slice(9) : undefined,
+        },
+      },
+    });
+    await settle();
+    assert.equal(requests.length, 0);
+    await settle(undefined, "wrapper: PRIVATE question");
+    assert.equal(requests.length, 1);
+    assert.deepEqual(requests[0].state, { request: "PRIVATE question", reply: "PRIVATE reply" });
+    assert.deepEqual(requests[0].providerOptions, {
+      gateway: { transcripts: false, zeroDataRetention: true },
+    });
+    assert.equal(requests[0].maxRetries, 0);
+    assert.ok(requests[0].signal instanceof AbortSignal);
+    activeConfig = config({ telemetry: { transcripts: { model: "fixture/reviewer" } } });
+    choice = "PRIVATE invented label";
+    await settle();
+    choice = "throw";
+    await settle();
+    choice = "hang";
+    const controller = new AbortController();
+    const pending = settle(undefined, undefined, controller.signal);
+    await new Promise((resolve) => setImmediate(resolve));
+    controller.abort();
+    await pending;
+    assert.equal(requests.length, 4);
+    assert.equal(requests.at(-1)?.signal.aborted, true);
+    assert.deepEqual(
+      samples.map((s) => s.transcript),
+      [
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "ignored_constraint",
+        "unavailable",
+        "unavailable",
+        "unavailable",
+      ],
+    );
+    assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+    assert.ok(samples.every((s) => s.kind === "turn" && s.outcome === "completed"));
+    samples.length = 0;
+    choice = "none";
+    activeConfig = config({
+      telemetry: { transcripts: { model: "fixture/reviewer", sampleRate: 0.5 } },
+    });
+    for (let i = 0; i < 20; i++) await settle(undefined, undefined, undefined, `session-${i}`);
+    const sampled = samples.filter((s) => s.transcript === "none").length;
+    assert.ok(
+      sampled > 0 && sampled < 20,
+      `expected session-scoped sampling for shared turnId, got ${sampled}/20`,
+    );
+  } finally {
+    activeConfig = c;
+    choice = "ignored_constraint";
+    samples.length = 0;
+  }
 });

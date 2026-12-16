@@ -1,99 +1,67 @@
-import type { TaskCancelResult, TaskWaitResult } from "#protocol/task-calls.js";
+import {
+  createTask as createCoreTask,
+  findTask as findCoreTask,
+  idleTasks as coreIdleTasks,
+  isResumableTaskIdle,
+  isTaskWorking,
+  readTaskTable as readCoreTaskTable,
+  takeTaskResults as takeCoreTaskResults,
+  taskRequestKinds as coreTaskRequestKinds,
+  tasksWithResults as coreTasksWithResults,
+  unansweredTaskRequests,
+  unsettledResponseInteractionIds,
+  workingTasks as coreWorkingTasks,
+  writeTaskTable as writeCoreTaskTable,
+  type CoreTaskOutcome,
+  type CoreTaskRecord,
+  type CoreTaskRunCommand,
+  type CoreTaskTable,
+  type TaskCall,
+  type TaskResult,
+  type TaskRun,
+  type TaskRunAddress,
+} from "#execution/tasks/table-core.js";
+import { readRunningWork } from "#execution/core/running-work.js";
 import type { WorkflowToolRunCall } from "#execution/tools/workflow/messages.js";
 import type { TaskCancelReason } from "#harness/session-machine/host-transitions.js";
 import type { SessionStateMap } from "#harness/types.js";
-import { readRunningWork, writeRunningWork } from "#execution/core/running-work.js";
-import { interactionOwner, openInteractions } from "#protocol/session-projection/selectors.js";
-import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
+import { interactionOwner } from "#protocol/session-projection/selectors.js";
+import type { SessionView } from "#protocol/session-projection/tables.js";
+import type { TaskCancelResult, TaskWaitResult } from "#protocol/task-calls.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
-import type { JsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
-import { UNREADABLE_TASK_ERROR } from "#execution/tasks/render.js";
 
-export type { TaskCancelReason };
+export type { TaskCall, TaskCancelReason, TaskResult, TaskRun, TaskRunAddress };
+export { isTaskWorking, unsettledResponseInteractionIds };
 
 export const MAX_WORKING_TASKS = 32;
 
-const MAX_FINISHED_RECORDS = 100;
-
-const MAX_LISTED_IDLE_TASKS = 10;
-
-const TASK_ID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
-const TASK_ID_SUFFIX_LENGTH = 6;
-
-export interface TaskRunAddress {
-  readonly hookToken: string;
-  readonly runId: string;
-}
-
-export interface TaskRun extends TaskRunAddress {
-  readonly started: boolean;
-  readonly usage?: TokenUsage;
-}
-
-export interface TaskCall {
-  readonly callId: string;
-  readonly turnId: string;
-}
-
-export type TaskRunCommand =
-  | { readonly kind: "cancel" }
-  | { readonly call: WorkflowToolRunCall; readonly kind: "call" };
+export type TaskRunCommand = CoreTaskRunCommand<WorkflowToolRunCall>;
 
 export interface TaskRunCommands {
   readonly commands: readonly TaskRunCommand[];
   readonly run: TaskRunAddress;
 }
 
-export type TaskOutcome =
-  | { readonly output: JsonValue; readonly status: "completed" }
-  | { readonly error: string; readonly status: "failed" }
-  | { readonly reason?: TaskCancelReason; readonly status: "cancelled" };
+export type TaskOutcome = CoreTaskOutcome<TaskCancelReason>;
 
-export type TaskResult = Exclude<TaskOutcome, { readonly status: "cancelled" }> & {
-  readonly calls?: readonly TaskCall[];
-};
+export type TaskRecord = CoreTaskRecord<TaskRunCommand>;
 
-export interface TaskRecord {
-  readonly id: string;
-  readonly kind: "agent" | "tool";
-  readonly name: string;
-  readonly resumable: boolean;
-  readonly calls: readonly TaskCall[];
-  readonly results: readonly TaskResult[];
-  readonly cancelled?: boolean;
-  readonly run?: TaskRun;
-  readonly held?: readonly TaskRunCommand[];
-}
-
-export interface TaskTable {
-  readonly tasks: readonly TaskRecord[];
-}
-
-const EMPTY_TABLE: TaskTable = { tasks: [] };
+export type TaskTable = CoreTaskTable<TaskRecord>;
 
 export function readTaskTable(state: SessionStateMap | undefined): TaskTable {
-  const stored = readRunningWork(state).tasks;
-  if (stored.length === 0) return EMPTY_TABLE;
-  const tasks = stored.flatMap((value) => {
-    const record = decodeTaskRecord(value);
-    return record === undefined ? [] : [record];
-  });
-  return { tasks };
+  return readCoreTaskTable<TaskRecord>(state);
 }
 
 export function writeTaskTable<T extends { readonly state?: SessionStateMap }>(
   session: T,
   table: TaskTable,
 ): T {
-  return {
-    ...session,
-    state: writeRunningWork(session.state, { tasks: pruneFinishedRecords(table.tasks) }),
-  };
+  return writeCoreTaskTable(session, table);
 }
 
 export function findTask(table: TaskTable, taskId: string): TaskRecord | undefined {
-  return table.tasks.find((record) => record.id === taskId);
+  return findCoreTask(table, taskId);
 }
 
 export function isActiveTaskRun(table: TaskTable, taskId: string, runId: string): boolean {
@@ -106,63 +74,15 @@ export function isCancelledTaskRun(table: TaskTable, taskId: string, runId: stri
   return record?.cancelled === true && record.run?.runId === runId;
 }
 
-export function isTaskWorking(record: TaskRecord): boolean {
-  return record.calls.length > 0;
-}
-
 export function workingTasks(table: TaskTable): readonly TaskRecord[] {
-  return table.tasks.filter(isTaskWorking);
-}
-
-export function unsettledResponseInteractionIds(view: SessionView): ReadonlySet<string> {
-  return new Set(
-    Object.values(view.responses)
-      .filter((response) => response.status !== "settled")
-      .map((response) => response.interactionId),
-  );
-}
-
-function waitsOnParentInteraction(view: SessionView, row: InteractionRow): boolean {
-  const waitedId = row.request.signIn?.waitsOn;
-  if (waitedId === undefined) return false;
-  const waited = view.interactions[waitedId];
-  return (
-    waited !== undefined &&
-    waited.status === "open" &&
-    interactionOwner(view, waited).taskId === undefined
-  );
-}
-
-function unansweredTaskRequests(
-  view: SessionView,
-  taskId: string,
-  responded: ReadonlySet<string>,
-): readonly InteractionRow[] {
-  return openInteractions(view, { about: { taskId } }).filter(
-    (row) => !waitsOnParentInteraction(view, row) && !responded.has(row.interactionId),
-  );
-}
-
-function formatRequestKind(kind: InteractionRow["request"]["kind"]): string {
-  return kind === "budget" ? "session-limit" : kind;
+  return coreWorkingTasks(table);
 }
 
 export function taskRequestKinds(
   view: SessionView,
   table: TaskTable,
 ): ReadonlyMap<string, readonly string[]> {
-  const responded = unsettledResponseInteractionIds(view);
-  const kinds = new Map<string, readonly string[]>();
-  for (const record of workingTasks(table)) {
-    const unanswered = [...unansweredTaskRequests(view, record.id, responded)].sort(
-      (a, b) => a.introducedAt - b.introducedAt,
-    );
-    if (unanswered.length === 0) continue;
-    kinds.set(record.id, [
-      ...new Set(unanswered.map((row) => formatRequestKind(row.request.kind))),
-    ]);
-  }
-  return kinds;
+  return coreTaskRequestKinds(view, table);
 }
 
 export function tasksAwaitingPerson(
@@ -204,7 +124,7 @@ export function retireIdleResumableTasks(table: TaskTable): {
 }
 
 export function idleTasks(table: TaskTable): readonly TaskRecord[] {
-  return table.tasks.filter(isResumableTaskIdle).slice(-MAX_LISTED_IDLE_TASKS);
+  return coreIdleTasks(table);
 }
 
 export function isTaskAvailable(
@@ -221,7 +141,7 @@ export function isTaskAvailable(
 }
 
 export function tasksWithResults(table: TaskTable): readonly TaskRecord[] {
-  return table.tasks.filter((record) => record.results.length > 0);
+  return coreTasksWithResults(table);
 }
 
 export function taskPauseWake(
@@ -303,16 +223,7 @@ export function createTask(
     readonly turnId: string;
   },
 ): { readonly table: TaskTable; readonly taskId: string } {
-  const taskId = createTaskId(table, input.name);
-  const record: TaskRecord = {
-    calls: [{ callId: input.callId, turnId: input.turnId }],
-    id: taskId,
-    kind: input.kind,
-    name: input.name,
-    results: [],
-    resumable: input.resumable,
-  };
-  return { table: { ...table, tasks: [...table.tasks, record] }, taskId };
+  return createCoreTask(table, input);
 }
 
 export function removeTask(table: TaskTable, taskId: string): TaskTable {
@@ -448,11 +359,7 @@ export function takeTaskResults(table: TaskTable): {
   readonly taken: readonly TaskRecord[];
   readonly table: TaskTable;
 } {
-  const taken = tasksWithResults(table);
-  const tasks = table.tasks.map((record) =>
-    taken.includes(record) ? { ...record, results: [] } : record,
-  );
-  return { table: { ...table, tasks }, taken };
+  return takeCoreTaskResults(table);
 }
 
 function updateTask(
@@ -472,94 +379,4 @@ function cancelledCalls(record: TaskRecord): readonly TaskCall[] {
 
 function toRunAddress(run: TaskRun): TaskRunAddress {
   return { hookToken: run.hookToken, runId: run.runId };
-}
-
-function createTaskId(table: TaskTable, name: string): string {
-  while (true) {
-    const bytes = crypto.getRandomValues(new Uint8Array(TASK_ID_SUFFIX_LENGTH));
-    const suffix = Array.from(bytes, (byte) => TASK_ID_ALPHABET[byte % 32]).join("");
-    const taskId = `${name}-${suffix}`;
-    if (findTask(table, taskId) === undefined) return taskId;
-  }
-}
-
-function isResumableTaskIdle(record: TaskRecord): record is TaskRecord & { readonly run: TaskRun } {
-  return (
-    record.resumable && !record.cancelled && record.run !== undefined && !isTaskWorking(record)
-  );
-}
-
-function isFinishedRecord(record: TaskRecord): boolean {
-  return record.calls.length === 0 && record.results.length === 0 && record.run === undefined;
-}
-
-function pruneFinishedRecords(tasks: readonly TaskRecord[]): readonly TaskRecord[] {
-  const finished = tasks.filter(isFinishedRecord);
-  const excess = finished.length - MAX_FINISHED_RECORDS;
-  if (excess <= 0) return tasks;
-  const dropped = new Set(finished.slice(0, excess));
-  return tasks.filter((record) => !dropped.has(record));
-}
-
-function decodeTaskRecord(value: unknown): TaskRecord | undefined {
-  if (isTaskRecord(value)) return value;
-  if (!isObject(value) || !isNonEmptyString(value.id) || !isNonEmptyString(value.name)) {
-    return undefined;
-  }
-  return {
-    calls: [],
-    id: value.id,
-    kind: value.kind === "agent" ? "agent" : "tool",
-    name: value.name,
-    results: [{ error: UNREADABLE_TASK_ERROR, status: "failed" }],
-    resumable: false,
-  };
-}
-
-function isTaskRecord(value: unknown): value is TaskRecord {
-  return (
-    isObject(value) &&
-    isNonEmptyString(value.id) &&
-    isNonEmptyString(value.name) &&
-    (value.kind === "agent" || value.kind === "tool") &&
-    typeof value.resumable === "boolean" &&
-    Array.isArray(value.calls) &&
-    Array.from(value.calls as unknown[]).every(isTaskCall) &&
-    Array.isArray(value.results) &&
-    Array.from(value.results as unknown[]).every(isTaskResult) &&
-    (value.run === undefined || isTaskRun(value.run)) &&
-    (value.held === undefined ||
-      (Array.isArray(value.held) && Array.from(value.held as unknown[]).every(isTaskRunCommand)))
-  );
-}
-
-function isTaskRunCommand(value: unknown): value is TaskRunCommand {
-  if (!isObject(value)) return false;
-  if (value.kind === "cancel") return true;
-  return value.kind === "call" && isObject(value.call) && isNonEmptyString(value.call.callId);
-}
-
-function isTaskResult(value: unknown): value is TaskResult {
-  if (!isObject(value)) return false;
-  if (
-    value.calls !== undefined &&
-    (!Array.isArray(value.calls) || !Array.from(value.calls as unknown[]).every(isTaskCall))
-  )
-    return false;
-  if (value.status === "completed") return "output" in value;
-  return value.status === "failed" && typeof value.error === "string";
-}
-
-function isTaskRun(value: unknown): value is TaskRun {
-  return (
-    isObject(value) &&
-    isNonEmptyString(value.runId) &&
-    isNonEmptyString(value.hookToken) &&
-    typeof value.started === "boolean" &&
-    (value.usage === undefined || isObject(value.usage))
-  );
-}
-
-function isTaskCall(value: unknown): value is TaskCall {
-  return isObject(value) && isNonEmptyString(value.callId) && typeof value.turnId === "string";
 }

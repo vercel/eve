@@ -6,6 +6,8 @@ import type { Finding, Run, TraceInsights, Window } from "./types.js";
 const endpoint = "https://vercel.com/api/observability/agent-runs";
 const toolName = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/;
 const word = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
+const modelId = /^(?=.{1,80}$)(?:[A-Za-z0-9][A-Za-z0-9_.-]*\/)?[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
+const version = /^[A-Za-z0-9][A-Za-z0-9_.+-]{0,79}$/;
 const BURST = 8;
 const MAX_TURN_CHUNKS = 20;
 const MAX_RETRY_DELAY_MS = 5_000;
@@ -105,8 +107,9 @@ export class TraceAccumulator {
     bump(this.runStatus, run.status);
     bump(this.runTrigger, run.trigger ?? "unknown");
     const metadata = record(trace.metadata);
-    bump(this.runModel, matching(metadata?.model, code) ?? run.model ?? "unknown");
-    if (run.frameworkVersion) bump(this.runFramework, run.frameworkVersion);
+    bump(this.runModel, matching(metadata?.model, modelId) ?? run.model ?? "unknown");
+    const frameworkVersion = run.frameworkVersion ?? matching(metadata?.frameworkVersion, version);
+    if (frameworkVersion) bump(this.runFramework, frameworkVersion);
     const commit = (matching(metadata?.commitSha, /^[0-9a-f]{7,40}$/) ?? run.commitSha)?.slice(
       0,
       12,

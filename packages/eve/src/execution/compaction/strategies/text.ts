@@ -1,6 +1,7 @@
 import type { ModelMessage } from "ai";
 
 import { createLogger } from "#context/logging.js";
+import { ContentFilteredModelResponseError } from "#execution/model-port/call/errors.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import {
@@ -122,6 +123,7 @@ export function textCompaction(
               ? prompt.system
               : `${prompt.system}\n\n${options.instructions}`,
         });
+        if (finishReason === "content-filter") throw new ContentFilteredModelResponseError();
         if (text.trim().length === 0) throw emptySummaryError(finishReason);
         return text;
       },

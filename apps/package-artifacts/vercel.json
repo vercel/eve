@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "pnpm --filter eve-package-artifacts build",
-  "installCommand": "pnpm install --frozen-lockfile",
+  "buildCommand": "PNPM_CONFIG_VIRTUAL_STORE_TYPE=project pnpm --filter eve-package-artifacts build",
+  "installCommand": "PNPM_CONFIG_VIRTUAL_STORE_TYPE=project pnpm install --frozen-lockfile",
   "outputDirectory": "public",
   "rewrites": [
     { "source": "/pr/:ref/latest.json", "destination": "/api/package?ref=:ref&manifest=1" },

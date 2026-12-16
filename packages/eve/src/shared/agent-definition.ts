@@ -1,11 +1,15 @@
+import type { LanguageModel } from "ai";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { DefinedModel } from "#models/definition.js";
-import type { DynamicModelContext, DynamicSentinel } from "#dynamic/definition.js";
-import { hasDynamicSentinel } from "#shared/dynamic-sentinel.js";
+import {
+  hasDynamicSentinel,
+  type DynamicModelContext,
+  type DynamicSentinel,
+} from "#shared/dynamic-sentinel.js";
 
 /**
  * Optional overrides that eve forwards to the AI SDK model runtime call for
@@ -26,10 +30,11 @@ export interface AgentModelOptionsDefinition {
 }
 
 /**
- * Prompt-cache breakpoints eve places for a model it calls directly. AI Gateway models cache
- * through `providerOptions.gateway.caching` instead and reject this option.
+ * Prompt caching for direct models and Anthropic models on AI Gateway.
  */
 export interface AgentPromptCacheDefinition {
+  /** Experimental: announce the active model's Anthropic prompt-cache wait budget in user-role context messages whenever model caching state changes. Off by default. */
+  readonly experimentalCacheAwareWaits?: boolean;
   /**
    * Places Anthropic cache breakpoints on every call. eve already does this for Anthropic models
    * it recognizes by provider or model id; set it for one it can't, such as a Bedrock application
@@ -75,6 +80,16 @@ export type InternalAgentModelDefinition = {
   credentialed?: true;
   gatewayAgentTag?: boolean;
 };
+
+export type RuntimeModel = LanguageModel | DefinedModel;
+
+export type RuntimeModelReference = Readonly<
+  InternalAgentModelDefinition & {
+    liveModelId?: string;
+    reasoning?: AgentReasoningDefinition;
+    sourceNodeId?: string;
+  }
+>;
 
 /**
  * A language model instance eve calls directly, such as one returned by `anthropic()` or
@@ -486,3 +501,8 @@ export type PublicAgentDefinition = PublicAgentDefinitionBase &
         readonly modelOptions?: never;
       }
   );
+
+export interface AgentSessionRuntimeOverrides {
+  readonly model?: RuntimeModelReference;
+  readonly reasoning?: AgentReasoningDefinition;
+}

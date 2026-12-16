@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { compileAgent } from "#compiler/compile-agent.js";
 import type { BundledAgentEntry, HostBuildMetadata } from "#shared/host-metadata.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { deserializeContext, serializeContext } from "#context/serialize.js";
+import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
 import { loadAgent } from "#embed/load-agent.js";
 import { createAgentEntryData } from "#compiler/agent-entry.js";
 import { bundleAuthoredAgentEntryForGeneration } from "#internal/authored-module-loader.js";

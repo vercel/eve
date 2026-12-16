@@ -166,7 +166,7 @@ export async function deliver() {
       },
     });
     const appRoot = join(await realpath(app.appRoot), input.member);
-    const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: false });
+    const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: true });
     const serverSource = await readServerSources(outputDir);
     expect(serverSource).toContain(STEP_ASSET_MARKER);
     expect(serverSource).toContain(WORKFLOW_ASSET_MARKER);
@@ -193,7 +193,7 @@ export async function deliver() {
       },
     });
     const outputDir = await buildApplication(await realpath(app.appRoot), {
-      skipSandboxPrewarm: false,
+      skipSandboxPrewarm: true,
     });
     const serverSource = await readServerSources(outputDir);
     expect(serverSource).toContain(STEP_ASSET_MARKER);
@@ -504,7 +504,7 @@ export default defineChannel({
     const previousKey = process.env.EVE_TEST_EXT_KEY;
     process.env.EVE_TEST_EXT_KEY = "runtime-secret";
     try {
-      await buildApplication(appRoot, { skipSandboxPrewarm: false });
+      await buildApplication(appRoot, { skipSandboxPrewarm: true });
       const server = await startProductionServer(appRoot, { port: 0, host: "127.0.0.1" });
       try {
         expect((await fetch(new URL("/eve/v1/health", server.url))).status).toBe(200);

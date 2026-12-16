@@ -9,7 +9,11 @@ import {
 } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 
+import { extractPreviousCheckpoint } from "./default-engine.js";
 import { referenceCompaction } from "./reference.js";
+
+const summaryOf = (messages: readonly StoredHistoryMessage[]) =>
+  extractPreviousCheckpoint(messages as never).previousCheckpoint!;
 
 const user = (text: string): StoredHistoryMessage => ({
   content: text,
@@ -98,9 +102,9 @@ describe("referenceCompaction()", () => {
     expect([...box.files.keys()]).toEqual([path]);
     expect(box.files.get(path)).toContain("ticket A-17 is open");
     expect(box.files.get(path)).toContain("A-17");
-    const summary = kept!.find((message) => message.role === "assistant") as { content: string };
-    expect(summary.content).toContain("SUMMARY");
-    expect(summary.content).toContain(`- ${path} (`);
+    const summary = summaryOf(kept!);
+    expect(summary).toContain("SUMMARY");
+    expect(summary).toContain(`- ${path} (`);
     expect(kept!.at(-1)).toEqual(user("Now."));
   });
 
@@ -147,10 +151,7 @@ describe("referenceCompaction()", () => {
       "/tmp/.eve/compaction/session_1-2.md",
       "/tmp/.eve/compaction/session_1-3.md",
     ]);
-    const summary = third!.find(
-      (message) => message.role === "assistant" && typeof message.content === "string",
-    ) as { content: string };
-    expect(summary.content.match(/session_1-\d\.md/g)).toHaveLength(3);
+    expect(summaryOf(third!).match(/session_1-\d\.md/g)).toHaveLength(3);
     expect(third!.filter((message) => kindOf(message) === "context.compaction")).toHaveLength(1);
   });
 
@@ -226,8 +227,7 @@ describe("referenceCompaction()", () => {
     );
 
     for (const kept of [withoutAccessor, withoutSandbox]) {
-      const summary = kept!.find((message) => message.role === "assistant") as { content: string };
-      expect(summary.content).toBe("SUMMARY");
+      expect(summaryOf(kept!)).toBe("SUMMARY");
     }
   });
 
@@ -257,8 +257,7 @@ describe("referenceCompaction()", () => {
 
     const kept = await referenceCompaction()(context({ getSandbox, history }));
 
-    const summary = kept!.find((message) => message.role === "assistant") as { content: string };
-    expect(summary.content).toBe("SUMMARY");
+    expect(summaryOf(kept!)).toBe("SUMMARY");
   });
 
   it("returns the clean summary when the sandbox cannot be opened", async () => {
@@ -270,8 +269,7 @@ describe("referenceCompaction()", () => {
       context({ getSandbox, history }),
     );
 
-    const summary = kept!.find((message) => message.role === "assistant") as { content: string };
-    expect(summary.content).toBe("SUMMARY");
+    expect(summaryOf(kept!)).toBe("SUMMARY");
   });
 
   it("starts a sandbox that is not open only when ensureSandbox is set", async () => {
@@ -290,9 +288,9 @@ describe("referenceCompaction()", () => {
     const { files, getSandbox } = sandbox();
     const kept = await referenceCompaction()(context({ getSandbox, history }));
 
-    const summary = kept!.find((message) => message.role === "assistant") as { content: string };
-    expect(summary.content).toContain("inspect the relevant file");
-    expect(summary.content).not.toMatch(/read_file|bash|grep|sed/);
+    const summary = summaryOf(kept!);
+    expect(summary).toContain("inspect the relevant file");
+    expect(summary).not.toMatch(/read_file|bash|grep|sed/);
     expect(files.size).toBe(1);
   });
 
@@ -343,11 +341,9 @@ describe("referenceCompaction()", () => {
       }),
     );
 
-    const summary = second!.find(
-      (message) => message.role === "assistant" && typeof message.content === "string",
-    ) as { content: string };
-    expect(summary.content).not.toContain("session_1-1.md");
-    expect(summary.content).toContain("session_1-2.md");
+    const summary = summaryOf(second!);
+    expect(summary).not.toContain("session_1-1.md");
+    expect(summary).toContain("session_1-2.md");
     expect([...files.keys()]).toEqual(["/tmp/.eve/compaction/session_1-2.md"]);
   });
 
@@ -394,11 +390,9 @@ describe("referenceCompaction()", () => {
       }),
     );
 
-    const summary = second!.find(
-      (message) => message.role === "assistant" && typeof message.content === "string",
-    ) as { content: string };
+    const summary = summaryOf(second!);
     expect(files.has("/tmp/.eve/compaction/session_1-1.md")).toBe(false);
-    expect(summary.content).not.toContain("session_1-1.md");
-    expect(summary.content).toContain("session_1-2.md");
+    expect(summary).not.toContain("session_1-1.md");
+    expect(summary).toContain("session_1-2.md");
   });
 });

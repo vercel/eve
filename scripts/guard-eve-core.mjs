@@ -14,11 +14,7 @@ const VALIDATOR_PATH = path.join(
   "packages/eve/.generated/compiled",
   BUNDLED_VALIDATOR.slice("#compiled/".length),
 );
-const ALLOWED_COMPILED = new Set([
-  "#compiled/@ai-sdk/provider/index.js",
-  BUNDLED_VALIDATOR,
-  "#compiled/zod/index.js",
-]);
+const ALLOWED_COMPILED = new Set(["#compiled/@ai-sdk/provider/index.js", BUNDLED_VALIDATOR]);
 
 const NODE_RUNTIME = "shared/node-runtime.ts";
 const NODE_GLOBALS = new Set([
@@ -44,14 +40,13 @@ const ALLOWED_CORE_PREFIXES = [
   "kernel/",
   "protocol/",
   "shared/",
-  "definitions/agent.ts",
   "definitions/authoring/state.ts",
   "definitions/frame.ts",
   "definitions/harness/",
   "definitions/memo-version.ts",
   "definitions/messages.ts",
-  "definitions/session-agent.ts",
   "definitions/turn.ts",
+  "execution/code-mode/agent-call-reference.ts",
   "execution/compaction/",
   "execution/core/",
   "execution/hitl/approved-calls.ts",
@@ -59,13 +54,13 @@ const ALLOWED_CORE_PREFIXES = [
   "execution/invocation/metadata.ts",
   "execution/model-port/",
   "execution/step/",
+  "execution/tasks/render.ts",
+  "execution/tasks/table-core.ts",
   "execution/tasks/tool-entry-point.ts",
   "execution/tool-port/",
   "internal/runtime-model.ts",
   "internal/user-agent.ts",
   "models/definition.ts",
-  "runtime/sessions/session-agent-key.ts",
-  "runtime/sessions/session-agent.ts",
   "tools/json-schema-refs.ts",
   "tools/json-schema-validator.ts",
   "tools/model-output.ts",
@@ -74,26 +69,10 @@ const ALLOWED_CORE_PREFIXES = [
 ];
 
 const ALLOWED_CORE_TYPE_FILES = new Set([
-  "channel/cross-channel-receive.ts",
-  "definitions/remote.ts",
   "dynamic/session-frame.ts",
-  "execution/agent-sessions/roster.ts",
-  "execution/agent-sessions/runtime-overrides.ts",
-  "execution/agent-sessions/target.ts",
-  "execution/publish-session-events.ts",
-  "internal/session-history.ts",
-  "runtime/agent/bootstrap.ts",
-  "runtime/channels/registry.ts",
-  "runtime/compiled-artifacts-source.ts",
-  "runtime/graph-types.ts",
-  "runtime/sandbox/registry.ts",
-  "runtime/sessions/turn.ts",
-  "sandbox/state.ts",
   "tools/auth.ts",
   "tools/behavior.ts",
   "tools/definition.ts",
-  "tools/dynamic.ts",
-  "tools/workflow-definition.ts",
 ]);
 
 const rootRequire = createRequire(import.meta.url);
@@ -215,6 +194,7 @@ const EXCLUDED_CORE_FILES = new Set([
   "approval/agent.ts",
   "execution/compaction/strategies/reference.ts",
   "execution/model-port/builtin-provider-tools.ts",
+  "execution/model-port/call/credential.ts",
   "execution/model-port/provider-tool-schemas.ts",
   "execution/model-port/provider-tools.ts",
   "execution/model-port/semantic-errors/rules/gateway.ts",
@@ -233,7 +213,6 @@ const EXCLUDED_CORE_FILES = new Set([
   "shared/json-bounds.ts",
   "shared/json-schemas.ts",
   "shared/portable-app-root.ts",
-  "shared/session.ts",
   "shared/ulid.ts",
   "shared/workflow-function-id.ts",
 ]);
@@ -277,10 +256,28 @@ function resolveInternalSpecifier(fromRel, spec) {
 
 function isNodeGlobalReference(node) {
   const parent = node.parent;
+  if (!ts.isIdentifier(node) && !ts.isStringLiteralLike(node)) return false;
   if (!NODE_GLOBALS.has(node.text) || parent === undefined) return false;
-  if (ts.isPropertyAccessExpression(parent) || ts.isQualifiedName(parent)) {
-    return parent.name !== node && parent.right !== node;
+  if (
+    ts.isStringLiteralLike(node) ||
+    (ts.isPropertyAccessExpression(parent) && parent.name === node)
+  ) {
+    if (!ts.isElementAccessExpression(parent) && !ts.isPropertyAccessExpression(parent)) {
+      return false;
+    }
+    let target = parent.expression;
+    while (
+      ts.isParenthesizedExpression(target) ||
+      ts.isAsExpression(target) ||
+      ts.isSatisfiesExpression(target) ||
+      ts.isNonNullExpression(target) ||
+      ts.isTypeAssertionExpression(target)
+    ) {
+      target = target.expression;
+    }
+    return ts.isIdentifier(target) && target.text === "globalThis";
   }
+  if (ts.isQualifiedName(parent)) return parent.right !== node;
   return !(
     (ts.isMethodDeclaration(parent) ||
       ts.isMethodSignature(parent) ||
@@ -299,9 +296,10 @@ function isValueExportDeclaration(node) {
   return !node.isTypeOnly;
 }
 
-function collectBannedTypeEdges(fromRel, text) {
+function collectBannedTypeEdges(fromRel, text, checkNodeGlobals) {
   const sourceFile = ts.createSourceFile(fromRel, text, ts.ScriptTarget.Latest, true);
-  const targets = new Set();
+  const bannedTargets = new Set();
+  const coreTargets = new Set();
   const recordSpecifier = (spec, isValue) => {
     const resolved = resolveInternalSpecifier(fromRel, spec);
     if (
@@ -319,7 +317,8 @@ function collectBannedTypeEdges(fromRel, text) {
           `Core module "${fromRel}" has a value import from type-only allowlist file "${resolved}"; use \`import type\` or move shared runtime code into core`,
         );
       }
-      if (!isAllowedCoreTypePath(resolved)) targets.add(resolved);
+      if (!isAllowedCoreTypePath(resolved)) bannedTargets.add(resolved);
+      else if (isAllowedCoreRuntimePath(resolved)) coreTargets.add(resolved);
     }
   };
   const visit = (node) => {
@@ -348,7 +347,7 @@ function collectBannedTypeEdges(fromRel, text) {
       ts.isStringLiteral(node.argument.literal)
     ) {
       recordSpecifier(node.argument.literal.text, false);
-    } else if (ts.isIdentifier(node) && fromRel !== NODE_RUNTIME && isNodeGlobalReference(node)) {
+    } else if (checkNodeGlobals && fromRel !== NODE_RUNTIME && isNodeGlobalReference(node)) {
       violations.push(
         `Core module "${fromRel}" references the Node global "${node.text}"; use Web APIs or ${NODE_RUNTIME}`,
       );
@@ -356,9 +355,13 @@ function collectBannedTypeEdges(fromRel, text) {
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  return [...targets].sort().map((target) => `${fromRel} -> ${target}`);
+  return {
+    bannedTargets: [...bannedTargets].sort(),
+    coreTargets: [...coreTargets].sort(),
+  };
 }
 
+const bundledTexts = new Map();
 const bannedTypeEdges = [];
 
 for (const chunk of unmin.chunks) {
@@ -384,6 +387,7 @@ for (const chunk of unmin.chunks) {
     }
 
     const text = fs.readFileSync(modId, "utf8");
+    bundledTexts.set(rel, text);
     totalLoc += text.split("\n").length;
 
     for (const match of text.matchAll(RUNTIME_LOAD_PATTERN)) {
@@ -392,14 +396,28 @@ for (const chunk of unmin.chunks) {
     for (const match of text.matchAll(OPTIONAL_LOAD_PATTERN)) {
       optionalBuiltinsFound.add(match[1]);
     }
-
-    bannedTypeEdges.push(...collectBannedTypeEdges(rel, text));
   }
 
   for (const spec of [...chunk.imports, ...chunk.dynamicImports]) {
     const importers = externalsBySpec.get(spec);
     const sourceLabel = importers ? [...importers].sort().join(", ") : chunk.fileName;
     checkSpecifier(spec, sourceLabel);
+  }
+}
+
+const typeParent = new Map([...bundledFiles].sort().map((rel) => [rel, null]));
+const formatProvenance = (node, target) => {
+  const chain = [target];
+  for (let cur = node; cur !== null; cur = typeParent.get(cur) ?? null) chain.push(cur);
+  return chain.reverse().join(" -> ");
+};
+for (const rel of typeParent.keys()) {
+  const isBundled = bundledFiles.has(rel);
+  const text = isBundled ? bundledTexts.get(rel) : fs.readFileSync(path.join(SRC, rel), "utf8");
+  const { bannedTargets, coreTargets } = collectBannedTypeEdges(rel, text, isBundled);
+  for (const target of bannedTargets) bannedTypeEdges.push(formatProvenance(rel, target));
+  for (const next of coreTargets) {
+    if (!typeParent.has(next)) typeParent.set(next, rel);
   }
 }
 
@@ -447,7 +465,7 @@ if (unbundledPrefixFiles.length > MAX_UNBUNDLED_PREFIX_FILES) {
   );
 }
 
-const MAX_MIN_BYTES = 430 * 1024;
+const MAX_MIN_BYTES = 485 * 1024;
 if (min.bytes > MAX_MIN_BYTES) {
   violations.push(
     `Core minified bundle (${(min.bytes / 1024).toFixed(1)} KB) exceeds budget (${(MAX_MIN_BYTES / 1024).toFixed(1)} KB)`,

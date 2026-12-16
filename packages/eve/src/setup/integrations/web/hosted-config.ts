@@ -1,16 +1,28 @@
 import type { WebChatFramework } from "./framework.js";
 
-export const NEXT_HOSTED_CONFIG = `import type { NextConfig } from "next";
+const CURRENT_NEXT_CONFIG_BODY = `{
+  experimental: {
+    turbopackDetectGlobalVirtualStore: true,
+  },
+}`;
+
+export function nextConfigVariants(render: (body: string) => string): readonly [string, string] {
+  return [render(CURRENT_NEXT_CONFIG_BODY), render("{}")];
+}
+
+const NEXT_HOSTED_CONFIGS = nextConfigVariants(
+  (body) => `import type { NextConfig } from "next";
 import { withEve } from "eve/next";
 import { fileURLToPath } from "node:url";
 
-const nextConfig: NextConfig = {};
+const nextConfig: NextConfig = ${body};
 const eveRoot = fileURLToPath(new URL("../..", import.meta.url));
 
 export default withEve(nextConfig, { eveRoot });
-`;
+`,
+);
 
-export const TANSTACK_HOSTED_VITE_CONFIG = `import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+const TANSTACK_HOSTED_VITE_CONFIG = `import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import tailwindcss from "@tailwindcss/vite";
 import viteReact from "@vitejs/plugin-react";
 import { eveTanStack } from "eve/tanstack";
@@ -32,8 +44,7 @@ export default defineConfig({
 });
 `;
 
-export const FRAMEWORK_HOSTED_CONFIGS: Record<WebChatFramework, { file: string; source: string }> =
-  {
-    next: { file: "next.config.ts", source: NEXT_HOSTED_CONFIG },
-    tanstack: { file: "vite.config.ts", source: TANSTACK_HOSTED_VITE_CONFIG },
-  };
+export const FRAMEWORK_HOSTED_CONFIGS = {
+  next: { file: "next.config.ts", sources: NEXT_HOSTED_CONFIGS },
+  tanstack: { file: "vite.config.ts", sources: [TANSTACK_HOSTED_VITE_CONFIG] as const },
+} satisfies Record<WebChatFramework, { file: string; sources: readonly [string, ...string[]] }>;

@@ -57,6 +57,7 @@ import {
   showStatus,
   showStatusBehindTurn,
   statusWritesSettled,
+  stopStatusKeepalive,
 } from "#channels/slack/thread-status.js";
 import { reasoningStatus } from "#channel/reasoning-status.js";
 import { startsReplyTurn } from "#channel/reply-turn.js";
@@ -462,8 +463,8 @@ export const defaultEvents: SlackChannelInternalEvents = {
   },
 
   async "delivery.settled"({ data }, { channel, view }) {
-    if (data.outcome !== "ignored" || channel.slack.codeChannel || !idle(sessionTables(view)))
-      return;
+    const codeChannel = channel.slack.codeChannel || channel.state.codeChannel === true;
+    if (data.outcome !== "ignored" || codeChannel || !idle(sessionTables(view))) return;
     await hideStatus(channel);
   },
 
@@ -546,6 +547,13 @@ export const defaultEvents: SlackChannelInternalEvents = {
     showStatusBehindTurn(ctx, () => ({ text }));
   },
 
+  "call.started"(_event, ctx) {
+    const { channel } = ctx;
+    if (channel.state.agentSessionStatus?.status !== "suspended") return;
+    const text = channel.state.threadStatus?.text ?? "Working...";
+    showStatusBehindTurn(ctx, () => ({ force: true, text }));
+  },
+
   "call.progress"({ data }, ctx) {
     const { channel } = ctx;
     const label = data.label;
@@ -599,22 +607,20 @@ export const defaultEvents: SlackChannelInternalEvents = {
     if (prefetched !== undefined && stream !== undefined) stream.rootGone = undefined;
     const rootGone = prefetched ?? checkThreadRootGone(channel);
     await statusWritesSettled(channel, { dropPending: true });
+    stopStatusKeepalive(channel.state);
     channel.state.threadStatus = null;
     await deliverCompletedSlackReply(channel, text, { rootGone, turnId: ctx.session.turn.id });
   },
 
   async "turn.settled"({ data }, { channel }) {
-    await statusWritesSettled(channel, { dropPending: true });
-    if (data.outcome !== "failed") {
-      await clearStatus(channel);
-      return;
-    }
-    if (channel.state.codeChannel === true) await clearStatus(channel);
-    const notice = failureNotice(data, "turn", SLACK_FAILURE_NOTICE);
+    const notice =
+      data.outcome === "failed" ? failureNotice(data, "turn", SLACK_FAILURE_NOTICE) : undefined;
+    await clearStatus(channel, { clearTyping: notice === undefined });
     if (notice !== undefined) await channel.thread.post(notice);
   },
 
   async "session.ended"({ data }, { channel }) {
+    if (channel.state.agentSessionStatus != null) await clearStatus(channel);
     const notice = failureNotice(
       data,
       {

@@ -13,7 +13,7 @@ The whole agent is defined under `agent/`. eve discovers capabilities from the f
 ## Setup & commands
 
 ```bash
-pnpm install        # install dependencies (Node 24.x)
+pnpm install        # install dependencies (Node 26.x)
 pnpm dev            # eve dev, the local TUI; /login connects a model provider, /model switches models
 pnpm typecheck      # tsc (TypeScript, no emit)
 pnpm check          # ultracite (Biome) lint + format check

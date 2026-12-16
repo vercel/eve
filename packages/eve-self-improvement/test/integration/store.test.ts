@@ -411,3 +411,30 @@ test("Postgres writes a batch of observations in one statement and ignores dupli
     [observation(1).id, observation(2).id, observation(3).id],
   );
 });
+
+test("Postgres deduplicates friction membership, expires it by week and keeps the first sealed snapshot", async () => {
+  const db = makeStore();
+  const week = Math.floor(Date.now() / 1000) - 604800;
+  const person = `people.${"a".repeat(32)}`;
+  await db.markFriction(week, [person, "day-1"]);
+  await db.markFriction(week, [person]);
+  await db.markFriction(week - 2 * 604800, [person]);
+  assert.deepEqual((await db.frictionMarks(week, 10)).sort(), ["day-1", person]);
+  assert.equal((await db.frictionMarks(week, 1)).length, 1);
+  assert.deepEqual(await db.frictionMarks(week - 2 * 604800, 10), []);
+  const window = { from: week, to: week + 604800 };
+  const original = await db.sealFriction({ window, status: "withheld" });
+  assert.deepEqual(
+    await db.sealFriction({
+      window,
+      status: "ready",
+      people: 22,
+      top: [],
+      unlinked: [],
+      discovery: [],
+    }),
+    original,
+  );
+  assert.deepEqual(await db.get(`friction:${week}`), original);
+  assert.equal(await db.purge(), 1);
+});

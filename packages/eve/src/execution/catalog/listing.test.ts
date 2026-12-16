@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
 import {
   catalogContext,
   fakeConnection,
@@ -20,7 +21,7 @@ interface CatalogState {
 }
 
 async function announce(state: CatalogState, announced?: Readonly<Record<string, string>>) {
-  const { catalog } = await catalogContext({
+  const { catalog, ctx } = await catalogContext({
     channels: state.channels,
     connections: (state.connections ?? []).map((connection) =>
       fakeConnection({ ...connection, tools: [] }),
@@ -28,8 +29,9 @@ async function announce(state: CatalogState, announced?: Readonly<Record<string,
     skills: state.skills,
     tools: state.tools,
   });
+  const channels = compiledBundleOf(ctx)?.resolvedAgent.channels ?? [];
   return Object.fromEntries(
-    Object.entries(catalogAnnouncements(catalog)).filter(
+    Object.entries(catalogAnnouncements({ ...catalog, channels })).filter(
       ([key, announcement]) =>
         announced?.[key] !== undefined || announcement.value !== announcement.initial,
     ),

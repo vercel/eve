@@ -225,4 +225,40 @@ describe("loadThreadContextMessages", () => {
       ),
     ).resolves.toEqual([]);
   });
+
+  it("excludes messages newer than a trigger older than the retained window", async () => {
+    const messages = [
+      threadMessage({ threadTs: "1700000000.000001", ts: "1700000000.000101", text: "later 1" }),
+      threadMessage({ threadTs: "1700000000.000001", ts: "1700000000.000102", text: "later 2" }),
+    ];
+    const thread = {
+      recentMessages: messages,
+      refresh: async () => {},
+    };
+
+    await expect(
+      loadThreadContextMessages(thread, {
+        threadTs: "1700000000.000001",
+        ts: "1700000000.000050",
+      }),
+    ).resolves.toEqual([]);
+  });
+
+  it("keeps earlier messages when a trigger is newer than the retained window", async () => {
+    const messages = [
+      threadMessage({ threadTs: "1700000000.000001", ts: "1700000000.000002", text: "earlier 1" }),
+      threadMessage({ threadTs: "1700000000.000001", ts: "1700000000.000010", text: "earlier 2" }),
+    ];
+    const thread = {
+      recentMessages: messages,
+      refresh: async () => {},
+    };
+
+    await expect(
+      loadThreadContextMessages(thread, {
+        threadTs: "1700000000.000001",
+        ts: "1700000000.000099",
+      }),
+    ).resolves.toEqual(messages);
+  });
 });

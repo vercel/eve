@@ -7,6 +7,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
+import { installedInProcessRuntime } from "#execution/hosts.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
 import { memory } from "#hosts/runtime/fenced-strategy.js";
@@ -14,7 +15,6 @@ import { loadAgent, postgres, sqlite } from "#hosts/runtime/node-strategies.js";
 import { createRuntime } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { registerStreamContractChecker } from "#protocol/session-events/checker.js";
-import { sessions as serverSessions } from "#public/server/index.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -176,12 +176,6 @@ export default defineAgent({
       expect(res.status).toBe("completed");
       expect(res.reply).toBe("Hello from disk agent.");
 
-      const mirrored: string[] = [];
-      for await (const event of serverSessions.attach("s-disk").stream({ follow: false })) {
-        mirrored.push(event.type);
-      }
-      expect(mirrored).toContain("turn.settled");
-      expect(await serverSessions.prewarm("s-disk")).toEqual({ status: "ready" });
       await rt.close();
     } finally {
       delete (globalThis as Record<string, unknown>).__eveRtLoadModel;
@@ -276,62 +270,42 @@ export default defineAgent({
     },
   );
 
-  it("preserves context and history when bridging server sessions.send() and createSession() through createRuntime()", async () => {
-    const seenPrompts: string[] = [];
-    const { createSession } = await import("#channel/session.js");
-    const { installedInProcessRuntime } = await import("#execution/hosts.js");
-    const { createRuntime: createServerRuntime } = await import("#hosts/runtime/server-runtime.js");
-    const rt = createServerRuntime({
+  it("supports multiple isolated createRuntime() instances without registering a global in-process runtime", async () => {
+    expect(installedInProcessRuntime()).toBeUndefined();
+    const agentA = createRuntime({
       agent: defineAgent({
-        model: createScriptedModel((call) => {
-          seenPrompts.push(JSON.stringify(call.prompt));
-          return "Noted.";
-        }).model,
+        instructions: "Agent A.",
+        model: createScriptedModel(["Reply from A"]).model,
         modelContextWindowTokens: 128_000,
       }),
       sessions: memory(),
     });
+    const agentB = createRuntime({
+      agent: defineAgent({
+        instructions: "Agent B.",
+        model: createScriptedModel(["Reply from B", "Reply 2 from B"]).model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: memory(),
+    });
+    expect(installedInProcessRuntime()).toBeUndefined();
     try {
-      const bridge = installedInProcessRuntime()!;
-      expect(bridge).toBeDefined();
-      const bridgedSession = createSession("s-bridge-ctx-history", bridge);
-      const delivery = await bridgedSession.send("What happened before?", {
-        auth: null,
-        context: ["Bridge context note: deploy v42"],
-        history: [
-          { role: "user", text: "Earlier user question" },
-          { role: "assistant", text: "Earlier assistant answer" },
-        ],
-      });
-      await delivery.result();
-      expect(seenPrompts).toHaveLength(1);
-      expect(seenPrompts[0]).toContain("Bridge context note: deploy v42");
-      expect(seenPrompts[0]).toContain("Earlier user question");
-      expect(seenPrompts[0]).toContain("Earlier assistant answer");
-
-      const created = await bridge.createSession({
-        adapter: { kind: "test" },
-        auth: null,
-        continuationToken: "s-bridge-create-ctx-history",
-        input: {
-          context: ["Create context note: release v99"],
-          history: [{ role: "user", text: "Prior seeded note" }],
-          message: "Summarize release",
-        },
-      });
-      const reader = created.events.getReader();
-      try {
-        while (!(await reader.read()).done) {
-          void 0;
-        }
-      } finally {
-        reader.releaseLock();
-      }
-      expect(seenPrompts).toHaveLength(2);
-      expect(seenPrompts[1]).toContain("Create context note: release v99");
-      expect(seenPrompts[1]).toContain("Prior seeded note");
+      const [resA, resB] = await Promise.all([
+        agentA.run("Hello A", { id: "shared-session-id" }),
+        agentB.run("Hello B", { id: "shared-session-id" }),
+      ]);
+      expect(resA.status).toBe("completed");
+      expect(resB.status).toBe("completed");
+      expect(resA.text).toBe("Reply from A");
+      expect(resB.text).toBe("Reply from B");
+      expect(installedInProcessRuntime()).toBeUndefined();
     } finally {
-      await rt.close();
+      await agentA.close();
+      expect(installedInProcessRuntime()).toBeUndefined();
+      const resB2 = await agentB.run("Still alive?", { id: "shared-session-id" });
+      expect(resB2.text).toBe("Reply 2 from B");
+      await agentB.close();
+      expect(installedInProcessRuntime()).toBeUndefined();
     }
   });
 });

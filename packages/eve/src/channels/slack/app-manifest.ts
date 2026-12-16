@@ -29,7 +29,7 @@ export function defineSlackAppManifest(input: {
           ? (["users:read.email"] as const)
           : []),
       ];
-      const manifest = {
+      const baseManifest = {
         $type: SLACK_APP_MANIFEST_TYPE,
         display_information: { name },
         features: {
@@ -56,40 +56,37 @@ export function defineSlackAppManifest(input: {
           token_rotation_enabled: false,
         },
       } satisfies AppsManifestCreateArguments["manifest"];
-      return input.codeChannels === true ? withCodeChannels(manifest) : manifest;
+      const codeChannels = input.codeChannels === true;
+      return {
+        ...baseManifest,
+        features: codeChannels
+          ? { ...baseManifest.features, code_channels: { enabled: true } }
+          : baseManifest.features,
+        oauth_config: {
+          scopes: {
+            bot: codeChannels
+              ? [
+                  ...baseManifest.oauth_config.scopes.bot,
+                  "channels:read",
+                  "code_channels:manage",
+                  "groups:read",
+                  "im:read",
+                  "mpim:read",
+                ]
+              : baseManifest.oauth_config.scopes.bot,
+          },
+        },
+        settings: {
+          ...baseManifest.settings,
+          event_subscriptions: {
+            bot_events: [
+              "agent_session_stopped",
+              ...baseManifest.settings.event_subscriptions.bot_events,
+              ...(codeChannels ? ["message.session"] : []),
+            ],
+          },
+        },
+      } as JsonObject;
     },
   };
-}
-
-function withCodeChannels(manifest: {
-  readonly features: object;
-  readonly oauth_config: { readonly scopes: { readonly bot: readonly string[] } };
-  readonly settings: { readonly event_subscriptions: { readonly bot_events: readonly string[] } };
-}): JsonObject {
-  return {
-    ...manifest,
-    features: { ...manifest.features, code_channels: { enabled: true } },
-    oauth_config: {
-      scopes: {
-        bot: [
-          ...manifest.oauth_config.scopes.bot,
-          "channels:read",
-          "code_channels:manage",
-          "groups:read",
-          "im:read",
-          "mpim:read",
-        ],
-      },
-    },
-    settings: {
-      ...manifest.settings,
-      event_subscriptions: {
-        bot_events: [
-          ...manifest.settings.event_subscriptions.bot_events,
-          "agent_session_stopped",
-          "message.session",
-        ],
-      },
-    },
-  } as JsonObject;
 }

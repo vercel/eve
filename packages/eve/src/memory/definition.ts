@@ -32,12 +32,14 @@ import {
   cachedSlot,
   committed,
   digestOf,
+  prepareSlot,
   readDefinitionsState,
   readSlot,
   requireHistory,
   sessionIdOf,
   slotValueOf,
   writeSlot,
+  type Evaluate,
   type InternalContext,
 } from "#definitions/cached-slot.js";
 import { effectiveModelId, type HarnessLayer } from "#definitions/harness/stack.js";
@@ -67,34 +69,40 @@ interface MemoryCommitContext {
   readonly signal: AbortSignal;
 }
 
-export function memoryLayer(memory: ResolvedMemoryDefinition): HarnessLayer {
+export function memoryLayer(
+  memory: ResolvedMemoryDefinition,
+  options?: { readonly nodeId?: string },
+): HarnessLayer {
   const id = `memory:${memory.slot}:recall`;
   const spec = { id, label: memory.logicalPath };
   const append = memory.supersede === "append";
+  const nodeId = options?.nodeId;
+  const evaluateRecall: Evaluate = async (evaluation, previous) => {
+    const latest = readDefinitionsState(evaluation.ctx).latest;
+    const turn = latest["turn.started"] ?? null;
+    if (turn === null) return null;
+    const cleared = latest["context.settled:clear"] ?? null;
+    const steeredBy = evaluation.session.auth.steeredBy;
+    const recalled = await evaluation.memo(
+      {
+        cleared,
+        principal: principalOf(evaluation),
+        turn,
+        ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
+      },
+      () => recallOnce(memory, evaluation, cleared, nodeId),
+    );
+    if (recalled === null) return null;
+    const messages = validateMemoryRecallResult(recalled.result as never, memory.slot);
+    const recalls = accumulate(previous ?? null, recalled, messages, append);
+    return { value: recalls.batches.length === 0 ? null : parseJsonValue(recalls) };
+  };
   return {
     ...spec,
+    prepareContext: (run) => prepareSlot(run, spec, evaluateRecall),
     resolveContext: async (run, below) => {
       const lower = await below();
-      const kept = await cachedSlot(run, spec, async (evaluation, previous) => {
-        const latest = readDefinitionsState(evaluation.ctx).latest;
-        const turn = latest["turn.started"] ?? null;
-        if (turn === null) return null;
-        const cleared = latest["context.settled:clear"] ?? null;
-        const steeredBy = evaluation.session.auth.steeredBy;
-        const recalled = await evaluation.memo(
-          {
-            cleared,
-            principal: principalOf(evaluation),
-            turn,
-            ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
-          },
-          () => recallOnce(memory, evaluation, cleared),
-        );
-        if (recalled === null) return null;
-        const messages = validateMemoryRecallResult(recalled.result as never, memory.slot);
-        const recalls = accumulate(previous ?? null, recalled, messages, append);
-        return { value: recalls.batches.length === 0 ? null : parseJsonValue(recalls) };
-      });
+      const kept = await cachedSlot(run, spec, evaluateRecall);
       const added = (slotValueOf<Recalls | null | undefined>(kept?.value)?.batches ?? []).flatMap(
         ({ delimited, messages, turnId }) =>
           messages.map(({ content, id: itemId }) => ({
@@ -127,7 +135,7 @@ export function memoryLayer(memory: ResolvedMemoryDefinition): HarnessLayer {
                   blocking: true as const,
                   id: `memory:${memory.slot}:compaction`,
                   label: memory.logicalPath,
-                  run: () => captureBeforeCompaction(memory, commitCtx, started),
+                  run: () => captureBeforeCompaction(memory, commitCtx, started, nodeId),
                 },
               ]
             : [],
@@ -150,7 +158,7 @@ export function memoryLayer(memory: ResolvedMemoryDefinition): HarnessLayer {
                 {
                   id: `memory:${memory.slot}:capture`,
                   label: memory.logicalPath,
-                  run: () => captureTurn(memory, commitCtx),
+                  run: () => captureTurn(memory, commitCtx, nodeId),
                 },
               ]
             : [],
@@ -163,13 +171,14 @@ export function memoryLayer(memory: ResolvedMemoryDefinition): HarnessLayer {
 async function captureTurn(
   memory: ResolvedMemoryDefinition,
   ctx: MemoryCommitContext,
+  nodeId?: string,
 ): Promise<void> {
   const capture = memory.provider.capture!["turn.completed"]!;
   const container = ctx.container;
   const messages = requireHistory(ctx.history, memory.logicalPath);
   const turnContext = activeTurn(messages, container);
   const scopeCtx = commitScopeContext(ctx);
-  const resolved = await resolveTrackedMemoryScope(memory, scopeCtx);
+  const resolved = await resolveTrackedMemoryScope(memory, scopeCtx, nodeId);
   if (resolved === null) return;
   if (resolved.callerScoped && (scopeCtx.session.auth.steeredBy ?? []).length > 0) return;
   const { scope } = resolved;
@@ -206,10 +215,11 @@ async function recallOnce(
   memory: ResolvedMemoryDefinition,
   ctx: InternalContext,
   cleared: number | null,
+  nodeId?: string,
 ): Promise<RecallRecord | null> {
   const messages = requireHistory(ctx.history, memory.logicalPath);
   const turnContext = activeTurn(messages, ctx.ctx);
-  const resolved = await resolveTrackedMemoryScope(memory, ctx);
+  const resolved = await resolveTrackedMemoryScope(memory, ctx, nodeId);
   if (resolved === null) return null;
   if (resolved.callerScoped && (ctx.session.auth.steeredBy ?? []).length > 0) return null;
   const { scope } = resolved;
@@ -264,13 +274,14 @@ async function captureBeforeCompaction(
   memory: ResolvedMemoryDefinition,
   ctx: MemoryCommitContext,
   started: FactOf<"context.started">,
+  nodeId?: string,
 ): Promise<void> {
   const capture = memory.provider.capture!["compaction.requested"]!;
   const container = ctx.container;
   try {
     const messages = requireHistory(ctx.history, memory.logicalPath);
     const scopeCtx = commitScopeContext(ctx);
-    const resolved = await resolveTrackedMemoryScope(memory, scopeCtx);
+    const resolved = await resolveTrackedMemoryScope(memory, scopeCtx, nodeId);
     if (resolved === null) return;
     if (resolved.callerScoped && (scopeCtx.session.auth.steeredBy ?? []).length > 0) return;
     const { scope } = resolved;
@@ -300,6 +311,7 @@ async function captureBeforeCompaction(
             modelId:
               container.get(SessionAgentKey)?.settings.compaction?.model?.id ??
               effectiveModelId(container) ??
+              compiledBundleOf(container)?.turnAgent.model?.id ??
               "unknown",
             usageInputTokens: started.data.trigger?.inputTokens ?? null,
           },
@@ -444,6 +456,7 @@ interface TrackedMemoryScope {
 async function resolveTrackedMemoryScope(
   memory: Pick<ResolvedMemoryDefinition, "namespace" | "scope" | "slot">,
   ctx: ScopeContext,
+  nodeId?: string,
 ): Promise<TrackedMemoryScope | null> {
   const { used: callerScoped, value: scope } =
     typeof memory.scope === "function"
@@ -461,7 +474,7 @@ async function resolveTrackedMemoryScope(
     typeof process !== "undefined" && typeof process.cwd === "function" ? process.cwd() : "";
   const namespaceContext = {
     appRoot: compiledBundleOf(ctx.ctx)?.resolvedAgent.metadata.appRoot ?? fallbackAppRoot,
-    node: runtimeNodeId(ctx.ctx.get(SessionAgentKey) ?? {}),
+    node: nodeId ?? runtimeNodeId(ctx.ctx.get(SessionAgentKey) ?? {}),
     slot: memory.slot,
   };
   const namespace =
@@ -522,13 +535,20 @@ function operationId(
   ].join(":");
 }
 
-export function memoryToolsLayer(memory: ResolvedMemoryDefinition): HarnessLayer {
+export function memoryToolsLayer(
+  memory: ResolvedMemoryDefinition,
+  options?: { readonly nodeId?: string },
+): HarnessLayer {
   return toolsLayer({ logicalPath: `tools/${memory.slot}.ts`, slug: memory.slot }, (ctx) =>
-    memoryTools(memory, ctx),
+    memoryTools(memory, ctx, options?.nodeId),
   );
 }
 
-export async function memoryTools(memory: ResolvedMemoryDefinition, ctx: InternalContext) {
+export async function memoryTools(
+  memory: ResolvedMemoryDefinition,
+  ctx: InternalContext,
+  nodeId?: string,
+) {
   const { provider, slot } = memory;
   if (provider.tools === undefined) return null;
   const turn = readDefinitionsState(ctx.ctx).latest["turn.started"] ?? null;
@@ -539,7 +559,7 @@ export async function memoryTools(memory: ResolvedMemoryDefinition, ctx: Interna
       turn,
       ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
     },
-    () => resolveTrackedMemoryScope(memory, ctx),
+    () => resolveTrackedMemoryScope(memory, ctx, nodeId),
   );
   if (resolved === null) return null;
   const { callerScoped, scope } = resolved;

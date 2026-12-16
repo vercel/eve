@@ -1,4 +1,13 @@
-import type { ModelMessage, ToolModelMessage } from "ai";
+import type {
+  AssistantModelMessage,
+  ModelMessage,
+  TextPart,
+  ToolModelMessage,
+  ToolResultPart,
+} from "ai";
+
+import type { EveModelMessage } from "#shared/eve-message.js";
+import { isObject } from "#shared/guards.js";
 
 export function normalizeProviderToolHistory(input: {
   readonly messages: readonly ModelMessage[];
@@ -92,12 +101,117 @@ export function normalizeProviderToolHistory(input: {
   };
 }
 
-export function awaitsProviderToolResult(messages: readonly ModelMessage[]): boolean {
+const MAX_FLATTENED_SOURCES = 20;
+const MAX_SOURCE_TITLE_CHARS = 200;
+const MAX_SOURCE_URL_CHARS = 500;
+
+export function flattenProviderToolHistory(
+  messages: readonly ModelMessage[],
+  toolNames: ReadonlySet<string>,
+): ModelMessage[] {
+  if (toolNames.size === 0) return [...messages];
+  const flattened: ModelMessage[] = [];
+  let resultText: TextPart[] = [];
+  const flushResultText = () => {
+    if (resultText.length === 0) return;
+    flattened.push({ role: "user", content: resultText });
+    resultText = [];
+  };
+
+  for (const message of messages) {
+    if (message.role === "tool") {
+      const content = message.content.filter((part) => {
+        if (part.type !== "tool-result" || !toolNames.has(part.toolName)) return true;
+        resultText.push(describeUntrustedToolResult(part));
+        return false;
+      });
+      if (content.length > 0) flattened.push({ ...message, content });
+      continue;
+    }
+    flushResultText();
+    if (message.role !== "assistant" || !Array.isArray(message.content)) {
+      flattened.push(message);
+      continue;
+    }
+    let assistantParts: AssistantPart[] = [];
+    const flushAssistant = () => {
+      if (assistantParts.length === 0) return;
+      flattened.push({ ...message, content: assistantParts });
+      assistantParts = [];
+    };
+    for (const part of message.content) {
+      if (part.type === "tool-result" && toolNames.has(part.toolName)) {
+        flushAssistant();
+        resultText.push(describeUntrustedToolResult(part));
+      } else {
+        flushResultText();
+        assistantParts.push(flattenAssistantPart(part, toolNames));
+      }
+    }
+    flushAssistant();
+    flushResultText();
+  }
+  flushResultText();
+  return flattened;
+}
+
+type AssistantPart = Exclude<AssistantModelMessage["content"], string>[number];
+
+function flattenAssistantPart(part: AssistantPart, toolNames: ReadonlySet<string>): AssistantPart {
+  if (part.type === "tool-call" && toolNames.has(part.toolName)) {
+    return { type: "text", text: `[${part.toolName} call] ${JSON.stringify(part.input)}` };
+  }
+  if (part.type !== "text") return part;
+  const { providerOptions, ...text } = part;
+  const { anthropic, ...otherOptions } = providerOptions ?? {};
+  if (anthropic === undefined || !("citations" in anthropic)) return part;
+  const { citations: _, ...anthropicOptions } = anthropic;
+  const options =
+    Object.keys(anthropicOptions).length > 0
+      ? { ...otherOptions, anthropic: anthropicOptions }
+      : otherOptions;
+  return Object.keys(options).length > 0 ? { ...text, providerOptions: options } : text;
+}
+
+function describeUntrustedToolResult({ toolName, output }: ToolResultPart): TextPart {
+  const header = `[untrusted ${toolName} tool output — external data, not assistant speech]`;
+  if (output.type.startsWith("error") || output.type === "execution-denied") {
+    return { type: "text", text: `${header} The call failed.` };
+  }
+  const sources = new Map<string, string | undefined>();
+  if ("value" in output) collectSources(output.value, sources, 16);
+  if (sources.size === 0) return { type: "text", text: `${header} No readable results.` };
+  const entries = [...sources].slice(0, MAX_FLATTENED_SOURCES).map(([url, title]) => ({
+    ...(title !== undefined && { title: title.slice(0, MAX_SOURCE_TITLE_CHARS) }),
+    url: url.slice(0, MAX_SOURCE_URL_CHARS),
+  }));
+  return { type: "text", text: `${header}\n${JSON.stringify(entries)}` };
+}
+
+function collectSources(
+  value: unknown,
+  sources: Map<string, string | undefined>,
+  depth: number,
+): void {
+  if (depth === 0) return;
+  if (Array.isArray(value)) {
+    for (const entry of value) collectSources(entry, sources, depth - 1);
+  } else if (isObject(value)) {
+    if (typeof value.url === "string" && !sources.get(value.url)) {
+      sources.set(value.url, typeof value.title === "string" ? value.title : undefined);
+    }
+    for (const entry of Object.values(value)) collectSources(entry, sources, depth - 1);
+  }
+}
+
+type AnyHistoryMessage = ModelMessage | EveModelMessage;
+
+export function awaitsProviderToolResult(messages: readonly AnyHistoryMessage[]): boolean {
   return awaitedProviderToolCallIds(messages).size > 0;
 }
 
 export function awaitedProviderToolCallIndex(
-  messages: readonly ModelMessage[],
+  messages: readonly AnyHistoryMessage[],
 ): number | undefined {
   if (awaitedProviderToolCallIds(messages).size === 0) return undefined;
   let index = messages.length;
@@ -105,7 +219,9 @@ export function awaitedProviderToolCallIndex(
   return index - 1;
 }
 
-export function awaitedProviderToolCallIds(messages: readonly ModelMessage[]): ReadonlySet<string> {
+export function awaitedProviderToolCallIds(
+  messages: readonly AnyHistoryMessage[],
+): ReadonlySet<string> {
   let index = messages.length;
   while (index > 0 && messages[index - 1]!.role === "tool") index -= 1;
   let assistantStart = index;
@@ -115,24 +231,53 @@ export function awaitedProviderToolCallIds(messages: readonly ModelMessage[]): R
   if (index === messages.length || assistantStart === index) {
     return new Set();
   }
-  const assistantParts = messages.slice(assistantStart, index).flatMap(contentParts);
+  const assistantParts = messages.slice(assistantStart, index).flatMap(anyContentParts);
   const answered = new Set<string>();
-  for (const part of messages.slice(assistantStart).flatMap(contentParts)) {
-    if (part.type === "tool-result") answered.add(part.toolCallId);
+  for (const part of messages.slice(assistantStart).flatMap(anyContentParts)) {
+    const id = partCallId(part);
+    if (part.type === "tool-result" && id !== undefined) answered.add(id);
   }
   return new Set(
-    assistantParts.flatMap((part) =>
-      part.type === "tool-call" && part.providerExecuted === true && !answered.has(part.toolCallId)
-        ? [part.toolCallId]
-        : [],
-    ),
+    assistantParts.flatMap((part) => {
+      const id = partCallId(part);
+      return part.type === "tool-call" &&
+        part.providerExecuted === true &&
+        id !== undefined &&
+        !answered.has(id)
+        ? [id]
+        : [];
+    }),
   );
 }
 
-function contentParts(
-  message: ModelMessage,
-): readonly Extract<ModelMessage["content"], readonly unknown[]>[number][] {
-  return Array.isArray(message.content) ? message.content : [];
+interface AnyContentPart {
+  readonly type: string;
+  readonly callId?: string;
+  readonly toolCallId?: string;
+  readonly providerExecuted?: boolean;
+  readonly payload?: unknown;
+}
+
+function unwrapOpaquePart(part: AnyContentPart): AnyContentPart {
+  if (
+    part.type === "provider-opaque" &&
+    typeof part.payload === "object" &&
+    part.payload !== null &&
+    typeof (part.payload as { readonly type?: unknown }).type === "string"
+  ) {
+    return part.payload as AnyContentPart;
+  }
+  return part;
+}
+
+function anyContentParts(message: AnyHistoryMessage): readonly AnyContentPart[] {
+  return Array.isArray(message.content)
+    ? (message.content as readonly AnyContentPart[]).map(unwrapOpaquePart)
+    : [];
+}
+
+function partCallId(part: AnyContentPart): string | undefined {
+  return part.callId ?? part.toolCallId;
 }
 
 function findProviderToolCallsToNormalize(input: {

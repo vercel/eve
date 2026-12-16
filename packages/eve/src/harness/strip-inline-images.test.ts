@@ -1,6 +1,7 @@
 import type { ModelMessage } from "ai";
 import { describe, expect, it } from "vitest";
 
+import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { encodeSandboxRef } from "#shared/attachments/sandbox-refs.js";
 import { stripInlineImages } from "./strip-inline-images.js";
 
@@ -101,5 +102,111 @@ describe("stripInlineImages", () => {
     const stripped = stripInlineImages(messages);
     expect(stripped[0]).toBe(messages[0]);
     expect(stripped[1]).toBe(messages[1]);
+  });
+
+  it("strips canonical EveMessage sandbox blobs, provider-opaque images, and content tool results", () => {
+    const ref = encodeSandboxRef({
+      mediaType: "image/png",
+      path: "/workspace/shot.png",
+      size: 512,
+    });
+    const sdkMessages: ModelMessage[] = [
+      {
+        content: [
+          { data: ref, mediaType: "image/png", type: "file" },
+          {
+            data: ref,
+            mediaType: "image/png",
+            providerOptions: { anthropic: { cacheControl: { type: "ephemeral" } } },
+            type: "file",
+          },
+        ],
+        role: "user",
+      },
+      {
+        content: [
+          {
+            output: {
+              type: "content",
+              value: [
+                { text: "Captured", type: "text" },
+                { data: "AQID", mediaType: "image/png", type: "image-data" },
+              ],
+            },
+            toolCallId: "c1",
+            toolName: "shot",
+            type: "tool-result",
+          },
+          {
+            output: {
+              type: "content",
+              value: [
+                { text: "Captured", type: "text" },
+                { data: "AQID", mediaType: "image/png", type: "image-data" },
+              ],
+            },
+            providerOptions: { anthropic: { cacheControl: { type: "ephemeral" } } },
+            toolCallId: "c2",
+            toolName: "shot_cached",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ];
+
+    const stripped = stripInlineImages(fromAiSdkMessages(sdkMessages));
+    expect(stripped[0]).toEqual({
+      content: [
+        {
+          text: "Omitted image /workspace/shot.png (image/png): rejected by the model provider.",
+          type: "text",
+        },
+        {
+          text: "Omitted image /workspace/shot.png (image/png): rejected by the model provider.",
+          type: "text",
+        },
+      ],
+      role: "user",
+    });
+    expect(stripped[1]?.role).toBe("tool");
+    expect(toAiSdkMessages([stripped[1]!])).toEqual([
+      {
+        content: [
+          {
+            output: {
+              type: "content",
+              value: [
+                { text: "Captured", type: "text" },
+                {
+                  text: "Omitted image file (image/png): rejected by the model provider.",
+                  type: "text",
+                },
+              ],
+            },
+            toolCallId: "c1",
+            toolName: "shot",
+            type: "tool-result",
+          },
+          {
+            output: {
+              type: "content",
+              value: [
+                { text: "Captured", type: "text" },
+                {
+                  text: "Omitted image file (image/png): rejected by the model provider.",
+                  type: "text",
+                },
+              ],
+            },
+            providerOptions: { anthropic: { cacheControl: { type: "ephemeral" } } },
+            toolCallId: "c2",
+            toolName: "shot_cached",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ]);
   });
 });

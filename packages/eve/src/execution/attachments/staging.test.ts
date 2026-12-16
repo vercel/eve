@@ -24,10 +24,10 @@ import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared
 import { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";
 import {
   hydrateSandboxAttachments,
-  moveToolResultFilesToUserMessages,
   stageAttachmentsToSandbox,
   stageToolResultMedia,
 } from "#execution/attachments/staging.js";
+import { moveToolResultFilesToUserMessages } from "#execution/model-port/call/request.js";
 
 const UTF8 = new TextEncoder();
 const ATTACHMENTS_PATH_PATTERN = /^\/workspace\/\.eve\/attachments\/[0-9a-f]{16}\//;

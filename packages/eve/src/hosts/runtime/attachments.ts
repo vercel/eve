@@ -749,8 +749,6 @@ export function createRuntimeAttachmentStager(
       }
       return await base.hydrateSandboxAttachments(preHydrated, ctx);
     },
-    moveToolResultFilesToUserMessages: (messages) =>
-      base.moveToolResultFilesToUserMessages(messages),
     stageAttachmentsToSandbox: stageUserContent,
     async stageHistoryAttachments(
       messages: readonly HarnessModelMessage[],

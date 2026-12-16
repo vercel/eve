@@ -17,6 +17,7 @@ import {
   type WebChatFramework,
 } from "#setup/integrations/web/framework.js";
 import { FRAMEWORK_HOSTED_CONFIGS } from "#setup/integrations/web/hosted-config.js";
+import { normalizeLineEndings } from "#setup/integrations/web/hosting.js";
 import {
   WEB_APP_TANSTACK_TEMPLATE_FILES,
   WEB_APP_TEMPLATE_FILES,
@@ -276,7 +277,7 @@ export async function preserveHostedWebConfig(
   appRoot: string,
   framework: WebChatFramework,
 ): Promise<() => Promise<void>> {
-  const { file, source } = FRAMEWORK_HOSTED_CONFIGS[framework];
+  const { file, sources } = FRAMEWORK_HOSTED_CONFIGS[framework];
   const path = join(appRoot, "apps", "web", file);
   let current: string | undefined;
   try {
@@ -284,10 +285,17 @@ export async function preserveHostedWebConfig(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  if (current !== source) return async () => {};
+  if (
+    current === undefined ||
+    !sources.some((source) => normalizeLineEndings(source) === normalizeLineEndings(current))
+  ) {
+    return async () => {};
+  }
+  const preserved = current;
   return async () => {
-    if ((await readFile(path, "utf8").catch(() => undefined)) !== source) {
-      await writeFile(path, source, "utf8");
+    const latest = await readFile(path, "utf8").catch(() => undefined);
+    if (latest === undefined || normalizeLineEndings(latest) !== normalizeLineEndings(preserved)) {
+      await writeFile(path, preserved, "utf8");
     }
   };
 }

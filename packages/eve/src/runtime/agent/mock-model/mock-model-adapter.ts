@@ -603,9 +603,12 @@ function findRelevantTool(
   message: string,
 ): AvailableBootstrapTool | null {
   const normalizedMessage = normalizeText(message);
-  const explicitTool = tools.find(
-    (tool) => tool.name !== "agent" && normalizedMessage.includes(normalizeText(tool.name)),
-  );
+  const paddedMessage = ` ${normalizedMessage} `;
+  const explicitTool = tools.find((tool) => {
+    if (tool.name === "agent") return false;
+    const normalizedName = normalizeText(tool.name);
+    return normalizedName.length > 0 && paddedMessage.includes(` ${normalizedName} `);
+  });
   if (explicitTool !== undefined) {
     return explicitTool;
   }

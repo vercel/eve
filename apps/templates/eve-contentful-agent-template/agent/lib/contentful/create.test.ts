@@ -60,6 +60,15 @@ const cma = (seed: { assets?: CmaResource[]; entries?: CmaResource[] } = {}) =>
   });
 const methods = (fake: ReturnType<typeof cma>) =>
   fake.requests().map(({ method }) => method);
+const isEntryCreate = (request: {
+  action: string | null;
+  collection: string | null;
+  method: string;
+}) =>
+  request.method === "PUT" &&
+  request.collection === "entries" &&
+  request.action === null;
+const DETERMINISTIC_ENTRY_ID = /^contentful-[0-9a-f]{32}-entry$/u;
 const spaceOf = (spaceId: string) =>
   // SAFETY: Object.keys enumerates this exact configured-space map; its returned strings are keys of that map.
   (Object.keys(QUERY_SPACES) as (keyof typeof QUERY_SPACES)[]).find(
@@ -71,14 +80,16 @@ describe("Contentful supporting entry creation", () => {
     ["docs", "sample-docs"],
     ["site", "sample-site"],
   ] as const)(
-    "creates and publishes a component in %s using en-US and the returned version",
+    "creates and publishes a component in %s using en-US and a deterministic client entry ID",
     async (space, spaceId) => {
       const fake = cma();
       const { signal } = new AbortController();
-      expect(await createContentfulEntry({ ...input, space }, signal)).toEqual({
+      const result = await createContentfulEntry({ ...input, space }, signal);
+      expect(result.entryId).toMatch(DETERMINISTIC_ENTRY_ID);
+      expect(result).toEqual({
         contentTypeId: "codeBlock",
-        contentfulUrl: `https://app.contentful.com/spaces/${spaceId}/environments/master/entries/created-0`,
-        entryId: "created-0",
+        contentfulUrl: `https://app.contentful.com/spaces/${spaceId}/environments/master/entries/${result.entryId}`,
+        entryId: result.entryId,
         environmentId: "master",
         outcome: "created",
         publication: "published",
@@ -91,22 +102,23 @@ describe("Contentful supporting entry creation", () => {
         `/spaces/${spaceId}/environments/master/content_types/codeBlock`
       );
       expect(create.url.href).toBe(
-        `https://api.contentful.com/spaces/${spaceId}/environments/master/entries`
+        `https://api.contentful.com/spaces/${spaceId}/environments/master/entries/${result.entryId}`
       );
-      expect(create.method).toBe("POST");
+      expect(create.method).toBe("PUT");
+      expect(create.headers.get("X-Contentful-Version")).toBeNull();
       expect(create.headers.get("X-Contentful-Content-Type")).toBe("codeBlock");
       expect(create.init.signal).toBe(signal);
       expect(create.body).toEqual({
         fields: { code: { "en-US": "console.log('hello')" } },
       });
       expect(publish.url.pathname).toBe(
-        `/spaces/${spaceId}/environments/master/entries/created-0/published`
+        `/spaces/${spaceId}/environments/master/entries/${result.entryId}/published`
       );
       expect(publish.method).toBe("PUT");
       expect(publish.headers.get("X-Contentful-Version")).toBe("1");
       expect(publish.init.signal).toBe(signal);
       expect(publish.body).toBeUndefined();
-      expect(fake.entries.get("created-0")?.sys).toMatchObject({
+      expect(fake.entries.get(result.entryId)?.sys).toMatchObject({
         publishedVersion: 1,
         version: 2,
       });
@@ -145,27 +157,27 @@ describe("Contentful supporting entry creation", () => {
       entries: [liveEntry("existing")],
     });
     const child = await createContentfulEntry(input);
-    expect(
-      await createContentfulEntry({
-        ...input,
-        contentTypeId: "codeBlockTabs",
-        fields: [
-          ...input.fields,
-          {
-            fieldId: "blocks",
-            value: [link(child.entryId), link("existing")],
-          },
-          { fieldId: "image", value: link("asset", "Asset") },
-        ],
-      })
-    ).toMatchObject({ entryId: "created-1", publication: "published" });
+    const parent = await createContentfulEntry({
+      ...input,
+      contentTypeId: "codeBlockTabs",
+      fields: [
+        ...input.fields,
+        {
+          fieldId: "blocks",
+          value: [link(child.entryId), link("existing")],
+        },
+        { fieldId: "image", value: link("asset", "Asset") },
+      ],
+    });
+    expect(parent).toMatchObject({ publication: "published" });
+    expect(parent.entryId).not.toBe(child.entryId);
     expect(
       fake.writes().map(({ action, id, method }) => [method, id, action])
     ).toEqual([
-      ["POST", null, null],
-      ["PUT", "created-0", "published"],
-      ["POST", null, null],
-      ["PUT", "created-1", "published"],
+      ["PUT", child.entryId, null],
+      ["PUT", child.entryId, "published"],
+      ["PUT", parent.entryId, null],
+      ["PUT", parent.entryId, "published"],
     ]);
     expect(
       fake
@@ -176,7 +188,7 @@ describe("Contentful supporting entry creation", () => {
           url.searchParams.get("sys.id[in]"),
         ])
     ).toEqual([
-      ["entries", "created-0,existing"],
+      ["entries", `${child.entryId},existing`],
       ["assets", "asset"],
     ]);
     expect(fake.entries.get("existing")?.sys).toMatchObject({
@@ -380,24 +392,21 @@ describe("Contentful supporting entry creation", () => {
     "surfaces creation API %s failures without retrying or publishing",
     async (status) => {
       const fake = cma();
-      fake.failWhen(({ method }) => method === "POST", status);
+      fake.failWhen(isEntryCreate, status);
       await expect(createContentfulEntry(input)).rejects.toThrow(
         `Contentful API returned ${status}`
       );
-      expect(methods(fake)).toEqual(["GET", "POST"]);
+      expect(methods(fake)).toEqual(["GET", "PUT"]);
     }
   );
 
   it("does not retry an uncertain creation", async () => {
     const fake = cma();
-    fake.failWhen(
-      ({ method }) => method === "POST",
-      new TypeError("Connection lost")
-    );
+    fake.failWhen(isEntryCreate, new TypeError("Connection lost"));
     await expect(createContentfulEntry(input)).rejects.toThrow(
       "Query for the entry before retrying"
     );
-    expect(methods(fake)).toEqual(["GET", "POST"]);
+    expect(methods(fake)).toEqual(["GET", "PUT"]);
   });
 
   it.each([409, 422, 500, "network"] as const)(
@@ -409,23 +418,24 @@ describe("Contentful supporting entry creation", () => {
         failure === "network" ? new TypeError("Connection lost") : failure
       );
       expect(await createContentfulEntry(input)).toMatchObject({
-        entryId: "created-0",
+        entryId: expect.stringMatching(DETERMINISTIC_ENTRY_ID),
         error: expect.any(String),
         outcome: "created",
         publication: "unconfirmed",
         version: 1,
       });
-      expect(methods(fake)).toEqual(["GET", "POST", "PUT"]);
+      expect(methods(fake)).toEqual(["GET", "PUT", "PUT"]);
     }
   );
 
-  it.each(["GET", "POST"])(
+  it.each(["GET", "PUT"] as const)(
     "stops subsequent writes when cancelled during %s",
     async (method) => {
       const controller = new AbortController();
       const fake = cma();
       fake.intercept(
-        (request) => request.method === method,
+        (request) =>
+          method === "GET" ? request.method === "GET" : isEntryCreate(request),
         async (_request, proceed) => {
           const response = await proceed();
           controller.abort();
@@ -437,7 +447,7 @@ describe("Contentful supporting entry creation", () => {
         method === "GET"
           ? expect(result).rejects.toMatchObject({ name: "AbortError" })
           : expect(result).resolves.toMatchObject({
-              entryId: "created-0",
+              entryId: expect.stringMatching(DETERMINISTIC_ENTRY_ID),
               publication: "unconfirmed",
             });
       await assertion;
@@ -445,7 +455,7 @@ describe("Contentful supporting entry creation", () => {
         fake.requests().every(({ init }) => init.signal === controller.signal)
       ).toBe(true);
       expect(methods(fake)).toEqual(
-        method === "GET" ? ["GET"] : ["GET", "POST"]
+        method === "GET" ? ["GET"] : ["GET", "PUT"]
       );
     }
   );
@@ -462,9 +472,13 @@ describe("Contentful supporting entry creation", () => {
       }
     );
     expect(await createContentfulEntry(input, controller.signal)).toMatchObject(
-      { entryId: "created-0", publication: "published", version: 2 }
+      {
+        entryId: expect.stringMatching(DETERMINISTIC_ENTRY_ID),
+        publication: "published",
+        version: 2,
+      }
     );
-    expect(methods(fake)).toEqual(["GET", "POST", "PUT"]);
+    expect(methods(fake)).toEqual(["GET", "PUT", "PUT"]);
   });
 
   it.each([
@@ -490,13 +504,13 @@ describe("Contentful supporting entry creation", () => {
         1
       );
       expect(await createContentfulEntry(input)).toMatchObject({
-        entryId: "created-0",
+        entryId: expect.stringMatching(DETERMINISTIC_ENTRY_ID),
         error: "Contentful did not confirm publication of the created entry.",
         outcome: "created",
         publication: "unconfirmed",
         version: 1,
       });
-      expect(methods(fake)).toEqual(["GET", "POST", "PUT"]);
+      expect(methods(fake)).toEqual(["GET", "PUT", "PUT"]);
     }
   );
 
@@ -516,24 +530,225 @@ describe("Contentful supporting entry creation", () => {
 
   it.each([
     { id: "../escape", version: 1 },
-    { id: "created-0" },
-    { contentType: link("guide", "ContentType"), id: "created-0", version: 1 },
+    { id: "different-id", version: 1 },
+    { id: "fixed-entry" },
+    {
+      contentType: link("guide", "ContentType"),
+      id: "fixed-entry",
+      version: 1,
+    },
   ])("never publishes malformed creation identity/version: %j", async (sys) => {
     const fake = cma();
-    fake.intercept(
-      ({ method }) => method === "POST",
-      () => Response.json({ sys })
-    );
+    fake.intercept(isEntryCreate, () => Response.json({ sys }));
     const assertion =
-      sys.id === "../escape"
-        ? expect(createContentfulEntry(input)).rejects.toThrow(
-            "no valid entry ID"
-          )
-        : expect(createContentfulEntry(input)).resolves.toMatchObject({
-            entryId: "created-0",
+      sys.id === "fixed-entry"
+        ? expect(
+            createContentfulEntry(input, undefined, undefined, "fixed-entry")
+          ).resolves.toMatchObject({
+            entryId: "fixed-entry",
             publication: "unconfirmed",
-          });
+          })
+        : expect(
+            createContentfulEntry(input, undefined, undefined, "fixed-entry")
+          ).rejects.toThrow("no valid entry ID");
     await assertion;
-    expect(methods(fake)).toEqual(["GET", "POST"]);
+    expect(methods(fake)).toEqual(["GET", "PUT"]);
   });
+
+  it.each(["", "../escape", "x".repeat(65)])(
+    "rejects invalid client entry ID %j before any API call",
+    async (clientEntryId) => {
+      const fake = cma();
+      await expect(
+        createContentfulEntry(input, undefined, undefined, clientEntryId)
+      ).rejects.toThrow("Invalid creation entry ID");
+      expect(fake.fetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it("recovers an unpublished draft on replay after a crash right after creation without creating a duplicate", async () => {
+    const fake = cma();
+    fake.failWhen(
+      ({ action }) => action === "published",
+      new Error("Connection lost"),
+      1
+    );
+    const first = await createContentfulEntry(input);
+    expect(first).toMatchObject({
+      publication: "unconfirmed",
+      version: 1,
+    });
+    expect(fake.entries.size).toBe(1);
+
+    const replayed = await createContentfulEntry(input);
+    expect(replayed).toEqual({
+      contentTypeId: first.contentTypeId,
+      contentfulUrl: first.contentfulUrl,
+      entryId: first.entryId,
+      environmentId: first.environmentId,
+      outcome: "existing",
+      publication: "published",
+      spaceId: first.spaceId,
+      version: 2,
+    });
+    expect(fake.entries.size).toBe(1);
+    expect(fake.entries.get(first.entryId)?.sys).toMatchObject({
+      publishedVersion: 1,
+      version: 2,
+    });
+  });
+
+  it("returns the existing published entry on replay after a crash post-publish without re-publishing", async () => {
+    const fake = cma();
+    const first = await createContentfulEntry(input);
+    expect(first.publication).toBe("published");
+    fake.fetch.mockClear();
+
+    const replayed = await createContentfulEntry(input);
+    expect(replayed).toEqual({ ...first, outcome: "existing" });
+    expect(fake.entries.size).toBe(1);
+    expect(
+      fake.requests().filter(({ action }) => action === "published")
+    ).toHaveLength(0);
+  });
+
+  it("confirms publication when a concurrent attempt publishes between 409 read-back and publish", async () => {
+    const fake = cma();
+    fake.failWhen(
+      ({ action }) => action === "published",
+      new Error("Slow first attempt"),
+      1
+    );
+    const first = await createContentfulEntry(input);
+    fake.intercept(
+      ({ action }) => action === "published",
+      async (_request, proceed) => {
+        const entry = fake.entries.get(first.entryId);
+        if (entry) {
+          entry.sys.publishedVersion = 1;
+          entry.sys.version = 2;
+        }
+        return await proceed();
+      },
+      1
+    );
+    const replayed = await createContentfulEntry(input);
+    expect(replayed).toEqual({
+      contentTypeId: first.contentTypeId,
+      contentfulUrl: first.contentfulUrl,
+      entryId: first.entryId,
+      environmentId: first.environmentId,
+      outcome: "existing",
+      publication: "published",
+      spaceId: first.spaceId,
+      version: 2,
+    });
+    expect(fake.entries.size).toBe(1);
+  });
+
+  it("derives the same entry ID regardless of field array order or nested JSON key order", async () => {
+    const fake = cma({ entries: [liveEntry("existing")] });
+    const first = await createContentfulEntry({
+      ...input,
+      fields: [
+        { fieldId: "code", value: "console.log('hello')" },
+        {
+          fieldId: "blocks",
+          value: [{ sys: { id: "existing", linkType: "Entry", type: "Link" } }],
+        },
+      ],
+    });
+    const reorderedLink = {
+      sys: Object.fromEntries([
+        ["type", "Link"],
+        ["linkType", "Entry"],
+        ["id", "existing"],
+      ]),
+    };
+    const replayed = await createContentfulEntry({
+      ...input,
+      fields: [
+        { fieldId: "blocks", value: [reorderedLink] },
+        { fieldId: "code", value: "console.log('hello')" },
+      ],
+    });
+    expect(replayed).toEqual({ ...first, outcome: "existing" });
+    expect([...fake.entries.keys()]).toEqual(["existing", first.entryId]);
+  });
+
+  it.each([
+    [
+      "different content type",
+      {
+        fields: { code: { "en-US": "console.log('hello')" } },
+        sys: {
+          contentType: link("other", "ContentType"),
+          id: "colliding-entry",
+          version: 1,
+        },
+      },
+      "no longer matches",
+    ],
+    [
+      "different fields",
+      {
+        fields: { code: { "en-US": "different" } },
+        sys: {
+          contentType: link("codeBlock", "ContentType"),
+          id: "colliding-entry",
+          version: 1,
+        },
+      },
+      "no longer matches",
+    ],
+    [
+      "an externally edited draft",
+      {
+        fields: { code: { "en-US": "console.log('hello')" } },
+        sys: {
+          contentType: link("codeBlock", "ContentType"),
+          id: "colliding-entry",
+          version: 2,
+        },
+      },
+      "changed outside",
+    ],
+    [
+      "an externally edited published entry",
+      {
+        fields: { code: { "en-US": "console.log('hello')" } },
+        sys: {
+          contentType: link("codeBlock", "ContentType"),
+          id: "colliding-entry",
+          publishedVersion: 1,
+          version: 3,
+        },
+      },
+      "unexpected publication state",
+    ],
+    [
+      "an archived entry",
+      {
+        fields: { code: { "en-US": "console.log('hello')" } },
+        sys: {
+          archivedVersion: 2,
+          contentType: link("codeBlock", "ContentType"),
+          id: "colliding-entry",
+          version: 3,
+        },
+      },
+      "Invalid or archived",
+    ],
+  ] as const)(
+    "rejects 409 conflict read-back without publishing when the existing entry has %s",
+    async (_case, existing, message) => {
+      const fake = cma({ entries: [existing] });
+      await expect(
+        createContentfulEntry(input, undefined, undefined, "colliding-entry")
+      ).rejects.toThrow(message);
+      expect(
+        fake.writes().filter(({ action }) => action === "published")
+      ).toHaveLength(0);
+    }
+  );
 });

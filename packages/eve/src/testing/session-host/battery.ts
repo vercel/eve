@@ -643,7 +643,7 @@ export function describeSessionHost(name: string, kind: SessionHostKind): void {
               },
             }),
           });
-          finalizeInstrumentationProviders({ serviceName: agentName });
+          await finalizeInstrumentationProviders({ serviceName: agentName });
           onTestFinished(() => {
             delete (globalThis as Record<symbol, unknown>)[
               Symbol.for("eve.harness-instrumentation-providers")

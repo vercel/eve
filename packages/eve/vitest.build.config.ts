@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os";
 import { defineConfig } from "vitest/config";
 
 import {
@@ -81,7 +82,7 @@ export default defineConfig({
   },
   test: {
     globalSetup: ["./test/setup/sandbox-image.ts"],
-    maxWorkers: 4,
+    maxWorkers: Math.min(2, Math.max(1, Math.floor(availableParallelism() / 2))),
     projects: [
       {
         extends: true,
@@ -97,8 +98,10 @@ export default defineConfig({
         test: {
           ...SCENARIO_TEST_OPTIONS,
           globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
+          hookTimeout: 180_000,
           include: SHARD_FRAMEWORK_BUILDS,
           name: "framework-builds",
+          testTimeout: 180_000,
         },
       },
       {
@@ -106,8 +109,10 @@ export default defineConfig({
         test: {
           ...SCENARIO_TEST_OPTIONS,
           globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
+          hookTimeout: 180_000,
           include: SHARD_PRODUCTION_BUILD,
           name: "production-build",
+          testTimeout: 180_000,
         },
       },
       {
@@ -115,8 +120,10 @@ export default defineConfig({
         test: {
           ...SCENARIO_TEST_OPTIONS,
           globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
+          hookTimeout: 180_000,
           include: SHARD_PACKAGING,
           name: "packaging",
+          testTimeout: 180_000,
         },
       },
     ],

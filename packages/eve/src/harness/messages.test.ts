@@ -153,6 +153,19 @@ describe("coalesceDeliveries", () => {
 });
 
 describe("coalesceTurnInputs", () => {
+  it("keeps only common upload types when one policy includes parameters", () => {
+    const result = coalesceTurnInputs<HarnessStepInput>(
+      { uploadPolicy: { allowedMediaTypes: ["text/csv", "image/png"], maxBytes: 256 } },
+      {
+        uploadPolicy: {
+          allowedMediaTypes: ["TEXT/CSV; charset=utf-8", "text/plain"],
+          maxBytes: 64,
+        },
+      },
+    );
+    expect(result.uploadPolicy).toEqual({ allowedMediaTypes: ["text/csv"], maxBytes: 64 });
+  });
+
   it("keeps answers that carry their responder", () => {
     const bob = {
       attributes: {},

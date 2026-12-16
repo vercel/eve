@@ -1,6 +1,10 @@
 import { durableRunEnded, registerDefaultSessionRuntimeFactory } from "#execution/hosts.js";
 import { workflowEntryReference } from "#hosts/workflow/runtime/workflow-references.js";
-import { installWorkflowHost, workflowHost } from "#hosts/workflow/host/host.js";
+import {
+  installWorkflowHost,
+  readReadableWorkflowRun,
+  workflowHost,
+} from "#hosts/workflow/host/host.js";
 import { prewarmWorkflowSession } from "#hosts/workflow/runtime/session-prewarm.js";
 import { readRemoteChildBinding } from "#execution/child-binding.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
@@ -53,7 +57,6 @@ import type { SessionPredecessor } from "#protocol/session-events/families/sessi
 import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
 import { normalizeEveAttributes } from "#shared/normalize-attributes.js";
 import {
-  assertSessionHistoryReadable,
   readSessionEventHistory,
   readSessionEventStream,
   readSessionRecordHistory,
@@ -295,9 +298,8 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
       sessionId: string,
       options?: SessionStreamOptions,
     ): Promise<ReadableStream<SessionStreamEvent>> {
-      if (options?.follow === false)
-        return readSessionEventHistory(sessionId, options.startIndex, options.signal);
-      await assertFollowableSession(sessionId);
+      if (options?.follow === false || (await resolveFollowMode(sessionId)) === "history")
+        return readSessionEventHistory(sessionId, options?.startIndex, options?.signal);
       return readSessionEventStream(sessionId, options?.startIndex, options?.signal);
     },
 
@@ -308,11 +310,16 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
       if (options?.follow === false)
         return readSessionRecordHistory(sessionId, options.startIndex, options.tailIndex);
       const records = readSessionRecords(sessionId, options?.startIndex);
+      let mode: "live" | "history";
       try {
-        await assertFollowableSession(sessionId);
+        mode = await resolveFollowMode(sessionId);
       } catch (error) {
         await records.cancel().catch(() => {});
         throw error;
+      }
+      if (mode === "history") {
+        await records.cancel().catch(() => {});
+        return readSessionRecordHistory(sessionId, options?.startIndex, options?.tailIndex);
       }
       return records;
     },
@@ -446,12 +453,17 @@ async function settleStrandedCommand<TCommand extends SessionCommand>(
   }
 }
 
-export async function assertFollowableSession(sessionId: string): Promise<void> {
+function isEndedRunStatus(status: string): boolean {
+  return status === "completed" || status === "failed" || status === "cancelled";
+}
+
+async function resolveFollowMode(sessionId: string): Promise<"live" | "history"> {
   try {
-    await Promise.all([
+    const [, run] = await Promise.all([
       assertRunnableSessionInbox(sessionInboxHookToken(sessionCommandHookToken(sessionId))),
-      assertSessionHistoryReadable(sessionId),
+      readReadableWorkflowRun(sessionId),
     ]);
+    return isEndedRunStatus(run.status) ? "history" : "live";
   } catch (error) {
     if (error instanceof StrandedSessionOwnerError) throw sessionStrandedError(error);
     throw error;
