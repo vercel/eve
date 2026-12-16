@@ -693,7 +693,13 @@ export async function drainMatches(
       ? await selectBoardAsync(options.settings, options.board, undefined)
       : options.board;
   const { deployment, model, watchChannel } = boardClients(target);
-  const self = await deployment.me();
+  const wait = options.wait ?? 0;
+  const pullMatches = () =>
+    deployment.matches({ limit: MATCHES_PER_PULL, wait }).catch((error: unknown) => {
+      if (boardErrorCode(error) === "no_registration") return [];
+      throw error;
+    });
+  const [self, firstPull] = await Promise.all([deployment.me(), pullMatches()]);
   const records = new Map<string, Promise<BoardWatchRecord>>();
   const wake: Wake = {
     boardKey: target.shorthand ? undefined : target.key,
@@ -715,15 +721,10 @@ export async function drainMatches(
     shorthand: target.shorthand,
     watchChannel,
   };
-  const wait = options.wait ?? 0;
   let dispatched = 0;
+  let matches = firstPull;
   for (let pull = 0; pull < MAX_PULLS_PER_WAKE; pull += 1) {
-    const matches = await deployment
-      .matches({ limit: MATCHES_PER_PULL, wait })
-      .catch((error: unknown) => {
-        if (boardErrorCode(error) === "no_registration") return [];
-        throw error;
-      });
+    if (pull > 0) matches = await pullMatches();
     for (const match of matches) if (await handleMatch(wake, match)) dispatched += 1;
     if (wait > 0 || matches.length === 0) break;
   }
