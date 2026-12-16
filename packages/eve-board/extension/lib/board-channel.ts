@@ -41,6 +41,7 @@ import {
   BOARD_TEXT_LIMIT,
   boardAllows,
   boardErrorCode,
+  DEFAULT_BOARD_PROFILE,
   boardPostId,
   type BoardCan,
   type BoardClaim,
@@ -661,7 +662,7 @@ interface Wake {
   readonly modelFor: (target: BoardTarget) => BoardClient;
   readonly from: ChannelFrom<BoardChannelState>;
   readonly name: string | undefined;
-  readonly profile: string | undefined;
+  readonly profile: string;
   readonly resolve: BoardTargetResolver | undefined;
   readonly tenant: BoardTenant | undefined;
   readonly self: { readonly actor: string };
@@ -703,7 +704,7 @@ export async function drainMatches(
     modelFor: (resolved) =>
       boardClients({ ...target, can: resolved.can, profile: resolved.profile }).model,
     name: target.name,
-    profile: target.profile,
+    profile: target.profile ?? DEFAULT_BOARD_PROFILE,
     resolve:
       options.resolve ??
       ("settings" in options ? options.settings.multiTenant?.resolve : undefined),
@@ -805,7 +806,7 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
       noSync: message.noSync,
       threadId: boardThreadId(message),
       ...(wake.tenant !== undefined && {
-        ...(wake.profile !== undefined && { profile: wake.profile }),
+        profile: wake.profile,
         team: wake.tenant.team,
       }),
       watch: record.id,

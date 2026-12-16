@@ -647,7 +647,7 @@ test("a tenant wake on the default watch path starts sessions in the wake's team
   const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
   await createWatch({
     action: { type: "converse" },
-    client: createBoardClient({ id: "brd_a1", profile: "svc", team: "team_x" }),
+    client: createBoardClient({ id: "brd_a1", team: "team_x" }),
     id: "w-work",
     instructions: "Answer it.",
     tail: "work/",
@@ -655,8 +655,9 @@ test("a tenant wake on the default watch path starts sessions in the wake's team
   });
   const a = teams.byId.get("brd_a1")!;
   const settings: BoardSettings = {
-    multiTenant: { session: () => ({ ...SVC, board: "brd_a1", team: "team_x" }) },
-    profile: "svc",
+    multiTenant: {
+      session: () => ({ ...SVC, board: "brd_a1", profile: "eve", team: "team_x" }),
+    },
   };
   const route = tenantRoute(settings);
   const root = (await a.as("alice", "/messages", { channel: "work", text: "hello" })).message;
