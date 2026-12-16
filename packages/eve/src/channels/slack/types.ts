@@ -884,12 +884,12 @@ export interface SlackChannelConfig {
   ): SlackMentionResult | Promise<SlackMentionResult>;
 
   /**
-   * Invoked when a Slack `app_mention` event arrives (only `app_mention`;
-   * other event types are ignored). Decides whether to dispatch and with
-   * what auth. It renders nothing: the renderer chain's `received`
-   * acknowledges the mention while this hook runs. Without
-   * `onMessageEdited`, it also decides edits to messages that mention the bot
-   * before or after the edit.
+   * Invoked when a message mentions the bot, from its `app_mention` or
+   * `message` event. Both can run it for one message (only the first starts
+   * a turn), so make side effects in it safe to repeat. Decides whether to
+   * dispatch and with what auth, and renders nothing: the renderer chain's
+   * `received` acknowledges the mention. Without `onMessageEdited`, it also
+   * decides edits to messages that mention the bot before or after the edit.
    *
    * Return `{ auth }` to dispatch with that session auth context, or `null`
    * to drop the mention. May be sync or async; the result is awaited before

@@ -29,6 +29,8 @@ import {
   dispatchSlackEvent,
   dispatchSlackMessage,
   mentionsBot,
+  messageMentionsBot,
+  slackMentionKey,
   type SlackCodeChannelOnly,
   type SlackMessageKind,
 } from "#channels/slack/dispatch.js";
@@ -175,7 +177,9 @@ export async function handleEventPost(input: {
       codeChannelOnly?: SlackCodeChannelOnly,
     ) =>
     () =>
-      dispatchSlackMessage({ ...dispatchInput(kind, message), codeChannelOnly, handler });
+      kind === "app_mention" && isHandledMention(message, input.handledEvents)
+        ? Promise.resolve()
+        : dispatchSlackMessage({ ...dispatchInput(kind, message), codeChannelOnly, handler });
 
   if (payload.kind === "app_mention" || payload.kind === "direct_message") {
     const kind = payload.kind;
@@ -204,10 +208,12 @@ export async function handleEventPost(input: {
   if (dispatch === null && builtinDefault === null) {
     const message = parseMessageEvent(envelope);
     if (message !== null && !isIgnoredSlackMessage({ appId, botUserId }, message)) {
-      if (mentionsBot(message.text, botUserId)) {
-        const handler = config.onAppMention ?? onMessage;
-        if (handler !== undefined) dispatch = dispatchMessage("app_mention", message, handler);
-        else builtinDefault = dispatchMessage("app_mention", message, defaultOnMessage);
+      if (messageMentionsBot(message, botUserId)) {
+        if (message.raw.channel_type !== "im") {
+          const handler = config.onAppMention ?? onMessage;
+          if (handler !== undefined) dispatch = dispatchMessage("app_mention", message, handler);
+          else builtinDefault = dispatchMessage("app_mention", message, defaultOnMessage);
+        }
       } else if (onMessage !== undefined) {
         dispatch = dispatchMessage("channel_message", message, onMessage);
       }
@@ -237,7 +243,7 @@ export async function handleEventPost(input: {
       message.author?.isBot === false &&
       !isIgnoredSlackMessage({ appId, botUserId }, message) &&
       !isSlackCodeChannelOriginContext(message.raw) &&
-      (botUserId === undefined || !message.text.includes(`<@${botUserId}`))
+      !messageMentionsBot(message, botUserId)
     ) {
       const onAppMention = config.onAppMention;
       if (onAppMention !== undefined) {
@@ -279,6 +285,19 @@ function isDuplicateEvent(
   return false;
 }
 
+function isHandledMention(message: SlackMessage, handledEvents: Set<string>): boolean {
+  const key = slackMentionKey(message);
+  if (handledEvents.has(key)) {
+    log.debug("skipped a mention another event already delivered", {
+      channel: message.channelId,
+      ts: message.ts,
+    });
+    return true;
+  }
+  markEventHandled(key, handledEvents);
+  return false;
+}
+
 const SLACK_SYSTEM_USER_IDS: ReadonlySet<string> = new Set(["USLACK", "USLACKBOT"]);
 
 function isIgnoredSlackMessage(
@@ -298,7 +317,7 @@ function isIgnoredSlackMessage(
 
 function slackEditKind(edit: SlackMessageEdit, botUserId: string | undefined): SlackMessageKind {
   if (edit.message.raw.channel_type === "im") return "direct_message";
-  if (mentionsBot(edit.message.text, botUserId) || mentionsBot(edit.previousText, botUserId)) {
+  if (messageMentionsBot(edit.message, botUserId) || mentionsBot(edit.previousText, botUserId)) {
     return "app_mention";
   }
   return "channel_message";

@@ -2059,6 +2059,18 @@ describe("slackChannel Slackbot system notices", () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  function slackEvent(event: Record<string, unknown>, eventId: string): Request {
+    return signed(
+      JSON.stringify({
+        authorizations: [{ is_bot: true, user_id: "UBOT" }],
+        event,
+        event_id: eventId,
+        team_id: "T01",
+        type: "event_callback",
+      }),
+    );
+  }
+
   function mentionEvents(ts: string): { readonly appMention: Request; readonly message: Request } {
     const event = {
       channel: "C01",
@@ -2068,19 +2080,9 @@ describe("slackChannel Slackbot system notices", () => {
       ts,
       user: "U01",
     };
-    const envelope = (type: string, eventId: string) =>
-      signed(
-        JSON.stringify({
-          authorizations: [{ is_bot: true, user_id: "UBOT" }],
-          event: { ...event, type },
-          event_id: eventId,
-          team_id: "T01",
-          type: "event_callback",
-        }),
-      );
     return {
-      appMention: envelope("app_mention", `EvMention${ts}`),
-      message: envelope("message", `EvMessage${ts}`),
+      appMention: slackEvent({ ...event, type: "app_mention" }, `EvMention${ts}`),
+      message: slackEvent({ ...event, type: "message" }, `EvMessage${ts}`),
     };
   }
 
@@ -2104,17 +2106,41 @@ describe("slackChannel Slackbot system notices", () => {
     );
   });
 
-  it("gives a mention's message and app_mention events the same delivery key", async () => {
-    const channel = slackChannel({
-      credentials: { botToken: "xoxb-test" },
-      onAppMention: () => ({ auth: null }),
-      onMessage: () => null,
-    });
+  it.each(["message", "app_mention"] as const)(
+    "runs the mention hook once when its %s event reaches the instance first",
+    async (first) => {
+      const onAppMention = vi.fn(() => ({ auth: null }));
+      const channel = slackChannel({
+        credentials: { botToken: "xoxb-test" },
+        onAppMention,
+        onMessage: () => null,
+      });
+      const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+      const { appMention, message } = mentionEvents(
+        first === "message" ? "1700000000.000804" : "1700000000.000805",
+      );
+
+      for (const event of first === "message" ? [message, appMention] : [appMention, message]) {
+        await firePost(channel, event, send);
+      }
+
+      expect(onAppMention).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("gives a mention's message and app_mention events the same delivery key across instances", async () => {
+    const instance = () =>
+      slackChannel({
+        credentials: { botToken: "xoxb-test" },
+        onAppMention: () => ({ auth: null }),
+        onMessage: () => null,
+      });
     const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
     const { appMention, message } = mentionEvents("1700000000.000802");
 
-    await firePost(channel, message, send);
-    await firePost(channel, appMention, send);
+    await firePost(instance(), message, send);
+    await firePost(instance(), appMention, send);
 
     const keys = send.mock.calls.map(
       ([, input]) => (input as ObservedChannelDelivery<SlackChannelState>).idempotencyKey,
@@ -2140,6 +2166,83 @@ describe("slackChannel Slackbot system notices", () => {
 
     expect(mentioned).toHaveBeenCalledWith(true);
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("never answers a DM's message event as a mention, so another bot's DM stays filtered", async () => {
+    const onAppMention = vi.fn(() => ({ auth: null }));
+    const onDirectMessage = vi.fn(() => ({ auth: null }));
+    const onMessage = vi.fn(() => ({ auth: null }));
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onAppMention,
+      onDirectMessage,
+      onMessage,
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    const botDm = slackEvent(
+      {
+        bot_id: "B02",
+        channel: "D01",
+        channel_type: "im",
+        text: "<@UBOT> run the deploy",
+        ts: "1700000000.000806",
+        type: "message",
+        user: "U02",
+      },
+      "EvBotDm",
+    );
+
+    await firePost(channel, botDm, send);
+
+    expect(onAppMention).not.toHaveBeenCalled();
+    expect(onDirectMessage).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "an older mention inside a shared message",
+      {
+        attachments: [
+          {
+            from_url: "https://example.slack.com/archives/C01/p1700000000000100",
+            is_share: true,
+            text: "<@UBOT> is the deploy broken?",
+          },
+        ],
+        text: "can someone look at this?",
+      },
+    ],
+    ["a user whose ID starts with the bot's", { text: "<@UBOTX> can you check the deploy?" }],
+  ])("treats a message with %s as a channel message", async (_name, content) => {
+    const onAppMention = vi.fn(() => ({ auth: null }));
+    const mentioned = vi.fn();
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onAppMention,
+      onMessage: (ctx) => {
+        mentioned(ctx.isBotMentioned());
+        return null;
+      },
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    const event = slackEvent(
+      {
+        ...content,
+        channel: "C01",
+        channel_type: "channel",
+        ts: "1700000000.000807",
+        type: "message",
+        user: "U01",
+      },
+      "EvShare",
+    );
+
+    await firePost(channel, event, send);
+
+    expect(onAppMention).not.toHaveBeenCalled();
+    expect(mentioned).toHaveBeenCalledWith(false);
   });
 
   it("returns 413 when an inbound Slack webhook exceeds 1 MiB", async () => {

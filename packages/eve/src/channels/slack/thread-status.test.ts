@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { emptySessionView } from "#protocol/session-projection/public-view.js";
+import { emptySessionView as emptyTables, foldLine } from "#protocol/session-projection/fold.js";
+import { snapshotOf } from "#protocol/session-projection/session-view.js";
 import { defaultEvents } from "#channels/slack/defaults.js";
 import type { SlackChannelState, SlackEventContext } from "#channels/slack/types.js";
 import {
@@ -243,5 +245,54 @@ describe("Slack thread status coalescing", () => {
     gates[0]!.resolve();
     await statusWritesSettled(channel);
     expect(channel.state.threadStatus?.text).toBe("Recovered");
+  });
+});
+
+describe("Slack thread status after an ignored delivery", () => {
+  function queuedView() {
+    const tables = emptyTables();
+    foldLine(
+      tables,
+      {
+        at: "2026-12-16T00:00:00.000Z",
+        facts: [
+          { data: {}, type: "session.started" },
+          { data: { deliveryId: "d_1" }, type: "delivery.admitted" },
+        ],
+      } as never,
+      0,
+      { retention: "operational" },
+    );
+    return snapshotOf(tables);
+  }
+
+  async function settle(
+    outcome: "ignored" | "applied",
+    options: { readonly busy?: boolean; readonly codeChannel?: boolean } = {},
+  ) {
+    const { calls, channel, ctx, gates } = createHarness();
+    (channel.slack as { codeChannel: boolean }).codeChannel = options.codeChannel === true;
+    const context = options.busy === true ? { ...ctx, view: queuedView() } : ctx;
+    const settled = defaultEvents["delivery.settled"]!(
+      { data: { deliveryId: "d_2", outcome }, type: "delivery.settled" } as never,
+      context,
+    );
+    await vi.waitFor(() => expect(gates.length).toBeLessThanOrEqual(1));
+    gates[0]?.resolve();
+    await settled;
+    return [
+      ...calls,
+      ...vi.mocked(channel.slack.request).mock.calls.map(([operation]) => operation),
+    ];
+  }
+
+  it("hides the status when an idle session ignores a delivery", async () => {
+    expect(await settle("ignored")).toEqual([undefined]);
+  });
+
+  it("leaves the status alone while work is queued, after an applied delivery, or in a code channel", async () => {
+    expect(await settle("ignored", { busy: true })).toEqual([]);
+    expect(await settle("applied")).toEqual([]);
+    expect(await settle("ignored", { codeChannel: true })).toEqual([]);
   });
 });
