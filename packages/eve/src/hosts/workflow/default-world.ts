@@ -3,7 +3,7 @@ import {
   loadDefaultVercelWorld,
 } from "#hosts/workflow/default-world-modules.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
-import { isVercelRuntimeEnvironment } from "#shared/vercel-environment.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import { eveGlobal } from "#shared/eve-global.js";
 
 function normalizeDir(dir: string): string {
@@ -43,7 +43,7 @@ export async function acquireDefaultWorld(
   const env = globalThis.process?.env;
   const useVercel =
     env?.WORKFLOW_TARGET_WORLD === "vercel" ||
-    (isVercelRuntimeEnvironment(env) && env?.WORKFLOW_TARGET_WORLD !== "local");
+    (isVercelEnvironment(env) && env?.WORKFLOW_TARGET_WORLD !== "local");
 
   if (useVercel) {
     const cached = eveGlobal("eve.vercel-world", () => ({

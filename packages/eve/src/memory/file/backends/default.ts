@@ -1,5 +1,5 @@
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
-import { isVercelRuntimeEnvironment } from "#shared/vercel-environment.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import type { MemoryDocumentBackend } from "#memory/file/backend.js";
 import { inMemory } from "#memory/file/backends/in-memory.js";
 import { lazyBackend } from "#memory/file/backends/lazy.js";
@@ -20,7 +20,7 @@ const ENVIRONMENT_PROBES: DefaultFileMemoryBackendProbes = {
   vercelBlobCredentials: () =>
     credentialsFromEnvironment("EVE_MEMORY_BLOB") ?? credentialsFromEnvironment("BLOB"),
   isEveDevelopment: isEveDevEnvironment,
-  isDeployedOnVercel: () => isVercelRuntimeEnvironment(),
+  isDeployedOnVercel: () => isVercelEnvironment(),
 };
 const DEVELOPMENT_BACKEND = inMemory();
 

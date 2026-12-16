@@ -6,7 +6,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import type { Plugin, PluginOption, ProxyOptions, UserConfig, ViteBuilder } from "vite";
 
-import { isVercelBuildEnvironment } from "#shared/vercel-environment.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import { escapeRegex } from "#internal/bundler/filters.js";
 import { stampDevelopmentProxyPeerHeader } from "#internal/http/dev-client-address.js";
 import {
@@ -109,7 +109,7 @@ export function createEveVitePlugin(input: {
 }): Plugin & { readonly nitro: EveNitroModule } {
   const { adapterWritesVercelOutput, host, nitroOnly, options } = input;
   const devServerTimeoutMs = resolveDevServerTimeout(options.devServerTimeoutMs, host);
-  const isVercel = isVercelBuildEnvironment();
+  const isVercel = isVercelEnvironment();
   let viteRoot: string;
   let projectRoot: string;
   let agents: readonly EveFrameworkAgent[];

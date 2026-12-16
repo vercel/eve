@@ -13,7 +13,7 @@ import {
   type VercelServiceConfig,
   type VercelServicesConfig,
 } from "#framework/adapters/vercel/vercel-services-config.js";
-import { isVercelBuildEnvironment } from "#shared/vercel-environment.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import {
   findClosestLinkedVercelDirectory,
   findClosestVercelOutputDirectory,
@@ -63,7 +63,7 @@ async function resolveVercelOutputConfigLocation(nextRoot: string): Promise<{
   }
 
   return {
-    canWriteGeneratedOutput: vercelDirectory !== undefined || isVercelBuildEnvironment(),
+    canWriteGeneratedOutput: vercelDirectory !== undefined || isVercelEnvironment(),
     outputConfigPath: join(nextRoot, VERCEL_OUTPUT_CONFIG_FILE_NAME),
     projectRoot,
   };

@@ -8,7 +8,7 @@ import {
   UnsafeDestinationError,
 } from "#execution/public-destination.js";
 import { isLocalDevelopmentServer } from "#internal/application/dev-environment.js";
-import { isVercelRuntimeEnvironment } from "#shared/vercel-environment.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import { createLogger } from "#context/logging.js";
 import { isObject } from "#shared/guards.js";
 
@@ -125,7 +125,7 @@ function callbackLogFields(input: { readonly body: unknown; readonly url: string
 
 async function resolveSessionCallbackHeaders(urlValue: string): Promise<Record<string, string>> {
   const headers: Record<string, string> = { "content-type": "application/json" };
-  if (!isVercelRuntimeEnvironment()) return headers;
+  if (!isVercelEnvironment()) return headers;
 
   let url: URL;
   try {

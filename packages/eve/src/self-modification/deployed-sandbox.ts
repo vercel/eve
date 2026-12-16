@@ -1,5 +1,5 @@
 import { defineSandbox } from "#definitions/authoring/sandbox.js";
-import { isVercelRuntimeEnvironment } from "#shared/vercel-environment.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import { VercelSandbox } from "#sandbox/providers/vercel.js";
 import { bindSandboxEnvironment, type SandboxSelector } from "#context/sandbox-environment.js";
 import { shellQuote } from "#shared/shell-quote.js";
@@ -19,7 +19,7 @@ const VERCEL_SANDBOX_REQUIRED_MESSAGE =
 
 export function defineDeployedSelfModificationSandbox(
   config: DeployedSelfModificationConfig,
-  isDeployedOnVercel: () => boolean = () => isVercelRuntimeEnvironment(),
+  isDeployedOnVercel: () => boolean = () => isVercelEnvironment(),
 ): SandboxSelector {
   if (!isDeployedRuntime()) {
     return createDisabledSelfModificationSandbox();

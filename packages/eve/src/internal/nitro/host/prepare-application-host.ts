@@ -1,7 +1,7 @@
 import { join } from "node:path";
 
 import { compileAgentInWorkspace } from "#compiler/compile-agent.js";
-import { isVercelBuildEnvironment } from "#shared/vercel-environment.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import type { ApplicationBuildWorkspace } from "#internal/nitro/host/build-workspace.js";
 import {
   type BuiltInWorkflowWorldTarget,
@@ -52,7 +52,7 @@ export async function refreshProductionCompiledArtifacts(
 }
 
 function resolveProductionWorkflowWorldTarget(): BuiltInWorkflowWorldTarget {
-  if (isVercelBuildEnvironment()) {
+  if (isVercelEnvironment()) {
     return "vercel";
   }
 

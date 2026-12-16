@@ -5,7 +5,7 @@ import type {
 } from "#compiled/@vercel/schedules/index.js";
 
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
-import { isVercelRuntimeEnvironment } from "#shared/vercel-environment.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import { isVercelSchedulesDevEnvironment } from "#schedules/internal/dev-environment.js";
 import type {
   ScheduleExpression,
@@ -246,7 +246,7 @@ function isSingleAtPassedError(error: unknown): boolean {
 
 function assertSupportedVercelEnvironment(): void {
   if (isVercelSchedulesDevEnvironment()) return;
-  if (!isVercelRuntimeEnvironment()) {
+  if (!isVercelEnvironment()) {
     throw new Error("vercelScheduleProvider() requires a Vercel deployment or eve dev.");
   }
 }

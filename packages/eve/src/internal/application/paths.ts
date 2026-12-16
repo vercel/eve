@@ -6,7 +6,7 @@ import {
   resolvePackageRoot,
   resolvePackageSourceDirectoryPath,
 } from "#internal/application/package.js";
-import { isVercelBuildEnvironment } from "#shared/vercel-environment.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 
 export {
   EVE_INTERNAL_BUILD_OUTPUT_DIRECTORY_ENV,
@@ -39,7 +39,7 @@ export function resolveSandboxCacheDirectory(appRoot: string): string {
 }
 
 export function resolveOutputDirectory(appRoot: string): string {
-  if (isVercelBuildEnvironment()) {
+  if (isVercelEnvironment()) {
     return join(appRoot, ".vercel", "output");
   }
 

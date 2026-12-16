@@ -189,12 +189,6 @@ function resolveProductionDestination(input: {
   readonly destinationPrefix: string;
   readonly localServerOrigin?: string;
 } {
-  if (isVercelEnvironment()) {
-    return {
-      destinationPrefix: input.servicePrefix,
-    };
-  }
-
   const resolved = resolveHostProductionOrigin({
     originEnv: EVE_NEXT_PRODUCTION_ORIGIN_ENV,
     portEnv: EVE_NEXT_PRODUCTION_PORT_ENV,
