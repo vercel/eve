@@ -16,7 +16,6 @@ import {
 } from "#shared/postgres-chart.js";
 
 export async function installWorkflowWorld(input: ValidateWorkflowWorldInput): Promise<void> {
-  // WORKFLOW_ROLE belongs to the Postgres world's Helm chart; other worlds leave it to the app.
   if (input.packageName === WORLD_POSTGRES_PACKAGE) resolveWorkflowRole();
   validateWorkflowWorld(input);
   const world = detachLoopbackQueueTraceContext(
