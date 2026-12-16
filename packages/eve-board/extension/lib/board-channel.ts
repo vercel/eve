@@ -732,6 +732,13 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
       shorthand: wake.shorthand,
       watch: record.id,
     });
+    if (options?.selfSchedule !== true) {
+      await wake.model
+        .typing(boardThreadId(message), THINKING_STATUS, { lease: WAKE_TYPING_LEASE_SECONDS })
+        .catch((error) =>
+          logError("board.typing.error", error, { thread: boardThreadId(message) }),
+        );
+    }
     const state = {
       ...(boardKey !== undefined && { board: boardKey }),
       channel: message.channel,
@@ -740,13 +747,6 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
       watch: record.id,
       ...(options?.task !== undefined && { task: options.task }),
     };
-    if (options?.selfSchedule !== true) {
-      await wake.model
-        .typing(boardThreadId(message), THINKING_STATUS, { lease: WAKE_TYPING_LEASE_SECONDS })
-        .catch((error) =>
-          logError("board.typing.error", error, { thread: boardThreadId(message) }),
-        );
-    }
     const answer =
       options?.reply === true && options.selfSchedule !== true
         ? parseInteractionAnswer(message.text)
