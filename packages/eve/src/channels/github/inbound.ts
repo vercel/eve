@@ -184,12 +184,20 @@ export function inferGitHubWebhookEventName(raw: JsonObject): string | null {
   if (isObject(raw.check_suite)) return "check_suite";
   if (isObject(raw.check_run)) return "check_run";
   if (isObject(raw.workflow_run)) return "workflow_run";
+  if (
+    typeof raw.sha === "string" &&
+    typeof raw.context === "string" &&
+    typeof raw.state === "string" &&
+    typeof raw.id === "number"
+  )
+    return "status";
   if (isObject(raw.issue)) return "issues";
   if (isObject(raw.pull_request) && !isObject(raw.review)) return "pull_request";
   return null;
 }
 
 export function inferGitHubDeliveryId(eventName: string, raw: JsonObject): string {
+  if (eventName === "status" && typeof raw.id === "number") return `inferred:status:${raw.id}`;
   const id =
     readObjectNumber(raw.comment, "id") ??
     readObjectNumber(raw.issue, "id") ??

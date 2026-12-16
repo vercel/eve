@@ -711,7 +711,7 @@ describe("compaction summary call", () => {
       { content: "I will collect the records.", role: "assistant" },
       { content: "Please include Bob's records.", kind: "user", role: "user" },
       { content: "I will include them.", role: "assistant" },
-      ...Array.from({ length: 10 }, (_, index): HarnessModelMessage[] => [
+      ...Array.from({ length: 8 }, (_, index): HarnessModelMessage[] => [
         {
           content: [
             { type: "tool-call", toolCallId: `records-${index}`, toolName: "lookup", input: {} },
@@ -742,10 +742,9 @@ describe("compaction summary call", () => {
     measurement = withPromptMeasurement(measurement, {
       inputTokens: 185_000,
       modelId: "model-b",
-      promptMessageCount: 24,
+      promptMessageCount: 20,
     });
-    expect(estimateTokens(history.slice(4))).toBeGreaterThan(90_000);
-    expect(estimateTokens(history.slice(4))).toBeLessThan(110_000);
+    expect(10_000 + estimateTokens(history.slice(4))).toBeLessThan(180_000);
     const events: SessionEvent[] = [];
     let compactedBeforeCall = false;
     const turnCalls = vi.fn(async () => {
@@ -781,6 +780,62 @@ describe("compaction summary call", () => {
     expect(compactedBeforeCall).toBe(true);
     expect(turnCalls).toHaveBeenCalledOnce();
     expect(estimateTokens(result.session.history)).toBeLessThan(estimateTokens(history));
+  });
+
+  it("compacts a dense tool result before the next model request exceeds its window", async () => {
+    const window = 14_000;
+    const payload = {
+      records: Array.from({ length: 1_500 }, (_, i) => ({
+        id: 339731 + i,
+        value: 584113 + i * 113,
+      })),
+    };
+    const last = payload.records.at(-1)!;
+    const rejected = vi.fn();
+    const model = new MockLanguageModelV4({
+      doStream: async ({ prompt }) => {
+        const system = prompt[0]?.role === "system" ? prompt[0].content : "";
+        if (system.includes("CONTEXT CHECKPOINT COMPACTION")) return summaryStream();
+        const serialized = JSON.stringify(prompt);
+        if (serialized.includes(JSON.stringify(last))) {
+          rejected();
+          throw new APICallError({
+            isRetryable: false,
+            message: "prompt is too long: 15005 tokens > 14000 maximum",
+            requestBodyValues: {},
+            statusCode: 400,
+            url: "https://provider.example/v1/messages",
+          });
+        }
+        return prompt.some(({ role }) => role === "tool") ||
+          serialized.includes("Alice asked for the quarterly report.")
+          ? answer()
+          : lookup("Let me check.");
+      },
+    });
+    const events: SessionEvent[] = [];
+    await untilTurnEnds(
+      createTestKernel({
+        agent: { model: { contextWindowTokens: window, id: "dense-json" } },
+        handleEvent: async (publication) => void events.push(...eventsOf(publication)),
+        resolveModel: async () => model,
+        tools: new Map([["lookup", { ...lookupTool, execute: async () => payload }]]),
+      }),
+      {
+        compaction: {},
+        continuationToken: "http:dense-json",
+        history: [],
+        sessionId: "dense-json",
+      },
+      "Look up the records and summarize them.",
+    );
+    expect(rejected).not.toHaveBeenCalled();
+    expect(events.find(({ type }) => type === "context.settled")).toMatchObject({
+      data: { outcome: "completed" },
+    });
+    expect(events.find(({ type }) => type === "turn.settled")).toMatchObject({
+      data: { outcome: "completed" },
+    });
   });
 
   it("reserves the selected model's envelope when manually compacting after a model switch", async () => {

@@ -64,6 +64,7 @@ import {
 } from "./inbound.ts";
 import type { BoardTarget, BoardTargetResolver, BoardTenant } from "./tenancy.ts";
 import {
+  fitsCard,
   parseInteractionAnswer,
   parseInteractionCard,
   renderInteractionFallback,
@@ -1227,14 +1228,21 @@ function signInCard(
 }
 
 /**
- * Posts a card with its typed block. A board that hasn't registered the schemas refuses it with
- * `schema_not_found`, so the prompt goes as plain text instead and the agent never waits on a prompt
- * nobody saw. Returns the card's message ID, or `undefined` for the plain text, which isn't edited later.
+ * Posts a card with its typed block. A prompt that can't be shown in full as a card goes as plain
+ * text, in chunks, so no one approves from a cut-off prompt. So does a prompt on a board that
+ * hasn't registered the schemas (it refuses the card with `schema_not_found`), so the agent never
+ * waits on a prompt nobody saw. Returns the card's message ID, or `undefined` for the plain text,
+ * which isn't edited later.
  */
 async function postCard(
   send: (text: string) => Promise<BoardMessage>,
   card: InteractionCard,
 ): Promise<string | undefined> {
+  const plainText = async () => {
+    for (const chunk of splitBoardText(renderInteractionFallback(card))) await send(chunk);
+    return undefined;
+  };
+  if (!fitsCard(card, BOARD_TEXT_LIMIT)) return await plainText();
   try {
     return (await send(renderInteractionMessage(card))).id;
   } catch (error) {
@@ -1242,8 +1250,7 @@ async function postCard(
     log.warn("board has no eve-interaction schema; posted the prompt as plain text", {
       interactionId: card.interactionId,
     });
-    await send(renderInteractionFallback(card));
-    return undefined;
+    return await plainText();
   }
 }
 
@@ -1256,13 +1263,21 @@ export async function showCard(channel: BoardEventContext, request: Interaction)
 }
 
 /**
- * Shows a request as a card. A card a click can't answer (the board has no schemas) is answered by
- * a typed reply, and a typed reply answers the first open request, so then only that request is
- * shown and `showNextPrompt` shows the next once it settles. Otherwise every request is shown.
+ * Shows a request as a card. A prompt a click can't answer (the board has no schemas, or the card
+ * can't show it in full) is answered by a typed reply, and a typed reply answers the first open
+ * request. So when any request of the batch is such a prompt, only the first is shown and
+ * `showNextPrompt` shows the next once it settles. Otherwise every request is shown.
  */
-export async function showRequest(channel: BoardEventContext, request: Interaction): Promise<void> {
+export async function showRequest(
+  channel: BoardEventContext,
+  request: Interaction,
+  batch: { readonly requests: readonly Interaction[] } = { requests: [request] },
+): Promise<void> {
   if (channel.state.shownPromptId !== undefined) return;
-  if (!(await showCard(channel, request))) channel.state.shownPromptId = request.interactionId;
+  const typedOnly = batch.requests.some((each) => !fitsCard(cardOf(each), BOARD_TEXT_LIMIT));
+  if (!(await showCard(channel, request)) || typedOnly) {
+    channel.state.shownPromptId = request.interactionId;
+  }
 }
 
 /** While a plain-text prompt is the one a typed reply answers, shows the next open request after it settles. */
@@ -1416,12 +1431,14 @@ function splitBoardText(text: string, limit = BOARD_TEXT_LIMIT): string[] {
   const chunks: string[] = [];
   let rest = text;
   while (rest.length > limit) {
-    const cut = rest.lastIndexOf("\n", limit);
+    const newline = rest.lastIndexOf("\n", limit);
+    const space = rest.lastIndexOf(" ", limit);
+    const cut = newline > limit / 2 ? newline : space;
     let end = cut > limit / 2 ? cut : limit;
     const last = rest.charCodeAt(end - 1);
     if (last >= 0xd800 && last <= 0xdbff) end -= 1;
     chunks.push(rest.slice(0, end));
-    rest = rest.slice(end).replace(/^\n/u, "");
+    rest = rest.slice(end).replace(/^[\n ]/u, "");
   }
   if (rest.length > 0) chunks.push(rest);
   return chunks;
