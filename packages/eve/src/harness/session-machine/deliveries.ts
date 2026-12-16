@@ -9,7 +9,12 @@ import {
 import type { Commit, ControlDelivery } from "#harness/types.js";
 import type { SessionProjection } from "#protocol/session-projection.js";
 import type { DeliveryAdmittedData } from "#protocol/session-events/families/delivery.js";
-import type { SessionStartedData } from "#protocol/session-events/families/session.js";
+import type { CommitLine } from "#protocol/session-events/envelope.js";
+import type {
+  SessionEnded,
+  SessionStartedData,
+} from "#protocol/session-events/families/session.js";
+import type { SessionStreamTerminalState } from "#shared/session-line-store.js";
 import { commitOf } from "./commit.js";
 
 export interface AdmittedDelivery extends DeliveryAdmittedData {
@@ -82,4 +87,24 @@ export function endSession(
   ending: Parameters<typeof sessionEndedFacts>[1],
 ): Commit {
   return commitOf(sessionEndedFacts(projection, ending));
+}
+
+export function syntheticSessionEndedLine(
+  state: SessionStreamTerminalState,
+): CommitLine<SessionEnded> {
+  return {
+    at: state.at ?? new Date().toISOString(),
+    facts: [
+      fact("session.ended", {
+        error: {
+          code: state.status === "cancelled" ? "SESSION_CANCELLED" : "SESSION_STREAM_UNAVAILABLE",
+          message:
+            state.status === "cancelled"
+              ? "This session was cancelled."
+              : "This session ended unexpectedly and could not record its final state.",
+        },
+        outcome: "failed",
+      }),
+    ],
+  };
 }

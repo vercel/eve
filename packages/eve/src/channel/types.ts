@@ -331,6 +331,7 @@ export interface RunHandle {
 
 export interface LineStreamOptions extends SessionStreamOptions {
   readonly tailIndex?: Promise<number>;
+  readonly tailInfo?: Promise<SessionStreamTailInfo>;
 }
 
 export interface Runtime {

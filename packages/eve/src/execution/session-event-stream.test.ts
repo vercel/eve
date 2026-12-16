@@ -9,7 +9,13 @@ import {
   WorkflowRunNotFoundError,
 } from "#compiled/@workflow/errors/index.js";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
-import { readSessionEventStream } from "#execution/session-event-stream.js";
+import {
+  readSessionEventStream,
+  readSessionRecordHistory,
+  readSessionStreamTailInfo,
+} from "#execution/session-event-stream.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
+import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { sessions } from "#public/server/index.js";
@@ -244,5 +250,114 @@ describe("sessions.attach().stream()", () => {
     resolveTail(1);
     await expect(reading).resolves.toEqual([]);
     expect(startIndexes).toEqual([]);
+  });
+
+  it("synthesizes session.ended when a failed run never recorded one, even while its stream stays open", async () => {
+    mockSessionStream(storedLines(2), { open: true });
+    const completedAt = new Date("2026-10-16T00:00:00.000Z");
+    getRunMetadataMock.mockResolvedValue({ status: "failed", completedAt });
+
+    for (const options of [{ follow: false }, { follow: true }] as const) {
+      const events = await collect(sessions.attach("wrun_bricked").stream(options));
+      expect(events.map((event) => event.type)).toEqual([
+        "session.started",
+        "delivery.admitted",
+        "session.ended",
+      ]);
+      expect(events.at(-1)).toMatchObject({
+        type: "session.ended",
+        data: {
+          outcome: "failed",
+          error: { code: "SESSION_STREAM_UNAVAILABLE" },
+        },
+        meta: {
+          at: completedAt.toISOString(),
+          position: { index: 0, line: 2 },
+        },
+      });
+    }
+
+    const tailOnly = await collect(
+      sessions.attach("wrun_bricked").stream({ follow: false, startIndex: -1 }),
+    );
+    expect(tailOnly.map((event) => event.type)).toEqual(["session.ended"]);
+    expect(tailOnly[0]?.meta.position.line).toBe(2);
+
+    const pastTail = await collect(
+      sessions.attach("wrun_bricked").stream({ follow: false, startIndex: 3 }),
+    );
+    expect(pastTail).toEqual([]);
+  });
+
+  it("synthesizes session.ended for a cancelled run without a terminal line", async () => {
+    mockSessionStream(storedLines(1), { open: true });
+    getRunMetadataMock.mockResolvedValue({ status: "cancelled" });
+
+    const events = await collect(sessions.attach("wrun_cancelled").stream({ follow: false }));
+    expect(events.at(-1)).toMatchObject({
+      type: "session.ended",
+      data: {
+        outcome: "failed",
+        error: { code: "SESSION_CANCELLED" },
+      },
+      meta: { position: { index: 0, line: 1 } },
+    });
+  });
+
+  it("does not duplicate session.ended when a failed run already recorded one", async () => {
+    const recordedEnd: StoredLine = {
+      at: "2026-10-15T00:01:00.000Z",
+      facts: [{ type: "session.ended", data: { outcome: "completed" } }],
+    };
+    mockSessionStream([...storedLines(2), recordedEnd], { open: true });
+    getRunMetadataMock.mockResolvedValue({ status: "failed" });
+
+    const events = await collect(
+      sessions.attach("wrun_ended_then_failed").stream({ follow: true }),
+    );
+    expect(events.map((event) => event.type)).toEqual([
+      "session.started",
+      "delivery.admitted",
+      "session.ended",
+    ]);
+    expect(events.at(-1)).toMatchObject({
+      type: "session.ended",
+      data: { outcome: "completed" },
+    });
+  });
+
+  it("exposes synthetic session.ended on HTTP line streams and tail info", async () => {
+    mockSessionStream(storedLines(2), { open: true });
+    const completedAt = new Date("2026-10-16T00:00:00.000Z");
+    getRunMetadataMock.mockResolvedValue({ status: "failed", completedAt });
+
+    const tailInfo = await readSessionStreamTailInfo("wrun_http_bricked");
+    expect(tailInfo.tailIndex).toBe(2);
+    expect(tailInfo.syntheticSessionEnded).toMatchObject({
+      at: completedAt.toISOString(),
+      facts: [
+        {
+          type: "session.ended",
+          data: { outcome: "failed", error: { code: "SESSION_STREAM_UNAVAILABLE" } },
+        },
+      ],
+    });
+
+    const historyLines: unknown[] = [];
+    for await (const record of readSessionRecordHistory("wrun_http_bricked", 0, tailInfo)) {
+      historyLines.push(record);
+    }
+    expect(historyLines).toHaveLength(3);
+    expect(historyLines.at(-1)).toEqual(tailInfo.syntheticSessionEnded);
+
+    const runtime = createWorkflowRuntime({
+      compiledArtifactsSource: {} as RuntimeCompiledArtifactsSource,
+    });
+    const liveLines: unknown[] = [];
+    for await (const record of await runtime.getLineStream("wrun_http_bricked", { follow: true })) {
+      liveLines.push(record);
+    }
+    expect(liveLines).toHaveLength(3);
+    expect(liveLines.at(-1)).toEqual(tailInfo.syntheticSessionEnded);
   });
 });
