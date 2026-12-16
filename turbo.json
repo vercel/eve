@@ -476,6 +476,7 @@
         "!$TURBO_ROOT$/e2e/fixtures/e2e-postgres/node_modules/**",
         "!$TURBO_ROOT$/e2e/fixtures/e2e-postgres/.turbo/**",
         "$TURBO_ROOT$/e2e/matrix.json",
+        "$TURBO_ROOT$/scripts/clear-vercel-env.mjs",
         "$TURBO_ROOT$/scripts/resolve-sandbox-image.mjs",
         "$TURBO_ROOT$/scripts/run-e2e-postgres.mjs",
         "$TURBO_ROOT$/scripts/sandbox-image-tag.mjs"

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { defineConfig } from "vitest/config";
 
+import "./test/setup/clear-vercel-env.js";
 import { SHARED_STATE_USE_FORKS } from "./test/setup/shared-state-use.js";
 import { isWorkflowIntegrationTest } from "./test/setup/workflow-use.js";
 import { workspaceChannelPackages } from "./test/setup/workspace-channel-packages.js";
@@ -91,11 +92,13 @@ const EXCLUDE = [
 ];
 
 const ISOLATED_SETUP_FILES = [
+  "./test/setup/clear-vercel-env.ts",
   "./test/setup/stall-diagnostics.ts",
   "./src/testing/reset-test-realm.ts",
   "./test/setup/mock-ai-gateway.ts",
 ];
 const SHARED_SETUP_FILES = [
+  "./test/setup/clear-vercel-env.ts",
   "./test/setup/stall-diagnostics.ts",
   "./src/testing/reset-test-realm.ts",
   "./test/setup/shared-state-guard.ts",

@@ -5,6 +5,7 @@ import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
+import "./test/setup/clear-vercel-env.js";
 import { workspaceChannelPackages } from "./test/setup/workspace-channel-packages.js";
 import { SHARED_STATE_USE_THREADS } from "./test/setup/shared-state-use.js";
 
@@ -80,6 +81,7 @@ const shared = {
   ],
   pool: "threads" as const,
   setupFiles: [
+    "./test/setup/clear-vercel-env.ts",
     "./src/testing/reset-test-realm.ts",
     "./src/testing/guard-plumbing/register-stream-checker.ts",
     "./src/testing/guard-plumbing/unit-guard.ts",

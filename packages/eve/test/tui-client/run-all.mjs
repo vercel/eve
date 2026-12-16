@@ -5,6 +5,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 
+import { clearAmbientVercelEnv } from "../../../../scripts/clear-vercel-env.mjs";
+
+clearAmbientVercelEnv();
+
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const require = createRequire(import.meta.url);
 const tscBin = join(dirname(require.resolve("typescript/package.json")), "bin", "tsc");

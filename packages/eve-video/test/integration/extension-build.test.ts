@@ -236,10 +236,16 @@ describe("@eve/video built package and consumer eve build", () => {
       await execFileAsync(process.execPath, [TSC_BIN, "-p", join(dir, "tsconfig.json")], {
         cwd: dir,
       });
+      const buildEnv = { ...process.env };
+      for (const key of Object.keys(buildEnv)) {
+        if (key === "VERCEL" || (key.startsWith("VERCEL_") && !key.startsWith("VERCEL_GIT_"))) {
+          delete buildEnv[key];
+        }
+      }
       await execFileAsync(
         process.execPath,
         [join(EVE_ROOT, "bin/eve.js"), "build", "--skip-sandbox-prewarm"],
-        { cwd: dir },
+        { cwd: dir, env: buildEnv },
       );
       const entry = await stat(join(dir, ".output/server/index.mjs"));
       assert.equal(entry.isFile(), true);

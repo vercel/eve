@@ -1,6 +1,8 @@
 import type { AliasOptions } from "vite";
 import type { TestUserConfig } from "vitest/config";
 
+import "./test/setup/clear-vercel-env.js";
+
 export const SCENARIO_ALIASES: AliasOptions = [
   {
     find: /^#compiled\/(.+)\.js$/,
@@ -23,7 +25,7 @@ export const SCENARIO_TEST_OPTIONS = {
       external: [/[\\/]\.output[\\/]/u, /[\\/]\.vercel[\\/]output[\\/]/u],
     },
   },
-  setupFiles: ["./test/setup/mock-ai-gateway.ts"],
+  setupFiles: ["./test/setup/clear-vercel-env.ts", "./test/setup/mock-ai-gateway.ts"],
   testTimeout: 120_000,
 } satisfies TestUserConfig;
 

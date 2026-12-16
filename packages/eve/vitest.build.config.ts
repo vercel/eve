@@ -90,6 +90,7 @@ export default defineConfig({
           environment: "node",
           include: ["test/framework-fixtures/**/*.test.ts"],
           name: "framework-fixtures",
+          setupFiles: ["./test/setup/clear-vercel-env.ts"],
           testTimeout: 300_000,
         },
       },

@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import "../../setup/clear-vercel-env.ts";
 import { theme } from "./theme.ts";
 
 const DEFAULT_PORT = 3000;

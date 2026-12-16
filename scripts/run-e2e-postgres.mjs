@@ -25,6 +25,7 @@ import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
+import { clearAmbientVercelEnv } from "./clear-vercel-env.mjs";
 import { resolveSandboxImage } from "./resolve-sandbox-image.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -125,7 +126,7 @@ try {
     );
   }
   resolveSandboxImage();
-  const env = {
+  const env = clearAmbientVercelEnv({
     ...process.env,
     AI_GATEWAY_API_KEY: "invalid-e2e-world-suite-key",
     EVE_E2E_MODEL: "mock",
@@ -133,7 +134,7 @@ try {
     WORKFLOW_POSTGRES_MAX_POOL_SIZE: "52",
     WORKFLOW_POSTGRES_URL: "postgres://world:world@127.0.0.1:5432/world",
     WORKFLOW_POSTGRES_WORKER_CONCURRENCY: "50",
-  };
+  });
   for (const source of stagedSources) {
     renameSync(source, `${source}.e2e-staged`);
     moved.push(source);

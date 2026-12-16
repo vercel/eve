@@ -1,5 +1,6 @@
 import { defineConfig } from "vitest/config";
 
+import "./test/setup/clear-vercel-env.js";
 import { workflow } from "./src/testing/workflow-vitest-plugin.js";
 
 export default defineConfig({
@@ -19,7 +20,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["test/browser/**/*.test.ts"],
-    setupFiles: ["./test/setup/mock-ai-gateway.ts"],
+    setupFiles: ["./test/setup/clear-vercel-env.ts", "./test/setup/mock-ai-gateway.ts"],
     testTimeout: 60_000,
   },
 });

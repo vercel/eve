@@ -15,6 +15,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import { basename, delimiter, join, relative, resolve } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 
+import { clearAmbientVercelEnv } from "./clear-vercel-env.mjs";
 import { resolveSandboxImage } from "./resolve-sandbox-image.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..");
@@ -343,11 +344,10 @@ const prefixLines = (template, stream) => {
   };
 };
 
-// Strip outer Turborepo remote-cache env vars so templates that invoke their own
-// nested `turbo` binary (such as openinstinct) do not stall trying to contact
-// the monorepo CI cache.
+// Strip outer Turborepo remote-cache and Vercel CI host env vars so templates
+// do not stall contacting the monorepo cache or switch into Vercel deploy mode.
 const cleanTemplateEnv = (baseEnv = process.env) => {
-  const env = { ...baseEnv };
+  const env = clearAmbientVercelEnv({ ...baseEnv });
   for (const key of Object.keys(env)) {
     if (key.startsWith("TURBO_")) delete env[key];
   }
