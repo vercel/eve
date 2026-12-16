@@ -747,8 +747,6 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
           logError("board.typing.error", error, { thread: boardThreadId(message) }),
         );
     }
-    // A click posts an answer block. It settles the request as the clicker, under the turn's own
-    // caller, whereas typed text from another person waits for the turn to end.
     const answer =
       options?.reply === true && options.selfSchedule !== true
         ? parseInteractionAnswer(message.text)
