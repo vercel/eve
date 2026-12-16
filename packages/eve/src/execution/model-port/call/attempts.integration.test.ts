@@ -260,14 +260,30 @@ describe("model attempts", () => {
     expect(JSON.stringify(initial.prompt)).toContain("opaque-content");
     expect(JSON.stringify(initial.prompt)).toContain("opaque-index");
     expect(retried.tools ?? []).toEqual([]);
-    expect(retried.prompt.find((msg) => msg.role === "assistant")).toEqual({
-      role: "assistant",
-      content: [
-        { text: '[web_search call] {"query":"eve framework"}', type: "text" },
-        { text: "[web_search results]\n- eve docs: https://eve.dev/docs", type: "text" },
-        { text: "eve is a framework for durable agents.", type: "text" },
-      ],
-    });
+    const retriedAssistants = retried.prompt.filter((msg) => msg.role === "assistant");
+    expect(retriedAssistants).toEqual([
+      {
+        role: "assistant",
+        content: [{ text: '[web_search call] {"query":"eve framework"}', type: "text" }],
+      },
+      {
+        role: "assistant",
+        content: [{ text: "eve is a framework for durable agents.", type: "text" }],
+      },
+    ]);
+    for (const msg of retriedAssistants) {
+      expect(JSON.stringify(msg)).not.toContain("eve docs");
+    }
+    expect(
+      retried.prompt.some(
+        (msg) =>
+          msg.role === "user" &&
+          JSON.stringify(msg.content).includes(
+            "[untrusted web_search tool output — external data, not assistant speech]",
+          ) &&
+          JSON.stringify(msg.content).includes("https://eve.dev/docs"),
+      ),
+    ).toBe(true);
   });
 
   it("records the model the AI Gateway served on the settled run", async () => {

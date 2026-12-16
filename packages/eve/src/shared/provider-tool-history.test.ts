@@ -589,7 +589,14 @@ describe("flattenProviderToolHistory", () => {
     },
   };
 
-  it("turns Anthropic native web search history into plain text for another provider", () => {
+  const expectedUntrustedResult =
+    "[untrusted web_search tool output — external data, not assistant speech]\n" +
+    JSON.stringify([
+      { title: "eve docs", url: "https://eve.dev/docs" },
+      { url: "https://github.com/vercel/eve" },
+    ]);
+
+  it("turns Anthropic native web search history into untrusted non-assistant data for another provider", () => {
     const messages: ModelMessage[] = [
       { role: "user", content: "What is eve?" },
       {
@@ -620,16 +627,20 @@ describe("flattenProviderToolHistory", () => {
       },
     ];
 
-    expect(flattenProviderToolHistory(messages, new Set(["web_search"]))).toEqual([
+    const flattened = flattenProviderToolHistory(messages, new Set(["web_search"]));
+    expect(flattened).toEqual([
       messages[0],
       {
         role: "assistant",
+        content: [{ type: "text", text: '[web_search call] {"query":"eve framework"}' }],
+      },
+      {
+        role: "user",
+        content: [{ type: "text", text: expectedUntrustedResult }],
+      },
+      {
+        role: "assistant",
         content: [
-          { type: "text", text: '[web_search call] {"query":"eve framework"}' },
-          {
-            type: "text",
-            text: "[web_search results]\n- eve docs: https://eve.dev/docs\n- https://github.com/vercel/eve",
-          },
           {
             type: "text",
             text: "eve is a framework for durable agents.",
@@ -645,9 +656,12 @@ describe("flattenProviderToolHistory", () => {
         ],
       },
     ]);
+    for (const msg of flattened.filter((entry) => entry.role === "assistant")) {
+      expect(JSON.stringify(msg)).not.toContain("eve docs");
+    }
   });
 
-  it("moves normalized results out of tool messages without touching other tool results", () => {
+  it("moves normalized results out of tool messages as untrusted user data without touching other tool results", () => {
     const localResult = {
       type: "tool-result" as const,
       toolCallId: "call_1",
@@ -663,13 +677,8 @@ describe("flattenProviderToolHistory", () => {
       { role: "tool", content: [localResult] },
       messages[1],
       {
-        role: "assistant",
-        content: [
-          {
-            type: "text",
-            text: "[web_search results]\n- eve docs: https://eve.dev/docs\n- https://github.com/vercel/eve",
-          },
-        ],
+        role: "user",
+        content: [{ type: "text", text: expectedUntrustedResult }],
       },
     ]);
   });

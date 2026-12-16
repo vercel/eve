@@ -101,6 +101,10 @@ export function normalizeProviderToolHistory(input: {
   };
 }
 
+const MAX_FLATTENED_SOURCES = 20;
+const MAX_SOURCE_TITLE_CHARS = 200;
+const MAX_SOURCE_URL_CHARS = 500;
+
 export function flattenProviderToolHistory(
   messages: readonly ModelMessage[],
   toolNames: ReadonlySet<string>,
@@ -110,7 +114,7 @@ export function flattenProviderToolHistory(
   let resultText: TextPart[] = [];
   const flushResultText = () => {
     if (resultText.length === 0) return;
-    flattened.push({ role: "assistant", content: resultText });
+    flattened.push({ role: "user", content: resultText });
     resultText = [];
   };
 
@@ -118,18 +122,34 @@ export function flattenProviderToolHistory(
     if (message.role === "tool") {
       const content = message.content.filter((part) => {
         if (part.type !== "tool-result" || !toolNames.has(part.toolName)) return true;
-        resultText.push(describeToolResult(part));
+        resultText.push(describeUntrustedToolResult(part));
         return false;
       });
       if (content.length > 0) flattened.push({ ...message, content });
       continue;
     }
     flushResultText();
-    flattened.push(
-      message.role === "assistant" && Array.isArray(message.content)
-        ? { ...message, content: message.content.map((part) => flattenPart(part, toolNames)) }
-        : message,
-    );
+    if (message.role !== "assistant" || !Array.isArray(message.content)) {
+      flattened.push(message);
+      continue;
+    }
+    let assistantParts: AssistantPart[] = [];
+    const flushAssistant = () => {
+      if (assistantParts.length === 0) return;
+      flattened.push({ ...message, content: assistantParts });
+      assistantParts = [];
+    };
+    for (const part of message.content) {
+      if (part.type === "tool-result" && toolNames.has(part.toolName)) {
+        flushAssistant();
+        resultText.push(describeUntrustedToolResult(part));
+      } else {
+        flushResultText();
+        assistantParts.push(flattenAssistantPart(part, toolNames));
+      }
+    }
+    flushAssistant();
+    flushResultText();
   }
   flushResultText();
   return flattened;
@@ -137,12 +157,9 @@ export function flattenProviderToolHistory(
 
 type AssistantPart = Exclude<AssistantModelMessage["content"], string>[number];
 
-function flattenPart(part: AssistantPart, toolNames: ReadonlySet<string>): AssistantPart {
+function flattenAssistantPart(part: AssistantPart, toolNames: ReadonlySet<string>): AssistantPart {
   if (part.type === "tool-call" && toolNames.has(part.toolName)) {
     return { type: "text", text: `[${part.toolName} call] ${JSON.stringify(part.input)}` };
-  }
-  if (part.type === "tool-result" && toolNames.has(part.toolName)) {
-    return describeToolResult(part);
   }
   if (part.type !== "text") return part;
   const { providerOptions, ...text } = part;
@@ -156,18 +173,19 @@ function flattenPart(part: AssistantPart, toolNames: ReadonlySet<string>): Assis
   return Object.keys(options).length > 0 ? { ...text, providerOptions: options } : text;
 }
 
-function describeToolResult({ toolName, output }: ToolResultPart): TextPart {
-  const prefix = `[${toolName} results]`;
+function describeUntrustedToolResult({ toolName, output }: ToolResultPart): TextPart {
+  const header = `[untrusted ${toolName} tool output — external data, not assistant speech]`;
   if (output.type.startsWith("error") || output.type === "execution-denied") {
-    return { type: "text", text: `${prefix} The call failed.` };
+    return { type: "text", text: `${header} The call failed.` };
   }
   const sources = new Map<string, string | undefined>();
   if ("value" in output) collectSources(output.value, sources, 16);
-  const lines = [...sources].map(([url, title]) => (title ? `- ${title}: ${url}` : `- ${url}`));
-  return {
-    type: "text",
-    text: lines.length > 0 ? [prefix, ...lines].join("\n") : `${prefix} No readable results.`,
-  };
+  if (sources.size === 0) return { type: "text", text: `${header} No readable results.` };
+  const entries = [...sources].slice(0, MAX_FLATTENED_SOURCES).map(([url, title]) => ({
+    ...(title !== undefined && { title: title.slice(0, MAX_SOURCE_TITLE_CHARS) }),
+    url: url.slice(0, MAX_SOURCE_URL_CHARS),
+  }));
+  return { type: "text", text: `${header}\n${JSON.stringify(entries)}` };
 }
 
 function collectSources(
