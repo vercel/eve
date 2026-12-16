@@ -12,7 +12,7 @@ import {
   defaultInteractionEvents,
   defaultReceived,
 } from "#channels/slack/defaults.js";
-import { withFinalReplyDelivery } from "#channels/slack/reply-delivery.js";
+import { checkThreadRootGone, withFinalReplyDelivery } from "#channels/slack/reply-delivery.js";
 import {
   resolveSlackTransportOptions,
   type SlackTransportOptions,
@@ -73,6 +73,7 @@ function rebuildSlackContext(
         );
       }
     },
+    threadRootGone: () => checkThreadRootGone({ slack, state }),
     onPosted() {
       state.postedInThread = true;
     },
