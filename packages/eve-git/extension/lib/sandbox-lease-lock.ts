@@ -145,6 +145,11 @@ export async function acquireSandboxLeaseLock(
   }
 }
 
+function runLeaseCleanup(sandbox: SandboxSession, command: string) {
+  const options = { command, [Symbol.for("eve.sandbox.cleanup")]: true };
+  return sandbox.run(options);
+}
+
 export async function releaseSandboxLeaseLock(
   sandbox: SandboxSession,
   owner: string,
@@ -156,7 +161,7 @@ export async function releaseSandboxLeaseLock(
   let held: boolean | undefined;
   let fresh = false;
   try {
-    const begun = await sandbox.run({ command: beginReleaseCommand(owner) });
+    const begun = await runLeaseCleanup(sandbox, beginReleaseCommand(owner));
     const [guard, holder, young] = begun.stdout.trim().split(" ");
     if (begun.exitCode === 0 && young !== undefined) {
       guarded = guard === "1";
@@ -169,9 +174,10 @@ export async function releaseSandboxLeaseLock(
     if (held === undefined || held) await cleanup?.();
   } finally {
     try {
-      const finished = await sandbox.run({
-        command: finishReleaseCommand(owner, guarded, cleanupPaths),
-      });
+      const finished = await runLeaseCleanup(
+        sandbox,
+        finishReleaseCommand(owner, guarded, cleanupPaths),
+      );
       if (finished.exitCode === 0 && cleanupPaths && cleanupPaths.length > 0) {
         onCleanupPathsRemoved?.();
       }

@@ -137,6 +137,7 @@ export interface CallOutcome {
 
 interface RunnableToolCallInput {
   readonly abortSignal: AbortSignal | undefined;
+  readonly trackExecution?: (execution: Promise<unknown>) => void;
   readonly allowTaskPromotion?: boolean;
   readonly approvalMemory?: ApprovalMemory;
   readonly beforeToolStart?: () => Promise<void>;
@@ -168,6 +169,7 @@ export async function executeToolCall(
     readonly approvalMemory?: ApprovalMemory;
     readonly beforeToolStart?: () => Promise<void>;
     readonly continuations?: readonly ContinuationDriver[];
+    readonly trackExecution?: (execution: Promise<unknown>) => void;
     readonly ctx: AlsContext;
     readonly definition: HarnessToolDefinition | undefined;
     readonly event?: StepCoordinates;
@@ -358,7 +360,8 @@ export async function runClearedToolCall(
                 );
               }
             } else {
-              output = await raceAbort(Promise.resolve(executed), abandon);
+              input.trackExecution?.(executed);
+              output = await raceAbort(executed, abandon);
             }
           };
           await withUsageCall(callId, () => withModelCall(run), input.publish);
