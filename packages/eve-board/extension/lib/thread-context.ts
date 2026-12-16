@@ -103,6 +103,7 @@ async function messagesBefore(
 }
 
 export async function threadContext(input: {
+  readonly boardOnly: boolean;
   readonly bounded: boolean;
   readonly client: BoardClient;
   readonly cursor: string | null | undefined;
@@ -147,6 +148,7 @@ export async function threadContext(input: {
   const unseen = messages.filter(
     (message) =>
       !message.deleted &&
+      (input.boardOnly || message.noSync !== true) &&
       message.id !== trigger &&
       (!input.bounded || compareMessageIds(message.id, trigger) < 0) &&
       !(resumed && message.by.actor === input.self),

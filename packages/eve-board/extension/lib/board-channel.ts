@@ -434,6 +434,7 @@ export function createBoardChannel(
       const client = boardClients(await selectSessionBoard(settings(), undefined, ctx.state)).model;
       const cursor = ctx.state.lastDeliveredMessageId;
       const { context, lost, seen } = await threadContext({
+        boardOnly: ctx.state.noSync === true,
         bounded: payload.state?.task === undefined,
         client,
         cursor,
@@ -1291,7 +1292,7 @@ async function deliver(wake: Wake, message: BoardMessage, delivery: Delivery): P
     ...(boardKey !== undefined && { board: boardKey }),
     channel: message.channel,
     incomingMessageId: message.id,
-    noSync: message.noSync,
+    noSync: message.noSync === true,
     ...(delivery.profile !== undefined && { profile: delivery.profile }),
     ...(wake.tenant !== undefined && { team: wake.tenant.team }),
     threadId: boardThreadId(message),

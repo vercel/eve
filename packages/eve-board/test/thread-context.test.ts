@@ -224,6 +224,30 @@ test("two wakes that both lose the same cursor leave it at the newest message, w
   assert.equal(state.lastDeliveredMessageId, ids[49]);
 });
 
+test("a public wake leaves Board-only posts out of its catch-up, and a Board-only wake keeps them", async () => {
+  const { as } = await startBoard();
+  const root = (await as("alice", "/messages", { channel: "dev", text: "post 1" })).message
+    .id as string;
+  const ids = [root];
+  for (let n = 2; n <= 7; n += 1) {
+    const body: Record<string, unknown> = { re: root, text: `post ${n}` };
+    if (n === 3 || n === 5) body.noSync = true;
+    ids.push((await as("alice", "/messages", body)).message.id);
+  }
+
+  const publicFirst = await hookOf()(newState(root), ids[6]!);
+  assert.deepEqual(postsIn(publicFirst), [1, 2, 4, 6]);
+
+  const resumed: BoardChannelState = { ...newState(root), lastDeliveredMessageId: ids[1]! };
+  assert.deepEqual(postsIn(await hookOf()(resumed, ids[6]!)), [4, 6]);
+
+  const lost: BoardChannelState = { ...newState(root), lastDeliveredMessageId: "999999" };
+  assert.deepEqual(postsIn(await hookOf()(lost, ids[6]!)), [1, 2, 4, 6]);
+
+  const boardOnly = await hookOf()({ ...newState(root), noSync: true }, ids[6]!);
+  assert.deepEqual(postsIn(boardOnly), [1, 2, 3, 4, 5, 6]);
+});
+
 test("an answer delivery shows no context and leaves the cursor, so posts before it arrive with the next message", async () => {
   const { as } = await startBoard();
   const { ids, root } = await thread(as, 3);
