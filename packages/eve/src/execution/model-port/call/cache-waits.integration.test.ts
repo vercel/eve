@@ -12,7 +12,7 @@ import { defineHarness, type Harness } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import { createTestKernel } from "#testing/kernel.js";
 import { taskWaitTool } from "#tools/provided/task-wait.js";
-import { PROMPT_CACHE_ANNOUNCEMENT_KEY } from "#runtime/agent/cache-aware-waits.js";
+import { PROMPT_CACHE_ANNOUNCEMENT_KEY } from "#execution/core/cache-aware-waits.js";
 
 function mockModel(
   spec: {

@@ -46,8 +46,11 @@ export function inspectHooked(store: SessionStore, kind: string): ContinuationSu
 export const openAsks = (store: SessionStore, asks: readonly InteractionOpenedData[]) =>
   store.apply(askInteractions(store.view(), asks));
 
-export const settleAsks = (store: SessionStore, answers: readonly ResponseRow[]) =>
-  store.apply(acceptAnswers(store.view(), answers));
+export const settleAsks = (
+  store: SessionStore,
+  answers: readonly ResponseRow[],
+  outcomeOf?: (answer: ResponseRow) => "accepted" | "declined",
+) => store.apply(acceptAnswers(store.view(), answers, outcomeOf));
 
 export const refuseAsks = (store: SessionStore, answers: readonly ResponseRow[], reason: string) =>
   store.apply(refuseAnswers(store.view(), answers, reason));

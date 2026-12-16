@@ -1,3 +1,4 @@
+import type { ApprovalPolicy } from "#approval/definition.js";
 import { contextStorage } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { SessionIdKey } from "#context/keys.js";
@@ -115,6 +116,7 @@ export function createWorldSubagentDriver(
   options: WorldAgentOptions,
   records: (sessionId: string) => Promise<SessionRecord | undefined>,
   limits: (sessionId: string) => WorldDriveLimits | undefined = () => undefined,
+  parentApproval?: ApprovalPolicy,
 ): CoreSubagentDriver {
   const { continuations: _parentOnly, ...childOptions } = options;
   const activeContext = (sessionId: string) => {
@@ -149,6 +151,7 @@ export function createWorldSubagentDriver(
       },
     },
     options.route ?? [],
+    parentApproval,
   );
 }
 
@@ -168,6 +171,7 @@ export function createWorldAgentRuntime(
           subagentOptions,
           (sessionId) => base.getRecord(sessionId),
           (sessionId) => base.driveLimits(sessionId),
+          agent.approval,
         )
       : undefined;
   if (driver !== undefined) continuations.push(driver);

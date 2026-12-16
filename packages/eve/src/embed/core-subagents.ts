@@ -1,5 +1,7 @@
 import type { ToolResultPart } from "ai";
 
+import { combineApproval } from "#approval/agent.js";
+import type { ApprovalPolicy } from "#approval/definition.js";
 import { withoutActiveContextScope } from "#context/container.js";
 import {
   bindCoreAgentStepLifecycle,
@@ -45,18 +47,25 @@ import {
 } from "#hosts/fenced/session-record.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { AuthKey, InitiatorAuthKey, SteeredByKey } from "#context/keys.js";
-import { AnswerRespondersKey } from "#execution/core/core-step.js";
+import {
+  AnswerRespondersKey,
+  RelayedAuthorizationCallbacksKey,
+} from "#execution/core/core-step.js";
 import { parkSession, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import { resolveAssistantStepText, type HarnessModelMessage } from "#harness/messages.js";
 import { openChild } from "#harness/session-machine/children.js";
 import { unchangedBy } from "#harness/session-machine/commit.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
-import type { HarnessStepInput, StepResult } from "#harness/types.js";
+import { SessionLimitDeclinedError, throwIfTurnAborted } from "#harness/turn-cancellation.js";
+import type { AuthorizationCallbackInput, HarnessStepInput, StepResult } from "#harness/types.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { createLogger } from "#context/logging.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
-import { askedCall, openRequests } from "#protocol/session-projection/reader.js";
+import { askedCall } from "#protocol/session-projection/reader.js";
+import {
+  answeredInteractionIds,
+  openInteractions,
+} from "#protocol/session-projection/selectors.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
@@ -68,6 +77,19 @@ const log = createLogger("execution.core-subagents");
 
 const CANCELLED = "The subagent call was cancelled before it finished.";
 const FAILED = "Subagent failed.";
+
+function matchesSignInRow(
+  row: InteractionRow,
+  childId: string,
+  callback: AuthorizationCallbackInput,
+): boolean {
+  if (row.request.kind !== "sign-in") return false;
+  const targetId = row.origin?.interactionId ?? childId;
+  return (
+    targetId === callback.attemptId ||
+    (targetId === callback.connectionName && row.request.signIn?.name === callback.connectionName)
+  );
+}
 export const SUBAGENT_SESSION_MARKER = "::sub::";
 export const childIdOf = (parentId: string, callId: string) =>
   `${parentId}${SUBAGENT_SESSION_MARKER}${callId}`;
@@ -81,17 +103,16 @@ export const positiveUsageOf = (record: SessionRecord | undefined): TokenUsage |
 };
 const USAGE_KEYS = ["cacheReadTokens", "cacheWriteTokens", "inputTokens", "outputTokens"] as const;
 
+function zeroUsage(): TokenUsage {
+  return { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 0, outputTokens: 0 };
+}
+
 function subtractUsage(
   total: TokenUsage | undefined,
   charged: TokenUsage | undefined,
 ): TokenUsage | undefined {
   if (total === undefined) return undefined;
-  const out: TokenUsage = {
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-  };
+  const out = zeroUsage();
   let any = false;
   for (const key of USAGE_KEYS) {
     const val = Math.max(0, total[key] - (charged?.[key] ?? 0));
@@ -109,12 +130,7 @@ function subtractUsage(
 function addUsage(a: TokenUsage | undefined, b: TokenUsage | undefined): TokenUsage | undefined {
   if (a === undefined) return b;
   if (b === undefined) return a;
-  const out: TokenUsage = {
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-  };
+  const out = zeroUsage();
   for (const key of USAGE_KEYS) out[key] = a[key] + b[key];
   if (a.costUsd !== undefined || b.costUsd !== undefined) {
     out.costUsd = (a.costUsd ?? 0) + (b.costUsd ?? 0);
@@ -432,18 +448,56 @@ export function withSubagentTasks<R extends FencedActorRuntime>(
     if (result?.exit?.kind === "ended") await self.stopTasks(sessionId);
     return result;
   };
-  const deliver = (async (sessionId, input, deliverOptions) =>
-    await stopIfEnded(
-      sessionId,
-      await base.deliver(sessionId, input, deliverOptions),
-    )) as R["deliver"];
+  const deliver = (async (sessionId, input, deliverOptions) => {
+    const cbs = input.authorizationCallbacks;
+    if (cbs?.length) {
+      const pending = await self.pending(sessionId);
+      const byTarget = new Map<
+        string,
+        { cb: AuthorizationCallbackInput[]; rt: FencedActorRuntime }
+      >();
+      const own: AuthorizationCallbackInput[] = [];
+      for (const cb of cbs) {
+        const owner = pending.find(
+          (e) =>
+            e.sessionId !== sessionId &&
+            matchesSignInRow(e.row, e.targetInteractionId ?? e.row.interactionId, cb),
+        );
+        if (!owner) own.push(cb);
+        else {
+          const b = byTarget.get(owner.sessionId) ?? { cb: [], rt: owner.runtime };
+          b.cb.push(cb);
+          byTarget.set(owner.sessionId, b);
+        }
+      }
+      if (byTarget.size > 0) {
+        let last: ActorDeliverResult | undefined;
+        for (const [sid, { cb, rt }] of byTarget) {
+          last = await rt.deliver(sid, { authorizationCallbacks: cb }, deliverOptions);
+        }
+        const { authorizationCallbacks: _, ...rest } = input;
+        if (
+          own.length === 0 &&
+          rest.message === undefined &&
+          !rest.answers?.length &&
+          !rest.runtimeActionResults?.length &&
+          rest.delegatedUsage === undefined &&
+          last !== undefined
+        ) {
+          return last;
+        }
+        input = own.length > 0 ? { ...rest, authorizationCallbacks: own } : rest;
+      }
+    }
+    return await stopIfEnded(sessionId, await base.deliver(sessionId, input, deliverOptions));
+  }) as R["deliver"];
   const self: R & CoreActorRuntime = {
     ...base,
     deliver,
     subagent: (target) => options.subagent?.(target),
     async pending(sessionId) {
       const record = await base.getRecord(sessionId);
-      const own = record ? openRequests(storedProjection(record.state).view) : [];
+      const own = record ? openInteractions(storedProjection(record.state).view) : [];
       const adopted = new Set<string>();
       const seen = new Set<string>();
       const found: CorePendingRequest[] = [];
@@ -556,7 +610,7 @@ export function createCoreActorRuntime(
   childRouteOf.set(subagentOpts, baseRoute);
   const subagents =
     agent.subagents && Object.keys(agent.subagents).length > 0
-      ? createCoreSubagentDriver(agent.subagents, subagentOpts)
+      ? createCoreSubagentDriver(agent.subagents, subagentOpts, agent.approval)
       : undefined;
   if (subagents) continuations.push(subagents);
   const boundStepLifecycle = coreAgentStepLifecycleOf(agent);
@@ -627,6 +681,7 @@ export function createCoreActorRuntime(
 export function createCoreSubagentDriver(
   subagents: Readonly<Record<string, CoreSubagentDefinition>>,
   options: CoreSubagentDriverOptions,
+  parentApproval?: ApprovalPolicy,
 ): CoreSubagentDriver {
   const childOptions = {
     ...driverOptionsOf(options),
@@ -648,6 +703,7 @@ export function createCoreSubagentDriver(
       writeTask: (sessionId, id, task) => writeTask(options.storage, sessionId, id, task),
     },
     childRouteOf.get(options) ?? [],
+    parentApproval,
   );
 }
 
@@ -655,6 +711,7 @@ export function createSubagentDriver(
   subagents: Readonly<Record<string, CoreSubagentDefinition>>,
   host: SubagentHost,
   baseRoute: readonly string[],
+  parentApproval?: ApprovalPolicy,
 ): CoreSubagentDriver {
   const runtimes = new Map<string, CoreActorRuntime>();
   const running = new Map<string, Promise<unknown>>();
@@ -665,10 +722,16 @@ export function createSubagentDriver(
     let child = runtimes.get(target);
     if (!child) {
       const def = subagents[target]!;
+      const approval = combineApproval(parentApproval, def.approval);
       child = host.child(
         target,
         bindCoreAgentStepLifecycle(
-          { ...def, id: def.id ?? target, name: def.name ?? target },
+          {
+            ...def,
+            ...(approval !== undefined && { approval }),
+            id: def.id ?? target,
+            name: def.name ?? target,
+          },
           coreAgentStepLifecycleOf(def),
         ),
         [...baseRoute, target],
@@ -709,7 +772,25 @@ export function createSubagentDriver(
       await settleContinuationCall(runtime, store, callId, found?.toolName, err(CANCELLED), usage);
     },
 
-    inspect: (_runtime, store) => inspectHooked(store, CORE_SUBAGENT_CONTINUATION_KIND),
+    inspect: (runtime, store) => {
+      const summaries = inspectHooked(store, CORE_SUBAGENT_CONTINUATION_KIND);
+      const callbacks = runtime.ctx.get(RelayedAuthorizationCallbacksKey);
+      if (callbacks === undefined || callbacks.length === 0) return summaries;
+      const tables = store.view().projection.view;
+      return summaries.map((summary) => {
+        if (summary.waiting?.hookTokens === undefined) return summary;
+        const prefix = `${summary.callId}~`;
+        const ready = summary.waiting.hookTokens.some((id) => {
+          const row = tables.interactions[id];
+          if (row === undefined || row.status !== "open") return false;
+          const childId = id.startsWith(prefix) ? id.slice(prefix.length) : id;
+          return callbacks.some((cb) => matchesSignInRow(row, childId, cb));
+        });
+        if (!ready) return summary;
+        const { waiting: _waiting, ...runnable } = summary;
+        return runnable;
+      });
+    },
 
     kind: CORE_SUBAGENT_CONTINUATION_KIND,
 
@@ -918,33 +999,40 @@ export function createSubagentDriver(
             ? [{ childId: row.interactionId.slice(prefix.length), row }]
             : [],
         );
-      const answered = relayed().flatMap(({ childId, row }) => {
+      const relayedRows = relayed();
+      const answered = relayedRows.flatMap(({ childId, row }) => {
         const answer = standingAnswer(store, row.interactionId);
-        return answer ? [{ answer, interactionId: childId }] : [];
+        return answer ? [{ answer, interactionId: childId, kind: row.request.kind }] : [];
       });
+      const pendingCallbacks = runtime.ctx.get(RelayedAuthorizationCallbacksKey) ?? [];
+      const matchedCallbacks = pendingCallbacks.filter((cb) =>
+        relayedRows.some(({ childId, row }) => matchesSignInRow(row, childId, cb)),
+      );
+      if (matchedCallbacks.length > 0) {
+        const remaining = pendingCallbacks.filter((cb) => !matchedCallbacks.includes(cb));
+        if (remaining.length === 0) runtime.ctx.delete(RelayedAuthorizationCallbacksKey);
+        else runtime.ctx.setVirtualContext(RelayedAuthorizationCallbacksKey, remaining);
+      }
       const recordedResponders = runtime.ctx.get(AnswerRespondersKey) ?? {};
-      const deliveryId = `relay:${answered[0]?.answer.responseId}`;
+      const deliveryId = `relay:${answered.map(({ answer }) => answer.responseId).join(",")}`;
+      const childInput: HarnessStepInput =
+        answered.length === 0 && matchedCallbacks.length === 0
+          ? promptInput()
+          : {
+              ...(answered.length > 0 && {
+                answers: answered.map(({ answer, interactionId }) => ({
+                  deliveryId,
+                  interactionId,
+                  responder: recordedResponders[answer.responseId] ?? null,
+                  responseId: answer.responseId,
+                  ...answerOf(answer),
+                })),
+                deliveries: [{ deliveryId, parts: [] }],
+              }),
+              ...(matchedCallbacks.length > 0 && { authorizationCallbacks: matchedCallbacks }),
+            };
       let delivered = await withoutActiveContextScope(
-        () =>
-          child.deliver(
-            childSessionId,
-            answered.length === 0
-              ? promptInput()
-              : {
-                  answers: answered.map(({ answer, interactionId }) => ({
-                    deliveryId,
-                    interactionId,
-                    responder:
-                      answer.responseId in recordedResponders
-                        ? (recordedResponders[answer.responseId] ?? null)
-                        : null,
-                    responseId: answer.responseId,
-                    ...answerOf(answer),
-                  })),
-                  deliveries: [{ deliveryId, parts: [] }],
-                },
-            opts,
-          ),
+        () => child.deliver(childSessionId, childInput, opts),
         runtime.ctx,
       );
       throwIfTurnAborted(abortSignal);
@@ -959,21 +1047,42 @@ export function createSubagentDriver(
 
       const record = await child.getRecord(childSessionId);
       const view = record?.state ? storedProjection(record.state).view : undefined;
-      const stillOpen = new Set(openRequests(view).map((row) => row.interactionId));
+      const openInChild = view === undefined ? [] : openInteractions(view);
+      const stillOpen = new Set(openInChild.map((row) => row.interactionId));
+      const settledRelayed = answered.filter(({ interactionId }) => !stillOpen.has(interactionId));
+      const outcomeByResponseId = new Map(
+        settledRelayed.map(({ answer, interactionId }) => [
+          answer.responseId,
+          view?.interactions[interactionId]?.outcome === "declined"
+            ? ("declined" as const)
+            : ("accepted" as const),
+        ]),
+      );
       await settleAsks(
         store,
-        answered
-          .filter(({ interactionId }) => !stillOpen.has(interactionId))
-          .map(({ answer }) => answer),
+        settledRelayed.map(({ answer }) => answer),
+        (answer) => outcomeByResponseId.get(answer.responseId) ?? "accepted",
       );
+      if (
+        settledRelayed.some(
+          ({ answer, kind }) =>
+            kind === "budget" && outcomeByResponseId.get(answer.responseId) === "declined",
+        )
+      ) {
+        throw new SessionLimitDeclinedError();
+      }
       const refusedAnswers = answered
-        .filter(({ interactionId }) => stillOpen.has(interactionId))
+        .filter(
+          ({ answer, interactionId }) =>
+            stillOpen.has(interactionId) &&
+            view?.responses[answer.responseId]?.status !== "admitted",
+        )
         .map(({ answer }) => answer);
       if (refusedAnswers.length > 0) {
         await refuseAsks(store, refusedAnswers, "The child session refused this response.");
       }
       if (delivered.status !== "idle") {
-        const open = delivered.status === "running" ? [] : openRequests(view);
+        const open = delivered.status === "running" ? [] : openInChild;
         const live = relayed();
         await withdrawAsks(
           store,
@@ -989,6 +1098,7 @@ export function createSubagentDriver(
             .map((row) => {
               const call = view !== undefined ? askedCall(view, row) : undefined;
               return {
+                ...(row.audience !== undefined && { audience: row.audience }),
                 interactionId: prefix + row.interactionId,
                 origin: row.origin ?? {
                   ...(call !== undefined && { call }),
@@ -1000,7 +1110,11 @@ export function createSubagentDriver(
               };
             }),
         );
-        const [hook, ...hooks] = open.map((row) => prefix + row.interactionId);
+        const admittedInChild =
+          view === undefined ? new Set<string>() : answeredInteractionIds(view);
+        const [hook, ...hooks] = open
+          .filter((row) => !admittedInChild.has(row.interactionId))
+          .map((row) => prefix + row.interactionId);
         const wakeAt =
           delivered.status === "running"
             ? (record?.leaseExpiresAt ?? now() + 1_000)
