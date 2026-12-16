@@ -1,4 +1,3 @@
-import { stubVercelEnv } from "#testing/vercel-env.js";
 import { lstat, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -438,7 +437,7 @@ describe("buildApplication", () => {
   });
 
   it("builds one Vercel Nitro output and normalizes eve functions", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     const appRoot = await createScratchDirectory("eve-build-application-vercel-");
     const profilePath = join(appRoot, ".eve", "profiles", "vercel-build.json");
 
@@ -573,7 +572,7 @@ describe("buildApplication", () => {
   });
 
   it("skips sandbox preparation when the build opts out", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     const appRoot = await createScratchDirectory("eve-build-application-skip-prewarm-");
 
     prepareProductionApplicationHostMock.mockImplementationOnce(prepareHostBuildWorkspace);
@@ -593,7 +592,7 @@ describe("buildApplication", () => {
   });
 
   it("normalizes eve function output behind a non-Next host service", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     const appRoot = await createScratchDirectory("eve-build-application-vercel-nuxt-");
 
     prepareProductionApplicationHostMock.mockImplementationOnce(prepareHostBuildWorkspace);
@@ -649,7 +648,7 @@ describe("buildApplication", () => {
   });
 
   it("normalizes eve function output behind a host service from a service array", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     const appRoot = await createScratchDirectory("eve-build-application-vercel-service-array-");
 
     prepareProductionApplicationHostMock.mockImplementationOnce(prepareHostBuildWorkspace);
@@ -698,7 +697,7 @@ describe("buildApplication", () => {
   });
 
   it("resolves service roots relative to a linked Vercel root directory", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     const projectRoot = await createScratchDirectory("eve-build-application-vercel-root-dir-");
     const appRoot = join(projectRoot, "apps", "web", "agents", "support");
 
@@ -763,7 +762,7 @@ describe("buildApplication", () => {
   ])(
     "normalizes legacy service $routePrefix without duplicating protocol routes",
     async ({ routePrefix, publicRoutePrefix }) => {
-      stubVercelEnv();
+      vi.stubEnv("VERCEL", "1");
       const appRoot = await createScratchDirectory("eve-build-application-vercel-root-config-");
 
       prepareProductionApplicationHostMock.mockImplementationOnce(prepareHostBuildWorkspace);
@@ -811,7 +810,7 @@ describe("buildApplication", () => {
   );
 
   it("leaves standalone Vercel Nitro output routable at the root", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     const appRoot = await createScratchDirectory("eve-build-application-vercel-standalone-");
 
     prepareProductionApplicationHostMock.mockImplementationOnce(prepareHostBuildWorkspace);
@@ -840,7 +839,7 @@ describe("buildApplication", () => {
   });
 
   it("warns on Vercel service builds when a channel route is outside /eve/v1/*", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     const appRoot = await createScratchDirectory("eve-build-application-unreachable-route-");
     const agentRoot = join(appRoot, "agent");
     const { defineChannel, POST } = await import("#definitions/authoring/channel.js");

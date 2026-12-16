@@ -1,4 +1,3 @@
-import { stubVercelEnv, VERCEL_BUILD_TEST_ENV } from "#testing/vercel-env.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { vercelScheduleProvider } from "#schedules/providers/vercel.js";
@@ -86,7 +85,7 @@ describe("vercelScheduleProvider", () => {
   );
 
   it("patches only supplied configuration, wraps replacement payloads, and clears omitted timing options", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_ENV", "production");
     vi.stubEnv("VERCEL_OIDC_TOKEN", oidcToken);
     const fetchImpl = vi.fn<typeof fetch>(async () => Response.json(schedule()));
@@ -114,7 +113,7 @@ describe("vercelScheduleProvider", () => {
   });
 
   it("omits a blank first-page cursor", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_ENV", "production");
     vi.stubEnv("VERCEL_OIDC_TOKEN", oidcToken);
     const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ data: [], cursor: null }));
@@ -128,7 +127,7 @@ describe("vercelScheduleProvider", () => {
   });
 
   it("lists hosted preview schedules with OIDC even when local API markers are present", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_ENV", "preview");
     vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_preview");
@@ -178,7 +177,7 @@ describe("vercelScheduleProvider", () => {
   });
 
   it.each([
-    ["on a deployment", VERCEL_BUILD_TEST_ENV],
+    ["on a deployment", { VERCEL: "1" }],
     ["under standalone eve dev", { EVE_DEV: "1", NODE_ENV: "development" }],
   ])("rejects cron expressions Vercel Schedules can't run %s", (_label, env) => {
     for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
@@ -229,7 +228,7 @@ describe("vercelScheduleProvider", () => {
       ["a schedule that is gone", 404, "not_found"],
       ["a one-time schedule being dispatched", 409, "schedule_single_at_passed"],
     ])("reports %s as already deleted", async (_label, status, code) => {
-      stubVercelEnv();
+      vi.stubEnv("VERCEL", "1");
       vi.stubEnv("VERCEL_ENV", "production");
       vi.stubEnv("VERCEL_OIDC_TOKEN", oidcToken);
       const provider = vercelScheduleProvider({ fetch: refusal(status, code) });
@@ -238,7 +237,7 @@ describe("vercelScheduleProvider", () => {
     });
 
     it("still throws an error that leaves the schedule in place", async () => {
-      stubVercelEnv();
+      vi.stubEnv("VERCEL", "1");
       vi.stubEnv("VERCEL_ENV", "production");
       vi.stubEnv("VERCEL_OIDC_TOKEN", oidcToken);
       const provider = vercelScheduleProvider({

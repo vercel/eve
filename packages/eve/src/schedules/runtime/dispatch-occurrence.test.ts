@@ -1,4 +1,3 @@
-import { stubVercelEnv } from "#testing/vercel-env.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 import { ContextContainer } from "#context/container.js";
@@ -88,7 +87,7 @@ describe("the schedule handle an occurrence callback receives", () => {
   );
 
   it("addresses the Vercel schedule in the namespace its creator wrote it to", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_ENV", "production");
     vi.stubEnv(
       "VERCEL_OIDC_TOKEN",

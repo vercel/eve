@@ -1,4 +1,3 @@
-import { stubVercelEnv } from "#testing/vercel-env.js";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -107,7 +106,7 @@ describe("DefaultSandbox", () => {
     expect(artifact).toMatchObject({ provider: "just-bash" });
     vi.mocked(isLinuxDockerDaemonAvailableSync).mockClear();
 
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     const sandbox = await access({
       appRoot,
       environment,

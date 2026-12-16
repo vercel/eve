@@ -1,4 +1,3 @@
-import { stubVercelEnv } from "#testing/vercel-env.js";
 import { spawnSync } from "node:child_process";
 import { cp, mkdir, readdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -268,7 +267,7 @@ describe("configured external dependencies", () => {
   });
 
   it("copies configured externals into every hosted Vercel function", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
 
     const vercelOutputDir = await buildApplication(appRoot, DEPLOYABLE_BUILD_OPTIONS);

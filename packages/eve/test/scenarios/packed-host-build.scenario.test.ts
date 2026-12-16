@@ -3,7 +3,6 @@ import { cp, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import { VERCEL_BUILD_TEST_ENV } from "#testing/vercel-env.js";
 import { describe, expect, it } from "vitest";
 
 import { useScenarioApp } from "#testing/scenario-app.js";
@@ -29,7 +28,7 @@ describe("packed host build", () => {
     const manifestsBefore = await Promise.all(
       manifestFiles.map(async (file) => await readFile(join(app.appRoot, file))),
     );
-    const { CI: _ci, VERCEL: _vercel, ...env } = process.env;
+    const { CI: _ci, ...env } = process.env;
 
     const { stderr, stdout } = await runFile(
       process.execPath,
@@ -81,7 +80,7 @@ export default defineSandbox(() => environment.open());`,
       name: "packed-just-bash-vercel",
       packageManager: "npm",
     });
-    const env = { ...process.env, ...VERCEL_BUILD_TEST_ENV, VERCEL_DEPLOYMENT_ID: "" };
+    const env = { ...process.env, VERCEL: "1", VERCEL_DEPLOYMENT_ID: "" };
     await runFile(process.execPath, [join(app.appRoot, "node_modules/eve/bin/eve.js"), "build"], {
       cwd: app.appRoot,
       env,

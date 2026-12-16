@@ -1,4 +1,3 @@
-import { stubVercelEnv } from "#testing/vercel-env.js";
 import { cacheRefBytes, readCachedRefBytes } from "#attachments/sandbox-ref-cache.js";
 import { createConnectionSession } from "#sandbox/runtime/session.js";
 import { executeWriteFileOnSandbox } from "#sandbox/runtime/write-file.js";
@@ -1152,7 +1151,7 @@ describe("createVercelSandbox", () => {
     });
 
     it("records DefaultSandbox's Vercel artifact and state as before", async () => {
-      stubVercelEnv();
+      vi.stubEnv("VERCEL", "1");
       vi.stubEnv("VERCEL_PROJECT_ID", "prj_golden");
       vi.stubEnv("VERCEL_TEAM_ID", "team_golden");
       vi.stubEnv("VERCEL_TOKEN", "token_golden");
@@ -1183,7 +1182,7 @@ describe("createVercelSandbox", () => {
     });
 
     it("lets DefaultSandbox stop the Vercel sandbox it selected, from recorded state or from its prepared artifact", async () => {
-      stubVercelEnv();
+      vi.stubEnv("VERCEL", "1");
       vi.stubEnv("VERCEL_PROJECT_ID", "prj_golden");
       vi.stubEnv("VERCEL_TEAM_ID", "team_golden");
       vi.stubEnv("VERCEL_TOKEN", "token_golden");

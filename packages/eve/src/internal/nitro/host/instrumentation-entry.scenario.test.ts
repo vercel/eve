@@ -1,4 +1,3 @@
-import { stubVercelEnv } from "#testing/vercel-env.js";
 import { execFile } from "node:child_process";
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -144,7 +143,7 @@ describe("instrumentation before the Nitro entry", () => {
   );
 
   it("registers the authored OTel pipeline before eve's external tool dependencies load", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
     const { appRoot } = await createAppRoot("eve-instrumentation-tool-dependency-", {
       files: {
@@ -224,7 +223,7 @@ describe("instrumentation before the Nitro entry", () => {
   });
 
   it("shares an app's @opentelemetry/api 1.10 install across authored setup and eve's OTel pipeline", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
     const { appRoot } = await createAppRoot("eve-instrumentation-otel-api-1-10-", {
       files: {

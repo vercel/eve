@@ -98,9 +98,6 @@ const BUILD_ENV_BY_TEMPLATE = {
     KERNEL_API_KEY: "compatibility-build-only",
     BETTER_AUTH_URL: "http://localhost:3000",
   },
-  "personal-agent-template": {
-    NITRO_PRESET: "node-server",
-  },
 };
 
 // Templates ordered by their measured wall time in CI, longest first, so the
@@ -590,7 +587,7 @@ const loadVercelServiceRunners = (template, destination) => {
       process.stdout.write(`[${template}] $ (cd ${service.root} && ${service.buildCommand})\n`);
       await run(template, "sh", ["-c", service.buildCommand], {
         cwd: serviceRoot,
-        env: { ...process.env, ...BUILD_ENV_BY_TEMPLATE[template], PATH: path },
+        env: { ...process.env, PATH: path },
       });
     });
   }

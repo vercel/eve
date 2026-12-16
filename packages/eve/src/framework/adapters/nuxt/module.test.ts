@@ -1,4 +1,3 @@
-import { stubVercelEnv } from "#testing/vercel-env.js";
 import { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import type { IncomingMessage } from "node:http";
@@ -281,7 +280,7 @@ describe("eve/nuxt module", () => {
   });
 
   it("merges the generated eve service into the Nitro Vercel config on Vercel builds", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.mocked(addEveVercelServices).mockImplementationOnce(async (readConfig) => ({
       ...(await readConfig()),
       services: { eve: { entrypoint: "agent", framework: "eve" } },
@@ -312,7 +311,7 @@ describe("eve/nuxt module", () => {
   });
 
   it("prepends a Vercel edge rewrite without generating a service for a remote agent", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("EVE_BASE_URL", "https://dev-agent.example.com");
     const existingRoute = { src: "/(.*)", dest: "/api" };
     const functions = { maxDuration: 60 };
@@ -349,8 +348,7 @@ describe("eve/nuxt module", () => {
   ])(
     "proxies without a local agent (dev: $dev, EVE_BASE_URL: $baseUrl)",
     async ({ dev, baseUrl, origin }) => {
-      if (dev) stubVercelEnv();
-      else vi.stubEnv("VERCEL", undefined);
+      vi.stubEnv("VERCEL", dev ? "1" : undefined);
       vi.stubEnv("EVE_BASE_URL", baseUrl);
       vi.stubEnv("EVE_NUXT_PRODUCTION_ORIGIN", "https://other-agent.example.com");
 
@@ -384,7 +382,7 @@ describe("eve/nuxt module", () => {
   });
 
   it("leaves the Nitro Vercel config alone when vercel.json owns routing", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
 
     const nuxt = await setupModule({ dev: false });
 

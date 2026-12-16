@@ -11,7 +11,6 @@ import {
   BuiltServerPortInUseError,
   readBuiltServerStartFailure,
 } from "#shared/built-server-start-failure.js";
-import { isVercelCiEnvironment } from "#shared/vercel-environment.js";
 
 const DEFAULT_PRODUCTION_SERVER_HOST = "0.0.0.0";
 const DEFAULT_PRODUCTION_SERVER_PORT = 3000;
@@ -231,9 +230,6 @@ async function spawnBuiltServer(input: {
     NITRO_PORT: String(port),
     PORT: String(port),
   };
-  if (isVercelCiEnvironment()) {
-    delete env.VERCEL;
-  }
   delete env.TEST;
   delete env.CI;
   delete env.SERVER_SHUTDOWN_TIMEOUT;

@@ -1,4 +1,3 @@
-import { stubVercelEnv } from "#testing/vercel-env.js";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -75,7 +74,7 @@ describe("withEve", () => {
 
   it("builds each agent's workspace extensions while Next.js is building", async () => {
     vi.stubEnv("NODE_ENV", "production");
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
 
     await withEve<TestConfig>(
       {},
@@ -90,7 +89,7 @@ describe("withEve", () => {
 
   it("does not build workspace extensions outside the Next.js build phase", async () => {
     vi.stubEnv("NODE_ENV", "production");
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
 
     await resolveConfig(withEve<TestConfig>({}));
 
@@ -99,7 +98,7 @@ describe("withEve", () => {
 
   it("does not add Next.js rewrites on Vercel", async () => {
     vi.stubEnv("NODE_ENV", "production");
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_URL", "preview.example.com");
 
     const config = await resolveConfig(withEve<TestConfig>({}));
@@ -196,7 +195,7 @@ describe("withEve", () => {
 
   it("ignores Vercel deployment URL by leaving routing to Build Output config", async () => {
     vi.stubEnv("NODE_ENV", "production");
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_URL", "http://preview.example.com");
 
     const config = await resolveConfig(withEve<TestConfig>({}));
@@ -207,7 +206,7 @@ describe("withEve", () => {
 
   it("ignores production origin overrides on Vercel", async () => {
     vi.stubEnv("NODE_ENV", "production");
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("EVE_NEXT_PRODUCTION_ORIGIN", "https://agent.example.com/root");
 
     const config = await resolveConfig(withEve<TestConfig>({}));

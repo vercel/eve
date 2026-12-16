@@ -1,4 +1,3 @@
-import { stubVercelEnv } from "#testing/vercel-env.js";
 import { exportSPKI, generateKeyPair, SignJWT } from "jose";
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
@@ -411,7 +410,7 @@ describe("localDev", () => {
 
   it("authenticates when the process is a `vercel dev` server", () => {
     vi.stubEnv("EVE_DEV", "");
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_ENV", "development");
     expect(localDev()(requestFor("http://localhost:3000/"))).toMatchObject({
       principalType: "local-dev",
@@ -488,7 +487,7 @@ describe("localDev", () => {
 
   it("rejects public and preview requests when no dev flag is set", () => {
     vi.stubEnv("EVE_DEV", "");
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_ENV", "production");
     expect(localDev()(requestFor("https://example.com/eve/v1/info"))).toBeNull();
     vi.stubEnv("VERCEL_ENV", "preview");

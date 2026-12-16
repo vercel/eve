@@ -1,4 +1,3 @@
-import { stubVercelEnv } from "#testing/vercel-env.js";
 import { existsSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -103,7 +102,7 @@ describe("application host preparation", () => {
   });
 
   it("selects the Vercel Workflow world for a prebuilt production host", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
     const { agentRoot, appRoot } = await createAppRoot("eve-vercel-production-world-", {
       files: {

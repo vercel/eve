@@ -1,4 +1,3 @@
-import { stubVercelEnv } from "#testing/vercel-env.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -86,7 +85,7 @@ describe("prewarmAppSandboxes", () => {
   });
 
   it("loads workspace seeds from an invocation-owned compiler directory", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_isolated_build_prewarm");
 
     const appRoot = await createScenarioAppRoot();

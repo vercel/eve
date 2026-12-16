@@ -166,7 +166,7 @@ function toNitroConfig(
       EVE_RUNTIME_PLUGIN_ID,
       ...spec.runtimePlugins.map((plugin) => resolveRuntimePluginPath(plugin, compiledArtifacts)),
     ],
-    preset: spec.preset ?? (process.env.NITRO_PRESET || "node-server"),
+    preset: spec.preset,
     publicAssets: [],
     renderer: false,
     rolldownConfig: {

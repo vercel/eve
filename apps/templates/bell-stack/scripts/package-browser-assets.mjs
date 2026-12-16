@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { copyFile, glob, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -7,7 +6,7 @@ const source = new URL(
   "./assets/stagehand-extension.zip",
   import.meta.resolve("@browserbasehq/stagehand"),
 );
-const output = process.env.VERCEL && existsSync(".vercel/output") ? ".vercel/output" : ".output";
+const output = process.env.VERCEL ? ".vercel/output" : ".output";
 let copied = 0;
 for await (const directory of glob("**/node_modules/@browserbasehq/stagehand/dist", {
   cwd: output,

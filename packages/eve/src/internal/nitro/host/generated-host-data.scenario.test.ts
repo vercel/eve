@@ -1,4 +1,3 @@
-import { stubVercelEnv } from "#testing/vercel-env.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -68,7 +67,7 @@ describe("hosted output carries eve-generated data verbatim", () => {
       await writeFile(join(appRoot, path), contents);
     }
 
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
     const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: true });
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_generated_host_data");

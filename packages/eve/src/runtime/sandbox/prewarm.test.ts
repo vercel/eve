@@ -1,4 +1,3 @@
-import { stubVercelEnv } from "#testing/vercel-env.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -97,7 +96,7 @@ describe("prewarmAppSandboxes", () => {
   });
 
   it("explains that docker is unavailable during Vercel prewarm", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
 
     const appRoot = process.cwd();
     const cause = new Error("provider host check failed");

@@ -1,7 +1,6 @@
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
-import { VERCEL_BUILD_TEST_ENV } from "#testing/vercel-env.js";
 import { describe, expect, it } from "vitest";
 
 import { createViteEveServiceDescriptor } from "#testing/scenario-apps/vite-eve-service.js";
@@ -24,7 +23,7 @@ async function buildForVercel(appRoot: string): Promise<VercelOutputConfig> {
   await runPnpmCommand({
     args: ["exec", "vite", "build"],
     cwd: appRoot,
-    env: { ...process.env, ...VERCEL_BUILD_TEST_ENV },
+    env: { ...process.env, VERCEL: "1" },
   });
   const configPath = join(appRoot, ".vercel", "output", "config.json");
   return JSON.parse(await readFile(configPath, "utf8")) as VercelOutputConfig;

@@ -1,4 +1,3 @@
-import { stubVercelEnv } from "#testing/vercel-env.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -30,7 +29,7 @@ describe("Vercel build-time sandbox prewarm", () => {
   });
 
   it("rejects Vercel output whose sandbox templates need preparation without an OIDC token", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
     vi.stubEnv("VERCEL_OIDC_TOKEN", "");
 
@@ -50,7 +49,7 @@ describe("Vercel build-time sandbox prewarm", () => {
   });
 
   it("prepares empty sandbox templates without an OIDC token", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
     vi.stubEnv("VERCEL_OIDC_TOKEN", "");
 
@@ -81,7 +80,7 @@ describe("Vercel build-time sandbox prewarm", () => {
   });
 
   it("rejects source snapshots without an OIDC token before contacting Vercel", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
     vi.stubEnv("VERCEL_OIDC_TOKEN", "");
     const appRoot = await createScenarioAppRoot({ withSandbox: false });
@@ -115,7 +114,7 @@ describe("Vercel build-time sandbox prewarm", () => {
   });
 
   it("preserves unrelated empty-template provider errors without an OIDC token", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
     vi.stubEnv("VERCEL_OIDC_TOKEN", "");
     const appRoot = await createScenarioAppRoot({ withSandbox: false });
@@ -150,7 +149,7 @@ describe("Vercel build-time sandbox prewarm", () => {
   });
 
   it("prewarms sandbox templates for a local Vercel build without a deployment id", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
     vi.stubEnv("VERCEL_OIDC_TOKEN", createVercelOidcToken("prj_local_build"));
 
@@ -171,7 +170,7 @@ describe("Vercel build-time sandbox prewarm", () => {
   });
 
   it("prewarms sandbox templates with per-agent skill seed files", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_test_build_prewarm");
 
     const appRoot = await createScenarioAppRoot({
@@ -195,7 +194,7 @@ describe("Vercel build-time sandbox prewarm", () => {
   });
 
   it("prepares just-bash templates on Vercel without an OIDC token", async () => {
-    stubVercelEnv();
+    vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
     vi.stubEnv("VERCEL_OIDC_TOKEN", "");
 
