@@ -302,7 +302,8 @@ export async function executeGitHubShell(
           argv,
           { footer: commentFooter(coAuthor), trailer: coAuthorTrailer(coAuthor) },
           {
-            read: (path) => readSandboxFileWithinLimit(sandbox, path),
+            read: (path, maxBytes) =>
+              readSandboxFileWithinLimit(sandbox, path, maxBytes, dependencies.abortSignal),
             async write(content, nearPath) {
               const filename = `eve-git-body-${crypto.randomUUID()}.md`;
               const path = nearPath

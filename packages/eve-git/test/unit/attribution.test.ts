@@ -639,6 +639,26 @@ test("refuses oversized body, REST --input, and GraphQL query files before proce
   }
 });
 
+test("enforces one shared 1 MiB byte budget across multiple files in a single command", async () => {
+  const chunk = "a".repeat(600 * 1024);
+  const sandbox = files({ "/workspace/repo/a.md": chunk, "/workspace/repo/b.md": chunk });
+  assert.match(
+    await refusal(
+      [
+        "gh",
+        "api",
+        "repos/o/r/pulls/1/reviews",
+        "-F",
+        "comments[][body]=@a.md",
+        "-F",
+        "comments[][body]=@b.md",
+      ],
+      sandbox,
+    ),
+    /exceeds the 1 MiB attribution size limit/u,
+  );
+});
+
 test("readSandboxFileWithinLimit cancels the stream immediately once maxBytes is exceeded", async () => {
   let pulls = 0;
   let cancelled = false;

@@ -26,7 +26,7 @@ export type BodyFileRead =
   | { readonly status: "too-large" };
 
 export interface BodyFiles {
-  read(path: string): PromiseLike<BodyFileRead>;
+  read(path: string, maxBytes?: number): PromiseLike<BodyFileRead>;
   write(content: string, nearPath?: string): PromiseLike<string>;
 }
 
@@ -36,8 +36,9 @@ export async function readSandboxFileWithinLimit(
   sandbox: Pick<SandboxSession, "readFile">,
   path: string,
   maxBytes = MAX_ATTRIBUTION_FILE_BYTES,
+  signal?: AbortSignal,
 ): Promise<BodyFileRead> {
-  const stream = await sandbox.readFile({ path });
+  const stream = await sandbox.readFile({ path, ...(signal && { signal }) });
   if (stream === null) return { status: "missing" };
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
@@ -217,11 +218,12 @@ export async function attributeCommand(
   const replace = (flag: Flag, value: string) => {
     result[flag.index] = flag.prefix === null ? value : `${flag.prefix}${flag.separator}${value}`;
   };
+  let remainingBytes = MAX_ATTRIBUTION_FILE_BYTES;
   const readFile = async (
     label: string,
     displayPath: string,
   ): Promise<{ readonly content: string } | { readonly refused: string }> => {
-    const read = await files.read(resolve(displayPath));
+    const read = await files.read(resolve(displayPath), remainingBytes);
     if (read.status === "missing") {
       return { refused: `${label} ${JSON.stringify(displayPath)} not found.` };
     }
@@ -230,6 +232,13 @@ export async function attributeCommand(
         refused: `${label} ${JSON.stringify(displayPath)} exceeds the 1 MiB attribution size limit.`,
       };
     }
+    const bytes = Buffer.byteLength(read.content, "utf8");
+    if (bytes > remainingBytes) {
+      return {
+        refused: `${label} ${JSON.stringify(displayPath)} exceeds the 1 MiB attribution size limit.`,
+      };
+    }
+    remainingBytes -= bytes;
     return { content: read.content };
   };
 
