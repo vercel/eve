@@ -14,6 +14,7 @@ import {
 } from "#context/keys.js";
 import { announce, placeAnchored } from "#definitions/messages.js";
 import type { CatalogChannel, CatalogSkill, Route, StepCatalog } from "#shared/step-catalog.js";
+import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import type { Announcement } from "#harness/announcements.js";
 import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
@@ -47,6 +48,7 @@ import {
   type HarnessContext,
   type HarnessDefinition,
   type HarnessInstructionsContext,
+  type HarnessModelPromptCache,
   type HarnessModelSnapshot,
   type HarnessObserverContext,
   type HarnessRequest,
@@ -325,23 +327,55 @@ export const forgetHarnessLive = (sessionId: string): void => {
   deleteLiveSessionKeys(liveModels, sessionId);
 };
 
+function promptCacheOf(
+  reference: RuntimeModelReference,
+  profile?: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
+): HarnessModelPromptCache | undefined {
+  const anthropic =
+    profile !== undefined
+      ? profile.anthropicCache !== undefined
+        ? { ttl: profile.anthropicCache.ttl }
+        : profile.gateway && profile.provider === "anthropic"
+          ? {}
+          : undefined
+      : reference.promptCache?.anthropic;
+  const gateway = profile?.gateway === true ? true : undefined;
+  const experimentalCacheAwareWaits =
+    reference.promptCache?.experimentalCacheAwareWaits === true ? true : undefined;
+  if (
+    anthropic === undefined &&
+    gateway === undefined &&
+    experimentalCacheAwareWaits === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(anthropic !== undefined && { anthropic }),
+    ...(gateway !== undefined && { gateway }),
+    ...(experimentalCacheAwareWaits !== undefined && { experimentalCacheAwareWaits }),
+  };
+}
+
 export const modelSnapshotOf = (
   reference: RuntimeModelReference | undefined,
   identity?: { readonly provider?: string },
-): HarnessModelSnapshot | undefined =>
-  reference === undefined
-    ? undefined
-    : {
-        ...(reference.contextWindowTokens !== undefined && {
-          contextWindowTokens: reference.contextWindowTokens,
-        }),
-        id: reference.id,
-        ...(reference.maxOutputTokens !== undefined && {
-          maxOutputTokens: reference.maxOutputTokens,
-        }),
-        ...(identity?.provider !== undefined && { provider: identity.provider }),
-        ...(reference.reasoning !== undefined && { reasoning: reference.reasoning }),
-      };
+  profile?: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
+): HarnessModelSnapshot | undefined => {
+  if (reference === undefined) return undefined;
+  const promptCache = promptCacheOf(reference, profile);
+  return {
+    ...(reference.contextWindowTokens !== undefined && {
+      contextWindowTokens: reference.contextWindowTokens,
+    }),
+    id: reference.id,
+    ...(reference.maxOutputTokens !== undefined && {
+      maxOutputTokens: reference.maxOutputTokens,
+    }),
+    ...(promptCache !== undefined && { promptCache }),
+    ...(identity?.provider !== undefined && { provider: identity.provider }),
+    ...(reference.reasoning !== undefined && { reasoning: reference.reasoning }),
+  };
+};
 
 const observerCtxFor = (run: InternalLayerRun): HarnessObserverContext =>
   harnessObserverContext(run.container, {
@@ -604,8 +638,12 @@ export function runRequestStage(
         layers,
         undefined,
         async ({ fn, label, validate }, _, below) => {
-          const result = await fn((ctx ??= makeCtx()), () => below());
-          return validate === undefined ? result : validate(result, label);
+          let lower: HarnessRequest | undefined;
+          const result = await fn((ctx ??= makeCtx()), async () => {
+            lower = await below();
+            return lower;
+          });
+          return result === lower || validate === undefined ? result : validate(result, label);
         },
         bottom,
       ),

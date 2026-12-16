@@ -20,7 +20,6 @@ import { registerStreamContractChecker } from "#protocol/session-events/checker.
 import { createEveAuthPorts } from "#runtime/auth-ports.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { eveLoggingTelemetrySink } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
-import { withPromptCacheAnnouncement } from "#runtime/agent/cache-aware-waits.js";
 
 const CORE_HOST_REALM = import.meta.url.endsWith(".ts") ? ":src" : "";
 const registration = eveGlobal(`eve.core-host-registered${CORE_HOST_REALM}`, () => ({
@@ -46,7 +45,6 @@ export function ensureEveCoreHostRegistered(): void {
       stageToolResultMedia,
     },
     ...createEveAuthPorts(),
-    onAttempt: withPromptCacheAnnouncement,
     telemetry: {
       ...eveLoggingTelemetrySink,
       packageUserAgent: () => {

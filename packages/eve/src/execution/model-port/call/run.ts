@@ -30,9 +30,10 @@ import {
   type CallRequestTransition,
   type HarnessStepDraft,
 } from "#definitions/harness/stack.js";
+import { announce } from "#definitions/messages.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 import { workingTaskIds } from "#execution/core/running-work.js";
-import { coreHost, type AttachmentStager, type CredentialedModel } from "#context/core-host.js";
+import type { AttachmentStager, CredentialedModel } from "#context/core-host.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
 import type { NextStageSnapshot } from "#execution/core/harness-next.js";
 import {
@@ -44,6 +45,7 @@ import type { ModelProfile } from "#execution/model-port/model-profile.js";
 
 import {
   applyLastToolCacheBreakpoint,
+  effectiveStepProviderOptions,
   modelIdentity,
   resolveBaseModelProfile,
 } from "#execution/model-port/prompt-cache.js";
@@ -81,6 +83,7 @@ import {
   createEagerInlineCalls,
   settledEagerCallsToInterrupted,
 } from "#execution/tool-port/eager-inline-calls.js";
+import type { Announcement } from "#harness/announcements.js";
 import { historyCallNames, toEntryStep, toEntryStream } from "#harness/execute-call.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
 import { interruptedAttemptNote } from "#harness/interrupted-attempt.js";
@@ -116,7 +119,12 @@ import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import { CompactionOverflowError } from "#shared/compaction-strategy.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
-import type { HarnessRequest, HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
+import type {
+  HarnessAnnouncementInput,
+  HarnessRequest,
+  HarnessTool,
+  InstructionBlock,
+} from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import { readEnv } from "#shared/node-runtime.js";
 import { toModelSchema } from "#tools/schema.js";
@@ -241,6 +249,14 @@ export function modelAttempts<TResult, TTarget = unknown>(
       }
     },
   };
+}
+
+function messageTextOf(content: ModelMessage["content"]): string | undefined {
+  return typeof content === "string"
+    ? content
+    : Array.isArray(content) && content.length === 1 && content[0]?.type === "text"
+      ? content[0].text
+      : undefined;
 }
 
 export async function materializeAttempt(
@@ -669,7 +685,7 @@ export async function runModelStep(
         get hasEmittedOutput() {
           return acceptedOutput || retryBlocked !== undefined;
         },
-        model: modelSnapshotOf(reference, modelIdentity(model))!,
+        model: modelSnapshotOf(reference, modelIdentity(model), profile)!,
         purpose: "turn" as const,
         request: baseRequest,
         rewriteHistory: (transform) => {
@@ -760,7 +776,11 @@ export async function runModelStep(
             runtime.hostPorts.modelCredentials,
             comp?.nativeFor,
           );
-          const activeSnapshot = modelSnapshotOf(active.reference, modelIdentity(active.model))!;
+          const activeSnapshot = modelSnapshotOf(
+            active.reference,
+            modelIdentity(active.model),
+            active.profile,
+          )!;
           let activeDraftTools = draftTools;
           let activeCatalog = catalog;
           let activeInitialInstructions = initialInstructions;
@@ -892,7 +912,11 @@ export async function runModelStep(
       result,
       snapshot: succeededSnapshot ?? {
         instructions: initialInstructions,
-        model: modelSnapshotOf(succeededModel.reference, modelIdentity(succeededModel.model)),
+        model: modelSnapshotOf(
+          succeededModel.reference,
+          modelIdentity(succeededModel.model),
+          succeededModel.profile,
+        ),
         tools: draftTools,
       },
     });
@@ -929,7 +953,7 @@ export async function runModelStep(
       resolvedTarget?.activeInitialInstructions ?? initialInstructions;
     const activeSnapshot =
       resolvedTarget?.activeSnapshot ??
-      modelSnapshotOf(active.reference, modelIdentity(active.model))!;
+      modelSnapshotOf(active.reference, modelIdentity(active.model), active.profile)!;
 
     const {
       catalog: compactedCatalog,
@@ -965,6 +989,10 @@ export async function runModelStep(
       | undefined;
     let effectiveReasoning = effectiveOverride.reasoning;
     let effectiveMaxOutputTokens = effectiveOverride.maxOutputTokens;
+    let pendingRequest: RequestMessages | undefined;
+    let requestShaped = false;
+    let shapedRequest: HarnessRequest | undefined;
+    const pendingAnnouncements: HarnessAnnouncementInput[] = [];
 
     if (shapeRequest) {
       const bottomTools: Record<string, HarnessTool> = {};
@@ -978,6 +1006,24 @@ export async function runModelStep(
               : tool;
         }
       }
+      const baseProviderOptions = effectiveStepProviderOptions(
+        active.profile,
+        effectiveProviderOptions,
+      );
+      const baseRequest: HarnessRequest = {
+        instructions: effectiveOverride.instructions,
+        messages: effectiveOverride.messages,
+        tools: bottomTools,
+        ...(effectiveOverride.reasoning !== undefined && {
+          reasoning: effectiveOverride.reasoning,
+        }),
+        ...(effectiveOverride.maxOutputTokens !== undefined && {
+          maxOutputTokens: effectiveOverride.maxOutputTokens,
+        }),
+        ...(baseProviderOptions !== undefined && {
+          providerOptions: baseProviderOptions,
+        }),
+      };
       const shaped = await runRequestStage(
         stack,
         () => ({
@@ -988,44 +1034,45 @@ export async function runModelStep(
             tools: activeDraftTools,
             view: getView().projection.view,
           }),
+          announce: (announcement) => {
+            pendingAnnouncements.push(announcement);
+          },
           attempt: attempt + 1,
           model: activeSnapshot,
           purpose: "turn",
           step: getPos().stepIndex,
         }),
-        async () => ({
-          instructions: effectiveOverride.instructions,
-          messages: effectiveOverride.messages,
-          tools: bottomTools,
-          ...(effectiveOverride.reasoning !== undefined && {
-            reasoning: effectiveOverride.reasoning,
-          }),
-          ...(effectiveOverride.maxOutputTokens !== undefined && {
-            maxOutputTokens: effectiveOverride.maxOutputTokens,
-          }),
-          ...(effectiveProviderOptions !== undefined && {
-            providerOptions: effectiveProviderOptions,
-          }),
-        }),
+        async () => baseRequest,
       );
-      instructions = modelInstructions({
-        instructions: shaped.instructions,
-        profile: active.profile,
-      });
-      const encoded = toAiSdkMessages(shaped.messages);
-      const nativeShaped = prepareNative(active.profile, encoded, shaped.providerOptions);
-      callMessages = await materializeAttempt(
-        nativeShaped.messages,
-        active.profile,
-        ctx,
-        runtime.hostPorts.attachments,
-      );
-      effectiveTools = narrowRequestTools(preparedTools, shaped.tools);
-      effectiveProviderOptions = nativeShaped.providerOptions as
-        | Record<string, JsonObject>
-        | undefined;
-      effectiveReasoning = shaped.reasoning;
-      effectiveMaxOutputTokens = shaped.maxOutputTokens;
+      shapedRequest = shaped;
+      if (shaped === baseRequest) {
+        callMessages = await materializeAttempt(
+          preparedMessages,
+          active.profile,
+          ctx,
+          runtime.hostPorts.attachments,
+        );
+      } else {
+        requestShaped = true;
+        instructions = modelInstructions({
+          instructions: shaped.instructions,
+          profile: active.profile,
+        });
+        const encoded = toAiSdkMessages(shaped.messages);
+        const nativeShaped = prepareNative(active.profile, encoded, shaped.providerOptions);
+        callMessages = await materializeAttempt(
+          nativeShaped.messages,
+          active.profile,
+          ctx,
+          runtime.hostPorts.attachments,
+        );
+        effectiveTools = narrowRequestTools(preparedTools, shaped.tools);
+        effectiveProviderOptions = nativeShaped.providerOptions as
+          | Record<string, JsonObject>
+          | undefined;
+        effectiveReasoning = shaped.reasoning;
+        effectiveMaxOutputTokens = shaped.maxOutputTokens;
+      }
     } else {
       callMessages = await materializeAttempt(
         preparedMessages,
@@ -1056,14 +1103,60 @@ export async function runModelStep(
         removed,
       );
     }
-    const adjusted = coreHost().onAttempt?.(
-      callMessages,
-      turnMessages,
-      request,
-      active,
-      effectiveProviderOptions,
-    );
-    if (adjusted) callMessages = adjusted[0];
+    if (pendingAnnouncements.length > 0 && shapedRequest !== undefined) {
+      const resolvedProviderOptions = effectiveStepProviderOptions(
+        active.profile,
+        effectiveProviderOptions,
+      );
+      let finalRequest: HarnessRequest;
+      if (resolvedProviderOptions === shapedRequest.providerOptions) {
+        finalRequest = shapedRequest;
+      } else if (resolvedProviderOptions === undefined) {
+        const rest = { ...shapedRequest };
+        delete (rest as { providerOptions?: unknown }).providerOptions;
+        finalRequest = rest;
+      } else {
+        finalRequest = { ...shapedRequest, providerOptions: resolvedProviderOptions };
+      }
+      const attemptAnnouncements: Record<string, Announcement> = {};
+      for (const entry of pendingAnnouncements) {
+        const resolvedAnnouncement = typeof entry === "function" ? entry(finalRequest) : entry;
+        if (resolvedAnnouncement === undefined) continue;
+        const { key, metadata, ...rest } = resolvedAnnouncement;
+        attemptAnnouncements[key] = {
+          ...rest,
+          ...(metadata !== undefined && { metadata: { ...metadata } }),
+        };
+      }
+      if (Object.keys(attemptAnnouncements).length > 0) {
+        const next = announce(
+          { historyState: request.historyState, record: request.history },
+          new Set(turnMessages),
+          attemptAnnouncements,
+        );
+        if (next.record !== request.history) {
+          const existing = new Set(request.history);
+          const added = next.record.filter((m) => !existing.has(m));
+          if (added.length > 0) {
+            const out = [...callMessages];
+            const first = turnMessages[0];
+            const firstText = first === undefined ? undefined : messageTextOf(first.content);
+            const index =
+              first === undefined
+                ? out.length
+                : out.findLastIndex(
+                    (m) =>
+                      m.role === first.role &&
+                      (m.content === first.content ||
+                        (firstText !== undefined && messageTextOf(m.content) === firstText)),
+                  );
+            out.splice(index === -1 ? out.length : index, 0, ...added);
+            callMessages = out;
+          }
+          pendingRequest = { ...request, history: next.record, historyState: next.historyState };
+        }
+      }
+    }
     if (shapeRequest) {
       if (active.profile.anthropicCache) {
         effectiveTools = applyLastToolCacheBreakpoint(
@@ -1071,14 +1164,16 @@ export async function runModelStep(
           active.profile.anthropicCache,
         );
       }
-      requestEnvelopeTokens = envelopeOf(
-        await estimateRequestEnvelope({
-          history: projectedMessages,
-          instructions,
-          messages: callMessages,
-          tools: effectiveTools,
-        }),
-      );
+      if (requestShaped || pendingRequest !== undefined) {
+        requestEnvelopeTokens = envelopeOf(
+          await estimateRequestEnvelope({
+            history: projectedMessages,
+            instructions,
+            messages: callMessages,
+            tools: effectiveTools,
+          }),
+        );
+      }
     }
 
     const runtimeContext =
@@ -1317,7 +1412,7 @@ export async function runModelStep(
           stepResult,
         });
         succeededModel = active;
-        if (adjusted) request = adjusted[1];
+        if (pendingRequest !== undefined) request = pendingRequest;
         succeededCatalog = attemptCatalog;
         succeededSnapshot = {
           instructions: activeInitialInstructions,

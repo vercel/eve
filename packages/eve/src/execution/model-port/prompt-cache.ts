@@ -3,6 +3,7 @@ import type { LanguageModel, ModelMessage, SystemModelMessage, ToolSet } from "a
 import type { ModelProfile, NativeCompactionProfile } from "#execution/model-port/model-profile.js";
 import type { AgentPromptCacheDefinition } from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
+import type { JsonObject } from "#shared/json.js";
 
 const PRE_GEMINI_3_MODEL =
   /(^|\/)gemini-(?:[12](?:[.-]|$)|pro(?:-vision)?$|robotics-er-1\.5(?:[.-]|$))/i;
@@ -101,6 +102,19 @@ export function omitGatewayAutoCaching(
   }
   const { caching, ...rest } = gateway;
   return { ...providerOptions, gateway: caching === "auto" ? rest : gateway };
+}
+
+export function effectiveStepProviderOptions(
+  profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
+  providerOptions: Readonly<Record<string, unknown>> | undefined,
+): Record<string, JsonObject> | undefined {
+  return (
+    profile.gateway
+      ? profile.anthropicCache === undefined
+        ? mergeGatewayAutoCaching(providerOptions, profile.provider)
+        : providerOptions && omitGatewayAutoCaching(providerOptions)
+      : providerOptions
+  ) as Record<string, JsonObject> | undefined;
 }
 
 const OPENAI_CACHE_OPTION_KEYS: ReadonlySet<string> = new Set([
