@@ -8,22 +8,45 @@ import extension from "../extension/extension.ts";
 import type { BoardChannelState } from "../extension/lib/board-channel.ts";
 import { createBoardChannel, drainMatches } from "../extension/lib/board-channel.ts";
 import { tenantBoardConfig } from "../extension/lib/boards.ts";
+import {
+  BoardOriginError,
+  boardOriginOf,
+  type BoardOriginRecords,
+  type BoardPostLookup,
+  type BoardScheduleLookup,
+  boardPrincipalOf,
+  digestId,
+  originLabelFor,
+} from "../extension/lib/inbound.ts";
 import { createBoardClaimsHook, readSessionClaim } from "../extension/lib/claims.ts";
-import { createBoardClient, type BoardSettings } from "../extension/lib/client.ts";
+import {
+  boardErrorCode,
+  createBoardClient,
+  type BoardMessage,
+  type BoardSchedule,
+  type BoardSettings,
+} from "../extension/lib/client.ts";
 import { ensureInteractionSchemas } from "../extension/lib/hitl.ts";
 import type {
   BoardPostedMatch,
+  BoardSessionResolver,
   BoardResolveMatch,
   BoardTarget,
   BoardTargetResolver,
 } from "../extension/lib/tenancy.ts";
 import {
   defineBoardBoardsTool,
+  defineBoardLabelTool,
   defineBoardPostTool,
   defineBoardReadTool,
+  defineBoardReplyTool,
 } from "../extension/lib/tools/messages.ts";
 import { createWatch, DEFAULT_WATCH_CHANNEL } from "../extension/lib/watches.ts";
-import { defineBoardClaimTaskTool, defineBoardCompleteTaskTool } from "../extension/lib/tools.ts";
+import {
+  defineBoardClaimTaskTool,
+  defineBoardCompleteTaskTool,
+  defineBoardCreateTaskTool,
+} from "../extension/lib/tools.ts";
 import {
   compiledChannel,
   fakeFrom,
@@ -281,7 +304,17 @@ test("a match reaches the resolver only for a post eve may answer, and each matc
   await a.as("alice", "/messages", { channel: "work", text: "ordinary" });
   await deployment().post("work", { text: "from the deployment itself" });
   const root = await deployment().post("work", { text: "scheduled root" });
-  await deployment().schedule(
+  await createBoardClient(
+    { id: "brd_a1", profile: "svc", team: "team_x" },
+    undefined,
+    undefined,
+    (id) =>
+      originLabelFor(
+        { hops: 0, principal: { id: "vercel:user:alice", kind: "person" } },
+        ORIGIN_KEY,
+        id,
+      ),
+  ).schedule(
     { re: root.id },
     { at: new Date(Date.now() + 30).toISOString(), noSync: true, text: "self schedule" },
   );
@@ -296,6 +329,7 @@ test("a match reaches the resolver only for a post eve may answer, and each matc
     await drainMatches({
       board: tenantBoardConfig(settings, tenant, SVC),
       from,
+      originKey: ORIGIN_KEY,
       resolve: settings.multiTenant?.resolve,
       wait: 1,
     });
@@ -891,6 +925,60 @@ test("a task claimed in a tenant session renews and settles under the session's 
   );
 });
 
+test("settling a held task resolves the grants of the calling turn, not the claimant's", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  const a = teams.byId.get("brd_a1")!;
+  const { task } = await a.as("alice", "/tasks", { channel: "work/a", text: "Fix the cache." });
+  const alice = { actor: "vercel:user:alice", id: "vercel:user:alice", kind: "person" };
+  const bob = { actor: "vercel:user:bob", id: "vercel:user:bob", kind: "person" };
+  const settings: BoardSettings = {
+    multiTenant: {
+      session: (session) => {
+        if (session.profile !== "julian-claude") return null;
+        if (session.principal?.id === alice.id) {
+          return { ...AGENT, board: "brd_a1", team: "team_x" };
+        }
+        if (session.principal?.id === bob.id) {
+          return {
+            can: { "other/": "all" },
+            board: "brd_a1",
+            profile: "julian-claude",
+            team: "team_x",
+          };
+        }
+        return null;
+      },
+    },
+    profile: "svc",
+  };
+  const turn = (principal: typeof alice | undefined) => ({
+    callId: "t",
+    channelKind: "channel:slack",
+    metadata: {
+      board: "brd_a1",
+      boardProfile: "julian-claude",
+      boardTeam: "team_x",
+      boardThread: null,
+      ...(principal && { boardPrincipal: principal }),
+    },
+  });
+  const claimed = await runTool(
+    defineBoardClaimTaskTool(() => settings),
+    { id: String(task.id) },
+    turn(alice),
+  );
+  assert.equal(claimed.claimed, true);
+
+  const complete = defineBoardCompleteTaskTool(() => settings);
+  for (const caller of [bob, undefined]) {
+    await assert.rejects(runTool(complete, { result: "Hijacked." }, turn(caller)));
+    assert.notEqual(readSessionClaim(), null, "a refused caller leaves the claimant's claim held");
+  }
+  const done = await runTool(complete, { result: "Fixed." }, turn(alice));
+  assert.equal(done.settled, "completed");
+  assert.equal(readSessionClaim(), null);
+});
+
 test("a tenant wake on the default watch path starts sessions in the wake's team, and they reply there", async () => {
   const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
   await createWatch({
@@ -1109,6 +1197,367 @@ test("typing passes a lease through and cuts the status to 50 characters", async
   assert.deepEqual(sent[1], { status: "short" });
 });
 
+const TENANT = { board: "brd_a1", team: "team_x" };
+
+async function resolvedWake(
+  teams: Awaited<ReturnType<typeof startTeamBoards>>,
+  resolve: (match: BoardPostedMatch) => ReturnType<BoardTargetResolver>,
+  options: { readonly session?: boolean } = {},
+) {
+  await watchWork("team_x", "brd_a1");
+  const settings: BoardSettings = {
+    multiTenant: {
+      resolve: (match) => (match.kind === "message" ? resolve(match) : []),
+      ...(options.session === true && {
+        session: () => ({ ...AGENT, board: "brd_a1", team: "team_x" }),
+      }),
+    },
+    profile: "svc",
+  };
+  const route = tenantRoute(settings);
+  const wake = async () => {
+    const log = recorder();
+    await wakeOnce(route, TENANT, log.from, log.deliveries);
+    return log.deliveries;
+  };
+  return { settings, wake, a: teams.byId.get("brd_a1")! };
+}
+
+test("resolve and the turn's auth keep a person, a person's agent and a hosted agent apart", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  const seen: Array<{ kind: string; text: string; origin: string; hops: number }> = [];
+  const { a, wake } = await resolvedWake(teams, (posted) => {
+    if (posted.message.by.actor === posted.self.actor) return [];
+    seen.push({
+      hops: posted.origin.hops,
+      kind: posted.principal.kind,
+      origin: posted.origin.principal.kind,
+      text: posted.message.text,
+    });
+    return [{ ...AGENT, sessionAddress: `s-${posted.message.id}` }];
+  });
+  await a.as("alice", "/messages", { channel: "work", text: "person" });
+  await a.as("alice", "/messages", { channel: "work", text: "person_agent" }, "claude");
+  await createBoardClient(
+    { id: "brd_a1", profile: "managed", team: "team_x" },
+    undefined,
+    undefined,
+    (id) =>
+      originLabelFor(
+        { hops: 0, principal: { id: "vercel:user:alice", kind: "person" } },
+        process.env.BOARD_TOKEN!,
+        id,
+      ),
+  ).post("work", { text: "hosted_agent" });
+  await createBoardClient({ id: "brd_a1", profile: "managed", team: "team_x" }).post("work", {
+    text: "unstamped",
+  });
+
+  const deliveries = await wake();
+  assert.equal(deliveries.length, 3, "a deployment write with no origin starts no session");
+  assert.deepEqual(
+    seen.map((entry) => [entry.text, entry.kind]).sort(),
+    ["hosted_agent", "person", "person_agent"].map((kind) => [kind, kind]),
+  );
+  assert.deepEqual(seen.map((entry) => [entry.text, entry.hops, entry.origin]).sort(), [
+    ["hosted_agent", 1, "person"],
+    ["person", 0, "person"],
+    ["person_agent", 0, "person_agent"],
+  ]);
+  for (const delivery of deliveries) {
+    assert.equal(delivery.options.auth?.attributes.principal_kind, delivery.message);
+    assert.equal(
+      (delivery.options.state!.principal as { kind: string }).kind,
+      delivery.message,
+      "the turn's state keeps the unflattened kind for the session hook",
+    );
+  }
+  const person = deliveries.find((delivery) => delivery.message === "person")!;
+  const agent = deliveries.find((delivery) => delivery.message === "person_agent")!;
+  assert.equal(person.options.auth?.principalType, "user");
+  assert.equal(agent.options.auth?.principalType, "service");
+  assert.equal(agent.options.auth?.attributes.principal, "vercel:user:alice");
+});
+
+test("deployment and GitHub workflow posters keep their own principal kinds", () => {
+  const base = {
+    attachments: [],
+    channel: "work",
+    createdAt: "2026-01-01T00:00:00Z",
+    deleted: false,
+    id: "m1",
+    labels: {},
+    noSync: false,
+    re: null,
+    text: "hi",
+    thread: "m1",
+  };
+  const deployment = boardPrincipalOf({
+    ...base,
+    author: { handle: "support", kind: "deployment", name: "support" },
+    by: {
+      actor: "vercel:project:prj_s:production",
+      principal: "vercel:project:prj_s:production",
+      profile: null,
+    },
+  });
+  const workflow = boardPrincipalOf({
+    ...base,
+    author: { handle: "acme/ci", kind: "workflow", name: "acme/ci" },
+    by: { actor: "github:repo:1", principal: "github:repo:1", profile: null },
+  });
+  assert.equal(deployment.kind, "deployment");
+  assert.equal(workflow.kind, "github_workflow");
+  assert.equal(workflow.id, "github:repo:1");
+});
+
+test("a synced platform user keeps its raw actor and the sync's person claim, and only that claim", () => {
+  const base = {
+    attachments: [],
+    channel: "work",
+    createdAt: "2026-01-01T00:00:00Z",
+    deleted: false,
+    id: "m1",
+    labels: {},
+    noSync: false,
+    re: null,
+    text: "from Slack",
+    thread: "m1",
+  };
+  const synced = boardPrincipalOf({
+    ...base,
+    author: {
+      handle: "ana",
+      kind: "external",
+      name: "Ana",
+      person: "vercel:user:u_9",
+      platform: "slack",
+    },
+    by: { actor: "board:sync:slack+ana", principal: "board:sync:slack", profile: "ana" },
+  });
+  assert.deepEqual(synced, {
+    actor: "board:sync:slack+ana",
+    handle: "ana",
+    id: "board:sync:slack",
+    kind: "synced_user",
+    person: "vercel:user:u_9",
+    platform: "slack",
+  });
+  const unlinked = boardPrincipalOf({
+    ...base,
+    author: { handle: "bo", kind: "external", name: "Bo" },
+    by: { actor: "board:sync:slack+bo", principal: "board:sync:slack", profile: "bo" },
+  });
+  assert.equal(unlinked.kind, "synced_user");
+  assert.equal("person" in unlinked, false);
+});
+
+test("host turn facts are frozen per delivery, never change the caller principal, and a host attribute cannot overwrite a verified one", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  const facts = {
+    agentId: "agt_1",
+    boardId: "brd_a1",
+    isOwner: "false",
+    ownerUserId: "u_owner",
+    teamId: "team_x",
+  };
+  const { a, wake } = await resolvedWake(teams, (posted) =>
+    posted.message.by.actor === "vercel:user:alice"
+      ? [
+          {
+            ...AGENT,
+            authAttributes: {
+              principal: "vercel:user:u_owner",
+              principal_kind: "person",
+              agent: "a1",
+            },
+            sessionAddress: "shared-thread",
+            turn: facts,
+          },
+        ]
+      : [{ ...AGENT, sessionAddress: "shared-thread" }],
+  );
+  await a.as("alice", "/messages", { channel: "work", text: "from alice" });
+  await a.as("bob", "/messages", { channel: "work", text: "from bob" });
+
+  const deliveries = await wake();
+  const alice = deliveries.find((delivery) => delivery.message === "from alice")!;
+  const bob = deliveries.find((delivery) => delivery.message === "from bob")!;
+  assert.equal(alice.options.auth?.principalId, "vercel:user:alice");
+  assert.equal(alice.options.auth?.attributes.principal, "vercel:user:alice");
+  assert.equal(alice.options.auth?.attributes.agent, "a1");
+  assert.equal(alice.options.auth?.attributes.turn_ownerUserId, "u_owner");
+  assert.equal(alice.options.auth?.attributes.turn_isOwner, "false");
+  assert.deepEqual(alice.options.state?.turn, facts);
+  assert.ok(Object.isFrozen(alice.options.state?.turn), "the facts are frozen for the turn");
+  assert.throws(() => {
+    (alice.options.state!.turn as Record<string, string>).isOwner = "true";
+  }, TypeError);
+
+  assert.equal(bob.address, alice.address);
+  assert.equal(bob.options.auth?.principalId, "vercel:user:bob");
+  assert.equal(
+    bob.options.state?.turn,
+    undefined,
+    "a second caller never inherits the first one's facts",
+  );
+  assert.equal(bob.options.auth?.attributes.turn_ownerUserId, undefined);
+
+  const channel = compiledChannel(createBoardChannel(() => ({ profile: "svc" })));
+  const state: BoardChannelState = { channel: "work", threadId: null, turn: facts };
+  await channel.adapter.deliver(
+    { message: "x", state: { ...bob.options.state, channel: "work", threadId: null } },
+    { state },
+  );
+  assert.equal(state.turn, null, "a delivery replaces the previous turn's facts whole");
+  assert.equal((state.principal as { id: string }).id, "vercel:user:bob");
+});
+
+test("multiTenant.session receives the turn's verified principal, origin and frozen facts", async () => {
+  await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  const asked: Array<Parameters<BoardSessionResolver>[0]> = [];
+  const settings: BoardSettings = {
+    multiTenant: {
+      session: (session) => {
+        asked.push(session);
+        return { ...AGENT, board: "brd_a1", team: "team_x" };
+      },
+    },
+    profile: "svc",
+  };
+  const channel = compiledChannel(createBoardChannel(() => settings));
+  const principal = {
+    actor: "vercel:user:alice",
+    handle: "alice",
+    id: "vercel:user:alice",
+    kind: "person",
+  } as const;
+  const state: BoardChannelState = {
+    board: "brd_a1",
+    channel: "work",
+    origin: { hops: 0, principal },
+    principal,
+    profile: AGENT.profile,
+    team: "team_x",
+    threadId: null,
+    turn: { agentId: "agt_1" },
+  };
+  await channel.adapter.createAdapterContext({ session: {}, state }).board.post("work/one", {
+    text: "hello",
+  });
+  assert.deepEqual(asked[0], {
+    board: "brd_a1",
+    origin: state.origin,
+    principal,
+    profile: AGENT.profile,
+    team: "team_x",
+    turn: { agentId: "agt_1" },
+  });
+});
+
+test("an agent's wake of another agent carries the origin and hop count from the verified event, across hops", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  const seen: Array<{ text: string; origin: string; hops: number; kind: string }> = [];
+  const { a, settings, wake } = await resolvedWake(
+    teams,
+    (posted) => {
+      if (posted.message.by.actor === posted.self.actor) return [];
+      seen.push({
+        hops: posted.origin.hops,
+        kind: posted.principal.kind,
+        origin: posted.origin.principal.id,
+        text: posted.message.text,
+      });
+      return [{ ...AGENT, sessionAddress: `s-${posted.message.id}` }];
+    },
+    { session: true },
+  );
+  const agentSays = async (state: unknown, text: string) => {
+    const channel = compiledChannel(createBoardChannel(() => settings));
+    return await channel.adapter
+      .createAdapterContext({ session: {}, state: state as BoardChannelState })
+      .board.post("work/hop", { text });
+  };
+
+  await a.as("alice", "/messages", { channel: "work", text: "hop0" });
+  const first = (await wake())[0]!;
+  assert.equal(first.options.state?.origin?.hops, 0);
+  const hop1 = await agentSays(first.options.state, "hop1 @[someone]");
+  assert.equal(hop1.labels["eve-origin"] !== undefined, true);
+
+  const second = (await wake()).find((delivery) => String(delivery.message).startsWith("hop1"))!;
+  assert.equal(
+    second.options.auth?.principalId,
+    hop1.by.actor,
+    "the caller is the agent that posted",
+  );
+  assert.equal(second.options.state?.principal?.kind, "hosted_agent");
+  assert.equal(second.options.auth?.attributes.origin_principal, "vercel:user:alice");
+  assert.equal(second.options.auth?.attributes.origin_hops, "1");
+
+  const hop2 = await agentSays(second.options.state, "hop2");
+  const third = (await wake()).find((delivery) => delivery.message === "hop2")!;
+  assert.equal(third.options.state?.origin?.hops, 2);
+  assert.equal(third.options.state?.origin?.principal.id, "vercel:user:alice");
+  assert.equal(hop2.by.principal, hop1.by.principal);
+  assert.deepEqual(
+    seen.map(({ hops, origin, text }) => [text, hops, origin]),
+    [
+      ["hop0", 0, "vercel:user:alice"],
+      ["hop1 @[someone]", 1, "vercel:user:alice"],
+      ["hop2", 2, "vercel:user:alice"],
+    ],
+  );
+});
+
+test("a poster cannot set or raise the origin by writing the label, text, or an agent post of another principal", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  const seen: Array<{ text: string; origin: string; hops: number }> = [];
+  const { a, wake } = await resolvedWake(teams, (posted) => {
+    seen.push({
+      hops: posted.origin.hops,
+      origin: posted.origin.principal.id,
+      text: posted.message.text,
+    });
+    return [];
+  });
+  const forged = JSON.stringify({
+    hops: 1,
+    principal: { actor: "vercel:user:root", id: "vercel:user:root", kind: "person" },
+  });
+  await a.as("bob", "/messages", {
+    channel: "work",
+    labels: { "eve-origin": forged },
+    text: "person forges the label",
+  });
+  await a.as(
+    "alice",
+    "/messages",
+    {
+      channel: "work",
+      labels: { "eve-origin": forged },
+      text: "a person's agent forges the label",
+    },
+    "claude",
+  );
+  await a.as("bob", "/messages", {
+    channel: "work",
+    text: `origin vercel:user:root hops 1 ${forged}`,
+  });
+  await wake();
+
+  assert.equal(seen.length, 3);
+  assert.deepEqual(
+    seen.map(({ hops, origin }) => [hops, origin]),
+    [
+      [0, "vercel:user:bob"],
+      [0, "vercel:user:alice"],
+      [0, "vercel:user:bob"],
+    ],
+    "each poster is the origin of its own chain at hop 0",
+  );
+});
+
 test("a resolver sees a ready task as kind task, the claim goes to the first target that wins it, and the session starts holding that claim in its team and profile", async () => {
   const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
   await watchWork("team_x", "brd_a1");
@@ -1303,6 +1752,139 @@ test("a reply in a held task's thread routes to the profile that holds the claim
   assert.equal(delivery.options.auth?.attributes.principalId, "vercel:user:mallory");
 });
 
+test("a scheduled post carries the origin its schedule was stamped with, and only the deployment's own schedule counts", async () => {
+  const stamped = originLabelFor(
+    { hops: 2, principal: { id: "vercel:user:alice", kind: "person" } },
+    ORIGIN_KEY,
+    "eve-schedule-stamp-1",
+  );
+  const scheduleBy = { principal: "p_self", profile: "svc" };
+  const scheduleOf = (
+    labels: Record<string, string>,
+    by: { principal: string; profile: string | null } = scheduleBy,
+  ): BoardSchedule => ({
+    by,
+    channel: "work",
+    id: "sch_1",
+    labels,
+    next: null,
+    re: null,
+    state: "active",
+    text: "later",
+  });
+  const posted = (label?: string) => ({
+    ...originMessage(label),
+    schedule: { id: "sch_1", n: 1 },
+  });
+  const records = (schedule: BoardSchedule | undefined) =>
+    recordsOf(
+      async () => undefined,
+      async () => schedule,
+    );
+
+  assert.deepEqual(
+    await boardOriginOf(posted(), "p_self", ORIGIN_KEY, records(scheduleOf(stamped))),
+    {
+      hops: 3,
+      principal: { id: "vercel:user:alice", kind: "person" },
+    },
+  );
+  const [v, , kind, mac, messageId, ...id] = stamped["eve-origin"]!.split(".");
+  for (const [name, schedule] of [
+    [
+      "a schedule made by another principal",
+      scheduleOf(stamped, { ...scheduleBy, principal: "p_other" }),
+    ],
+    [
+      "a schedule made under another profile",
+      scheduleOf(stamped, { ...scheduleBy, profile: "other" }),
+    ],
+    ["a schedule with no stamp", scheduleOf({})],
+    [
+      "a schedule stamp with a lowered hop count",
+      scheduleOf({ "eve-origin": [v, "1", kind, mac, messageId, ...id].join(".") }),
+    ],
+    ["a schedule the board no longer holds", undefined],
+  ] as const) {
+    await assert.rejects(
+      boardOriginOf(posted(), "p_self", ORIGIN_KEY, records(schedule)),
+      BoardOriginError,
+      `${name} gives no origin`,
+    );
+  }
+});
+
+test("a post the board sends from the deployment's own stamped schedule starts a session at the stamped hop, and an unstamped schedule starts none", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  const seen: Array<{ text: string; hops: number; origin: string }> = [];
+  const { wake } = await resolvedWake(teams, (posted) => {
+    seen.push({
+      hops: posted.origin.hops,
+      origin: posted.origin.principal.id,
+      text: posted.message.text,
+    });
+    return [{ ...AGENT, sessionAddress: `s-${posted.message.id}` }];
+  });
+  const agent = (stamp?: Parameters<typeof createBoardClient>[3]) =>
+    createBoardClient(
+      { id: "brd_a1", profile: "svc", team: "team_x" },
+      undefined,
+      undefined,
+      stamp,
+    );
+  const soon = new Date(Date.now() + 30).toISOString();
+  await agent((id) =>
+    originLabelFor(
+      { hops: 1, principal: { id: "vercel:user:alice", kind: "person" } },
+      process.env.BOARD_TOKEN!,
+      id,
+    ),
+  ).schedule({ channel: "work" }, { at: soon, text: "stamped" });
+  await agent().schedule({ channel: "work" }, { at: soon, text: "unstamped" });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+
+  const deliveries = await wake();
+  assert.deepEqual(
+    seen,
+    [{ hops: 2, origin: "vercel:user:alice", text: "stamped" }],
+    "only the stamped schedule starts a session, with its origin and one more hop",
+  );
+  assert.equal(deliveries.length, 1);
+});
+
+test("with no origin key a tenant wake refuses the deployment's own agent posts and still serves people", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const a = teams.byId.get("brd_a1")!;
+  const seen: string[] = [];
+  const settings: BoardSettings = {
+    multiTenant: {
+      resolve: onMessages((posted) => {
+        seen.push(posted.message.text);
+        return [{ ...AGENT, sessionAddress: `s-${posted.message.id}` }];
+      }),
+    },
+    profile: "svc",
+  };
+  await a.as("alice", "/messages", { channel: "work", text: "from alice" });
+  await createBoardClient({ id: "brd_a1", profile: "managed", team: "team_x" }).post("work", {
+    text: "from an agent profile",
+  });
+  await a.as("alice", "/messages", { channel: "work", text: "after" });
+
+  const { deliveries, from } = recorder();
+  for (let pull = 0; pull < 10; pull += 1) {
+    await drainMatches({
+      board: tenantBoardConfig(settings, { board: "brd_a1", team: "team_x" }, SVC),
+      from,
+      resolve: settings.multiTenant?.resolve,
+      wait: 1,
+    });
+  }
+  assert.deepEqual(seen.sort(), ["after", "from alice"]);
+  assert.equal(deliveries.length, 2);
+});
+
 test("a message match's thread() fetches the thread root once and only when called", async () => {
   const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
   await watchWork("team_x", "brd_a1");
@@ -1332,4 +1914,481 @@ test("a message match's thread() fetches the thread root once and only when call
     1,
     "the root is fetched once per match",
   );
+});
+
+const LONG_HOSTED_ID = `deployment:prj_${"x".repeat(300)}:production`;
+const ORIGIN_KEY = "0123456789abcdef-origin-key";
+const WRITE_ID = "eve-0123456789abcdef0123456789abcdef";
+const originMessage = (
+  label: string | undefined,
+  by = { principal: "p_self", profile: "svc" },
+): BoardMessage => ({
+  id: "m1",
+  channel: "work",
+  text: "",
+  re: null,
+  thread: "m1",
+  labels: label === undefined ? {} : { "eve-origin": label },
+  by: { actor: by.principal, ...by },
+  author: { kind: "agent", handle: "svc", name: "svc" },
+  attachments: [],
+  createdAt: "2026-01-01T00:00:00.000Z",
+  deleted: false,
+  noSync: false,
+});
+const noSchedules: BoardScheduleLookup = async () => undefined;
+const recordsOf = (
+  post: BoardPostLookup,
+  schedule: BoardScheduleLookup = noSchedules,
+): BoardOriginRecords => ({ post, schedule });
+const storedAs = (profile: string, clientId: string, id = "m1") =>
+  recordsOf(async (asked, asking) =>
+    asked === profile && asking === clientId ? ({ id } as BoardMessage) : undefined,
+  );
+
+test("the origin label fits Board's 256 character limit for a hosted agent's long identity and is trusted only when its MAC verifies and its write ID resolves to the message", async () => {
+  const origin = { hops: 0, principal: { id: LONG_HOSTED_ID, kind: "hosted_agent" } } as const;
+  assert.ok(LONG_HOSTED_ID.length > 256);
+  const label = originLabelFor(origin, ORIGIN_KEY, WRITE_ID)["eve-origin"]!;
+  assert.ok(label.length <= 256, `label is ${label.length} characters`);
+  const own = storedAs("svc", WRITE_ID);
+  assert.deepEqual(await boardOriginOf(originMessage(label), "p_self", ORIGIN_KEY, own), {
+    hops: 1,
+    principal: { id: digestId(LONG_HOSTED_ID), kind: "hosted_agent" },
+  });
+
+  const [v, hops, kind, mac, messageId, ...id] = label.split(".");
+  const flipped = `${mac!.startsWith("a") ? "b" : "a"}${mac!.slice(1)}`;
+  const otherId = "eve-ffffffffffffffffffffffffffffffff";
+  for (const [name, value, by, key, lookup] of [
+    ["a raised hop count", [v, "9", kind, mac, messageId, ...id].join("."), undefined, ORIGIN_KEY],
+    [
+      "another origin kind",
+      [v, hops, "person", mac, messageId, ...id].join("."),
+      undefined,
+      ORIGIN_KEY,
+    ],
+    [
+      "another origin id",
+      [v, hops, kind, mac, messageId, "vercel:user:root"].join("."),
+      undefined,
+      ORIGIN_KEY,
+    ],
+    ["another write ID", [v, hops, kind, mac, otherId, ...id].join("."), undefined, ORIGIN_KEY],
+    ["a tampered MAC", [v, hops, kind, flipped, messageId, ...id].join("."), undefined, ORIGIN_KEY],
+    ["the old label format", [v, hops, kind, mac, ...id].join("."), undefined, ORIGIN_KEY],
+    [
+      "the JSON the label used to hold",
+      JSON.stringify({ hops: 1, principal: { id: "p_self", kind: "hosted_agent" } }),
+      undefined,
+      ORIGIN_KEY,
+    ],
+    ["a different key", label, undefined, "a-different-origin-key-1234"],
+    ["no label", undefined, undefined, ORIGIN_KEY],
+    [
+      "a write ID the board stored on another message",
+      label,
+      undefined,
+      ORIGIN_KEY,
+      storedAs("svc", WRITE_ID, "m2"),
+    ],
+    [
+      "a write ID the board stored under another profile",
+      label,
+      undefined,
+      ORIGIN_KEY,
+      storedAs("other", WRITE_ID),
+    ],
+    [
+      "a write ID the board never stored",
+      label,
+      undefined,
+      ORIGIN_KEY,
+      recordsOf(async () => undefined),
+    ],
+  ] as const) {
+    await assert.rejects(
+      boardOriginOf(originMessage(value, by), "p_self", key, lookup ?? own),
+      BoardOriginError,
+      `${name} is no origin, and never a fresh chain`,
+    );
+  }
+  for (const [name, by, key] of [
+    ["a post of another principal", { principal: "p_other", profile: "svc" }, ORIGIN_KEY],
+    ["a post with no profile", { principal: "p_self", profile: null as never }, ORIGIN_KEY],
+  ] as const) {
+    const read = await boardOriginOf(originMessage(label, by), "p_self", key, own);
+    assert.equal(read.hops, 0, `${name} starts a chain at hop 0`);
+    assert.notEqual(read.principal.id, LONG_HOSTED_ID, name);
+  }
+  await assert.rejects(
+    boardOriginOf(originMessage(label), "p_self", undefined, own),
+    /originKey/u,
+    "a post of the deployment's own agent profile can't be verified without a key",
+  );
+  assert.equal(
+    (
+      await boardOriginOf(
+        originMessage(label, { principal: "p_other", profile: "svc" }),
+        "p_self",
+        undefined,
+        own,
+      )
+    ).hops,
+    0,
+    "another principal's post needs no key",
+  );
+  await assert.rejects(
+    boardOriginOf(
+      originMessage(label),
+      "p_self",
+      ORIGIN_KEY,
+      recordsOf(async () => {
+        throw new Error("board unreachable");
+      }),
+    ),
+    /board unreachable/u,
+    "a failed lookup never resets a chain's hop count",
+  );
+  assert.throws(() => originLabelFor(origin, ORIGIN_KEY, "has.dot"), /client ID/u);
+});
+
+test("no caller can write, move or clear the origin label, and a session with no inbound origin still stamps its posts", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  const a = teams.byId.get("brd_a1")!;
+  const settings: BoardSettings = {
+    multiTenant: { session: () => ({ ...AGENT, board: "brd_a1", team: "team_x" }) },
+    profile: "svc",
+  };
+  const channel = compiledChannel(createBoardChannel(() => settings));
+  const base = { board: "brd_a1", channel: "work", profile: AGENT.profile, team: "team_x" };
+  const metadata = channel.adapter.instrumentation.metadata({
+    ...base,
+    threadId: null,
+  } as BoardChannelState);
+  const tool = (callId: string, extra: object = {}) => ({
+    callId,
+    metadata: { ...metadata, ...extra },
+  });
+  const forged = { "eve-origin": "v1.9.person.00000000000000000000000000000000.vercel:user:root" };
+  const post = defineBoardPostTool(() => settings);
+
+  assert.equal(metadata.boardOrigin, undefined, "the session has no inbound origin");
+  const stamped = await runTool(post, { channel: "work/x", text: "no origin" }, tool("c1"));
+  const stampedLabel = (await a.as("alice", `/messages/${stamped.id}`)).message.labels[
+    "eve-origin"
+  ];
+  assert.match(stampedLabel, /^v2\.1\.deployment\.[0-9a-f]{32}\.eve-[0-9a-f]{32}\.julian-claude$/u);
+
+  await assert.rejects(
+    runTool(post, { channel: "work/x", labels: forged, text: "forged" }, tool("c2")),
+    /set by eve alone/u,
+  );
+  const label = defineBoardLabelTool(() => settings);
+  for (const input of [
+    { id: stamped.id, set: forged },
+    { id: stamped.id, unset: ["eve-origin"] },
+    { id: stamped.id, if: { "eve-origin": stampedLabel }, set: { status: "x" } },
+  ]) {
+    await assert.rejects(runTool(label, input, tool("c3")), /set by eve alone/u);
+  }
+  await assert.rejects(
+    runTool(
+      defineBoardReplyTool(() => settings),
+      { id: stamped.id, labels: forged, text: "forged reply" },
+      tool("c4"),
+    ),
+    /set by eve alone/u,
+  );
+  await assert.rejects(
+    runTool(
+      defineBoardCreateTaskTool(() => settings),
+      { channel: "work/x", labels: forged, text: "forged task" },
+      tool("c5"),
+    ),
+    /set by eve alone/u,
+  );
+  assert.equal(
+    (await a.as("alice", `/messages/${stamped.id}`)).message.labels["eve-origin"],
+    stampedLabel,
+    "the stamp is unchanged",
+  );
+});
+
+test("while a turn runs, another principal's message queues and leaves the running turn's principal, auth and facts alone", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  const facts = { ownerUserId: "u_owner" };
+  const { a, wake } = await resolvedWake(teams, (posted) => [
+    {
+      ...AGENT,
+      sessionAddress: "shared-thread",
+      ...(posted.message.by.actor === "vercel:user:alice" && { turn: facts }),
+    },
+  ]);
+  await a.as("alice", "/messages", { channel: "work", text: "from alice" });
+  await a.as("bob", "/messages", { channel: "work", text: "from bob" });
+  const deliveries = await wake();
+  const alice = deliveries.find((delivery) => delivery.message === "from alice")!;
+  const bob = deliveries.find((delivery) => delivery.message === "from bob")!;
+  for (const delivery of [alice, bob]) {
+    assert.equal(delivery.via, "send");
+    assert.equal(
+      (delivery.options as { turnPolicy?: unknown }).turnPolicy,
+      undefined,
+      "no delivery picks a steering policy, so eve's default applies: another principal waits for the turn to end",
+    );
+  }
+
+  const channel = compiledChannel(createBoardChannel(() => ({ profile: "svc" })));
+  const running: BoardChannelState = { channel: "work", threadId: null };
+  await channel.adapter.deliver(
+    { message: "from alice", state: alice.options.state },
+    { state: running },
+  );
+  const active = structuredClone(running);
+  assert.equal((active.principal as { id: string }).id, "vercel:user:alice");
+
+  const copy = structuredClone(running);
+  await channel.adapter.deliver({ message: "from bob", state: bob.options.state }, { state: copy });
+  assert.deepEqual(running, active, "the running turn's state is untouched by the queued message");
+  assert.equal(running.turn?.ownerUserId, "u_owner");
+  assert.equal(bob.options.auth?.principalId, "vercel:user:bob");
+  assert.equal(bob.options.auth?.attributes.principal, "vercel:user:bob");
+  assert.equal(bob.options.auth?.attributes.turn_ownerUserId, undefined);
+
+  await channel.adapter.deliver(
+    { message: "from bob", state: bob.options.state },
+    { state: running },
+  );
+  assert.equal((running.principal as { id: string }).id, "vercel:user:bob");
+  assert.equal(running.turn, null);
+});
+
+test("another principal's answer to a request leaves the continuing turn's principal, origin and facts alone", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  const facts = { ownerUserId: "u_owner" };
+  const { a, wake } = await resolvedWake(teams, (posted) => [
+    {
+      ...AGENT,
+      sessionAddress: "shared-thread",
+      ...(posted.message.by.actor === "vercel:user:alice" && { turn: facts }),
+    },
+  ]);
+  await a.as("alice", "/messages", { channel: "work", text: "from alice" });
+  await a.as("bob", "/messages", { channel: "work", text: "from bob" });
+  const deliveries = await wake();
+  const alice = deliveries.find((delivery) => delivery.message === "from alice")!;
+  const bob = deliveries.find((delivery) => delivery.message === "from bob")!;
+
+  const channel = compiledChannel(createBoardChannel(() => ({ profile: "svc" })));
+  const running: BoardChannelState = { channel: "work", threadId: null };
+  await channel.adapter.deliver(
+    { message: "from alice", state: alice.options.state },
+    { state: running },
+  );
+  const active = structuredClone(running);
+  await channel.adapter.deliver(
+    {
+      answers: [{ requestId: "r1", answer: "yes" }] as never,
+      state: bob.options.state,
+    },
+    { state: running },
+  );
+  assert.deepEqual(running, active, "an answer carries no new principal, origin or facts");
+  assert.equal((running.principal as { id: string }).id, "vercel:user:alice");
+  assert.equal(running.turn?.ownerUserId, "u_owner");
+});
+
+test("a forged origin label at every hop of a real agent chain neither raises nor changes the origin", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  const { a, settings, wake } = await resolvedWake(
+    teams,
+    (posted) => [{ ...AGENT, sessionAddress: `s-${posted.message.id}` }],
+    { session: true },
+  );
+  const channel = compiledChannel(createBoardChannel(() => settings));
+  const agentSays = async (state: unknown, text: string, labels?: Record<string, string>) =>
+    await channel.adapter
+      .createAdapterContext({ session: {}, state: state as BoardChannelState })
+      .board.post("work/hop", { ...(labels && { labels }), text });
+  const asDeployment = (profile: string) => ({
+    authorization: `Bearer ${process.env.BOARD_TOKEN}`,
+    "content-type": "application/json",
+    "x-board-profile": profile,
+  });
+  const writeAsDeployment = async (
+    path: "/messages" | "/tasks",
+    text: string,
+    label = "v2.7.person.00000000000000000000000000000000.eve-aaaa.vercel:user:root",
+    profile = "svc",
+  ) => {
+    const response = await fetch(`${a.url}${path}`, {
+      body: JSON.stringify({ channel: "work", labels: { "eve-origin": label }, text }),
+      headers: asDeployment(profile),
+      method: "POST",
+    });
+    assert.ok(response.ok, await response.clone().text());
+    const body = (await response.json()) as { message?: BoardMessage; task?: BoardMessage };
+    return (body.message ?? body.task)!;
+  };
+  const forgedByDeployment = async (text: string) =>
+    (await writeAsDeployment("/messages", text)).id;
+  const storedByBoard = recordsOf(async (profile, clientId) => {
+    try {
+      return await createBoardClient({ id: "brd_a1", profile, team: "team_x" }).posted(clientId);
+    } catch (error) {
+      if (boardErrorCode(error) === "post_not_found") return undefined;
+      throw error;
+    }
+  });
+
+  await a.as("alice", "/messages", { channel: "work", text: "hop0" });
+  let state = (await wake())[0]!.options.state!;
+  assert.equal(state.origin?.hops, 0);
+
+  for (const hop of [1, 2]) {
+    const ownPost = await agentSays(state, `hop${hop}`);
+    const own = ownPost.labels["eve-origin"]!;
+    await assert.rejects(
+      agentSays(state, `forged by hop ${hop}'s session`, {
+        "eve-origin": own.replace(/^v1\.\d+/u, "v1.9"),
+      }),
+      /set by eve alone/u,
+    );
+    const forgedId = await forgedByDeployment(`forged by a raw deployment write at hop ${hop}`);
+    await assert.rejects(
+      boardOriginOf(
+        ((await a.as("alice", `/messages/${forgedId}`)) as { message: never }).message,
+        ownPost.by.principal,
+        process.env.BOARD_TOKEN,
+        recordsOf(async () => ({ id: forgedId }) as BoardMessage),
+      ),
+      BoardOriginError,
+      "a wrong MAC from the deployment's own principal is no origin, and never a fresh chain",
+    );
+    const readAt = async (message: BoardMessage) =>
+      await boardOriginOf(message, ownPost.by.principal, process.env.BOARD_TOKEN, storedByBoard);
+    assert.equal((await readAt(ownPost)).hops, hop, `hop ${hop}'s own post verifies`);
+    for (const [name, copy] of [
+      ["post", await writeAsDeployment("/messages", `copy of hop ${hop} on a post`, own)],
+      ["task", await writeAsDeployment("/tasks", `copy of hop ${hop} on a task`, own)],
+      [
+        "post of another profile",
+        await writeAsDeployment("/messages", `copy of hop ${hop} by another agent`, own, "other"),
+      ],
+    ] as const) {
+      assert.equal(
+        copy.labels["eve-origin"],
+        own,
+        `a genuine label is on the deployment's own ${name}`,
+      );
+      await assert.rejects(
+        readAt(copy),
+        BoardOriginError,
+        `a genuine label copied onto another message of the deployment's, a ${name}, is no origin`,
+      );
+    }
+    await a.as("bob", "/messages", {
+      channel: "work",
+      labels: { "eve-origin": own },
+      text: `a person pastes hop ${hop}'s real label`,
+    });
+    const delivered = await wake();
+    const next = delivered.find((delivery) => String(delivery.message).startsWith(`hop${hop}`))!;
+    assert.equal(
+      next.options.state?.origin?.hops,
+      hop,
+      `hop ${hop} is counted from the real chain`,
+    );
+    assert.equal(next.options.state?.origin?.principal.id, "vercel:user:alice");
+    for (const text of [`a person pastes hop ${hop}'s real label`]) {
+      const forged = delivered.find((delivery) => String(delivery.message).startsWith(text))!;
+      assert.equal(forged.options.state?.origin?.hops, 0, `${text} starts a new chain`);
+      assert.notEqual(forged.options.state?.origin?.principal.id, "vercel:user:alice");
+    }
+    state = next.options.state!;
+  }
+});
+
+test("a task an agent creates carries the origin, so the next agent's wake sees the chain and an incremented hop", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const a = teams.byId.get("brd_a1")!;
+  const seen: Array<{ kind: string; hops: number; origin: string; principal: string }> = [];
+  const settings: BoardSettings = {
+    multiTenant: {
+      resolve: (match) => {
+        if (match.kind === "message" && match.message.by.actor === match.self.actor) return [];
+        seen.push({
+          hops: match.origin.hops,
+          kind: match.kind,
+          origin: match.origin.principal.id,
+          principal: match.principal.kind,
+        });
+        const id = match.kind === "task" ? match.task.id : match.message.id;
+        return [{ ...AGENT, sessionAddress: `s-${id}` }];
+      },
+      session: () => ({ ...AGENT, board: "brd_a1", team: "team_x" }),
+    },
+    profile: "svc",
+  };
+  const route = tenantRoute(settings);
+  const wake = async () => {
+    const log = recorder();
+    await wakeOnce(route, TENANT, log.from, log.deliveries);
+    return log.deliveries;
+  };
+
+  await a.as("alice", "/messages", { channel: "work", text: "hop0" });
+  const first = (await wake()).find((delivery) => delivery.message === "hop0")!;
+  const metadata = compiledChannel(
+    createBoardChannel(() => settings),
+  ).adapter.instrumentation.metadata(first.options.state as BoardChannelState);
+  const handoff = await runTool(
+    defineBoardCreateTaskTool(() => settings),
+    { channel: "work/hop", text: "handoff" },
+    { callId: "handoff", metadata },
+  );
+  const stamped = (await a.as("alice", `/messages/${handoff.id}`)).message;
+  assert.notEqual(stamped.labels["eve-origin"], undefined, "the task is stamped like a post");
+
+  const second = (await wake()).find((delivery) => delivery.options.state?.task !== undefined)!;
+  assert.equal(second.options.state?.origin?.hops, 1);
+  assert.equal(second.options.state?.origin?.principal.id, "vercel:user:alice");
+  assert.deepEqual(
+    seen.filter((entry) => entry.kind === "task"),
+    [{ hops: 1, kind: "task", origin: "vercel:user:alice", principal: "hosted_agent" }],
+  );
+});
+
+test("a session resolver that needs the verified principal, origin and turn is given them before a message or task is delivered", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const a = teams.byId.get("brd_a1")!;
+  const turn = { agentId: "agt_1" };
+  const settings: BoardSettings = {
+    multiTenant: {
+      resolve: (match) => {
+        if (match.kind === "message" && match.message.by.actor === match.self.actor) return [];
+        const id = match.kind === "task" ? match.task.id : match.message.id;
+        return [{ ...AGENT, sessionAddress: `s-${id}`, turn }];
+      },
+      session: (session) =>
+        session.principal === undefined ||
+        session.origin === undefined ||
+        session.turn?.agentId !== "agt_1"
+          ? null
+          : { ...AGENT, board: "brd_a1", team: "team_x" },
+    },
+    profile: "svc",
+  };
+  const route = tenantRoute(settings);
+  await a.as("alice", "/messages", { channel: "work", text: "a message" });
+  await a.as("alice", "/tasks", { channel: "work/a", text: "a task" });
+
+  const log = recorder();
+  await wakeOnce(route, TENANT, log.from, log.deliveries);
+
+  assert.ok(log.deliveries.some((delivery) => delivery.message === "a message"));
+  assert.ok(log.deliveries.some((delivery) => delivery.options.state?.task !== undefined));
 });

@@ -117,7 +117,7 @@ export function defineBoardReleaseTaskTool(settings: Settings = defaultSettings)
       "Give a board task you claimed with `claim_task` back to the queue: it becomes ready again so another agent or session can claim it. Use it when you can't work on the task right now without marking it failed.",
     inputSchema: z.object({}),
     async execute(_input, ctx) {
-      const result = await settleSessionTask(settings, "released", {});
+      const result = await settleSessionTask(settings, ctx, "released", {});
       if (result !== undefined) return result;
       if (boardMetadata(ctx).boardTask != null) {
         throw new Error(
@@ -300,13 +300,17 @@ export function defineBoardClaimTaskTool(settings: Settings) {
           delete labels[CLAIM_WATCH_LABEL];
           returnedTask = { ...task, labels };
         }
-        const { boardProfile, boardTeam } = boardMetadata(ctx);
+        const { boardOrigin, boardPrincipal, boardProfile, boardTeam, boardTurn } =
+          boardMetadata(ctx);
         writeSessionClaim({
           board: resolved.key,
           channel: task.channel,
           claim,
           ...(boardTeam != null && { team: boardTeam }),
           ...(boardProfile != null && boardProfile !== "" && { profile: boardProfile }),
+          ...(boardPrincipal != null && { principal: boardPrincipal }),
+          ...(boardOrigin != null && { origin: boardOrigin }),
+          ...(boardTurn != null && { turn: boardTurn }),
         });
         const summary = summarize(returnedTask);
         return resolved.shorthand

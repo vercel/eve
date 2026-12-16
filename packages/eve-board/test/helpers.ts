@@ -48,11 +48,15 @@ async function createMemoryBoard(validTokens: readonly string[]) {
     backend: local({ memory: true }),
     url,
   });
-  const as = async (person: string, path: string, body?: unknown) => {
+  const as = async (person: string, path: string, body?: unknown, profile?: string) => {
     const response = await team.fetch(
       new Request(`${url}${path}`, {
         body: body === undefined ? undefined : JSON.stringify(body),
-        headers: { authorization: `Bearer person:${person}`, "content-type": "application/json" },
+        headers: {
+          authorization: `Bearer person:${person}`,
+          "content-type": "application/json",
+          ...(profile !== undefined && { "x-board-profile": profile }),
+        },
         method: body === undefined ? "GET" : "POST",
       }),
     );
@@ -73,7 +77,12 @@ export async function startBoards<const TKey extends string>(
   Record<
     TKey,
     {
-      readonly as: (person: string, path: string, body?: unknown) => Promise<Record<string, any>>;
+      readonly as: (
+        person: string,
+        path: string,
+        body?: unknown,
+        profile?: string,
+      ) => Promise<Record<string, any>>;
       readonly calls: string[];
       readonly url: string;
     }
@@ -90,7 +99,12 @@ export async function startBoards<const TKey extends string>(
   const result = {} as Record<
     TKey,
     {
-      readonly as: (person: string, path: string, body?: unknown) => Promise<Record<string, any>>;
+      readonly as: (
+        person: string,
+        path: string,
+        body?: unknown,
+        profile?: string,
+      ) => Promise<Record<string, any>>;
       readonly calls: string[];
       readonly url: string;
     }
@@ -185,7 +199,12 @@ export interface RunningTeamBoard {
   readonly visibility: "team" | "private";
   readonly url: string;
   readonly calls: string[];
-  readonly as: (person: string, path: string, body?: unknown) => Promise<Record<string, any>>;
+  readonly as: (
+    person: string,
+    path: string,
+    body?: unknown,
+    profile?: string,
+  ) => Promise<Record<string, any>>;
 }
 
 const DEFAULT_TEAM_SLUG = "vercel";
@@ -359,6 +378,7 @@ export interface CompiledMultiBoardChannel {
   ): Promise<unknown>;
   readonly adapter: {
     createAdapterContext(base: { state: BoardChannelState; session: unknown }): BoardEventContext;
+    deliver(payload: unknown, ctx: unknown): Promise<void> | void;
     fetchFile(
       url: string,
       context?: { readonly state: Readonly<Record<string, unknown>> },

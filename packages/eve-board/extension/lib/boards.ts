@@ -8,11 +8,20 @@ import {
   setCached,
   type BoardCan,
   type BoardSettings,
+  type OriginStamp,
   type ListedBoard,
   type ListedBoardsResult,
 } from "./client.ts";
 import { normalizeBoardRouteBase } from "./route.ts";
-import type { BoardOutgoing, BoardSessionRef, BoardSessionScope, BoardTenant } from "./tenancy.ts";
+import { originLabelFor } from "./inbound.ts";
+import type {
+  BoardOrigin,
+  BoardOutgoing,
+  BoardPrincipal,
+  BoardSessionRef,
+  BoardSessionScope,
+  BoardTenant,
+} from "./tenancy.ts";
 
 export const DEFAULT_BOARD_KEY = "default";
 export const DEFAULT_WATCH_CHANNEL = "eve-config/watches";
@@ -34,6 +43,7 @@ export interface ResolvedBoardConfig {
   readonly profile?: string;
   readonly can?: BoardCan;
   readonly outgoing?: BoardOutgoing;
+  readonly stamp?: OriginStamp;
   readonly watchChannel: string;
   readonly authorize?: BoardAuthorize;
   readonly authorizeClaim?: BoardClaimAuthorize;
@@ -493,6 +503,21 @@ export async function resolveWakeBoard(
   );
 }
 
+function chainStart(
+  session: { readonly principal?: BoardPrincipal | null },
+  profile: string,
+): BoardOrigin {
+  const principal = session.principal ?? { id: profile, kind: "deployment" as const };
+  return { hops: 0, principal: { id: principal.id, kind: principal.kind } };
+}
+
+export function originKeyOf(settings: BoardSettings): string | undefined {
+  return (
+    settings.multiTenant?.originKey ??
+    (process.env.BOARD_TOKEN || process.env.VERCEL_AUTH_TOKEN || undefined)
+  );
+}
+
 export function isTenantSession(session: {
   readonly profile?: string | null;
   readonly team?: string | null;
@@ -610,7 +635,12 @@ export function parseTenant(
 export function tenantBoardConfig(
   settings: BoardSettings,
   tenant: BoardTenant,
-  scope?: { readonly profile: string; readonly can: BoardCan; readonly outgoing?: BoardOutgoing },
+  scope?: {
+    readonly profile: string;
+    readonly can: BoardCan;
+    readonly outgoing?: BoardOutgoing;
+    readonly stamp?: OriginStamp;
+  },
 ): ResolvedBoardConfig {
   const routeBase = normalizeBoardRouteBase(settings.route);
   return {
@@ -620,6 +650,7 @@ export function tenantBoardConfig(
     id: tenant.board,
     key: tenant.board,
     ...(scope?.outgoing !== undefined && { outgoing: scope.outgoing }),
+    ...(scope?.stamp !== undefined && { stamp: scope.stamp }),
     profile: scope === undefined ? settings.profile : scope.profile,
     registrationRouteBase: `${routeBase}/${tenant.team}/${tenant.board}`,
     routeBase,
@@ -650,12 +681,16 @@ export async function selectSessionBoard(
     board: session.board ?? null,
     profile,
     team: session.team ?? null,
+    ...(session.principal != null && { principal: session.principal }),
+    ...(session.origin != null && { origin: session.origin }),
+    ...(session.turn != null && { turn: session.turn }),
   });
   if (granted == null) throw new Error("This session may no longer act on this board.");
   if (granted.profile !== profile) {
     throw new Error("The session's grants belong to a different profile or board.");
   }
   const scope: BoardSessionScope = granted;
+  const originKey = originKeyOf(settings);
   const team = scope?.team ?? session.team;
   const board = scope?.board ?? session.board;
   if (
@@ -670,5 +705,19 @@ export async function selectSessionBoard(
   if (requestedKey !== undefined && requestedKey !== board) {
     throw new Error(`This session may reach only board "${board}", not "${requestedKey}".`);
   }
-  return tenantBoardConfig(settings, { board, team }, scope);
+  return tenantBoardConfig(
+    settings,
+    { board, team },
+    {
+      ...scope,
+      ...(originKey !== undefined && {
+        stamp: (messageId) =>
+          originLabelFor(
+            session.origin ?? chainStart(session, granted.profile),
+            originKey,
+            messageId,
+          ),
+      }),
+    },
+  );
 }

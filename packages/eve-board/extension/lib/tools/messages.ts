@@ -31,8 +31,11 @@ export function defineBoardBoardsTool(settings: Settings) {
       const meta = boardMetadata(ctx);
       return await listAccessibleBoards(settings(), {
         board: sessionBoard(ctx),
+        origin: meta.boardOrigin,
+        principal: meta.boardPrincipal,
         profile: meta.boardProfile,
         team: meta.boardTeam,
+        turn: meta.boardTurn,
       });
     },
   });

@@ -4,6 +4,7 @@ import { createLogger } from "eve/internal/channels";
 
 import { selectSessionBoard } from "./boards.ts";
 import { boardErrorCode, type BoardClaim, type BoardClient, type BoardSettings } from "./client.ts";
+import type { BoardOrigin, BoardPrincipal, BoardTurnMetadata } from "./tenancy.ts";
 import { boardClients } from "./watches.ts";
 
 const log = createLogger("board.claims");
@@ -51,6 +52,9 @@ export interface SessionBoardClaim {
   readonly board: string;
   readonly team?: string;
   readonly profile?: string;
+  readonly principal?: BoardPrincipal;
+  readonly origin?: BoardOrigin;
+  readonly turn?: BoardTurnMetadata;
   readonly channel: string;
   readonly claim: BoardClaim;
 }

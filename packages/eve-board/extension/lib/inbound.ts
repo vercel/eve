@@ -1,7 +1,10 @@
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+
 import type { FetchFileResult, MessageContent } from "eve/channels";
 import type { SessionAuthContext } from "eve/context";
 
-import type { BoardClaimedTask, BoardClient, BoardMessage } from "./client.ts";
+import type { BoardClaimedTask, BoardClient, BoardMessage, BoardSchedule } from "./client.ts";
+import type { BoardOrigin, BoardPrincipal, BoardTurnMetadata } from "./tenancy.ts";
 
 const PERSON_KINDS = new Set(["person", "external"]);
 const ATTACHMENT_URL = "board-attachment:";
@@ -20,6 +23,216 @@ export function boardSessionAddress(
     : `${boardKey}:${watch}:thread:${message.thread}`;
 }
 
+export const ORIGIN_LABEL = "eve-origin";
+const USER_PRINCIPAL = /^vercel:user:/u;
+
+export function boardPrincipalOf(message: BoardMessage): BoardPrincipal {
+  const { actor, principal: id, profile } = message.by;
+  const handle = message.author?.handle ?? null;
+  const base = { actor, handle, id };
+  switch (message.author?.kind) {
+    case "external":
+      return {
+        ...base,
+        kind: "synced_user",
+        ...(message.author.platform !== undefined && { platform: message.author.platform }),
+        ...(message.author.person !== undefined && { person: message.author.person }),
+      };
+    case "workflow":
+      return { ...base, kind: "github_workflow" };
+    case "deployment":
+      return { ...base, kind: "deployment" };
+    case "agent":
+      return profile === null ? { ...base, kind: "person" } : agentOf(base, profile);
+    case "person":
+      return { ...base, kind: "person" };
+    default:
+      if (profile !== null) return agentOf(base, profile);
+      if (id.startsWith("vercel:project:")) return { ...base, kind: "deployment" };
+      if (id.startsWith("github:") || id.startsWith("oidc:")) {
+        return { ...base, kind: "github_workflow" };
+      }
+      return { ...base, kind: "person" };
+  }
+}
+
+function agentOf(
+  base: { readonly actor: string; readonly handle: string | null; readonly id: string },
+  profile: string,
+): BoardPrincipal {
+  return USER_PRINCIPAL.test(base.id)
+    ? { ...base, kind: "person_agent", profile }
+    : { ...base, kind: "hosted_agent", profile };
+}
+
+export type BoardPostLookup = (
+  profile: string,
+  clientId: string,
+) => Promise<BoardMessage | undefined>;
+
+export type BoardScheduleLookup = (where: {
+  readonly id: string;
+  readonly channel: string;
+  readonly re: string | null;
+}) => Promise<BoardSchedule | undefined>;
+
+export interface BoardOriginRecords {
+  readonly post: BoardPostLookup;
+  readonly schedule: BoardScheduleLookup;
+}
+
+export class BoardOriginError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BoardOriginError";
+  }
+}
+
+export function unchainedOrigin(message: BoardMessage): BoardOrigin {
+  const poster = boardPrincipalOf(message);
+  return { hops: 0, principal: { id: poster.id, kind: poster.kind } };
+}
+
+export async function boardOriginOf(
+  message: BoardMessage,
+  selfPrincipal: string,
+  key: string | undefined,
+  records: BoardOriginRecords,
+): Promise<BoardOrigin> {
+  const { profile } = message.by;
+  if (message.by.principal !== selfPrincipal || profile === null) return unchainedOrigin(message);
+  if (key === undefined) {
+    throw new BoardOriginError(
+      `Post ${message.id} is from one of this deployment's own agent profiles, but multi-tenant origin signing is not configured, so its original caller can't be verified. Set multiTenant.originKey (or BOARD_TOKEN or VERCEL_AUTH_TOKEN).`,
+    );
+  }
+  const { schedule } = message;
+  const origin =
+    schedule === undefined
+      ? await postedOrigin(message, profile, key, records.post)
+      : await scheduledOrigin(
+          { ...message, schedule },
+          profile,
+          selfPrincipal,
+          key,
+          records.schedule,
+        );
+  if (origin === undefined) {
+    throw new BoardOriginError(
+      `This deployment's own ${message.schedule === undefined ? "post" : "scheduled post"} ${message.id} has no verifiable origin, so it can't start a session.`,
+    );
+  }
+  return origin;
+}
+
+async function postedOrigin(
+  message: BoardMessage,
+  profile: string,
+  key: string,
+  lookup: BoardPostLookup,
+): Promise<BoardOrigin | undefined> {
+  const stamped = message.labels[ORIGIN_LABEL];
+  const verified = stamped === undefined ? undefined : parseOrigin(stamped, key);
+  if (verified === undefined) return undefined;
+  const written = await lookup(profile, verified.messageId);
+  return written?.id === message.id ? verified.origin : undefined;
+}
+
+async function scheduledOrigin(
+  message: BoardMessage & { readonly schedule: { readonly id: string } },
+  profile: string,
+  selfPrincipal: string,
+  key: string,
+  lookup: BoardScheduleLookup,
+): Promise<BoardOrigin | undefined> {
+  const schedule = await lookup({
+    channel: message.channel,
+    id: message.schedule.id,
+    re: message.re,
+  });
+  if (schedule?.by.principal !== selfPrincipal || schedule.by.profile !== profile) {
+    return undefined;
+  }
+  const stamped = schedule.labels[ORIGIN_LABEL];
+  return stamped === undefined ? undefined : parseOrigin(stamped, key)?.origin;
+}
+
+export function originLabelFor(
+  origin: BoardOrigin,
+  key: string,
+  messageId: string,
+): Readonly<Record<string, string>> {
+  if (!MESSAGE_ID.test(messageId)) {
+    throw new Error(
+      `A message that carries an origin needs a client ID of 1 to ${MESSAGE_ID_MAX} letters, numbers, hyphens, underscores or colons, not "${messageId}".`,
+    );
+  }
+  const hops = origin.hops + 1;
+  const { kind } = origin.principal;
+  const fits = (id: string) =>
+    `${ORIGIN_VERSION}.${hops}.${kind}.${"0".repeat(MAC_LENGTH)}.${messageId}.${id}`.length <=
+    ORIGIN_LABEL_MAX;
+  const id = fits(origin.principal.id) ? origin.principal.id : digestId(origin.principal.id);
+  return {
+    [ORIGIN_LABEL]: `${ORIGIN_VERSION}.${hops}.${kind}.${macOf(key, hops, kind, id, messageId)}.${messageId}.${id}`,
+  };
+}
+
+const ORIGIN_VERSION = "v2";
+const ORIGIN_LABEL_MAX = 256;
+const MAC_LENGTH = 32;
+const MESSAGE_ID_MAX = 64;
+const MESSAGE_ID = new RegExp(`^[A-Za-z0-9_:-]{1,${MESSAGE_ID_MAX}}$`, "u");
+
+export function digestId(id: string): string {
+  return `sha256:${createHash("sha256").update(id).digest("hex").slice(0, 32)}`;
+}
+
+function macOf(key: string, hops: number, kind: string, id: string, messageId: string): string {
+  return createHmac("sha256", key)
+    .update(`${ORIGIN_VERSION}\n${hops}\n${kind}\n${messageId}\n${id}`)
+    .digest("hex")
+    .slice(0, MAC_LENGTH);
+}
+
+function parseOrigin(
+  value: string,
+  key: string,
+): { readonly origin: BoardOrigin; readonly messageId: string } | undefined {
+  const [version, hopsText, kind, mac, messageId, ...rest] = value.split(".");
+  const id = rest.join(".");
+  const hops = Number(hopsText);
+  if (
+    version !== ORIGIN_VERSION ||
+    !Number.isInteger(hops) ||
+    hops < 1 ||
+    String(hops) !== hopsText ||
+    !PRINCIPAL_KINDS.has(kind as string) ||
+    mac === undefined ||
+    messageId === undefined ||
+    !MESSAGE_ID.test(messageId) ||
+    id === ""
+  ) {
+    return undefined;
+  }
+  const expected = Buffer.from(macOf(key, hops, kind as string, id, messageId));
+  const given = Buffer.from(mac);
+  if (expected.length !== given.length || !timingSafeEqual(expected, given)) return undefined;
+  return {
+    messageId,
+    origin: { hops, principal: { id, kind: kind as BoardPrincipal["kind"] } },
+  };
+}
+
+const PRINCIPAL_KINDS = new Set([
+  "person",
+  "person_agent",
+  "hosted_agent",
+  "deployment",
+  "github_workflow",
+  "synced_user",
+]);
+
 export function defaultBoardAuth(
   message: BoardMessage,
   board: {
@@ -28,13 +241,27 @@ export function defaultBoardAuth(
     readonly selfSchedule?: boolean;
     readonly shorthand?: boolean;
     readonly watch?: string;
+    readonly origin?: BoardOrigin;
+    readonly turn?: BoardTurnMetadata;
+    readonly extra?: Readonly<Record<string, string>>;
   },
 ): SessionAuthContext {
   const kind = message.author?.kind ?? "unknown";
   const boardName = board.name ?? "default";
+  const principal = boardPrincipalOf(message);
   return {
     attributes: {
+      ...board.extra,
+      ...Object.fromEntries(
+        Object.entries(board.turn ?? {}).map(([key, value]) => [`turn_${key}`, value]),
+      ),
       actor_kind: kind,
+      principal_kind: principal.kind,
+      ...(board.origin !== undefined && {
+        origin_hops: String(board.origin.hops),
+        origin_principal: board.origin.principal.id,
+        origin_principal_kind: board.origin.principal.kind,
+      }),
       board: board.shorthand === false ? (board.key ?? boardName) : boardName,
       ...(board.key !== undefined && { board_key: board.key }),
       board_name: boardName,

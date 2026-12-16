@@ -9,7 +9,7 @@ import {
   type ResolvedBoardConfig,
 } from "../boards.ts";
 import type { BoardChannelMetadata } from "../board-channel.ts";
-import { readSessionClaim } from "../claims.ts";
+import { readSessionClaim, type SessionBoardClaim } from "../claims.ts";
 import {
   BOARD_TEXT_LIMIT,
   BOARD_UPLOAD_LIMIT,
@@ -17,6 +17,7 @@ import {
   type BoardClient,
   type BoardSettings,
 } from "../client.ts";
+import type { BoardSessionRef } from "../tenancy.ts";
 import { boardClients } from "../watches.ts";
 
 export type Settings = () => BoardSettings;
@@ -65,6 +66,21 @@ export function activeSessionClaim() {
   return held !== null && Date.parse(held.claim.until) > Date.now() ? held : null;
 }
 
+export function heldSessionRef(
+  held: SessionBoardClaim,
+  ctx: Pick<ToolContext, "channel">,
+): BoardSessionRef {
+  const meta = boardMetadata(ctx);
+  return {
+    board: held.board,
+    origin: meta.boardOrigin,
+    principal: meta.boardPrincipal,
+    profile: held.profile,
+    team: held.team,
+    turn: meta.boardTurn,
+  };
+}
+
 export function sessionBoard(ctx: Pick<ToolContext, "channel">): string | undefined {
   return boardMetadata(ctx).board || undefined;
 }
@@ -83,7 +99,14 @@ export async function targetBoard(
   return await selectSessionBoard(
     settings(),
     board,
-    { board: sessionBoard(ctx), profile: meta.boardProfile, team: meta.boardTeam },
+    {
+      board: sessionBoard(ctx),
+      origin: meta.boardOrigin,
+      principal: meta.boardPrincipal,
+      profile: meta.boardProfile,
+      team: meta.boardTeam,
+      turn: meta.boardTurn,
+    },
     options,
   );
 }
@@ -152,7 +175,7 @@ export async function replyTarget(
   }
   const held = activeSessionClaim();
   if (held !== null) {
-    const resolved = await selectSessionBoard(settings(), boardKey, held);
+    const resolved = await selectSessionBoard(settings(), boardKey, heldSessionRef(held, ctx));
     if (boardKey !== undefined && !matchesBoard(resolved, held.board)) {
       throw new Error(
         `Pass the thread's \`id\`: this session holds task #${held.claim.taskId} on board "${held.board}", not "${resolved.key}".`,

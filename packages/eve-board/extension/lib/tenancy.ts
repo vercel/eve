@@ -8,6 +8,77 @@ export interface BoardTenant {
   readonly board: string;
 }
 
+/**
+ * Who wrote a post, as the board verified it: the board's actor `kind`, its `principal` ID and its `profile`, never the
+ * message text or labels. The six kinds keep apart callers a host grants differently.
+ */
+export type BoardPrincipal =
+  | {
+      /** A person signed in as themselves. `id` is the principal, such as `vercel:user:u_123`. */
+      readonly kind: "person";
+      readonly id: string;
+      readonly actor: string;
+      readonly handle: string | null;
+    }
+  | {
+      /** A person's own agent: a profile under their principal (`vercel:user:u_123+claude`). */
+      readonly kind: "person_agent";
+      readonly id: string;
+      readonly actor: string;
+      readonly profile: string;
+      readonly handle: string | null;
+    }
+  | {
+      /** An agent profile under a principal that is not a person, such as a host's managed service. */
+      readonly kind: "hosted_agent";
+      readonly id: string;
+      readonly actor: string;
+      readonly profile: string;
+      readonly handle: string | null;
+    }
+  | {
+      /** Another Vercel deployment, such as `vercel:project:<id>:<environment>`. */
+      readonly kind: "deployment";
+      readonly id: string;
+      readonly actor: string;
+      readonly handle: string | null;
+    }
+  | {
+      /** A GitHub Actions or other OIDC workflow, such as `github:repo:<id>` or `oidc:<issuer>:<sub>`. */
+      readonly kind: "github_workflow";
+      readonly id: string;
+      readonly actor: string;
+      readonly handle: string | null;
+    }
+  | {
+      /**
+       * A user a sync imported from another platform. `actor` and `platform` are what the board recorded. `person` is
+       * the board actor the sync says this user is: the sync's claim, not proof, and absent when it named none.
+       */
+      readonly kind: "synced_user";
+      readonly id: string;
+      readonly actor: string;
+      readonly handle: string | null;
+      readonly platform?: string;
+      readonly person?: string;
+    };
+
+export type BoardPrincipalKind = BoardPrincipal["kind"];
+
+/**
+ * Where a chain of agent-to-agent posts started. `principal` is the first poster outside this deployment's own agents,
+ * and `hops` counts the agent posts since, so a person's post is hop 0 and an agent's reply to it is hop 1. Eve reads it
+ * from the verified event, so no post text or label a person writes can set it. `principal.id` is the origin's
+ * principal ID, or its `sha256:` digest when the ID is too long for a label (see `digestId`).
+ */
+export interface BoardOrigin {
+  readonly principal: Pick<BoardPrincipal, "id" | "kind">;
+  readonly hops: number;
+}
+
+/** Host-resolved facts for one turn, such as `agentId` or `ownerUserId`. Frozen when the turn starts and never changed. */
+export type BoardTurnMetadata = Readonly<Record<string, string>>;
+
 /** What `resolve` receives for a message that matched a watcher: a post the deployment may answer. */
 export interface BoardPostedMatch {
   readonly kind: "message";
@@ -22,6 +93,10 @@ export interface BoardPostedMatch {
   /** The deployment's own actor, so a resolver can ignore its own posts. */
   readonly self: { readonly actor: string };
   readonly tenant: BoardTenant | null;
+  /** Who posted it, by the board's verification. The turn's caller principal stays this poster. */
+  readonly principal: BoardPrincipal;
+  /** Where the chain of agent posts that led here began, and how many agent hops it took. */
+  readonly origin: BoardOrigin;
   /**
    * The thread's root message, such as a task a reply answers, fetched on first call and then reused. A resolver that
    * never calls it costs no request.
@@ -43,6 +118,10 @@ export interface BoardTaskMatch {
   /** The deployment's own actor. */
   readonly self: { readonly actor: string };
   readonly tenant: BoardTenant | null;
+  /** Who posted the task, by the board's verification. */
+  readonly principal: BoardPrincipal;
+  /** Where the chain of agent posts that created the task began, and how many agent hops it took. */
+  readonly origin: BoardOrigin;
 }
 
 /** What `resolve` receives: a posted message, or a task that is ready to claim. */
@@ -58,6 +137,12 @@ export interface BoardTarget {
   readonly sessionAddress: string;
   /** Added to the turn's auth attributes. The turn's principal stays the message's author. */
   readonly authAttributes?: Readonly<Record<string, string>>;
+  /**
+   * Immutable facts about this turn for hooks and tools, such as `agentId`, `ownerUserId`, `teamId`, `boardId`, and
+   * `isOwner`. Eve freezes them for the turn, adds them to its auth attributes as `turn_<key>`, and passes them to
+   * `multiTenant.session`. They never change the turn's principal, and a later message starts its own set.
+   */
+  readonly turn?: BoardTurnMetadata;
   /** Replaces the message text as the turn's input. */
   readonly text?: string;
   /** What a pending approval or question settles against when a person types an answer, instead of the raw message text. */
@@ -75,11 +160,13 @@ export type BoardTargetResolver = (
   match: BoardResolveMatch,
 ) => Promise<readonly BoardTarget[]> | readonly BoardTarget[];
 
-/** The ids a session persists. The resolver turns them back into grants. */
 export interface BoardSessionRef {
   readonly team?: string | null;
   readonly board?: string | null;
   readonly profile?: string | null;
+  readonly principal?: BoardPrincipal | null;
+  readonly origin?: BoardOrigin | null;
+  readonly turn?: BoardTurnMetadata | null;
 }
 
 /** One post or reply an agent session is about to write, for {@link BoardOutgoing}. */
@@ -114,9 +201,15 @@ export interface BoardSessionScope {
  * Gives a session its current profile and grants, or `null` when it may no longer act.
  * Called on every outbound call, so a revoked grant takes effect on the next one.
  */
-export type BoardSessionResolver = (
-  session: Required<BoardSessionRef> & { readonly profile: string },
-) => Promise<BoardSessionScope | null | undefined> | BoardSessionScope | null | undefined;
+export type BoardSessionResolver = (session: {
+  readonly team: string | null;
+  readonly board: string | null;
+  readonly profile: string;
+  /** Set when the session's latest turn has them. Each is the verified, frozen value of that turn. */
+  readonly principal?: BoardPrincipal;
+  readonly origin?: BoardOrigin;
+  readonly turn?: BoardTurnMetadata;
+}) => Promise<BoardSessionScope | null | undefined> | BoardSessionScope | null | undefined;
 
 /** Whether a tenant wake route serves this (team, board). Unset, any well-formed pair is served. */
 export type BoardTenantAccept = (tenant: BoardTenant) => Promise<boolean> | boolean;

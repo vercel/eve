@@ -9,9 +9,9 @@ import {
   tagBoardSettlement,
   type WatchSettlementKind,
 } from "../claims.ts";
-import { boardErrorCode } from "../client.ts";
+import { boardAllows } from "../client.ts";
 import { boardClients } from "../watches.ts";
-import { boardMetadata, type Settings } from "./shared.ts";
+import { boardMetadata, heldSessionRef, type Settings } from "./shared.ts";
 
 export function holdsTask(ctx: Pick<ToolContext, "channel">): boolean {
   return boardMetadata(ctx).boardTask != null || readSessionClaim() !== null;
@@ -38,6 +38,7 @@ function heldClaim(ctx: ToolContext): string {
 
 export async function settleSessionTask(
   settings: Settings,
+  ctx: ToolContext,
   settled: "completed" | "failed" | "blocked" | "released",
   details: { readonly result?: string; readonly reason?: string; readonly kind?: string },
 ) {
@@ -49,14 +50,18 @@ export async function settleSessionTask(
       `You no longer hold board task #${held.claim.taskId}: its claim ran out. Stop working on it.`,
     );
   }
-  stopClaimRenewal(held.claim.token);
-  let resolved: ResolvedBoardConfig;
-  try {
-    resolved = await selectSessionBoard(settings(), undefined, held);
-  } catch (error) {
-    if (boardErrorCode(error) === undefined) clearSessionClaim();
-    throw error;
+  const resolved: ResolvedBoardConfig = await selectSessionBoard(
+    settings(),
+    undefined,
+    heldSessionRef(held, ctx),
+  );
+  if (
+    !boardAllows(resolved.can, held.channel, "read") ||
+    !boardAllows(resolved.can, held.channel, "label")
+  ) {
+    throw new Error(`This caller may not settle tasks in "${held.channel}" on the board.`);
   }
+  stopClaimRenewal(held.claim.token);
   const client = boardClients(resolved).deployment;
   const { claimLost, errorId, problem } = await settleClaim(client, held.claim, {
     settled,
@@ -88,7 +93,7 @@ export async function settle(
   settled: WatchSettlementKind,
   details: { readonly result?: string; readonly reason?: string; readonly kind?: string },
 ) {
-  const result = await settleSessionTask(settings, settled, details);
+  const result = await settleSessionTask(settings, ctx, settled, details);
   if (result !== undefined) return result;
   return tagBoardSettlement({ settled, task: heldClaim(ctx), ...details });
 }
