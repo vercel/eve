@@ -1,3 +1,4 @@
+import { createContextTagNeutralizer } from "#channel/context-block.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 
 /** Maps the Discord interaction kinds the channel handles to their wire `type` integers. */
@@ -155,19 +156,25 @@ export function commandInteractionMessage(interaction: DiscordCommandInteraction
   return optionText ? `/${interaction.commandName} ${optionText}` : `/${interaction.commandName}`;
 }
 
+const discordTag = createContextTagNeutralizer(["discord_context"]);
+
 export function formatDiscordContextBlock(context: DiscordInboundContext): string {
   const lines = [
     "<discord_context>",
     "response_medium: discord",
     `response_instructions: ${DISCORD_RESPONSE_INSTRUCTIONS}`,
-    ...(context.applicationId ? [`application_id: ${context.applicationId}`] : []),
-    `user_id: ${context.userId}`,
-    ...(context.username ? [`username: ${context.username}`] : []),
-    `channel_id: ${context.channelId}`,
-    ...(context.guildId ? [`guild_id: ${context.guildId}`] : []),
-    ...(context.interactionId ? [`interaction_id: ${context.interactionId}`] : []),
-    ...(context.messageId ? [`message_id: ${context.messageId}`] : []),
-    ...(context.commandName ? [`command_name: ${context.commandName}`] : []),
+    ...(context.applicationId
+      ? [`application_id: ${discordTag.field(context.applicationId)}`]
+      : []),
+    `user_id: ${discordTag.field(context.userId)}`,
+    ...(context.username ? [`username: ${discordTag.field(context.username)}`] : []),
+    `channel_id: ${discordTag.field(context.channelId)}`,
+    ...(context.guildId ? [`guild_id: ${discordTag.field(context.guildId)}`] : []),
+    ...(context.interactionId
+      ? [`interaction_id: ${discordTag.field(context.interactionId)}`]
+      : []),
+    ...(context.messageId ? [`message_id: ${discordTag.field(context.messageId)}`] : []),
+    ...(context.commandName ? [`command_name: ${discordTag.field(context.commandName)}`] : []),
     "</discord_context>",
   ];
   return lines.join("\n");

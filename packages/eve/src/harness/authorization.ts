@@ -1,5 +1,4 @@
-import { loadContext } from "#context/container.js";
-import { ContextKey } from "#context/key.js";
+import { ContextKey, type ContextReader } from "#context/key.js";
 import type { SessionAuthContext } from "#context/keys.js";
 import type { ConnectionAuthorizationChallenge } from "#shared/connection-errors.js";
 import type { AuthorizationCallback, ConnectionPrincipal } from "#shared/connection-types.js";
@@ -48,15 +47,20 @@ export function requestAuthorization(
   return { [AUTHORIZATION_SIGNAL]: true, challenges };
 }
 
-export function getAuthorizationResult(name?: string): AuthorizationResult | undefined {
-  const results = loadContext().get(PendingAuthorizationResultKey);
+export function getAuthorizationResult(
+  ctx: ContextReader,
+  name?: string,
+): AuthorizationResult | undefined {
+  const results = ctx.get(PendingAuthorizationResultKey);
   if (!results || results.length === 0) return undefined;
   if (name === undefined) return results[0];
   return results.find((r) => r.name === name);
 }
 
-export function getAuthorizationResults(): readonly NamedAuthorizationResult[] {
-  return loadContext().get(PendingAuthorizationResultKey) ?? [];
+export function getAuthorizationResults(
+  ctx: ContextReader | undefined,
+): readonly NamedAuthorizationResult[] {
+  return ctx?.get(PendingAuthorizationResultKey) ?? [];
 }
 
 export function isAuthorizationSignal(value: unknown): value is AuthorizationSignal {

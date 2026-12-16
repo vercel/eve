@@ -119,7 +119,8 @@ describe("extractLinearUploadReferences", () => {
   ])("scans %s in linear time", (_name, markdown) => {
     const started = performance.now();
     expect(extractLinearUploadReferences(markdown)).toEqual([]);
-    expect(performance.now() - started).toBeLessThan(1_000);
+    // @timing-ok: linear-time guard; catastrophic backtracking over 100k characters takes minutes
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 });
 
@@ -290,5 +291,39 @@ describe("attachLinearInboundUploads", () => {
     ).resolves.toBe(markdown);
     expect(token).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("bounds concurrent upload fetches while preserving order", async () => {
+    const count = 16;
+    const markdown = Array.from(
+      { length: count },
+      (_, index) => `![img-${index}](https://uploads.linear.app/acme/${index}.png)`,
+    ).join(" ");
+    let active = 0;
+    let maxActive = 0;
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active -= 1;
+      const match = /\/(\d+)\.png$/.exec(String(url));
+      return new Response(new Uint8Array([Number(match?.[1] ?? 0)]), {
+        headers: { "content-type": "image/png" },
+      });
+    });
+
+    const content = await attachLinearInboundUploads({
+      content: markdown,
+      credentials: { accessToken: "linear-token" },
+      fetch: fetchMock,
+    });
+
+    expect(maxActive).toBeLessThanOrEqual(8);
+    expect(Array.isArray(content)).toBe(true);
+    const files = (content as Array<TextPart | FilePart>).slice(1) as FilePart[];
+    expect(files).toHaveLength(count);
+    expect(files.map((file) => (file.data as Buffer)[0])).toEqual(
+      Array.from({ length: count }, (_, index) => index),
+    );
   });
 });

@@ -1,17 +1,158 @@
 import type { ModelMessage, SystemModelMessage } from "ai";
 import { describe, expect, it } from "vitest";
+import { announce } from "#definitions/messages.js";
 
-import { CONTINUATION_MESSAGE, createFrameworkUserMessage } from "#harness/messages.js";
-import { modelInstructions, withTrailingUserNote } from "./request.js";
+import {
+  CONTINUATION_MESSAGE,
+  createFrameworkUserMessage,
+  createUserMessage,
+  TOOL_RESULT_BOUNDARY,
+} from "#harness/messages.js";
+import {
+  cacheAwareWaitTtl,
+  PROMPT_CACHE_ANNOUNCEMENT_KEY,
+  promptCacheAnnouncement,
+  withPromptCacheAnnouncement,
+} from "#runtime/agent/cache-aware-waits.js";
+import { modelInstructions, withToolResultBoundary, withTrailingUserNote } from "./request.js";
 
 const other = { anthropicCache: undefined, gateway: false, provider: "openai" } as const;
 const gatewayAuto = { anthropicCache: undefined, gateway: true, provider: "anthropic" } as const;
 const direct = (ttl: "5m" | "1h") =>
   ({ anthropicCache: { ttl }, gateway: false, provider: "anthropic" }) as const;
 
+const target = (
+  profile: Parameters<typeof cacheAwareWaitTtl>[0]["profile"],
+  enabled: boolean | undefined = true,
+) => ({ profile, reference: { promptCache: { experimentalCacheAwareWaits: enabled } } });
+
 const marker = (ttl: "5m" | "1h") => ({
   anthropic: { cacheControl: { type: "ephemeral", ...(ttl === "1h" && { ttl }) } },
   bedrock: { cachePoint: { type: "default", ...(ttl === "1h" && { ttl }) } },
+});
+
+const autoCaching = { gateway: { caching: "auto" } };
+
+describe("cache-aware waits", () => {
+  it("disables announcements without a supported cache or the opt-in", () => {
+    for (const [t, options] of [
+      [target(other), autoCaching],
+      [{ profile: gatewayAuto, reference: {} }, autoCaching],
+      [target(gatewayAuto, false), autoCaching],
+      [target({ ...gatewayAuto, provider: "vercel" }), autoCaching],
+    ] as const) {
+      expect(cacheAwareWaitTtl(t, options)).toBeUndefined();
+    }
+  });
+
+  it("disables announcements on Gateway unless automatic caching is active", () => {
+    for (const options of [
+      undefined,
+      {},
+      { gateway: {} },
+      { gateway: { caching: "none" } },
+      { gateway: { caching: "other" } },
+    ]) {
+      expect(cacheAwareWaitTtl(target(gatewayAuto), options)).toBeUndefined();
+    }
+  });
+
+  it("resolves effective TTL for Gateway auto and direct Anthropic caches", () => {
+    expect(cacheAwareWaitTtl(target(gatewayAuto), autoCaching)).toBe("5m");
+    expect(cacheAwareWaitTtl(target(direct("5m")), undefined)).toBe("5m");
+    expect(cacheAwareWaitTtl(target(direct("1h")), undefined)).toBe("1h");
+  });
+
+  it("emits user-scoped context announcements only when model prompt-cache state changes", () => {
+    const turn1 = createUserMessage("user", "first");
+    const off = announce(
+      { historyState: {}, record: [turn1] },
+      new Set([turn1]),
+      promptCacheAnnouncement(undefined),
+    );
+    expect(off.record).toEqual([turn1]);
+    expect(off.historyState).toEqual({});
+
+    const on5m = announce(
+      { historyState: off.historyState, record: [turn1] },
+      new Set([turn1]),
+      promptCacheAnnouncement("5m"),
+    );
+    expect(on5m.record).toHaveLength(2);
+    expect(on5m.record[0]).toMatchObject({ kind: "context.state", role: "user" });
+    expect(String(on5m.record[0]!.content)).toContain("5m");
+    expect(String(on5m.record[0]!.content)).toContain("240s");
+    expect(String(on5m.record[0]!.content)).not.toContain("eve__task_wait");
+    expect(on5m.historyState.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY]).toBe("5m");
+
+    const turn2 = createUserMessage("user", "second");
+    const still5m = announce(
+      { historyState: on5m.historyState, record: [...on5m.record, turn2] },
+      new Set([turn2]),
+      promptCacheAnnouncement("5m"),
+    );
+    expect(still5m.record).toHaveLength(3);
+
+    const turn3 = createUserMessage("user", "third");
+    const switched1h = announce(
+      { historyState: still5m.historyState, record: [...still5m.record, turn3] },
+      new Set([turn3]),
+      promptCacheAnnouncement("1h"),
+    );
+    expect(switched1h.record).toHaveLength(5);
+    expect(String(switched1h.record[3]!.content)).toContain("1h");
+    expect(String(switched1h.record[3]!.content)).toContain("3000s");
+
+    const turn4 = createUserMessage("user", "fourth");
+    const switchedOff = announce(
+      { historyState: switched1h.historyState, record: [...switched1h.record, turn4] },
+      new Set([turn4]),
+      promptCacheAnnouncement(undefined),
+    );
+    expect(switchedOff.record).toHaveLength(7);
+    expect(String(switchedOff.record[5]!.content)).toContain("no longer uses the 1h wait budget");
+    expect(switchedOff.historyState.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY]).toBe("");
+
+    const turn5 = createUserMessage("user", "fifth");
+    const staysOff = announce(
+      { historyState: switchedOff.historyState, record: [...switchedOff.record, turn5] },
+      new Set([turn5]),
+      promptCacheAnnouncement(undefined),
+    );
+    expect(staysOff.record).toHaveLength(8);
+  });
+
+  it("inserts cache announcements into both string and text-part array call messages", () => {
+    const turn1 = createUserMessage("user", "first");
+    const baseReq = { history: [turn1], historyState: {}, nonSystemMessages: [turn1] };
+
+    const [unchangedMessages, unchangedReq] = withPromptCacheAnnouncement(
+      [{ content: [{ text: "first", type: "text" }], role: "user" }],
+      [turn1],
+      baseReq,
+      target(gatewayAuto),
+      { gateway: { caching: "none" } },
+    );
+    expect(unchangedMessages).toEqual([
+      { content: [{ text: "first", type: "text" }], role: "user" },
+    ]);
+    expect(unchangedReq).toBe(baseReq);
+
+    const [addedMessages, addedReq] = withPromptCacheAnnouncement(
+      [{ content: [{ text: "first", type: "text" }], role: "user" }],
+      [turn1],
+      baseReq,
+      target(gatewayAuto),
+      autoCaching,
+    );
+    expect(addedMessages).toHaveLength(2);
+    expect(String(addedMessages[0]!.content)).toContain("240s");
+    expect(addedMessages[1]).toEqual({
+      content: [{ text: "first", type: "text" }],
+      role: "user",
+    });
+    expect(addedReq.historyState.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY]).toBe("5m");
+  });
 });
 
 describe("modelInstructions", () => {
@@ -37,7 +178,7 @@ describe("modelInstructions", () => {
     ).toEqual({ role: "system", content: "rules", providerOptions: marker("5m") });
   });
 
-  it("marks the base alone and sends the own parts after it unmarked", () => {
+  it("marks the base alone and preserves subsequent blocks in order without flattening", () => {
     expect(
       modelInstructions({
         instructions: ["base", "", "own a", "own b"],
@@ -45,7 +186,52 @@ describe("modelInstructions", () => {
       }),
     ).toEqual([
       { role: "system", content: "base", providerOptions: marker("1h") },
-      { role: "system", content: "own a\n\nown b" },
+      { role: "system", content: "own a" },
+      { role: "system", content: "own b" },
+    ]);
+  });
+
+  it("automatically marks the base block for direct Anthropic InstructionBlock[] input with a dynamic suffix", () => {
+    const first = modelInstructions({
+      instructions: [{ text: "base" }, { text: "turn 1 dynamic suffix" }],
+      profile: direct("1h"),
+    }) as SystemModelMessage[];
+    const second = modelInstructions({
+      instructions: [{ text: "base" }, { text: "turn 2 dynamic suffix" }],
+      profile: direct("1h"),
+    }) as SystemModelMessage[];
+    expect(first).toEqual([
+      { role: "system", content: "base", providerOptions: marker("1h") },
+      { role: "system", content: "turn 1 dynamic suffix" },
+    ]);
+    expect(first[0]).toEqual(second[0]);
+    expect(first[1]).not.toEqual(second[1]);
+  });
+
+  it("honors explicit cacheControl breakpoints exclusively without adding an automatic base marker", () => {
+    expect(
+      modelInstructions({
+        instructions: [
+          { text: "preamble" },
+          { cacheControl: true, text: "stable prefix" },
+          { text: "dynamic tail" },
+        ],
+        profile: direct("5m"),
+      }),
+    ).toEqual([
+      { role: "system", content: "preamble" },
+      { role: "system", content: "stable prefix", providerOptions: marker("5m") },
+      { role: "system", content: "dynamic tail" },
+    ]);
+
+    expect(
+      modelInstructions({
+        instructions: [{ cacheControl: true, text: "stable prefix" }, { text: "dynamic tail" }],
+        profile: other,
+      }),
+    ).toEqual([
+      { role: "system", content: "stable prefix" },
+      { role: "system", content: "dynamic tail" },
     ]);
   });
 
@@ -71,7 +257,8 @@ describe("modelInstructions", () => {
       }),
     ).toEqual([
       { role: "system", content: "base", providerOptions: marker("1h") },
-      { role: "system", content: "own\n\nnote" },
+      { role: "system", content: "own" },
+      { role: "system", content: "note" },
     ]);
   });
 
@@ -95,19 +282,30 @@ describe("modelInstructions", () => {
     });
   });
 
-  it("appends the note after base and own parts so the cached system prefix stays stable", () => {
+  it("appends the note after base and own blocks in order without flattening on non-Anthropic profiles", () => {
     expect(
       modelInstructions({
         instructions: ["base", "own"],
         profile: other,
         extraSystemNote: "note",
       }),
-    ).toEqual({ role: "system", content: "base\n\nown\n\nnote" });
+    ).toEqual([
+      { role: "system", content: "base" },
+      { role: "system", content: "own" },
+      { role: "system", content: "note" },
+    ]);
   });
 
   it("sends nothing when every part is empty", () => {
+    expect(modelInstructions({ instructions: "", profile: other })).toBeUndefined();
     expect(modelInstructions({ instructions: [], profile: other })).toBeUndefined();
     expect(modelInstructions({ instructions: [""], profile: direct("1h") })).toBeUndefined();
+    expect(
+      modelInstructions({
+        instructions: [{ cacheControl: true, text: "" }, { text: "" }],
+        profile: direct("1h"),
+      }),
+    ).toBeUndefined();
   });
 
   it("splits the base from the own parts on Gateway's automatic caching, with no marker", () => {
@@ -121,13 +319,16 @@ describe("modelInstructions", () => {
     expect(modelInstructions({ instructions: "rules", profile: gatewayAuto })).toBe("rules");
   });
 
-  it("keeps one message for a Gateway model of another vendor", () => {
+  it("preserves logical block order for a Gateway model of another vendor", () => {
     expect(
       modelInstructions({
         instructions: ["base", "own"],
         profile: { anthropicCache: undefined, gateway: true, provider: "openai" },
       }),
-    ).toEqual({ role: "system", content: "base\n\nown" });
+    ).toEqual([
+      { role: "system", content: "base" },
+      { role: "system", content: "own" },
+    ]);
   });
 });
 
@@ -165,5 +366,82 @@ describe("withTrailingUserNote", () => {
     expect(
       withTrailingUserNote(userTail, undefined, { rejectsAssistantFinalPrompt: true }),
     ).toEqual(userTail);
+  });
+
+  it("inserts a synthetic assistant separator between tool results and real user input only when the profile needs it", () => {
+    const toolResult: ModelMessage = {
+      content: [
+        {
+          output: { type: "text", value: "ok" },
+          toolCallId: "call_1",
+          toolName: "lookup",
+          type: "tool-result",
+        },
+      ],
+      role: "tool",
+    };
+    const contextNote = createFrameworkUserMessage("context.instruction", "Context");
+    const userMsg: ModelMessage = { content: "Any update?", role: "user" };
+
+    expect(
+      withToolResultBoundary([toolResult, contextNote, userMsg], {
+        rejectsAssistantFinalPrompt: true,
+      }),
+    ).toEqual([
+      toolResult,
+      { content: TOOL_RESULT_BOUNDARY, role: "assistant" },
+      contextNote,
+      userMsg,
+    ]);
+
+    expect(
+      withToolResultBoundary([toolResult, userMsg], {
+        rejectsAssistantFinalPrompt: false,
+      }),
+    ).toEqual([toolResult, userMsg]);
+
+    expect(
+      withToolResultBoundary([toolResult, createFrameworkUserMessage("context.state", "State")], {
+        rejectsAssistantFinalPrompt: true,
+      }),
+    ).toEqual([toolResult, createFrameworkUserMessage("context.state", "State")]);
+
+    const literalEllipsis: ModelMessage = { content: TOOL_RESULT_BOUNDARY, role: "assistant" };
+    expect(
+      withToolResultBoundary([toolResult, literalEllipsis, userMsg], {
+        rejectsAssistantFinalPrompt: true,
+      }),
+    ).toEqual([toolResult, literalEllipsis, userMsg]);
+  });
+
+  it("relocates tool-result files to a user message when filesOutsideToolResults is set", () => {
+    const messages: readonly ModelMessage[] = [
+      {
+        content: [
+          {
+            output: {
+              type: "content",
+              value: [
+                {
+                  data: { data: "iVBORw0KGgo=", type: "data" },
+                  filename: "chart.png",
+                  mediaType: "image/png",
+                  type: "file",
+                },
+              ],
+            },
+            toolCallId: "call_1",
+            toolName: "render",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ];
+    const encoded = withTrailingUserNote(messages, undefined, {
+      filesOutsideToolResults: true,
+      rejectsAssistantFinalPrompt: false,
+    });
+    expect(encoded.map((m) => m.role)).toEqual(["tool", "user"]);
   });
 });

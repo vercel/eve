@@ -1,18 +1,16 @@
-import { spawn, spawnSync, type ChildProcess, type ChildProcessByStdio } from "node:child_process";
+import { spawn, type ChildProcess, type ChildProcessByStdio } from "node:child_process";
 import { request as requestHttp, type Agent } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { existsSync, watch as watchFileSystem } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 
-import {
-  EVE_DEV_RUNTIME_ARTIFACTS_REBUILD_ROUTE_PATH,
-  EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH,
-  EVE_INFO_ROUTE_PATH,
-} from "#protocol/routes.js";
-import type { AgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
+import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
 
 export const DEV_SERVER_SCENARIO_TIMEOUT_MS = 360_000;
+export const DEV_SERVER_STARTUP_DEADLINE_MS = 30_000;
+export const DEV_SERVER_SHUTDOWN_DEADLINE_MS = 15_000;
+const DEV_SERVER_STARTUP_MARKER = "☰";
 
 export interface RunningEveDev {
   crash(): Promise<void>;
@@ -52,20 +50,19 @@ export async function signalEveDevDuringStartup(
   child.stderr.on("data", (chunk: string) => {
     output += chunk;
   });
-  const deadline = Date.now() + 30_000;
-  while (!output.includes("eve")) {
+  const deadline = Date.now() + DEV_SERVER_STARTUP_DEADLINE_MS;
+  while (!output.includes(DEV_SERVER_STARTUP_MARKER)) {
     if (Date.now() >= deadline)
       throw new Error(`Timed out waiting for eve dev startup.\n${output}`);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await wait(10);
   }
-  await new Promise((resolve) => setTimeout(resolve, 100));
   const startedAt = Date.now();
   let forcedKill = false;
   await new Promise<void>((resolve) => {
     const timer = setTimeout(() => {
       forcedKill = true;
       child.kill("SIGKILL");
-    }, 1_000);
+    }, DEV_SERVER_SHUTDOWN_DEADLINE_MS);
     child.once("exit", () => {
       clearTimeout(timer);
       resolve();
@@ -119,7 +116,7 @@ export async function startEveDev(
     },
     stderr: () => stderr,
     stdout: () => stdout,
-    async signalAndAwaitExit(signal, deadlineMs = 1_000) {
+    async signalAndAwaitExit(signal, deadlineMs = DEV_SERVER_SHUTDOWN_DEADLINE_MS) {
       if (child.exitCode !== null || child.signalCode !== null) {
         return { code: child.exitCode, durationMs: 0, forcedKill: false, signal: child.signalCode };
       }
@@ -170,36 +167,19 @@ export async function stopChildProcess(child: ChildProcess): Promise<void> {
   });
 }
 
-export async function runEveDevToExit(
-  appRoot: string,
-  options: StartEveDevOptions = {},
-): Promise<{ readonly code: number | null; readonly output: string }> {
-  const child = spawnEveDev(appRoot, options);
-  let output = "";
-
-  child.stdout.setEncoding("utf8");
-  child.stderr.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => {
-    output += chunk;
-  });
-  child.stderr.on("data", (chunk: string) => {
-    output += chunk;
-  });
-
-  try {
-    return await withinDeadline(
-      new Promise<{ readonly code: number | null; readonly output: string }>((resolve, reject) => {
-        child.once("error", reject);
-        child.once("exit", (code) => resolve({ code, output }));
-      }),
-      `Timed out waiting for eve dev to exit.\n\noutput:\n${output}`,
-      120_000,
-    );
-  } finally {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill("SIGKILL");
-    }
+function stripInheritedNodePathEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const next = { ...env };
+  delete next.NODE_PATH;
+  if (typeof next.NODE_OPTIONS === "string") {
+    const filtered = next.NODE_OPTIONS.split(/\s+/u)
+      .filter(
+        (token) => token.length > 0 && !/^--import=data:text\/javascript,.*NODE_PATH/u.test(token),
+      )
+      .join(" ");
+    if (filtered.length === 0) delete next.NODE_OPTIONS;
+    else next.NODE_OPTIONS = filtered;
   }
+  return next;
 }
 
 function spawnEveDev(
@@ -223,20 +203,12 @@ function spawnEveDev(
   return spawn(command, args, {
     cwd: appRoot,
     env: {
-      ...process.env,
+      ...stripInheritedNodePathEnv(process.env),
       NODE_ENV: "test",
       ...options.env,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
-}
-
-export function isBunAvailable(): boolean {
-  try {
-    return spawnSync("bun", ["--version"], { stdio: "ignore" }).status === 0;
-  } catch {
-    return false;
-  }
 }
 
 export function hasUnsupportedWindowsEsmImport(text: string): boolean {
@@ -357,30 +329,6 @@ export async function fetchText(serverUrl: string, path: string): Promise<string
     throw new Error(`Expected ${path} to succeed, received ${String(response.status)}.`);
   }
   return await response.text();
-}
-
-export async function fetchAgentInfo(serverUrl: string): Promise<AgentInfoResponse> {
-  const response = await fetch(new URL(EVE_INFO_ROUTE_PATH, serverUrl));
-  if (!response.ok) {
-    throw new Error(`Expected agent info to succeed, received ${String(response.status)}.`);
-  }
-  return (await response.json()) as AgentInfoResponse;
-}
-
-export async function forceDevelopmentRebuild(serverUrl: string, agent?: Agent): Promise<void> {
-  const rebuildUrl = new URL(EVE_DEV_RUNTIME_ARTIFACTS_REBUILD_ROUTE_PATH, serverUrl);
-  rebuildUrl.searchParams.set("force", "1");
-  if (agent !== undefined) {
-    const response = await requestWithAgent(rebuildUrl.href, agent);
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw new Error(`Development rebuild failed with status ${String(response.statusCode)}.`);
-    }
-    return;
-  }
-  const response = await fetch(rebuildUrl);
-  if (!response.ok) {
-    throw new Error(`Development rebuild failed with status ${String(response.status)}.`);
-  }
 }
 
 export async function readDevelopmentRevision(serverUrl: string): Promise<string> {

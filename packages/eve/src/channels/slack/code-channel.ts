@@ -132,23 +132,6 @@ export function isSlackCodeChannelOriginContext(raw: Record<string, unknown>): b
   );
 }
 
-export type SlackSessionStatus = "active" | "processing" | "suspended";
-
-export async function setSlackCodeChannelStatus(
-  request: SlackRequest,
-  channelId: string,
-  status: SlackSessionStatus,
-): Promise<void> {
-  try {
-    const response = await request("agents.sessions.setStatus", { channel_id: channelId, status });
-    if (response.ok !== true) {
-      log.warn("agents.sessions.setStatus returned not-ok", { error: response.error, status });
-    }
-  } catch (error) {
-    logError(log, "agents.sessions.setStatus threw", error, { channelId });
-  }
-}
-
 export function slackThreadTsParam(threadTs: string): string | undefined {
   return threadTs === "" ? undefined : threadTs;
 }

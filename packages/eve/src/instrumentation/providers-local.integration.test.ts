@@ -36,7 +36,7 @@ describe("instrumentation provider local default", () => {
       value: otelIntegration(),
     });
 
-    const runtime = finalizeInstrumentationProviders({ serviceName: "weather" });
+    const runtime = await finalizeInstrumentationProviders({ serviceName: "weather" });
     await runtime.forceFlush();
     await runtime.shutdown();
 

@@ -1,6 +1,6 @@
 import { access, readdir, stat, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
-import { delimiter, join, relative, sep } from "node:path";
+import { join, posix, relative, sep, win32 } from "node:path";
 
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
@@ -140,7 +140,9 @@ async function detectVercelCli(
       nonInteractive: true,
       timeoutMs: VERCEL_VERSION_TIMEOUT_MS,
     }),
-    invocation.command === "vercel" ? findOnPath("vercel") : Promise.resolve(invocation.command),
+    invocation.executable === "vercel"
+      ? findOnPath("vercel")
+      : Promise.resolve(invocation.executable),
   ]);
   const output = result.ok ? result.stdout : `${result.failure.stdout}\n${result.failure.stderr}`;
   const version = /(\d+\.\d+\.\d+\S*)/.exec(output)?.[1];
@@ -150,14 +152,63 @@ async function detectVercelCli(
   return detected;
 }
 
-async function findOnPath(executable: string): Promise<string | undefined> {
-  const entries = (process.env.PATH ?? "").split(delimiter).filter((entry) => entry.length > 0);
+const DEFAULT_WINDOWS_PATHEXT = ".COM;.EXE;.BAT;.CMD";
+
+export interface FindOnPathOptions {
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly platform?: NodeJS.Platform;
+  readonly isExecutableFile?: (candidate: string) => Promise<boolean>;
+}
+
+function windowsPathExtensions(env: Readonly<Record<string, string | undefined>>): string[] {
+  const raw = env.PATHEXT ?? env.Pathext ?? DEFAULT_WINDOWS_PATHEXT;
+  const parsed = raw
+    .split(";")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+    .map((entry) => (entry.startsWith(".") ? entry : `.${entry}`));
+  return parsed.length > 0 ? parsed : DEFAULT_WINDOWS_PATHEXT.split(";");
+}
+
+function executableCandidates(
+  executable: string,
+  platform: NodeJS.Platform,
+  env: Readonly<Record<string, string | undefined>>,
+): string[] {
+  if (platform !== "win32") return [executable];
+  const extensions = windowsPathExtensions(env);
+  const lowered = executable.toLowerCase();
+  if (extensions.some((extension) => lowered.endsWith(extension.toLowerCase()))) {
+    return [executable];
+  }
+  return extensions.map((extension) => `${executable}${extension}`);
+}
+
+async function defaultIsExecutableFile(candidate: string): Promise<boolean> {
+  try {
+    await access(candidate, constants.F_OK | constants.X_OK);
+    return (await stat(candidate)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export async function findOnPath(
+  executable: string,
+  options: FindOnPathOptions = {},
+): Promise<string | undefined> {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const isExecutableFile = options.isExecutableFile ?? defaultIsExecutableFile;
+  const pathOps = platform === "win32" ? win32 : posix;
+  const rawPath = platform === "win32" ? (env.PATH ?? env.Path ?? "") : (env.PATH ?? "");
+  const entries = rawPath.split(pathOps.delimiter).filter((entry) => entry.length > 0);
+  const candidates = executableCandidates(executable, platform, env);
   for (const entry of entries) {
-    const candidate = join(entry, executable);
-    try {
-      await access(candidate, constants.X_OK);
-      return candidate;
-    } catch {}
+    for (const name of candidates) {
+      const candidate = pathOps.join(entry, name);
+      if (await isExecutableFile(candidate)) return candidate;
+    }
   }
   return undefined;
 }

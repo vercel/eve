@@ -6,7 +6,7 @@ import {
   storedLineCount,
   streamStoredEvents,
 } from "#hosts/fenced/session-lines.js";
-import { createInitialSessionRecord } from "#hosts/fenced/session-record.js";
+import { createInitialSessionRecord, sessionStorageKey } from "#hosts/fenced/session-record.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import { encodeLineBytes } from "#protocol/session-events/envelope.js";
 
@@ -159,6 +159,57 @@ describe("the session line store over SessionStorage", () => {
     ).rejects.toThrow('Session "session-drain" already stores a different line at sequence 0');
   });
 
+  it("refreshes an already drained prefix without rewriting lines and rejects conflicting bytes", async () => {
+    const storage = createMemoryStorage();
+    const store = createStoredLineStore(storage);
+    const record = {
+      ...createInitialSessionRecord("live", 0),
+      nextLineSeq: 1,
+      pendingLines: [{ encoded: encodeText("saved"), seq: 0 }],
+    };
+    const key = sessionStorageKey(record.sessionId);
+    await storage.cas(key, null, JSON.stringify(record));
+    await store.drain(record);
+    const writes = vi.spyOn(storage, "cas");
+    await store.refresh(record.sessionId);
+    expect(writes).not.toHaveBeenCalled();
+
+    record.pendingLines[0]!.encoded = encodeText("conflict");
+    await storage.cas(key, (await storage.get(key))!.version, JSON.stringify(record));
+    await expect(store.refresh(record.sessionId)).rejects.toThrow("different line at sequence 0");
+  });
+
+  it("coalesces refreshes without losing a commit made during the first read", async () => {
+    const db = createMemoryStorage();
+    const store = createStoredLineStore(db);
+    const id = "burst";
+    await store.prepare(id);
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const get = vi.spyOn(db, "get").mockImplementationOnce(async () => {
+      started.resolve();
+      await resume.promise;
+      return undefined;
+    });
+    const first = store.refresh(id);
+    await started.promise;
+    await db.cas(
+      sessionStorageKey(id),
+      null,
+      JSON.stringify({
+        ...createInitialSessionRecord(id, 1),
+        nextLineSeq: 1,
+        linesClosed: true,
+        pendingLines: [{ encoded: encodeText("last"), seq: 0 }],
+      }),
+    );
+    const queued = Array.from({ length: 5 }, () => store.refresh(id));
+    resume.resolve();
+    await Promise.all([first, ...queued]);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(await chunksOf(store.readable(id))).toEqual(["last"]);
+  });
+
   it("delivers live progress to followers after the lines it followed, without storing it", async () => {
     const storage = createMemoryStorage();
     const store = createStoredLineStore(storage);
@@ -192,4 +243,75 @@ describe("the session line store over SessionStorage", () => {
     }
     expect(replayed).toEqual(["session.started", "session.ended"]);
   });
+
+  it("serves same-process drained lines from memory without storage.get and stops cleanly at a gap on cold reads", async () => {
+    const storage = createMemoryStorage();
+    const getSpy = vi.spyOn(storage, "get");
+    const store = createStoredLineStore(storage);
+    const makeEncoded = (at: string, type: "session.ended" | "session.started") =>
+      Buffer.from(encodeLineBytes({ at, facts: [{ data: {}, type }] })).toString("base64");
+
+    await store.drain({
+      ...createInitialSessionRecord("session-cached", 0),
+      linesClosed: true,
+      nextLineSeq: 2,
+      pendingLines: [
+        { encoded: makeEncoded("2026-10-01T00:00:00.000Z", "session.started"), seq: 0 },
+        { encoded: makeEncoded("2026-10-01T00:00:01.000Z", "session.ended"), seq: 1 },
+      ],
+    });
+    getSpy.mockClear();
+
+    const cachedEvents: string[] = [];
+    for await (const event of streamStoredEvents(store, "session-cached", { follow: true })) {
+      cachedEvents.push(event.type);
+    }
+    expect(cachedEvents).toEqual(["session.started", "session.ended"]);
+    expect(getSpy).not.toHaveBeenCalled();
+
+    const gapStorage = createMemoryStorage();
+    await gapStorage.cas("lines:session-cold-gap/c/000000000000", null, encodeText("first\n"));
+    await gapStorage.cas("lines:session-cold-gap/c/000000000002", null, encodeText("third\n"));
+    const coldStore = createStoredLineStore(gapStorage);
+    await expect(chunksOf(coldStore.readable("session-cold-gap"))).resolves.toEqual(["first\n"]);
+  });
+
+  it("pins live tails owned by an active readable stream across LRU pressure", async () => {
+    const storage = createMemoryStorage();
+    const store = createStoredLineStore(storage);
+    await store.drain({
+      ...createInitialSessionRecord("session-pinned", 0),
+      nextLineSeq: 1,
+      pendingLines: [{ encoded: encodeText("line-0\n"), seq: 0 }],
+    });
+
+    const textDecoder = new TextDecoder();
+    const reader = store.readable("session-pinned").getReader();
+    const first = await reader.read();
+    expect(textDecoder.decode(first.value)).toBe("line-0\n");
+
+    for (let i = 0; i < 600; i += 1) {
+      await store.drain({
+        ...createInitialSessionRecord(`session-churn-${i}`, 0),
+        linesClosed: true,
+        nextLineSeq: 1,
+        pendingLines: [{ encoded: encodeText(`churn-${i}\n`), seq: 0 }],
+      });
+    }
+
+    const waitingSecond = reader.read();
+    await store.drain({
+      ...createInitialSessionRecord("session-pinned", 1),
+      linesClosed: true,
+      nextLineSeq: 2,
+      pendingLines: [{ encoded: encodeText("line-1\n"), seq: 1 }],
+    });
+    const second = await waitingSecond;
+    expect(textDecoder.decode(second.value)).toBe("line-1\n");
+    expect((await reader.read()).done).toBe(true);
+  });
 });
+
+function encodeText(text: string): string {
+  return Buffer.from(encoder.encode(text)).toString("base64");
+}

@@ -1,12 +1,16 @@
 import type { ModelMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
-import { COMPACTION_PROMPT_ENVELOPE } from "./checkpoint-prompt.js";
+import {
+  COMPACTION_PROMPT_ENVELOPE,
+  COMPACTION_PROMPT_OVERHEAD_TOKENS,
+} from "./checkpoint-prompt.js";
 import {
   type CompactionBudget,
   compactMessages as compactWith,
   type CompactionStage,
   type CompactionSummarizer,
+  extractPreviousCheckpoint,
 } from "./default-engine.js";
 import type { SkillLoadResultPart } from "#execution/catalog/skills.js";
 import { createFrameworkUserMessage } from "#harness/messages.js";
@@ -17,6 +21,7 @@ import type { CompactionConfig as HarnessCompactionConfig } from "#harness/types
 
 type CompactionConfig = HarnessCompactionConfig & {
   readonly lastStage?: CompactionStage;
+  readonly nextStepRoom?: CompactionBudget["nextStepRoom"];
   readonly recentWindowSize: number;
   readonly target: number;
   readonly threshold: number;
@@ -30,6 +35,7 @@ const compactMessages = (
   const budget: CompactionBudget = {
     estimate: estimateTokens,
     lastStage: config.lastStage,
+    nextStepRoom: config.nextStepRoom,
     recentWindowSize: config.recentWindowSize,
     target: config.target,
     threshold: config.threshold,
@@ -123,11 +129,14 @@ function toolResultOutput(message: ModelMessage | undefined) {
 }
 
 function isCheckpointHead(messages: readonly ModelMessage[]): boolean {
-  return messages[0]?.content === CHECKPOINT_MARKER;
+  const [first] = messages;
+  return typeof first?.content === "string" && first.content.startsWith(CHECKPOINT_MARKER);
 }
 
 function checkpointHead(text: string): ModelMessage[] {
-  return [compactionMarker(CHECKPOINT_MARKER), assistant(text)];
+  return [
+    { ...compactionMarker(`${CHECKPOINT_MARKER}\n\n${text}`), summary: true } as ModelMessage,
+  ];
 }
 
 function expectWellFormedCompaction(result: ModelMessage[], threshold: number): void {
@@ -224,6 +233,18 @@ async function compactWithToolInTail(exchange: readonly ModelMessage[]) {
   expect(summarizer).toHaveBeenCalledOnce();
   return { result, tool: result.find((message) => message.role === "tool") };
 }
+
+describe("extractPreviousCheckpoint", () => {
+  it("strips a leading checkpoint marker from a summary:true message on re-compaction", () => {
+    const summaryText = "Alice asked for the report.";
+    const { conversation, previousCheckpoint } = extractPreviousCheckpoint([
+      ...checkpointHead(summaryText),
+      user("Continue."),
+    ]);
+    expect(previousCheckpoint).toBe(summaryText);
+    expect(conversation).toEqual([user("Continue.")]);
+  });
+});
 
 describe("compactMessages: summarizing a history over the trigger", () => {
   it("summarizes the older region, large tool results included, in one call", async () => {
@@ -679,8 +700,7 @@ describe("compactMessages: capped tool results", () => {
     const { result, summarizer } = await compact(messages, { recentWindowSize: 1 });
 
     expect(summarizer).toHaveBeenCalledOnce();
-    expect(result[0]).toEqual(compactionMarker(CHECKPOINT_MARKER));
-    expect(result[1]).toEqual(assistant("checkpoint text"));
+    expect(result[0]).toEqual(checkpointHead("checkpoint text")[0]);
     expect(result).not.toContainEqual(olderCall);
   });
 });
@@ -698,7 +718,7 @@ describe("compactMessages: forced summary", () => {
     );
 
     expect(summarize).toHaveBeenCalledOnce();
-    expect(result).toContainEqual({ content: "forced checkpoint", role: "assistant" });
+    expect(result).toContainEqual(checkpointHead("forced checkpoint")[0]);
   });
 
   it("replays nothing between turns, where every request already has its answer", async () => {
@@ -807,8 +827,7 @@ describe("compactMessages: summarization fallback", () => {
     expect(summarizer.mock.calls[0]?.[0]?.messages?.[0]?.content).toContain(
       "old context to fold away",
     );
-    expect(result[0]).toEqual(compactionMarker(CHECKPOINT_MARKER));
-    expect(result[1]).toEqual(assistant("Distilled story"));
+    expect(result[0]).toEqual(checkpointHead("Distilled story")[0]);
     expect(result.some((m) => m.content === "old context to fold away")).toBe(false);
   });
 
@@ -829,7 +848,9 @@ describe("compactMessages: summarization fallback", () => {
     expect(summarizer.mock.calls[0]?.[0]?.messages?.[0]?.content).toContain(previousCheckpoint);
     expect(summarizer.mock.calls[0]?.[0]?.messages?.[0]?.content).toContain(markerPast280);
     expect(result.filter((m) => m.content === previousCheckpoint)).toHaveLength(0);
-    expect(result.filter((m) => m.content === "Updated checkpoint")).toHaveLength(1);
+    expect(
+      result.filter((m) => m.content === checkpointHead("Updated checkpoint")[0]?.content),
+    ).toHaveLength(1);
   });
 
   it("keeps the recent window verbatim after summarizing when it fits", async () => {
@@ -843,7 +864,7 @@ describe("compactMessages: summarization fallback", () => {
     });
 
     expect(summarizer).toHaveBeenCalledTimes(1);
-    expect(result.slice(2, 4)).toEqual([recentCall, recentResult]);
+    expect(result.slice(1, 3)).toEqual([recentCall, recentResult]);
   });
 
   it("replays a folded-away task when recent tool results survive", async () => {
@@ -925,8 +946,7 @@ describe("compactMessages: summarization fallback", () => {
     });
 
     expect(result).toEqual([
-      compactionMarker(CHECKPOINT_MARKER),
-      assistant("Summary of the large SQL result"),
+      checkpointHead("Summary of the large SQL result")[0],
       user("Find the relevant rows."),
     ]);
   });
@@ -1275,6 +1295,73 @@ describe("compactMessages: fixed kept-tail budget", () => {
     expect(estimateTokens(result)).toBeGreaterThan(threshold * 0.95);
   });
 
+  describe("with room for the next tool step", () => {
+    const fixedTokens = 37_000;
+    const trigger = 39_600;
+    const historyThreshold = trigger - fixedTokens - COMPACTION_PROMPT_OVERHEAD_TOKENS;
+    const toolStep = (callId: string) => toolExchange({ callId, payloadChars: 1_400 });
+
+    it("clips a long summary so another tool step does not trigger compaction again", async () => {
+      const { messages: result } = await compactMessages(
+        [user("old notes ".repeat(2_000)), user("go on"), ...toolStep("call-1")],
+        {
+          nextStepRoom: "required",
+          recentWindowSize: 10,
+          target: 1,
+          threshold: historyThreshold,
+        },
+        summarizeWith("Checkpoint. " + "word ".repeat(4_000)),
+      );
+
+      expect(result[0]?.content).toContain("Checkpoint.");
+      expect(result[0]?.content).toContain("chars omitted");
+      expect(estimateTokens([...result, ...toolStep("call-2")])).toBeLessThanOrEqual(
+        historyThreshold,
+      );
+    });
+
+    it.each(["required", "optional"] as const)(
+      "compacts as before when one tool step is bigger than the history budget (%s)",
+      async (nextStepRoom) => {
+        const request = user("Read the export.");
+
+        const { messages: result, stage } = await compactMessages(
+          [request, ...toolResultExchange({ type: "text", value: "x".repeat(400_000) })],
+          { nextStepRoom, recentWindowSize: 10, target: 1, threshold: 90_000 },
+          summarizeWith("Alice read the export."),
+        );
+
+        expect(stage).toBe("summary-only");
+        expect(result).toEqual([...checkpointHead("Alice read the export."), request]);
+      },
+    );
+
+    it("does not resummarize a checkpoint that has no room to shrink", async () => {
+      const summarizer = summarizeWith("The same task is still in progress.");
+
+      await expect(
+        compactHistory(
+          [...checkpointHead(""), user("Continue the task.")],
+          { nextStepRoom: "required", recentWindowSize: 1, threshold: 1_000 },
+          summarizer,
+        ),
+      ).rejects.toThrow(/too few to compact/);
+      expect(summarizer).not.toHaveBeenCalled();
+    });
+
+    it("summarizes a checkpoint that cannot shrink when no wider retry follows", async () => {
+      const summarizer = summarizeWith("The same task is still in progress.");
+
+      await compactHistory(
+        [...checkpointHead(""), user("Continue the task.")],
+        { nextStepRoom: "optional", recentWindowSize: 1, threshold: 1_000 },
+        summarizer,
+      );
+
+      expect(summarizer).toHaveBeenCalledOnce();
+    });
+  });
+
   it("drops the tail before it clips the summary", async () => {
     const summary = "the whole summary ".repeat(120);
     const history = [
@@ -1475,5 +1562,6 @@ describe("compactMessages: fixed kept-tail budget", () => {
 });
 
 function isCheckpoint(message: ModelMessage): boolean {
+  if (message.summary === true) return true;
   return message.content === CHECKPOINT_MARKER;
 }

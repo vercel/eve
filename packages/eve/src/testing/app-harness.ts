@@ -10,6 +10,7 @@ import type { ChannelAdapter } from "#channel/adapter.js";
 import { buildAgentGraph } from "#compiler/build-agent-graph.js";
 import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import type { SessionParent, SessionTurn } from "#context/keys.js";
+import type { ContextContainer } from "#context/container.js";
 import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
 import { createNodeHarnessTools } from "#execution/node-step.js";
 import {
@@ -77,7 +78,10 @@ export interface TestRuntime {
   readonly session: RuntimeSession;
   readonly tools: readonly ResolvedToolDefinition[];
   run<T>(fn: () => Promise<T> | T): Promise<T>;
-  runAsSession<T>(init: RunAsSessionInit | undefined, fn: () => Promise<T> | T): Promise<T>;
+  runAsSession<T>(
+    init: RunAsSessionInit | undefined,
+    fn: (ctx: ContextContainer) => Promise<T> | T,
+  ): Promise<T>;
   executeTool(
     tool: string | Pick<ResolvedToolDefinition, "name">,
     input: unknown,
@@ -227,7 +231,7 @@ export async function createTestRuntime(descriptor: TestAppDescriptor = {}): Pro
 
   async function runAsSession<T>(
     init: RunAsSessionInit | undefined,
-    fn: () => Promise<T> | T,
+    fn: (ctx: ContextContainer) => Promise<T> | T,
   ): Promise<T> {
     const sandbox = init?.sandboxAccess ?? init?.sandbox?.access;
     const sessionInit: ActiveSessionInit = {

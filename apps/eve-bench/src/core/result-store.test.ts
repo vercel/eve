@@ -411,6 +411,47 @@ test("resolve picks the newest eligible same-harness baseline from another revis
   );
 });
 
+test("resolve selects an eve baseline only from results that measured the same compaction setup", async () => {
+  const withCompaction = (settings: Record<string, string | number>) => {
+    const base = result();
+    return { ...base, provenance: { ...base.provenance!, harnessSettings: settings } };
+  };
+  const nativeNewest = entry({
+    publishedAt: "2026-03-01T00:00:00.000Z",
+    source: { revision: "c".repeat(40), path: "agent" },
+    run: { id: "1" },
+  });
+  const textMiddle = entry({
+    publishedAt: "2026-02-01T00:00:00.000Z",
+    source: { revision: "c".repeat(40), path: "agent" },
+    run: { id: "2" },
+  });
+  const defaultOldest = entry({
+    publishedAt: "2026-01-01T00:00:00.000Z",
+    source: { revision: "c".repeat(40), path: "agent" },
+    run: { id: "3" },
+  });
+  const { store } = await seeded([
+    [nativeNewest, withCompaction({ compaction: "native", contextWindowTokens: 32000 })],
+    [textMiddle, withCompaction({ compaction: "text", contextWindowTokens: 32000 })],
+    [defaultOldest, withCompaction({ compaction: "default", contextWindowTokens: 32000 })],
+  ]);
+  const scope = {
+    repository: "example/agents",
+    dataset: { name: "terminal-bench", version: "2.0" },
+    model: "openai/test",
+    harness: "eve",
+    candidateRevision: revision,
+  };
+  const pick = async (compaction?: { strategy: string; contextWindowTokens?: number }) =>
+    (await store.resolve({ ...scope, compaction })).baseline?.run.id;
+  assert.equal(await pick({ strategy: "default", contextWindowTokens: 32000 }), "3");
+  assert.equal(await pick({ strategy: "text", contextWindowTokens: 32000 }), "2");
+  assert.equal(await pick({ strategy: "native", contextWindowTokens: 32000 }), "1");
+  assert.equal(await pick({ strategy: "native", contextWindowTokens: 8000 }), undefined);
+  assert.equal(await pick(), undefined, "a run with no compaction never compares against one");
+});
+
 test("resolve reports skipped invalid or incomplete newest entries and resolves up to seven reference harnesses", async () => {
   const brokenNewest = entry({
     publishedAt: "2026-03-01T00:00:00.000Z",

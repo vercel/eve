@@ -19,5 +19,8 @@
     "@types/node": "catalog:",
     "typescript": "catalog:",
     "zod": "catalog:"
+  },
+  "engines": {
+    "node": "26.x"
   }
 }

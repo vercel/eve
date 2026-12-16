@@ -174,6 +174,37 @@ describe("createMockAuthoredRuntimeModel", () => {
     ]);
   });
 
+  it("does not match a tool name inside a larger identifier or ULID", async () => {
+    const result = await generateWithPrompt(
+      [
+        {
+          content: "Pressed option for wrun_in_process_01M9RM92682WC3XMZDSBASH7FG-ask-1.",
+          role: "user",
+        },
+      ],
+      [
+        {
+          inputSchema: {
+            properties: {
+              command: { type: "string" },
+            },
+            type: "object",
+          },
+          name: "bash",
+          type: "function",
+        },
+      ],
+    );
+
+    expect(result.finishReason).toEqual({ raw: undefined, unified: "stop" });
+    expect(result.content).toEqual([
+      {
+        text: "Bootstrap reply: Pressed option for wrun_in_process_01M9RM92682WC3XMZDSBASH7FG-ask-1.",
+        type: "text",
+      },
+    ]);
+  });
+
   it("builds anchored string inputs from quoted spans following the property name", async () => {
     const result = await generateWithPrompt(
       [

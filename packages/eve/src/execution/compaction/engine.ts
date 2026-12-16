@@ -35,13 +35,13 @@ export function getInputTokenCount(
     priorCount < 0 ||
     priorCount > messages.length
   ) {
-    return Math.ceil((estimateTokens(messages) + requestEnvelopeTokens) * scale);
+    return Math.ceil(estimateTokens(messages, scale) + requestEnvelopeTokens * scale);
   }
 
   const appended = messages.slice(priorCount);
   return (
     prior +
-    (appended.length === 0 ? 0 : Math.ceil(estimateTokens(appended) * scale)) +
+    (appended.length === 0 ? 0 : Math.ceil(estimateTokens(appended, scale))) +
     Math.max(0, requestEnvelopeTokens - previousEnvelopeTokens)
   );
 }

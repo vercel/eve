@@ -17,6 +17,21 @@ export const AGENT_SOURCE_MANIFEST_KIND = "eve-agent-discovery-manifest";
 
 export const AGENT_SOURCE_MANIFEST_VERSION = 16;
 
+export function assertAgentSourceManifest(
+  manifest: Pick<AgentSourceManifest, "kind" | "version">,
+): void {
+  if (manifest.kind !== AGENT_SOURCE_MANIFEST_KIND) {
+    throw new Error(
+      `Unsupported agent source manifest kind "${String(manifest.kind)}"; expected "${AGENT_SOURCE_MANIFEST_KIND}".`,
+    );
+  }
+  if (manifest.version !== AGENT_SOURCE_MANIFEST_VERSION) {
+    throw new Error(
+      `Unsupported agent source manifest version ${String(manifest.version)}; expected ${String(AGENT_SOURCE_MANIFEST_VERSION)}.`,
+    );
+  }
+}
+
 export interface ConnectionSourceRef extends ModuleSourceRef {
   readonly connectionName: string;
 }

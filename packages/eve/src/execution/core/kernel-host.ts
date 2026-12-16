@@ -1,5 +1,7 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
-import { type AlsContext, contextStorage } from "#context/container.js";
+import type { AlsContext } from "#context/container.js";
+import { runOutsideWorkflowStep } from "#context/workflow-step.js";
+import { clearTaskResults, workingTaskIds } from "#execution/core/background-tasks.js";
 import { inspectContinuations } from "#execution/core/continuation-driver.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import { withCoreHost } from "#context/core-host.js";
@@ -76,7 +78,7 @@ export async function clearSession(runtime: StepRuntime, store: SessionStore): P
   await store.apply(controlled(delivery, "clear", (cause) => clear(store.view(), { cause })));
   return {
     outcome: { kind: "idle" },
-    session: runtime.hostPorts.backgroundTasks.clearTaskResults(store.session()),
+    session: clearTaskResults(store.session()),
   };
 }
 
@@ -98,8 +100,7 @@ export function createKernel(config: KernelConfig): StepFn {
     const run = async (): Promise<StepResult> => {
       const executeStep = async (instrumentation?: StepInstrumentation) => {
         const current = instrumentation?.session ?? initialSession;
-        const ctx: AlsContext | undefined = contextStorage.getStore();
-        if (ctx === undefined) throw new Error("A session step runs inside its session's context.");
+        const ctx: AlsContext = config.ctx;
         const live = stepProjection(ctx, current.state);
         const generation = new GenerationSteering({
           abortSignal: config.abortSignal,
@@ -133,8 +134,8 @@ export function createKernel(config: KernelConfig): StepFn {
           },
         });
         try {
-          const result = await withUsageSink(publish, () =>
-            driveKernel(runtime, store, input, generation),
+          const result = await runOutsideWorkflowStep(() =>
+            withUsageSink(ctx, publish, () => driveKernel(runtime, store, input, generation)),
           );
           return { ...result, session: saveProjection(result.session, live.read()) };
         } finally {
@@ -182,7 +183,7 @@ async function driveKernel(
       hasQueuedClientContext: hasEphemeralClientContext(view.turn.queued),
       hasQueuedTurnInput: hasQueuedTurnInput(view),
       queuedMessagePresent: view.turn.queued?.message !== undefined,
-      workingTaskIds: runtime.hostPorts.backgroundTasks.workingTaskIds(session),
+      workingTaskIds: workingTaskIds(session),
     };
   };
   const idle = (): StepResult => ({ outcome: { kind: "idle" }, session: store.session() });
@@ -213,7 +214,10 @@ async function driveKernel(
     await store.apply(queueInput(store.view(), compactInput(received)));
     return parkSession(runtime, store, earliestWakeAt(beforeTurn.continuations));
   }
-  const turn = await prepareTurnInput(store, received, { consumedMessage: intake.consumedMessage });
+  const turn = await prepareTurnInput(store, received, {
+    consumedMessage: intake.consumedMessage,
+    ctx: runtime.ctx,
+  });
   const deliveries = deliveriesOf(input, received);
   if (intake.opensTurn) {
     const failed = await openTurn(runtime, store, {
@@ -242,7 +246,7 @@ async function driveKernel(
     await driverFor(next.continuationKind, next.callId).cancel(runtime, store, next.callId);
     next = decideNext(snapshot(), step);
   }
-  const explicitTaskWake = consumeTaskWake(runtime, store);
+  const explicitTaskWake = consumeTaskWake(store);
   const callWake = store.view().turn.next?.lastReason === "call";
   const freshInput = turn.messages.length > 0 || intake.opensTurn;
   const nextReason: "tasks" | "call" | "input" | undefined = explicitTaskWake

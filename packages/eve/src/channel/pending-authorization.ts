@@ -11,22 +11,30 @@ export async function findPendingAuthorization(
   session: Pick<Session, "stream">,
   matches: (signIn: SignIn) => boolean,
 ): Promise<SignIn | undefined> {
-  const view = await recentSessionView(session);
+  const view = await sessionView(session, -RECENT_EVENTS_WINDOW);
   return openSignIns(view)
     .map((row) => signInOf(view, row.interactionId)!)
     .findLast(matches);
 }
 
-export async function findRecentInteraction(
+export async function findInteraction(
   session: Pick<Session, "stream">,
   interactionId: string,
 ): Promise<Interaction | undefined> {
-  return interaction(await recentSessionView(session), interactionId);
+  const recent = await sessionView(session, -RECENT_EVENTS_WINDOW);
+  const hit = interaction(recent, interactionId);
+  if (hit !== undefined && (hit.request.kind !== "approval" || hit.call !== undefined)) {
+    return hit;
+  }
+  return interaction(await sessionView(session, 0), interactionId);
 }
 
-async function recentSessionView(session: Pick<Session, "stream">): Promise<SessionView> {
+async function sessionView(
+  session: Pick<Session, "stream">,
+  startIndex: number,
+): Promise<SessionView> {
   const view = emptySessionView();
-  for await (const event of session.stream({ follow: false, startIndex: -RECENT_EVENTS_WINDOW })) {
+  for await (const event of session.stream({ follow: false, startIndex })) {
     foldReceivedEvent(view, event);
   }
   return view;

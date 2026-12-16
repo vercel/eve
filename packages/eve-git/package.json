@@ -9,9 +9,9 @@
   },
   "scripts": {
     "test": "pnpm run test:unit && pnpm run test:integration",
-    "test:unit": "node --test \"test/unit/*.test.ts\"",
-    "test:integration": "node --test \"test/integration/*.test.ts\"",
-    "test:scenario": "node --test \"test/scenario/*.test.ts\"",
+    "test:unit": "node --import ../../scripts/node-raw-loader.mjs --test \"test/unit/*.test.ts\"",
+    "test:integration": "node --import ../../scripts/node-raw-loader.mjs --test \"test/integration/*.test.ts\"",
+    "test:scenario": "node --import ../../scripts/node-raw-loader.mjs --test \"test/scenario/*.test.ts\"",
     "typecheck": "tsc"
   },
   "dependencies": {

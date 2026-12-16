@@ -1,5 +1,5 @@
-import { cp, mkdir, readdir, rename, writeFile } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { cp, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, join, relative, resolve } from "node:path";
 
 import { EXTENSION_COMPATIBILITY_MANIFEST_FILENAME } from "#shared/extension-compatibility.js";
 import {
@@ -30,14 +30,23 @@ export async function emitExtensionDistribution(input: {
     relative(input.sourceRoot, root).replaceAll("\\", "/"),
   );
   const sourceFiles = await collectExtensionSourceFiles(input.sourceRoot, resourceRoots);
-  const moduleFiles = sourceFiles.filter(
+  const candidateModuleFiles = sourceFiles.filter(
     (file) =>
       isAuthoredModule(file.logicalPath) &&
       !resourceRoots.some((root) => file.logicalPath.startsWith(`${root}/`)),
   );
+  const rawOnlyLogicalPaths = await collectRawOnlyAssetLogicalPaths({
+    candidateModuleFiles,
+    declarationLogicalPath: input.declarationModule.logicalPath,
+    manifest: input.manifest,
+    sourceRoot: input.sourceRoot,
+  });
+  const moduleFiles = candidateModuleFiles.filter(
+    (file) => !rawOnlyLogicalPaths.has(file.logicalPath),
+  );
   await copyDistributionDataFiles({
     files: sourceFiles,
-    moduleLogicalPaths: new Set(moduleFiles.map((file) => file.logicalPath)),
+    moduleLogicalPaths: new Set(candidateModuleFiles.map((file) => file.logicalPath)),
     stagedDistRoot: input.stagedDistRoot,
   });
   const entries = await createDistributionEntries({ ...input, moduleFiles });
@@ -172,6 +181,84 @@ function isAuthoredModule(logicalPath: string): boolean {
     !/\.d\.[cm]?ts$/.test(logicalPath) &&
     SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS.some((extension) => logicalPath.endsWith(extension))
   );
+}
+
+const STATIC_IMPORT_SPECIFIER_PATTERN = /(?:from\s+|import\s*\(\s*)(?:"([^"\n]+)"|'([^'\n]+)')/g;
+
+async function collectRawOnlyAssetLogicalPaths(input: {
+  readonly candidateModuleFiles: readonly ExtensionSourceFile[];
+  readonly declarationLogicalPath: string;
+  readonly manifest: AgentSourceManifest;
+  readonly sourceRoot: string;
+}): Promise<ReadonlySet<string>> {
+  const candidateByLogicalPath = new Map(
+    input.candidateModuleFiles.map((file) => [file.logicalPath, file]),
+  );
+  const sources = await Promise.all(
+    input.candidateModuleFiles.map(async (file) => ({
+      file,
+      code: await readFile(file.absolutePath, "utf8"),
+    })),
+  );
+  const rawTargets = new Set<string>();
+  for (const { file, code } of sources) {
+    for (const match of code.matchAll(STATIC_IMPORT_SPECIFIER_PATTERN)) {
+      const specifier = match[1] ?? match[2];
+      if (!specifier || !specifier.endsWith("?raw") || !specifier.startsWith(".")) continue;
+      const target = relative(
+        input.sourceRoot,
+        resolve(dirname(file.absolutePath), specifier.slice(0, -4)),
+      ).replaceAll("\\", "/");
+      if (candidateByLogicalPath.has(target)) rawTargets.add(target);
+    }
+  }
+  if (rawTargets.size === 0) return rawTargets;
+
+  const protectedLogicalPaths = new Set<string>([
+    input.declarationLogicalPath,
+    ...collectManifestModuleLogicalPaths(input.manifest, input.sourceRoot),
+  ]);
+  for (const { file, code } of sources) {
+    if (rawTargets.has(file.logicalPath)) continue;
+    for (const match of code.matchAll(STATIC_IMPORT_SPECIFIER_PATTERN)) {
+      const specifier = match[1] ?? match[2];
+      if (!specifier || specifier.endsWith("?raw") || !specifier.startsWith(".")) continue;
+      const target = relative(
+        input.sourceRoot,
+        resolve(dirname(file.absolutePath), specifier),
+      ).replaceAll("\\", "/");
+      if (candidateByLogicalPath.has(target)) protectedLogicalPaths.add(target);
+    }
+  }
+
+  for (const target of protectedLogicalPaths) rawTargets.delete(target);
+  return rawTargets;
+}
+
+function collectManifestModuleLogicalPaths(
+  manifest: AgentSourceManifest,
+  sourceRoot: string,
+): string[] {
+  const paths: string[] = [];
+  for (const kind of [
+    "channel",
+    "connection",
+    "hook",
+    "instructions",
+    "schedule",
+    "skill",
+    "tool",
+  ] as const) {
+    for (const entry of sourcesOf(manifest, kind)) {
+      if ("absolutePath" in entry && typeof entry.absolutePath === "string") {
+        paths.push(relative(sourceRoot, entry.absolutePath).replaceAll("\\", "/"));
+      }
+    }
+  }
+  for (const subagent of manifest.subagents) {
+    paths.push(...collectManifestModuleLogicalPaths(subagent.manifest, sourceRoot));
+  }
+  return paths;
 }
 
 async function copyDistributionDataFiles(input: {

@@ -1,5 +1,7 @@
 import { constantTimeCompare, readVerifiedWebhookBody } from "#channel/webhook-verify.js";
 
+const MAX_TELEGRAM_WEBHOOK_BYTES = 1024 * 1024;
+
 /** Secret token you set on Telegram's `setWebhook` call. */
 export type TelegramWebhookSecretToken = string | (() => string | Promise<string>);
 
@@ -39,6 +41,7 @@ export async function verifyTelegramRequest(
     request,
     options.webhookVerifier,
     "telegramChannel: inbound webhook verifier rejected the request.",
+    { maxBytes: MAX_TELEGRAM_WEBHOOK_BYTES },
   );
   if (verified) return body;
 

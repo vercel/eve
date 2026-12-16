@@ -12,6 +12,7 @@ import {
   localAgentSendCommand,
   prepareLocalAgentSession,
   resolveAgentSessionStart,
+  type AgentSessionSendInput,
   type LocalAgentSession,
   type OpenedAgentSession,
   type PreparedLocalAgentSession,
@@ -43,7 +44,11 @@ export interface RemoteAgentAccess {
 export interface AgentSessionsHost {
   readonly local: LocalAgentSessions;
   readonly remote: RemoteAgentAccess | undefined;
-  deliveryId(kind: "cancel" | "reset" | "send", sessionId: string): string;
+  deliveryId(
+    kind: "cancel" | "reset" | "send",
+    sessionId: string,
+    send?: AgentSessionSendInput,
+  ): string;
 }
 
 export function agentSessionsOver(host: AgentSessionsHost): RunAgentSessions {
@@ -93,7 +98,7 @@ export function agentSessionsOver(host: AgentSessionsHost): RunAgentSessions {
     },
     async send(input) {
       const { address } = input;
-      const deliveryId = host.deliveryId("send", address.sessionId);
+      const deliveryId = host.deliveryId("send", address.sessionId, input);
       if (address.kind === "remote") {
         return await sendRemoteSessionMessage({ ...input, address }, deliveryId);
       }

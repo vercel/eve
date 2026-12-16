@@ -55,7 +55,7 @@ describe("otel and authored provider composition", () => {
           events: { "model.call.started": modelStarted },
         }),
       });
-      const runtime = finalizeInstrumentationProviders({ serviceName: "weather-agent" });
+      const runtime = await finalizeInstrumentationProviders({ serviceName: "weather-agent" });
       const hooks = runtime.hooks.forTrace!(traceContext("private"));
 
       await contextStorage.run(new ContextContainer(), () =>

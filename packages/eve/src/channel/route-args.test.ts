@@ -102,5 +102,6 @@ describe("createChannelRouteArgs", () => {
     expect(args.params).toEqual({ sessionId: "s_1" });
     expect(readSkillFileSource(args)).toBeUndefined();
     expect(readRemoteAgentStreamHeadersResolver(args)).toBeUndefined();
+    expect(Object.keys(args).filter((key) => key.startsWith("__eve"))).toEqual([]);
   });
 });

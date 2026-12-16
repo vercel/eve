@@ -1,11 +1,11 @@
-import { Command, CommanderError } from "#compiled/commander/index.js";
-import type { CliApplicationContext } from "#cli/application-command.js";
-import { resolveCliApplicationProject } from "#cli/application-root.js";
+import {
+  createBaseCliProgram,
+  createCliApplicationContext,
+  resolveCliPackageVersion,
+  runParsedCliCommand,
+} from "#cli/bootstrap.js";
 import { registerDevelopmentCommand } from "#cli/dev/command.js";
 import type { EveCliTelemetry } from "#cli/telemetry/index.js";
-import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { resolveApplicationRoot } from "#internal/application/paths.js";
-import { resolveEveProjectContext } from "#internal/project-context.js";
 
 const NOOP_TELEMETRY: EveCliTelemetry = {
   flush: async () => {},
@@ -55,21 +55,10 @@ function createDeferredTelemetry(version: string): EveCliTelemetry {
 }
 
 export async function runCli(argv: string[] = process.argv.slice(2)): Promise<void> {
-  const version = resolveInstalledPackageInfo().version;
-  const applicationContext: CliApplicationContext = {
-    root: resolveApplicationRoot(),
-    async resolve() {
-      const project = await resolveCliApplicationProject(applicationContext.root);
-      applicationContext.project = project;
-      applicationContext.root = project.appRoot;
-    },
-    async resolveAgent() {
-      return resolveEveProjectContext(applicationContext.root);
-    },
-  };
+  const version = resolveCliPackageVersion();
+  const applicationContext = createCliApplicationContext();
   const telemetry = createDeferredTelemetry(version);
-  const program = new Command();
-  program.name("eve").version(version).showHelpAfterError().exitOverride();
+  const program = createBaseCliProgram(console, version);
   registerDevelopmentCommand({
     applicationContext,
     logger: console,
@@ -80,20 +69,5 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
   telemetry.trackCommand("dev");
   await telemetry.notify(console);
 
-  try {
-    await program.parseAsync(argv, { from: "user" });
-    telemetry.trackOutcome("success");
-  } catch (error) {
-    if (error instanceof CommanderError && error.exitCode === 0) {
-      telemetry.trackOutcome("success");
-      return;
-    }
-    telemetry.trackOutcome(error instanceof CommanderError ? "usage_error" : "error");
-    if (error instanceof CommanderError) {
-      throw new Error(error.message);
-    }
-    throw error;
-  } finally {
-    await telemetry.flush();
-  }
+  await runParsedCliCommand(program, argv, telemetry);
 }

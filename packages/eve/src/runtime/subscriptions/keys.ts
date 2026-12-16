@@ -35,8 +35,12 @@ export function connectionSubscriptionId(input: {
   ]);
 }
 
-export function channelEventKey(event: string, input: JsonObject): string {
-  return digest([event, input]);
+export function channelEventKey(event: string, input: JsonObject, servedAgent?: string): string {
+  return digest(servedAgent === undefined ? [event, input] : [event, input, { servedAgent }]);
+}
+
+export function resolutionKey(event: string, group: JsonObject, servedAgent?: string): string {
+  return `resolve:${channelEventKey(event, group, servedAgent)}`;
 }
 
 export function openIdempotencyKey(bindingId: string, ownerRunId: string): string {

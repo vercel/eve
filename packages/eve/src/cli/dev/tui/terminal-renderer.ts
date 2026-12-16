@@ -37,11 +37,7 @@ import {
   runToolApprovalModal,
   type ModalContext,
 } from "./modals/hitl-modals.js";
-import {
-  BACKGROUND_COLOR_QUERY,
-  stripPromptControlCharacters,
-  type TerminalKey,
-} from "./terminal/key-stream.js";
+import { BACKGROUND_COLOR_QUERY, stripPromptControlCharacters } from "./terminal/key-stream.js";
 import {
   deleteForward,
   EMPTY_LINE,
@@ -67,7 +63,7 @@ import type { RemoteConnectionSnapshot } from "./session/remote-connection-types
 import type { SetupFlowRenderer } from "./setup/setup-flow.js";
 import { SetupFlowHost } from "./setup/setup-flow-host.js";
 import { renderTaskPanelRows } from "./transcript/task-activity.js";
-import { TerminalHost } from "./terminal/terminal-host.js";
+import { TerminalHost, type KeyConsumerHandle } from "./terminal/terminal-host.js";
 import { createTheme, detectUnicode, type Theme } from "./terminal/theme.js";
 import {
   TraceViewerSession,
@@ -142,7 +138,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #subagentNames?: readonly string[];
   #startupPhase?: StartupPhase;
   #startupEditor?: LineState;
-  #startupConsumer?: (key: TerminalKey) => void;
+  #startupKeyHandle?: KeyConsumerHandle;
   #startupStartedAt = 0;
   #startupHeader?: { readonly name: string };
   #startupPreamble: readonly string[] = [];
@@ -180,6 +176,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #transientPanelClose?: () => void;
   #traceView?: TraceViewerSession;
   #traceViewClose?: () => void;
+  #traceViewKeyHandle?: KeyConsumerHandle;
 
   readonly setupFlow: SetupFlowRenderer;
   readonly traceViewer: TraceViewerRenderer = {
@@ -328,7 +325,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
       this.#syncInput(editor);
       this.#paint();
     };
-    this.#startupConsumer = (key) => {
+    this.#startupKeyHandle?.release();
+    this.#startupKeyHandle = this.#host.pushKeyConsumer((key) => {
       if (key.type === "escape" && this.#setupFlowHost.fireInterrupt("escape")) return;
       if (key.type === "ctrl-c" && this.#setupFlowHost.fireInterrupt("ctrl-c")) {
         this.#requestExit();
@@ -344,7 +342,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
         return;
       }
       if (key.type === "ctrl-c") this.#onExitRequest?.();
-    };
+    });
     this.#resumeStartupDraft();
   }
 
@@ -354,8 +352,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
       queued: this.#startupQueue.take(),
     };
     this.#startupEditor = undefined;
-    this.#startupConsumer = undefined;
-    this.#host.detachInput();
+    this.#startupKeyHandle?.release();
+    this.#startupKeyHandle = undefined;
     this.#host.stopCaretBlink();
     this.#inputActive = false;
     this.#promptPlaceholderActive = false;
@@ -393,13 +391,15 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
     return await new Promise((resolve, reject) => {
       const signal = options?.signal;
+      let keyHandle: KeyConsumerHandle | undefined;
       const release = () => {
         this.#applyDraft = undefined;
         signal?.removeEventListener("abort", onAbort);
         this.#typeahead.clear();
         this.#inputActive = false;
         this.#host.stopCaretBlink();
-        this.#host.detachInput();
+        keyHandle?.release();
+        keyHandle = undefined;
         this.#paint();
       };
       const finish = (input: AgentTUIInput | undefined) => {
@@ -413,6 +413,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
         return;
       }
       this.#rejectActiveReader = (error) => {
+        keyHandle?.release();
+        keyHandle = undefined;
         signal?.removeEventListener("abort", onAbort);
         reject(error);
       };
@@ -429,6 +431,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
         if (entry !== undefined) apply(lineOf(entry));
       };
       const interrupt = () => {
+        keyHandle?.release();
+        keyHandle = undefined;
         this.#typeahead.clear();
         this.#host.stopCaretBlink();
         this.#stop();
@@ -439,7 +443,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
         finish({ type: "cancel" });
       };
 
-      this.#host.setKeyConsumer((key) => {
+      keyHandle = this.#host.pushKeyConsumer((key) => {
         if (key.type !== "ctrl-c" && this.#exitArmed) {
           this.#exitArmed = false;
           this.#paint();
@@ -795,11 +799,10 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #resumeStartupDraft(): void {
-    if (this.#startupEditor === undefined || this.#startupConsumer === undefined) return;
+    if (this.#startupEditor === undefined || this.#startupKeyHandle === undefined) return;
     this.#host.clearKeyFlush();
     this.#syncInput(this.#startupEditor);
     this.#inputActive = true;
-    this.#host.setKeyConsumer(this.#startupConsumer);
   }
 
   #syncInput(state: LineState): void {
@@ -930,7 +933,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
         this.#transientPanel = undefined;
         this.finishCommand({ kind: "dismiss" });
         this.#transientPanelClose = undefined;
-        this.#host.detachInput();
         this.#paint();
       },
       setRejectActiveReader: (reject) => {
@@ -960,7 +962,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     if (this.#theme.color) this.#host.altScreen.writeRaw(BACKGROUND_COLOR_QUERY);
     await new Promise<void>((resolve) => {
       this.#traceViewClose = resolve;
-      this.#host.setKeyConsumer((key) => {
+      this.#traceViewKeyHandle = this.#host.pushKeyConsumer((key) => {
         if (session.handleKey(key) === "close") this.#closeTraceViewer();
       });
       session.start();
@@ -972,7 +974,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
     if (session === undefined) return;
     this.#traceView = undefined;
     session.dispose();
-    this.#host.detachInput();
+    this.#traceViewKeyHandle?.release();
+    this.#traceViewKeyHandle = undefined;
     this.#host.altScreen.exit();
     this.#host.live.hideCursor();
     this.#paint();

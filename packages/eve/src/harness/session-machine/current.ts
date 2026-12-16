@@ -12,6 +12,7 @@ import type { StoredLine } from "#protocol/session-events/envelope.js";
 import { linesOf } from "#protocol/session-lines.js";
 import type { SessionView as PublicSessionView } from "#protocol/session-projection/tables.js";
 import { checksSessionEvents } from "#shared/dev-checks.js";
+import { eveGlobal } from "#shared/eve-global.js";
 import { storedProjection } from "./view.js";
 
 export { advanceProjection as advance, saveProjection };
@@ -21,8 +22,14 @@ export function checkFoldedLine(view: PublicSessionView, line: StoredLine, posit
   checkStreamLineIfRegistered(view, line, position);
 }
 
-const liveProjections = new WeakMap<ContextReader, { projection: SessionProjection }>();
-const appliedSessions = new WeakMap<ContextReader, HarnessSessionBase>();
+const liveProjections = eveGlobal(
+  "eve.session-machine.live-projections",
+  () => new WeakMap<ContextReader, { projection: SessionProjection }>(),
+);
+const appliedSessions = eveGlobal(
+  "eve.session-machine.applied-sessions",
+  () => new WeakMap<ContextReader, HarnessSessionBase>(),
+);
 
 export function enterSessionProjection(
   ctx: ContextReader,
@@ -45,15 +52,11 @@ export function ensureSessionProjection(
   if (!liveProjections.has(ctx)) enterSessionProjection(ctx, state);
 }
 
-export function liveProjection(
-  ctx: ContextReader | undefined = contextStorage.getStore(),
-): SessionProjection | undefined {
+export function liveProjection(ctx: ContextReader | undefined): SessionProjection | undefined {
   return ctx === undefined ? undefined : liveProjections.get(ctx)?.projection;
 }
 
-export function currentProjection(
-  ctx: ContextReader | undefined = contextStorage.getStore(),
-): SessionProjection {
+export function currentProjection(ctx: ContextReader | undefined): SessionProjection {
   const live = ctx === undefined ? undefined : liveProjections.get(ctx);
   if (live === undefined) throw new Error("Session lifecycle requires an initialized projection.");
   return live.projection;

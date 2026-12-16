@@ -20,6 +20,10 @@ const TICK_MS = 90;
 const ESC_FLUSH_MS = 30;
 const INCOMPLETE_PASTE_FLUSH_MS = 1_000;
 
+export interface KeyConsumerHandle {
+  release(): void;
+}
+
 export interface TerminalHostCallbacks {
   readonly onPaint: () => void;
   readonly onKey: (key: TerminalKey) => void;
@@ -39,7 +43,10 @@ export class TerminalHost {
   #spinnerIndex = 0;
   #caretTimer?: ReturnType<typeof setInterval>;
   #tickTimer?: ReturnType<typeof setInterval>;
-  #consumeKey?: (key: TerminalKey) => void;
+  readonly #keyStack: Array<{
+    readonly token: symbol;
+    readonly consumer: (key: TerminalKey) => void;
+  }> = [];
   #keyBuffer = "";
   readonly #inputDecoder = new StringDecoder("utf8");
   #keyFlushTimer?: ReturnType<typeof setTimeout>;
@@ -79,7 +86,11 @@ export class TerminalHost {
   }
 
   get activeKeyConsumer(): ((key: TerminalKey) => void) | undefined {
-    return this.#consumeKey;
+    return this.#keyStack.at(-1)?.consumer;
+  }
+
+  get keyConsumerDepth(): number {
+    return this.#keyStack.length;
   }
 
   width(): number {
@@ -116,7 +127,7 @@ export class TerminalHost {
     readonly beforeRelease?: () => void;
     readonly afterRelease?: () => void;
   }): void {
-    this.detachInput();
+    this.clearKeyConsumers();
     this.stopCaretBlink();
     this.clearTicker();
     if (!this.#interactive) return;
@@ -145,9 +156,23 @@ export class TerminalHost {
     this.#interactive = false;
   }
 
-  setKeyConsumer(consumer: (key: TerminalKey) => void): void {
-    this.#consumeKey = consumer;
+  pushKeyConsumer(consumer: (key: TerminalKey) => void): KeyConsumerHandle {
+    const token = Symbol("key-consumer");
+    this.#keyStack.push({ token, consumer });
     this.attachInput();
+    return {
+      release: () => this.#popKeyConsumer(token),
+    };
+  }
+
+  #popKeyConsumer(token: symbol): void {
+    const index = this.#keyStack.findIndex((entry) => entry.token === token);
+    if (index === -1) return;
+    this.#keyStack.splice(index, 1);
+    if (this.#keyStack.length === 0) {
+      this.input.off("data", this.#feedRaw);
+      this.clearKeyFlush();
+    }
   }
 
   attachInput(): void {
@@ -155,7 +180,7 @@ export class TerminalHost {
     this.input.on("data", this.#feedRaw);
     if (this.#keyBuffer.length > 0) {
       queueMicrotask(() => {
-        if (this.#consumeKey !== undefined && this.#keyBuffer.length > 0) {
+        if (this.activeKeyConsumer !== undefined && this.#keyBuffer.length > 0) {
           this.#drainKeys();
           this.#armKeyFlush();
         }
@@ -163,10 +188,10 @@ export class TerminalHost {
     }
   }
 
-  detachInput(): void {
+  clearKeyConsumers(): void {
+    this.#keyStack.length = 0;
     this.input.off("data", this.#feedRaw);
     this.clearKeyFlush();
-    this.#consumeKey = undefined;
   }
 
   clearKeyFlush(): void {
@@ -177,7 +202,7 @@ export class TerminalHost {
   }
 
   dispatchSyntheticKey(key: TerminalKey): void {
-    this.#consumeKey?.(key);
+    this.activeKeyConsumer?.(key);
   }
 
   startCaretBlink(): void {
@@ -270,7 +295,7 @@ export class TerminalHost {
 
   #dispatchKey(key: TerminalKey): void {
     this.#callbacks.onKey(key);
-    this.#consumeKey?.(key);
+    this.activeKeyConsumer?.(key);
   }
 
   #drainKeys(): void {

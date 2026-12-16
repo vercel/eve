@@ -1,11 +1,15 @@
 import type { ApprovalPrompt } from "#approval/definition.js";
-import { contextStorage } from "#context/container.js";
+import type { AlsContext } from "#context/container.js";
 import { steeredModelCall, turnSteeredMessage } from "#connections/runtime/identity-hold.js";
 import { AuthKey, SessionIdKey, SessionTraceSeedKey } from "#context/keys.js";
 import { installedDurableHost } from "#execution/hosts.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
 import { principalOf } from "#execution/session/principal.js";
-import { channelEventKey, channelSubscriptionId } from "#runtime/subscriptions/keys.js";
+import {
+  channelEventKey,
+  channelSubscriptionId,
+  resolutionKey,
+} from "#runtime/subscriptions/keys.js";
 import {
   heldByCaller,
   type ChannelSubscriptionSource,
@@ -14,9 +18,10 @@ import {
 } from "#runtime/subscriptions/state.js";
 import { requireCompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
-import type {
-  ChannelOnSubscribe,
-  ChannelSubscriptionsDefinition,
+import {
+  SCOPE_RESOLUTION,
+  type ChannelOnSubscribe,
+  type ChannelSubscriptionsDefinition,
 } from "#shared/channel-subscriptions.js";
 import { isObject } from "#shared/guards.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
@@ -148,8 +153,7 @@ function owners() {
   return host;
 }
 
-function scope() {
-  const ctx = contextStorage.getStore();
+function scope(ctx: AlsContext | undefined) {
   if (ctx === undefined) throw new Error("Subscriptions require an active eve session.");
   if (ctx.get(SessionAgentKey)?.nodeId !== undefined)
     throw new Error("Subscriptions currently require a root-agent session.");
@@ -167,8 +171,9 @@ export async function subscribeToChannel(
   offered: readonly OfferedSubscription[],
   input: SubscribeInput,
   signal: AbortSignal | undefined,
+  ctx: AlsContext | undefined,
 ): Promise<ReturnType<typeof active> | ReturnType<typeof pending>> {
-  const { ctx, auth, sessionId, executionPrincipal } = scope();
+  const { auth, sessionId, executionPrincipal, ctx: sessionCtx } = scope(ctx);
   const host = owners();
   const { source: channelName, event, input: eventInput } = input;
   const entry = offered.find((candidate) => candidate.channelName === channelName);
@@ -190,7 +195,10 @@ export async function subscribeToChannel(
     });
     if (grant !== undefined) subscriptionInput = await checked(grant.input);
   }
-  const key = channelEventKey(event, subscriptionInput);
+  const bundle = requireCompiledBundle(sessionCtx);
+  const { agentId } = bundle.compiledArtifactsSource;
+  const key = channelEventKey(event, subscriptionInput, agentId);
+  const group = definition[SCOPE_RESOLUTION]?.group(subscriptionInput, "subscribe");
   const binding: SubscriptionBinding = {
     id: channelSubscriptionId({ channelName, key, sessionId, executionPrincipal }),
     source: {
@@ -198,15 +206,16 @@ export async function subscribeToChannel(
       name: channelName,
       event,
       key,
+      ...(group && { resolutionKey: resolutionKey(event, group, agentId) }),
       input: structuredClone(subscriptionInput),
       ttlMs: input.ttlMs,
     },
     sessionId,
     executionPrincipal,
     auth: structuredClone(auth),
-    traceSeed: ctx.get(SessionTraceSeedKey),
+    traceSeed: sessionCtx.get(SessionTraceSeedKey),
   };
-  const opened = await host.start(binding, requireCompiledBundle(ctx), signal);
+  const opened = await host.start(binding, bundle, signal);
   return opened === undefined ? pending(binding) : active(binding, opened);
 }
 
@@ -220,13 +229,13 @@ async function stopSubscription(
   const { binding } = found;
   if (binding.source.kind === "connection")
     return gate.run(binding.source.name, EVENT_STOP_ACTION, { id: binding.id }, options);
-  ownedByCaller(binding);
+  ownedByCaller(binding, options.ctx);
   if (!(await owners().retire(id))) throw unknownSubscription();
   return { id, status: "stopping" as const };
 }
 
-function ownedByCaller(binding: SubscriptionBinding): void {
-  if (!heldByCaller(binding, scope())) throw unknownSubscription();
+function ownedByCaller(binding: SubscriptionBinding, ctx: AlsContext | undefined): void {
+  if (!heldByCaller(binding, scope(ctx))) throw unknownSubscription();
 }
 
 function unknownSubscription(): Error {

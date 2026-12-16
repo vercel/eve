@@ -4,6 +4,7 @@
   "SkillScope",
   "SkillScopeResolver",
   "SkillValidator",
+  "StoredSkill",
   "create",
   "default",
   "list",

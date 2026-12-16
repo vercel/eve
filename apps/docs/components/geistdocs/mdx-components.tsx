@@ -11,6 +11,10 @@ import { CodeModeHarnessMatrix } from "./code-mode-harness-matrix";
 import { CodeModeLifecycleExplorer } from "./code-mode-lifecycle-explorer";
 import { CodeModeLoopCompare } from "./code-mode-loop-compare";
 import { EveBenchmark } from "./eve-benchmark";
+import {
+  SelfHostedArchitectureDiagram,
+  VercelCloudArchitectureDiagram,
+} from "./software-factory-diagrams";
 import { TabsWithChildren } from "./synced-tabs";
 import {
   Capabilities,
@@ -40,6 +44,8 @@ const localComponents: MDXComponents = {
   Mermaid,
   AgentRuntimeDiagram,
   AmbientListeningFlow,
+  SelfHostedArchitectureDiagram,
+  VercelCloudArchitectureDiagram,
   Capabilities,
   Capability,
   CodeModeHarnessMatrix,

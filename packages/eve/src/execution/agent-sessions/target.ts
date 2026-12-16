@@ -2,10 +2,11 @@ import { normalizeAgentMessage } from "#execution/agent-sessions/message.js";
 import type { MessageContent } from "#shared/message-content.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 
-import type { DurableDynamicSubagentSelection } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
+import type { DynamicRemoteBinding } from "#definitions/remote.js";
+import { findStaticAgentTarget } from "#runtime/subagents/registry.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
+import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
 import type { DynamicSubagentAgentConfig } from "#runtime/subagents/dynamic-agent-config.js";
 import type { DynamicRemoteAgentConfig } from "#runtime/subagents/dynamic-remote-agent-config.js";
 import type {
@@ -15,9 +16,25 @@ import type {
 } from "#shared/action-types.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SubagentInputSource } from "#subagents/tool.js";
-import { AGENT_TOOL_DESCRIPTION, AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
+import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
 
 const log = createLogger("execution.agent-target");
+
+export type DurableDynamicSubagentSelection =
+  | {
+      readonly agentConfig: DynamicSubagentAgentConfig;
+      readonly kind: "subagent";
+      readonly prepared: PreparedRuntimeDelegationTool;
+      readonly remoteAgent?: never;
+    }
+  | {
+      readonly agentConfig?: never;
+      readonly kind: "remote";
+      readonly prepared: PreparedRuntimeDelegationTool;
+      readonly remoteAgent: DynamicRemoteAgentConfig;
+      readonly binding?: DynamicRemoteBinding;
+    }
+  | null;
 
 export type DynamicSubagentSelections = Readonly<Record<string, DurableDynamicSubagentSelection>>;
 
@@ -89,21 +106,12 @@ function findAgentDefinition(
   dynamicSelections: DynamicSubagentSelections,
   name: string,
 ) {
-  const registered = bundle.subagentRegistry.subagentsByName.get(name);
-  if (registered !== undefined) return registered.definition;
-  const dynamic = Object.values(dynamicSelections).find(
-    (selection) => selection !== null && selection.prepared.name === name,
+  return (
+    findStaticAgentTarget(bundle.subagentRegistry, name, bundle.nodeId === undefined) ??
+    Object.values(dynamicSelections).find(
+      (selection) => selection !== null && selection.prepared.name === name,
+    )?.prepared
   );
-  if (dynamic != null) return dynamic.prepared;
-  if (name === AGENT_TOOL_NAME && bundle.nodeId === undefined) {
-    return {
-      description: AGENT_TOOL_DESCRIPTION,
-      kind: "subagent" as const,
-      name: AGENT_TOOL_NAME,
-      nodeId: ROOT_RUNTIME_AGENT_NODE_ID,
-    };
-  }
-  return undefined;
 }
 
 export function resolveAgentStartTarget(input: {

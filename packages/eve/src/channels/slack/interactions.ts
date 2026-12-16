@@ -48,7 +48,7 @@ import type {
   SlackShortcutContext,
 } from "#channels/slack/types.js";
 import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
-import { findRecentInteraction } from "#channel/pending-authorization.js";
+import { findInteraction } from "#channel/pending-authorization.js";
 import {
   INACTIVE_REQUEST_NOTICE,
   respondOrRetireInactivePrompt,
@@ -715,8 +715,9 @@ async function openToolInputModal(input: {
       let request;
       try {
         const session = await input.ctx.resolveSession(slackSessionToken(target));
-        const found = session && (await findRecentInteraction(session, decoded.requestId));
-        request = found?.request.kind === "approval" ? found : undefined;
+        const found = session && (await findInteraction(session, decoded.requestId));
+        request =
+          found?.request.kind === "approval" && found.call?.input !== undefined ? found : undefined;
       } catch (error) {
         log.error("tool input lookup failed", { error });
       }

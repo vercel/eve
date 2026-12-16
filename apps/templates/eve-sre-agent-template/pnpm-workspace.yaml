@@ -1,5 +1,4 @@
-allowBuilds:
-  esbuild: true
+virtualStoreType: project
 minimumReleaseAgeExclude:
   - eve
 overrides:

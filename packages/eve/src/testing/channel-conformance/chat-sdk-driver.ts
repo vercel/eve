@@ -213,6 +213,7 @@ function chatSdkDriverWith(input: {
         state: createMemoryState() as StateAdapter,
         streaming: false,
         userName: "eve",
+        webhook: { propagateHandlerErrors: true },
       });
       if (dm) {
         bridge.bot.onDirectMessage(async (thread, message) => {

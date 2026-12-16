@@ -13,6 +13,7 @@ on:
 permissions:
   contents: read
   actions: read
+
 jobs:
   runner:
     if: >-
@@ -23,7 +24,7 @@ jobs:
       labels: vercel-sandbox-ubuntu-24.04-x64-16cpu-32gb
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Delegate cgroup v2 controllers for Docker
@@ -32,10 +33,10 @@ jobs:
             sudo rmdir /sys/fs/cgroup/docker 2>/dev/null || true
           fi
           sudo bash apps/eve-bench/src/execution/boot-sandbox.sh
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: "24"
+          node-version-file: .nvmrc
       - name: Install eve-bench dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts --filter @eve-internal/eve-bench...
       - name: Install latest eve (main) for compatibility checks
@@ -63,7 +64,7 @@ jobs:
       - name: Generate JUnit report
         if: always()
         run: node apps/eve-bench/src/surfaces/cli.ts jobs report ci-oracle-smoke --format junit > apps/eve-bench/junit.xml
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: runner-oracle-smoke
@@ -77,14 +78,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: "24"
-      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+          node-version-file: .nvmrc
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.11.18"
           python-version: "3.13"
@@ -99,3 +100,6 @@ jobs:
       - name: Test cancellation verifier readiness and rejection of broken implementations
         working-directory: apps/eve-bench
         run: uv run --no-project --python 3.13 python -m unittest release/verifier_test.py -v
+      - name: Test the LOCA market research grader against incomplete workbooks
+        working-directory: apps/eve-bench
+        run: uv run --no-project --python 3.13 --with numpy==2.2.6 --with pandas==3.1.2 --with openpyxl==3.1.5 python -m unittest release/loca_excel_market_research_test.py -v

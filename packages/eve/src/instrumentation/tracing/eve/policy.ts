@@ -22,10 +22,9 @@ export function createEveCapturePolicy(input: {
 }) {
   return {
     async projectEvent(event: InstrumentationEvent): Promise<InstrumentationEvent> {
-      const session = await input.stateStore.get(
-        "session",
-        "scope" in event ? event.scope.sessionId : event.sessionId,
-      );
+      const sessionId = "scope" in event ? event.scope.sessionId : event.sessionId;
+      const session =
+        sessionId === undefined ? undefined : await input.stateStore.get("session", sessionId);
       const audience = audienceForEvent(event, session?.channelAudience);
       const eventSeed = "traceSeed" in event ? event.traceSeed : undefined;
       const contextSeed = contextStorage.getStore()?.get(SessionTraceSeedKey);

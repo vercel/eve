@@ -35,18 +35,20 @@ runs:
       shell: bash
       run: echo "path=$(pnpm store path --silent)" >>"$GITHUB_OUTPUT"
 
-    # Restore the pnpm store and lockfile verification verdict in one request.
-    # The combined cache starts cold until main saves a v2 entry for the job.
+    # Restore the content-addressable pnpm store (excluding virtual-store `links`
+    # and `projects`, whose Windows junctions break when tar restores them) and
+    # the lockfile verification verdict in one request.
     - name: Restore this job's pnpm store and lockfile verdict
       id: store-cache
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@v6
       with:
         path: |
-          ${{ steps.store.outputs.path }}
+          ${{ steps.store.outputs.path }}/files
+          ${{ steps.store.outputs.path }}/index.db
           ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
         # Only reuse earlier lockfiles' archives with the same registry and policy config.
-        key: pnpm-store-v2-${{ runner.os }}-${{ inputs.cache-key }}-${{ hashFiles('pnpm-workspace.yaml', '.npmrc') }}-${{ hashFiles('pnpm-lock.yaml') }}
-        restore-keys: pnpm-store-v2-${{ runner.os }}-${{ inputs.cache-key }}-${{ hashFiles('pnpm-workspace.yaml', '.npmrc') }}-
+        key: pnpm-store-v3-${{ runner.os }}-${{ inputs.cache-key }}-${{ hashFiles('pnpm-workspace.yaml', '.npmrc') }}-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: pnpm-store-v3-${{ runner.os }}-${{ inputs.cache-key }}-${{ hashFiles('pnpm-workspace.yaml', '.npmrc') }}-
 
     - name: Install dependencies
       shell: bash
@@ -64,9 +66,10 @@ runs:
     # installed and nothing else alongside the verified lockfile verdict.
     - name: Save this job's pnpm store and lockfile verdict
       if: inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.store-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/save@v6
       with:
         path: |
-          ${{ steps.store.outputs.path }}
+          ${{ steps.store.outputs.path }}/files
+          ${{ steps.store.outputs.path }}/index.db
           ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
         key: ${{ steps.store-cache.outputs.cache-primary-key }}

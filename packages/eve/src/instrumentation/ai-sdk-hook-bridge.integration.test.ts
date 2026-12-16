@@ -1,7 +1,7 @@
 // @linux-only: AI SDK retry telemetry
 import { instrumentationScope } from "#instrumentation/scope.js";
 import { APICallError, generateText } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
@@ -52,7 +52,7 @@ describe("AI SDK model-call retry telemetry", () => {
       principalType: "anonymous",
     });
     let providerAttempts = 0;
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doGenerate: async () => {
         providerAttempts += 1;
         if (providerAttempts === 1) {
@@ -148,7 +148,7 @@ describe("AI SDK provider metadata under a content-free trace policy", () => {
       routing: { clientSessionId: "conversation-1", finalProvider: "anthropic", secret: "x" },
       secret: "hidden",
     };
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doGenerate: async () => ({
         content: [{ text: "Done.", type: "text" }],
         finishReason: { raw: undefined, unified: "stop" },
@@ -178,6 +178,7 @@ describe("AI SDK provider metadata under a content-free trace policy", () => {
         expect(attempt.telemetry).toMatchObject({ recordInputs: false, recordOutputs: false });
         await generateText({
           model,
+          onLanguageModelCallStart: attempt.onLanguageModelCallStart,
           onLanguageModelCallEnd: attempt.onLanguageModelCallEnd,
           prompt: "Summarize Bob's notes.",
           telemetry: attempt.telemetry,
@@ -198,5 +199,109 @@ describe("AI SDK provider metadata under a content-free trace policy", () => {
         },
       }),
     );
+  });
+
+  it("delivers unfiltered prompts and responses to an authored provider while AI SDK telemetry redacts content", async () => {
+    const authoredStarted: InstrumentationModelCallStartedEvent[] = [];
+    const authoredSettled: InstrumentationModelCallTerminalEvent[] = [];
+    const otelStarted: InstrumentationModelCallStartedEvent[] = [];
+    const otelSettled: InstrumentationModelCallTerminalEvent[] = [];
+    const ctx = new ContextContainer();
+    ctx.set(ChannelInstrumentationKey, { kind: "channel:test", metadata: {} });
+    ctx.set(ConversationContextKey, {
+      audience: "private",
+      channel: { kind: "channel:test", name: "test" },
+      environment: "production",
+      principalType: "anonymous",
+    });
+    const instrumentation = bindInstrumentationRuntime(
+      {
+        forceFlush: async () => undefined,
+        hooks: createUnboundInstrumentationHooks({
+          serialBefore: [
+            {
+              events: {
+                "model.call.started": (event) => void otelStarted.push(event),
+                "model.call.settled": (event) => void otelSettled.push(event),
+              },
+              name: "internal:otel",
+            },
+          ],
+          parallel: [
+            {
+              events: {
+                "model.call.started": (event) => void authoredStarted.push(event),
+                "model.call.settled": (event) => void authoredSettled.push(event),
+              },
+              name: "audit",
+              tracePolicy: () => ({ emit: true, recordInputs: true, recordOutputs: true }),
+            },
+          ],
+        }),
+        idGenerator: new AgentSpanIdGenerator(),
+        otelSettings: undefined,
+        runInContext: (_operation, execute) => execute(),
+        shutdown: async () => undefined,
+      },
+      ctx,
+      { agentName: "test-agent", rootSessionId: "session-1", sessionId: "session-1" },
+    );
+    const model = new MockLanguageModelV4({
+      doGenerate: async () => ({
+        content: [{ text: "Private summary for Bob.", type: "text" }],
+        finishReason: { raw: undefined, unified: "stop" },
+        usage: {
+          inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 3, total: 3 },
+          outputTokens: { reasoning: 0, text: 4, total: 4 },
+        },
+        warnings: [],
+      }),
+    });
+
+    await instrumentation?.prepareExecution().runStep(
+      {
+        environment: "test",
+        eveVersion: "0.0.0",
+        hasInput: true,
+        session: { sessionId: "session-1" },
+      },
+      async (step) => {
+        const attempt = step.prepareAttempt({
+          attempt: 0,
+          runId: "run_0",
+          stepIndex: 0,
+          turnId: "turn-1",
+        });
+        expect(attempt.telemetry).toMatchObject({ recordInputs: false, recordOutputs: false });
+        await generateText({
+          model,
+          onLanguageModelCallStart: attempt.onLanguageModelCallStart,
+          onLanguageModelCallEnd: attempt.onLanguageModelCallEnd,
+          prompt: "Summarize Bob's private notes.",
+          system: "Be concise.",
+          telemetry: attempt.telemetry,
+        });
+      },
+    );
+
+    expect(authoredStarted).toHaveLength(1);
+    expect(authoredStarted[0]!.input).toMatchObject({
+      instructions: "Be concise.",
+      messages: [
+        expect.objectContaining({ role: "user", content: "Summarize Bob's private notes." }),
+      ],
+    });
+    expect(authoredSettled).toHaveLength(1);
+    expect(authoredSettled[0]).toMatchObject({
+      outcome: "completed",
+      content: [{ type: "text", text: "Private summary for Bob." }],
+    });
+    expect(otelStarted).toHaveLength(1);
+    expect(otelStarted[0]!.input).toBeUndefined();
+    expect(otelSettled).toHaveLength(1);
+    expect(otelSettled[0]).toMatchObject({
+      outcome: "completed",
+      content: undefined,
+    });
   });
 });

@@ -1,10 +1,13 @@
 import "#runtime/register-eve-host.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 
 import { resolveModelProfile } from "#execution/model-port/model-profile.js";
-import type { WebSearchSelection } from "#shared/web-search.js";
+import {
+  resolveFrameworkToolFromUpstreamType,
+  type WebSearchSelection,
+} from "#shared/web-search.js";
 import {
   WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA,
   WEB_SEARCH_EXA_OUTPUT_SCHEMA,
@@ -13,7 +16,6 @@ import {
   WEB_SEARCH_PARALLEL_OUTPUT_SCHEMA,
 } from "#execution/model-port/provider-tool-schemas.js";
 import {
-  resolveFrameworkToolFromUpstreamType,
   resolveWebSearchBackend,
   resolveWebSearchOutputSchema,
   resolveWebSearchProviderTool,
@@ -115,7 +117,7 @@ describe("resolveWebSearchBackend", () => {
   ] as const)(
     "uses native search for direct provider %s when it has one",
     (provider, expected, modelId?: string) => {
-      const model = new MockLanguageModelV3({ modelId, provider });
+      const model = new MockLanguageModelV4({ modelId, provider });
       expect(resolveWebSearchBackend(resolveModelProfile(model))).toBe(expected);
     },
   );

@@ -1,6 +1,6 @@
 import { SandboxKey } from "#context/keys.js";
 import { withContextScope } from "#execution/session/step-scope/run-step.js";
-import { deserializeContext } from "#context/serialize.js";
+import { deserializeContext } from "#runtime/sessions/serialize-context.js";
 import {
   readDurableSession,
   replaceDurableSessionSnapshot,
@@ -47,6 +47,7 @@ export async function stopIdleSessionSandboxStep(
   "use step";
   return await withSessionStateDelta(input, stopIdleSessionSandbox);
 }
+stopIdleSessionSandboxStep.maxRetries = 0;
 
 async function stopIdleSessionSandbox(
   input: IdleSandboxInput,

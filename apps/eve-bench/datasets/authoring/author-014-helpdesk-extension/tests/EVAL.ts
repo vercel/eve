@@ -169,7 +169,7 @@ let compiled: Promise<{ bindings: any; tools: Map<string, any> }> | undefined;
 function compiledAgent() {
   return (compiled ??= (async () => {
     const mod = await import(pathToFileURL(resolve(eveInfo().artifacts.agentEntry)).href);
-    const entry = mod.agentEntry ?? mod.default;
+    const entry = mod.createAgentEntry(mod.agentEntryData);
     const graph = await entry.buildGraph();
     return {
       bindings: entry.hostMetadata.nodes.__root__.bindings,

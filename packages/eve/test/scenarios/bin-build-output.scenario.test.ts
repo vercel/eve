@@ -86,7 +86,7 @@ function readEmbeddedWorkflowCode(source: string): string {
 
 async function runEveBuild(appRoot: string): Promise<ProcessResult> {
   return await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [EVE_BIN_PATH, "build"], {
+    const child = spawn(process.execPath, [EVE_BIN_PATH, "build", "--skip-sandbox-prewarm"], {
       cwd: appRoot,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -106,7 +106,7 @@ async function runEveBuild(appRoot: string): Promise<ProcessResult> {
           `Timed out waiting for eve build output.\nstdout:\n${stdout}\nstderr:\n${stderr}`,
         ),
       );
-    }, 60_000);
+    }, 150_000);
 
     const settleResolve = (result: ProcessResult) => {
       if (settled) {
@@ -162,7 +162,7 @@ describe("eve build process output", () => {
     expect(stripAnsi(result.stderr).trim()).toBe("");
     expect(result.stdout).toContain("[BUILD] built output at");
     expect(result.stdout).toContain(".output");
-  }, 120_000);
+  });
 
   it("bundles authored workflow tools into the server and driver output", async () => {
     const { appRoot } = await scenarioApp({
@@ -222,7 +222,7 @@ describe("eve build process output", () => {
     );
     expect(driverCode).toContain('WORKFLOW_USE_STEP")]("step//./agent/lib/plan//hashPlan")');
     expect(driverCode).not.toContain("node:crypto");
-  }, 180_000);
+  });
 
   it("prints discovery diagnostics to stderr when build fails", async () => {
     const appRoot = await createTemporaryAppRoot({
@@ -243,7 +243,7 @@ describe("eve build process output", () => {
       'Expected authored instructions at "instructions.md", "instructions.ts", "instructions.cts", "instructions.mts", "instructions.js", "instructions.cjs", "instructions.mjs", or "instructions/" directory.',
     );
     expect(result.stderr).toContain(`source: ${join(resolvedAppRoot, "agent")}`);
-  }, 120_000);
+  });
 
   it("prints bundled syntax errors to stderr when build fails", async () => {
     const appRoot = await createTemporaryAppRoot({
@@ -273,7 +273,7 @@ describe("eve build process output", () => {
     expect(result.stderr).toContain("Build failed with 1 error:");
     expect(result.stderr).toContain("agent/tools/bad.ts");
     expect(result.stderr).not.toContain("Diagnostics artifact:");
-  }, 120_000);
+  });
 
   it("prints authored-definition shape errors to stderr when build fails", async () => {
     const appRoot = await createTemporaryAppRoot({
@@ -294,5 +294,5 @@ describe("eve build process output", () => {
       'Expected the tool export "default" from "tools/bad.ts" to match the public eve shape.',
     );
     expect(result.stderr).not.toContain("Diagnostics artifact:");
-  }, 120_000);
+  });
 });

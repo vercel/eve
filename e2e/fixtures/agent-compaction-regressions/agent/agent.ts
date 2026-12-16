@@ -66,17 +66,13 @@ function getSessionState(sessionId: string): SessionCaseState {
  */
 function renderHistoryShape(request: MockModelRequest): string {
   return request.messages
-    .map((message, index) => {
+    .map((message) => {
       if (message.role === "system") return "system";
       if (message.role === "tool") return "tool:result";
       if (message.role === "assistant") {
-        const previous = request.messages[index - 1];
-        if (previous?.role === "user" && previous.text === COMPACTION_CHECKPOINT_TEXT) {
-          return "assistant:checkpoint";
-        }
         return message.text.trim().length === 0 ? "assistant:tool-call" : "assistant:text";
       }
-      if (message.text === COMPACTION_CHECKPOINT_TEXT) return "user:checkpoint-marker";
+      if (message.text.startsWith(COMPACTION_CHECKPOINT_TEXT)) return "user:checkpoint";
       if (message.text.includes("[case: content-output-file-stub]")) return "user:task";
       if (message.text === "Continue.") return "user:resume";
       return `user:other(${message.text.replace(/\s+/g, " ").slice(0, 32)})`;
@@ -169,7 +165,8 @@ function createTaskModel(sessionId: string) {
 
       if (regressionCase === "task-survival") {
         const compacted = request.messages.some(
-          (message) => message.role === "user" && message.text === COMPACTION_CHECKPOINT_TEXT,
+          (message) =>
+            message.role === "user" && message.text.startsWith(COMPACTION_CHECKPOINT_TEXT),
         );
         if (compacted) {
           // The harness must hand the model its verbatim task back after

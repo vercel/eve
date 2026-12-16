@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
-import { ContextContainer, contextStorage } from "#context/container.js";
+import { ContextContainer } from "#context/container.js";
 import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
 import { vercelScheduleProvider } from "#schedules/providers/vercel.js";
 import {
@@ -18,11 +18,13 @@ import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 
 const bundle = { compiledArtifactsSource: {}, graph: { root: { channels: [] } } } as never;
+const ctx = new ContextContainer();
 const callContext: ScheduleBoundCallContext = {
   abortSignal: new AbortController().signal,
   application: "fixture",
   collection: "requests",
   channel: { kind: "unknown", metadata: {} },
+  ctx,
   session: {
     id: "session-alice",
     auth: {
@@ -71,11 +73,10 @@ describe("the schedule handle an occurrence callback receives", () => {
       );
       const fired = await client.create({ name: "fired", expression, payload: { task: "a" } });
       const other = await client.create({ name: "other", expression, payload: { task: "b" } });
-      const context = new ContextContainer();
-      context.set(SessionAgentKey, fromCompiledBundle(bundle));
+      ctx.set(SessionAgentKey, fromCompiledBundle(bundle));
       scope.mockClear();
 
-      await contextStorage.run(context, () => client.invoke(fired.name));
+      await client.invoke(fired.name);
 
       expect(scope.mock.calls.map(([call]) => call.operation)).toEqual(["invoke"]);
       const after = await client.get(fired.name);

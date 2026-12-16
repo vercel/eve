@@ -11,7 +11,7 @@
     "scripts/install-ci-tools.mjs",
     "tsconfig.json"
   ],
-  "globalPassThroughEnv": ["EVE_TELEMETRY_DISABLED"],
+  "globalPassThroughEnv": ["EVE_TELEMETRY_DISABLED", "PNPM_CONFIG_VIRTUAL_STORE_TYPE"],
   "tasks": {
     "//#check:deps": {
       "inputs": [

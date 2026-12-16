@@ -97,7 +97,7 @@ export const editFile: ToolDefinition<EditFileToolInput, EditFileToolOutput> = f
       return await withFileMutationQueue(`${ctx.session.id}\0${absolutePath}`, async () => {
         throwIfAborted();
         const [buffer, mode] = await Promise.all([
-          sandbox.readBinaryFile({ path: absolutePath }),
+          readEditableFile(sandbox, absolutePath, path),
           readFileMode(sandbox, absolutePath),
         ]);
         throwIfAborted();
@@ -126,6 +126,36 @@ export const editFile: ToolDefinition<EditFileToolInput, EditFileToolOutput> = f
 export default editFile;
 
 const DEFAULT_FILE_MODE = "644";
+
+const EDIT_FILE_MAX_BYTES = 20 * 1024 * 1024;
+
+async function readEditableFile(
+  sandbox: SandboxSession,
+  absolutePath: string,
+  path: string,
+): Promise<Uint8Array | null> {
+  const stream = await sandbox.readFile({ path: absolutePath });
+  if (stream === null) return null;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const reader = stream.getReader();
+  try {
+    for (let next = await reader.read(); !next.done; next = await reader.read()) {
+      total += next.value.byteLength;
+      if (total > EDIT_FILE_MAX_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new Error(
+          `Could not edit file: ${path}. It is larger than ${EDIT_FILE_MAX_BYTES / (1024 * 1024)} MiB; ` +
+            "edit it in the sandbox instead, for example with `sed -i`.",
+        );
+      }
+      chunks.push(next.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
 
 async function readFileMode(sandbox: SandboxSession, path: string): Promise<string | undefined> {
   try {

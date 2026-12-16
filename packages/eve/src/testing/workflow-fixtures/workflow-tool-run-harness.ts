@@ -3,7 +3,6 @@ import { type TestRuntime, createTestRuntime } from "#testing/app-harness.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { ResolvedToolDefinition } from "#runtime/types.js";
 import { serializeInputSchema, toInputSchema } from "#tools/schema.js";
-import { getRun } from "#hosts/workflow/runtime/runtime.js";
 import {
   type WorkflowExecuteToolDefinition,
   defineWorkflowTool,
@@ -61,18 +60,4 @@ export async function createWorkflowToolRuntime(input: {
       }),
     },
   });
-}
-
-export async function waitForWorkflowToolRunTerminal(
-  runId: string,
-  timeout = 15_000,
-): Promise<string> {
-  const terminal = new Set(["completed", "failed", "cancelled"]);
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    const status = await getRun(runId).status;
-    if (terminal.has(status)) return status;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  throw new Error(`Timed out waiting for run ${runId} to reach a terminal status.`);
 }

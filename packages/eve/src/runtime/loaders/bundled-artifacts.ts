@@ -1,16 +1,19 @@
 import { join, resolve } from "node:path";
 
 import type { CompileMetadata } from "#shared/compile-artifact.js";
+import { assertBundleFormatVersion, IncompatibleBundleFormatError } from "#shared/bundle-format.js";
 import type { BundledAgentEntry, HostBuildMetadata } from "#shared/host-metadata.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import {
   createRuntimeSession,
   getActiveRuntimeSession,
   setRuntimeSessionCompiledArtifacts,
   withRuntimeSession,
 } from "#runtime/sessions/runtime-session.js";
+import { resolveAppRootPaths } from "#shared/portable-app-root.js";
 import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 
 export interface RuntimeCompilerArtifactPaths {
@@ -51,6 +54,8 @@ export interface BundledCompiledArtifacts {
   readonly agentEntry?: BundledAgentEntry;
   readonly graph?: ResolvedAgentGraphBundle;
   readonly hostMetadata?: HostBuildMetadata;
+  readonly loadAgentEntry?: () => Promise<BundledAgentEntry>;
+  readonly loadRootChannels?: () => Promise<readonly ResolvedChannelDefinition[]>;
   readonly metadata?: CompileMetadata;
   readonly modelMetadata?: ModelMetadata;
   readonly sandboxPreparedArtifacts?: SandboxPreparedArtifactsManifest;
@@ -65,6 +70,8 @@ export function installBundledCompiledArtifacts(input: BundledCompiledArtifacts)
     agentEntry: input.agentEntry,
     graph: input.graph,
     hostMetadata: input.hostMetadata,
+    loadAgentEntry: input.loadAgentEntry,
+    loadRootChannels: input.loadRootChannels,
     metadata: input.metadata,
     modelMetadata: input.modelMetadata,
     sandboxPreparedArtifacts: input.sandboxPreparedArtifacts,
@@ -107,18 +114,35 @@ export async function loadBundledAgentEntry(input: {
     try {
       const mod = (await (input.importAgentEntry?.(agentEntryPath) ??
         import(createFileImportSpecifier(agentEntryPath)))) as {
-        agentEntry?: unknown;
-        default?: unknown;
+        agentEntryData?: unknown;
+        bundleFormatVersion?: number;
+        createAgentEntry?: (data: unknown) => unknown;
       };
-      return assertBundledAgentEntry(mod.agentEntry ?? mod.default, agentEntryPath);
+      assertBundleFormatVersion(mod.bundleFormatVersion, agentEntryPath);
+      if (mod.bundleFormatVersion === undefined || typeof mod.createAgentEntry !== "function") {
+        throw new IncompatibleBundleFormatError({
+          actualVersion: mod.bundleFormatVersion,
+          bundlePath: agentEntryPath,
+        });
+      }
+      return assertBundledAgentEntry(
+        mod.createAgentEntry(
+          resolveAppRootPaths(mod.agentEntryData, input.compiledArtifactsSource.appRoot),
+        ),
+        agentEntryPath,
+      );
     } catch (error) {
-      if (error instanceof LoadAgentEntryError) throw error;
+      if (error instanceof LoadAgentEntryError || error instanceof IncompatibleBundleFormatError)
+        throw error;
       throw new LoadAgentEntryError(errorText(error), agentEntryPath);
     }
   }
   const bundled = readBundledCompiledArtifacts();
   if (bundled?.agentEntry !== undefined) {
     return assertBundledAgentEntry(bundled.agentEntry, "bundled agent entry");
+  }
+  if (bundled?.loadAgentEntry !== undefined) {
+    return assertBundledAgentEntry(await bundled.loadAgentEntry(), "bundled agent entry");
   }
   throw new LoadAgentEntryError(
     "Compiled agent entry is unavailable without an app root or bundled compiled artifacts.",

@@ -1807,4 +1807,91 @@ describe("SessionStore with a follow predicate", () => {
       },
     ]);
   });
+
+  it("stops reading without locked-stream cancel errors when detached mid-line after a followed send", async () => {
+    const lockedCancels: string[] = [];
+    const cancelRejections: unknown[] = [];
+    const cancelPromises: Promise<unknown>[] = [];
+    const originalCancel = ReadableStream.prototype.cancel;
+    vi.spyOn(ReadableStream.prototype, "cancel").mockImplementation(function (
+      this: ReadableStream,
+      reason?: unknown,
+    ) {
+      if (this.locked) lockedCancels.push("locked");
+      const result = originalCancel.call(this, reason);
+      cancelPromises.push(
+        result.catch((error: unknown) => {
+          cancelRejections.push(error);
+        }),
+      );
+      return result;
+    });
+
+    const encoder = new TextEncoder();
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let streamBody: ReadableStream<Uint8Array> | undefined;
+    let upstreamCancelled = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+      if ((init?.method ?? "GET") === "POST") {
+        return Response.json(
+          { deliveryId: "d_0", sessionId: "session_1", status: "accepted" },
+          { status: 202 },
+        );
+      }
+      streamBody = new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller;
+        },
+        cancel() {
+          upstreamCancelled = true;
+        },
+      });
+      return new Response(streamBody, {
+        headers: {
+          [EVE_STREAM_TAIL_INDEX_HEADER]: "-1",
+          [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        },
+      });
+    });
+
+    const client = new Client({ baseUrl: "https://eve.test" });
+    const attached = client.sessions.attach("session_1");
+    const current = store({ session: attached });
+    attachSessionStore(current);
+
+    const observedTypes: string[] = [];
+    current.setCallbacks({
+      onEvent: (event) => {
+        observedTypes.push(event.type);
+        if (event.type === "delivery.admitted") detachSessionStore(current);
+      },
+    });
+
+    await current.send({ message: "Follow up on the report." });
+    await vi.waitFor(() => expect(streamController).toBeDefined());
+
+    const multiEventLine = linesOf(
+      [
+        { type: "delivery.admitted", data: { deliveryId: "d_0" } },
+        {
+          type: "turn.started",
+          data: { cause: { deliveryId: "d_0" }, follows: null, turnId: "turn_0" },
+          scope: { turnId: "turn_0" },
+        },
+      ],
+      "2026-10-10T00:00:00.000Z",
+    )
+      .map((line) => `${JSON.stringify(line)}\n`)
+      .join("");
+    streamController!.enqueue(encoder.encode(multiEventLine));
+
+    await vi.waitFor(() => expect(upstreamCancelled).toBe(true));
+    await vi.waitFor(() => expect(streamBody?.locked).toBe(false));
+    await Promise.allSettled(cancelPromises);
+
+    expect(observedTypes).toEqual(["delivery.admitted"]);
+    expect(attached.state.streamIndex).toBe(0);
+    expect(lockedCancels).toEqual([]);
+    expect(cancelRejections).toEqual([]);
+  });
 });

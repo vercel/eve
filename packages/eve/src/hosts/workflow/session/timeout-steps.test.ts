@@ -40,6 +40,7 @@ function singleDeploymentWorld(ownerEveVersion = resolveInstalledPackageInfo().v
 }
 
 beforeEach(() => {
+  vi.stubEnv("WORKFLOW_ALLOW_SPECULATIVE_DECISIONS", "");
   getHookByTokenMock.mockImplementation(async (token: string) => {
     if (!token.startsWith(sessionInboxHookToken(""))) throw new HookNotFoundError(token);
     return { runId: "session-1", specVersion: 6, token };
@@ -69,6 +70,7 @@ describe("session timeout steps", () => {
     await expect(startSessionTimeoutStep(input)).resolves.toEqual({ runId: "timer-run" });
     expect(startMock).toHaveBeenCalledWith(sessionTimeoutWorkflowReference, [input], {
       allowReservedAttributes: true,
+      allowSpeculativeDecisions: true,
       attributes: { "$eve.version": resolveInstalledPackageInfo().version },
       deploymentId: "dpl_current",
     });

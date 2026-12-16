@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   hodgesLehmann,
   holm,
+  pairedResolveInterval,
   signedRanks,
   signFlipP,
   summarizeComparison,
@@ -224,8 +225,15 @@ test("fractional rewards populate meanReward while preserving exact full-pass re
   assert.equal(summary.tasks[0]!.cells[0]!.meanReward, 0.5);
 });
 
-test("meanReward cell and bootstrap interval treat null rewards consistently with resolveRate", () => {
-  const trials: TrialResult[] = ["task-00", "task-01"].flatMap((task) =>
+test("meanReward cell and interval treat null rewards consistently with resolveRate", () => {
+  const trials: TrialResult[] = [
+    "task-00",
+    "task-01",
+    "task-02",
+    "task-03",
+    "task-04",
+    "task-05",
+  ].flatMap((task) =>
     [1, null].map((reward, index) => ({
       task,
       attempt: index + 1,
@@ -248,7 +256,75 @@ test("meanReward cell and bootstrap interval treat null rewards consistently wit
     summary: summarize(trials),
   };
   const summary = summarizeComparison([partialJob], ["a"]);
-  assert.deepEqual(summary.scores[0]!.resolveRate, { estimate: 0.5, low: 0.5, high: 0.5 });
-  assert.deepEqual(summary.scores[0]!.meanReward, { estimate: 0.5, low: 0.5, high: 0.5 });
+  assert.equal(summary.scores[0]!.resolveRate.estimate, 0.5);
+  assert.ok(
+    summary.scores[0]!.resolveRate.low !== null && summary.scores[0]!.resolveRate.low < 0.5,
+  );
+  assert.ok(
+    summary.scores[0]!.resolveRate.high !== null && summary.scores[0]!.resolveRate.high > 0.5,
+  );
+  assert.deepEqual(summary.scores[0]!.meanReward, summary.scores[0]!.resolveRate);
   assert.equal(summary.tasks[0]!.cells[0]!.meanReward, 0.5);
+});
+
+test("paired resolveRate and ratio intervals match dimension-tables and avoid small-sample false positives", () => {
+  // Regression for swe-lean run 46167531832: 4 tasks tied at 5/5 and 3 active tasks leaning
+  // negative (exact sign-flip p = 0.25) used to trigger a false-positive CI excluding 0 under
+  // naive percentile bootstrapping. Both jobs compare and dimension tables now produce the exact
+  // same pairedResolveInterval crossing 0.
+  const makeJob = (contender: string, resolvedPerTask: readonly number[]): JobResult => {
+    const trials: TrialResult[] = resolvedPerTask.flatMap((count, taskIndex) =>
+      Array.from({ length: 5 }, (_, attempt): TrialResult => ({
+        task: `t${taskIndex}`,
+        attempt: attempt + 1,
+        harness: "opencode",
+        model: "none",
+        reward: attempt < count ? 1 : 0,
+        agent: { status: "completed", exitCode: 0, durationMs: 10_000 },
+        verifier: { status: "completed", exitCode: 0, durationMs: 1 },
+        usage: { inputTokens: 1000, outputTokens: 10, cachedTokens: 0, costUsd: 1 },
+        startedAt: "2026-09-25T00:00:00.000Z",
+        finishedAt: "2026-09-25T00:00:10.000Z",
+      })),
+    );
+    return {
+      job: contender,
+      harness: "opencode",
+      contender,
+      model: "none",
+      dataset: { name: "d", version: "1", commit: "c" },
+      trials,
+      summary: summarize(trials),
+    };
+  };
+  const baselineCounts = [5, 5, 5, 5, 5, 5, 3];
+  const candidateCounts = [5, 5, 5, 5, 4, 3, 0];
+  const summary = summarizeComparison(
+    [makeJob("base", baselineCounts), makeJob("cand", candidateCounts)],
+    ["base", "cand"],
+  );
+  const rate = summary.effects.find((row) => row.metric === "resolveRate")!;
+  const expected = pairedResolveInterval(
+    new Map(candidateCounts.map((resolved, i) => [`t${i}`, { resolved, attempts: 5 }])),
+    new Map(baselineCounts.map((resolved, i) => [`t${i}`, { resolved, attempts: 5 }])),
+  );
+  assert.ok(expected !== null);
+  assert.equal(rate.effect!.low, expected[0]);
+  assert.equal(rate.effect!.high, expected[1]);
+  assert.ok(rate.effect!.low! < 0 && rate.effect!.high! > 0, "CI must cross 0");
+  assert.equal(rate.verdict, "inconclusive");
+
+  // Fewer than 5 shared tasks withholds the interval instead of emitting erratic bounds.
+  const small = summarizeComparison(
+    [makeJob("base", [5, 5, 5, 5]), makeJob("cand", [4, 4, 4, 4])],
+    ["base", "cand"],
+  );
+  assert.equal(small.scores[0]!.resolveRate.low, null);
+  assert.equal(small.scores[0]!.resolveRate.high, null);
+  const smallRate = small.effects.find((row) => row.metric === "resolveRate")!;
+  assert.equal(smallRate.effect!.low, null);
+  assert.equal(smallRate.effect!.high, null);
+  const smallLatency = small.effects.find((row) => row.metric === "latencyMs")!;
+  assert.equal(smallLatency.effect!.low, null);
+  assert.equal(smallLatency.effect!.high, null);
 });

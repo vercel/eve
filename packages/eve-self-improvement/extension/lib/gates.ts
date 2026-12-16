@@ -51,4 +51,4 @@ export function allPassed(checks: Check[]): boolean {
   return checks.length > 0 && checks.every((c) => c.status === "passed");
 }
 export const metricPriority = (metric: Metric): number =>
-  metric === "correction" ? 3 : metric === "failure" ? 2 : metric === "latency" ? 1 : 0;
+  ({ correction: 4, friction: 3, failure: 2, latency: 1, redundancy: 0 })[metric];

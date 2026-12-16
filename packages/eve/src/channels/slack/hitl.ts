@@ -195,10 +195,11 @@ function encodeHitlActionId(request: Interaction, route?: SlackHitlRoute): strin
  *   a "Use <label>" button that submits it.
  * - A tool approval whose call has input → one `container` holding the
  *   prompt, a bounded preview of the input, and the buttons, so what is
- *   being approved and the controls read as a single card. Short input
- *   values show in full; only the longest share what is left of the budget.
- *   When the preview shortens anything, a "View full input" button opens
- *   the complete input in a modal.
+ * - A tool approval whose call has input → one `container` holding the
+ *   prompt, a bounded preview of the input, and the buttons, so what is
+ *   being approved and the controls read as a single card. When the preview
+ *   shortens anything, a "View full input" button opens the complete input
+ *   in a modal.
  * - Anything else with options → Slack `card` blocks with action
  *   buttons. Best for visually distinct choices (allow / cancel /
  *   cancel).

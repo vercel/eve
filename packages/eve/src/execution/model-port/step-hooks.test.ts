@@ -1,5 +1,5 @@
 import type { LanguageModel } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ConversationIdKey } from "#context/keys.js";
@@ -42,7 +42,7 @@ describe("prepareStepRequest", () => {
       });
       expect(
         prepare(
-          new MockLanguageModelV3({
+          new MockLanguageModelV4({
             modelId: "anthropic/claude-sonnet-4-5",
             provider: "gateway.language-model",
           }),
@@ -58,7 +58,7 @@ describe("prepareStepRequest", () => {
       });
       expect(
         prepare(
-          new MockLanguageModelV3({
+          new MockLanguageModelV4({
             modelId: "claude-sonnet-4-5",
             provider: "anthropic.messages",
           }),
@@ -120,7 +120,7 @@ describe("prepareStepRequest", () => {
   });
 
   it("marks an opaque Bedrock profile with the authored Anthropic cache TTL", () => {
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       modelId: "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc",
       provider: "amazon-bedrock",
     });
@@ -136,7 +136,7 @@ describe("prepareStepRequest", () => {
   });
 
   it("gives a direct OpenAI model only a prompt cache key", () => {
-    const model = new MockLanguageModelV3({ modelId: "gpt-5", provider: "openai.chat" });
+    const model = new MockLanguageModelV4({ modelId: "gpt-5", provider: "openai.chat" });
     const prepared = prepareStepRequest({
       messages: [{ content: "hi", role: "user" }],
       profile: resolveModelProfile(model),
@@ -144,5 +144,56 @@ describe("prepareStepRequest", () => {
     });
     expect(prepared.providerOptions).toEqual({ openai: { promptCacheKey: expect.any(String) } });
     expect(prepared.messages?.[0]?.providerOptions).toBeUndefined();
+  });
+
+  it("preserves Gateway transcript suppression alongside auto-caching and 1-hour caching, without touching direct models", () => {
+    const autoCached = prepareStepRequest({
+      messages: [{ content: "hi", role: "user" }],
+      profile: resolveModelProfile("anthropic/claude-sonnet-4-5"),
+      providerOptions: { gateway: { order: ["anthropic"], transcripts: true } },
+      session: createSession(),
+      suppressGatewayTranscripts: true,
+    });
+    expect(autoCached.providerOptions).toEqual({
+      gateway: {
+        cacheAnchorMessageIndex: 0,
+        caching: "auto",
+        order: ["anthropic"],
+        sessionId: "session-test",
+        transcripts: false,
+      },
+    });
+
+    const explicitCache = prepareStepRequest({
+      messages: [{ content: "hi", role: "user" }],
+      profile: resolveModelProfile("anthropic/claude-sonnet-4-5", { anthropic: { ttl: "1h" } }),
+      providerOptions: { gateway: { caching: "auto", transcripts: { enabled: true } } },
+      session: createSession(),
+      suppressGatewayTranscripts: true,
+    });
+    expect(explicitCache.providerOptions).toEqual({
+      gateway: { sessionId: "session-test", transcripts: false },
+    });
+
+    const allowed = prepareStepRequest({
+      messages: [{ content: "hi", role: "user" }],
+      profile: resolveModelProfile("anthropic/claude-sonnet-4-5"),
+      session: createSession(),
+      suppressGatewayTranscripts: false,
+    });
+    expect(allowed.providerOptions).toEqual({
+      gateway: { cacheAnchorMessageIndex: 0, caching: "auto", sessionId: "session-test" },
+    });
+
+    const directModel = new MockLanguageModelV4({ modelId: "gpt-5", provider: "openai.chat" });
+    const directPrepared = prepareStepRequest({
+      messages: [{ content: "hi", role: "user" }],
+      profile: resolveModelProfile(directModel),
+      session: createSession(),
+      suppressGatewayTranscripts: true,
+    });
+    expect(directPrepared.providerOptions).toEqual({
+      openai: { promptCacheKey: expect.any(String) },
+    });
   });
 });

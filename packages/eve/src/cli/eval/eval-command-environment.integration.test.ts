@@ -159,10 +159,9 @@ describe("eve eval environment loading", () => {
     await fixture.run();
 
     expect(database.closed).toBe(true);
-    expect(fixture.exit).toHaveBeenCalledWith(0);
-    expect(fixture.close.mock.invocationCallOrder[0]).toBeLessThan(
-      fixture.exit.mock.invocationCallOrder[0]!,
-    );
+    expect(fixture.exit).not.toHaveBeenCalled();
+    expect(process.exitCode).toBeUndefined();
+    expect(fixture.close).toHaveBeenCalledTimes(1);
   });
 
   it("runs setup once before local startup and tears down after server shutdown", async () => {
@@ -180,7 +179,8 @@ describe("eve eval environment loading", () => {
     expect(fixture.close.mock.invocationCallOrder[0]).toBeLessThan(
       fixture.teardown.mock.invocationCallOrder[0]!,
     );
-    expect(fixture.exit).toHaveBeenCalledWith(0);
+    expect(fixture.exit).not.toHaveBeenCalled();
+    expect(process.exitCode).toBeUndefined();
   });
 
   it("runs setup and teardown locally for a remote target", async () => {
@@ -198,7 +198,8 @@ describe("eve eval environment loading", () => {
     );
     expect(mockedEvalDependencies.createDevelopmentServer).not.toHaveBeenCalled();
     expect(fixture.teardown).toHaveBeenCalledTimes(1);
-    expect(fixture.exit).toHaveBeenCalledWith(0);
+    expect(fixture.exit).not.toHaveBeenCalled();
+    expect(process.exitCode).toBeUndefined();
   });
 
   it("tears down resources when local startup fails", async () => {
@@ -223,7 +224,8 @@ describe("eve eval environment loading", () => {
 
     expect(fixture.close).toHaveBeenCalledTimes(1);
     expect(fixture.teardown).toHaveBeenCalledTimes(1);
-    expect(fixture.exit).toHaveBeenCalledWith(1);
+    expect(fixture.exit).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
   });
 
   it("still tears down resources when server shutdown fails", async () => {
@@ -234,7 +236,8 @@ describe("eve eval environment loading", () => {
 
     expect(fixture.teardown).toHaveBeenCalledTimes(1);
     expect(fixture.logger.error).toHaveBeenCalledWith("Eval cleanup failed: fixture close failed");
-    expect(fixture.exit).toHaveBeenCalledWith(1);
+    expect(fixture.exit).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
   });
 
   it("fails the command when teardown fails", async () => {
@@ -247,7 +250,8 @@ describe("eve eval environment loading", () => {
     expect(fixture.logger.error).toHaveBeenCalledWith(
       "Eval cleanup failed: fixture teardown failed",
     );
-    expect(fixture.exit).toHaveBeenCalledWith(1);
+    expect(fixture.exit).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
   });
 
   it("runs teardown without starting a target when setup fails", async () => {
@@ -290,7 +294,8 @@ describe("eve eval environment loading", () => {
     expect(fixture.setup).not.toHaveBeenCalled();
     expect(mockedEvalDependencies.executeEval).toHaveBeenCalledTimes(2);
     expect(fixture.teardown).toHaveBeenCalledTimes(1);
-    expect(fixture.exit).toHaveBeenCalledWith(0);
+    expect(fixture.exit).not.toHaveBeenCalled();
+    expect(process.exitCode).toBeUndefined();
   });
 
   it.each([
@@ -357,7 +362,8 @@ describe("eve eval environment loading", () => {
     );
     expect(mockedEvalDependencies.resolveEvalTargetHandle).toHaveBeenCalled();
     expect(mockedEvalDependencies.executeEval).toHaveBeenCalled();
-    expect(exit).toHaveBeenCalledWith(0);
+    expect(exit).not.toHaveBeenCalled();
+    expect(process.exitCode).toBeUndefined();
   });
 
   it("shuts down tracked sandbox connections after a local eval run", async () => {
@@ -404,7 +410,8 @@ describe("eve eval environment loading", () => {
     expect(connection.stop).toHaveBeenCalledTimes(1);
     expect(process.env.EVE_EVALUATION).toBe("1");
     expect(process.env.EVE_EVALUATION_RUN_ID).toMatch(/^[0-9a-f-]{36}$/u);
-    expect(exit).toHaveBeenCalledWith(0);
+    expect(exit).not.toHaveBeenCalled();
+    expect(process.exitCode).toBeUndefined();
   });
 
   it("writes all evals to one JUnit file", async () => {
@@ -456,7 +463,8 @@ describe("eve eval environment loading", () => {
     expect(xml).toContain('name="alpha"');
     expect(xml).toContain('name="beta"');
     expect(xml).toContain('<failure message="check (0% &lt; 100%): nope">');
-    expect(exit).toHaveBeenCalledWith(1);
+    expect(exit).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
   });
 });
 

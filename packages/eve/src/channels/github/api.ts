@@ -76,6 +76,34 @@ export class GitHubApiError extends Error {
   }
 }
 
+export class GitHubRateLimitError extends GitHubApiError {
+  readonly retryAfter: Date | null;
+
+  constructor(input: ConstructorParameters<typeof GitHubApiError>[0], retryAfter: Date | null) {
+    super(input);
+    this.retryAfter = retryAfter;
+  }
+}
+
+function rateLimitRetryAfter(
+  { status, headers }: Response,
+  body: unknown,
+): Date | null | undefined {
+  if (status !== 403 && status !== 429) return undefined;
+  const exhausted = headers.get("x-ratelimit-remaining") === "0";
+  const after = Number(headers.get("retry-after"));
+  const message = isObject(body) && typeof body.message === "string" ? body.message : "";
+  if (status === 403 && !exhausted && !(after > 0) && !/rate limit/i.test(message))
+    return undefined;
+  const now = Date.now();
+  const reset = exhausted ? Number(headers.get("x-ratelimit-reset")) * 1000 : 0;
+  const delay = Math.max(
+    Number.isFinite(reset) ? reset - now : 0,
+    Number.isFinite(after) ? after * 1000 : 0,
+  );
+  return delay > 0 ? new Date(now + Math.min(delay, 86_400_000)) : null;
+}
+
 interface GitHubCommentBody {
   readonly body: string;
 }
@@ -161,12 +189,10 @@ async function requestGitHubApi<T = unknown>(
   );
   const body = (await parseResponseBody(response)) as T;
   if (!response.ok) {
-    throw new GitHubApiError({
-      body,
-      method: input.method,
-      path: input.path,
-      status: response.status,
-    });
+    const details = { body, method: input.method, path: input.path, status: response.status };
+    const retryAfter = rateLimitRetryAfter(response, body);
+    if (retryAfter !== undefined) throw new GitHubRateLimitError(details, retryAfter);
+    throw new GitHubApiError(details);
   }
   return { body, ok: response.ok, status: response.status };
 }
@@ -323,7 +349,11 @@ export function createGitHubReaction(
 
 export async function getGitHubRepository(
   input: GitHubResourceInput & { readonly auth?: boolean },
-): Promise<{ readonly id: number; readonly defaultBranch: string | undefined }> {
+): Promise<{
+  readonly id: number;
+  readonly defaultBranch: string | undefined;
+  readonly private?: boolean;
+}> {
   const response = await requestGitHubApi({
     api: input.api,
     credentials: input.credentials,
@@ -335,7 +365,10 @@ export async function getGitHubRepository(
   const body = isObject(response.body) ? response.body : {};
   const id = typeof body.id === "number" ? body.id : 0;
   const defaultBranch = typeof body.default_branch === "string" ? body.default_branch : undefined;
-  return { defaultBranch, id };
+  const isPrivate = typeof body.private === "boolean" ? body.private : undefined;
+  return isPrivate === undefined
+    ? { defaultBranch, id }
+    : { defaultBranch, id, private: isPrivate };
 }
 
 export async function getGitHubAppWebhookEvents(input: {
@@ -373,7 +406,9 @@ export async function getGitHubAppWebhookEvents(input: {
   if (!Array.isArray(events) || !events.every((event) => typeof event === "string")) {
     throw new Error("githubChannel: GitHub's App response did not list its webhook events.");
   }
-  return events;
+  const permissions = isObject(response.body) ? response.body.permissions : undefined;
+  if (!isObject(permissions) || permissions.checks !== "write") return events;
+  return [...new Set([...events, "check_run", "check_suite"])];
 }
 
 function normalizeCommentBody(body: string | GitHubCommentBody): GitHubJsonObject {

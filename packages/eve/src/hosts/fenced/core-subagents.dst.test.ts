@@ -164,13 +164,6 @@ async function verifyStoredStreams(storage: SessionStorage, violations: string[]
   const store = createStoredLineStore(storage);
   const decoder = new TextDecoder();
   for (const sessionId of sessionIds) {
-    const prefix = `lines:${sessionId}/c/`;
-    const chunkKeys = [...(await storage.list(prefix))].sort();
-    for (let i = 0; i < chunkKeys.length; i += 1) {
-      if (chunkKeys[i] !== `${prefix}${String(i).padStart(12, "0")}`) {
-        violations.push(`session ${sessionId} stream chunk gap at index ${i}`);
-      }
-    }
     const checker = createStreamChecker();
     let seq = 0;
     for await (const chunk of store.readable(sessionId)) {
@@ -185,6 +178,16 @@ async function verifyStoredStreams(storage: SessionStorage, violations: string[]
         }
       }
       seq += 1;
+    }
+    const prefix = `lines:${sessionId}/c/`;
+    const chunkKeys = [...(await storage.list(prefix))].sort();
+    for (let i = 0; i < chunkKeys.length; i += 1) {
+      if (chunkKeys[i] !== `${prefix}${String(i).padStart(12, "0")}`) {
+        violations.push(`session ${sessionId} stream chunk gap at index ${i}`);
+      }
+    }
+    if (seq !== chunkKeys.length) {
+      violations.push(`session ${sessionId} read ${seq} of ${chunkKeys.length} stored lines`);
     }
   }
   return sessionIds.size;

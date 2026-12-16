@@ -8,6 +8,7 @@ import type { ClientSession } from "#client/session.js";
 import type {
   ClientAuth,
   ClientSessionState,
+  ClientCredentialsPolicy,
   HeadersValue,
   SendTurnPayload,
 } from "#client/types.js";
@@ -77,10 +78,12 @@ export interface SessionStoreCallbacks<TData extends AppDataMap = AppDataMap> {
  */
 export interface SessionStoreInit {
   readonly prewarm?: boolean;
-  /** Configured client for store-owned sessions; replaces `baseUrl`, `auth`, and `headers`. */
+  /** Configured client for store-owned sessions; replaces `baseUrl`, `auth`, `headers`, and `credentials`. */
   readonly client?: Client;
   readonly auth?: ClientAuth;
   readonly headers?: HeadersValue;
+  /** Fetch credentials mode for requests made by a store-owned client. */
+  readonly credentials?: ClientCredentialsPolicy;
   readonly baseUrl?: string;
   /**
    * Ordered prefix of this session's stream. Preserve reader metadata, including `meta.next`

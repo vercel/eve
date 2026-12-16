@@ -37,6 +37,10 @@ const FILE_TRANSFORMS: Record<string, ReadonlyArray<readonly [string, string]>> 
   "app/layout.tsx": [['  title: "eve Next.js Starter",', '  title: "__EVE_INIT_APP_NAME__",']],
   "next.config.ts": [
     [
+      "const nextConfig: NextConfig = {};",
+      "const nextConfig: NextConfig = {\n  experimental: {\n    turbopackDetectGlobalVirtualStore: true,\n  },\n};",
+    ],
+    [
       "export default withEve(nextConfig);",
       "export default withEve(nextConfig__EVE_INIT_WITH_EVE_OPTIONS__);",
     ],

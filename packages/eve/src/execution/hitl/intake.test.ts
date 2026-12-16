@@ -293,6 +293,7 @@ it("gives approval response policies an editable copy of frozen tool input", asy
 
   const weighed = await contextStorage.run(ctx, () =>
     weighResponders(view, {
+      ctx,
       now: 100,
       tools: async () => new Map([["sorter", definition]]),
     }),
@@ -439,7 +440,11 @@ it("lets a response policy approve on the responder's identity when no full eve 
   });
   const weighed = await withCoreHost({}, () =>
     contextStorage.run(ctx, () =>
-      weighResponders(view, { now: 100, tools: async () => new Map([["deploy", definition]]) }),
+      weighResponders(view, {
+        ctx,
+        now: 100,
+        tools: async () => new Map([["deploy", definition]]),
+      }),
     ),
   );
   expect(weighed.events.map((event) => event.type)).toEqual(["response.admitted"]);
