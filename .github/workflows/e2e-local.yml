@@ -32,7 +32,7 @@ jobs:
       model_shards_optional: ${{ steps.discover.outputs.model_shards_optional }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -80,7 +80,7 @@ jobs:
       actions: read
     steps:
       - name: Checkout gate script
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
@@ -121,24 +121,24 @@ jobs:
     steps:
       - name: Checkout code
         if: needs.changes.outputs.relevant == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Setup pnpm
         if: needs.changes.outputs.relevant == 'true'
-        uses: ./.github/actions/setup-pnpm
+        uses: $/.github/actions/setup-pnpm
 
       - name: Setup Node.js
         if: needs.changes.outputs.relevant == 'true'
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
 
       # The first sandbox needs the image; pulling it now overlaps install and build.
       - name: Resolve eve sandbox image
         if: needs.changes.outputs.relevant == 'true'
-        uses: ./.github/actions/sandbox-image
+        uses: $/.github/actions/sandbox-image
         with:
           pull: "background"
 
@@ -149,7 +149,7 @@ jobs:
       # main for the same package set.
       - name: Install dependencies
         if: needs.changes.outputs.relevant == 'true'
-        uses: ./.github/actions/pnpm-install
+        uses: $/.github/actions/pnpm-install
         with:
           cache-key: e2e
           filters: |
@@ -159,7 +159,7 @@ jobs:
 
       - name: Restore compiled eve assets
         if: needs.changes.outputs.relevant == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@v6
         with:
           path: |
             packages/eve/.generated/compiled
@@ -168,7 +168,7 @@ jobs:
             packages/eve/src/extensions/custom-skills/extension
             packages/eve/src/extensions/computer-use/extension
             packages/eve/src/computer-use/extension
-          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/package.json', 'packages/eve/scripts/vendor-compiled*', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
+          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/scripts/vendor-compiled*', 'packages/eve/scripts/vendor-compiled/**', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
 
       - name: Build fixture dependencies
         if: needs.changes.outputs.relevant == 'true'
@@ -217,7 +217,7 @@ jobs:
               for (const dep of deps) console.log(`--filter=${dep}`);
             ')
             if [ "${#ext_deps[@]}" -gt 0 ]; then
-              pnpm "${ext_deps[@]}" run build
+              pnpm --parallel "${ext_deps[@]}" run build
             fi
             if node -e 'process.exit(JSON.parse(process.env.SHARD_PACKAGES_JSON).includes("dist-extensions") ? 0 : 1)'; then
               pnpm --filter dist-extensions run e2e:dependencies
@@ -268,7 +268,7 @@ jobs:
 
       - name: Upload eval artifacts
         if: (failure()) && needs.changes.outputs.relevant == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: eval-artifacts-${{ matrix.shard_id }}
           path: |
@@ -301,25 +301,25 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: ./.github/actions/setup-pnpm
+        uses: $/.github/actions/setup-pnpm
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
 
       - name: Resolve eve sandbox image
-        uses: ./.github/actions/sandbox-image
+        uses: $/.github/actions/sandbox-image
         with:
           pull: "background"
 
       - name: Install dependencies
-        uses: ./.github/actions/pnpm-install
+        uses: $/.github/actions/pnpm-install
         with:
           cache-key: e2e
           filters: |
@@ -328,7 +328,7 @@ jobs:
             {./e2e/fixtures/*}...
 
       - name: Restore compiled eve assets
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@v6
         with:
           path: |
             packages/eve/.generated/compiled
@@ -337,7 +337,7 @@ jobs:
             packages/eve/src/extensions/custom-skills/extension
             packages/eve/src/extensions/computer-use/extension
             packages/eve/src/computer-use/extension
-          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/package.json', 'packages/eve/scripts/vendor-compiled*', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
+          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/scripts/vendor-compiled*', 'packages/eve/scripts/vendor-compiled/**', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
 
       - name: Build fixture dependencies
         env:
@@ -379,7 +379,7 @@ jobs:
               for (const dep of deps) console.log(`--filter=${dep}`);
             ')
             if [ "${#ext_deps[@]}" -gt 0 ]; then
-              pnpm "${ext_deps[@]}" run build
+              pnpm --parallel "${ext_deps[@]}" run build
             fi
             if node -e 'process.exit(JSON.parse(process.env.SHARD_PACKAGES_JSON).includes("dist-extensions") ? 0 : 1)'; then
               pnpm --filter dist-extensions run e2e:dependencies
@@ -420,7 +420,7 @@ jobs:
 
       - name: Upload eval artifacts
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: eval-artifacts-${{ matrix.shard_id }}
           path: |

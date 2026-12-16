@@ -14,7 +14,7 @@ import {
   W3CTraceContextPropagator,
 } from "@opentelemetry/core";
 import { createGateway } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withGatewayTraceContext } from "#execution/model-port/call/model.js";
 import { resolveModelProfile } from "#execution/model-port/model-profile.js";
@@ -145,7 +145,7 @@ describe("Gateway trace propagation", () => {
   });
 
   it("leaves direct-provider models and custom defaults unchanged", () => {
-    const directModel = new MockLanguageModelV3({ provider: "anthropic" });
+    const directModel = new MockLanguageModelV4({ provider: "anthropic" });
     vi.stubGlobal("AI_SDK_DEFAULT_PROVIDER", {
       languageModel: vi.fn(() => directModel),
     });

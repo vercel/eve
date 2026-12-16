@@ -40,8 +40,8 @@ describe("a2aChannel upload policy at staging", () => {
       { data: pngBytes(1, 1), filename: "dot.png", mediaType: "image/png", type: "file" },
     ];
 
-    const staged = (await runtime.runAsSession({ channel: channel.adapter, sandbox }, async () =>
-      stageAttachmentsToSandbox(content),
+    const staged = (await runtime.runAsSession({ channel: channel.adapter, sandbox }, async (ctx) =>
+      stageAttachmentsToSandbox(content, ctx),
     )) as Exclude<UserContent, string>;
 
     expect(vi.mocked(requestPublicUrl)).toHaveBeenCalledWith(

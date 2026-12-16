@@ -26,6 +26,7 @@ interface GitHubBindingState {
   readonly pullRequestNumber: number | null;
   readonly repo: string;
   readonly repositoryId: number;
+  readonly repositoryPrivate?: boolean;
   readonly reviewCommentId: number | null;
   readonly reviewThreadRootCommentId: number | null;
   readonly triggeringCommentId: number | null;
@@ -73,7 +74,7 @@ export function buildGitHubBinding(input: {
     id: state.repositoryId,
     name: state.repo,
     owner: state.owner,
-    private: false,
+    private: state.repositoryPrivate ?? false,
   };
   const installationId = state.installationId ?? undefined;
 

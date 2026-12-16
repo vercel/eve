@@ -27,7 +27,9 @@ export function continueTurnAuth<
 >(turnAuth: T, auth: U | undefined, policy?: TurnPrincipalPolicy): T | U {
   if (auth === undefined) return turnAuth;
   if (principalOf(auth) !== principalOf(turnAuth)) {
-    if (policy === "retain") return turnAuth;
+    if (policy === "retain" && auth !== null && principalOf(auth) !== ANONYMOUS_PRINCIPAL) {
+      return turnAuth;
+    }
     throw new Error(
       "A message from another principal cannot join a running turn. Gate it with isSteeringDelivery so it waits for the turn to end.",
     );

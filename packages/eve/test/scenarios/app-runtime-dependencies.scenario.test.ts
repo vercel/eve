@@ -184,7 +184,7 @@ describe("self-hosted production output", () => {
       },
     );
     outputDir = await buildApplication(appRoot, DEPLOYABLE_BUILD_OPTIONS);
-  }, 60_000);
+  });
 
   it("bundles authored app runtime dependencies without traced node_modules copies", async () => {
     const tracedDependencies = await readTracedDependencies(outputDir);
@@ -311,7 +311,7 @@ describe("hosted Vercel output", () => {
     );
     outputDir = await buildApplication(appRoot, DEPLOYABLE_BUILD_OPTIONS);
     vi.unstubAllEnvs();
-  }, 60_000);
+  });
 
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -400,7 +400,7 @@ describe("the workflow factory", () => {
       },
     });
     outputDir = await buildApplication(appRoot, DEPLOYABLE_BUILD_OPTIONS);
-  }, 60_000);
+  });
 
   it("bundles the generated JavaScript sandbox inline, never traced", async () => {
     const tracedDependencies = await readTracedDependencies(outputDir);
@@ -435,5 +435,5 @@ describe("a just-bash sandbox config", () => {
 
     expect(await readTracedDependencies(outputDir)).toHaveProperty("just-bash");
     expect(existsSync(join(outputDir, "server", "node_modules", "just-bash"))).toBe(true);
-  }, 60_000);
+  });
 });

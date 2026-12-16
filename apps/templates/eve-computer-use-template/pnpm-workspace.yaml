@@ -1,8 +1,8 @@
-enableGlobalVirtualStore: false
+virtualStoreType: project
 
-allowBuilds:
-  sharp: true
-  esbuild: true
+permissions:
+  sharp:
+    build: true
 minimumReleaseAgeExclude:
   - "@ai-sdk/*"
   - "@ui-sdk/*"
@@ -14,6 +14,6 @@ minimumReleaseAgeExclude:
   - "@agent-browser/eve@0.44.0"
   - "@agent-browser/sandbox@0.44.0"
 
-ignoredOptionalDependencies:
-  - "@mongodb-js/zstd"
-  - "node-liblzma"
+overrides:
+  "@mongodb-js/zstd:optional": "-"
+  "node-liblzma:optional": "-"

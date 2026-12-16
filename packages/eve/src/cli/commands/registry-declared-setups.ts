@@ -11,7 +11,11 @@ import {
 
 import type { RegistryCommandLogger, RegistrySetupDependencies } from "./registry.js";
 import type { RegistrySetupCommand } from "./registry-setup-command.js";
-import { headlessSetupContinuation, serializeHeadlessSetupEvent } from "./setup-headless.js";
+import {
+  headlessSetupContinuation,
+  serializeHeadlessSetupEvent,
+  setupFailureEvent,
+} from "./setup-headless.js";
 
 export class RegistrySetupFailedError extends Error {
   readonly item: string;
@@ -118,23 +122,17 @@ export async function runDeclaredSetups(input: {
     return completion;
   } catch (error) {
     if (error instanceof WizardCancelledError) return false;
-    const message = error instanceof Error ? error.message : String(error);
     if (input.options.nonInteractive) {
-      input.logger.error(
-        serializeHeadlessSetupEvent({
-          version: 1,
-          type: "failed",
-          item: input.item,
-          completedItems: [],
-          message,
-          next: headlessSetupContinuation({
-            item: input.item,
-            installed: true,
-            answers: input.options.answers,
-          }),
-        }),
-      );
-      process.exitCode = 1;
+      const failure = setupFailureEvent(error, {
+        kind: "registry",
+        item: input.item,
+        installed: true,
+        completedItems: [],
+        answers: input.options.answers,
+        command: input.resumeCommand,
+      });
+      input.logger.error(serializeHeadlessSetupEvent(failure.event));
+      process.exitCode = failure.exitCode;
       return false;
     }
     throw new RegistrySetupFailedError({

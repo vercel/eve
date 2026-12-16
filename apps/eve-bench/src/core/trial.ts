@@ -33,7 +33,7 @@ import { readAgentTelemetry } from "./agent-result.ts";
 import { collectTrialMeasurement } from "./measurement.ts";
 import { canonicalToolCalls } from "./overhead.ts";
 import type { ResolvedSubjectEve } from "./subject-eve.ts";
-import { ARTIFACTS_DIR, type Task, type VerifierEnvironment } from "./task.ts";
+import { ARTIFACTS_DIR, mcpServiceHosts, type Task, type VerifierEnvironment } from "./task.ts";
 
 export interface TrialInput {
   readonly task: Task;
@@ -423,7 +423,7 @@ async function startEnvironment(
       buildContext: task.environment.dockerfileDir,
       job: input.job,
       task: task.name,
-      serviceNames: task.mcpServers.map((server) => server.name),
+      serviceNames: mcpServiceHosts(task.mcpServers),
       cpus: task.environment.cpus,
       memoryMb: task.environment.memoryMb,
       allowInternet: task.environment.allowInternet,

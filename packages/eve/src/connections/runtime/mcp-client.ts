@@ -82,6 +82,7 @@ export class McpConnectionClient implements ConnectionClient {
   #connection: ResolvedConnectionDefinition;
   #failed = false;
   #sessionExpired = false;
+  #transportKind: "http" | "sse" | undefined;
   readonly eventActions: ConnectionClient["eventActions"];
 
   constructor(
@@ -122,6 +123,22 @@ export class McpConnectionClient implements ConnectionClient {
 
   get toolMetadataFromCache(): boolean {
     return this.#catalog?.fromCache === true;
+  }
+
+  get canRefreshConnection(): boolean {
+    return this.#transportKind !== "sse";
+  }
+
+  hasConnection(connection: ResolvedConnectionDefinition): boolean {
+    return this.#connection === connection;
+  }
+
+  setConnection(connection: ResolvedConnectionDefinition): void {
+    if (this.#connection === connection) return;
+    this.#connection = connection;
+    this.#catalogEpoch += 1;
+    this.#catalog = undefined;
+    this.#toolsPromise = undefined;
   }
 
   async connect(): Promise<MCPClient> {
@@ -167,19 +184,23 @@ export class McpConnectionClient implements ConnectionClient {
 
     const { createMCPClient } = await import("#compiled/@ai-sdk/mcp/index.js");
     try {
-      return await createMCPClient({
+      const client = await createMCPClient({
         protocolVersionDiscovery: this.#connection.protocolVersionDiscovery,
         transport: { fetch, headers, type: "http", url },
       });
+      this.#transportKind = "http";
+      return client;
     } catch (error) {
       if (!isMcpHttpFallbackRetryableError(error)) {
         throw error;
       }
       try {
-        return await createMCPClient({
+        const client = await createMCPClient({
           protocolVersionDiscovery: this.#connection.protocolVersionDiscovery,
           transport: { fetch, headers, type: "sse", url },
         });
+        this.#transportKind = "sse";
+        return client;
       } catch (fallbackError) {
         if (isMcpSseTransportUnsupportedError(fallbackError)) {
           throw error;
@@ -191,14 +212,18 @@ export class McpConnectionClient implements ConnectionClient {
 
   #authorizedFetch(connectionHeaderNames: readonly string[]): typeof fetch {
     const fetcher = this.#forwardingFetch() ?? globalThis.fetch;
+    const managedHeaderNames = new Set(connectionHeaderNames);
     return async (request, init) => {
       const resolve = () =>
         resolveConnectionHeaders(this.#connection, { anonymousWhenAuthorizationRequired: true });
       const send = async (resolved: ResolvedConnectionHeaders) => {
         this.#connectedAnonymous = resolved.anonymous;
         const headers = new Headers(init?.headers);
-        for (const name of connectionHeaderNames) headers.delete(name);
-        for (const [name, value] of Object.entries(resolved.headers)) headers.set(name, value);
+        for (const name of managedHeaderNames) headers.delete(name);
+        for (const [name, value] of Object.entries(resolved.headers)) {
+          managedHeaderNames.add(name);
+          headers.set(name, value);
+        }
         const response = await fetcher(request, { ...init, headers });
         if (response.status === 404 && headers.has("mcp-session-id")) this.#sessionExpired = true;
         return response;
@@ -508,6 +533,7 @@ export class McpConnectionClient implements ConnectionClient {
       this.#connectedAnonymous = false;
       this.#failed = false;
       this.#sessionExpired = false;
+      this.#transportKind = undefined;
     }
   }
 

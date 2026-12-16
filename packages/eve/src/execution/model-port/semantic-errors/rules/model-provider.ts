@@ -6,6 +6,7 @@ import {
   nameIs,
   type SemanticErrorRule,
   statusCodeIs,
+  typeIs,
 } from "../rule.js";
 
 const IMAGE_REJECTION_RE =
@@ -41,6 +42,18 @@ export const MODEL_PROVIDER_RULES: readonly SemanticErrorRule[] = [
     when: isImageRejectionLink,
     message: "The model provider rejected one or more images in the request.",
     hint: "Resize or remove the image and try again.",
+  },
+  {
+    id: "anthropic-credit-exhausted",
+    name: "Anthropic credit balance exhausted",
+    tags: ["model-provider", "recoverable"],
+    when: allOf(statusCodeIs(400), typeIs("invalid_request_error"), (link) =>
+      /^Your credit balance is too low to access the Anthropic API(?:[.!]|$)/i.test(
+        (link.bodyMessage ?? link.message).trim(),
+      ),
+    ),
+    message: "The Anthropic account used for this request is out of credits.",
+    hint: "Add credits to the Anthropic account, then retry in this session.",
   },
   {
     id: "model-provider-api-key-missing",

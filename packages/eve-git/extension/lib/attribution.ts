@@ -1,4 +1,5 @@
 import { posix } from "node:path";
+import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import type { SandboxSession } from "eve/sandbox";
 
 /** The person a commit or pull request is created for. */
@@ -7,8 +8,6 @@ export interface GitHubCoAuthor {
   readonly name: string;
 }
 
-const BODY_FLAGS = new Set(["-b", "--body"]);
-const BODY_FILE_FLAGS = new Set(["-F", "--body-file"]);
 const TRAILER_LINE = /^[A-Za-z0-9][A-Za-z0-9-]*: \S/u;
 
 export function coAuthorTrailer(coAuthor: GitHubCoAuthor): string {
@@ -34,58 +33,109 @@ export function withTrailer(body: string, trailer: string): string {
   return `${trimmed}${extendsTrailers ? "\n" : "\n\n"}${trailer}`;
 }
 
-export function isAttributable(argv: readonly string[]): boolean {
-  return (
-    argv[0] === "gh-signed-commit" || (argv[0] === "gh" && argv[1] === "pr" && argv[2] === "create")
-  );
+const COMMENT_PATH = /^\/?repos\/(?:[^/?\s]+\/){2,}(?:comments|reviews|replies)(?:[/?]|$)/u;
+const stringOption = (short?: string) => ({ type: "string" as const, ...(short && { short }) });
+const BODY_OPTIONS = {
+  repo: stringOption("R"),
+  body: stringOption("b"),
+  "body-file": stringOption("F"),
+  attach: stringOption(),
+  title: stringOption("t"),
+  template: stringOption("T"),
+  head: stringOption("H"),
+  base: stringOption("B"),
+  label: stringOption("l"),
+  milestone: stringOption("m"),
+  project: stringOption("p"),
+};
+const CREATE_OPTIONS = {
+  ...BODY_OPTIONS,
+  assignee: stringOption("a"),
+  reviewer: stringOption("r"),
+};
+const API_OPTIONS = {
+  field: stringOption("F"),
+  "raw-field": stringOption("f"),
+  method: stringOption("X"),
+  header: stringOption("H"),
+  input: stringOption(),
+  hostname: stringOption(),
+  cache: stringOption(),
+  preview: stringOption("p"),
+  jq: stringOption("q"),
+  template: stringOption("t"),
+};
+
+function ghBody(argv: readonly string[]) {
+  if (argv[0] !== "gh") return;
+  const api = argv[1] === "api";
+  const parse = (options: ParseArgsOptionsConfig) =>
+    parseArgs({ args: [...argv], options, strict: false, tokens: true });
+  let parsed = parse(api ? API_OPTIONS : BODY_OPTIONS);
+  const [, command, action] = parsed.positionals;
+  if (command === "pr" && action === "create") parsed = parse(CREATE_OPTIONS);
+  const { tokens, values } = parsed;
+  if (api) {
+    if (!COMMENT_PATH.test(action ?? "") || values.input !== undefined) return;
+    if (values.method !== undefined && !/^=?(?:POST|PATCH|PUT)$/iu.test(String(values.method)))
+      return;
+  } else if (command === "pr") {
+    if (!["create", "comment", "review"].includes(action ?? "")) return;
+  } else if (command !== "issue" || action !== "comment") return;
+
+  const names = api ? ["field", "raw-field"] : ["body", "body-file"];
+  for (const token of tokens.reverse()) {
+    if (token.kind !== "option" || token.value === undefined || !names.includes(token.name))
+      continue;
+    const { name, inlineValue, index, rawName } = token;
+    const short = inlineValue && rawName.length === 2;
+    const value = short ? token.value.replace(/^=/u, "") : token.value;
+    if (api && !value.startsWith("body=")) continue;
+    const file = name === "body-file" || (name === "field" && value.startsWith("body=@"));
+    const key = api ? (file ? "body=@" : "body=") : "";
+    const option = argv[index]!;
+    const prefix = inlineValue ? option.slice(0, option.length - token.value.length) : "";
+    return {
+      index: inlineValue ? index : index + 1,
+      prefix: prefix + (short ? "=" : "") + key,
+      value: value.slice(key.length),
+      file,
+      attachments: !api && values.attach !== undefined,
+    };
+  }
 }
 
 export async function attributeCommand(
   argv: readonly string[],
-  trailer: string,
+  resolveAuthor: () => GitHubCoAuthor | null | PromiseLike<GitHubCoAuthor | null>,
   sandbox: Pick<SandboxSession, "readTextFile" | "writeTextFile">,
   workingDirectory: string,
   bodyFile: string,
-): Promise<string[] | { readonly missingBodyFile: string }> {
+): Promise<{ argv: readonly string[]; bodyFile?: string } | { readonly missingBodyFile: string }> {
+  const body = ghBody(argv);
+  if (!body && argv[0] !== "gh-signed-commit") return { argv };
+  if (body?.file && (!body.value || body.value === "-")) return { argv };
+  const author = await resolveAuthor();
+  if (!author) return { argv };
+  const trailer = coAuthorTrailer(author);
   const result = [...argv];
-  if (argv[0] === "gh-signed-commit") {
+  if (!body) {
     const index = result.lastIndexOf("-b");
     if (index === -1) result.push("-b", trailer);
     else result[index + 1] = withTrailer(result[index + 1] ?? "", trailer);
-    return result;
+    return { argv: result };
   }
-  if (argv[0] !== "gh" || argv[1] !== "pr" || argv[2] !== "create") return result;
-  for (let index = result.length - 1; index >= 3; index -= 1) {
-    const value = result[index]!;
-    const [flag, inline] = splitInline(value);
-    if (BODY_FLAGS.has(flag)) {
-      const body = withTrailer(inline ?? result[index + 1] ?? "", trailer);
-      if (inline === undefined) result[index + 1] = body;
-      else result[index] = `${flag}=${body}`;
-      return result;
-    }
-    if (BODY_FILE_FLAGS.has(flag)) {
-      const path = inline ?? result[index + 1];
-      if (!path || path === "-") return result;
-      const content = await sandbox.readTextFile({ path: posix.resolve(workingDirectory, path) });
-      if (content === null) return { missingBodyFile: path };
-      await sandbox.writeTextFile({ content: withTrailer(content, trailer), path: bodyFile });
-      if (inline === undefined) result[index + 1] = bodyFile;
-      else result[index] = `${flag}=${bodyFile}`;
-      return result;
-    }
+  if (!body.file) {
+    result[body.index] = body.prefix + withTrailer(body.value, trailer);
+    return { argv: result };
   }
-  return result;
-}
-
-function splitInline(value: string): [string, string | undefined] {
-  if (!value.startsWith("--")) {
-    if (!value.startsWith("-") || value.length <= 2) return [value, undefined];
-    const rest = value.slice(2);
-    return [value.slice(0, 2), rest.startsWith("=") ? rest.slice(1) : rest];
-  }
-  const separator = value.indexOf("=");
-  return separator === -1
-    ? [value, undefined]
-    : [value.slice(0, separator), value.slice(separator + 1)];
+  const source = posix.resolve(workingDirectory, body.value);
+  const content = await sandbox.readTextFile({ path: source });
+  if (content === null) return { missingBodyFile: body.value };
+  const copy = body.attachments
+    ? posix.join(posix.dirname(source), `.${posix.basename(bodyFile)}`)
+    : bodyFile;
+  await sandbox.writeTextFile({ content: withTrailer(content, trailer), path: copy });
+  result[body.index] = body.prefix + copy;
+  return { argv: result, bodyFile: copy };
 }

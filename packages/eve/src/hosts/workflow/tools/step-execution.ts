@@ -62,7 +62,7 @@ export function withWorkflowStepAuthorization(execute: (...args: never[]) => unk
     const run = async (): Promise<WorkflowStepResult> => {
       const auth = createAuthorizationContext({
         scope: input.toolName,
-        completeAuthorization: completeWorkflowStepAuthorization,
+        completeAuthorization: (scoped) => completeWorkflowStepAuthorization(scoped, context),
       });
       const base = buildBaseToolContext({
         toolName: input.toolName,

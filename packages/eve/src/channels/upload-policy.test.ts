@@ -124,6 +124,18 @@ describe("isMediaTypeAllowed", () => {
     expect(isMediaTypeAllowed("application/pdf", exactPolicy)).toBe(true);
   });
 
+  it("matches the media type without parameters on the file or the allowlist entry", () => {
+    const policy = mergeUploadPolicy({
+      allowedMediaTypes: ["text/plain; charset=utf-8", "image/*; q=1"],
+    });
+    expect(isMediaTypeAllowed('TEXT/CSV ; charset="UTF-8"; header=present', exactPolicy)).toBe(
+      true,
+    );
+    expect(isMediaTypeAllowed("text/plain", policy)).toBe(true);
+    expect(isMediaTypeAllowed("image/jpeg; name=photo.jpg", policy)).toBe(true);
+    expect(isMediaTypeAllowed("text/html; charset=utf-8", policy)).toBe(false);
+  });
+
   it("rejects types outside the exact allowlist", () => {
     expect(isMediaTypeAllowed("image/png", exactPolicy)).toBe(false);
   });

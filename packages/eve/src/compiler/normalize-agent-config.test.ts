@@ -1,4 +1,4 @@
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { buildAgentGraph } from "#compiler/build-agent-graph.js";
@@ -64,7 +64,7 @@ describe("agent model catalog diagnostics", () => {
       ],
       providerAliases: {},
     };
-    const vertexClaude = new MockLanguageModelV3({
+    const vertexClaude = new MockLanguageModelV4({
       provider: "googleVertex.anthropic.messages",
       modelId: "claude-opus-5",
     });

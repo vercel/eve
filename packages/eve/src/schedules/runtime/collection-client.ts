@@ -1,7 +1,7 @@
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { loadContext } from "#context/container.js";
+import type { AlsContext } from "#context/container.js";
 import { createScheduleProviderContext } from "#schedules/runtime/dispatch-occurrence.js";
 import { requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import type { Runtime } from "#channel/types.js";
@@ -42,6 +42,7 @@ import {
 export interface ScheduleBoundCallContext extends ScheduleScopeContext {
   readonly application: string;
   readonly collection: string;
+  readonly ctx: AlsContext;
   readonly operationId?: () => string;
 }
 
@@ -114,7 +115,7 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
     operation: NonNullable<ScheduleScopeContext["operation"]>,
     name?: string,
   ): Promise<{ scope: ScheduleScopeValue; provider: ScheduleProviderContext }> => {
-    if (steeredModelCall()) throw new Error(turnSteeredMessage("dynamic schedules"));
+    if (steeredModelCall(callContext.ctx)) throw new Error(turnSteeredMessage("dynamic schedules"));
     const context = contextFor(operation, name);
     const scope =
       definition.scope === undefined
@@ -125,14 +126,14 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
     const provider = createScheduleProviderContext({
       abortSignal: callContext.abortSignal,
       application: callContext.application,
-      bundle: () => requireCompiledBundle(loadContext()),
+      bundle: () => requireCompiledBundle(callContext.ctx),
       collection: callContext.collection,
       runtime: () => {
         const inProcess = installedInProcessRuntime();
         if (inProcess !== undefined) return inProcess;
         if (installedDurableHost() === undefined) return NO_SCHEDULED_RUNS;
         return activeSessionRuntime({
-          compiledArtifactsSource: requireCompiledBundle(loadContext()).compiledArtifactsSource,
+          compiledArtifactsSource: requireCompiledBundle(callContext.ctx).compiledArtifactsSource,
         });
       },
       definition,

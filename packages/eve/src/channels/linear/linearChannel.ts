@@ -325,6 +325,42 @@ function buildLinearHandle(input: {
   };
 }
 
+const MAX_LINEAR_PREVIOUS_COMMENTS = 20;
+const MAX_LINEAR_PREVIOUS_COMMENT_CHARS = 4_000;
+const MAX_LINEAR_PREVIOUS_COMMENTS_TOTAL_CHARS = 32_000;
+
+function boundLinearPreviousComments(comments: readonly string[]): readonly string[] {
+  if (comments.length === 0) return [];
+  const start = Math.max(0, comments.length - MAX_LINEAR_PREVIOUS_COMMENTS);
+  const selected = comments.slice(start);
+  let truncated = start > 0;
+  let remaining = MAX_LINEAR_PREVIOUS_COMMENTS_TOTAL_CHARS;
+  const bounded: string[] = [];
+
+  for (const comment of selected) {
+    if (remaining <= 0) {
+      truncated = true;
+      break;
+    }
+    const cap = Math.min(MAX_LINEAR_PREVIOUS_COMMENT_CHARS, remaining);
+    if (comment.length > cap) {
+      bounded.push(`${comment.slice(0, cap)}\n[truncated]`);
+      remaining -= cap;
+      truncated = true;
+    } else {
+      bounded.push(comment);
+      remaining -= comment.length;
+    }
+  }
+
+  if (truncated) {
+    bounded.push(
+      `previous_comments_truncated: true (showing ${bounded.length} of ${comments.length})`,
+    );
+  }
+  return bounded;
+}
+
 async function dispatchAgentSession(input: {
   readonly from: ChannelFrom<LinearChannelState>;
   readonly config: LinearChannelConfig;
@@ -352,7 +388,7 @@ async function dispatchAgentSession(input: {
       auth: result.auth,
       context: [
         formatLinearContextBlock(event),
-        ...event.previousComments,
+        ...boundLinearPreviousComments(event.previousComments),
         ...(result.context ?? []),
       ],
       history: result.history,

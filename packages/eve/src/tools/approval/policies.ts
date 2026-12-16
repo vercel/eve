@@ -3,15 +3,10 @@ import type { ApprovalContext, ApprovalPolicy } from "#approval/definition.js";
 import type { AgentModelOptionsDefinition } from "#shared/agent-definition.js";
 import { decideFor } from "#ai/decide.js";
 import { approvalEvaluation } from "#approval/evaluation.js";
-import {
-  isSteeredApprovalPolicy,
-  markSteeredApprovalPolicy,
-  recordSteeredAsk,
-  trackSteeredAsk,
-} from "#approval/steered-marker.js";
+import { isSteeredApprovalPolicy, markSteeredApprovalPolicy } from "#approval/steered-marker.js";
 import { parseJsonValue } from "#shared/json.js";
 
-export { isSteeredApprovalPolicy, markSteeredApprovalPolicy, trackSteeredAsk };
+export { isSteeredApprovalPolicy, markSteeredApprovalPolicy };
 
 const MAX_ACTION_BYTES = 64 * 1024;
 
@@ -122,12 +117,13 @@ const STEERED_WITHOUT_CALLER =
  * other call to the tool's and agent's other policies.
  */
 export function steered<TInput = unknown>(): ApprovalPolicy<TInput> {
-  const policy: ApprovalPolicy<TInput> = ({ session }) => {
+  const policy: ApprovalPolicy<TInput> = (context) => {
+    const { session } = context;
     if ((session.auth.steeredBy ?? []).length === 0) return undefined;
     if (session.auth.current?.principalType !== "user") {
       return { type: "denied", reason: STEERED_WITHOUT_CALLER };
     }
-    recordSteeredAsk();
+    approvalEvaluation(context as ApprovalContext)?.markSteeredAsk();
     return "user-approval";
   };
   return markSteeredApprovalPolicy(policy);

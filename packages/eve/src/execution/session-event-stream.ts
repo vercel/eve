@@ -138,10 +138,6 @@ export async function readSessionStreamTailInfo(sessionId: string): Promise<Sess
   return { streamVersion, tailIndex };
 }
 
-export async function assertSessionHistoryReadable(sessionId: string): Promise<void> {
-  await sessionLineStore(sessionId).assertReadable(sessionId);
-}
-
 export async function readSessionStreamVersion(sessionId: string): Promise<string | undefined> {
   return await sessionLineStore(sessionId).streamVersion?.(sessionId);
 }

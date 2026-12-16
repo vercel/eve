@@ -126,7 +126,7 @@ test("add_note always asks for approval", async () => {
     expect(requiresApproval(decision)).toBe(true);
   }
   const mod = await import(pathToFileURL(resolve(eveInfo().artifacts.agentEntry)).href);
-  const graph = await (mod.agentEntry ?? mod.default).buildGraph();
+  const graph = await mod.createAgentEntry(mod.agentEntryData).buildGraph();
   // oxlint-disable-next-line typescript/no-explicit-any -- the compiled graph is eve-internal.
   const compiled = graph.root.agent.tools.find((tool: any) => tool.name === mounted("add_note"));
   expect(compiled?.approval).toBeDefined();

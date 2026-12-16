@@ -77,11 +77,21 @@ export default slackChannel({
     }
     return { auth: ctx.defaultAuth };
   },
+  onStop(ctx, event) {
+    if (
+      !event.userId ||
+      !allowedUsers.has(event.userId) ||
+      !allowedConversations.has(event.channelId)
+    ) {
+      return null;
+    }
+    return { auth: ctx.defaultAuth };
+  },
 });
 ```
 
 - Override every enabled inbound handler, because an omitted `onDirectMessage` keeps eve's default DM behavior.
-- Apply the same policy in `onAnswers`, so someone who can't start a turn can't resume one by clicking an approval button.
+- Apply the same policy in `onAnswers` and `onStop`, so someone who can't start a turn can't resume one by clicking an approval button or cancel a running turn with Slack's Stop button.
 - If access depends on organization membership, resolve it from Slack's shared-channel and user data.
 - Keep authorization checks in sensitive tools too. The allowlist controls who starts a turn; tool checks control what that user may read or change.
 
@@ -93,6 +103,13 @@ export default slackChannel({
 - Return `null` or throw to reject it and keep the request and its controls open.
 - `ctx.defaultAuth` identifies the person who clicked but doesn't authorize them.
 - Without `onAnswers`, Slack accepts every answer with the clicking user's auth.
+
+`onStop` runs when someone clicks Slack's native Stop button (`agent_session_stopped`), before eve cancels the active turn:
+
+- Return `{ auth }` to cancel the active turn (attributing the cancellation to `auth`) or clear stale Slack status when no turn is running.
+- Return `null` or throw to ignore the click and leave the turn running.
+- `ctx.defaultAuth` identifies the person who clicked, or is `null` when Slack omits `user`.
+- Without `onStop`, an authored `onEvent` handles `agent_session_stopped` first. Otherwise, eve cancels only when the clicking user matches the active turn's owner (or any authenticated Slack user on unguarded channels when the turn has no owner), and ignores clicks with no user ID.
 
 While `onAnswers` or `approvalChannel` is set, only the Slack controls answer a pending request. A message typed in the thread or DM reaches the agent as a new message under the [turn policy](#control-overlapping-turns). With the default `"steer"` policy, it withdraws an open question.
 

@@ -14,6 +14,8 @@ import {
 } from "#channels/github/inbound.js";
 import { z } from "zod";
 import { GITHUB_WEBHOOK_SCOPES, type GitHubWebhookScope } from "#channels/github/webhook-scopes.js";
+import { resolveStatusPulls, statusGroup } from "#channels/github/status-pulls.js";
+import { SCOPE_RESOLUTION, type ResolvableChannelEvent } from "#shared/channel-subscriptions.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type {
@@ -60,7 +62,7 @@ function scopeOf(name: string): GitHubWebhookScope {
 function inputSchema(scope: GitHubWebhookScope) {
   const fields: Record<string, z.ZodType> = { owner: OWNER_SCHEMA };
   if (scope.repo) fields.repo = REPO_SCHEMA.optional();
-  if (scope.numbers.length === 0) return z.strictObject(fields);
+  if (!scope.commitHead && scope.numbers.length === 0) return z.strictObject(fields);
   fields.number = NUMBER_SCHEMA.optional();
   return z
     .strictObject(fields)
@@ -71,6 +73,8 @@ function inputSchema(scope: GitHubWebhookScope) {
 }
 
 function scopeDescription(scope: GitHubWebhookScope): string {
+  if (scope.commitHead)
+    return "Set `owner`, `repo` and `number` to watch statuses on one open pull request's current head. Omit `number` for all commits in the repository.";
   if (scope.numbers.length > 0)
     return "Scope it with `owner`, then `repo`, then `number` for one issue or pull request.";
   return scope.repo ? "Scope it with `owner`, then `repo`." : "Scope it with `owner`.";
@@ -78,7 +82,11 @@ function scopeDescription(scope: GitHubWebhookScope): string {
 
 export function githubEventDefinitions(
   only?: readonly string[],
-): readonly ChannelEventDefinition[] {
+  request: {
+    readonly api?: GitHubApiOptions;
+    readonly credentials?: GitHubChannelCredentials;
+  } = {},
+): readonly ResolvableChannelEvent[] {
   const names =
     only === undefined
       ? GITHUB_EVENTS
@@ -99,6 +107,15 @@ export function githubEventDefinitions(
       name,
       description: `The GitHub \`${event}\` webhook${action === undefined ? "" : ` with action \`${action}\``}. ${scopeDescription(scope)}`,
       inputSchema: inputSchema(scope),
+      ...(scope.commitHead && {
+        [SCOPE_RESOLUTION]: {
+          group: statusGroup,
+          async resolve(data: JsonObject) {
+            const scopes = await resolveStatusPulls(request, data);
+            return { scopes, data: { ...data, numbers: scopes.map((scope) => scope.number) } };
+          },
+        },
+      }),
     };
   });
 }
@@ -240,10 +257,22 @@ export async function emitGitHubWebhook(input: {
   readonly emit: EmitChannelEventFn;
 }): Promise<void> {
   const header = input.headers.get("x-github-event")?.trim();
-  if (header && !input.declaredEvents.some((declared) => declared.name.split(".")[0] === header))
+  const watchesStatuses = input.declaredEvents.some((event) => event.name === "status");
+  if (
+    header &&
+    !(header === "pull_request" && watchesStatuses) &&
+    !input.declaredEvents.some((declared) => declared.name.split(".")[0] === header)
+  )
     return;
   const occurrence = parseGitHubWebhookOccurrence(input);
   if (occurrence === null) return;
+  if (watchesStatuses && occurrence.name === "pull_request.closed") {
+    const payload = occurrence.data.payload;
+    const pull = isObject(payload) ? payload.pull_request : undefined;
+    const scope = occurrence.scopes.find((scope) => scope.number !== undefined);
+    if (scope && isObject(pull) && pull.merged === true)
+      await input.emit("status", scope, { id: occurrence.id, data: { merged: true } });
+  }
   if (!input.declaredEvents.some((declared) => declared.name === occurrence.name)) return;
   if (occurrence.authored && (await isOwnApp(occurrence, input.appSlug))) return;
   const scopes = input.requireRepo

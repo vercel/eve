@@ -18,6 +18,7 @@ import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineSchedule } from "#definitions/authoring/schedule.js";
 import { defineDynamicSchedules, type ScheduleProvider } from "#schedules/subscription.js";
 import { createScheduleCollectionClient } from "#schedules/runtime/collection-client.js";
+import { ContextContainer } from "#context/container.js";
 import { readScheduleCollectionSource } from "#shared/schedule-collection-definition.js";
 import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
 import { z } from "#compiled/zod/index.js";
@@ -571,6 +572,7 @@ describe("buildAgentGraph source graph", () => {
         application,
         channel: { kind: "unknown", metadata: {} },
         collection: name,
+        ctx: new ContextContainer(),
         session: {
           auth: {
             current: {

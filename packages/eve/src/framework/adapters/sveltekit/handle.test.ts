@@ -1,6 +1,39 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createEveHandle } from "./handle.js";
+
+const SRC_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+
+function collectTransitiveRuntimeImports(entryFile: string): readonly string[] {
+  const visited = new Set<string>();
+  const specifiers: string[] = [];
+  const queue = [entryFile];
+  const pattern = /^\s*(?:import|export)\s+(?!type\b)[\s\S]*?\bfrom\s+["']([^"']+)["']/gm;
+
+  while (queue.length > 0) {
+    const current = queue.pop()!;
+    if (visited.has(current)) continue;
+    visited.add(current);
+    const source = readFileSync(current, "utf8");
+    for (const match of source.matchAll(pattern)) {
+      const specifier = match[1]!;
+      specifiers.push(specifier);
+      if (specifier.startsWith("#")) {
+        const target = resolve(SRC_ROOT, specifier.slice(1).replace(/\.js$/, ".ts"));
+        queue.push(target);
+      } else if (specifier.startsWith(".")) {
+        const target = resolve(dirname(current), specifier.replace(/\.js$/, ".ts"));
+        queue.push(target);
+      }
+    }
+  }
+
+  return specifiers;
+}
 
 function forwardedUrl(fetchMock: { mock: { calls: unknown[][] } }): string {
   const forwarded = fetchMock.mock.calls[0]?.[0];
@@ -154,5 +187,18 @@ describe("createEveHandle", () => {
 
     expect(await response.text()).toBe("app");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps its transitive runtime import graph free of Node, zod, and dev-server modules", () => {
+    const handleEntry = resolve(dirname(fileURLToPath(import.meta.url)), "handle.ts");
+    const imports = collectTransitiveRuntimeImports(handleEntry);
+
+    expect(imports.length).toBeGreaterThan(0);
+    for (const specifier of imports) {
+      expect(specifier.startsWith("node:")).toBe(false);
+      expect(specifier === "zod" || specifier.startsWith("zod/")).toBe(false);
+      expect(specifier.startsWith("#internal/")).toBe(false);
+      expect(specifier.includes("eve-server")).toBe(false);
+    }
   });
 });

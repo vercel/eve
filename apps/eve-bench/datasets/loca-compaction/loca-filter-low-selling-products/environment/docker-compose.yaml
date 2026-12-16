@@ -1,0 +1,33 @@
+# eve-bench supplies the main service image, command, resource limits and network.
+# The mail server attaches the agent's discount_products.csv from its own filesystem, so both
+# services mount one volume at the same path.
+services:
+  main:
+    depends_on:
+      loca:
+        condition: service_healthy
+    volumes:
+      - workspace:/task/agent_workspace
+
+  loca:
+    build:
+      context: .
+      dockerfile: loca/Dockerfile
+    expose:
+      - "8001"
+      - "8002"
+    volumes:
+      - workspace:/task/agent_workspace
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; [urllib.request.urlopen(f'http://127.0.0.1:{p}/healthz', timeout=3) for p in (8001, 8002)]"
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+
+volumes:
+  workspace:

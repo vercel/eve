@@ -20,10 +20,8 @@ import { saveProjection, SESSION_PROJECTION_STATE_KEY } from "#kernel/projection
 import {
   storedProjection,
   suspendedSteps,
-  turnPosition,
   type Batch,
   type StepCoordinates,
-  type TurnPosition,
 } from "#harness/session-machine/view.js";
 import type {
   HarnessEmitFn,
@@ -167,10 +165,6 @@ export function withQueuedInput<T extends Pick<HarnessSession, "state">>(
 
 export function parkedSteps(session: Pick<HarnessSession, "state">): readonly Batch[] {
   return suspendedSteps(session.state);
-}
-
-export function positionOf(session: Pick<HarnessSession, "state">): TurnPosition {
-  return turnPosition(storedProjection(session.state));
 }
 
 export function withRelays<T extends { readonly state?: SessionStateMap }>(

@@ -18,7 +18,6 @@ export {
   connectChannelTemplate,
   deriveSlackConnectorSlug,
   ensureChannel,
-  hasVercelHostFramework,
   isNextJsProject,
   listAuthoredChannels,
   normalizeSlackConnectorSlug,

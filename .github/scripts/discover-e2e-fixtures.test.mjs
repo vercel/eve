@@ -464,7 +464,7 @@ test("packModelSuiteShards conserves every leg, isolates optional legs, and omit
   );
 });
 
-test("packModelSuiteShards enforces leg.dir anti-affinity across required shards", () => {
+test("packModelSuiteShards gives the repair eval a dedicated shard and separates fixture directories", () => {
   const selfModShards = [
     { name: "repair", evals: ["e1"] },
     { name: "edit-order-total", evals: ["e2"] },
@@ -516,6 +516,12 @@ test("packModelSuiteShards enforces leg.dir anti-affinity across required shards
         evals: ["s1", "s2", "s3", "s4"],
         realModelEvals: ["s1", "s2", "s3", "s4"],
       },
+      ...Array.from({ length: 60 }, (_, index) => ({
+        name: `light-fixture-${index}`,
+        dir: `e2e/fixtures/light-fixture-${index}`,
+        packageJson: { e2e: { worlds: [] } },
+        evals: ["short"],
+      })),
     ],
     undefined,
     twoModels,
@@ -523,6 +529,10 @@ test("packModelSuiteShards enforces leg.dir anti-affinity across required shards
 
   const requiredShards = JSON.parse(result.lines.match(/^model_shards_required=(.*)$/m)[1]);
   assert.equal(requiredShards.length, 12);
+  const repairShard = requiredShards.find((shard) =>
+    shard.legs.some((leg) => leg.name === "agent-self-modification" && leg.shard === "repair"),
+  );
+  assert.equal(repairShard?.legs.length, 1);
   for (const shard of requiredShards) {
     const dirs = shard.legs.map((leg) => leg.dir);
     assert.equal(
@@ -531,6 +541,61 @@ test("packModelSuiteShards enforces leg.dir anti-affinity across required shards
       `shard ${shard.shard_id} has duplicate leg.dir: ${dirs.join(", ")}`,
     );
   }
+});
+
+test("packModelSuiteShards co-locates extension-build fixtures onto one shard", () => {
+  const result = discover({}, [
+    {
+      name: "extensions",
+      dir: "e2e/fixtures/extensions",
+      packageJson: { e2e: { worlds: [] } },
+      evals: ["e1"],
+      realModelEvals: [],
+    },
+    {
+      name: "dist-extensions",
+      dir: "e2e/fixtures/dist-extensions",
+      packageJson: { e2e: { worlds: [] } },
+      evals: ["d1"],
+      realModelEvals: [],
+    },
+    {
+      name: "world-canary-extensions-bundling",
+      dir: "e2e/fixtures/world-canary-extensions-bundling",
+      packageJson: { e2e: { worlds: [] } },
+      evals: ["w1"],
+      realModelEvals: [],
+    },
+    {
+      name: "agent-self-modification",
+      dir: "e2e/fixtures/agent-self-modification",
+      packageJson: { e2e: { worlds: [] } },
+      evals: ["s1"],
+      realModelEvals: ["s1"],
+    },
+    {
+      name: "agent-tasks",
+      dir: "e2e/fixtures/agent-tasks",
+      packageJson: { e2e: { worlds: [] } },
+      evals: ["t1"],
+      realModelEvals: ["t1"],
+    },
+  ]);
+
+  const requiredShards = JSON.parse(result.lines.match(/^model_shards_required=(.*)$/m)[1]);
+  const extensionNames = new Set([
+    "extensions",
+    "dist-extensions",
+    "world-canary-extensions-bundling",
+  ]);
+  const extensionShards = requiredShards.filter((shard) =>
+    shard.legs.some((leg) => extensionNames.has(leg.name)),
+  );
+  assert.equal(extensionShards.length, 1);
+  assert.deepEqual(
+    extensionShards[0].legs.map((leg) => leg.name),
+    ["dist-extensions", "extensions", "world-canary-extensions-bundling"],
+  );
 });
 
 test("e2e.paths gates fixtures on pull_request and includes them on schedule or absent diff", () => {

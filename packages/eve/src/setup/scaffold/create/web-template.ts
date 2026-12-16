@@ -61,7 +61,7 @@ export const WEB_APP_TEMPLATE_FILES = {
   "next-env.d.ts":
     '/// <reference types="next" />\n/// <reference types="next/image-types/global" />\nimport "./.next/types/routes.d.ts";\nimport "./.next/types/root-params.d.ts";\n\n// NOTE: This file should not be edited\n// see https://nextjs.org/docs/app/api-reference/config/typescript for more information.\n',
   "next.config.ts":
-    'import type { NextConfig } from "next";\nimport { withEve } from "eve/next";\n\nconst nextConfig: NextConfig = {};\n\nexport default withEve(nextConfig__EVE_INIT_WITH_EVE_OPTIONS__);\n',
+    'import type { NextConfig } from "next";\nimport { withEve } from "eve/next";\n\nconst nextConfig: NextConfig = {\n  experimental: {\n    turbopackDetectGlobalVirtualStore: true,\n  },\n};\n\nexport default withEve(nextConfig__EVE_INIT_WITH_EVE_OPTIONS__);\n',
   "postcss.config.mjs":
     'const config = {\n  plugins: {\n    "@tailwindcss/postcss": {},\n  },\n};\n\nexport default config;\n',
   "proxy.ts":
@@ -127,7 +127,7 @@ export const WEB_APP_TEMPLATE_PACKAGE_JSON = {
     clsx: "2.1.1",
     "lucide-react": "1.84.0",
     nanoid: "6.0.2",
-    next: "16.4.6",
+    next: "16.5.1",
     "radix-ui": "1.8.1",
     react: "19.3.1",
     "react-dom": "19.3.1",

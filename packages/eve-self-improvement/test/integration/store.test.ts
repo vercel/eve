@@ -1,7 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { setTimeout } from "node:timers/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { Pool } from "pg";
 import { Store, databaseConnection, type Sql } from "../../extension/lib/store.js";
@@ -184,8 +183,7 @@ test("feedback completeness survives Postgres JSONB storage without hiding omitt
 });
 test("expired holders cannot save or release a newer fenced claim", async () => {
   const db = makeStore(),
-    first = (await db.acquire("old", 60))!;
-  await setTimeout(85);
+    first = (await db.acquire("old", 0))!;
   const second = (await db.acquire("new"))!;
   await assert.rejects(db.save(first.lease, experiment()), /lease/);
   await db.release(first.lease);
@@ -412,4 +410,31 @@ test("Postgres writes a batch of observations in one statement and ignores dupli
     result.values.map((value) => value.id),
     [observation(1).id, observation(2).id, observation(3).id],
   );
+});
+
+test("Postgres deduplicates friction membership, expires it by week and keeps the first sealed snapshot", async () => {
+  const db = makeStore();
+  const week = Math.floor(Date.now() / 1000) - 604800;
+  const person = `people.${"a".repeat(32)}`;
+  await db.markFriction(week, [person, "day-1"]);
+  await db.markFriction(week, [person]);
+  await db.markFriction(week - 2 * 604800, [person]);
+  assert.deepEqual((await db.frictionMarks(week, 10)).sort(), ["day-1", person]);
+  assert.equal((await db.frictionMarks(week, 1)).length, 1);
+  assert.deepEqual(await db.frictionMarks(week - 2 * 604800, 10), []);
+  const window = { from: week, to: week + 604800 };
+  const original = await db.sealFriction({ window, status: "withheld" });
+  assert.deepEqual(
+    await db.sealFriction({
+      window,
+      status: "ready",
+      people: 22,
+      top: [],
+      unlinked: [],
+      discovery: [],
+    }),
+    original,
+  );
+  assert.deepEqual(await db.get(`friction:${week}`), original);
+  assert.equal(await db.purge(), 1);
 });

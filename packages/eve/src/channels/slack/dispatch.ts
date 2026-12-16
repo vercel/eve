@@ -16,6 +16,7 @@ import {
   slackCodeChannelContinuationToken,
   slackContinuationToken,
   slackSessionToken,
+  type SlackThreadCache,
 } from "#channels/slack/api.js";
 import { buildSlackAuthContext, slackUserIdFromAuthContext } from "#channels/slack/auth.js";
 import {
@@ -60,6 +61,7 @@ import type {
   SlackChannelState,
   SlackCodeChannelTarget,
   SlackContext,
+  SlackDelivery,
   SlackInboundEventContext,
   SlackInboundMessageContext,
   SlackInboundResult,
@@ -93,6 +95,7 @@ export async function dispatchSlackMessage(input: {
   readonly botUserId: string | undefined;
   readonly codeChannelOnly: SlackCodeChannelOnly | undefined;
   readonly detectCodeChannels: boolean;
+  readonly eventId?: string;
   readonly receivingBotUserId: string | undefined;
   readonly from: ChannelFrom<SlackChannelState>;
   readonly resolveSession: ChannelResolveSession;
@@ -105,6 +108,7 @@ export async function dispatchSlackMessage(input: {
   readonly received: SlackRenderChain["received"];
   readonly resolvesTypedInput: boolean;
   readonly threadContext: LoadThreadContextMessagesOptions | undefined;
+  readonly threadCache?: SlackThreadCache;
   readonly uploadPolicy: UploadPolicy;
   readonly userResolver: SlackUserResolver | undefined;
   readonly conversationKindReader: SlackConversationKindReader;
@@ -168,6 +172,7 @@ export async function dispatchSlackMessage(input: {
     threadHasReplies: isThreadReply,
     installationTeamId: input.installationTeamId,
     teamId: input.message.teamId,
+    threadCache: input.threadCache,
   });
   const channelState: SlackChannelState = {
     channelId: input.message.channelId,
@@ -286,6 +291,7 @@ export async function dispatchSlackMessage(input: {
     botUserId: input.receivingBotUserId,
     conversationKind: readConversationKind(),
     credentials: input.credentials,
+    eventId: input.eventId,
     kind: input.kind,
     isMentioned: isMentionedNow,
     message: resolveMessage(),
@@ -368,6 +374,7 @@ export async function dispatchSlackEvent(input: {
         ? input.envelope.team_id
         : undefined;
   const waitUntilTasks: Promise<unknown>[] = [];
+  const targetSendCounts = new Map<string, number>();
   const sourceFor = (target: SlackSessionTarget) => input.from(slackSessionToken(target));
   const ctx: SlackInboundEventContext = {
     cancel: ({ target, turnId }) => sourceFor(target).cancel({ turnId }),
@@ -393,8 +400,22 @@ export async function dispatchSlackEvent(input: {
         installationTeamId: input.installationTeamId,
         teamId,
       };
+      const sendOptions = toSessionSendOptions(options);
+      let idempotencyKey = sendOptions.idempotencyKey;
+      if (idempotencyKey === undefined && input.envelope.event_id) {
+        const targetKey = `${options.target.channelId}:${options.target.threadTs ?? ""}`;
+        const sendIndex = targetSendCounts.get(targetKey) ?? 0;
+        targetSendCounts.set(targetKey, sendIndex + 1);
+        idempotencyKey =
+          sendIndex === 0 ? input.envelope.event_id : `${input.envelope.event_id}:${sendIndex}`;
+      }
       return await receiveOnSlack(
-        { ...toSessionSendOptions(options), target: options.target, message },
+        {
+          ...sendOptions,
+          ...(idempotencyKey !== undefined && { idempotencyKey }),
+          target: options.target,
+          message,
+        },
         typeof input.envelope.event.user === "string"
           ? { ...baseContext, triggeringUserId: input.envelope.event.user }
           : baseContext,
@@ -430,6 +451,7 @@ export async function deliverSlackMessage(input: {
   readonly conversationKind: Promise<SlackConversationKind>;
   readonly sessionOperations: SlackSessionOperations;
   readonly credentials: SlackChannelCredentials | undefined;
+  readonly eventId?: string;
   readonly isMentioned: boolean;
   readonly startsThread: boolean;
   readonly kind: string;
@@ -546,6 +568,8 @@ export async function deliverSlackMessage(input: {
         : "";
     const sendOptions: SlackSendOptions = {
       auth: input.result.auth,
+      ...(input.eventId !== undefined &&
+        input.eventId.length > 0 && { idempotencyKey: input.eventId }),
       ...(input.result.turnPolicy !== undefined && { turnPolicy: input.result.turnPolicy }),
       ...(channelContext.length > 0 && { context: channelContext }),
       ...(edit === undefined && { title, ...(history !== undefined && { history }) }),
@@ -579,7 +603,7 @@ export async function receiveInNewCodeChannel(
     readonly installationTeamId: string | undefined;
     readonly originChannelId: string;
   },
-): Promise<Delivery> {
+): Promise<SlackDelivery> {
   const { codeChannel, installationTeamId, originChannelId } = target;
   const { request } = buildSlackWorkspaceHandle({
     api: deps.api,
@@ -598,9 +622,10 @@ export async function receiveInNewCodeChannel(
     triggeringUserId: deps.triggeringUserId ?? slackUserIdFromAuthContext(input.auth),
   });
   const { message, target: _target, ...send } = input;
-  return await deps
+  const delivery = await deps
     .from(opened.address)
     .send(message, { ...send, auth: opened.auth, state: opened.state });
+  return withSlackChannelId(delivery, opened.channelId);
 }
 
 export async function openSlackCodeChannel(input: {
@@ -665,7 +690,7 @@ export async function receiveOnSlack(
     readonly teamId?: string;
     readonly triggeringUserId?: string;
   },
-): Promise<Delivery> {
+): Promise<SlackDelivery> {
   const { message, target, ...send } = input;
   const receiveTarget = target as Partial<SlackReceiveTarget>;
   const channelId = receiveTarget.channelId;
@@ -751,7 +776,12 @@ export async function receiveOnSlack(
     state.audience = audience;
   }
 
-  return deps
+  const delivery = await deps
     .from(slackContinuationToken({ channelId: channelId, threadTs: continuationThreadTs }))
     .send(message, { ...send, state });
+  return withSlackChannelId(delivery, channelId);
+}
+
+function withSlackChannelId(delivery: Delivery, channelId: string): SlackDelivery {
+  return Object.assign(delivery, { channelId });
 }

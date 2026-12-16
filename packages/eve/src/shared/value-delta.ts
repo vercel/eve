@@ -25,6 +25,12 @@ export function isDeeplyFrozenData(value: unknown): boolean {
   return frozenNodeCount(value, 0, deeplyFrozenData, false) !== NOT_FROZEN;
 }
 
+export function markDeeplyFrozen(value: object): boolean {
+  if (deeplyFrozen.has(value)) return false;
+  deeplyFrozen.add(value);
+  return true;
+}
+
 function staticProperty(value: object, key: string | number): unknown {
   const descriptor = Object.getOwnPropertyDescriptor(value, key);
   if (descriptor === undefined) return key in value ? DYNAMIC_ENTRY : undefined;

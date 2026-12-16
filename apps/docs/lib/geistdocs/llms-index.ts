@@ -79,6 +79,7 @@ Documentation links below point directly to Markdown. Remove the \`.md\` suffix 
 
 ## Patterns
 
+- [Software Factory](${EVE_ORIGIN}/docs/patterns/software-factory.md): Start with one eve agent that opens draft pull requests, then add a shared Board queue, more agents, and automated code and security review as needed.
 - [Multi-Tenant Memory](${EVE_ORIGIN}/docs/patterns/multi-tenant-memory.md): Scope any memory provider to an authenticated tenant and caller.
 - [Multi-Tenant Outbound Auth](${EVE_ORIGIN}/docs/patterns/multi-tenant-auth.md): Select tenant-scoped credentials for tools and connections.
 - [Multi-Tenant Approvals](${EVE_ORIGIN}/docs/patterns/multi-tenant-approvals.md): Apply tenant policy to authored and connection tools.

@@ -62,7 +62,7 @@ In this example, the person `U0456EFGH` queries as `analyst_exec` wherever they 
 
 ## Local development
 
-Use Node.js 24 and pnpm, and install the [Vercel CLI](https://vercel.com/docs/cli). Then clone your repository.
+Use Node.js 26 and pnpm, and install the [Vercel CLI](https://vercel.com/docs/cli). Then clone your repository.
 
 1. Link the project and pull its development environment variables into `.env.local`:
 

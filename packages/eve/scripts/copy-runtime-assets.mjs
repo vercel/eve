@@ -18,7 +18,7 @@ export async function copyRuntimeAssets() {
   for (const relativePath of extensionAssetDirs) {
     await cp(join(packageRoot, relativePath), join(packageRoot, "dist", relativePath), {
       recursive: true,
-      filter: (path) => !path.endsWith(".ts"),
+      filter: (path) => !/\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/u.test(path),
     });
   }
 }

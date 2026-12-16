@@ -12,6 +12,13 @@ interface LinqManagementDeps {
 
 const defaultDeps: LinqManagementDeps = { fetch };
 
+const LINQ_HTTP_TIMEOUT_MS = 15_000;
+
+function withRequestTimeout(signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(LINQ_HTTP_TIMEOUT_MS);
+  return signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+}
+
 export async function listLinqPhoneNumbers(
   apiToken: string,
   signal?: AbortSignal,
@@ -19,7 +26,7 @@ export async function listLinqPhoneNumbers(
 ): Promise<string[]> {
   const response = await deps.fetch(LINQ_PARTNER_API_URL, {
     headers: { accept: "application/json", authorization: `Bearer ${apiToken}` },
-    signal,
+    signal: withRequestTimeout(signal),
   });
   if (!response.ok) {
     throw new Error(

@@ -1,4 +1,5 @@
 import type { SessionAuthContext } from "#channel/types.js";
+import { isRequestBoundToAgent, requestMayReachSessionAgent } from "#execution/request-agent.js";
 import { isSessionOperator, readSessionMembers } from "#execution/session-members.js";
 import type { EveChannelConfig } from "#eve-channel/types.js";
 import { createLogger, logError } from "#context/logging.js";
@@ -14,7 +15,8 @@ export async function admitToSession(input: {
   readonly unavailable: () => Response;
 }): Promise<Response | undefined> {
   const { caller, forwarded, sessionId } = input;
-  if (isSessionOperator(caller)) return undefined;
+  const operator = isSessionOperator(caller);
+  if (operator && !isRequestBoundToAgent(input.request)) return undefined;
   let members: Awaited<ReturnType<typeof readSessionMembers>>;
   try {
     members = await readSessionMembers(sessionId);
@@ -25,8 +27,11 @@ export async function admitToSession(input: {
       { status: 503 },
     );
   }
-  if (members.kind === "legacy") return undefined;
   if (members.kind === "denied") return input.unavailable();
+  const sessionAgent = members.kind === "members" ? members.agent : undefined;
+  if (!requestMayReachSessionAgent(input.request, sessionAgent)) return input.unavailable();
+  if (operator) return undefined;
+  if (members.kind === "legacy") return undefined;
   if (members.includes(caller)) return undefined;
   if (forwarded !== undefined && members.includes(forwarded)) return undefined;
   if (input.sessionAccess === undefined) return input.unavailable();

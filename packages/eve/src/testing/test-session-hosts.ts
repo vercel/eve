@@ -7,13 +7,13 @@ import {
   type TestSessionOptions,
   type TestSessionRun,
 } from "#testing/in-process-session-host.js";
+import type { TestHostKind } from "#testing/test-host-kind.js";
 import { startSessionOwner } from "#testing/workflow-test-helpers.js";
 
-export type TestSessionHostKind = "workflow" | "in-process";
-export type { TestSessionOptions, TestSessionRun };
+export type { TestHostKind, TestSessionOptions, TestSessionRun };
 
 export async function startTestSession(
-  host: TestSessionHostKind,
+  host: TestHostKind,
   entry: InitialWorkflowEntryInput,
   options: TestSessionOptions = {},
 ): Promise<TestSessionRun> {

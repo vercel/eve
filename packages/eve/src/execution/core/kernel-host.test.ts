@@ -41,7 +41,7 @@ describe("kernel continuation dispatch", () => {
     let reads = 0;
     await expect(
       runCoreStep({
-        agent: core.agent,
+        harness: core.harness,
         input,
         now: () => {
           if (++reads > 100) throw new Error("The kernel did not stop dispatching the same work.");
@@ -49,7 +49,6 @@ describe("kernel continuation dispatch", () => {
         },
         resolveModel: core.resolveModel,
         session,
-        tools: core.tools,
       }),
     ).rejects.toMatchObject({
       message: expect.stringMatching(/removed-driver.*job-1/),

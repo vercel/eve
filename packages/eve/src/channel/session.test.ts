@@ -363,3 +363,55 @@ describe("buildChannelContext", () => {
     expect(channel.continuation).toBeUndefined();
   });
 });
+
+describe("createSession stream cursor advancement", () => {
+  it("skips previously observed committed lines on follow-up sends without idempotencyKey", async () => {
+    const runtime = createRuntime();
+    let lastDeliveryId = "";
+    vi.mocked(runtime.dispatchSession).mockImplementation(async ({ command, sessionId }) => {
+      if (command.kind === "send" && command.delivery !== undefined) {
+        lastDeliveryId = command.delivery.deliveryId;
+      }
+      return { sessionId, status: "accepted" } as never;
+    });
+    vi.mocked(runtime.getEventStream).mockImplementation(async () => {
+      const id = lastDeliveryId;
+      return ReadableStream.from([
+        {
+          data: { deliveryId: id },
+          meta: {
+            at: "2026-01-01T00:00:00.000Z",
+            endOfLine: true,
+            position: { index: 0, line: 4 },
+          },
+          type: "delivery.admitted",
+        },
+        {
+          data: { deliveryId: id, outcome: "handled" },
+          meta: {
+            at: "2026-01-01T00:00:00.000Z",
+            endOfLine: true,
+            position: { index: 0, line: 5 },
+          },
+          type: "delivery.settled",
+        },
+      ]) as ReadableStream<never>;
+    });
+
+    const session = createSession("sess_cursor", runtime);
+    await (await session.send("first", { auth: null })).result();
+    await (await session.send("second", { auth: null })).result();
+    await (await session.send("deduped", { auth: null, idempotencyKey: "k1" })).result();
+
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(1, "sess_cursor", {
+      signal: undefined,
+    });
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(2, "sess_cursor", {
+      signal: undefined,
+      startIndex: 6,
+    });
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(3, "sess_cursor", {
+      signal: undefined,
+    });
+  });
+});

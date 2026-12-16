@@ -74,7 +74,10 @@ describe("executeBashOnSandbox", () => {
     const result = await executeBashOnSandbox(sandbox, { command: "build" });
 
     const expected = truncateTail(output);
-    expect(result).toMatchObject({ stderr: "", truncated: expected.truncated });
+    expect(result).toMatchObject({
+      stderr: "",
+      truncated: expected.truncated || expected.lineTruncated,
+    });
     if (expected.truncated) {
       expect(result.stdout).toMatch(
         new RegExp(`^\\[stdout truncated: showing last ${expected.outputLines} lines\\]\\n`, "u"),

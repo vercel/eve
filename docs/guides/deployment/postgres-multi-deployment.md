@@ -9,7 +9,7 @@ Use Postgres deployment routing to release a new build without replacing the cod
 
 These steps use eve 1.7 and `@workflow/world-postgres` 5.5.2. [Select and bootstrap the Postgres world](./workflow-worlds#use-the-postgres-world) before starting the server. Select the package in `agent.ts`; `WORKFLOW_TARGET_WORLD` is a Workflow SDK setting, not the eve build configuration.
 
-Give each build a unique `WORKFLOW_POSTGRES_DEPLOYMENT_ID`, even if only your agent code changed. Build once and give every replica of that build the same output and ID. Keep the database and `WORKFLOW_POSTGRES_JOB_PREFIX` the same across deployments of this agent.
+Give each build a unique `WORKFLOW_POSTGRES_DEPLOYMENT_ID`, even if only your agent code changed. Build once and give every replica of that build the same output and ID. Keep the database, `WORKFLOW_POSTGRES_JOB_PREFIX`, and any [encryption keys](./workflow-worlds#encrypt-run-data) or [retention settings](./self-hosted-operations#expire-postgres-run-data) the same across deployments of this agent.
 
 ```bash
 WORKFLOW_POSTGRES_DEPLOYMENT_ID=support-2026-12-03 \

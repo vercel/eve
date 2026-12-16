@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { coreHost } from "#context/core-host.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
+import { runInternalCommand, withConnectionFastPaths } from "#sandbox/runtime/internal-shell.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
 import { readDurableSession } from "#execution/durable-session-store.js";
@@ -181,6 +183,23 @@ describe("ensureSandboxAccess", () => {
       state: null,
     });
     expect(value.create).not.toHaveBeenCalled();
+  });
+
+  it("peeks at the sandbox without starting it", async () => {
+    const value = fixture();
+    const access = await ensureSandboxAccess({
+      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      nodeId: "__root__",
+      registry: value.registry,
+      sessionId: "session-1",
+      state: null,
+    });
+
+    expect(access.peek?.()).toBeNull();
+    expect(value.create).not.toHaveBeenCalled();
+
+    const opened = await access.get();
+    expect(access.peek?.()).toBe(opened);
   });
 
   it("opens on prepare without waiting, and get waits for the work queued behind it", async () => {
@@ -820,5 +839,54 @@ describe("idle stop marker", () => {
     ).stopIdle({ signal: new AbortController().signal });
 
     expect(value.onSessionIdle).not.toHaveBeenCalled();
+  });
+
+  it("registers CoreHost fast-path forwarding so cold ensureSandboxAccess preserves connection fast paths", async () => {
+    expect(coreHost().attachments?.forwardSessionFastPaths).toBeTypeOf("function");
+    const runFast = vi.fn(async () => ({
+      exitCode: 0,
+      status: "completed" as const,
+      stderr: "",
+      stdout: "fast-path-ok\n",
+      truncated: false,
+    }));
+    const provider = defineSandboxProvider({
+      name: "test-fast-path",
+      environment: () => ({
+        onSessionEnd: async () => {},
+        prepare: async () => null,
+        resume: async () => {
+          throw new Error("unexpected resume");
+        },
+        start: async () => ({
+          connection: withConnectionFastPaths(mockSandbox().connection, { runFast }),
+          state: { key: "session-fast-path" },
+        }),
+      }),
+    });
+    const environment = provider.environment();
+    const selector = defineSandbox(async () => await environment.open());
+    const registry: RuntimeSandboxRegistry = {
+      sandbox: {
+        definition: {
+          environment,
+          kind: "independent",
+          logicalPath: "sandbox.ts",
+          revisionHash: "hash",
+          selector,
+          sourceId: "sandbox",
+          sourceKind: "module",
+        },
+        workspaceResourceRoot: { logicalPath: "", rootEntries: [] },
+      },
+    };
+    const { access } = await open(registry, "session-fast-path");
+    const sandbox = await access.get();
+    expect(sandbox).not.toBeNull();
+
+    const result = await runInternalCommand(sandbox!, { command: "echo hi" });
+    expect(result.stdout).toBe("fast-path-ok\n");
+    expect(runFast).toHaveBeenCalledTimes(1);
+    await access.release();
   });
 });

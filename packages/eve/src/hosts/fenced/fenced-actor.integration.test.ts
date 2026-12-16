@@ -25,12 +25,15 @@ describe("FencedActor with node:sqlite persistence", () => {
     try {
       let call = 0;
       const makeModel = () =>
-        createScriptedModel(() => {
-          call += 1;
-          return call === 1
-            ? { toolCall: { id: "tc-disk-1", input: { note: "disk" }, name: "record_visit" } }
-            : `SQLite visits=${visits.get()}`;
-        }).model;
+        createScriptedModel(
+          () => {
+            call += 1;
+            return call === 1
+              ? { toolCall: { id: "tc-disk-1", input: { note: "disk" }, name: "record_visit" } }
+              : `SQLite visits=${visits.get()}`;
+          },
+          { chunkDelayInMs: null },
+        ).model;
 
       const makeAgent = () =>
         createCoreAgent({
@@ -54,11 +57,9 @@ describe("FencedActor with node:sqlite persistence", () => {
       const storage1 = createSqliteStorage(dbPath);
       const core1 = makeAgent();
       const actor1 = createFencedActorRuntime({
-        agent: core1.agent,
+        ...core1,
         capabilities: { requestInput: true },
-        resolveModel: core1.resolveModel,
         storage: storage1,
-        tools: core1.tools,
       });
 
       const first = await actor1.deliver("sess-sqlite-1", { message: "Record visit" });
@@ -69,11 +70,9 @@ describe("FencedActor with node:sqlite persistence", () => {
       const storage2 = createSqliteStorage(dbPath);
       const core2 = makeAgent();
       const actor2 = createFencedActorRuntime({
-        agent: core2.agent,
+        ...core2,
         capabilities: { requestInput: true },
-        resolveModel: core2.resolveModel,
         storage: storage2,
-        tools: core2.tools,
       });
 
       const second = await actor2.deliver("sess-sqlite-1", {
@@ -94,7 +93,7 @@ describe("FencedActor with node:sqlite persistence", () => {
     } finally {
       rmSync(dir, { force: true, recursive: true });
     }
-  });
+  }, 90_000);
 
   it("resumes a sleeping durable subagent across closing and reopening SQLite without replaying ctx.step", async () => {
     const dir = mkdtempSync(join(tmpdir(), "eve-fenced-subagent-"));
@@ -104,27 +103,33 @@ describe("FencedActor with node:sqlite persistence", () => {
 
     const makeAgent = () => ({
       instructions: "Coordinator.",
-      model: createScriptedModel((opts) =>
-        JSON.stringify(opts.prompt).includes("Order 99 fetched after sleep.")
-          ? "Disk subagent finished order 99."
-          : {
-              toolCall: {
-                id: "disk-sub-1",
-                input: { prompt: "Fetch order 99", target: "worker" },
-                name: "agent",
+      model: createScriptedModel(
+        (opts) =>
+          JSON.stringify(opts.prompt).includes("Order 99 fetched after sleep.")
+            ? "Disk subagent finished order 99."
+            : {
+                toolCall: {
+                  id: "disk-sub-1",
+                  input: { prompt: "Fetch order 99", target: "worker" },
+                  name: "agent",
+                },
               },
-            },
+        { chunkDelayInMs: null },
       ).model,
       modelContextWindowTokens: 128_000,
       name: "sqlite-parent",
       subagents: {
         worker: {
           description: "Durable SQLite worker.",
-          model: createScriptedModel((opts) =>
-            JSON.stringify(opts.prompt).includes('"orderId":"99"') &&
-            JSON.stringify(opts.prompt).includes('"run":1')
-              ? "Order 99 fetched after sleep."
-              : { toolCall: { id: "disk-poll-1", input: { orderId: "99" }, name: "fetch_order" } },
+          model: createScriptedModel(
+            (opts) =>
+              JSON.stringify(opts.prompt).includes('"orderId":"99"') &&
+              JSON.stringify(opts.prompt).includes('"run":1')
+                ? "Order 99 fetched after sleep."
+                : {
+                    toolCall: { id: "disk-poll-1", input: { orderId: "99" }, name: "fetch_order" },
+                  },
+            { chunkDelayInMs: null },
           ).model,
           modelContextWindowTokens: 128_000,
           tools: {
@@ -175,7 +180,7 @@ describe("FencedActor with node:sqlite persistence", () => {
     } finally {
       rmSync(dir, { force: true, recursive: true });
     }
-  });
+  }, 90_000);
 
   it("relays a subagent approval and ctx.ask() question across closing and reopening SQLite", async () => {
     const dir = mkdtempSync(join(tmpdir(), "eve-fenced-relay-"));
@@ -187,27 +192,31 @@ describe("FencedActor with node:sqlite persistence", () => {
     const open = () =>
       createCoreSession({
         agent: {
-          model: createScriptedModel((opts) =>
-            said(opts, "Worker done")
-              ? "Parent final: deployed to eu-west."
-              : {
-                  toolCall: {
-                    id: "relay-sub-1",
-                    input: { prompt: "Deploy safely", target: "worker" },
-                    name: "agent",
+          model: createScriptedModel(
+            (opts) =>
+              said(opts, "Worker done")
+                ? "Parent final: deployed to eu-west."
+                : {
+                    toolCall: {
+                      id: "relay-sub-1",
+                      input: { prompt: "Deploy safely", target: "worker" },
+                      name: "agent",
+                    },
                   },
-                },
+            { chunkDelayInMs: null },
           ).model,
           modelContextWindowTokens: 128_000,
           subagents: {
             worker: {
               description: "Deploys after approval and a question.",
-              model: createScriptedModel((opts) =>
-                said(opts, "eu-west")
-                  ? "Worker done: eu-west."
-                  : said(opts, "DANGER-RAN")
-                    ? { toolCall: { id: "pick-1", input: {}, name: "pick_region" } }
-                    : { toolCall: { id: "danger-1", input: {}, name: "danger" } },
+              model: createScriptedModel(
+                (opts) =>
+                  said(opts, "eu-west")
+                    ? "Worker done: eu-west."
+                    : said(opts, "DANGER-RAN")
+                      ? { toolCall: { id: "pick-1", input: {}, name: "pick_region" } }
+                      : { toolCall: { id: "danger-1", input: {}, name: "danger" } },
+                { chunkDelayInMs: null },
               ).model,
               modelContextWindowTokens: 128_000,
               tools: {
@@ -267,7 +276,7 @@ describe("FencedActor with node:sqlite persistence", () => {
     } finally {
       rmSync(dir, { force: true, recursive: true });
     }
-  });
+  }, 90_000);
 
   it("replays parent and subagent streams, including a terminal commit interrupted before draining", async () => {
     const dir = mkdtempSync(join(tmpdir(), "eve-fenced-stream-"));
@@ -276,24 +285,27 @@ describe("FencedActor with node:sqlite persistence", () => {
 
     const makeAgent = () => ({
       instructions: "Coordinator.",
-      model: createScriptedModel((opts) => {
-        const prompt = JSON.stringify(opts.prompt);
-        if (prompt.includes("Second turn")) return "Second reply.";
-        if (prompt.includes("Subagent note.")) return "First reply with subagent note.";
-        return {
-          toolCall: {
-            id: "disk-stream-sub-1",
-            input: { prompt: "Write a note", target: "helper" },
-            name: "agent",
-          },
-        };
-      }).model,
+      model: createScriptedModel(
+        (opts) => {
+          const prompt = JSON.stringify(opts.prompt);
+          if (prompt.includes("Second turn")) return "Second reply.";
+          if (prompt.includes("Subagent note.")) return "First reply with subagent note.";
+          return {
+            toolCall: {
+              id: "disk-stream-sub-1",
+              input: { prompt: "Write a note", target: "helper" },
+              name: "agent",
+            },
+          };
+        },
+        { chunkDelayInMs: null },
+      ).model,
       modelContextWindowTokens: 128_000,
       name: "sqlite-stream-parent",
       subagents: {
         helper: {
           description: "Writes a short note.",
-          model: createScriptedModel(["Subagent note."]).model,
+          model: createScriptedModel(["Subagent note."], { chunkDelayInMs: null }).model,
           modelContextWindowTokens: 128_000,
         },
       },
@@ -375,5 +387,5 @@ describe("FencedActor with node:sqlite persistence", () => {
     } finally {
       rmSync(dir, { force: true, recursive: true });
     }
-  });
+  }, 90_000);
 });

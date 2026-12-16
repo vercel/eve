@@ -1,10 +1,14 @@
 import { readdir } from "node:fs/promises";
 import { isBuiltin } from "node:module";
 import { join, parse, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { buildWithRolldown } from "./rolldown.mjs";
 import vendoredZod from "./vendor-compiled/zod.mjs";
+import { createAuthoredAssetImportPlugin } from "../src/internal/authored-asset-import-plugin.ts";
 import { onVendoredDependencyLog } from "../src/internal/bundler/vendored-dependency-log.ts";
+
+const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 const ROLLDOWN_RUNTIME_HELPER_NAMES = [
   "__commonJS",
@@ -248,6 +252,7 @@ await buildWithRolldown({
   external: isExternalPackageSpecifier,
   platform: "node",
   plugins: [
+    createAuthoredAssetImportPlugin({ packageRoot: PACKAGE_ROOT }),
     createVendoredZodPlugin(),
     createVendoredConnectPlugin(),
     createVendoredTelemetryPlugin(),
@@ -263,7 +268,8 @@ await buildWithRolldown({
   output: {
     comments: false,
     dir: OUTPUT_DIR,
-    entryFileNames: (chunk) => `${chunk.name.replaceAll("node_modules", "vendor")}.js`,
+    entryFileNames: (chunk) =>
+      `${chunk.name.replaceAll("node_modules", "vendor").replaceAll("?", ".")}.js`,
     format: "esm",
     minify: {
       compress: { joinVars: false },

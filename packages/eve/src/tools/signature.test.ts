@@ -133,6 +133,7 @@ describe("renderToolSignature", () => {
       name: "f",
       inputSchema: { $ref: "#/$defs/L0", $defs },
     });
+    // @timing-ok: guards against exponential $ref expansion; 10 levels of fan-out take minutes if it regresses
     expect(performance.now() - started).toBeLessThan(1_000);
     expect(signature.length).toBeLessThanOrEqual(4_000);
   });

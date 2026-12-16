@@ -206,4 +206,37 @@ describe("channel event delivery", () => {
       expect.objectContaining({ eventType: "turn.started" }),
     );
   }, 60_000);
+
+  it("opens a fresh turn on the Workflow host when a channel deliver hook returns context-only on an idle session", async () => {
+    const prompts: string[] = [];
+    const settledTurns: string[] = [];
+    const channel = defineChannel({
+      deliver: async (payload) => {
+        if (payload.message === "context-only-trigger") {
+          return { context: ["Background alert: deployment succeeded."] };
+        }
+        return { message: payload.message };
+      },
+      events: {
+        "turn.settled"(event) {
+          settledTurns.push(event.data.turnId);
+        },
+      },
+      routes,
+    });
+
+    await converse({
+      channel,
+      name: "channel-context-only-idle",
+      respond: (call) => {
+        prompts.push(JSON.stringify(call));
+        return prompts.length === 1 ? "Initial reply." : "Acknowledged deployment alert.";
+      },
+      then: ["context-only-trigger"],
+    });
+
+    expect(settledTurns).toHaveLength(2);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("Background alert: deployment succeeded.");
+  }, 60_000);
 });

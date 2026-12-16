@@ -1,3 +1,4 @@
+import { createContextTagNeutralizer } from "#channel/context-block.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import type {
@@ -183,12 +184,20 @@ export function inferGitHubWebhookEventName(raw: JsonObject): string | null {
   if (isObject(raw.check_suite)) return "check_suite";
   if (isObject(raw.check_run)) return "check_run";
   if (isObject(raw.workflow_run)) return "workflow_run";
+  if (
+    typeof raw.sha === "string" &&
+    typeof raw.context === "string" &&
+    typeof raw.state === "string" &&
+    typeof raw.id === "number"
+  )
+    return "status";
   if (isObject(raw.issue)) return "issues";
   if (isObject(raw.pull_request) && !isObject(raw.review)) return "pull_request";
   return null;
 }
 
 export function inferGitHubDeliveryId(eventName: string, raw: JsonObject): string {
+  if (eventName === "status" && typeof raw.id === "number") return `inferred:status:${raw.id}`;
   const id =
     readObjectNumber(raw.comment, "id") ??
     readObjectNumber(raw.issue, "id") ??
@@ -209,6 +218,8 @@ function readHeader(headers: Headers, name: string): string | undefined {
   return value && value.length > 0 ? value : undefined;
 }
 
+const githubTag = createContextTagNeutralizer(["github_context"]);
+
 export function formatGitHubContextBlock(input: {
   readonly botName?: string;
   readonly commentUrl?: string;
@@ -222,7 +233,7 @@ export function formatGitHubContextBlock(input: {
 }): string {
   const lines = [
     "<github_context>",
-    `repository: ${input.repository.fullName}`,
+    `repository: ${githubTag.field(input.repository.fullName)}`,
     `repository_id: ${input.repository.id}`,
     ...(input.issueNumber !== undefined && input.issueNumber !== null
       ? [`issue_number: ${input.issueNumber}`]
@@ -230,13 +241,13 @@ export function formatGitHubContextBlock(input: {
     ...(input.pullRequestNumber !== undefined && input.pullRequestNumber !== null
       ? [`pull_request_number: ${input.pullRequestNumber}`]
       : []),
-    ...(input.botName ? [`bot_name: ${input.botName}`] : []),
+    ...(input.botName ? [`bot_name: ${githubTag.field(input.botName)}`] : []),
     ...(input.isMentioned !== undefined ? [`is_mentioned: ${input.isMentioned}`] : []),
-    `sender: ${input.sender.login}`,
-    `sender_type: ${input.sender.type}`,
-    ...(input.commentUrl ? [`comment_url: ${input.commentUrl}`] : []),
-    ...(input.headSha ? [`head_sha: ${input.headSha}`] : []),
-    `delivery_id: ${input.deliveryId}`,
+    `sender: ${githubTag.field(input.sender.login)}`,
+    `sender_type: ${githubTag.field(input.sender.type)}`,
+    ...(input.commentUrl ? [`comment_url: ${githubTag.field(input.commentUrl)}`] : []),
+    ...(input.headSha ? [`head_sha: ${githubTag.field(input.headSha)}`] : []),
+    `delivery_id: ${githubTag.field(input.deliveryId)}`,
     "</github_context>",
   ];
   return lines.join("\n");

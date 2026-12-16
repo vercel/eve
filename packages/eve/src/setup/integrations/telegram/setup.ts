@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { confirm, select, text } from "#setup/ask.js";
-import { appendEnv } from "#setup/append-env.js";
+import { appendEnv, readEnvValue } from "#setup/append-env.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
 import { connectChannelTemplate, deriveSlackConnectorSlug } from "#setup/scaffold/index.js";
 import { pathExists, WriteFileExistsError, writeTextFile } from "#setup/scaffold/files.js";
@@ -53,16 +53,6 @@ type TelegramSetupPlan =
       botUsername: string;
       replaceBotToken: boolean;
     };
-
-function envValue(contents: string | undefined, key: string): string | undefined {
-  for (const line of contents?.split("\n") ?? []) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith(`${key}=`)) continue;
-    const raw = trimmed.slice(key.length + 1);
-    return raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
-  }
-  return undefined;
-}
 
 function portableTemplate(botUsername: string): string {
   return `import { telegramChannel } from "eve/channels/telegram";
@@ -136,7 +126,7 @@ export async function prepareTelegramSetup(
   }
 
   const bot = await askBotToken(context, deps);
-  const existingToken = envValue(
+  const existingToken = readEnvValue(
     await deps.readEnvFile(join(context.projectRoot, ".env.local")),
     "TELEGRAM_BOT_TOKEN",
   );

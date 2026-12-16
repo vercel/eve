@@ -99,6 +99,28 @@ describe("a call's messages", () => {
     ]);
   });
 
+  it("keeps a bottom checkpoint and its summary together and puts unanchored recall first", () => {
+    const latest = input("latest request", "turn_5");
+    const compacted: HarnessModelMessage[] = [
+      input("kept request", "turn_4"),
+      said("kept answer"),
+      { content: "checkpoint", kind: "context.compaction", role: "user" },
+      said("summary"),
+      latest,
+    ];
+
+    const { view } = call(compacted, [latest], [{ content: "memory A", turnId: "turn_0" }]);
+
+    expect(texts(view)).toEqual([
+      "memory A",
+      "kept request",
+      "kept answer",
+      "checkpoint",
+      "summary",
+      "latest request",
+    ]);
+  });
+
   it("holds announcements while a provider tool's result is still to come", () => {
     const history: HarnessModelMessage[] = [
       { role: "user", content: "search and date", kind: "user" },

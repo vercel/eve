@@ -6,7 +6,7 @@ import {
   SimpleSpanProcessor,
   type ReadableSpan,
 } from "@opentelemetry/sdk-trace-base";
-import { generateText } from "ai";
+import { APICallError, generateText } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
@@ -21,6 +21,7 @@ import {
   recordPublishedLine,
 } from "#harness/session-machine/current.js";
 import { ConnectionAuthorizationFailedError } from "#connections/errors.js";
+import { ModelStreamStalledError } from "#execution/model-port/call/errors.js";
 import { TurnCancelledError } from "#harness/turn-cancellation.js";
 import { createAiSdkHookBridge } from "#instrumentation/ai-sdk-hook-bridge.js";
 import {
@@ -39,6 +40,7 @@ import type { ChannelAudience } from "#shared/channel-audience.js";
 import { createAgentOtelInstrumentation } from "#instrumentation/tracing/eve/agent-otel-provider.js";
 import {
   isOtelDeclaration,
+  otel,
   type TraceCapturePolicy,
 } from "#instrumentation/tracing/eve/otel-declaration.js";
 import { eveOutputMapping } from "#instrumentation/tracing/eve/profile.js";
@@ -796,6 +798,47 @@ describe("a session's spans, from its committed lines", () => {
     expect(model?.events.map((event) => event.name)).toContain("exception");
   });
 
+  const privateModelDetail = "private provider diagnostic";
+  it.each([
+    {
+      error: new APICallError({
+        isRetryable: false,
+        message: privateModelDetail,
+        requestBodyValues: { sensitive: privateModelDetail },
+        statusCode: 429,
+        url: "https://provider.example/v1/messages",
+      }),
+      errorType: "AI_APICallError",
+    },
+    {
+      error: new ModelStreamStalledError({ cause: new Error(privateModelDetail) }),
+      errorType: "ModelStreamStalledError",
+    },
+    {
+      error: Object.assign(new Error(privateModelDetail), { name: "PrivateProviderAccount123" }),
+      errorType: "_OTHER",
+    },
+  ])(
+    "exports only a safe model error type with output capture off ($errorType)",
+    async ({ error, errorType }) => {
+      const { callModel, commit, spans } = session(() => ({
+        emit: true,
+        recordInputs: false,
+        recordOutputs: false,
+      }));
+      await commit(...opening);
+      await expect(callModel(() => Promise.reject(error))).rejects.toBe(error);
+      await commit(turnSettled({ outcome: "failed" }));
+
+      const model = (await spans()).find((span) => span.name === "chat mock-model-id");
+      expect(model?.attributes["error.type"]).toBe(errorType);
+      expect(model?.status).toEqual({ code: 2 });
+      expect(model?.events.map((event) => event.name)).not.toContain("exception");
+      expect(JSON.stringify(model?.attributes)).not.toContain(privateModelDetail);
+      expect(JSON.stringify(model?.attributes)).not.toContain("PrivateProviderAccount123");
+    },
+  );
+
   it("exports a compaction's summary call during a turn as a model span under the turn", async () => {
     const { commit, spans, summarize } = session();
     await commit(...opening);
@@ -914,14 +957,19 @@ describe("a session's spans, from its committed lines", () => {
   });
 
   it.each(["production", "preview"] as const)(
-    "openinstinct exports metadata, not private profile or conversation bodies in %s",
+    "exports metadata, not private profile or conversation bodies when tracePolicy records content only in development (%s)",
     async (environment) => {
-      const authored: { default: unknown } = await import(
-        "../../../../../../apps/templates/openinstinct/agent/instrumentation/otel.ts" as string
-      );
-      if (!isOtelDeclaration(authored.default)) throw new Error("Expected OTel settings");
+      const authored = otel({
+        traceChannelRequests: true,
+        tracePolicy: ({ environment: currentEnvironment }) => ({
+          emit: true,
+          recordInputs: currentEnvironment === "development",
+          recordOutputs: currentEnvironment === "development",
+        }),
+      });
+      if (!isOtelDeclaration(authored)) throw new Error("Expected OTel settings");
       const { commit, spans } = session(
-        authored.default.options.tracePolicy,
+        authored.options.tracePolicy,
         undefined,
         undefined,
         "private",

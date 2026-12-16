@@ -27,10 +27,8 @@ import {
   createPreparedWorkflowToolHarnessDefinition,
   createWorkflowToolHarnessDefinition,
 } from "#execution/tools/workflow/harness-definition.js";
-import {
-  resolveWebSearchActivityLabel,
-  WEB_SEARCH_TOOL_NAME,
-} from "#execution/model-port/provider-tool-schemas.js";
+import { resolveWebSearchActivityLabel } from "#execution/model-port/provider-tool-schemas.js";
+import { WEB_SEARCH_TOOL_NAME } from "#shared/web-search.js";
 
 const log = createLogger("execution.node-step");
 
@@ -38,7 +36,6 @@ export type CreateRuntime = (config: {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
   readonly nodeId?: string;
 }) => Runtime;
-
 export interface RuntimeAgentIdentity {
   readonly id: string;
   readonly name?: string;

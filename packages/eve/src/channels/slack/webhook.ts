@@ -1,17 +1,10 @@
 import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
 import { parseSlackWebhookBody } from "#compiled/@chat-adapter/slack/webhook.js";
-import { SessionNotActiveError } from "#shared/session-not-active-error.js";
-import {
-  buildSlackWorkspaceHandle,
-  slackCodeChannelContinuationToken,
-} from "#channels/slack/api.js";
+import type { SlackThreadCache } from "#channels/slack/api.js";
 import type { SlackTransportOptions } from "#channels/slack/transport.js";
-import {
-  isSlackCodeChannel,
-  isSlackCodeChannelOriginContext,
-  setSlackCodeChannelStatus,
-} from "#channels/slack/code-channel.js";
+import { isSlackCodeChannelOriginContext } from "#channels/slack/code-channel.js";
 import { defaultOnMessage, defaultOnMessageEdited } from "#channels/slack/defaults.js";
+import { handleSlackSessionStopped, parseSlackStopEvent } from "#channels/slack/stop.js";
 import {
   parseMessageEditEvent,
   parseMessageEvent,
@@ -41,6 +34,7 @@ import type { SlackRenderChain } from "#channels/slack/renderers.js";
 import type { SlackUserResolver } from "#channels/slack/user-info.js";
 import type { UploadPolicy } from "#channel/upload-policy.js";
 import { verifySlackRequest } from "#channels/slack/verify.js";
+import { WebhookBodyTooLargeError } from "#channel/webhook-verify.js";
 import { createLogger, logError } from "#context/logging.js";
 
 const log = createLogger("slack.webhook");
@@ -56,11 +50,6 @@ function markEventHandled(eventId: string, handledEvents: Set<string>): void {
   }
 }
 
-export function shouldDropSlackHttpTimeoutRetry(headers: Headers): boolean {
-  const retryNum = Number(headers.get("x-slack-retry-num") ?? "0");
-  return retryNum >= 1 && headers.get("x-slack-retry-reason") === "http_timeout";
-}
-
 export async function handleEventPost(input: {
   readonly api: SlackTransportOptions | undefined;
   readonly body: string;
@@ -72,6 +61,7 @@ export async function handleEventPost(input: {
   readonly received: SlackRenderChain["received"];
   readonly userResolver: SlackUserResolver | undefined;
   readonly conversationKindReader: SlackConversationKindReader;
+  readonly threadCache?: SlackThreadCache;
   readonly uploadPolicy: UploadPolicy;
   readonly handledEvents: Set<string>;
 }): Promise<Response> {
@@ -99,56 +89,25 @@ export async function handleEventPost(input: {
   const receivingBotUserId = slackEventReceivingBotUserId(envelope);
   const installationTeamId = slackEventInstallationTeamId(envelope);
 
-  const stopped = envelope.event;
-  const stoppedChannelId = stopped.channel;
-  if (
-    config.codeChannels === true &&
-    stopped.type === "agent_session_stopped" &&
-    typeof stoppedChannelId === "string"
-  ) {
-    if (isDuplicateEvent(envelope, payload.retry, input.handledEvents)) {
-      return new Response("ok");
-    }
-    const workspaceRequest = buildSlackWorkspaceHandle({
-      api: input.api,
-      botToken: config.credentials?.botToken,
-      installationTeamId,
-      teamId: typeof envelope.team_id === "string" ? envelope.team_id : undefined,
-    }).request;
-    const onEvent = config.onEvent;
-    input.waitUntil(
-      (async () => {
-        if (
-          stopped.thread_ts !== undefined &&
-          !(await isSlackCodeChannel(stoppedChannelId, workspaceRequest))
-        ) {
-          if (onEvent === undefined) return;
-          await dispatchSlackEvent({
-            api: input.api,
-            from: input.from,
-            resolveSession: input.resolveSession,
-            codeChannels: true,
-            credentials: config.credentials,
-            envelope,
-            handler: onEvent,
-            installationTeamId,
-          });
-          return;
-        }
-        if (!(await cancelledARunningTurn(input.from, stoppedChannelId))) {
-          await setSlackCodeChannelStatus(workspaceRequest, stoppedChannelId, "active");
-        }
-      })().catch((error: unknown) => {
-        logError(log, "agent_session_stopped handling failed", error, {
-          channelId: stoppedChannelId,
-        });
-      }),
-    );
-    return new Response("ok");
-  }
-
   let dispatch: (() => Promise<void>) | null = null;
   let builtinDefault: (() => Promise<void>) | null = null;
+
+  const stopEvent = parseSlackStopEvent(envelope, installationTeamId, config.codeChannels === true);
+  if (stopEvent !== undefined) {
+    const runStop = () =>
+      handleSlackSessionStopped({
+        api: input.api,
+        config,
+        event: stopEvent,
+        resolveSession: input.resolveSession,
+      }).catch((error: unknown) => {
+        logError(log, "agent_session_stopped handling failed", error, {
+          channelId: stopEvent.channelId,
+        });
+      });
+    if (config.onStop !== undefined) dispatch = runStop;
+    else builtinDefault = runStop;
+  }
 
   const dispatchInput = (kind: SlackMessageKind, message: SlackMessage) => ({
     api: input.api,
@@ -156,6 +115,7 @@ export async function handleEventPost(input: {
     botUserId,
     codeChannelOnly: undefined,
     detectCodeChannels: config.codeChannels === true,
+    eventId: envelope.event_id,
     receivingBotUserId,
     from: input.from,
     resolveSession: input.resolveSession,
@@ -166,6 +126,7 @@ export async function handleEventPost(input: {
     received: input.received,
     resolvesTypedInput: config.onAnswers === undefined && config.approvalChannel === undefined,
     threadContext: config.threadContext,
+    threadCache: input.threadCache,
     uploadPolicy: input.uploadPolicy,
     userResolver: input.userResolver,
     conversationKindReader: input.conversationKindReader,
@@ -315,21 +276,8 @@ export async function verifyInbound(
       webhookVerifier: credentials?.webhookVerifier,
     });
   } catch (error) {
+    if (error instanceof WebhookBodyTooLargeError) throw error;
     log.warn("slack inbound verification failed", { error });
     return null;
-  }
-}
-
-async function cancelledARunningTurn(
-  from: ChannelFrom<SlackChannelState>,
-  channelId: string,
-): Promise<boolean> {
-  try {
-    const delivery = await from(slackCodeChannelContinuationToken(channelId)).cancel();
-    const { outcome } = await delivery.result({ signal: AbortSignal.timeout(10_000) });
-    return outcome !== "ignored";
-  } catch (error) {
-    if (error instanceof SessionNotActiveError) return false;
-    throw error;
   }
 }

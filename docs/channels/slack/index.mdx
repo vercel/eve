@@ -48,7 +48,7 @@ In [Slack app settings](https://api.slack.com/apps):
 
 1. Add the `app_mentions:read` and `chat:write` bot scopes, plus `channels:history`, `groups:history`, `im:history`, and `mpim:history` for DMs and message edits, `files:read` for inbound files, and `files:write` for long replies.
 2. Install the app. Set `SLACK_BOT_TOKEN` to its Bot User OAuth Token and `SLACK_SIGNING_SECRET` to the signing secret from **Basic Information**, in `.env.local` and in your host's environment.
-3. Set `https://your-agent.example/eve/v1/slack` as the Request URL under **Event Subscriptions** (subscribe to `app_mention`, plus `message.channels`, `message.groups`, `message.im`, and `message.mpim` for DMs and message edits), **Interactivity & Shortcuts**, and each **Slash Command**.
+3. Set `https://your-agent.example/eve/v1/slack` as the Request URL under **Event Subscriptions** (subscribe to `app_mention`, `agent_session_stopped` for Slack's native Stop button on agent apps, plus `message.channels`, `message.groups`, `message.im`, and `message.mpim` for DMs and message edits), **Interactivity & Shortcuts**, and each **Slash Command**.
 
 Portable credentials also work on Vercel when you manage the Slack app yourself.
 
@@ -263,7 +263,7 @@ Images, PDFs, audio, and other files attached to a message reach the agent. When
 
 ## Restrict access
 
-A valid Slack signature proves the event came from Slack, not that the sender should reach your agent. Slack Connect can deliver events from people outside your workspace. To allow only certain people, check them in every inbound hook you enable, and in `onAnswers` so nobody else can click an approval:
+A valid Slack signature proves the event came from Slack, not that the sender should reach your agent. Slack Connect can deliver events from people outside your workspace. To allow only certain people, check them in every inbound hook you enable, plus `onAnswers` and `onStop` so nobody else can click an approval or stop a running turn:
 
 ```ts title="agent/channels/slack.ts"
 import { connectSlackCredentials } from "@vercel/connect/eve";
@@ -280,6 +280,8 @@ export default slackChannel({
     isAllowed(message) ? { auth: defaultSlackAuth(message, ctx) } : null,
   onAnswers: (ctx, submission) =>
     allowedUsers.has(submission.user.id) ? { auth: ctx.defaultAuth } : null,
+  onStop: (ctx, event) =>
+    event.userId && allowedUsers.has(event.userId) ? { auth: ctx.defaultAuth } : null,
 });
 ```
 

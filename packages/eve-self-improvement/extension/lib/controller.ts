@@ -11,8 +11,12 @@ import {
   summarizeUsage,
   telemetryGaps,
   uncategorizedFailures,
+  withObservedPrincipals,
+  withoutRoots,
 } from "./analyze.js";
+import { frictionFindings } from "./friction.js";
 import { readAgentRuns } from "./agent-runs.js";
+import { transcriptInsights } from "./transcripts.js";
 import { readTraces, traceFindings } from "./traces.js";
 import { allPassed } from "./gates.js";
 import { createHostedRunner } from "./hosted.js";
@@ -35,8 +39,10 @@ import type {
   Finding,
   Lease,
   Report,
+  ReportStatus,
   TraceInsights,
 } from "./types.js";
+import { nextAction, reportStatusFor } from "./cycle/decide.js";
 import { createRevert } from "./revert.js";
 import { reconcilePublication } from "./publish.js";
 import { monitorRelease } from "./monitor.js";
@@ -66,7 +72,7 @@ const reviewDecision = z.object({
 const hostFinding = z.object({
   id: z.string().min(1).max(128),
   target: z.string().min(1).max(128),
-  metric: z.enum(["correction", "failure", "latency", "redundancy"]),
+  metric: z.enum(["correction", "friction", "failure", "latency", "redundancy"]),
   count: z.number().int().positive(),
   samples: z.number().int().nonnegative(),
   principals: z.number().int().nonnegative(),
@@ -123,7 +129,7 @@ export async function bindings(c: Config): Promise<Check> {
 }
 function reportFor(
   experiment: Experiment | null,
-  status: string,
+  status: ReportStatus,
   checks: Check[] = [],
   findings = experiment ? [experiment.finding] : [],
   runId = experiment?.runId,
@@ -150,6 +156,7 @@ function reportFor(
         }
       : undefined,
   };
+  if (experiment?.transcripts) report.transcripts = experiment.transcripts;
   if (experiment?.window) report.window = experiment.window;
   return report;
 }
@@ -259,12 +266,7 @@ export async function prepare(
       if (active.experiment.status === "coding" && active.experiment.publishIntent)
         await reconcilePublication(c, active as Active & { experiment: Experiment });
       await save(c, active);
-      const action =
-        active.experiment.status === "analyzing"
-          ? "analyze"
-          : active.experiment.status === "coding" || !active.experiment.candidate
-            ? "code"
-            : "wait";
+      const action = nextAction(active.experiment, { kind: "resume" });
       return {
         action,
         lease: active.lease,
@@ -354,6 +356,11 @@ export async function prepare(
       }
     }
     let extraFindings: Finding[] = traces ? traceFindings(traces) : [];
+    const transcripts = c.telemetry.transcripts
+      ? transcriptInsights(withoutRoots(evidence.observations, excludedRoots))
+      : undefined;
+    if (transcripts) extraFindings.push(...transcripts.patterns);
+    if (evidence.complete) extraFindings.push(...(await frictionFindings(c)));
     let signalCount = 0;
     let signalsCheck: Check | undefined;
     if (c.signals) {
@@ -383,10 +390,14 @@ export async function prepare(
         `${gaps} observation(s) could not be written; counts are lower bounds and rates may be overstated`,
       );
     const unexplained = uncategorizedFailures(evidence.observations, excludedRoots);
-    if (unexplained.uncategorized >= 5 && unexplained.uncategorized * 4 >= unexplained.failures)
+    if (unexplained.uncategorized >= 5 && unexplained.uncategorized * 4 >= unexplained.failures) {
+      const { uncategorized, failures, withShape, missingText, unrecorded, shapes } = unexplained;
+      const common = shapes.map(({ shape, count }) => `${shape} (${count})`).join(", ");
       evidence.reasons.push(
-        `${unexplained.uncategorized} of ${unexplained.failures} tool failures have no error category${unexplained.shapes.length ? `; most common unknown error shapes: ${unexplained.shapes.map(({ shape, count }) => `${shape} (${count})`).join(", ")}` : ""}`,
+        `${uncategorized} of ${failures} tool failures have no error category: ${withShape} with an error shape, ${missingText} without usable error text, ${unrecorded} with neither signal recorded` +
+          (common ? `; most common unknown error shapes: ${common}` : ""),
       );
+    }
     const findings = rankFindings(evidence, baseline, extraFindings, excludedRoots);
     const base = await new GitHub(c).main();
     let selected;
@@ -396,17 +407,16 @@ export async function prepare(
         break;
       }
     if (!selected) {
-      const status =
-        !evidence.complete || (!evidence.observationsComplete && !findings.length)
-          ? "insufficient-evidence"
-          : "no-findings";
+      const status = reportStatusFor(null, {
+        kind: "no-selection",
+        evidence,
+        findingsCount: findings.length,
+      });
       const reportChecks: Check[] = [
         {
           name: "Agent Runs metadata",
           status: evidence.complete ? "passed" : "unavailable",
-          reason:
-            evidence.reasons.join("; ") ||
-            "Complete fixed-window metadata query; no transcripts fetched",
+          reason: evidence.reasons.join("; ") || "Complete fixed-window metadata query",
         },
         {
           name: "UX/turn evidence",
@@ -417,12 +427,18 @@ export async function prepare(
       if (tracesCheck) reportChecks.push(tracesCheck);
       if (signalsCheck) reportChecks.push(signalsCheck);
       const report = reportFor(null, status, reportChecks, findings, runId);
+      if (transcripts) report.transcripts = transcripts;
       report.usage = summarizeUsage(evidence);
       report.window = evidence.window;
       await db.put(analysisId, report);
       await db.release(active.lease);
       return { action: "done", report };
     }
+    const findingEvidence =
+      selected.metric === "friction"
+        ? undefined
+        : describeFinding(evidence, selected, baseline, excludedRoots);
+    if (findingEvidence) selected = withObservedPrincipals(selected, findingEvidence);
     active.experiment = {
       id: digest([selected.id, base]).slice(0, 24),
       createdAt: Date.now(),
@@ -432,7 +448,8 @@ export async function prepare(
       window: evidence.window,
       base,
       finding: selected,
-      evidence: describeFinding(evidence, selected, baseline, excludedRoots),
+      ...(findingEvidence && { evidence: findingEvidence }),
+      ...(transcripts && { transcripts }),
       ...(traces && { traces }),
       context: {
         source: {
@@ -442,7 +459,10 @@ export async function prepare(
           reasons: evidence.reasons,
           checks: [tracesCheck, signalsCheck].filter((check) => check !== undefined),
         },
-        overview: overview(evidence, excludedRoots),
+        overview: {
+          ...overview(evidence, excludedRoots),
+          ...(unexplained.uncategorized > 0 && { failureCoverage: unexplained }),
+        },
         otherFindings: findings.filter((f) => f.id !== selected.id),
         history: history.map((e) => ({
           id: e.id,
@@ -574,12 +594,7 @@ export async function acceptReview(lease: Lease, text: string): Promise<Action> 
   } else e.reason = decision.reason;
   await save(c, active);
   return {
-    action:
-      e.status === "coding"
-        ? "code"
-        : decision.action === "wait" || e.status === "blocked"
-          ? "done"
-          : "wait",
+    action: nextAction(e, { kind: "review", decision: decision.action }),
     lease,
     payload: JSON.stringify(e),
   };
@@ -594,14 +609,21 @@ export async function advance(lease: Lease): Promise<Action> {
     let revert;
     try {
       revert = await createRevert(c, e);
-    } catch {
+    } catch (error) {
+      console.error("[self-improvement] revert publication failed:", {
+        error: errorSummary(error),
+      });
       e.reason =
         "Production remains rolled back. Signed revert publication is blocked or unconfirmed; reconcile its deterministic branch, main source and private Sandbox logs before another release.";
       await save(c, active);
       return {
         action: "done",
         lease,
-        report: reportFor(e, "revert-blocked", e.release?.rollback?.checks),
+        report: reportFor(
+          e,
+          reportStatusFor(e, { kind: "revert-blocked" }),
+          e.release?.rollback?.checks,
+        ),
       };
     }
     e.release!.rollback!.revertedBy = revert;
@@ -1002,7 +1024,7 @@ export async function finish(lease: Lease | undefined, supplied?: Report): Promi
     supplied ??
     reportFor(
       active?.experiment ?? null,
-      active?.experiment?.status ?? "no-change",
+      reportStatusFor(active?.experiment),
       active?.experiment?.checks,
     );
   if (report.status === "already-running") return report;

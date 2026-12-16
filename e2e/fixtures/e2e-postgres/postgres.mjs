@@ -87,6 +87,8 @@ const container = spawn(
     "--env",
     "POSTGRES_DB=world",
     "--env",
+    "POSTGRES_INITDB_ARGS=--no-sync",
+    "--env",
     "POSTGRES_PASSWORD=world",
     "--env",
     "POSTGRES_USER=world",

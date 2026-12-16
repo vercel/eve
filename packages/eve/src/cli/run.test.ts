@@ -1737,3 +1737,55 @@ describe("eve remote connect --session", () => {
     ).rejects.toThrow("--session attaches the terminal UI and cannot be used with --print.");
   });
 });
+
+describe("CLI program exitCode contracts", () => {
+  afterEach(() => {
+    process.exitCode = undefined;
+  });
+
+  it("leaves process.exitCode unset on --help and --version", async () => {
+    const logger = { error: vi.fn(), log: vi.fn() };
+    await runCli(["--help"], logger);
+    expect(process.exitCode).toBeUndefined();
+
+    await runCli(["--version"], logger);
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it.each([
+    { returned: 0, expected: undefined },
+    { returned: 1, expected: 1 },
+    { returned: 2, expected: 2 },
+  ])(
+    "propagates eval command exitCode $returned without calling process.exit",
+    async ({ returned, expected }) => {
+      const exitSpy = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
+      try {
+        await runCli(
+          ["eval"],
+          { error: () => {}, log: () => {} },
+          { runEvalCommand: vi.fn(async () => returned) },
+        );
+        expect(process.exitCode).toBe(expected);
+        expect(exitSpy).not.toHaveBeenCalled();
+      } finally {
+        exitSpy.mockRestore();
+      }
+    },
+  );
+
+  it("propagates deploy command failures instead of resolving as success", async () => {
+    runDeployCommand.mockRejectedValueOnce(new Error("Vercel deploy failed"));
+
+    await expect(runCli(["deploy"], { error: () => {}, log: () => {} })).rejects.toThrow(
+      "Vercel deploy failed",
+    );
+  });
+
+  it("rejects unknown flags as usage errors", async () => {
+    const logger = { error: vi.fn(), log: vi.fn() };
+    await expect(runCli(["eval", "--nonexistent-flag"], logger)).rejects.toThrow(
+      "unknown option '--nonexistent-flag'",
+    );
+  });
+});

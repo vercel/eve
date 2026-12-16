@@ -68,6 +68,10 @@ export default defineNuxtConfig({
     ],
   },
 
+  icon: {
+    serverBundle: false,
+  },
+
   hub: {
     db: "sqlite",
   },

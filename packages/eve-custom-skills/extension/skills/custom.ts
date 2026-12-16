@@ -9,7 +9,6 @@ function projectCustomSkills(
   const entries = new Map<string, SkillDefinition>();
   for (const { scope, skills } of scopes) {
     for (const skill of skills) {
-      if (skill.applicationMode === "always") continue;
       const name = loadName(scope, skill.name);
       if (entries.has(name)) continue;
       entries.set(name, {
@@ -23,7 +22,11 @@ function projectCustomSkills(
 }
 
 export default defineDynamic(async (ctx: DynamicContext) => {
-  const loaded = await loadMemoizedTurnSkills(ctx, projectCustomSkills);
+  const loaded = await loadMemoizedTurnSkills(
+    ctx,
+    (skill) => skill.applicationMode !== "always",
+    projectCustomSkills,
+  );
   return loaded.length > 0
     ? Object.fromEntries(loaded.map(([name, skill]) => [name, defineSkill({ ...skill })]))
     : null;

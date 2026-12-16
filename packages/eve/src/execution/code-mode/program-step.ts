@@ -213,6 +213,10 @@ export async function runProgramStep(
         {
           abortSignal: runtime.config.abortSignal,
           approvalMemory: humanInputContext(store).approvalMemory,
+          beforeToolStart: async () => {
+            await runtime.config.checkpoint?.(store.session());
+          },
+          ctx: runtime.ctx,
           definition: withoutModelOutput(entry),
           messages: store.session().history,
           publish: store.publish,
@@ -285,6 +289,10 @@ export async function runProgramStep(
           {
             abortSignal: runtime.config.abortSignal,
             approvalMemory: humanInputContext(store).approvalMemory,
+            beforeToolStart: async () => {
+              await runtime.config.checkpoint?.(store.session());
+            },
+            ctx: runtime.ctx,
             definition: withoutModelOutput(searchEntry),
             messages: store.session().history,
             publish: store.publish,
@@ -316,7 +324,7 @@ export async function runProgramStep(
     }
 
     try {
-      return toJsonValue(await programSearch(catalog.callable, input));
+      return toJsonValue(await programSearch(catalog.callable, input, runtime.ctx));
     } catch (error) {
       throw new ProgramCallError(toErrorMessage(error));
     }

@@ -8,6 +8,7 @@ import {
   validateWorkflowWorld,
   type ValidateWorkflowWorldInput,
 } from "#hosts/workflow/runtime/validate-world.js";
+import { registerWorkflowWorldCloser } from "#hosts/workflow/world-lifecycle.js";
 
 export async function installWorkflowWorld(input: ValidateWorkflowWorldInput): Promise<void> {
   validateWorkflowWorld(input);
@@ -16,8 +17,9 @@ export async function installWorkflowWorld(input: ValidateWorkflowWorldInput): P
   );
   setWorld(world);
   await getWorld();
-  installedWorld = world;
   await world.start?.();
+  installedWorld = world;
+  registerWorkflowWorldCloser(closeWorkflowWorld);
 }
 
 let installedWorld: World | undefined;

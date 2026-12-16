@@ -11,14 +11,12 @@ import type { CallRow, InteractionRow, SessionView } from "#protocol/session-pro
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import { firstSentence, normalizePresentationText } from "#shared/presentation-text.js";
-import { contextStorage } from "#context/container.js";
-import { ScheduleIdKey } from "#context/keys.js";
 import { createLogger, logError } from "#context/logging.js";
-import type { SlackHandle } from "#channels/slack/api.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import { slackThreadTsParam } from "#channels/slack/code-channel.js";
 import { truncateMessageText } from "#channels/slack/limits.js";
 import type { SlackCardMessage } from "#channels/slack/renderers.js";
+import { checkThreadRootGone } from "#channels/slack/reply-delivery.js";
 import { restoreStatus } from "#channels/slack/thread-status.js";
 import type {
   SlackChannelInternalEvents,
@@ -316,12 +314,13 @@ export function withTaskCards(
         await committed?.(line, ctx);
       } finally {
         const { channel, view } = ctx;
+        const scheduled = ctx.session.schedule !== undefined;
         const turnIds = new Set([
           ...line.facts.flatMap((fact) => fact.scope?.turnId ?? []),
           ...Object.keys(channel.state.taskCards ?? {}),
         ]);
         for (const turnId of turnIds)
-          await writeTaskCards(channel, sessionTables(view), turnId, taskCard);
+          await writeTaskCards(channel, sessionTables(view), turnId, taskCard, scheduled);
       }
     },
   };
@@ -332,6 +331,7 @@ async function writeTaskCards(
   view: SessionView,
   turnId: string,
   taskCard: (card: TaskCard) => SlackCardMessage | null,
+  scheduled: boolean,
 ): Promise<void> {
   if (view.turns[turnId] === undefined) return;
   const audience = normalizeChannelAudience(channel.state.audience);
@@ -342,7 +342,7 @@ async function writeTaskCards(
     if (card.since > (channel.state.taskCards?.[turnId]?.since ?? 0)) {
       rememberCard(channel.state, turnId, { since: card.since });
     }
-    await writeChangedCard(channel, turnId, card, taskCard);
+    await writeChangedCard(channel, turnId, card, taskCard, scheduled);
   }
   if (cards.at(-1)?.state === "finished") forgetTurn(channel.state, turnId);
 }
@@ -352,17 +352,17 @@ async function writeChangedCard(
   turnId: string,
   view: TaskCard,
   taskCard: (card: TaskCard) => SlackCardMessage | null,
+  scheduled: boolean,
 ): Promise<void> {
   const { channelId, codeChannel } = channel.state;
   const threadTs = (codeChannel ? channel.state.replyThreadTs : channel.state.threadTs) ?? "";
-  const scheduled = contextStorage.getStore()?.get(ScheduleIdKey) !== undefined;
   if (!channelId || !(threadTs || codeChannel) || scheduled) return;
   const card = renderCard(taskCard, view);
   if (card === null) return;
   const current = channel.state.taskCards?.[turnId] ?? {};
   const fingerprint = createHash("sha256").update(JSON.stringify(card)).digest("base64url");
   if (fingerprint === current.fingerprint) return;
-  const ts = await writeCardWithRetry(channel.slack, { card, channelId, threadTs, ts: current.ts });
+  const ts = await writeCardWithRetry(channel, { card, channelId, threadTs, ts: current.ts });
   if (ts === undefined) return;
   rememberCard(channel.state, turnId, { ...current, fingerprint, ts });
   if (ts !== current.ts && view.state === "working") await restoreStatus(channel);
@@ -402,12 +402,12 @@ interface CardWrite {
 }
 
 async function writeCardWithRetry(
-  slack: SlackHandle,
+  channel: SlackEventContext,
   write: CardWrite,
 ): Promise<string | undefined> {
   for (const attempt of [1, 2]) {
     try {
-      return await writeCard(slack, write);
+      return await writeCard(channel, write);
     } catch (error) {
       logError(log, "task card write failed", error, { attempt });
       if (attempt === 1) await new Promise((resolve) => setTimeout(resolve, WRITE_RETRY_MS));
@@ -416,9 +416,14 @@ async function writeCardWithRetry(
   return undefined;
 }
 
-async function writeCard(slack: SlackHandle, write: CardWrite): Promise<string> {
+async function writeCard(
+  channel: SlackEventContext,
+  write: CardWrite,
+): Promise<string | undefined> {
+  const { slack, state } = channel;
   const message = { blocks: write.card.blocks, channel: write.channelId, text: write.card.text };
   if (write.ts !== undefined) {
+    if (await checkThreadRootGone(channel)) return undefined;
     const updated = await slack.request("chat.update", { ...message, ts: write.ts });
     if (updated.ok === true) return write.ts;
     if (updated.error !== "message_not_found") throw slackError(updated.error);
@@ -429,7 +434,10 @@ async function writeCard(slack: SlackHandle, write: CardWrite): Promise<string> 
     unfurl_links: false,
     unfurl_media: false,
   });
-  if (posted.ok !== true) throw slackError(posted.error);
+  if (posted.ok !== true) {
+    if (state.deletedThreadTs === write.threadTs) return undefined;
+    throw slackError(posted.error);
+  }
   if (typeof posted.ts !== "string" || posted.ts === "") {
     throw new Error("Slack did not return a ts for the task card.");
   }

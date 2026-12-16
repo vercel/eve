@@ -1,8 +1,4 @@
-import {
-  createHook,
-  getStepMetadata,
-  sleep as workflowSleep,
-} from "#compiled/@workflow/core/index.js";
+import { createHook, sleep as workflowSleep } from "#compiled/@workflow/core/index.js";
 
 import type {
   WorkflowServeContext,
@@ -16,11 +12,6 @@ import {
 } from "#testing/workflow-fixtures/stamped-workflow-body.js";
 import type { WorkflowBody } from "#tools/workflow-body.js";
 import { defineChannel, POST } from "#channels/index.js";
-import {
-  ConnectionAuthorizationFailedError,
-  ConnectionAuthorizationRequiredError,
-} from "#connections/errors.js";
-import type { AuthorizationDefinition } from "#shared/connection-types.js";
 
 export interface DeployInput {
   readonly service: string;
@@ -44,13 +35,6 @@ export function deployServiceBody(): WorkflowBody {
   }));
 }
 
-export async function authorizedDeployWorkflow(input: DeployInput, ctx: WorkflowToolContext) {
-  "use workflow";
-  const plan = await planDeployStep(input.service);
-  const authenticatedAs = await authorizedDeployStep(input.service, ctx);
-  return { plan, authenticatedAs };
-}
-
 export async function sandboxPrepareWorkflow(input: DeployInput, ctx: WorkflowToolContext) {
   "use workflow";
   return await prepareSandboxStep(input.service, ctx);
@@ -62,120 +46,6 @@ async function prepareSandboxStep(service: string, ctx: WorkflowStepToolContext)
   const seed = await sandbox.readTextFile({ path: "/workspace/seed.txt" });
   await sandbox.writeTextFile({ content: `prepared:${service}`, path: "/workspace/prepared.txt" });
   return { seed };
-}
-
-export async function sandboxParallelPrepareWorkflow(input: DeployInput, ctx: WorkflowToolContext) {
-  "use workflow";
-  await Promise.all([
-    writeSandboxFileStep(ctx, "plan", input.service),
-    writeSandboxFileStep(ctx, "config", input.service),
-  ]);
-  return await readSandboxFilesStep(ctx);
-}
-
-const STEP_RUNS = Symbol.for("eve.test.sandbox-step-runs");
-
-export function sandboxStepRuns(): Map<string, number> {
-  const shared = globalThis as typeof globalThis & { [STEP_RUNS]?: Map<string, number> };
-  return (shared[STEP_RUNS] ??= new Map());
-}
-async function writeSandboxFileStep(ctx: WorkflowStepToolContext, name: string, service: string) {
-  "use step";
-  const runs = sandboxStepRuns();
-  runs.set(name, (runs.get(name) ?? 0) + 1);
-  const sandbox = await ctx.getSandbox();
-  await sandbox.writeTextFile({ content: `${name}:${service}`, path: `/workspace/${name}.txt` });
-}
-
-async function readSandboxFilesStep(ctx: WorkflowStepToolContext) {
-  "use step";
-  const sandbox = await ctx.getSandbox();
-  return {
-    config: await sandbox.readTextFile({ path: "/workspace/config.txt" }),
-    plan: await sandbox.readTextFile({ path: "/workspace/plan.txt" }),
-  };
-}
-
-export async function workflowContextMisuseWorkflow(_input: DeployInput, ctx: WorkflowToolContext) {
-  "use workflow";
-  return await readAgentsStep(ctx);
-}
-
-async function readAgentsStep(ctx: WorkflowToolContext) {
-  "use step";
-  try {
-    return ctx.agents;
-  } catch (error) {
-    if (error instanceof Error) {
-      error.message += ` Attempt ${getStepMetadata().attempt}.`;
-    }
-    throw error;
-  }
-}
-
-export async function stepReferenceWorkflow(input: DeployInput) {
-  "use workflow";
-  const byArgument = await returnStepReference(planDeployStep);
-  const byReceiver = await returnStepReference(readServiceStep);
-  return {
-    argument: await byArgument.bind(undefined, input.service)(),
-    receiver: await byReceiver.call({ service: input.service }),
-  };
-}
-
-async function returnStepReference<T extends (...args: never[]) => Promise<string>>(step: T) {
-  "use step";
-  return step;
-}
-
-async function readServiceStep(this: DeployInput) {
-  "use step";
-  return this.service;
-}
-
-async function authorizedDeployStep(service: string, ctx: WorkflowToolContext): Promise<string> {
-  "use step";
-  const provider: AuthorizationDefinition = {
-    principalType: "user",
-    async getToken({ principal }) {
-      if (service !== "preauthorized" && !(service === "retry" && getStepMetadata().attempt > 1)) {
-        throw new ConnectionAuthorizationRequiredError("deploy");
-      }
-      return { token: `secret:${principal.type === "user" ? principal.id : "app"}` };
-    },
-    async startAuthorization({ principal, callbackUrl }) {
-      return {
-        challenge: {
-          url: `https://idp.example/authorize?redirect_uri=${encodeURIComponent(callbackUrl)}`,
-        },
-        resume: { user: principal.type === "user" ? principal.id : "app" },
-      };
-    },
-    async completeAuthorization({ principal, callback, resume }) {
-      if (service === "retry" && getStepMetadata().attempt > 1)
-        throw new ConnectionAuthorizationFailedError("deploy", {
-          message: "Authorization code was already exchanged.",
-          retryable: false,
-        });
-      if (
-        callback.params.code !== "approved" ||
-        principal.type !== "user" ||
-        (resume as { user: string }).user !== principal.id
-      ) {
-        throw new ConnectionAuthorizationFailedError("deploy", {
-          message: "Authorization denied or principal changed.",
-          retryable: false,
-        });
-      }
-      return { token: `secret:${principal.id}` };
-    },
-  };
-  const { token } = await ctx.getToken(provider);
-  if (service === "retry" && getStepMetadata().attempt === 1) {
-    throw new Error("Transient service failure after sign-in.");
-  }
-  if (service === "rejected") ctx.requireAuth(provider);
-  return token.slice("secret:".length);
 }
 
 export async function* confirmDeployWorkflow(input: DeployInput, ctx: WorkflowToolContext) {
@@ -263,27 +133,6 @@ export function returnAskAnswerBody(): WorkflowBody {
   return stampedWorkflowBody(returnAskAnswerWorkflow, returnAskAnswer);
 }
 
-export async function confirmTwoStepsWorkflow(
-  input: DeployInput,
-  ctx: WorkflowToolContext,
-): Promise<{ readonly migrate: string; readonly rollout: string }> {
-  "use workflow";
-
-  const options = [{ id: "approve", label: "Approve" }];
-  const [migrate, rollout] = await Promise.all([
-    ctx.ask({ display: "confirmation", options, prompt: `Migrate ${input.service}?` }),
-    ctx.ask({ display: "confirmation", options, prompt: `Roll out ${input.service}?` }),
-  ]);
-  return { migrate: migrate.status, rollout: rollout.status };
-}
-
-export async function failingDeployWorkflow(input: DeployInput): Promise<never> {
-  "use workflow";
-
-  await planDeployStep(input.service);
-  throw new Error(`deploy of ${input.service} exploded`);
-}
-
 export async function* reportingDeployWorkflow(input: DeployInput) {
   "use workflow";
 
@@ -347,23 +196,6 @@ async function releaseStep(service: string): Promise<string> {
   return `released ${service}`;
 }
 
-export async function askThenRaceWorkflow(
-  input: DeployInput,
-  ctx: WorkflowToolContext,
-): Promise<{ readonly decided: string; readonly service: string }> {
-  "use workflow";
-  const pending = ctx.ask({
-    display: "confirmation",
-    options: [
-      { id: "approve", label: "Deploy", style: "primary" },
-      { id: "cancel", label: "Cancel" },
-    ],
-    prompt: `Apply ${input.service}?`,
-  });
-  const answer = await Promise.race([pending, workflowSleep("50ms")]);
-  return { decided: answer === undefined ? "timed out" : "answered", service: input.service };
-}
-
 export async function receiveDelegatedResultWorkflow(token: string): Promise<unknown> {
   "use workflow";
   using result = createHook<unknown>({ token });
@@ -381,11 +213,6 @@ export async function reportCallerWorkflow(input: unknown, ctx: WorkflowToolCont
 
 export function reportCallerBody(): WorkflowBody {
   return stampedWorkflowBody(reportCallerWorkflow, reportCaller);
-}
-
-export async function failingServeWorkflow(): Promise<never> {
-  "use workflow";
-  throw new Error("Live serve workflow must not execute.");
 }
 
 export async function sendThenSleepWorkflow(input: DeployInput, ctx: WorkflowToolContext) {
@@ -442,23 +269,15 @@ export async function echoServeWorkflow(
 
 for (const workflow of [
   deployServiceWorkflow,
-  authorizedDeployWorkflow,
   sandboxPrepareWorkflow,
-  sandboxParallelPrepareWorkflow,
-  workflowContextMisuseWorkflow,
-  stepReferenceWorkflow,
   confirmDeployWorkflow,
   waitingForCleanupWorkflow,
   answerWithResponderWorkflow,
   returnAskAnswerWorkflow,
-  confirmTwoStepsWorkflow,
-  failingDeployWorkflow,
   reportingDeployWorkflow,
   holdUntilAbortedWorkflow,
-  askThenRaceWorkflow,
   receiveDelegatedResultWorkflow,
   reportCallerWorkflow,
-  failingServeWorkflow,
   sendThenSleepWorkflow,
   sendFromStepWorkflow,
   napWorkflow,

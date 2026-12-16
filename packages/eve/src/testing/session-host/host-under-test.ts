@@ -20,7 +20,7 @@ export {
   inProcessHost,
   type CompletingStep,
   type HostCapabilities,
-  type HostName,
+  type HostOptionalMethods,
   type HostSetup,
   type HostUnderTest,
   type SessionHostKind,
@@ -31,8 +31,13 @@ const WORKFLOW_CAPABILITIES: HostCapabilities = {
   externalCancel: true,
   durable: true,
   moves: true,
+  restart: true,
   retries: true,
+  rewriteRunAttributes: true,
+  runSpecVersion: true,
+  runStatus: true,
   stamps: true,
+  storedWaits: true,
 };
 
 export const workflowHost: SessionHostKind = {

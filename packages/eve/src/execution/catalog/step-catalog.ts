@@ -15,14 +15,14 @@ import { ToolStubsKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import { isProgramTool, startsTasks } from "#execution/tasks/tool-entry-point.js";
 import { runEntryCall } from "#harness/execute-call.js";
-import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
-import type { Callable, Route, StepCatalog } from "#shared/step-catalog.js";
+import type { Callable as CoreCallable, Route, StepCatalog } from "#shared/step-catalog.js";
 import type { CallResolver, HarnessSession, HarnessToolMap, ToolCallLike } from "#harness/types.js";
 import { CALL_TOOL_NAME, SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { withToolStub } from "#tool-stubs/execute.js";
 import { guardSchema, refineJsonSchema } from "#tools/schema-combinators.js";
@@ -32,8 +32,11 @@ import { connectionEntry, connectionSignInEntry } from "./connection-entry.js";
 import { programOutputNote } from "./signatures.js";
 import { createSkillLoader } from "./skills.js";
 
+export interface Callable extends CoreCallable {
+  readonly channels: readonly ResolvedChannelDefinition[];
+}
+
 export type {
-  Callable,
   Route,
   RouteIssue,
   RouteMiss,
@@ -47,6 +50,7 @@ const ENDS_TURN_TOOL_NOTE =
 export interface CatalogInput {
   readonly table: ToolTable;
   readonly ctx: ContextReader;
+  readonly defer?: boolean;
   readonly endsTurn: boolean;
   readonly session: Pick<HarnessSession, "rootSessionId">;
 }
@@ -54,7 +58,8 @@ export interface CatalogInput {
 export function callableOf(input: CatalogInput): Callable {
   const { connections, skills } = input.table;
   const bundle = compiledBundleOf(input.ctx);
-  const agentApproval = bundle === undefined ? undefined : resolveAgentApproval(bundle);
+  const agentApproval =
+    bundle !== undefined ? resolveAgentApproval(bundle) : input.table.agentApproval;
   const wrapIfStubbed = (definition: HarnessToolDefinition): HarnessToolDefinition =>
     input.ctx.get(ToolStubsKey) === undefined ? definition : withToolStub(definition);
   const rawEntries = new Map(
@@ -86,7 +91,10 @@ export function callableOf(input: CatalogInput): Callable {
     agentApproval,
     channels: bundle?.resolvedAgent.channels ?? [],
     connections,
-    deferred: new Map([...entries].filter(([, definition]) => definition.deferred === true)),
+    deferred:
+      input.defer === false
+        ? new Map()
+        : new Map([...entries].filter(([, definition]) => definition.deferred === true)),
     describe: (definition) =>
       describeEntry(definition, input.endsTurn, hasProgramTool ? callable : undefined),
     entries,
@@ -105,8 +113,8 @@ export function callableOf(input: CatalogInput): Callable {
   return callable;
 }
 
-export function buildStepCatalog(input: CatalogInput): StepCatalog {
-  const callable = callableOf(input);
+export function buildStepCatalog(input: CatalogInput, existing?: Callable): StepCatalog {
+  const callable = existing ?? callableOf(input);
   const skillLoader = createSkillLoader(callable.skills);
   const get = (name: string) => (name === SKILL_ENTRY_NAME ? skillLoader : callable.get(name));
   const routes = new Map(
@@ -118,7 +126,6 @@ export function buildStepCatalog(input: CatalogInput): StepCatalog {
   const catalog: StepCatalog = {
     advertised,
     callable,
-    channels: callable.channels,
     connections: callable.connections,
     deferred: callable.deferred,
     describe: callable.describe,
@@ -152,7 +159,7 @@ export function buildStepCatalog(input: CatalogInput): StepCatalog {
         advertised.set(name, routeTool(entry.definition, entry.route, catalog));
     } else {
       const definition = callable.entries.get(name);
-      if (definition !== undefined && definition.deferred !== true)
+      if (definition !== undefined && !callable.deferred.has(name))
         advertised.set(name, definition);
     }
   }
@@ -189,7 +196,7 @@ export function narrowStepCatalog(
       }),
     });
   }
-  const callable: Callable = {
+  const callable: CoreCallable = {
     ...catalog.callable,
     deferred,
     entries,
@@ -301,11 +308,7 @@ function isVisible(
   definition: HarnessToolDefinition,
   session: Pick<HarnessSession, "rootSessionId">,
 ): boolean {
-  const rootOnly =
-    definition.rootOnly === true ||
-    definition.availableInSubagents === false ||
-    definition.behavior?.availability.includes("root-session") === true;
-  return !rootOnly || session.rootSessionId === undefined;
+  return session.rootSessionId === undefined || !isRootOnlyTool(definition);
 }
 
 function connectionEntryNamed(

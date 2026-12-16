@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { emptySessionView } from "#protocol/session-projection/public-view.js";
 import { defaultEvents } from "#channels/slack/defaults.js";
+import { captureLogRecords } from "#testing/log-records.js";
 import type { SlackChannelState, SlackEventContext } from "#channels/slack/types.js";
 import {
   clearStatus,
@@ -243,5 +244,155 @@ describe("Slack thread status coalescing", () => {
     gates[0]!.resolve();
     await statusWritesSettled(channel);
     expect(channel.state.threadStatus?.text).toBe("Recovered");
+  });
+});
+
+describe("Slack ordinary-thread Agent Session lifecycle", () => {
+  function createThreadSessionHarness(
+    sessionResponse: (body: Record<string, unknown>) => Record<string, unknown> = () => ({
+      ok: true,
+    }),
+  ) {
+    const events: Array<{ readonly api: string; readonly value: unknown }> = [];
+    const state = {
+      channelId: "C01",
+      teamId: "T01",
+      threadTs: "1700000000.000001",
+    } as SlackChannelState;
+    const request = vi.fn(async (operation: string, body: unknown) => {
+      const record = body as Record<string, unknown>;
+      events.push({ api: operation, value: record.status });
+      return sessionResponse(record);
+    });
+    const startTyping = vi.fn(async (status?: string) => {
+      events.push({ api: "assistant.threads.setStatus", value: status ?? "" });
+    });
+    const channel: SlackEventContext = {
+      slack: {
+        channelId: "C01",
+        codeChannel: false,
+        request,
+        teamId: "T01",
+        threadTs: "1700000000.000001",
+      } as never,
+      state,
+      thread: { post: vi.fn(async () => ({ id: "1.2", raw: { ok: true } })), startTyping } as never,
+    };
+    const waitUntilTasks: Promise<unknown>[] = [];
+    const ctx: ChannelEventContext<SlackEventContext> = {
+      channel,
+      view: emptySessionView(),
+      waitUntil: (task: Promise<unknown>) => void waitUntilTasks.push(task),
+    } as never;
+    const sessionStatuses = () =>
+      events
+        .filter((entry) => entry.api === "agents.sessions.setStatus")
+        .map((entry) => entry.value);
+    return { channel, ctx, events, sessionStatuses, startTyping, waitUntilTasks };
+  }
+
+  it("transitions processing once, suspends after clearing typing, resumes on call.started, and clears on every settle outcome", async () => {
+    const { channel, ctx, events, sessionStatuses, waitUntilTasks } = createThreadSessionHarness();
+
+    await showStatus(channel, "Thinking...");
+    showStatusBehindTurn(ctx, () => ({ text: "Running bash..." }));
+    showStatusBehindTurn(ctx, () => ({ text: "Writing a reply..." }));
+    await statusWritesSettled(channel);
+    await Promise.all(waitUntilTasks);
+    expect(sessionStatuses()).toEqual(["processing"]);
+
+    await hideStatus(channel);
+    expect(events.slice(-2)).toEqual([
+      { api: "assistant.threads.setStatus", value: "" },
+      { api: "agents.sessions.setStatus", value: "suspended" },
+    ]);
+
+    defaultEvents["call.started"]!(
+      {
+        data: { callId: "c1" },
+        scope: { runId: "r1", turnId: "t1" },
+        type: "call.started",
+      } as never,
+      ctx,
+    );
+    await statusWritesSettled(channel);
+    await Promise.all(waitUntilTasks);
+    expect(sessionStatuses()).toEqual(["processing", "suspended", "processing"]);
+
+    for (const outcome of ["completed", "cancelled", "failed"] as const) {
+      const turn = createThreadSessionHarness();
+      await showStatus(turn.channel, "Thinking...");
+      await defaultEvents["turn.settled"]!(
+        {
+          data: {
+            ...(outcome === "failed" && {
+              error: { code: "model_error", message: "boom", retryable: false },
+            }),
+            outcome,
+            turnId: "t1",
+          },
+          type: "turn.settled",
+        } as never,
+        turn.ctx,
+      );
+      expect(turn.sessionStatuses()).toEqual(["processing", "active"]);
+    }
+  });
+
+  it.each(["not_authorized", "feature_disabled"] as const)(
+    "stops retrying agents.sessions.setStatus silently on %s and resumes on the next turn",
+    async (error) => {
+      let agentEnabled = false;
+      const { records } = captureLogRecords();
+      const { channel, sessionStatuses, startTyping } = createThreadSessionHarness(() =>
+        agentEnabled ? { ok: true } : { error, ok: false },
+      );
+
+      await showStatus(channel, "Thinking...");
+      await showStatus(channel, "Running bash...");
+      await hideStatus(channel);
+      await clearStatus(channel);
+      expect(sessionStatuses()).toEqual(["processing"]);
+      expect(records.filter((entry) => entry.level === "warn" || entry.level === "error")).toEqual(
+        [],
+      );
+      expect(startTyping.mock.calls.map(([text]) => text ?? "")).toEqual([
+        "Thinking...",
+        "Running bash...",
+        "",
+        "",
+      ]);
+
+      agentEnabled = true;
+      await showStatus(channel, "Next turn...");
+      await clearStatus(channel);
+      expect(sessionStatuses()).toEqual(["processing", "processing", "active"]);
+    },
+  );
+
+  it("backs off on transient failures, preserves active cleanup after a failed suspend, and skips quiet turns", async () => {
+    const { records } = captureLogRecords();
+    const rateLimited = createThreadSessionHarness(() => ({ error: "ratelimited", ok: false }));
+    await showStatus(rateLimited.channel, "Thinking...");
+    await showStatus(rateLimited.channel, "Running bash...");
+    await clearStatus(rateLimited.channel);
+    expect(rateLimited.sessionStatuses()).toEqual(["processing"]);
+    expect(records.filter((entry) => entry.level === "warn")).toHaveLength(1);
+
+    let failSuspend = false;
+    const transientSuspend = createThreadSessionHarness(() =>
+      failSuspend ? ((failSuspend = false), { error: "ratelimited", ok: false }) : { ok: true },
+    );
+    await showStatus(transientSuspend.channel, "Thinking...");
+    failSuspend = true;
+    await hideStatus(transientSuspend.channel);
+    await clearStatus(transientSuspend.channel);
+    expect(transientSuspend.sessionStatuses()).toEqual(["processing", "suspended", "active"]);
+
+    const quiet = createThreadSessionHarness();
+    quiet.channel.state.quietStatus = true;
+    await showStatus(quiet.channel, "Thinking...");
+    await clearStatus(quiet.channel);
+    expect(quiet.sessionStatuses()).toEqual([]);
   });
 });

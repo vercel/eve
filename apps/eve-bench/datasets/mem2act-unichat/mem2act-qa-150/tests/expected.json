@@ -1,0 +1,10 @@
+{
+  "tool": "GetEvents",
+  "arguments": {
+    "page": 1
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["page"]
+}

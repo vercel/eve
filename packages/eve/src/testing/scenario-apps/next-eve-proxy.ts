@@ -32,7 +32,11 @@ export default defineAgent({ model: "openai/gpt-5.4" });
       "agent/instructions.md": "You are a test agent.\n",
       "next.config.mjs": `import { withEve } from "eve/next";
 
-export default withEve({});
+export default withEve({
+  experimental: {
+    turbopackDetectGlobalVirtualStore: true,
+  },
+});
 `,
       "pnpm-workspace.yaml": "minimumReleaseAge: 0\n",
       "src/app/layout.js": `export default function RootLayout({ children }) {

@@ -7,7 +7,7 @@
     "emitDeclarationOnly": true,
     "stripInternal": true
   },
-  "include": ["src/**/*.ts", "bin/**/*.ts"],
+  "include": ["raw-assets.d.ts", "src/**/*.ts", "bin/**/*.ts"],
   "exclude": [
     "src/**/*.test.ts",
     "src/**/*.integration.test.ts",

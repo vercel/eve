@@ -24,6 +24,11 @@ export function isStreamDisconnectError(error: unknown): boolean {
   );
 }
 
+export function cancelUnlockedStream(body: ReadableStream<Uint8Array> | null | undefined): void {
+  if (!body || body.locked) return;
+  void body.cancel().catch(() => {});
+}
+
 export async function* readNdjsonStream(
   body: ReadableStream<Uint8Array>,
   options: {
@@ -35,10 +40,14 @@ export async function* readNdjsonStream(
   const decoder = new TextDecoder();
   let buffer = "";
   let reachedEof = false;
-  const abort = () => {
+  let cancelled = false;
+  let released = false;
+  const cancelReader = () => {
+    if (cancelled || released || reachedEof) return;
+    cancelled = true;
     void reader.cancel().catch(() => {});
   };
-  options.signal?.addEventListener("abort", abort, { once: true });
+  options.signal?.addEventListener("abort", cancelReader, { once: true });
 
   try {
     while (true) {
@@ -58,6 +67,7 @@ export async function* readNdjsonStream(
 
       let newlineIndex = buffer.indexOf("\n");
       while (newlineIndex !== -1) {
+        throwIfAborted(options.signal);
         const line = buffer.slice(0, newlineIndex).trim();
         buffer = buffer.slice(newlineIndex + 1);
         if (line.length > 0) yield parseRecord(line);
@@ -65,14 +75,17 @@ export async function* readNdjsonStream(
       }
     }
 
+    throwIfAborted(options.signal);
     const trailing = buffer.trim();
     if (trailing.length > 0) yield parseRecord(trailing);
   } finally {
-    options.signal?.removeEventListener("abort", abort);
-    if (!reachedEof) {
-      void reader.cancel().catch(() => {});
+    options.signal?.removeEventListener("abort", cancelReader);
+    try {
+      if (!reachedEof) cancelReader();
+    } finally {
+      released = true;
+      reader.releaseLock();
     }
-    reader.releaseLock();
   }
 }
 

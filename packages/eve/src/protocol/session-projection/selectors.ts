@@ -187,3 +187,149 @@ function sameSubject(a: InteractionSubject, b: InteractionSubject): boolean {
   const [bKey, bValue] = Object.entries(b)[0] ?? [];
   return aKey === bKey && aValue === bValue;
 }
+
+export type Waiting =
+  | { readonly on: "session" }
+  | { readonly on: "interaction"; readonly interactions: readonly InteractionRow[] }
+  | { readonly on: "work"; readonly calls: readonly CallRow[]; readonly tasks: readonly TaskRow[] };
+
+export function waiting(view: SessionView, turnId: string): Waiting | undefined {
+  if (view.session.status === "ended") return undefined;
+  const row = view.turns[turnId];
+  if (row === undefined || row.status === "settled") return undefined;
+  const open = openWork(view, { turnId });
+  if (open.runs.length > 0 || open.changes.length > 0) return { on: "session" };
+  const signingIn = new Set(
+    openInteractions(view).flatMap((entry) =>
+      "responseId" in entry.subject ? [entry.subject.responseId] : [],
+    ),
+  );
+  const responseTurn = (response: ResponseRow): string | undefined => {
+    const owned = ownerOf(view, { family: "response", id: response.responseId }, "turn");
+    if (owned !== undefined) return owned;
+    const deliveryTurn = view.deliveries[response.deliveryId]?.turnId;
+    if (deliveryTurn !== undefined) return deliveryTurn;
+    const asked = view.interactions[response.interactionId];
+    return asked === undefined ? undefined : subjectTurn(view, asked);
+  };
+  if (
+    Object.values(view.responses).some(
+      (response) =>
+        response.status === "submitted" &&
+        view.interactions[response.interactionId]?.status === "open" &&
+        !signingIn.has(response.responseId) &&
+        responseTurn(response) === turnId,
+    )
+  )
+    return { on: "session" };
+  const decided = Math.max(
+    -1,
+    ...Object.values(view.runs)
+      .filter((run) => runTurn(view, run.runId) === turnId)
+      .map((run) => run.introducedAt),
+    ...Object.values(view.interactions)
+      .filter(
+        (entry) =>
+          interactionOwner(view, entry).turnId === turnId || subjectTurn(view, entry) === turnId,
+      )
+      .map((entry) => entry.introducedAt),
+    ...Object.values(view.responses)
+      .filter(
+        (response) =>
+          response.status !== "submitted" &&
+          view.deliveries[response.deliveryId]?.turnId === turnId,
+      )
+      .map((response) => response.introducedAt),
+  );
+  const unread = Object.values(view.deliveries).some(
+    (delivery) =>
+      delivery.status === "consumed" &&
+      delivery.turnId === turnId &&
+      (delivery.consumedAt ?? -1) > decided,
+  );
+  if (unread) return { on: "session" };
+  const interactions = Object.values(view.interactions);
+  const about = (outcome: (entry: InteractionRow) => boolean) =>
+    new Set(
+      interactions.flatMap((entry) =>
+        !outcome(entry)
+          ? []
+          : [
+              ...("callId" in entry.subject ? [entry.subject.callId] : []),
+              ...(entry.origin?.call === undefined ? [] : [entry.origin.call.callId]),
+            ],
+      ),
+    );
+  const asked = about((entry) => entry.status === "open");
+  for (const callId of asked) {
+    let owner = view.calls[callId]?.owner;
+    while (owner !== undefined && "callId" in owner && !asked.has(owner.callId)) {
+      asked.add(owner.callId);
+      owner = view.calls[owner.callId]?.owner;
+    }
+  }
+  const approved = about((entry) => entry.status === "settled" && entry.outcome === "accepted");
+  const turnCalls = Object.values(view.calls).filter(
+    (entry) => entry.status !== "settled" && callTurn(view, entry) === turnId,
+  );
+  const calls = turnCalls.filter((entry) => entry.status === "running");
+  const answered = answeredInteractionIds(view);
+  const signInHolds = interactions.some(
+    (entry) =>
+      entry.status === "open" &&
+      entry.request.kind === "sign-in" &&
+      "turnId" in entry.subject &&
+      entry.subject.turnId === turnId &&
+      !answered.has(entry.interactionId),
+  );
+  if (
+    !signInHolds &&
+    calls.some(
+      (entry) =>
+        entry.taskId === undefined &&
+        entry.capability.name !== "eve__task_wait" &&
+        !asked.has(entry.callId),
+    )
+  )
+    return { on: "session" };
+  const pending = turnCalls.filter(
+    (entry) => entry.status === "requested" && !asked.has(entry.callId),
+  );
+  if (pending.some((entry) => approved.has(entry.callId))) return { on: "session" };
+  if (
+    pending.some(
+      (entry) =>
+        entry.capability.kind === "control" && entry.capability.name === "eve__task_cancel",
+    )
+  )
+    return { on: "session" };
+  if (pending.length > 0 && calls.length === 0) return { on: "session" };
+  const interactionsWaiting = openInteractions(view).filter(
+    (entry) =>
+      !answered.has(entry.interactionId) &&
+      !heardBack(view, entry) &&
+      !("callId" in entry.subject && view.calls[entry.subject.callId]?.status === "settled") &&
+      (interactionOwner(view, entry).turnId === turnId || subjectTurn(view, entry) === turnId),
+  );
+  if (interactionsWaiting.length > 0)
+    return { interactions: interactionsWaiting, on: "interaction" };
+  if (calls.length > 0) {
+    const taskIds = new Set(calls.flatMap((call) => call.taskId ?? []));
+    if (calls.some((call) => call.capability.name === "eve__task_wait")) {
+      for (const task of Object.values(view.tasks)) {
+        if (task.status === "running") taskIds.add(task.taskId);
+      }
+    }
+    return {
+      on: "work",
+      calls,
+      tasks: [...taskIds].flatMap((id) => view.tasks[id] ?? []),
+    };
+  }
+  return { on: "session" };
+}
+
+function heardBack(view: SessionView, row: InteractionRow): boolean {
+  const shown = row.request.signIn?.waitsOn;
+  return shown !== undefined && view.interactions[shown]?.status === "settled";
+}

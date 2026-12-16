@@ -62,6 +62,8 @@ A dynamic user instruction joins the conversation history only when its content 
 - Existing history is not removed.
 - Change tracking survives deployments. A compaction or clear that removes the instruction from the history adds it again.
 
+For a snapshot that applies to one turn, such as the current task status, pass [`clientContext`](./guides/client/messages#send-a-full-turn-payload). On the server, return it from the [eve channel's `onMessage`](./channels/eve#turn-context). Every model call in the turn sees the same snapshot as user context. It doesn't enter session history.
+
 See [Dynamic capabilities](./guides/dynamic-capabilities) for examples and failure behavior.
 
 A session that replaced a [stranded session](./concepts/execution-model-and-durability#what-a-replacement-session-receives) can receive the earlier conversation when the stranded session's run data is retained. In a user-role instruction, read the earlier session's stream with `sessions.attach()` and `transcriptOf()`, memoized by that session's ID.

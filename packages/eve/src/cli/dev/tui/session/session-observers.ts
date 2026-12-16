@@ -28,9 +28,13 @@ export class SessionObservers {
   }
 
   reset(): void {
+    this.#pendingRegistrySetups.length = 0;
+    this.#activeRegistrySetup = undefined;
     this.#handledHandoffs.clear();
-    this.#callNames.clear();
+    this.#reportedError = undefined;
     this.#recordedFailures = 0;
+    this.#recordedAgentToolFailures.clear();
+    this.#callNames.clear();
   }
 
   get hasPendingRegistrySetups(): boolean {
