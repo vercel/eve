@@ -17,10 +17,13 @@ async function liveThread(t: TestContext, options: { typingStatus?: number } = {
   const { as } = await startBoard();
   const sent: { lease?: number; status?: string }[] = [];
   const inner = globalThis.fetch;
+  let gate: Promise<void> | undefined;
   globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     if (request.url.includes("typing")) {
-      sent.push(await request.clone().json());
+      const body = await request.clone().json();
+      if (gate !== undefined) await gate;
+      sent.push(body);
       if (options.typingStatus !== undefined) {
         return new Response(JSON.stringify({ error: { code: "boom" } }), {
           headers: { "content-type": "application/json" },
@@ -38,6 +41,7 @@ async function liveThread(t: TestContext, options: { typingStatus?: number } = {
   });
   let now = 1_000_000;
   t.mock.method(Date, "now", () => now);
+  t.after(async () => await liveTyping.clear(channel));
   const part = (partId: string, kind: string | undefined, delta: string) => ({
     delta,
     partId,
@@ -56,7 +60,15 @@ async function liveThread(t: TestContext, options: { typingStatus?: number } = {
         ...(label !== undefined && { label }),
       }),
     hold: (callId: string) => liveTyping.callStarted(channel, callId),
-    release: (callId: string) => liveTyping.callSettled(channel.state, callId),
+    release: (callId: string) => liveTyping.callSettled(channel, callId),
+    pause: () => {
+      let open!: () => void;
+      gate = new Promise<void>((resolve) => void (open = resolve));
+      return () => {
+        gate = undefined;
+        open();
+      };
+    },
     refresh: () => liveTyping.refresh(channel),
     requested,
     sent,
@@ -76,8 +88,23 @@ async function liveThread(t: TestContext, options: { typingStatus?: number } = {
         state: JSON.parse(JSON.stringify(state)) as BoardChannelState,
       });
       return {
-        release: (callId: string) => liveTyping.callSettled(slice.state, callId),
+        release: (callId: string) => liveTyping.callSettled(slice, callId),
         settled: () => liveTyping.clear(slice),
+        tool: (label: string) => liveTyping.show(slice, { text: label }),
+      };
+    },
+    other: () => {
+      const slice = compiledChannel(createBoardChannel(settings)).adapter.createAdapterContext({
+        session: { id: "s-2" },
+        state: JSON.parse(JSON.stringify(state)) as BoardChannelState,
+      });
+      t.after(async () => await liveTyping.clear(slice));
+      return {
+        hold: (callId: string) => liveTyping.callStarted(slice, callId),
+        release: (callId: string) => liveTyping.callSettled(slice, callId),
+        settled: () => liveTyping.clear(slice),
+        started: () => liveTyping.turnStarted(slice, false),
+        tool: (label: string) => liveTyping.show(slice, { text: label }),
       };
     },
   };
@@ -312,4 +339,78 @@ test("a renewal timer stops by itself after ten minutes", async (t) => {
   await tick(30_000);
 
   assert.equal(thread.sent.length, atCap, "no renewal past the ten minute cap");
+});
+
+test("a renewal after another slice showed new progress keeps the newest label", async (t) => {
+  const thread = await liveThread(t);
+  const tick = intervals(t);
+  await thread.started();
+  await thread.tool({ label: "Reading the cache" });
+  thread.hold("c-1");
+  const next = thread.resumed();
+
+  thread.advance(5_000);
+  await next.tool("Writing the report");
+  thread.advance(25_000);
+  await tick(30_000);
+
+  assert.deepEqual(thread.sent.at(-1), { lease: 60, status: "Writing the report" });
+});
+
+test("two sessions on one thread keep their own labels and timers", async (t) => {
+  const thread = await liveThread(t);
+  const tick = intervals(t);
+  await thread.started();
+  await thread.tool({ label: "Reading the cache" });
+  thread.hold("c-1");
+  const other = thread.other();
+  await other.started();
+  await other.tool("Checking the logs");
+  other.hold("c-9");
+
+  thread.advance(30_000);
+  await tick(30_000);
+  const renewed = thread.sent.slice(-2).map((body) => body.status).sort();
+  assert.deepEqual(renewed, ["Checking the logs", "Reading the cache"]);
+
+  other.release("c-9");
+  const before = thread.sent.length;
+  thread.advance(30_000);
+  await tick(30_000);
+  assert.deepEqual(thread.sent.slice(before), [{ lease: 60, status: "Reading the cache" }]);
+});
+
+test("a renewal that is still in flight when the turn settles is delivered before the clear", async (t) => {
+  const thread = await liveThread(t);
+  const tick = intervals(t);
+  await thread.started();
+  await thread.tool({ label: "Reading the cache" });
+  thread.hold("c-1");
+  const resume = thread.pause();
+
+  thread.advance(30_000);
+  await tick(30_000);
+  const cleared = thread.settled();
+  thread.release("c-1");
+  resume();
+  await cleared;
+
+  assert.deepEqual(thread.sent.at(-1), { lease: 1 });
+});
+
+test("a call that settles after the turn cleared sends nothing", async (t) => {
+  const thread = await liveThread(t);
+  const tick = intervals(t);
+  await thread.started();
+  thread.hold("c-1");
+  await thread.settled();
+  const afterClear = thread.sent.length;
+
+  thread.release("c-1");
+  await thread.refresh();
+  thread.advance(30_000);
+  await tick(30_000);
+
+  assert.equal(thread.sent.length, afterClear);
+  assert.deepEqual(thread.sent.at(-1), { lease: 1 });
 });

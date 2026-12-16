@@ -145,6 +145,7 @@ export interface BoardThreadHandle {
 
 export interface BoardChannelContext {
   readonly board: BoardThreadHandle;
+  readonly session: { readonly id: string };
   state: BoardChannelState;
 }
 
@@ -304,8 +305,9 @@ export function createBoardChannel(
     turnPolicy: options.turnPolicy,
     state: { channel: null, task: null, threadId: null },
 
-    context(state) {
+    context(state, channel) {
       return {
+        session: channel.session,
         board: threadHandle(
           async () =>
             boardClients(await selectBoardAsync(settings(), undefined, state.board)).model,
@@ -436,7 +438,7 @@ export function createBoardChannel(
         }
       },
       async "call.settled"(event, ctx) {
-        liveTyping.callSettled(ctx.channel.state, event.data.callId);
+        liveTyping.callSettled(ctx.channel, event.data.callId);
         await liveTyping.refresh(ctx.channel);
         endRenewal(ctx.channel.state, event.data.callId);
         if (ctx.channel.state.task == null) return;
@@ -465,43 +467,77 @@ const TYPING_RENEWAL_MAX_MS = 10 * 60_000;
 const WAKE_TYPING_LEASE_SECONDS = 8;
 const TYPING_STATUS_MAX_LENGTH = 50;
 
-interface LiveTyping {
+interface TypingSession {
   readonly live: LiveTurnStatus;
+  readonly calls: Set<string>;
   text: string | undefined;
   sentAtMs: number | null;
-}
-
-interface TypingRenewal {
-  readonly timer: ReturnType<typeof setInterval>;
-  readonly calls: Set<string>;
-  readonly startedAtMs: number;
+  touchedAtMs: number;
   channel: BoardChannelContext;
+  timer: ReturnType<typeof setInterval> | undefined;
+  timerStartedAtMs: number;
+  tail: Promise<void>;
+  closed: boolean;
 }
 
-const typingRenewals = new Map<string, TypingRenewal>();
+const typingSessions = new Map<string, TypingSession>();
 
-function renewalKey(state: BoardChannelState): string {
-  return JSON.stringify([state.board ?? null, state.channel, state.threadId]);
-}
-
-const typingByState = new WeakMap<BoardChannelState, LiveTyping>();
-
-function liveTypingOf(state: BoardChannelState): LiveTyping {
-  let typing = typingByState.get(state);
+function typingSessionOf(channel: BoardChannelContext): TypingSession {
+  const now = Date.now();
+  let typing = typingSessions.get(channel.session.id);
   if (typing === undefined) {
+    for (const [id, old] of typingSessions) {
+      if (now - old.touchedAtMs < TYPING_RENEWAL_MAX_MS * 2) continue;
+      closeTypingSession(old);
+      typingSessions.delete(id);
+    }
     typing = {
+      calls: new Set(),
+      channel,
+      closed: false,
       live: new LiveTurnStatus({ maxLength: TYPING_STATUS_MAX_LENGTH, now: () => Date.now() }),
       sentAtMs: null,
+      tail: Promise.resolve(),
       text: undefined,
+      timer: undefined,
+      timerStartedAtMs: now,
+      touchedAtMs: now,
     };
-    typingByState.set(state, typing);
+    typingSessions.set(channel.session.id, typing);
   }
+  typing.channel = channel;
+  typing.touchedAtMs = now;
   return typing;
+}
+
+function stopRenewal(typing: TypingSession): void {
+  if (typing.timer !== undefined) clearInterval(typing.timer);
+  typing.timer = undefined;
+  typing.calls.clear();
+}
+
+function closeTypingSession(typing: TypingSession): void {
+  stopRenewal(typing);
+  typing.closed = true;
+}
+
+function writeTyping(
+  typing: TypingSession,
+  status: string | undefined,
+  lease: number,
+  isClear = false,
+): Promise<void> {
+  const next = typing.tail.then(() =>
+    typing.closed && !isClear ? undefined : sendTyping(typing.channel, status, lease),
+  );
+  typing.tail = next;
+  return next;
 }
 
 export const liveTyping = {
   async turnStarted(channel: BoardChannelContext, replyTurn: boolean): Promise<void> {
-    const typing = liveTypingOf(channel.state);
+    const typing = typingSessionOf(channel);
+    stopRenewal(typing);
     typing.live.reset();
     typing.text = undefined;
     typing.sentAtMs = null;
@@ -513,7 +549,7 @@ export const liveTyping = {
     data: { readonly partId: string; readonly kind?: string; readonly delta: string },
     runId: string | undefined,
   ): Promise<void> {
-    const typing = liveTypingOf(channel.state);
+    const typing = typingSessionOf(channel);
     const live = typing.live.delta(data, runId, { alreadyShown: (piece) => piece === typing.text });
     if (live?.status === undefined) return await liveTyping.refresh(channel);
     await liveTyping.show(channel, { text: live.status });
@@ -523,7 +559,7 @@ export const liveTyping = {
     channel: BoardChannelContext,
     data: { readonly kind: string; readonly runId?: string; readonly value?: unknown },
   ): Promise<void> {
-    const typing = liveTypingOf(channel.state);
+    const typing = typingSessionOf(channel);
     const status =
       data.kind === "reasoning"
         ? typing.live.reasoningCompleted(data.runId, data.value, {
@@ -538,22 +574,24 @@ export const liveTyping = {
     channel: BoardChannelContext,
     update: { readonly text: string | undefined },
   ): Promise<void> {
-    const typing = liveTypingOf(channel.state);
+    const typing = typingSessionOf(channel);
     const now = Date.now();
     if (update.text === typing.text && typing.sentAtMs !== null && !typingLapsing(typing, now)) {
       return;
     }
     typing.text = update.text;
     typing.sentAtMs = now;
-    await sendTyping(channel, typing.text, TYPING_LEASE_SECONDS);
+    await writeTyping(typing, typing.text, TYPING_LEASE_SECONDS);
   },
 
   async refresh(channel: BoardChannelContext): Promise<void> {
-    const typing = liveTypingOf(channel.state);
+    const typing = typingSessions.get(channel.session.id);
+    if (typing === undefined) return;
+    typing.channel = channel;
     const now = Date.now();
     if (!typingLapsing(typing, now)) return;
     typing.sentAtMs = now;
-    await sendTyping(channel, typing.text, TYPING_LEASE_SECONDS);
+    await writeTyping(typing, typing.text, TYPING_LEASE_SECONDS);
   },
 
   async progress(
@@ -567,59 +605,43 @@ export const liveTyping = {
   },
 
   callStarted(channel: BoardChannelContext, callId: string): void {
-    const key = renewalKey(channel.state);
-    const held = typingRenewals.get(key);
-    if (held !== undefined) {
-      held.channel = channel;
-      held.calls.add(callId);
-      return;
-    }
-    const timer = setInterval(() => void renewTyping(key), TYPING_REFRESH_MS);
-    timer.unref?.();
-    typingRenewals.set(key, {
-      calls: new Set([callId]),
-      channel,
-      startedAtMs: Date.now(),
-      timer,
-    });
+    const typing = typingSessionOf(channel);
+    typing.calls.add(callId);
+    if (typing.timer !== undefined) return;
+    typing.timerStartedAtMs = Date.now();
+    typing.timer = setInterval(() => void renewTyping(typing), TYPING_REFRESH_MS);
+    typing.timer.unref?.();
   },
 
-  callSettled(state: BoardChannelState, callId: string): void {
-    const key = renewalKey(state);
-    const held = typingRenewals.get(key);
-    if (held === undefined) return;
-    held.calls.delete(callId);
-    if (held.calls.size === 0) stopRenewal(key);
+  callSettled(channel: BoardChannelContext, callId: string): void {
+    const typing = typingSessions.get(channel.session.id);
+    if (typing === undefined) return;
+    typing.calls.delete(callId);
+    if (typing.calls.size === 0) stopRenewal(typing);
   },
 
   async clear(channel: BoardChannelContext): Promise<void> {
-    const typing = liveTypingOf(channel.state);
-    stopRenewal(renewalKey(channel.state));
+    const typing = typingSessions.get(channel.session.id);
+    if (typing === undefined) return await sendTyping(channel, undefined, TYPING_CLEAR_LEASE_SECONDS);
+    typingSessions.delete(channel.session.id);
+    closeTypingSession(typing);
     typing.live.reset();
     typing.text = undefined;
     typing.sentAtMs = null;
-    await sendTyping(channel, undefined, TYPING_CLEAR_LEASE_SECONDS);
+    typing.channel = channel;
+    await writeTyping(typing, undefined, TYPING_CLEAR_LEASE_SECONDS, true);
   },
 };
 
-function stopRenewal(key: string): void {
-  const held = typingRenewals.get(key);
-  if (held === undefined) return;
-  clearInterval(held.timer);
-  typingRenewals.delete(key);
-}
-
-async function renewTyping(key: string): Promise<void> {
-  const held = typingRenewals.get(key);
-  if (held === undefined) return;
+async function renewTyping(typing: TypingSession): Promise<void> {
+  if (typing.closed) return;
   const now = Date.now();
-  if (now - held.startedAtMs >= TYPING_RENEWAL_MAX_MS) return stopRenewal(key);
-  const typing = liveTypingOf(held.channel.state);
+  if (now - typing.timerStartedAtMs >= TYPING_RENEWAL_MAX_MS) return stopRenewal(typing);
   typing.sentAtMs = now;
-  await sendTyping(held.channel, typing.text, TYPING_LEASE_SECONDS);
+  await writeTyping(typing, typing.text, TYPING_LEASE_SECONDS);
 }
 
-function typingLapsing(typing: LiveTyping, now: number): boolean {
+function typingLapsing(typing: TypingSession, now: number): boolean {
   return typing.sentAtMs !== null && now - typing.sentAtMs >= TYPING_REFRESH_MS;
 }
 
