@@ -150,6 +150,14 @@ test("a tenant wake route gives each (team, board) its own handle and refuses un
   assert.equal(refused.status, 404);
 });
 
+test("a tenant-mode channel serves only the tenant route, so no wake skips the session grants", async () => {
+  const channel = compiledChannel(createBoardChannel(() => ({ multiTenant: {}, profile: "svc" })));
+  assert.deepEqual(
+    channel.routes.map((route) => `${route.method} ${route.path}`),
+    [`POST ${TENANT_ROUTE}`],
+  );
+});
+
 test("the tenant route exists only when multiTenant is set", async () => {
   const channel = compiledChannel(createBoardChannel(() => ({ profile: "svc" })));
   assert.equal(
@@ -956,6 +964,39 @@ test("the default watch path acts with the session's grants read fresh at each w
   const granted = recorder();
   await wakeOnce(route, { board: "brd_a1", team: "team_x" }, granted.from, granted.deliveries);
   assert.equal(granted.deliveries.length, 1);
+});
+
+test("a session grant scoped to another team or board delivers nothing from this board", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await createWatch({
+    action: { type: "converse" },
+    client: createBoardClient({ id: "brd_a1", team: "team_x" }),
+    id: "w-work",
+    instructions: "Answer it.",
+    tail: "work/",
+    watchChannel: DEFAULT_WATCH_CHANNEL,
+  });
+  const a = teams.byId.get("brd_a1")!;
+  const scope: { current: { board: string; team: string } } = {
+    current: { board: "brd_a1", team: "team_y" },
+  };
+  const route = tenantRoute({
+    multiTenant: {
+      session: () => ({ can: { "work/": "all" }, profile: "eve", ...scope.current }),
+    },
+  });
+  const wake = async (text: string) => {
+    await a.as("alice", "/messages", { channel: "work", text });
+    const seen = recorder();
+    await wakeOnce(route, { board: "brd_a1", team: "team_x" }, seen.from, seen.deliveries);
+    return seen.deliveries.length;
+  };
+
+  assert.equal(await wake("other team"), 0);
+  scope.current = { board: "brd_b2", team: "team_x" };
+  assert.equal(await wake("other board"), 0);
+  scope.current = { board: "brd_a1", team: "team_x" };
+  assert.equal(await wake("this board"), 1);
 });
 
 test("task wakes act with the session's current grants too: a revoked session or a narrowed one claims nothing, on the claim watch and through a resolver", async () => {

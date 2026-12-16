@@ -338,16 +338,16 @@ export function createBoardChannel(
     }
     return wakeTarget(tenantBoardConfig(settings(), tenant), from, waitUntil);
   };
-  const routes = [
-    ...(settings().multiTenant === undefined
-      ? []
-      : [POST<BoardChannelState>(`${routeBase}/:team/:board/wake`, tenantWakeHandler)]),
-    POST<BoardChannelState>(`${routeBase}/wake`, handleShorthandWake),
-    POST<BoardChannelState>(`${routeBase}/:board/wake`, wakeHandler(true)),
-    ...(routeBase === DEFAULT_BOARD_ROUTE_BASE
-      ? [POST<BoardChannelState>(LEGACY_BOARD_WAKE_ROUTE, handleShorthandWake)]
-      : []),
-  ];
+  const routes =
+    settings().multiTenant === undefined
+      ? [
+          POST<BoardChannelState>(`${routeBase}/wake`, handleShorthandWake),
+          POST<BoardChannelState>(`${routeBase}/:board/wake`, wakeHandler(true)),
+          ...(routeBase === DEFAULT_BOARD_ROUTE_BASE
+            ? [POST<BoardChannelState>(LEGACY_BOARD_WAKE_ROUTE, handleShorthandWake)]
+            : []),
+        ]
+      : [POST<BoardChannelState>(`${routeBase}/:team/:board/wake`, tenantWakeHandler)];
 
   const channel = defineChannel<
     BoardChannelState,
@@ -799,7 +799,14 @@ export async function drainMatches(
       profile: resolved.profile,
       team: target.tenant.team,
     });
-    if (granted == null || granted.profile !== resolved.profile) return null;
+    if (
+      granted == null ||
+      granted.profile !== resolved.profile ||
+      (granted.team != null && granted.team !== target.tenant.team) ||
+      (granted.board != null && granted.board !== target.tenant.board)
+    ) {
+      return null;
+    }
     return {
       can: granted.can,
       model: boardClients({
