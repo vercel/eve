@@ -6,8 +6,8 @@ import { installDurableHost, type DurableHost } from "#execution/hosts.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
 import { parseNdjsonStream } from "#execution/ndjson-stream.js";
 import { syntheticSessionEndedLine } from "#harness/session-machine/deliveries.js";
-import { encodeLineBytes, isStoredLine } from "#protocol/session-events/envelope.js";
-import type { SessionLineStore } from "#shared/session-line-store.js";
+import { isStoredLine } from "#protocol/session-events/envelope.js";
+import type { SessionLineStore, SessionStreamTailInfo } from "#shared/session-line-store.js";
 import { isRunNotFound } from "#shared/run-errors.js";
 import { resumeSignInCallback } from "#hosts/workflow/session-inbox/owner.js";
 import { resumeSessionInbox } from "#hosts/workflow/session-inbox/resume.js";
@@ -21,22 +21,6 @@ import {
   startSubscriptionOwner,
 } from "#hosts/workflow/subscriptions/owner.js";
 import { cancelRun, getRun, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
-
-const NEWLINE_BYTE = 0x0a;
-const TERMINAL_POLL_MS = 1_000;
-
-interface TerminalSessionStream {
-  readonly physicalTail: number;
-  readonly syntheticBytes?: Uint8Array;
-}
-
-function countNewlines(bytes: Uint8Array): number {
-  let count = 0;
-  for (let i = 0; i < bytes.length; i += 1) {
-    if (bytes[i] === NEWLINE_BYTE) count += 1;
-  }
-  return count;
-}
 
 function recordEndsSession(value: unknown): boolean {
   if (isStoredLine(value)) {
@@ -84,24 +68,13 @@ async function readReadableRun(sessionId: string) {
   return run;
 }
 
-async function resolveTerminalSessionStream(
+async function failedTailOf(
   sessionId: string,
-  known?: {
-    readonly physicalTail?: number;
-    readonly run?: Awaited<ReturnType<typeof readReadableRun>>;
-  },
-): Promise<TerminalSessionStream | undefined> {
-  let run = known?.run;
-  if (run === undefined) {
-    try {
-      run = await readReadableRun(sessionId);
-    } catch (error) {
-      if (isRunNotFound(error)) return undefined;
-      throw error;
-    }
-  }
+  run: Awaited<ReturnType<typeof readReadableRun>>,
+  knownPhysicalTail?: number,
+): Promise<SessionStreamTailInfo | undefined> {
   if (run.status !== "failed") return undefined;
-  let physicalTail = known?.physicalTail;
+  let physicalTail = knownPhysicalTail;
   if (physicalTail === undefined) {
     const tailStream = getRun(sessionId).getReadable();
     try {
@@ -112,159 +85,20 @@ async function resolveTerminalSessionStream(
       await tailStream.cancel().catch(() => {});
     }
   }
+  const streamVersion = resolveSessionStreamVersion(run.attributes);
   if (physicalTail >= 0 && (await tailRecordEndsSession(sessionId, physicalTail))) {
-    return { physicalTail };
+    return { streamVersion, tailIndex: physicalTail };
   }
   const at = (run.completedAt ?? run.updatedAt)?.toISOString();
   return {
-    physicalTail,
-    syntheticBytes: encodeLineBytes(syntheticSessionEndedLine(at === undefined ? {} : { at })),
+    streamVersion,
+    syntheticSessionEnded: syntheticSessionEndedLine(at === undefined ? {} : { at }),
+    tailIndex: physicalTail + 1,
   };
 }
 
 const workflowLineStore: SessionLineStore = {
-  readable(sessionId, startIndex) {
-    const requestedStart = startIndex ?? 0;
-    const source = getRun(sessionId).getReadable({ startIndex });
-    let sourceReader: ReadableStreamDefaultReader<Uint8Array> | undefined = source.getReader();
-    let nextIndex = requestedStart >= 0 ? requestedStart : 0;
-    let pendingRead: ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> | undefined;
-    let terminalCheck: Promise<TerminalSessionStream | undefined> | undefined;
-    let terminal: TerminalSessionStream | undefined;
-    let pollTimer: ReturnType<typeof setTimeout> | undefined;
-    let wakeCancel: (() => void) | undefined;
-    let emittedSynthetic = false;
-    let cancelled = false;
-
-    const clearPoll = () => {
-      if (pollTimer !== undefined) {
-        clearTimeout(pollTimer);
-        pollTimer = undefined;
-      }
-      wakeCancel = undefined;
-    };
-
-    const releaseSource = async () => {
-      clearPoll();
-      const reader = sourceReader;
-      sourceReader = undefined;
-      pendingRead = undefined;
-      if (reader === undefined) return;
-      await reader.cancel().catch(() => {});
-      reader.releaseLock();
-    };
-
-    const finishAtEnd = async (
-      controller: ReadableStreamDefaultController<Uint8Array>,
-      resolved?: TerminalSessionStream,
-    ) => {
-      await releaseSource();
-      if (cancelled) return;
-      const finalTerminal = resolved ?? terminal ?? (await resolveTerminalSessionStream(sessionId));
-      if (cancelled) return;
-      if (
-        !emittedSynthetic &&
-        finalTerminal?.syntheticBytes !== undefined &&
-        nextIndex <= finalTerminal.physicalTail + 1
-      ) {
-        emittedSynthetic = true;
-        controller.enqueue(finalTerminal.syntheticBytes);
-        return;
-      }
-      controller.close();
-    };
-
-    const deliver = async (
-      controller: ReadableStreamDefaultController<Uint8Array>,
-      result: { readonly done: boolean; readonly value?: Uint8Array },
-      resolved?: TerminalSessionStream,
-    ) => {
-      pendingRead = undefined;
-      if (!result.done && result.value !== undefined) {
-        nextIndex += countNewlines(result.value);
-        controller.enqueue(result.value);
-        if (terminal !== undefined && nextIndex > terminal.physicalTail) await releaseSource();
-        return;
-      }
-      await finishAtEnd(controller, resolved);
-    };
-
-    return new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        if (emittedSynthetic) {
-          controller.close();
-          return;
-        }
-        if (
-          sourceReader === undefined ||
-          (terminal !== undefined && nextIndex > terminal.physicalTail)
-        ) {
-          await finishAtEnd(controller, terminal);
-          return;
-        }
-
-        const read = (pendingRead ??= sourceReader.read());
-        const fast = await Promise.race([
-          read.then((result) => ({ kind: "read" as const, result })),
-          new Promise<{ readonly kind: "idle" }>((resolve) =>
-            queueMicrotask(() => resolve({ kind: "idle" })),
-          ),
-        ]);
-        if (cancelled) return;
-        if (fast.kind === "read") {
-          await deliver(controller, fast.result);
-          return;
-        }
-
-        while (!cancelled) {
-          const check = (terminalCheck ??= resolveTerminalSessionStream(sessionId)
-            .then((resolved) => {
-              terminal = resolved;
-              return resolved;
-            })
-            .catch(() => undefined));
-          const raced = await Promise.race([
-            read.then((result) => ({ kind: "read" as const, result })),
-            check.then((resolved) => ({ kind: "terminal" as const, resolved })),
-          ]);
-          if (cancelled) return;
-          if (raced.kind === "read") {
-            await deliver(controller, raced.result, raced.result.done ? await check : undefined);
-            return;
-          }
-          if (raced.resolved !== undefined) {
-            if (nextIndex > raced.resolved.physicalTail) {
-              await finishAtEnd(controller, raced.resolved);
-              return;
-            }
-            const result = await read;
-            if (cancelled) return;
-            await deliver(controller, result, raced.resolved);
-            return;
-          }
-          terminalCheck = undefined;
-          const poll = await Promise.race([
-            read.then((result) => ({ kind: "read" as const, result })),
-            new Promise<{ readonly kind: "poll" }>((resolve) => {
-              wakeCancel = () => resolve({ kind: "poll" });
-              pollTimer = setTimeout(() => resolve({ kind: "poll" }), TERMINAL_POLL_MS);
-            }),
-          ]);
-          clearPoll();
-          if (cancelled) return;
-          if (poll.kind === "read") {
-            await deliver(controller, poll.result);
-            return;
-          }
-        }
-      },
-      async cancel() {
-        cancelled = true;
-        wakeCancel?.();
-        await releaseSource();
-      },
-    });
-  },
+  readable: (sessionId, startIndex) => getRun(sessionId).getReadable({ startIndex }),
   async tail(sessionId) {
     return (await workflowLineStore.tailInfo!(sessionId)).tailIndex;
   },
@@ -275,17 +109,26 @@ const workflowLineStore: SessionLineStore = {
         readReadableRun(sessionId),
         readable.getTailIndex(),
       ]);
-      const terminal = await resolveTerminalSessionStream(sessionId, { physicalTail, run });
-      return {
-        streamVersion: resolveSessionStreamVersion(run.attributes),
-        tailIndex: terminal?.syntheticBytes !== undefined ? physicalTail + 1 : physicalTail,
-      };
+      return (
+        (await failedTailOf(sessionId, run, physicalTail)) ?? {
+          streamVersion: resolveSessionStreamVersion(run.attributes),
+          tailIndex: physicalTail,
+        }
+      );
     } finally {
       await readable.cancel().catch(() => {});
     }
   },
+  async failedTail(sessionId) {
+    try {
+      return await failedTailOf(sessionId, await readReadableRun(sessionId));
+    } catch (error) {
+      if (isRunNotFound(error)) return undefined;
+      throw error;
+    }
+  },
   async assertReadable(sessionId) {
-    await readReadableRun(sessionId);
+    return await failedTailOf(sessionId, await readReadableRun(sessionId));
   },
   async streamVersion(sessionId) {
     return resolveSessionStreamVersion((await readReadableRun(sessionId)).attributes);

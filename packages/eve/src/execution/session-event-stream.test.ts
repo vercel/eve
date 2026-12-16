@@ -363,11 +363,7 @@ describe("sessions.attach().stream()", () => {
     expect(tailInfo.tailIndex).toBe(2);
 
     const historyLines: unknown[] = [];
-    for await (const record of readSessionRecordHistory(
-      "wrun_http_bricked",
-      0,
-      tailInfo.tailIndex,
-    )) {
+    for await (const record of readSessionRecordHistory("wrun_http_bricked", 0, tailInfo)) {
       historyLines.push(record);
     }
     expect(historyLines).toHaveLength(3);
@@ -385,78 +381,5 @@ describe("sessions.attach().stream()", () => {
     }
     expect(liveLines).toHaveLength(3);
     expect(liveLines.at(-1)).toMatchObject(expectedSynthetic);
-  });
-
-  it("wakes an idle following reader when a running session later fails without closing its stream", async () => {
-    vi.useFakeTimers();
-    try {
-      mockSessionStream(storedLines(1), { open: true });
-      let status: "running" | "failed" = "running";
-      getRunMetadataMock.mockImplementation(async () => ({ status }));
-
-      const collecting = collect(sessions.attach("wrun_live_to_fail").stream({ follow: true }));
-      await vi.advanceTimersByTimeAsync(100);
-      status = "failed";
-      await vi.advanceTimersByTimeAsync(1_100);
-
-      const events = await collecting;
-      expect(events.map((event) => event.type)).toEqual(["session.started", "session.ended"]);
-      expect(events.at(-1)).toMatchObject({
-        type: "session.ended",
-        data: { outcome: "failed", error: { code: "SESSION_STREAM_UNAVAILABLE" } },
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("finishes cleanly when the final stored chunk arrives before the terminal lookup resolves", async () => {
-    let releaseRun!: (run: { readonly status: string }) => void;
-    let firstLookup = true;
-    getRunMetadataMock.mockImplementation(() => {
-      if (firstLookup) {
-        firstLookup = false;
-        return new Promise((resolve) => {
-          releaseRun = resolve;
-        });
-      }
-      return Promise.resolve({ status: "failed" });
-    });
-
-    const lines = storedLines(1);
-    let streamCalls = 0;
-    getRunMock.mockImplementation(() => ({
-      getReadable(readOptions?: { startIndex?: number }) {
-        const startIndex = readOptions?.startIndex;
-        const call = ++streamCalls;
-        const readable = new ReadableStream<Uint8Array>({
-          start(controller) {
-            if (startIndex === undefined) return;
-            if (call === 1) {
-              setTimeout(() => {
-                controller.enqueue(encoder.encode(`${JSON.stringify(lines[0])}\n`));
-              }, 10);
-              return;
-            }
-            for (const line of lines.slice(startIndex)) {
-              controller.enqueue(encoder.encode(`${JSON.stringify(line)}\n`));
-            }
-            controller.close();
-          },
-        });
-        return Object.assign(readable, { getTailIndex: async () => lines.length - 1 });
-      },
-    }));
-
-    const collecting = collect(readSessionEventStream("wrun_slow_lookup", 0));
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    releaseRun({ status: "failed" });
-
-    const events = await collecting;
-    expect(events.map((event) => event.type)).toEqual(["session.started", "session.ended"]);
-    expect(events.at(-1)).toMatchObject({
-      type: "session.ended",
-      data: { outcome: "failed", error: { code: "SESSION_STREAM_UNAVAILABLE" } },
-    });
   });
 });

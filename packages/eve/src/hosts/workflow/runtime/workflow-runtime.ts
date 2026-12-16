@@ -52,6 +52,7 @@ import { assertStartClaims, pinRunId } from "#hosts/workflow/runtime/start-claim
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
 import { normalizeEveAttributes } from "#shared/normalize-attributes.js";
+import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
 import {
   assertSessionHistoryReadable,
   readSessionEventHistory,
@@ -297,8 +298,10 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
     ): Promise<ReadableStream<SessionStreamEvent>> {
       if (options?.follow === false)
         return readSessionEventHistory(sessionId, options.startIndex, options.signal);
-      await assertFollowableSession(sessionId);
-      return readSessionEventStream(sessionId, options?.startIndex, options?.signal);
+      const failedTail = await assertFollowableSession(sessionId);
+      if (failedTail !== undefined)
+        return readSessionEventHistory(sessionId, options?.startIndex, options?.signal, failedTail);
+      return readSessionEventStream(sessionId, options?.startIndex, options?.signal, null);
     },
 
     async getLineStream(
@@ -306,13 +309,22 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
       options?: LineStreamOptions,
     ): Promise<ReadableStream<unknown>> {
       if (options?.follow === false)
-        return readSessionRecordHistory(sessionId, options.startIndex, options.tailIndex);
+        return readSessionRecordHistory(
+          sessionId,
+          options.startIndex,
+          options.tailInfo ?? options.tailIndex,
+        );
       const records = readSessionRecords(sessionId, options?.startIndex);
+      let failedTail: SessionStreamTailInfo | undefined;
       try {
-        await assertFollowableSession(sessionId);
+        failedTail = await assertFollowableSession(sessionId);
       } catch (error) {
         await records.cancel().catch(() => {});
         throw error;
+      }
+      if (failedTail !== undefined) {
+        await records.cancel().catch(() => {});
+        return readSessionRecordHistory(sessionId, options?.startIndex, failedTail);
       }
       return records;
     },
@@ -446,12 +458,15 @@ async function settleStrandedCommand<TCommand extends SessionCommand>(
   }
 }
 
-export async function assertFollowableSession(sessionId: string): Promise<void> {
+export async function assertFollowableSession(
+  sessionId: string,
+): Promise<SessionStreamTailInfo | undefined> {
   try {
-    await Promise.all([
+    const [, failedTail] = await Promise.all([
       assertRunnableSessionInbox(sessionInboxHookToken(sessionCommandHookToken(sessionId))),
       assertSessionHistoryReadable(sessionId),
     ]);
+    return failedTail;
   } catch (error) {
     if (error instanceof StrandedSessionOwnerError) throw sessionStrandedError(error);
     throw error;
