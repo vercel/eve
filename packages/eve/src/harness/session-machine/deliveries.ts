@@ -90,18 +90,14 @@ export function endSession(
 
 export function syntheticSessionEndedLine(state: {
   readonly at?: string;
-  readonly status: "failed" | "cancelled";
 }): CommitLine<SessionEnded> {
   return {
     at: state.at ?? new Date().toISOString(),
     facts: [
       fact("session.ended", {
         error: {
-          code: state.status === "cancelled" ? "SESSION_CANCELLED" : "SESSION_STREAM_UNAVAILABLE",
-          message:
-            state.status === "cancelled"
-              ? "This session was cancelled."
-              : "This session ended unexpectedly and could not record its final state.",
+          code: "SESSION_STREAM_UNAVAILABLE",
+          message: "This session ended unexpectedly and could not record its final state.",
         },
         outcome: "failed",
       }),

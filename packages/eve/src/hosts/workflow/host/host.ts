@@ -23,6 +23,7 @@ import {
 import { cancelRun, getRun, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
 
 const NEWLINE_BYTE = 0x0a;
+const TERMINAL_POLL_MS = 1_000;
 
 interface TerminalSessionStream {
   readonly physicalTail: number;
@@ -99,7 +100,7 @@ async function resolveTerminalSessionStream(
       throw error;
     }
   }
-  if (run.status !== "failed" && run.status !== "cancelled") return undefined;
+  if (run.status !== "failed") return undefined;
   let physicalTail = known?.physicalTail;
   if (physicalTail === undefined) {
     const tailStream = getRun(sessionId).getReadable();
@@ -117,9 +118,7 @@ async function resolveTerminalSessionStream(
   const at = (run.completedAt ?? run.updatedAt)?.toISOString();
   return {
     physicalTail,
-    syntheticBytes: encodeLineBytes(
-      syntheticSessionEndedLine({ ...(at !== undefined && { at }), status: run.status }),
-    ),
+    syntheticBytes: encodeLineBytes(syntheticSessionEndedLine(at === undefined ? {} : { at })),
   };
 }
 
@@ -132,10 +131,21 @@ const workflowLineStore: SessionLineStore = {
     let pendingRead: ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> | undefined;
     let terminalCheck: Promise<TerminalSessionStream | undefined> | undefined;
     let terminal: TerminalSessionStream | undefined;
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
+    let wakeCancel: (() => void) | undefined;
     let emittedSynthetic = false;
     let cancelled = false;
 
+    const clearPoll = () => {
+      if (pollTimer !== undefined) {
+        clearTimeout(pollTimer);
+        pollTimer = undefined;
+      }
+      wakeCancel = undefined;
+    };
+
     const releaseSource = async () => {
+      clearPoll();
       const reader = sourceReader;
       sourceReader = undefined;
       pendingRead = undefined;
@@ -194,49 +204,63 @@ const workflowLineStore: SessionLineStore = {
         }
 
         const read = (pendingRead ??= sourceReader.read());
-        if (terminalCheck === undefined) {
-          const fast = await Promise.race([
-            read.then((result) => ({ kind: "read" as const, result })),
-            new Promise<{ readonly kind: "idle" }>((resolve) =>
-              queueMicrotask(() => resolve({ kind: "idle" })),
-            ),
-          ]);
-          if (cancelled) return;
-          if (fast.kind === "read") {
-            await deliver(controller, fast.result);
-            return;
-          }
-          terminalCheck = resolveTerminalSessionStream(sessionId)
+        const fast = await Promise.race([
+          read.then((result) => ({ kind: "read" as const, result })),
+          new Promise<{ readonly kind: "idle" }>((resolve) =>
+            queueMicrotask(() => resolve({ kind: "idle" })),
+          ),
+        ]);
+        if (cancelled) return;
+        if (fast.kind === "read") {
+          await deliver(controller, fast.result);
+          return;
+        }
+
+        while (!cancelled) {
+          const check = (terminalCheck ??= resolveTerminalSessionStream(sessionId)
             .then((resolved) => {
               terminal = resolved;
               return resolved;
             })
-            .catch(() => undefined);
+            .catch(() => undefined));
           const raced = await Promise.race([
             read.then((result) => ({ kind: "read" as const, result })),
-            terminalCheck.then((resolved) => ({ kind: "terminal" as const, resolved })),
+            check.then((resolved) => ({ kind: "terminal" as const, resolved })),
           ]);
           if (cancelled) return;
           if (raced.kind === "read") {
-            await deliver(
-              controller,
-              raced.result,
-              raced.result.done ? await terminalCheck : undefined,
-            );
+            await deliver(controller, raced.result, raced.result.done ? await check : undefined);
             return;
           }
-          if (raced.resolved !== undefined && nextIndex > raced.resolved.physicalTail) {
-            await finishAtEnd(controller, raced.resolved);
+          if (raced.resolved !== undefined) {
+            if (nextIndex > raced.resolved.physicalTail) {
+              await finishAtEnd(controller, raced.resolved);
+              return;
+            }
+            const result = await read;
+            if (cancelled) return;
+            await deliver(controller, result, raced.resolved);
+            return;
+          }
+          terminalCheck = undefined;
+          const poll = await Promise.race([
+            read.then((result) => ({ kind: "read" as const, result })),
+            new Promise<{ readonly kind: "poll" }>((resolve) => {
+              wakeCancel = () => resolve({ kind: "poll" });
+              pollTimer = setTimeout(() => resolve({ kind: "poll" }), TERMINAL_POLL_MS);
+            }),
+          ]);
+          clearPoll();
+          if (cancelled) return;
+          if (poll.kind === "read") {
+            await deliver(controller, poll.result);
             return;
           }
         }
-
-        const result = await read;
-        if (cancelled) return;
-        await deliver(controller, result);
       },
       async cancel() {
         cancelled = true;
+        wakeCancel?.();
         await releaseSource();
       },
     });
