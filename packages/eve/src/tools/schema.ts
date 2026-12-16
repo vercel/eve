@@ -199,6 +199,21 @@ export function toModelSchema(
   return result;
 }
 
+function isAiSdkSchema(value: unknown): value is Schema {
+  return isObject(value) && Reflect.get(value, AI_SDK_SCHEMA) === true;
+}
+
+export function resolveModelSchema(
+  schema: FlexibleSchema | undefined,
+  direction: SchemaDirection,
+): Schema | undefined {
+  if (schema === undefined || schema === null) return undefined;
+  const lowered = toModelSchema(schema, direction);
+  const resolved = typeof lowered === "function" ? toModelSchema(lowered(), direction) : lowered;
+  if (isAiSdkSchema(resolved)) return resolved;
+  throw new TypeError("Expected a Standard Schema, AI SDK Schema, or LazySchema.");
+}
+
 function toModelJsonSchema(source: StandardSchemaV1, direction: SchemaDirection): JsonObject {
   const json = serializeSchema(source, direction) as JsonObject;
   return plainJsonSchemas.has(source) ? json : (closeObjectSchemas(json) as JsonObject);

@@ -1,18 +1,12 @@
-import type {
-  LanguageModelV4Middleware,
-  LanguageModelV4StreamPart,
-  ProviderV4,
-} from "@ai-sdk/provider";
-import { gateway, type LanguageModel, wrapLanguageModel } from "ai";
+import type { LanguageModelV4Middleware, LanguageModelV4StreamPart } from "@ai-sdk/provider";
+import { type LanguageModel, wrapLanguageModel } from "ai";
+
+import { resolveDefaultLanguageModel } from "./model.js";
 
 export function withUniqueCallIds(model: LanguageModel, taken: Iterable<string>): LanguageModel {
-  return wrapLanguageModel({ model: resolved(model), middleware: uniqueCallIds(new Set(taken)) });
-}
-
-function resolved(model: LanguageModel) {
-  if (typeof model !== "string") return model;
-  const provider = Reflect.get(globalThis, "AI_SDK_DEFAULT_PROVIDER") as ProviderV4 | undefined;
-  return (provider ?? gateway).languageModel(model);
+  const target = resolveDefaultLanguageModel(model);
+  if (target === undefined) return model;
+  return wrapLanguageModel({ model: target, middleware: uniqueCallIds(new Set(taken)) });
 }
 
 function uniqueCallIds(taken: Set<string>): LanguageModelV4Middleware {

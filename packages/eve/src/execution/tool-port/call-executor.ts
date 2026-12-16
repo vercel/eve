@@ -2,16 +2,14 @@ import type { ApprovalMemory, RememberRequest } from "#approval/evaluation.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { approvedClearance, type Clearance } from "#harness/clearance.js";
 import type { ApprovalAsk, SessionView, StepCoordinates } from "#harness/session-machine/view.js";
-import {
-  asSchema,
-  generateId,
-  type ModelMessage,
-  type Telemetry,
-  type TelemetryOptions,
-  type ToolResultPart,
-  type ToolSet,
-  type TypedToolCall,
-  type TypedToolResult,
+import type {
+  ModelMessage,
+  Telemetry,
+  TelemetryOptions,
+  ToolResultPart,
+  ToolSet,
+  TypedToolCall,
+  TypedToolResult,
 } from "ai";
 
 import type { SkillLoadResultPart } from "#shared/step-catalog.js";
@@ -61,7 +59,7 @@ import { withUsageCall } from "#harness/usage-sink.js";
 import { withModelCall } from "#context/model-call-scope.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import { toError } from "#shared/errors.js";
-import { toModelSchema } from "#tools/schema.js";
+import { resolveModelSchema } from "#tools/schema.js";
 import {
   cancelPromotedTasks,
   isTaskPromotion,
@@ -228,7 +226,7 @@ export async function executeToolCall(
     throwIfTurnAborted(input.abortSignal);
     const validation =
       approval === "recheck" && isRunnableTool(definition)
-        ? await asSchema(toModelSchema(definition.inputSchema, "input")).validate?.(args)
+        ? await resolveModelSchema(definition.inputSchema, "input")?.validate?.(args)
         : undefined;
     if (validation?.success === false) {
       const message = `The approved input is no longer valid for tool "${toolName}". Request a new tool call and approval.`;
@@ -796,7 +794,10 @@ export async function executeCalls(
       throwIfSessionStreamDead(error);
       throwIfTurnAborted(options.abortSignal);
       if (options.mode === "recheck") throw error;
-      return { callId, outcome: await settleFailedCall({ callId, toolName }, error, options.publish) };
+      return {
+        callId,
+        outcome: await settleFailedCall({ callId, toolName }, error, options.publish),
+      };
     }
   };
   const runBatch = async (): Promise<
@@ -963,7 +964,7 @@ export function approvalRequest(
       toolName,
       ...(definition?.version !== undefined && { version: definition.version }),
     },
-    interactionId: generateId(),
+    interactionId: crypto.randomUUID(),
     request: {
       allowFreeform: false,
       display: "confirmation",

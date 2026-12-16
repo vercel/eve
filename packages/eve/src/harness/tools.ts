@@ -1,5 +1,5 @@
 import { mintClearance, requireClearance, type Clearance } from "#harness/clearance.js";
-import { type ToolSet, tool } from "ai";
+import type { ToolSet } from "ai";
 
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { isObject } from "#shared/guards.js";
@@ -34,12 +34,12 @@ export function buildToolSet(input: {
     if (disabled?.has(definition.name)) {
       continue;
     }
-    tools[definition.name] = tool({
+    tools[definition.name] = {
       description: input.describe(definition),
       inputSchema: toModelSchema(definition.inputSchema, "input"),
       strict: false,
       outputSchema: toModelSchema(definition.outputSchema, "output"),
-    });
+    };
   }
 
   return tools as ToolSet;

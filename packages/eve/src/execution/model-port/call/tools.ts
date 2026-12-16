@@ -1,7 +1,8 @@
-import { NoSuchToolError, type ToolCallRepairFunction, type ToolSet } from "ai";
+import type { ToolCallRepairFunction, ToolSet } from "ai";
 
 import type { StepCatalog } from "#shared/step-catalog.js";
 import { CALL_TOOL_NAME, SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
+import { isNoSuchToolError } from "#execution/tool-port/tool-call-input-errors.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { buildFinalOutputTool } from "#harness/final-output.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
@@ -62,7 +63,7 @@ export function repairDeferredToolCall(catalog: StepCatalog): ToolCallRepairFunc
   return async ({ toolCall, tools, error }) => {
     const { toolName, providerExecuted } = toolCall;
     if (
-      !NoSuchToolError.isInstance(error) ||
+      !isNoSuchToolError(error) ||
       providerExecuted === true ||
       !Object.hasOwn(tools, CALL_TOOL_NAME) ||
       Object.hasOwn(tools, toolName) ||
