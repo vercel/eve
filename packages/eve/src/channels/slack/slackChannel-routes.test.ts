@@ -1542,6 +1542,59 @@ describe("slackChannel message status and guidance", () => {
     ]);
   });
 
+  it("does not post a failure notice to a deleted thread or block posts elsewhere", async () => {
+    fetchMock.mockImplementation(async (url) =>
+      String(url).endsWith("chat.getPermalink")
+        ? Response.json({ ok: false, error: "message_not_found" })
+        : Response.json({ ok: true, ts: "2.0" }),
+    );
+    const { channel, event } = slackRenderingHarness(
+      slackChannel({ credentials: { botToken: "xoxb-test" } }),
+      { channelId: "C01", threadTs: "1.0" },
+    );
+    await channel.slack.request("chat.postMessage", {
+      channel: "C02",
+      thread_ts: "1.0",
+      text: "Elsewhere",
+    });
+    await event({ type: "turn.settled", data: { outcome: "failed", turnId: "t1" } });
+
+    expect(slackCalls("chat.postMessage")).toEqual([
+      { channel: "C02", thread_ts: "1.0", text: "Elsewhere" },
+    ]);
+    expect(slackCalls("chat.getPermalink")).toEqual([{ channel: "C01", message_ts: "1.0" }]);
+  });
+
+  it("does not share files to a missing root after an upload with no thread receipt", async () => {
+    let deleted = false;
+    const { channel } = slackRenderingHarness(
+      slackChannel({
+        credentials: { botToken: "xoxb-test" },
+        api: {
+          async fetch(url, init) {
+            if (deleted && String(url).endsWith("chat.getPermalink")) {
+              return Response.json({ ok: false, error: "message_not_found" });
+            }
+            return globalThis.fetch(url, init);
+          },
+        },
+      }),
+      { channelId: "C01", threadTs: "1.0" },
+    );
+    const files = [{ filename: "notes.txt", data: Buffer.from("Notes") }];
+    await channel.slack.uploadFiles(files);
+    deleted = true;
+    await channel.slack.request("files.completeUploadExternal", {
+      channel_id: "C01",
+      thread_ts: "1.0",
+      files: [{ id: "F02" }],
+    });
+    await channel.thread.post({ text: "Updated notes", files });
+
+    expect(slackCalls("files.getUploadURLExternal")).toHaveLength(1);
+    expect(slackCalls("files.completeUploadExternal")).toHaveLength(1);
+  });
+
   it("prefetches chat.getPermalink on the first text delta and reuses it for that run's final reply", async () => {
     const background: Promise<unknown>[] = [];
     const harness = slackRenderingHarness(

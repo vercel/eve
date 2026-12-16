@@ -4,8 +4,9 @@ import { SLACK_MARKDOWN_TEXT_MAX_LENGTH, truncateMessageText } from "#channels/s
 import { reportUndeliveredReply } from "#channel/undelivered-reply.js";
 import type {
   SlackChannelInternalEvents,
-  SlackChannelContext,
+  SlackChannelState,
   SlackContext,
+  SlackHandle,
 } from "#channels/slack/types.js";
 
 const log = createLogger("slack.reply");
@@ -13,6 +14,7 @@ const LONG_RESPONSE_FILENAME = "eve-response.md";
 const LONG_RESPONSE_NOTICE = "Here's a snippet with the full response.";
 const FALLBACK_LOG = "Slack refused the final reply; delivering it with a fallback";
 const ROOT_GONE_LOG = "Slack thread root was deleted; dropping the final reply";
+const precheckedPosts = new WeakSet<SlackHandle>();
 
 const REFUSED_PAYLOAD_ERRORS = new Set([
   "invalid_blocks",
@@ -87,11 +89,24 @@ export async function deliverCompletedSlackReply(
   reply: SlackCompletedReply,
   { rootGone, ...logFields }: { readonly rootGone?: Promise<boolean>; readonly turnId?: string },
 ): Promise<void> {
-  const { blocks, markdown, text } = typeof reply === "string" ? { markdown: reply } : reply;
   if (await (rootGone ?? checkThreadRootGone(channel))) {
     log.warn(ROOT_GONE_LOG, logFields);
     return;
   }
+  precheckedPosts.add(channel.slack);
+  try {
+    await postReply(channel, reply, logFields);
+  } finally {
+    precheckedPosts.delete(channel.slack);
+  }
+}
+
+async function postReply(
+  channel: SlackContext,
+  reply: SlackCompletedReply,
+  logFields: { readonly turnId?: string },
+): Promise<void> {
+  const { blocks, markdown, text } = typeof reply === "string" ? { markdown: reply } : reply;
   let slackError: string | undefined;
   if (blocks !== undefined) {
     try {
@@ -120,16 +135,25 @@ export async function deliverCompletedSlackReply(
   await uploadReplySnippet(channel, markdown);
 }
 
-export async function checkThreadRootGone(channel: SlackContext): Promise<boolean> {
-  const { channelId, codeChannel, threadTs } = channel.slack;
-  if (!channelId || !threadTs || codeChannel) return false;
-  if ((channel as Partial<SlackChannelContext>).state?.postedInThread === true) return false;
+export async function checkThreadRootGone({
+  slack,
+  state,
+}: {
+  readonly slack: SlackHandle;
+  readonly state?: SlackChannelState;
+}): Promise<boolean> {
+  const { channelId, codeChannel, threadTs } = slack;
+  if (!channelId || !threadTs || codeChannel || state?.postedInThread) return false;
+  if (state?.deletedThreadTs === threadTs) return true;
+  if (precheckedPosts.delete(slack)) return false;
   try {
-    const response = await channel.slack.request("chat.getPermalink", {
+    const response = await slack.request("chat.getPermalink", {
       channel: channelId,
       message_ts: threadTs,
     });
-    return response.ok !== true && response.error === "message_not_found";
+    if (response.ok || response.error !== "message_not_found") return false;
+    if (state !== undefined) state.deletedThreadTs = threadTs;
+    return true;
   } catch {
     return false;
   }
