@@ -7,6 +7,7 @@ import { JsonLd } from "@/components/geistdocs/json-ld";
 import { canonicalAlternates, integrationPath } from "@/lib/geistdocs/canonical";
 import { pageTitleMetadata } from "@/lib/geistdocs/metadata-title";
 import { integrationStructuredData } from "@/lib/geistdocs/structured-data";
+import { getSiteOrigin } from "@/lib/geistdocs/url";
 import { buildConnectionInstall, buildConnectionSetup } from "@/lib/integrations/connection-setup";
 import {
   getIntegration,
@@ -59,6 +60,7 @@ export const generateMetadata = async ({
     },
     twitter: {
       ...titleMetadata.twitter,
+      description: integration.tagline,
       card: "summary_large_image",
     },
   };
@@ -98,6 +100,9 @@ const IntegrationDetailPage = async ({ params }: PageProps<"/[lang]/integrations
     <main className="mx-auto w-full max-w-[768px] px-4 pt-16 pb-32 sm:px-6">
       <JsonLd
         data={integrationStructuredData({
+          description: integration.tagline,
+          image: new URL(`${integrationPath(integration.slug)}/opengraph-image`, getSiteOrigin())
+            .href,
           name: integration.name,
           pathname: integrationPath(integration.slug),
         })}

@@ -11,30 +11,39 @@ import {
   type ConnectionToolAnnotations,
 } from "#approval/definition.js";
 import { withAgentApproval } from "#approval/agent.js";
-import { isConnectionAuthorizationRequiredError } from "#connections/errors.js";
-import { connectionToolName } from "#connections/ownership.js";
+import {
+  isConnectionAuthorizationFailedError,
+  isConnectionAuthorizationRequiredError,
+} from "#connections/errors.js";
+import { connectionToolName } from "#shared/connection-ownership.js";
 import { loadContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { isApprovalRecheck, inheritApprovalContext } from "#approval/evaluation.js";
 import { approvalDecision } from "#approval/status.js";
 import { isAuthorizationSignal, type AuthorizationSignal } from "#harness/authorization.js";
+import { hasPendingAuthorizationResult } from "#execution/hitl/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { withConnectionApproval } from "#runtime/connections/approval-scope.js";
-import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
+import { withConnectionApproval } from "#connections/runtime/approval-scope.js";
+import { withModelCall } from "#connections/runtime/identity-hold.js";
+import { isTurnSteered } from "#context/turn-authority.js";
+import type { AlsContext } from "#context/container.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import {
   connectionToolModelOutput,
   toConnectionToolResult,
-} from "#runtime/connections/tool-result.js";
+} from "#connections/runtime/tool-result.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ConnectionClient, ConnectionToolMetadata } from "#shared/connection-types.js";
 import { displayProperName, displayTitle } from "#protocol/session-projection/display-name.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
-import { defineJsonSchema, refineJsonSchema } from "#tools/schema.js";
+import { refineJsonSchema } from "#tools/schema-combinators.js";
+import { defineJsonSchema } from "#tools/schema.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 
 import {
+  authorizationRequired,
   completeConnectionSignIn,
   listConnectionTools,
   listingFailureMessage,
@@ -58,6 +67,32 @@ function instanceKey(connection: ResolvedConnectionDefinition): string {
 
 const CHANGED_INSTANCE = "\u0000changed";
 
+export async function connectionToolOutputSchema(
+  registry: ConnectionRegistry,
+  connections: readonly ResolvedConnectionDefinition[],
+  fullToolName: string,
+): Promise<
+  { readonly protocol: "mcp" | "openapi"; readonly schema: Record<string, unknown> } | undefined
+> {
+  for (const connection of connections) {
+    const prefix = connectionToolName(connection.connectionName, "");
+    if (fullToolName.length <= prefix.length || !fullToolName.startsWith(prefix)) continue;
+    const bareName = fullToolName.slice(prefix.length);
+    const client = registry.getClient(connection.connectionName);
+    let tools: readonly ConnectionToolMetadata[];
+    try {
+      tools = await listToolMetadata(connection, client);
+    } catch {
+      return undefined;
+    }
+    const found = tools.find((entry) => entry.name === bareName);
+    return found?.outputSchema === undefined
+      ? undefined
+      : { protocol: connection.protocol, schema: found.outputSchema };
+  }
+  return undefined;
+}
+
 export function connectionEntry(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
@@ -67,7 +102,9 @@ export function connectionEntry(
   const label = `${displayProperName(connection.connectionName)}: ${displayTitle(toolName)}`;
   const approval = withAgentApproval(agentApproval, connection.approval);
   return {
-    approval: connectionApproval(registry, connection, toolName, approval),
+    approval: connectionApproval(connection, approval, () =>
+      toolAnnotations(registry, connection, toolName),
+    ),
     deferred: true,
     description: "",
     execute: (input: unknown, options: ToolExecuteOptions) =>
@@ -75,8 +112,77 @@ export function connectionEntry(
     inputSchema: refineJsonSchema({}, (input) => checkInput(registry, connection, toolName, input)),
     label: { start: () => label },
     name: connectionToolName(connection.connectionName, toolName),
-    toModelOutput: connectionToolModelOutput,
+    prewarm: (options) => prewarmConnection(registry, connection, options.ctx),
+    prewarmKey: `connection:${connection.connectionName}`,
+    toModelOutput: connectionModelOutput(connection),
   };
+}
+
+async function prewarmConnection(
+  registry: ConnectionRegistry,
+  connection: ResolvedConnectionDefinition,
+  ctx: AlsContext | undefined,
+): Promise<void> {
+  if (isTurnSteered(ctx)) return;
+  if (hasPendingAuthorizationResult(connection.connectionName, connection.instanceId, ctx)) return;
+  await withModelCall(() =>
+    listToolMetadata(connection, registry.getClient(connection.connectionName)),
+  );
+}
+
+function connectionModelOutput(
+  connection: ResolvedConnectionDefinition,
+): NonNullable<HarnessToolDefinition["toModelOutput"]> {
+  const custom = connection.toolCall?.toModelOutput;
+  if (custom === undefined) return connectionToolModelOutput;
+  return (output, ctx) => custom(output, { ...ctx, defaultModelOutput: connectionToolModelOutput });
+}
+
+export function connectionEventActionApproval(
+  connection: ResolvedConnectionDefinition,
+  agentApproval?: ApprovalPolicy,
+): Approval | undefined {
+  return connectionApproval(
+    connection,
+    withAgentApproval(agentApproval, connection.approval),
+    async () => undefined,
+  );
+}
+
+export async function runConnectionEventAction(
+  registry: ConnectionRegistry,
+  connection: ResolvedConnectionDefinition,
+  action: string,
+  input: unknown,
+  options: ToolExecuteOptions,
+  agentApproval?: ApprovalPolicy,
+): Promise<unknown> {
+  releaseApprovalPin(options.toolCallId, connection, options.ctx);
+  const session = await completeConnectionSignIn(registry, connection, options.ctx);
+  const actions = session.client.eventActions;
+  if (actions === undefined) throw new Error("Unknown subscription for this caller.");
+  try {
+    return await withConnectionApproval(
+      connection.connectionName,
+      options.approval?.responder,
+      () =>
+        actions.execute(action, input, {
+          abortSignal: options.abortSignal,
+          callId: options.toolCallId,
+        }),
+    );
+  } catch (error) {
+    if (!isConnectionAuthorizationRequiredError(error)) throw error;
+    const required = authorizationRequired(connection.connectionName, session, error);
+    if ("failure" in required) throw new Error(required.failure);
+    const signal = await session.auth.handleError(required.error, required.authorization);
+    if (
+      (connection.approval !== undefined || agentApproval !== undefined) &&
+      isAuthorizationSignal(signal)
+    )
+      pinApprovedInstance(options.toolCallId, connection, options.ctx);
+    return signal;
+  }
 }
 
 export function connectionSignInEntry(
@@ -89,7 +195,7 @@ export function connectionSignInEntry(
     deferred: true,
     description:
       connection.description === "" ? `${signIn}.` : `${signIn}: ${connection.description}`,
-    execute: () => connect(registry, connection),
+    execute: (_input, options) => connect(registry, connection, options.ctx),
     inputSchema: defineJsonSchema({ type: "object", properties: {}, additionalProperties: false }),
     label: { start: () => `Sign in to ${displayName}` },
     name: connection.connectionName,
@@ -99,9 +205,10 @@ export function connectionSignInEntry(
 async function connect(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
+  ctx?: ToolExecuteOptions["ctx"],
 ): Promise<string | AuthorizationSignal> {
-  const session = await completeConnectionSignIn(registry, connection);
-  const listing = await listConnectionTools(connection, session);
+  const session = await completeConnectionSignIn(registry, connection, ctx);
+  const listing = await listConnectionTools(connection, session, { refresh: true });
   if ("failure" in listing) throw new Error(listing.failure);
   if ("authorization" in listing) {
     return await session.auth.handleError(listing.error, listing.authorization);
@@ -121,10 +228,10 @@ async function callConnectionTool(
   options: ToolExecuteOptions,
   gated: boolean,
 ): Promise<unknown> {
-  releaseApprovalPin(options.toolCallId, connection);
+  releaseApprovalPin(options.toolCallId, connection, options.ctx);
   const result = await runConnectionTool(registry, connection, toolName, rawInput, options);
   if (gated && isAuthorizationSignal(result)) {
-    pinApprovedInstance(options.toolCallId, connection);
+    pinApprovedInstance(options.toolCallId, connection, options.ctx);
   }
   return result;
 }
@@ -136,30 +243,37 @@ async function runConnectionTool(
   rawInput: unknown,
   options: ToolExecuteOptions,
 ): Promise<unknown> {
-  const session = await completeConnectionSignIn(registry, connection);
+  const session = await completeConnectionSignIn(registry, connection, options.ctx);
   const { auth, client, scoped } = session;
-  const listing = await listConnectionTools(connection, session);
-  if ("failure" in listing) throw new Error(listing.failure);
-  if ("authorization" in listing) {
-    return await auth.handleError(listing.error, listing.authorization);
+  const modelInput = withoutProvidedArguments(connection, rawInput);
+  let checked!: Extract<CallCheck, { readonly tool: ConnectionToolMetadata }>;
+  for (let attempt = 0; ; attempt += 1) {
+    const listing = await listConnectionTools(connection, session, {
+      refresh: attempt > 0 && client.toolMetadataFromCache === true,
+    });
+    const fromCache = client.toolMetadataFromCache === true;
+    if ("failure" in listing) {
+      if (isConnectionAuthorizationFailedError(listing.error)) throw listing.error;
+      throw new Error(listing.failure);
+    }
+    if ("authorization" in listing) {
+      return await auth.handleError(listing.error, listing.authorization);
+    }
+    const candidate = await checkCall(connection, listing.tools, toolName, modelInput);
+    if (!("issues" in candidate)) {
+      checked = candidate;
+      break;
+    }
+    if (attempt > 0 || !fromCache) {
+      throw new Error(issuesMessage(candidate.issues));
+    }
   }
-  const isEventAction = client.eventActions?.ownsName(toolName) === true;
-  const modelInput = withoutProvidedArguments(connection, rawInput, !isEventAction);
-  const checked = await checkCall(connection, listing.tools, toolName, modelInput);
-  if ("issues" in checked) throw new Error(issuesMessage(checked.issues));
   const { input, tool } = checked;
 
   let raw: unknown;
   try {
     const approved = <T>(fn: () => T) =>
       withConnectionApproval(connection.connectionName, options.approval?.responder, fn);
-    if (isEventAction)
-      return await approved(() =>
-        client.eventActions!.execute(tool.name, input, {
-          abortSignal: options.abortSignal,
-          callId: options.toolCallId,
-        }),
-      );
     raw = await approved(() =>
       executeWithDeadline(connection.connectionName, client, tool.name, input, options),
     );
@@ -208,17 +322,22 @@ async function checkInput(
   input: unknown,
 ): Promise<StandardSchemaV1.Result<unknown>> {
   const client = registry.getClient(connection.connectionName);
-  let tools: readonly ConnectionToolMetadata[];
-  try {
-    tools = await listToolMetadata(connection, client);
-  } catch (error) {
-    if (isConnectionAuthorizationRequiredError(error)) return { value: input };
-    return { issues: [{ message: listingFailureMessage(connection.connectionName, error) }] };
+  const modelInput = withoutProvidedArguments(connection, input);
+  for (let attempt = 0; ; attempt += 1) {
+    let tools: readonly ConnectionToolMetadata[];
+    try {
+      tools = await listToolMetadata(connection, client, {
+        refresh: attempt > 0 && client.toolMetadataFromCache === true,
+      });
+    } catch (error) {
+      if (isConnectionAuthorizationRequiredError(error)) return { value: input };
+      return { issues: [{ message: listingFailureMessage(connection.connectionName, error) }] };
+    }
+    const fromCache = client.toolMetadataFromCache === true;
+    const checked = await checkCall(connection, tools, toolName, modelInput);
+    if (!("issues" in checked)) return { value: modelInput };
+    if (attempt > 0 || !fromCache) return { issues: checked.issues };
   }
-  const remote = client.eventActions?.ownsName(toolName) !== true;
-  const modelInput = withoutProvidedArguments(connection, input, remote);
-  const checked = await checkCall(connection, tools, toolName, modelInput);
-  return "issues" in checked ? { issues: checked.issues } : { value: modelInput };
 }
 
 type CallCheck =
@@ -228,9 +347,8 @@ type CallCheck =
 function withoutProvidedArguments(
   connection: ResolvedConnectionDefinition,
   input: unknown,
-  remote: boolean,
 ): Record<string, unknown> {
-  const provided = remote ? (connection.toolCall?.providedArguments ?? {}) : {};
+  const provided = connection.toolCall?.providedArguments ?? {};
   return Object.fromEntries(
     Object.entries(isObject(input) ? input : {}).filter(([key]) => !Object.hasOwn(provided, key)),
   );
@@ -286,19 +404,14 @@ function unknownToolMessage(
 }
 
 function connectionApproval(
-  registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
-  toolName: string,
   approval: Approval | undefined,
+  annotations: () => Promise<ConnectionToolAnnotations | undefined>,
 ): Approval | undefined {
   if (approval === undefined) return undefined;
   const policy = resolveApprovalPolicy(approval);
   const request = async (context: ApprovalContext) =>
-    requestApproval(
-      connection,
-      policy,
-      withToolAnnotations(context, await toolAnnotations(registry, connection, toolName)),
-    );
+    requestApproval(connection, policy, withToolAnnotations(context, await annotations()));
   if (typeof approval === "function") return request;
   const response = approval.response;
   return {
@@ -359,8 +472,11 @@ async function authorizeApprovalResponse(
   return await response(context);
 }
 
-function pinApprovedInstance(callId: string, connection: ResolvedConnectionDefinition): void {
-  const ctx = loadContext();
+function pinApprovedInstance(
+  callId: string,
+  connection: ResolvedConnectionDefinition,
+  ctx: AlsContext | undefined = loadContext(),
+): void {
   if (ctx.get(ConnectionApprovalPinsKey)?.[callId] !== undefined) return;
   ctx.set(ConnectionApprovalPinsKey, (pins = {}) =>
     Object.fromEntries([
@@ -382,8 +498,12 @@ function markApprovalPinChanged(callId: string): void {
   }));
 }
 
-function releaseApprovalPin(callId: string, connection: ResolvedConnectionDefinition): void {
-  const ctx = loadContext();
+function releaseApprovalPin(
+  callId: string,
+  connection: ResolvedConnectionDefinition,
+  ctx: AlsContext | undefined,
+): void {
+  if (ctx === undefined) return;
   const pins = ctx.get(ConnectionApprovalPinsKey);
   if (pins?.[callId] === undefined) return;
   const { [callId]: pinned, ...rest } = pins;

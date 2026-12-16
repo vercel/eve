@@ -8,7 +8,8 @@ import {
   type ApprovalStatus,
 } from "#approval/definition.js";
 import { evaluateApproval } from "#approval/evaluation.js";
-import { always, never, once } from "#tools/approval/policies.js";
+import { markSteeredResponseContext } from "#approval/steered-marker.js";
+import { always, never, once, steered } from "#tools/approval/policies.js";
 
 const ctx = (toolName: string, toolInput?: Record<string, unknown>) =>
   ({ abortSignal: new AbortController().signal, callId: "call-1", toolInput, toolName }) as never;
@@ -110,6 +111,70 @@ describe("withAgentApproval", () => {
     const response = () => ({ status: "allowed" as const });
     const approval = withAgentApproval(never(), { prompt, request: always(), response });
     expect(approval).toMatchObject({ prompt, response });
+  });
+
+  it("restricts a custom response policy to the caller when steered() is the agent policy", async () => {
+    const alice = {
+      attributes: {},
+      authenticator: "test",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+    const bob = { ...alice, principalId: "bob" };
+    const allowTeam = () => ({ status: "allowed" as const });
+    const approval = withAgentApproval(steered(), {
+      request: always(),
+      response: allowTeam,
+    });
+    expect(typeof approval).toBe("object");
+    const response = (approval as Exclude<Approval, ApprovalPolicy>).response!;
+    const responseCtx = (responder: typeof alice) =>
+      ({
+        auth: {} as never,
+        request: { callId: "call-1", interactionId: "int-1", principal: alice, toolName: "deploy" },
+        response: { decision: "approve" as const, principal: responder },
+        session: { id: "s1", initiator: alice, turn: { id: "t1", sequence: 0 } },
+      }) as never;
+
+    const unsteered = responseCtx(bob);
+    expect(await response(unsteered)).toEqual({
+      status: "allowed",
+    });
+
+    const steeredBob = responseCtx(bob);
+    markSteeredResponseContext(steeredBob);
+    expect(await response(steeredBob)).toMatchObject({
+      status: "rejected",
+    });
+    const steeredAlice = responseCtx(alice);
+    markSteeredResponseContext(steeredAlice);
+    expect(await response(steeredAlice)).toEqual({
+      status: "allowed",
+    });
+
+    const toolSteered = withAgentApproval(always(), {
+      request: steered(),
+      response: allowTeam,
+    });
+    const toolResponse = (toolSteered as Exclude<Approval, ApprovalPolicy>).response!;
+    const steeredToolBob = responseCtx(bob);
+    markSteeredResponseContext(steeredToolBob);
+    expect(await toolResponse(steeredToolBob)).toMatchObject({ status: "rejected" });
+
+    const wrappedDecision = await evaluateApproval(
+      async (evalCtx) => (await steered()(evalCtx)) ?? "not-applicable",
+      {
+        abortSignal: new AbortController().signal,
+        callId: "call-wrapped",
+        session: {
+          auth: { current: alice, initiator: alice, steeredBy: [bob] },
+          id: "s1",
+          turn: { id: "t1", sequence: 0 },
+        },
+        toolName: "deploy",
+      } as never,
+    );
+    expect(wrappedDecision).toMatchObject({ awaitsPerson: true, callerOnly: true });
   });
 });
 

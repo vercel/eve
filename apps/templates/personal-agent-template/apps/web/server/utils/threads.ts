@@ -101,15 +101,18 @@ export async function updateThreadForUser(
     return undefined;
   }
 
+  const updates: { updatedAt: Date; title?: string; state?: string | null } = {
+    updatedAt: new Date(),
+  };
+  if (patch.title !== undefined) {
+    updates.title = truncateThreadTitle(patch.title);
+  }
+  if (patch.state !== undefined) {
+    updates.state = serializeThreadState(mergeThreadState(patch.state));
+  }
   await db
     .update(schema.threads)
-    .set({
-      updatedAt: new Date(),
-      ...(patch.title !== undefined ? { title: truncateThreadTitle(patch.title) } : {}),
-      ...(patch.state !== undefined
-        ? { state: serializeThreadState(mergeThreadState(patch.state)) }
-        : {}),
-    })
+    .set(updates)
     .where(and(eq(schema.threads.id, id), eq(schema.threads.userId, userId)));
 
   return getThreadForUser(userId, id);

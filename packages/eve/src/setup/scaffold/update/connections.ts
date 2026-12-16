@@ -1,5 +1,7 @@
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
+
+import { appendEnv } from "../../append-env.js";
 
 import {
   endpointForProtocol,
@@ -11,7 +13,7 @@ import {
   type OpenApiEndpoint,
 } from "../connections/catalog.js";
 import { pathExists, writeTextFile } from "../files.js";
-import { DEFAULT_CONNECT_PACKAGE_VERSION, resolveVersionToken } from "../version-tokens.js";
+import { resolveConnectPackageVersion } from "../version-tokens.js";
 import { getSupportedModuleBaseName, matchesSupportedModuleBaseName } from "./module-files.js";
 import { patchPackageJson } from "./package-json.js";
 import type { PackageJsonMutation } from "./channels.js";
@@ -70,12 +72,12 @@ function envKeysForAuth(auth: ConnectionAuthSpec): string[] {
 function authBlock(auth: ConnectionAuthSpec): string {
   switch (auth.kind) {
     case "connect":
-      return `  auth: connect("${auth.connector}"),\n`;
+      return `  auth: connect(${JSON.stringify(auth.connector)}),\n`;
     case "bearer-env":
       return `  auth: { getToken: async () => ({ token: process.env.${auth.envVar}! }) },\n`;
     case "header": {
       const lines = auth.headers
-        .map((header) => `    "${header.header}": process.env.${header.envVar}!,`)
+        .map((header) => `    ${JSON.stringify(header.header)}: process.env.${header.envVar}!,`)
         .join("\n");
       return `  headers: () => ({\n${lines}\n  }),\n`;
     }
@@ -91,8 +93,8 @@ function renderMcpTemplate(endpoint: McpEndpoint, description: string, auth: Con
       : `import { defineMcpClientConnection } from "eve/connections";\n`;
   return `${imports}
 export default defineMcpClientConnection({
-  url: "${endpoint.url}",
-  description: "${description}",
+  url: ${JSON.stringify(endpoint.url)},
+  description: ${JSON.stringify(description)},
 ${authBlock(auth)}});
 `;
 }
@@ -106,11 +108,11 @@ function renderOpenApiTemplate(
     auth.kind === "connect"
       ? `import { connect } from "@vercel/connect/eve";\nimport { defineOpenAPIConnection } from "eve/connections";\n`
       : `import { defineOpenAPIConnection } from "eve/connections";\n`;
-  const baseUrlLine = endpoint.baseUrl ? `  baseUrl: "${endpoint.baseUrl}",\n` : "";
+  const baseUrlLine = endpoint.baseUrl ? `  baseUrl: ${JSON.stringify(endpoint.baseUrl)},\n` : "";
   return `${imports}
 export default defineOpenAPIConnection({
-  spec: "${endpoint.spec}",
-${baseUrlLine}  description: "${description}",
+  spec: ${JSON.stringify(endpoint.spec)},
+${baseUrlLine}  description: ${JSON.stringify(description)},
 ${authBlock(auth)}});
 `;
 }
@@ -159,33 +161,16 @@ async function ensureConnectDependency(
 export async function ensureConnectionDependencies(
   options: EnsureConnectionDependenciesOptions,
 ): Promise<PackageJsonMutation[]> {
-  const version = resolveVersionToken(
-    "connectPackageVersion",
-    options.connectPackageVersion ?? DEFAULT_CONNECT_PACKAGE_VERSION,
+  return ensureConnectDependency(
+    join(options.projectRoot, "package.json"),
+    resolveConnectPackageVersion(options.connectPackageVersion),
   );
-  return ensureConnectDependency(join(options.projectRoot, "package.json"), version);
-}
-
-function envKeyPresent(source: string, key: string): boolean {
-  const pattern = new RegExp(`^\\s*(?:export\\s+)?${key}\\s*=`, "m");
-  return pattern.test(source);
 }
 
 async function seedEnvPlaceholders(envPath: string, keys: readonly string[]): Promise<string[]> {
   if (keys.length === 0) return [];
-
-  let current = "";
-  if (await pathExists(envPath)) {
-    current = await readFile(envPath, "utf8");
-  }
-
-  const missing = keys.filter((key) => !envKeyPresent(current, key));
-  if (missing.length === 0) return [];
-
-  const needsNewline = current.length > 0 && !current.endsWith("\n");
-  const appended = `${needsNewline ? "\n" : ""}${missing.map((key) => `${key}=`).join("\n")}\n`;
-  await writeFile(envPath, current + appended, "utf8");
-  return missing;
+  const result = await appendEnv(envPath, Object.fromEntries(keys.map((key) => [key, ""])));
+  return result.written;
 }
 
 export async function ensureConnection(
@@ -220,14 +205,10 @@ export async function ensureConnection(
 
   const packageJsonUpdated: PackageJsonMutation[] = [];
   if (auth.kind === "connect") {
-    const connectPackageVersion = resolveVersionToken(
-      "connectPackageVersion",
-      options.connectPackageVersion ?? DEFAULT_CONNECT_PACKAGE_VERSION,
-    );
     packageJsonUpdated.push(
       ...(await ensureConnectDependency(
         join(options.projectRoot, "package.json"),
-        connectPackageVersion,
+        resolveConnectPackageVersion(options.connectPackageVersion),
       )),
     );
   }

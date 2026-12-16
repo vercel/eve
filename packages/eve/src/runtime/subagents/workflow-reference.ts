@@ -1,4 +1,4 @@
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import type { PreparedToolHandling } from "#tools/behavior.js";
 
 export const AGENT_TOOL_SERVE_WORKFLOW_NAME = "agentToolServeWorkflow";

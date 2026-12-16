@@ -29,6 +29,7 @@ export type {
   EveEvalSession,
   EveEvalSendTiming,
   EveEvalSessionClock,
+  EveEvalSessionOptions,
   EveEvalSessionResult,
   EveEvalScheduleDispatchResult,
   EveEvalSkillLoad,
@@ -72,3 +73,13 @@ export type {
   MockModelUsage,
 } from "#evals/mock-model.js";
 export type { ToolStub, ToolStubOutcome } from "#tool-stubs/types.js";
+export type {
+  SessionHistoryAssistantMessage,
+  SessionHistoryAssistantPart,
+  SessionHistoryFilePart,
+  SessionHistoryMessage,
+  SessionHistoryTextPart,
+  SessionHistoryToolPart,
+  SessionHistoryUserMessage,
+  SessionHistoryUserPart,
+} from "#shared/session-history.js";

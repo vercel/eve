@@ -2,7 +2,7 @@ import {
   normalizeConversationSpace,
   type ConversationSpace,
   type ConversationSpaceContext,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 import { isThenable } from "#shared/guards.js";
 
 export type ChannelSpaceProjector = (

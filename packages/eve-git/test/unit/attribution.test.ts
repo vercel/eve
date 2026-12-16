@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { posix } from "node:path";
 import test from "node:test";
 
 import {
@@ -6,22 +7,29 @@ import {
   coAuthorTrailer,
   commentFooter,
   isAttributable,
+  readSandboxFileWithinLimit,
   withFooter,
   withTrailer,
 } from "../../extension/lib/attribution.ts";
 
+const AUTHOR = { name: "octocat", email: "1+octocat@users.noreply.github.com" };
 const TRAILER = "Co-authored-by: octocat <1+octocat@users.noreply.github.com>";
 const FOOTER = "<sub>Sent using V</sub>";
 
-function files(initial: Record<string, string> = {}) {
+function files(initial: Record<string, string> = {}, oversized: ReadonlySet<string> = new Set()) {
   const store = new Map(Object.entries(initial));
   return {
     store,
     async read(path: string) {
-      return store.get(path) ?? null;
+      if (oversized.has(path)) return { status: "too-large" as const };
+      const content = store.get(path);
+      return content === undefined
+        ? { status: "missing" as const }
+        : { status: "ok" as const, content };
     },
-    async write(content: string) {
-      const path = `/tmp/body-${store.size}.md`;
+    async write(content: string, nearPath?: string) {
+      const name = `body-${store.size}.md`;
+      const path = nearPath ? posix.join(posix.dirname(nearPath), `.${name}`) : `/tmp/${name}`;
       store.set(path, content);
       return path;
     },
@@ -40,10 +48,7 @@ function refusal(argv: string[], sandbox = files()) {
 }
 
 test("formats a trailer and rejects values that could inject lines", () => {
-  assert.equal(
-    coAuthorTrailer({ name: "octocat", email: "1+octocat@users.noreply.github.com" }),
-    TRAILER,
-  );
+  assert.equal(coAuthorTrailer(AUTHOR), TRAILER);
   assert.throws(() => coAuthorTrailer({ name: "a\nCo-authored-by: b", email: "a@b.c" }), /name/u);
   assert.throws(() => coAuthorTrailer({ name: "a", email: "a@b.c>\nx" }), /email/u);
 });
@@ -499,11 +504,24 @@ test("passes GraphQL reads and mutations that post no comment", async () => {
   }
 });
 
-test("leaves comments unchanged and refuses nothing when no footer is configured", async () => {
+test("credits the co-author trailer on comments and refuses nothing when no footer is configured", async () => {
+  assert.deepEqual(await attribute(["gh", "pr", "comment", "1", "--body", "hi"], files(), null), [
+    "gh",
+    "pr",
+    "comment",
+    "1",
+    "--body",
+    `hi\n\n${TRAILER}`,
+  ]);
+  assert.deepEqual(
+    await attribute(["gh", "api", "repos/o/r/issues/1/comments", "-f", "body=hi"], files(), null),
+    ["gh", "api", "repos/o/r/issues/1/comments", "-f", `body=hi\n\n${TRAILER}`],
+  );
   for (const argv of [
-    ["gh", "pr", "comment", "1", "--body", "hi"],
     ["gh", "pr", "comment", "1", "--body-file", "-"],
-    ["gh", "api", "repos/o/r/issues/1/comments", "-f", "body=hi"],
+    ["gh", "discussion", "comment", "1", "--body", "hi"],
+    ["gh", "issue", "close", "1", "-c", "Done."],
+    ["gh", "api", "repos/o/r/issues/1/comments", "--input", "data.json", "-f", "body=query"],
     ["gh", "api", "repos/o/r/pulls/1/reviews/9/events", "-f", "event=COMMENT"],
     ["gh", "api", "graphql", "-f", "query=mutation { addComment(input: {}) { clientMutationId } }"],
   ]) {
@@ -511,8 +529,148 @@ test("leaves comments unchanged and refuses nothing when no footer is configured
   }
 });
 
+for (const [args, text] of [
+  [["gh", "pr", "comment", "1", "--body"], "-bash: command not found"],
+  [["gh", "issue", "comment", "1", "-b"], "-Fixed the typo"],
+  [["gh", "pr", "review", "1", "--comment", "-b"], "Looks off."],
+  [["gh", "-R", "o/r", "pr", "comment", "1", "--body"], "Fixed."],
+  [["gh", "issue", "--repo=o/r", "comment", "1", "-b"], "Done."],
+] as const) {
+  test(`credits the co-author trailer on ${args.join(" ")} when commentFooter is absent`, async () => {
+    assert.deepEqual(await attribute([...args, text], files(), null), [
+      ...args,
+      `${text}\n\n${TRAILER}`,
+    ]);
+  });
+}
+
+test("leaves attached assignee and reviewer logins alone on pr create", async () => {
+  for (const flag of ["-abob", "-rben"]) {
+    const args = ["gh", "pr", "create", "--body", "Why.", flag];
+    assert.deepEqual(await attribute(args, files(), null), [
+      "gh",
+      "pr",
+      "create",
+      "--body",
+      `Why.\n\n${TRAILER}`,
+      flag,
+    ]);
+  }
+});
+
+test("treats -a and -r as switches on pr review", async () => {
+  for (const flag of ["-a", "-r"]) {
+    const args = ["gh", "pr", "review", "1", flag, "-b"];
+    assert.deepEqual(await attribute([...args, "LGTM"], files(), null), [
+      ...args,
+      `LGTM\n\n${TRAILER}`,
+    ]);
+  }
+});
+
+test("keeps relative attachment links based at the original body file", async () => {
+  const text = "![after](./after.png)";
+  const source = "/workspace/repo/notes/reply.md";
+  const sandbox = files({ [source]: text });
+  const args = ["gh", "pr", "comment", "1", "-F", "notes/reply.md", "--attach", "notes/after.png"];
+  const result = await attribute(args, sandbox, null);
+  assert.ok(Array.isArray(result));
+  const copy = result[5]!;
+  assert.equal(posix.dirname(copy), posix.dirname(source));
+  assert.equal(sandbox.store.get(copy), `${text}\n\n${TRAILER}`);
+  assert.equal(sandbox.store.get(source), text);
+});
+
+test("adds the trailer to a body field sent to a comment endpoint with gh api when commentFooter is absent", async () => {
+  const reviews = ["gh", "api", "-X", "POST", "repos/o/r/pulls/1/reviews", "-f"];
+  assert.deepEqual(await attribute([...reviews, "body=LGTM"], files(), null), [
+    ...reviews,
+    `body=LGTM\n\n${TRAILER}`,
+  ]);
+  const replies = "repos/o/r/pulls/532/comments/9/replies";
+  assert.deepEqual(await attribute(["gh", "api", replies, "-f", "body=Fixed."], files(), null), [
+    "gh",
+    "api",
+    replies,
+    "-f",
+    `body=Fixed.\n\n${TRAILER}`,
+  ]);
+  assert.deepEqual(
+    await attribute(["gh", "api", `/${replies}`, "--raw-field=body=Fixed."], files(), null),
+    ["gh", "api", `/${replies}`, `--raw-field=body=Fixed.\n\n${TRAILER}`],
+  );
+  const sandbox = files({ "/workspace/repo/reply.md": "Fixed.\n" });
+  assert.deepEqual(
+    await attribute(
+      ["gh", "api", "repos/o/r/issues/1/comments", "-F", "body=@reply.md"],
+      sandbox,
+      null,
+    ),
+    ["gh", "api", "repos/o/r/issues/1/comments", "-F", "body=@/tmp/body-1.md"],
+  );
+  assert.equal(sandbox.store.get("/tmp/body-1.md"), `Fixed.\n\n${TRAILER}`);
+  assert.equal(sandbox.store.get("/workspace/repo/reply.md"), "Fixed.\n");
+  assert.deepEqual(
+    await attribute(
+      ["gh", "api", "repos/o/r/issues/1/comments", "-f", "body=@reply.md"],
+      files(),
+      null,
+    ),
+    ["gh", "api", "repos/o/r/issues/1/comments", "-f", `body=@reply.md\n\n${TRAILER}`],
+  );
+});
+
+test("refuses oversized body, REST --input, and GraphQL query files before processing", async () => {
+  const oversized = new Set([
+    "/workspace/repo/big.md",
+    "/workspace/repo/big.json",
+    "/workspace/repo/big.graphql",
+  ]);
+  const sandbox = files({}, oversized);
+  for (const argv of [
+    ["gh", "pr", "create", "--body-file", "big.md"],
+    ["gh", "pr", "comment", "1", "--body-file", "big.md"],
+    ["gh", "api", "repos/o/r/issues/1/comments", "-F", "body=@big.md"],
+    ["gh", "api", "repos/o/r/issues/1/comments", "--input", "big.json"],
+    ["gh", "api", "graphql", "--input", "big.json"],
+    ["gh", "api", "graphql", "-F", "query=@big.graphql"],
+  ]) {
+    assert.match(await refusal(argv, sandbox), /exceeds the 1 MiB attribution size limit/u);
+  }
+});
+
+test("readSandboxFileWithinLimit cancels the stream immediately once maxBytes is exceeded", async () => {
+  let pulls = 0;
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(new Uint8Array(64));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const result = await readSandboxFileWithinLimit(
+    { readFile: async () => stream },
+    "/workspace/huge.md",
+    100,
+  );
+  assert.deepEqual(result, { status: "too-large" });
+  assert.equal(cancelled, true);
+  assert.equal(pulls, 2);
+});
+
 test("leaves other commands unchanged", async () => {
   for (const argv of [
+    ["gh", "api", "repos/o/r/pulls/1/comments"],
+    ["gh", "api", "repos/o/r/pulls/1", "-f", "body=Why."],
+    ["gh", "api", "-X", "PATCH", "repos/acme/reviews/issues/1", "-f", "body=Edited."],
+    ["gh", "api", "-X=GET", "repos/o/r/issues/1/comments", "-f", "body=query"],
+    ["gh", "api", "repos/o/r/issues/1/comments", "-f", "title=x"],
     ["gh", "pr", "create", "--fill"],
     ["gh", "pr", "create", "--template", "bug.md"],
     ["gh", "pr", "create", "--body-file", "-"],

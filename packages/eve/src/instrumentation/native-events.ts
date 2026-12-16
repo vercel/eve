@@ -17,23 +17,24 @@ import {
   sessionIdempotencyKey,
   turnIdempotencyKey,
 } from "#instrumentation/lifecycle.js";
-import { RuntimeActionSettlementTimesKey } from "#harness/runtime-action-settlement-state.js";
+import { RuntimeActionSettlementTimesKey } from "#execution/runtime-action-settlement-state.js";
 import { eventsOf } from "#harness/publication.js";
 import { cascade } from "#harness/session-machine/cascade.js";
 import { currentView, enteredView } from "#harness/session-machine/current.js";
 import { isTerminalType } from "#protocol/session-events/catalog.js";
-import { askedCall, decidingAnswer, responderOf } from "#protocol/session-projection/reader.js";
+import { askedCall } from "#protocol/session-projection/reader.js";
+import { decidingAnswer, responderOf } from "#protocol/session-projection/ui-selectors.js";
 import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
 import { copyView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
 import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
 import type { Cause } from "#protocol/session-events/envelope.js";
 import { instrumentationPrincipal } from "#instrumentation/principal-summary.js";
-import type { HandleEventFn } from "#harness/types.js";
+import type { HandleEventFn, StepInstrumentationAttemptPlace } from "#harness/types.js";
 import { isTurnCancellation } from "#harness/turn-cancellation.js";
 import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
-import type { ConversationEnvironment } from "#shared/conversation-context.js";
-import { shouldCaptureInstrumentationContent } from "#shared/instrumentation-content.js";
-import { authorizationReasonCode } from "#tracing/eve/connection-authorization.js";
+import type { ConversationEnvironment } from "#context/conversation-context.js";
+import { shouldCaptureInstrumentationContent } from "#shared/trace-policy.js";
+import { authorizationReasonCode } from "#instrumentation/tracing/eve/connection-authorization.js";
 
 export interface CreateInstrumentationHandleEventInput {
   readonly deliveryInput?: DeliverHookPayload;
@@ -55,12 +56,7 @@ export interface CreateInstrumentationHandleEventInput {
   readonly relayed?: boolean;
 }
 
-export interface AttemptPlace {
-  readonly runId: string;
-  readonly turnId?: string;
-  readonly stepIndex?: number;
-  readonly attempt: number;
-}
+export type AttemptPlace = StepInstrumentationAttemptPlace;
 
 export function attemptScopeOf(
   session: Pick<
@@ -201,6 +197,7 @@ function instrumentationEventsOf(
             outcome === "failed"
               ? new Error(event.data.error?.message ?? "The session failed.")
               : undefined,
+          errorCode: outcome === "failed" ? event.data.error?.code : undefined,
           idempotencyKey: session,
           outcome,
           sessionId,
@@ -231,6 +228,7 @@ function instrumentationEventsOf(
             outcome === "failed"
               ? new Error(event.data.error?.message ?? "The turn failed.")
               : undefined,
+          errorCode: outcome === "failed" ? event.data.error?.code : undefined,
           idempotencyKey: turnIdempotencyKey(sessionId, turnId),
           outcome,
           sessionId,
@@ -245,6 +243,7 @@ function instrumentationEventsOf(
       return [
         {
           error: new Error(event.data.error.message),
+          errorCode: event.data.error.code,
           idempotencyKey: attemptIdempotencyKey(scope),
           scope,
           type: "model.retried",
@@ -263,6 +262,7 @@ function instrumentationEventsOf(
       return [
         {
           error: error === undefined ? undefined : new Error(error.message),
+          errorCode: error?.code ?? interruptedTurnErrorCode(line, scope.turnId, outcome),
           idempotencyKey,
           scope,
           outcome: cancelled ? "cancelled" : outcome,
@@ -274,11 +274,12 @@ function instrumentationEventsOf(
       const row = line.view?.calls[event.data.callId];
       const scope = row === undefined ? undefined : runAttempt(line, callRun(line.view!, row));
       if (scope === undefined) return [];
-      const { callId, capability } = event.data;
+      const { callId, capability, owner } = event.data;
       const name = capability.name;
       return [
         {
           callId,
+          ...("callId" in owner && { ownerCallId: owner.callId }),
           frameworkTool: capability.kind === "skill" || input.isFrameworkTool?.(name) === true,
           idempotencyKey: actionIdempotencyKey(sessionId, scope.turnId, callId),
           input: line.capturesInputs ? event.data.input : undefined,
@@ -311,13 +312,15 @@ function instrumentationEventsOf(
           acceptedAtMs: line.settledAtMs?.[callId],
           cause: event.data.cause,
           error: line.capturesOutputs ? error : undefined,
-          errorCode: event.data.error?.code,
+          errorCode:
+            event.data.error?.code ?? interruptedTurnErrorCode(line, scope.turnId, outcome),
           idempotencyKey,
           outcome,
           reason: event.data.reason,
           output: line.capturesOutputs ? output : undefined,
           scope,
           type: "call.settled",
+          taskId: row?.taskId,
           usage: row?.usage,
         },
       ];
@@ -422,6 +425,16 @@ function interactionAttempt(line: Line, row: InteractionRow): InstrumentationSco
 function latestTurnId(view: SessionView | undefined): string | undefined {
   const ids = view === undefined ? [] : Object.keys(view.turns);
   return ids.at(-1);
+}
+
+function interruptedTurnErrorCode(
+  line: Line,
+  turnId: string | undefined,
+  outcome: string,
+): string | undefined {
+  if (outcome !== "interrupted" || turnId === undefined) return undefined;
+  const turn = line.view?.turns[turnId];
+  return turn?.outcome === "failed" ? turn.error?.code : undefined;
 }
 
 function turnSequence(turnId: string): number {

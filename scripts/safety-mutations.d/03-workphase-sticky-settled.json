@@ -1,0 +1,9 @@
+{
+  "id": "03-workphase-sticky-settled",
+  "invariant": "A settled call never leaves the settled phase, whatever event arrives afterwards.",
+  "file": "packages/eve/src/kernel/work-phase.ts",
+  "find": "if (current.kind === \"settled\") {",
+  "replace": "if (false) {",
+  "test": "src/kernel/work-phase.test.ts",
+  "filter": "keeps settled phases sticky"
+}

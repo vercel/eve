@@ -46,7 +46,9 @@ export interface SkillScope {
   readonly label: string;
   /**
    * Whether more than one person shares the scope. The default approval rule
-   * asks before a change goes live in a shared scope.
+   * asks before a change goes live in a shared scope. Non-shared scopes are
+   * also withheld from per-turn prompt and skill projection while another
+   * person's message steers the turn.
    */
   readonly shared: boolean;
   /** Lists and loads the scope's skills but refuses every change. */
@@ -59,13 +61,32 @@ export interface SkillScope {
    * omit it.
    */
   readonly loadPrefix?: string;
+  /**
+   * Filters which live skills from this scope are projected into the model's
+   * prompt and loadable skills on this step — for example, narrowing skills by
+   * persona, feature flag, or per-caller opt-in. Runs after the turn's skill
+   * snapshot is memoized, so changes to the filter mid-turn take effect
+   * without reloading storage or pulling newly saved skills into the current
+   * turn. Lifecycle checks (name uniqueness, limits, `list`, `read`) still see
+   * the scope's full catalog.
+   */
+  readonly filter?: (skill: StoredSkill) => boolean;
   /** Anything a custom repository needs to address the scope, such as a tenant ID. */
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
-/** What a scope resolver reads: the session and where its conversation happens. */
+/**
+ * What a scope resolver reads: the session, the turn the scopes apply to, and
+ * where the conversation happens. `session.parent` is present in a delegated
+ * session, such as a subagent's.
+ */
 export interface SkillScopeContext {
-  readonly session: Pick<SessionInfo, "id" | "auth">;
+  readonly session: Pick<SessionInfo, "id" | "auth" | "parent">;
+  /**
+   * The turn being run, so per-turn state such as the persona a turn speaks
+   * as can choose its scopes. Absent before a session's first turn.
+   */
+  readonly turn?: { readonly id: string };
   readonly conversation?: ConversationContext;
 }
 

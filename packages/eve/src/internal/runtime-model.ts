@@ -1,9 +1,16 @@
 import type { LanguageModel } from "ai";
-import type { AgentReasoningDefinition, EveLanguageModel } from "#shared/agent-definition.js";
+import { isDefinedModel } from "#models/definition.js";
+import type { EveLanguageModel, PublicAgentTurnModelDefinition } from "#shared/agent-definition.js";
+import { EXPLICIT_REASONING_LEVELS, type AgentReasoningDefinition } from "#shared/reasoning.js";
 
-export function formatLanguageModelGatewayId(model: string | EveLanguageModel): string {
+export type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
+
+export function formatLanguageModelGatewayId(model: PublicAgentTurnModelDefinition): string {
   if (typeof model === "string") {
     return model;
+  }
+  if (isDefinedModel(model)) {
+    return model.id;
   }
   const provider = model.provider.split(".")[0];
   const modelId = model.modelId.replace(/^(claude-[a-z]+-\d+)-(\d+)$/, "$1.$2");
@@ -41,6 +48,7 @@ export function toAiSdkLanguageModel(model: string | EveLanguageModel): Language
 export function isAgentReasoningDefinition(value: unknown): value is AgentReasoningDefinition {
   return (
     typeof value === "string" &&
-    ["provider-default", "none", "minimal", "low", "medium", "high", "xhigh"].includes(value)
+    (value === "provider-default" ||
+      (EXPLICIT_REASONING_LEVELS as readonly string[]).includes(value))
   );
 }

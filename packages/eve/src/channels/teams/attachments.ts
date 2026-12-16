@@ -1,0 +1,241 @@
+import type { MessageContent, MessageFilePart, MessageTextPart } from "#shared/message-content.js";
+
+import type { FetchFileResult } from "#channel/adapter.js";
+import { EveAttachmentError } from "#attachments/errors.js";
+import { maxBytesOf, readLimitedBytes } from "#attachments/limited-read.js";
+import { createLogger } from "#context/logging.js";
+import {
+  resolveTeamsAccessToken,
+  type TeamsApiOptions,
+  type TeamsAttachment,
+} from "#channels/teams/api.js";
+import {
+  evaluateFilePart,
+  formatUploadPolicyViolation,
+  isUploadsDisabled,
+  mergeUploadPolicy,
+  type UploadPolicyInput,
+} from "#channel/upload-policy.js";
+import type { UploadPolicy } from "#channel/upload-policy.js";
+import { isObject } from "#shared/guards.js";
+
+const log = createLogger("teams.attachments");
+
+const BOT_CONNECTOR_HOSTS = new Set([
+  "smba.trafficmanager.net",
+  "smba.infra.gcc.teams.microsoft.com",
+  "smba.infra.gov.teams.microsoft.us",
+  "smba.infra.dod.teams.microsoft.us",
+]);
+const SHAREPOINT_HOST_SUFFIXES = [".sharepoint.com", ".sharepoint.us"];
+const FILE_TYPE_MEDIA_TYPES: Readonly<Record<string, string>> = {
+  csv: "text/csv",
+  gif: "image/gif",
+  jpeg: "image/jpeg",
+  jpg: "image/jpeg",
+  json: "application/json",
+  md: "text/markdown",
+  pdf: "application/pdf",
+  png: "image/png",
+  txt: "text/plain",
+  webp: "image/webp",
+};
+const MAX_FILE_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/** File handling options for the native Teams channel. */
+export interface TeamsFilesConfig {
+  /**
+   * Hosts whose file URLs may be fetched besides Microsoft's Bot Connector and
+   * SharePoint hosts, which are always allowed, or `"*"` for any host.
+   */
+  readonly allowedHosts?: readonly string[] | "*";
+  /** Set to `false` to drop inbound attachments. On by default. */
+  readonly enabled?: boolean;
+  /** Size and type limits applied to accepted attachments. */
+  readonly uploadPolicy?: UploadPolicyInput;
+}
+
+/** Normalized file handling policy used by the Teams channel. */
+export interface TeamsFilesPolicy {
+  readonly allowedHosts: readonly string[] | "*";
+  readonly enabled: boolean;
+  readonly uploadPolicy: UploadPolicy;
+}
+
+export function normalizeTeamsFilesPolicy(config: TeamsFilesConfig | undefined): TeamsFilesPolicy {
+  return {
+    allowedHosts: config?.allowedHosts ?? [],
+    enabled: config?.enabled !== false,
+    uploadPolicy: mergeUploadPolicy(config?.uploadPolicy),
+  };
+}
+
+export function collectTeamsFileParts(
+  attachments: readonly TeamsAttachment[],
+  policy: TeamsFilesPolicy,
+): MessageFilePart[] {
+  if (!policy.enabled || isUploadsDisabled(policy.uploadPolicy)) return [];
+
+  const parts: MessageFilePart[] = [];
+  for (const attachment of attachments) {
+    const part = toTeamsFilePart(attachment, parts.length, policy);
+    if (part === null) continue;
+    const violation = evaluateFilePart(part, policy.uploadPolicy);
+    if (violation !== null) {
+      log.warn(`dropped Teams attachment — ${formatUploadPolicyViolation(violation)}`, {
+        name: attachment.name,
+      });
+      continue;
+    }
+    parts.push(part);
+  }
+  return parts;
+}
+
+export function buildTeamsTurnMessage(
+  text: string,
+  fileParts: readonly MessageFilePart[],
+): MessageContent {
+  if (fileParts.length === 0) return text;
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return [...fileParts];
+  const textPart: MessageTextPart = { type: "text", text };
+  return [textPart, ...fileParts];
+}
+
+export function createTeamsFetchFile(
+  policy: TeamsFilesPolicy,
+  api: TeamsApiOptions = {},
+): (url: string) => Promise<FetchFileResult | null> {
+  return async (url) => {
+    if (!policy.enabled || !isAllowedUrl(url, policy.allowedHosts)) return null;
+    const { response, finalUrl } = await fetchTeamsFile(url, policy.allowedHosts, api);
+    if (!response.ok) {
+      throw attachmentError(
+        `Teams file fetch returned HTTP ${response.status} for host ${finalUrl.hostname}.`,
+      );
+    }
+    return {
+      bytes: await readLimitedBytes(response, maxBytesOf(policy.uploadPolicy), "teams"),
+      mediaType: response.headers.get("content-type") ?? undefined,
+    };
+  };
+}
+
+async function fetchTeamsFile(
+  url: string,
+  allowedHosts: readonly string[] | "*",
+  api: TeamsApiOptions,
+): Promise<{ readonly finalUrl: URL; readonly response: Response }> {
+  const apiFetch = api.fetch ?? fetch;
+  let currentUrl = new URL(url);
+  let connectorToken: string | undefined;
+
+  for (let redirectCount = 0; redirectCount <= MAX_FILE_REDIRECTS; redirectCount += 1) {
+    const isBotConnectorUrl =
+      currentUrl.port === "" && BOT_CONNECTOR_HOSTS.has(currentUrl.hostname);
+    const headers = new Headers();
+    if (isBotConnectorUrl) {
+      connectorToken ??= await resolveTeamsAccessToken(api);
+      headers.set("authorization", `Bearer ${connectorToken}`);
+    }
+    const response = await apiFetch(currentUrl, {
+      headers,
+      redirect: "manual",
+    });
+    if (!REDIRECT_STATUSES.has(response.status)) {
+      return { finalUrl: currentUrl, response };
+    }
+    if (redirectCount === MAX_FILE_REDIRECTS) {
+      throw attachmentError(`Teams file fetch exceeded ${MAX_FILE_REDIRECTS} redirects.`);
+    }
+    const location = response.headers.get("location");
+    if (location === null) {
+      throw attachmentError(
+        `Teams file fetch redirect from host ${currentUrl.hostname} had no location.`,
+      );
+    }
+    const nextUrl = new URL(location, currentUrl);
+    if (!isAllowedUrl(nextUrl.href, allowedHosts)) {
+      throw attachmentError(
+        `Teams file fetch redirect to host ${nextUrl.hostname} is not allowed.`,
+      );
+    }
+    currentUrl = nextUrl;
+  }
+
+  throw attachmentError(`Teams file fetch exceeded ${MAX_FILE_REDIRECTS} redirects.`);
+}
+
+function attachmentError(message: string): EveAttachmentError {
+  return new EveAttachmentError({ adapterKind: "teams", kind: "resolver-threw", message });
+}
+
+function toTeamsFilePart(
+  attachment: TeamsAttachment,
+  index: number,
+  policy: TeamsFilesPolicy,
+): MessageFilePart | null {
+  const url = readAttachmentUrl(attachment);
+  if (!url || !isAllowedUrl(url, policy.allowedHosts)) return null;
+
+  return {
+    data: new URL(url),
+    filename: attachment.name ?? `teams-attachment-${index}`,
+    mediaType: inferMediaType(attachment),
+    type: "file",
+  };
+}
+
+function readAttachmentUrl(attachment: TeamsAttachment): string | null {
+  if (
+    attachment.contentType === "application/vnd.microsoft.teams.file.download.info" &&
+    isObject(attachment.content) &&
+    typeof attachment.content.downloadUrl === "string"
+  ) {
+    return attachment.content.downloadUrl;
+  }
+  if (
+    attachment.contentUrl &&
+    !attachment.contentType.startsWith("application/vnd.microsoft.card.")
+  ) {
+    return attachment.contentUrl;
+  }
+  return null;
+}
+
+function inferMediaType(attachment: TeamsAttachment): string {
+  if (attachment.contentType === "application/vnd.microsoft.teams.file.download.info") {
+    const fileType =
+      isObject(attachment.content) && typeof attachment.content.fileType === "string"
+        ? attachment.content.fileType
+        : undefined;
+    const mediaType =
+      fileType === undefined ? undefined : FILE_TYPE_MEDIA_TYPES[fileType.toLowerCase()];
+    return mediaType ?? "application/octet-stream";
+  }
+  return attachment.contentType || "application/octet-stream";
+}
+
+function isAllowedUrl(url: string, allowedHosts: readonly string[] | "*"): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  if (allowedHosts === "*") return true;
+  if (parsed.port === "" && isMicrosoftFileHost(parsed.hostname)) return true;
+  return allowedHosts.some((host) =>
+    host.includes(":") ? parsed.host === host : parsed.port === "" && parsed.hostname === host,
+  );
+}
+
+function isMicrosoftFileHost(hostname: string): boolean {
+  return (
+    BOT_CONNECTOR_HOSTS.has(hostname) ||
+    SHAREPOINT_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix))
+  );
+}

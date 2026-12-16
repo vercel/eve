@@ -2,4 +2,4 @@ export {
   defineWorkspaceAgent,
   type WorkspaceAgentDefinition,
   type WorkspaceAgentTransport,
-} from "#public/definitions/workspace-agent.js";
+} from "#definitions/authoring/workspace-agent.js";

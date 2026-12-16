@@ -1,3 +1,5 @@
+virtualStoreType: project
+
 minimumReleaseAgeExclude:
   - "@chat-adapter/*"
   - "@ai-sdk/*"
@@ -8,6 +10,6 @@ minimumReleaseAgeExclude:
   - eve
   - workflow
 
-ignoredOptionalDependencies:
-  - "@mongodb-js/zstd"
-  - "node-liblzma"
+overrides:
+  "@mongodb-js/zstd:optional": "-"
+  "node-liblzma:optional": "-"

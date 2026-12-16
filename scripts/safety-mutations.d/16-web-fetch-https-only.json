@@ -1,0 +1,9 @@
+{
+  "id": "16-web-fetch-https-only",
+  "invariant": "web_fetch refuses non-HTTPS URLs and redirects that downgrade to HTTP.",
+  "file": "packages/eve/src/execution/web-fetch/request.ts",
+  "find": "if (url.protocol !== \"https:\") {",
+  "replace": "if (false) {",
+  "test": "src/execution/web-fetch/request.test.ts",
+  "filter": "rejects redirects that downgrade to HTTP"
+}

@@ -2,16 +2,14 @@ import { discoverAgent } from "#discover/discover-agent.js";
 import type { LocalSubagentSourceRef } from "#discover/manifest.js";
 import { findEveProjectContext } from "#internal/project-context.js";
 import { normalizeAgentDefinition } from "#internal/authored-definition/core.js";
-import { isDefinedAgent } from "#public/definitions/agent.js";
+import { isDefinedAgent } from "#definitions/authoring/agent.js";
 import { createCompiledBindingNamespaceLoader } from "#compiler/load-binding-namespace.js";
-import { loadModuleBackedDefinition } from "#compiler/normalize-helpers.js";
+import { loadModuleBackedDefinition } from "#compiler/build-agent-graph.js";
 import type { NormalizedSubagentConfig } from "#compiler/normalize-subagent.js";
-import type { AgentSourceRegistry } from "#compiler/source-graph.js";
 
 export async function resolveWorkspaceSubagentDefinition(input: {
   readonly definition: Extract<NormalizedSubagentConfig, { readonly kind: "remote" }>;
   readonly name: string;
-  readonly registries: readonly AgentSourceRegistry[];
   readonly source: LocalSubagentSourceRef;
 }): Promise<Extract<NormalizedSubagentConfig, { readonly kind: "remote" }>> {
   const workspaceContext = await findEveProjectContext(input.source.rootPath);
@@ -51,7 +49,6 @@ export async function resolveWorkspaceSubagentDefinition(input: {
     loadNamespace: createCompiledBindingNamespaceLoader({
       appRoot: project.appRoot,
       bindings: { [configSource.sourceId]: binding },
-      registries: input.registries,
     }),
     source: configSource,
   });

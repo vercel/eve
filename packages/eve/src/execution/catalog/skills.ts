@@ -1,17 +1,22 @@
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import type { CatalogSkill, SkillLoadProvenance } from "#shared/step-catalog.js";
 import { SEARCH_TOOL_NAME, SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
 import { skillTarget } from "#shared/action-request-name.js";
+import type { ToolExecuteOptions } from "#tools/definition.js";
 import { toInputSchema } from "#tools/schema.js";
 
 import { closestNames } from "./rank.js";
 
-export interface CatalogSkill {
-  readonly deferred: boolean;
-  readonly description: string;
-  readonly markdown: string;
-  readonly name: string;
-  readonly path?: string;
-  readonly source?: string;
+export type {
+  CatalogSkill,
+  SkillLoadProvenance,
+  SkillLoadResultPart,
+} from "#shared/step-catalog.js";
+
+const SKILL_LOAD_PROVENANCE = Symbol.for("eve.skill-load-provenance");
+
+export function skillLoadProvenance(options: ToolExecuteOptions): SkillLoadProvenance | undefined {
+  return (options as Record<symbol, SkillLoadProvenance | undefined>)[SKILL_LOAD_PROVENANCE];
 }
 
 const SKILL_LOAD_LABEL = {
@@ -29,9 +34,15 @@ export function createSkillLoader(
 ): HarnessToolDefinition {
   return {
     description: "Loads a skill's instructions.",
-    execute: (input: { readonly name: string }) => {
+    execute: (input: { readonly name: string }, options: ToolExecuteOptions) => {
       const skill = skills.get(input.name);
       if (skill === undefined) throw new Error(`No skill named "${input.name}".`);
+      if (skill.source === undefined && skill.provenance !== undefined) {
+        Object.defineProperty(options, SKILL_LOAD_PROVENANCE, {
+          configurable: true,
+          value: skill.provenance,
+        });
+      }
       return skill.markdown;
     },
     frameworkTool: true,

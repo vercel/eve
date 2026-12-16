@@ -1,5 +1,6 @@
+import { accessSync, constants as fsConstants, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 
 import { pathExists } from "./path-exists.js";
 
@@ -52,6 +53,51 @@ export function packageManagerFromUserAgent(
 
 export function detectInvokingPackageManager(): PackageManagerKind | undefined {
   return packageManagerFromUserAgent(process.env.npm_config_user_agent);
+}
+
+function isExecutableFile(filePath: string, platform: NodeJS.Platform): boolean {
+  try {
+    accessSync(filePath, platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK);
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isCommandAvailable(
+  command: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  platform: NodeJS.Platform = process.platform,
+  checkExecutable: (filePath: string) => boolean = (filePath) =>
+    isExecutableFile(filePath, platform),
+): boolean {
+  const pathEnv = env.PATH ?? env.Path ?? "";
+  const searchDirs = pathEnv.split(delimiter).filter((dir) => dir.length > 0);
+  if (command === "pnpm" && env.PNPM_HOME) {
+    searchDirs.unshift(env.PNPM_HOME);
+  }
+  const extensions =
+    platform === "win32"
+      ? (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";").filter((ext) => ext.length > 0)
+      : [""];
+  for (const dir of searchDirs) {
+    for (const ext of extensions) {
+      if (checkExecutable(join(dir, `${command}${ext}`))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function detectDefaultPackageManager(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  platform: NodeJS.Platform = process.platform,
+  checkExecutable?: (filePath: string) => boolean,
+): PackageManagerKind {
+  if (isCommandAvailable("pnpm", env, platform, checkExecutable)) return "pnpm";
+  if (isCommandAvailable("npm", env, platform, checkExecutable)) return "npm";
+  return "pnpm";
 }
 
 async function detectPackageManagerInDirectory(

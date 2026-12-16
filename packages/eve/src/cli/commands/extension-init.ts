@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rename, rm, stat } from "node:fs/promises";
+import { mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 
@@ -8,9 +8,9 @@ import { isCodingAgentLaunch } from "#cli/agent-detection.js";
 import { EVE_WORDMARK } from "#cli/banner.js";
 import { formatElapsed } from "#cli/format-elapsed.js";
 import { startCliLiveRow } from "#cli/ui/live-row.js";
-import { createLogger, isLogLevelEnabled } from "#internal/logging.js";
-import { formatNodeEngineOverrideWarning } from "#setup/node-engine.js";
+import { createLogger, isLogLevelEnabled } from "#context/logging.js";
 import {
+  detectDefaultPackageManager,
   detectInvokingPackageManager,
   detectPackageManager,
   type PackageManagerKind,
@@ -23,16 +23,25 @@ import {
   runPackageManagerInstall,
 } from "#setup/primitives/index.js";
 import type { ProcessOutputLine } from "#setup/primitives/process-output.js";
-import { blockingCreateInPlaceEntries } from "#setup/scaffold/create-in-place.js";
-import {
-  DEFAULT_EVE_PACKAGE_CONTRACT,
-  type EvePackageContract,
-} from "#setup/scaffold/create/project.js";
+import { assertCanCreateInPlace } from "#setup/scaffold/create-in-place.js";
+import type { EvePackageContract } from "#setup/scaffold/create/project.js";
 import { scaffoldExtensionProject } from "#setup/scaffold/index.js";
 import type { WorkspaceRootMutation } from "#setup/scaffold/workspace-root.js";
 
 import { initExtensionHandoff, initExtensionInstructions } from "./agent-instructions.js";
 import { tryInitializeGit, type GitInitResult } from "./init-git.js";
+import { createInstallDiagnostics } from "./init-install.js";
+import {
+  CURRENT_DIRECTORY_PROJECT_NAME,
+  EVE_INIT_PACKAGE_SPEC_ENV,
+  formatWorkspaceRootMutationWarning,
+  moveDirectoryContents,
+  resolveInitEvePackageOverride,
+  resolveScaffoldPackageManager,
+  uniqueWorkspaceRootMutations,
+} from "./init-shared.js";
+
+export { EVE_INIT_PACKAGE_SPEC_ENV };
 
 export interface ExtensionInitCliLogger {
   error(message: string): void;
@@ -47,6 +56,7 @@ export type ExtensionInitSetupStep =
   | "handoff";
 
 export interface ExtensionInitCommandDependencies {
+  detectDefaultPackageManager?: typeof detectDefaultPackageManager;
   detectInvokingPackageManager: typeof detectInvokingPackageManager;
   detectPackageManager: typeof detectPackageManager;
   isCodingAgentLaunch: typeof isCodingAgentLaunch;
@@ -57,6 +67,7 @@ export interface ExtensionInitCommandDependencies {
 }
 
 const defaultDependencies: ExtensionInitCommandDependencies = {
+  detectDefaultPackageManager,
   detectInvokingPackageManager,
   detectPackageManager,
   isCodingAgentLaunch,
@@ -65,9 +76,6 @@ const defaultDependencies: ExtensionInitCommandDependencies = {
   scaffoldExtensionProject,
   tryInitializeGit,
 };
-
-const CURRENT_DIRECTORY_PROJECT_NAME = ".";
-export const EVE_INIT_PACKAGE_SPEC_ENV = "EVE_INIT_PACKAGE_SPEC";
 
 const initLog = createLogger("extension-init");
 
@@ -84,61 +92,6 @@ async function resolveTargetDirectory(
   return stats?.isDirectory() ? targetPath : undefined;
 }
 
-async function assertCanScaffoldInPlace(targetRoot: string): Promise<void> {
-  const entries = await readdir(targetRoot);
-  const blocking = blockingCreateInPlaceEntries(entries);
-  if (blocking.length === 0) {
-    return;
-  }
-
-  const visible = blocking.slice(0, 5).join(", ");
-  const suffix = blocking.length > 5 ? `, and ${blocking.length - 5} more` : "";
-  throw new Error(
-    `Cannot create project in current directory because it is not empty. Found: ${visible}${suffix}. Use an empty directory.`,
-  );
-}
-
-async function moveDirectoryContents(sourceRoot: string, targetRoot: string): Promise<void> {
-  for (const entry of await readdir(sourceRoot)) {
-    await rename(join(sourceRoot, entry), join(targetRoot, entry));
-  }
-}
-
-function uniqueWorkspaceRootMutations(
-  mutations: readonly WorkspaceRootMutation[],
-): WorkspaceRootMutation[] {
-  const byKey = new Map<string, WorkspaceRootMutation>();
-  for (const mutation of mutations) {
-    const key = `${mutation.kind}:${mutation.path}`;
-    const existing = byKey.get(key);
-    byKey.set(key, {
-      ...mutation,
-      nodeEngineOverride: mutation.nodeEngineOverride ?? existing?.nodeEngineOverride,
-    });
-  }
-  return [...byKey.values()];
-}
-
-function formatWorkspaceRootMutationWarning(mutation: WorkspaceRootMutation): string {
-  const target = mutation.kind === "package-json" ? "package.json" : "configuration";
-  const suffix =
-    mutation.nodeEngineOverride === undefined
-      ? ""
-      : ` (${formatNodeEngineOverrideWarning(mutation.nodeEngineOverride)})`;
-  return `Updated workspace root ${target} at ${mutation.path}${suffix}`;
-}
-
-async function resolveScaffoldPackageManager(
-  projectPath: string,
-  dependencies: ExtensionInitCommandDependencies,
-): Promise<PackageManagerKind> {
-  const detected = await dependencies.detectPackageManager(projectPath);
-  if (detected.source !== "default") {
-    return detected.kind;
-  }
-  return dependencies.detectInvokingPackageManager() ?? "pnpm";
-}
-
 async function scaffoldExtension(
   parentDirectory: string,
   projectName: string,
@@ -150,7 +103,7 @@ async function scaffoldExtension(
   const createInPlace = projectName === CURRENT_DIRECTORY_PROJECT_NAME;
   const projectPath = createInPlace ? parentPath : join(parentPath, projectName);
   if (createInPlace) {
-    await assertCanScaffoldInPlace(projectPath);
+    await assertCanCreateInPlace(projectPath, false);
   } else if (await pathExists(projectPath)) {
     throw new Error(`Cannot create project because "${projectPath}" already exists.`);
   }
@@ -201,21 +154,6 @@ function installProgressDetail(
 
   if (line.stream === "stdout" || /^npm (?:error|warn)\b/u.test(text)) return text;
   return undefined;
-}
-
-const NPM_NOISE_LINE = /^\s*npm (?:silly|verbose|http|timing)\b/u;
-const INSTALL_OUTPUT_FALLBACK_LINES = 20;
-
-function resolveInitEvePackageOverride(): EvePackageContract | undefined {
-  const spec = process.env[EVE_INIT_PACKAGE_SPEC_ENV]?.trim();
-  if (spec === undefined || spec.length === 0) {
-    return undefined;
-  }
-
-  return {
-    nodeEngine: DEFAULT_EVE_PACKAGE_CONTRACT.nodeEngine,
-    version: spec,
-  };
 }
 
 export async function runExtensionInitCommand(
@@ -287,20 +225,11 @@ export async function runExtensionInitCommand(
     progress.update("Installing dependencies", `${packageManager} install`);
     initLog.debug(`installing dependencies with ${packageManager}`);
     const installStartedAt = dependencies.now();
-    const installFailureOutput: string[] = [];
-    const recentInstallOutput: string[] = [];
+    const installDiagnostics = createInstallDiagnostics();
     const installResult = await dependencies.runPackageManagerInstall(packageManager, projectPath, {
       progressDetails: process.stdout.isTTY === true && !debug,
       onOutput: (line) => {
-        if (line.text.trim() !== "") {
-          recentInstallOutput.push(line.text);
-          if (recentInstallOutput.length > INSTALL_OUTPUT_FALLBACK_LINES) {
-            recentInstallOutput.shift();
-          }
-          if (!NPM_NOISE_LINE.test(line.text)) {
-            installFailureOutput.push(line.text);
-          }
-        }
+        installDiagnostics.append(line.text);
         if (debug) initLog.debug(line.text);
         const detail = installProgressDetail(packageManager, line);
         if (detail !== undefined) progress.update("Installing dependencies", detail);
@@ -310,8 +239,7 @@ export async function runExtensionInitCommand(
     if (!packageManagerInstallSucceeded(installResult)) {
       initLog.debug("dependency installation failed", { ms: installElapsedMs });
       progress.stop();
-      const failureOutput =
-        installFailureOutput.length > 0 ? installFailureOutput : recentInstallOutput;
+      const { lines: failureOutput } = installDiagnostics.result();
       for (const line of failureOutput) logger.error(line);
       if (failureOutput.length === 0) {
         const message = packageManagerInstallFailureMessage(installResult);

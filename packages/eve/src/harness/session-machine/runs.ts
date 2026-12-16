@@ -37,6 +37,10 @@ export function retryRun(input: {
   ]);
 }
 
+export function recordRunUsage(runId: string, usage: Usage): Commit {
+  return commitOf([runUsageRecorded(runId, usage)]);
+}
+
 export function settleRun(
   settlement: RunSettlement,
   result?: FactOf<"content.completed">["data"],

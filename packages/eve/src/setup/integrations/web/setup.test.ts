@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { EveProjectContext } from "#internal/project-context.js";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import { headlessAsker, interactiveAsker, withAnswers } from "#setup/ask.js";
 import { integrationSetupEnvironment } from "../shared/environment.js";
 import { createSetupContexts } from "../shared/ui.js";
+import { FRAMEWORK_HOSTED_CONFIGS } from "./hosted-config.js";
 import { applyWebSetup, prepareWebSetup, type WebSetupDeps } from "./setup.js";
 
 function deps(): WebSetupDeps {
@@ -75,54 +76,16 @@ export default await withEve({
 `;
 
 describe("Web setup", () => {
-  it("presents the hosting topology with concise guidance", async () => {
+  it("deploys as Vercel services without asking about hosting", async () => {
     const effects = deps();
-    const fake = createFakePrompter({
-      single: (question) => (question.message.includes("sign in") ? "custom" : "vercel"),
-    });
+    const fake = createFakePrompter({ single: () => "custom" });
     const select = vi.spyOn(fake.prompter, "select");
+    const resolveVercelProject = vi.fn(async () => ({ orgId: "team", projectId: "project" }));
     const ctx = createSetupContexts({
       appRoot: "/project",
       asker: interactiveAsker(fake.prompter),
       environment: integrationSetupEnvironment("cli-missing", { kind: "unresolved" }),
       prompter: fake.prompter,
-      resolveVercelProject: async () => ({ orgId: "team", projectId: "project" }),
-    });
-
-    await prepareWebSetup(ctx.prepare, effects);
-
-    expect(select).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: "How should Web Chat and your agents be deployed?",
-        initialValue: "vercel",
-        options: [
-          {
-            value: "vercel",
-            label: "Vercel services",
-            hint: "(Recommended) Web Chat and agents deploy as separate services.",
-            featured: undefined,
-          },
-          {
-            value: "next",
-            label: "Next.js",
-            hint: "One Next.js app serves Web Chat and routes agent requests.",
-            featured: undefined,
-          },
-        ],
-      }),
-    );
-  });
-
-  it("does not require a Vercel project when Vercel services are selected", async () => {
-    const effects = deps();
-    const resolveVercelProject = vi.fn(async () => ({ orgId: "team", projectId: "project" }));
-    const ctx = createSetupContexts({
-      appRoot: "/project",
-      asker: withAnswers({ "web-hosting": "vercel", "web-authentication": "custom" })(
-        headlessAsker(),
-      ),
-      environment: integrationSetupEnvironment("cli-missing", { kind: "unresolved" }),
-      prompter: createFakePrompter().prompter,
       resolveVercelProject,
     });
 
@@ -131,31 +94,102 @@ describe("Web setup", () => {
       hosting: "vercel",
       packageManager: "pnpm",
     });
+    expect(select).toHaveBeenCalledOnce();
+    expect(select).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining("sign in") }),
+    );
     expect(resolveVercelProject).not.toHaveBeenCalled();
   });
 
-  it("does not require a Vercel project for other hosts", async () => {
-    const effects = deps();
-    const resolveVercelProject = vi.fn(async () => {
-      throw new Error("eve link");
-    });
-    const ctx = createSetupContexts({
-      appRoot: "/project",
-      asker: withAnswers({ "web-hosting": "next", "web-authentication": "custom" })(
-        headlessAsker(),
-      ),
-      environment: integrationSetupEnvironment("cli-missing", { kind: "unresolved" }),
-      prompter: createFakePrompter().prompter,
-      resolveVercelProject,
-    });
+  it.each([
+    ["current", FRAMEWORK_HOSTED_CONFIGS.next.sources[0]],
+    ["legacy", FRAMEWORK_HOSTED_CONFIGS.next.sources[1]],
+  ] as const)(
+    "keeps Next.js hosting for an app with a %s hosted next.config.ts",
+    async (_label, hostedConfig) => {
+      const effects = withFiles(deps(), {
+        "/project/apps/web/next.config.ts": hostedConfig,
+      });
+      const ctx = createSetupContexts({
+        appRoot: "/project",
+        asker: withAnswers({ "web-authentication": "custom" })(headlessAsker()),
+        environment: integrationSetupEnvironment("cli-missing", { kind: "unresolved" }),
+        prompter: createFakePrompter().prompter,
+        resolveVercelProject: async () => ({ orgId: "team", projectId: "project" }),
+      });
 
-    await expect(prepareWebSetup(ctx.prepare, effects)).resolves.toEqual({
-      framework: "next",
-      hosting: "next",
-      packageManager: "pnpm",
-    });
-    expect(resolveVercelProject).not.toHaveBeenCalled();
-  });
+      await expect(prepareWebSetup(ctx.prepare, effects)).resolves.toEqual({
+        framework: "next",
+        hosting: "next",
+        packageManager: "pnpm",
+      });
+    },
+  );
+
+  it.each([
+    [
+      "declared next < 16.5.0 keeps legacy config",
+      {
+        "/project/apps/web/next.config.ts": FRAMEWORK_HOSTED_CONFIGS.next.sources[1],
+        "/project/package.json": '{"dependencies":{"next":"16.4.6"}}\n',
+      },
+      false,
+    ],
+    [
+      "declared next >= 16.5.0 upgrades legacy config",
+      {
+        "/project/apps/web/next.config.ts": FRAMEWORK_HOSTED_CONFIGS.next.sources[1],
+        "/project/package.json": '{"dependencies":{"next":"16.5.1"}}\n',
+      },
+      true,
+    ],
+    [
+      "installed next >= 16.5.0 overrides broader package.json range",
+      {
+        "/project/apps/web/next.config.ts": FRAMEWORK_HOSTED_CONFIGS.next.sources[1],
+        "/project/package.json": '{"dependencies":{"next":"^16.4.6"}}\n',
+        "/project/node_modules/next/package.json": '{"version":"16.5.1"}\n',
+      },
+      true,
+    ],
+    [
+      "installed next < 16.5.0 overrides package.json range",
+      {
+        "/project/apps/web/next.config.ts": FRAMEWORK_HOSTED_CONFIGS.next.sources[1],
+        "/project/package.json": '{"dependencies":{"next":"^16.5.0"}}\n',
+        "/project/node_modules/next/package.json": '{"version":"16.4.6"}\n',
+      },
+      false,
+    ],
+    [
+      "non-semver next specifier preserves existing legacy config",
+      {
+        "/project/apps/web/next.config.ts": FRAMEWORK_HOSTED_CONFIGS.next.sources[1],
+        "/project/package.json": '{"dependencies":{"next":"catalog:"}}\n',
+      },
+      false,
+    ],
+  ] as const)(
+    "gates turbopackDetectGlobalVirtualStore in next.config.ts: %s",
+    async (_label, files, expectFlag) => {
+      const effects = withFiles(deps(), files);
+      await applyWebSetup(
+        { framework: "next", hosting: "next", packageManager: "pnpm" },
+        contexts().apply,
+        effects,
+      );
+      const nextConfigWrite = vi
+        .mocked(effects.writeTextFile)
+        .mock.calls.find(([path]) => path === "/project/apps/web/next.config.ts");
+      expect(nextConfigWrite).toBeDefined();
+      const written = nextConfigWrite?.[1] ?? "";
+      if (expectFlag) {
+        expect(written).toContain("turbopackDetectGlobalVirtualStore: true");
+      } else {
+        expect(written).not.toContain("turbopackDetectGlobalVirtualStore");
+      }
+    },
+  );
 
   it("rejects an unselected workspace before writing an agent directory", async () => {
     const effects = deps();
@@ -388,7 +422,11 @@ describe("Web setup", () => {
     );
   });
 
-  it.each([SERVICES_VERCEL_CONFIG, LEGACY_SERVICES_VERCEL_CONFIG])(
+  it.each([
+    SERVICES_VERCEL_CONFIG,
+    LEGACY_SERVICES_VERCEL_CONFIG,
+    SERVICES_VERCEL_CONFIG.replaceAll("\n", "\r\n"),
+  ])(
     "removes the installer's Vercel services config when switching to Next.js hosting",
     async (vercelConfig) => {
       const effects = withFiles(deps(), {
@@ -419,9 +457,7 @@ describe("Web setup", () => {
     const resolveVercelProject = vi.fn(async () => ({ orgId: "team", projectId: "project" }));
     const ctx = createSetupContexts({
       appRoot: "/project",
-      asker: withAnswers({ "web-hosting": "vercel", "web-authentication": "vercel" })(
-        headlessAsker(),
-      ),
+      asker: withAnswers({ "web-authentication": "vercel" })(headlessAsker()),
       environment: integrationSetupEnvironment("cli-missing", { kind: "unresolved" }),
       prompter: createFakePrompter().prompter,
       resolveVercelProject,
@@ -502,11 +538,11 @@ const supportMember: EveProjectContext = {
 describe("Web setup for a TanStack Start app", () => {
   const tanStackApp = { "/project/apps/web/vite.config.ts": "export default {};\n" };
 
-  it("offers TanStack Start hosting and skips the Next.js-only sign-in question", async () => {
+  it("deploys as Vercel services and skips the Next.js-only sign-in question", async () => {
     const resolveVercelProject = vi.fn(async () => ({ orgId: "team", projectId: "project" }));
     const ctx = createSetupContexts({
       appRoot: "/project",
-      asker: withAnswers({ "web-hosting": "tanstack" })(headlessAsker()),
+      asker: headlessAsker(),
       environment: integrationSetupEnvironment("cli-missing", { kind: "unresolved" }),
       prompter: createFakePrompter().prompter,
       resolveVercelProject,
@@ -514,13 +550,13 @@ describe("Web setup for a TanStack Start app", () => {
 
     await expect(prepareWebSetup(ctx.prepare, withFiles(deps(), tanStackApp))).resolves.toEqual({
       framework: "tanstack",
-      hosting: "tanstack",
+      hosting: "vercel",
       packageManager: "pnpm",
     });
     expect(resolveVercelProject).not.toHaveBeenCalled();
   });
 
-  it("deploys a workspace member as a peer service without asking", async () => {
+  it("deploys a workspace member as a peer service", async () => {
     const effects = withFiles(deps(), tanStackApp);
     vi.mocked(effects.resolveEveProjectContext).mockResolvedValue(supportMember);
 

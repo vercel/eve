@@ -5,7 +5,7 @@ import { promptQueue } from "#channel/prompt-queue.js";
 import { nextPrompt } from "#protocol/session-projection/public-view.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import { emptySessionView, foldLines } from "#protocol/session-projection/fold.js";
-import type { Interaction } from "#protocol/session-projection/reader.js";
+import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
 
 const at = "2026-10-09T00:00:00.000Z";
 const turnId = "turn_0";

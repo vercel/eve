@@ -10,6 +10,7 @@ class GenerationSteeredError extends Error {
 export class GenerationSteering {
   private readonly controller = new AbortController();
   private active = false;
+  private callInputStarted = false;
   private effectsStarted = false;
   private readonly steeringSignal: AbortSignal | undefined;
   readonly signal: AbortSignal;
@@ -37,6 +38,13 @@ export class GenerationSteering {
 
   begin(): void {
     this.active = true;
+    this.callInputStarted = false;
+    this.onSteering();
+    this.check();
+  }
+
+  discardAttempt(): void {
+    this.callInputStarted = false;
     this.onSteering();
     this.check();
   }
@@ -59,8 +67,8 @@ export class GenerationSteering {
       event.type === "turn.settled"
     )
       this.effectsStarted = true;
+    if (event.type === "call.input") this.callInputStarted = true;
     if (
-      event.type === "call.input" ||
       (event.type === "content.delta" &&
         event.data.kind === "text" &&
         event.data.delta.length > 0) ||
@@ -86,6 +94,7 @@ export class GenerationSteering {
       this.active &&
       !this.effectsStarted &&
       !this.outputStarted &&
+      !this.callInputStarted &&
       this.steeringSignal?.aborted
     ) {
       this.controller.abort(new GenerationSteeredError());

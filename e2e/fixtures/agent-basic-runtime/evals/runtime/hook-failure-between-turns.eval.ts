@@ -4,8 +4,8 @@ export default defineEval({
   description:
     "A hook that throws after its turn settles fails nothing: the turn stays completed, and the next turn runs.",
   async test(t) {
-    const session = await t.session();
     const auth = { authorization: "Bearer workspace-carol" };
+    const session = await t.session({ headers: auth });
 
     const first = await session.send(
       "[notify: unavailable] Carol asks for a one-sentence status update. Reply without calling tools.",

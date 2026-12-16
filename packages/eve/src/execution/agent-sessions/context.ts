@@ -12,12 +12,12 @@ import type { DynamicSubagentSelections } from "#execution/agent-sessions/target
 import type { PreparedCoordinationDispatch } from "#execution/coordination-dispatch-shared.js";
 import { agentSessionOwner, type AgentSessionOwner } from "#execution/agent-sessions/owner.js";
 import type { SandboxState } from "#sandbox/state.js";
-import type { ConversationContext } from "#shared/conversation-context.js";
+import type { ConversationContext } from "#context/conversation-context.js";
 import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";
 import {
   resolveToolCallAgentTrace,
   type AgentChildTraceDispatch,
-} from "#tracing/eve/agent-invocation-coordinator.js";
+} from "#instrumentation/tracing/eve/agent-invocation-coordinator.js";
 
 export type AgentSessionContext = AgentSessionLineage & AgentSessionOwner;
 

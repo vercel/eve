@@ -3,8 +3,8 @@ import { join } from "node:path";
 
 import { expect, it } from "vitest";
 
-import { runPnpmCommand } from "#internal/testing/run-pnpm-command.js";
-import { useScenarioApp } from "#internal/testing/scenario-app.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
 
 const scenarioApp = useScenarioApp();
 
@@ -12,7 +12,7 @@ it("builds an agent and child with Gateway and provider decision models from pac
   const app = await scenarioApp({
     name: "ai-models",
     installDependencies: true,
-    dependencies: { ai: "7.0.128" },
+    dependencies: { ai: "7.1.4" },
     files: {
       "agent/instructions.md": "Help Alice review the export incident.",
       "agent/decision.ts": `import type { Experimental_DecisionModel } from "ai";
@@ -51,7 +51,7 @@ export default defineAgent({ description: "Review evidence", model: auto({ model
   });
 
   const built = await runPnpmCommand({
-    args: ["exec", "eve", "build"],
+    args: ["exec", "eve", "build", "--skip-sandbox-prewarm"],
     cwd: app.appRoot,
     env: {
       ...process.env,

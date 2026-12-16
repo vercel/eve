@@ -1,0 +1,52 @@
+schema_version = "1.3"
+artifacts = ["/logs/artifacts/model.patch"]
+[task]
+name = "datacurve/effect-sse-httpapi-streaming"
+description = ""
+authors = []
+keywords = []
+[metadata]
+ext_id = "kh7ajcjberhnnhk914qezwwt0x830v6v"
+task_id = "effect-sse-httpapi-streaming"
+display_title = "Add SSE streaming endpoints to HttpApi"
+display_description = "Add typed Server-Sent Events streaming endpoints, encoders/decoders, and client handling to HttpApi."
+original_title = "Add Server-Sent Events (SSE) Streaming Endpoints to HttpApi"
+category = "feature_request"
+language = "typescript"
+repository_url = "https://github.com/Effect-TS/effect"
+base_commit_hash = "9245bc59ebfa688e8c92dd691296ee69d0815e59"
+[verifier]
+network_mode = "no-network"
+environment_mode = "separate"
+timeout_sec = 1800.0
+
+[verifier.env]
+[verifier.environment]
+build_timeout_sec = 1800.0
+cpus = 2
+memory_mb = 8192
+storage_mb = 20480
+
+[[verifier.collect]]
+command = "cd /app && mkdir -p /logs/artifacts && git config --global --add safe.directory /app && git diff --binary 9245bc59ebfa688e8c92dd691296ee69d0815e59 HEAD > /logs/artifacts/model.patch"
+timeout_sec = 300.0
+
+[agent]
+network_mode = "no-network"
+timeout_sec = 1200.0
+[environment]
+build_timeout_sec = 1800.0
+docker_image = "public.ecr.aws/d3j8x8q7/swe-bench-202605:kh7ajcjberhnnhk914qezwwt0x830v6v-v1.1"
+os = "linux"
+cpus = 2
+memory_mb = 8192
+storage_mb = 20480
+gpus = 0
+mcp_servers = []
+
+[environment.env]
+GIT_AUTHOR_NAME = "eve-bench"
+GIT_AUTHOR_EMAIL = "eve-bench@localhost"
+GIT_COMMITTER_NAME = "eve-bench"
+GIT_COMMITTER_EMAIL = "eve-bench@localhost"
+[solution.env]

@@ -1,7 +1,10 @@
+virtualStoreType: project
 minimumReleaseAge: 0
-allowBuilds:
-  lefthook: false
+permissions:
+  lefthook:
+    build: false
 
-ignoredOptionalDependencies:
-  - "@mongodb-js/zstd"
-  - "node-liblzma"
+overrides:
+  "vite@>=8.0.0 <8.3.7": "8.3.8"
+  "@mongodb-js/zstd:optional": "-"
+  "node-liblzma:optional": "-"

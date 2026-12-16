@@ -1,19 +1,19 @@
-import type { TaskCancelResult, TaskWaitResult } from "#execution/tasks/calls.js";
+import type { AwaitingTask, TaskCancelResult, TaskWaitResult } from "#protocol/task-calls.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { formatDuration } from "#shared/format-duration.js";
 
-export const TASK_WAIT_DESCRIPTION = `Call ${TASK_WAIT_TOOL_NAME} sparingly, only when you deliberately want to withhold a message from the user while waiting for a task result. Tasks keep running and their results reach you without calling ${TASK_WAIT_TOOL_NAME}. If the user should hear from you now, reply instead. Wait silently until any of your tasks has a result, a new message arrives, or timeoutSeconds pass. It returns after the first result, which follows in a <task_result> message; wait again only if you still want to withhold a reply until another result arrives. Waiting never stops a task.`;
+export const TASK_WAIT_DESCRIPTION = `Wait silently until a running task produces a <task_result>, a new message arrives, or timeoutSeconds pass (never stops a task). Call sparingly—only when withholding a reply while waiting; otherwise reply now and results still arrive automatically.`;
 
 export const TASK_WAIT_TIMEOUT_DESCRIPTION =
-  "Optional. Seconds to wait before returning without a result. There is no upper limit, so set it above 1800 to wait longer than 30 minutes. Omit it to wait up to 30 minutes for a result or a new message, which is almost always right. Don't use short timeouts to check on tasks: results reach you without checking.";
+  "Optional max wait in seconds (default 1800, no upper limit). Omit unless waiting >30m; don't poll with short timeouts.";
 
 export const TASK_CANCEL_DESCRIPTION =
-  "Stop a task's current work. That work never reports back; if it already had a result, that result is still delivered. Cancelling an agent or one-shot task ends it; start a new task to delegate again. Other tasks that accept more input stay available: call their tool with the taskId to give them new work.";
+  "Stop a task's current work (any already-finished result still arrives). Ends agent/one-shot tasks; resumable tasks stay callable by taskId.";
 
-const TASK_ID_SOURCE = 'copied from its "Started task" receipt or the [Tasks] note';
+const TASK_ID_SOURCE = 'from its "Started task" receipt or [Tasks] note';
 
-export const TASK_CANCEL_TASK_ID_DESCRIPTION = `The id of the task to stop, ${TASK_ID_SOURCE}.`;
+export const TASK_CANCEL_TASK_ID_DESCRIPTION = `Task id to stop, ${TASK_ID_SOURCE}.`;
 
 const TASK_SYSTEM_BLOCK_OPENING = [
   "Tasks",
@@ -25,11 +25,12 @@ const TASK_SYSTEM_BLOCK_OPENING = [
 const TASK_SYSTEM_BLOCK_CLOSING = [
   "- Don't redo work you delegated. Never use sleep or shell commands to wait for a task.",
   `- To correct or continue an agent, or any task that accepts more input, call its tool again with its taskId. A new message never stops your tasks: answer it if it asks you something, decide whether it changes the work, then keep each task, correct an agent by taskId, or stop a task with ${TASK_CANCEL_TOOL_NAME}.`,
+  '- status="waiting_on_person" means the task is paused on a request the person answers in their own card (waitingOn names its kind). Don\'t redo or re-ask it; if the person asks about that work, tell them it is waiting on their answer.',
 ];
 
 export const TASK_SYSTEM_BLOCK = [
   ...TASK_SYSTEM_BLOCK_OPENING,
-  `- If you have nothing to tell the person until a result arrives, call ${TASK_WAIT_TOOL_NAME}. Start every independent task first, then wait.`,
+  `- If the person asked for the result, or you have nothing to tell them until it arrives, call ${TASK_WAIT_TOOL_NAME}. Start every independent task first, then wait; do not send an interim confirmation in place of the requested result.`,
   "- If the person should hear from you now, for example to confirm work is underway when they don't need the result yet, reply. When results arrive, report them without repeating yourself.",
   ...TASK_SYSTEM_BLOCK_CLOSING,
 ].join("\n");
@@ -40,13 +41,16 @@ export const FINAL_REPLY_TASK_SYSTEM_BLOCK = [
   ...TASK_SYSTEM_BLOCK_CLOSING,
 ].join("\n");
 
+export const TASK_TOOL_DESCRIPTION =
+  "Runs asynchronously as a task (start independent calls together).";
+
 export const SERVE_TOOL_DESCRIPTION =
-  "To send this task more input, call this tool again with its taskId; without taskId, each call starts a new task.";
+  "Runs asynchronously as a task (start independent calls together). Pass taskId to send more input; omit to start a new task.";
 
 export const AGENT_SERVE_TOOL_DESCRIPTION =
-  "It does not see this conversation, so put everything it needs in message. To correct or continue an agent task, call this tool again with its taskId; without taskId, each call starts a new agent.";
+  "Runs asynchronously as a task with no prior conversation context. Batch independent calls before waiting; pass taskId only to follow up with an existing agent, or omit to start a new one.";
 
-export const TASK_ID_INPUT_DESCRIPTION = `The id of a task this tool started, ${TASK_ID_SOURCE}, to send it this input. Omit it to start a new task.`;
+export const TASK_ID_INPUT_DESCRIPTION = `Existing task id (${TASK_ID_SOURCE}) to continue; omit to start a new task.`;
 
 export const TASKS_NOTE_LABEL = "[Tasks]";
 
@@ -97,19 +101,57 @@ export function renderFinalOutputWhileWorkingError(workingIds: readonly string[]
 export function renderTaskWaitResult(result: TaskWaitResult, waitedMs: number): string {
   switch (result.status) {
     case "settled":
-      return renderSettledWait(result.settled, result.working);
-    case "timeout":
-      return `Stopped waiting after ${formatDuration(waitedMs)}; ${countWorking(result.working)}. ${resultsArriveLater(result.working.length)}`;
-    case "interrupt":
-      return `A new message arrived, so the wait ended after ${formatDuration(waitedMs)}; ${countWorking(result.working)}. Read the message, answer it if it asks you something, and decide whether it changes this work: ${interruptChoices(result.working.length)}`;
+      return renderSettledWait(result.settled, result.working, result.awaiting);
+    case "timeout": {
+      const sentences = [
+        `Stopped waiting after ${formatDuration(waitedMs)}; ${countTasks(result, "is")}.`,
+      ];
+      if (result.working.length > 0) sentences.push(resultsArriveLater(result.working.length));
+      if (result.awaiting.length > 0) {
+        sentences.push(
+          result.awaiting.length === 1
+            ? "The waiting task continues once they answer; don't redo or re-ask it."
+            : "The waiting tasks continue once they answer; don't redo or re-ask them.",
+        );
+      }
+      return sentences.join(" ");
+    }
+    case "interrupt": {
+      const opening = `A new message arrived, so the wait ended after ${formatDuration(waitedMs)}; ${countTasks(result, "was")}.`;
+      if (result.working.length === 0) {
+        return `${opening} Read the message and answer it; the ${TASKS_NOTE_LABEL} note shows whether ${result.awaiting.length === 1 ? "that task still waits" : "those tasks still wait"}.`;
+      }
+      const body = `${opening} Read the message, answer it if it asks you something, and decide whether it changes this work: ${interruptChoices(result.working.length)}`;
+      if (result.awaiting.length === 0) return body;
+      const waitingSubject =
+        result.awaiting.length === 1
+          ? "the waiting task still waits"
+          : "the waiting tasks still wait";
+      return `${body} The ${TASKS_NOTE_LABEL} note shows whether ${waitingSubject}.`;
+    }
   }
+}
+
+function countTasks(
+  result: { readonly awaiting: readonly AwaitingTask[]; readonly working: readonly string[] },
+  tense: "is" | "was",
+): string {
+  return joinList([
+    ...(result.working.length > 0 || result.awaiting.length === 0
+      ? [countWorking(result.working)]
+      : []),
+    ...(result.awaiting.length > 0 ? [countAwaiting(result.awaiting, tense)] : []),
+  ]);
 }
 
 function renderSettledWait(
   settled: Extract<TaskWaitResult, { readonly status: "settled" }>["settled"],
   working: readonly string[],
+  awaiting: readonly AwaitingTask[],
 ): string {
-  if (settled.length === 0 && working.length === 0) return "No tasks are working.";
+  if (settled.length === 0 && working.length === 0 && awaiting.length === 0) {
+    return "No tasks are working.";
+  }
   const sentences: string[] = [];
   if (settled.length > 0) {
     const outcomes = settled.map((task) => `${task.id} ${task.status}`);
@@ -123,6 +165,7 @@ function renderSettledWait(
       `If your reply needs ${pending}, call ${TASK_WAIT_TOOL_NAME} again before replying.`,
     );
   }
+  if (awaiting.length > 0) sentences.push(`${capitalize(countAwaiting(awaiting, "is"))}.`);
   return sentences.join(" ");
 }
 
@@ -130,6 +173,13 @@ function countWorking(working: readonly string[]): string {
   return working.length === 1
     ? "1 task is still working"
     : `${String(working.length)} tasks are still working`;
+}
+
+function countAwaiting(awaiting: readonly AwaitingTask[], tense: "is" | "was"): string {
+  const tasks = awaiting.map((task) => `${task.id} (${joinList(task.waitingOn)})`).join(", ");
+  if (awaiting.length === 1) return `1 task ${tense} waiting on the person's answer: ${tasks}`;
+  const verb = tense === "is" ? "are" : "were";
+  return `${String(awaiting.length)} tasks ${verb} waiting on the person's answers: ${tasks}`;
 }
 
 function resultsArriveLater(workingCount: number): string {
@@ -211,6 +261,7 @@ export function renderModelOutputText(output: unknown): string {
   if (isModelOutput(output)) {
     switch (output.type) {
       case "text":
+      case "error-text":
         return String(output.value);
       case "json":
         return JSON.stringify(output.value);
@@ -232,17 +283,22 @@ function renderContentParts(parts: unknown): string {
     .join("\n");
 }
 
-function isModelOutput(
-  value: unknown,
-): value is { readonly type: "text" | "json" | "content"; readonly value: unknown } {
+function isModelOutput(value: unknown): value is {
+  readonly type: "text" | "error-text" | "json" | "content";
+  readonly value: unknown;
+} {
   if (typeof value !== "object" || value === null) return false;
   const type = Reflect.get(value, "type");
-  return (type === "text" || type === "json" || type === "content") && "value" in value;
+  return (
+    (type === "text" || type === "error-text" || type === "json" || type === "content") &&
+    "value" in value
+  );
 }
 
 export interface ListedTask {
   readonly id: string;
   readonly tool: string;
+  readonly waitingOn?: readonly string[];
 }
 
 export function renderTasksNote(input: {
@@ -251,7 +307,11 @@ export function renderTasksNote(input: {
 }): string {
   const lines = [TASKS_NOTE_LABEL, "<tasks>"];
   for (const task of input.working) {
-    lines.push(`<task ${listedTaskAttributes(task)} status="working"/>`);
+    const status =
+      task.waitingOn === undefined || task.waitingOn.length === 0
+        ? 'status="working"'
+        : `status="waiting_on_person" waitingOn="${escapeAttribute(task.waitingOn.join(" "))}"`;
+    lines.push(`<task ${listedTaskAttributes(task)} ${status}/>`);
   }
   lines.push("</tasks>");
   if (input.idle.length > 0) {

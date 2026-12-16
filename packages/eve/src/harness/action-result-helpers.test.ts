@@ -53,14 +53,12 @@ describe("createRuntimeToolResultFromValue", () => {
 });
 
 describe("createRuntimeToolResultFromToolError", () => {
-  it("projects AI SDK tool-error parts as failed action results", () => {
+  it("projects tool errors as failed action results", () => {
     expect(
       createRuntimeToolResultFromToolError({
         error: new Error('No skill named "demo"'),
-        input: { skill: "demo" },
         toolCallId: "call_lookup",
         toolName: "lookup",
-        type: "tool-error",
       }),
     ).toEqual({
       callId: "call_lookup",

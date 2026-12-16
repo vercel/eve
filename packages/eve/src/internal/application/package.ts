@@ -1,20 +1,22 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { readStampedPackageVersion } from "#internal/application/stamped-package-version.js";
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { readNonEmptyString } from "#shared/guards.js";
+import { readStampedPackageVersion } from "#shared/stamped-package-version.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 
 let cachedPackageInfo: InstalledPackageInfo | undefined;
 let cachedPackageLocation: PackageLocation | undefined;
 const WORKFLOW_SOURCE_MODULE_ALIASES: Readonly<Record<string, string>> = {
-  "eve/workflow": "src/internal/workflow/index.ts",
-  workflow: "src/internal/workflow/index.ts",
+  "eve/workflow": "src/hosts/workflow/runtime/index.ts",
+  "eve/experimental/workflow": "src/public/experimental/workflow/index.ts",
+  workflow: "src/hosts/workflow/runtime/index.ts",
   "eve/workflow/api": "src/public/workflow/api.ts",
-  "workflow/api": "src/internal/workflow/runtime.ts",
-  "workflow/runtime": "src/internal/workflow/runtime.ts",
-  "workflow/internal/builtins": "src/internal/workflow/builtins.ts",
+  "workflow/api": "src/hosts/workflow/runtime/runtime.ts",
+  "workflow/runtime": "src/hosts/workflow/runtime/runtime.ts",
+  "workflow/internal/builtins": "src/hosts/workflow/runtime/builtins.ts",
 };
 const WORKFLOW_MODULE_ALIASES: Readonly<Record<string, string>> = {
   "workflow/errors": "src/compiled/@workflow/errors/index.js",
@@ -288,6 +290,23 @@ export function resolvePackageDependencyPath(specifier: string): string {
   }
 }
 
+export function resolvePackageExportPath(specifier: string): string | undefined {
+  if (specifier !== EVE_PACKAGE_NAME && !specifier.startsWith(`${EVE_PACKAGE_NAME}/`)) {
+    return undefined;
+  }
+  if (resolvePackageBuildRoot() === null) {
+    const packageRoot = tryResolvePackageRoot();
+    if (packageRoot !== undefined && isSourceCheckout(packageRoot)) {
+      return resolveSourceCheckoutExport(packageRoot, specifier);
+    }
+  }
+  try {
+    return packageRequire.resolve(specifier);
+  } catch {
+    return undefined;
+  }
+}
+
 function resolveSourceCheckoutExport(packageRoot: string, specifier: string): string | undefined {
   if (specifier !== EVE_PACKAGE_NAME && !specifier.startsWith(`${EVE_PACKAGE_NAME}/`)) {
     return undefined;
@@ -457,4 +476,89 @@ export function resolveWorkflowModulePath(specifier: string): string {
   }
 
   return packageRequire.resolve(specifier);
+}
+
+function canonicalizeSearchRoot(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+export function tryResolveExtensionExternalDependency(
+  dependency: string,
+  searchRoots: readonly string[],
+): string | undefined {
+  for (const root of searchRoots) {
+    const resolved = resolveDependencyEntry(
+      dependency,
+      join(canonicalizeSearchRoot(root), "package.json"),
+    );
+    if (resolved !== undefined) {
+      return resolved;
+    }
+  }
+  return undefined;
+}
+
+function resolveDependencyEntry(dependency: string, anchor: string): string | undefined {
+  const require = createRequire(anchor);
+  try {
+    const resolved = require.resolve(dependency);
+    if (isAbsolute(resolved) && existsSync(resolved)) {
+      return resolved;
+    }
+  } catch {}
+
+  const packageJsonPath = require.resolve
+    .paths(`${dependency}/package.json`)
+    ?.map((searchPath) => join(searchPath, dependency, "package.json"))
+    .find(existsSync);
+  if (packageJsonPath === undefined) {
+    return undefined;
+  }
+
+  try {
+    const pkg = JSON.parse(readFileSync(packageJsonPath, "utf8")) as {
+      exports?: unknown;
+      main?: unknown;
+      module?: unknown;
+    };
+    const packageRoot = dirname(packageJsonPath);
+    const entry =
+      resolveImportExport(pkg.exports) ??
+      readNonEmptyString(pkg.module) ??
+      readNonEmptyString(pkg.main);
+    const resolvedEntry = entry === undefined ? undefined : resolve(packageRoot, entry);
+    return resolvedEntry === undefined || resolvedEntry === packageRoot
+      ? packageJsonPath
+      : resolvedEntry;
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveImportExport(exports: unknown): string | undefined {
+  if (typeof exports === "string") {
+    return exports.length > 0 ? exports : undefined;
+  }
+  if (Array.isArray(exports)) {
+    return exports.map(resolveImportExport).find((entry) => entry !== undefined);
+  }
+  if (exports === null || typeof exports !== "object") {
+    return undefined;
+  }
+
+  const conditions = exports as Record<string, unknown>;
+  if ("." in conditions) {
+    return resolveImportExport(conditions["."]);
+  }
+  for (const condition of ["node", "import", "default"]) {
+    const entry = resolveImportExport(conditions[condition]);
+    if (entry !== undefined) {
+      return entry;
+    }
+  }
+  return undefined;
 }

@@ -9,17 +9,18 @@ import {
   LocalDevRequestKey,
   type LocalDevRequestProvenance,
   ParentSessionKey,
+  SteeredByKey,
   TraceRootKey,
 } from "#context/keys.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 import { ContextContainer } from "#context/container.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import { sessionAgent } from "#definitions/agent.js";
-import { deserializeContext } from "#context/serialize.js";
+import { deserializeContext } from "#runtime/sessions/serialize-context.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
-import { assertUniqueCoordinationCallIds } from "#harness/coordination.js";
+import { assertUniqueCoordinationCallIds } from "#execution/tool-port/coordination.js";
 import {
   activeTurnId,
   runtimeWait,
@@ -27,14 +28,14 @@ import {
   turnPosition,
 } from "#harness/session-machine/view.js";
 import type { RuntimeActionResult, RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
-import type { SessionParent, SessionTraceRoot } from "#channel/types.js";
+import type { SessionAuthContext, SessionParent, SessionTraceRoot } from "#channel/types.js";
 import type { ContextReader } from "#context/key.js";
-import { resolveTraceRootSessionId } from "#shared/trace-root.js";
+import { resolveTraceRootSessionId } from "#context/trace-root.js";
 import { type DurableSessionState, readDurableSession } from "#execution/durable-session-store.js";
 import { hydrateDurableSession } from "#execution/session.js";
 import { buildSubagentRunInput } from "#subagents/tool.js";
 import type { WorkflowToolRunOwner } from "#execution/tools/workflow/messages.js";
-import { readDynamicSubagentSelections } from "#definitions/subagents.js";
+import { readDynamicSubagentSelections } from "#compiler/stack/subagents.js";
 import type { DynamicSubagentSelections } from "#execution/agent-sessions/target.js";
 import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";
 
@@ -51,7 +52,7 @@ export interface CoordinationDispatchResult {
   readonly pending: PendingDispatch;
 }
 
-import type { PendingDispatch } from "#harness/session-machine/transitions.js";
+import type { PendingDispatch } from "#harness/session-machine/host-transitions.js";
 export type { PendingDispatch };
 
 export interface PreparedCoordinationDispatch<PlanEntry = RuntimeWorkflowTaskRequest> {
@@ -75,6 +76,7 @@ export interface PreparedCoordinationDispatch<PlanEntry = RuntimeWorkflowTaskReq
   readonly plan: readonly PlanEntry[];
   readonly session: HarnessSessionBase;
   readonly sessionState: DurableSessionState;
+  readonly steeredBy: readonly SessionAuthContext[];
   readonly traceRoot?: SessionTraceRoot;
   readonly workflowAgents: Readonly<Record<string, WorkflowAgentMetadata>>;
 }
@@ -136,8 +138,7 @@ export async function prepareActionDispatch<PlanEntry>(input: {
     session,
   });
 
-  const sandboxSessionId = resolveActiveSandboxSessionId(adapter.state, session.sessionId);
-  const sandboxState = session.sandboxState ?? resolveOwnerSandboxState(adapter.state);
+  const { sandboxSessionId, sandboxState } = resolveSessionSandboxTarget(adapter.state, session);
 
   return {
     adapter,
@@ -157,6 +158,7 @@ export async function prepareActionDispatch<PlanEntry>(input: {
     sandboxState,
     serializedContext: input.serializedContext,
     session,
+    steeredBy: ctx.get(SteeredByKey) ?? [],
     traceRoot: childTraceRoot(ctx, session.sessionId),
     workflowAgents: owner.delegates(ctx),
   };
@@ -167,13 +169,23 @@ function childTraceRoot(ctx: ContextReader, sessionId: string): SessionTraceRoot
   return { kind: "inherited", sessionId: resolveTraceRootSessionId(ctx, sessionId) };
 }
 
-function resolveOwnerSandboxState(adapterState: unknown): SandboxState | undefined {
-  if (typeof adapterState !== "object" || adapterState === null) return undefined;
-  return (adapterState as Record<string, unknown>).parentSandboxState as SandboxState | undefined;
-}
-
-function resolveActiveSandboxSessionId(adapterState: unknown, sessionId: string): string {
-  if (typeof adapterState !== "object" || adapterState === null) return sessionId;
-  const value = (adapterState as Record<string, unknown>).sandboxSessionId;
-  return typeof value === "string" && value.length > 0 ? value : sessionId;
+export function resolveSessionSandboxTarget(
+  adapterState: unknown,
+  session: { readonly sandboxState?: SandboxState; readonly sessionId: string },
+): { readonly sandboxSessionId: string; readonly sandboxState: SandboxState | undefined } {
+  const rawSessionId =
+    typeof adapterState === "object" && adapterState !== null
+      ? (adapterState as Record<string, unknown>).sandboxSessionId
+      : undefined;
+  const parentState =
+    typeof adapterState === "object" && adapterState !== null
+      ? ((adapterState as Record<string, unknown>).parentSandboxState as SandboxState | undefined)
+      : undefined;
+  return {
+    sandboxSessionId:
+      typeof rawSessionId === "string" && rawSessionId.length > 0
+        ? rawSessionId
+        : session.sessionId,
+    sandboxState: session.sandboxState ?? parentState,
+  };
 }

@@ -1,15 +1,17 @@
 import type { SessionEvent } from "#protocol/session-event.js";
+import { contentPhase } from "#protocol/session-events/catalog.js";
 import type { ContextAccessor } from "#context/key.js";
 import type { StepInput } from "#harness/types.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
-import { attachInputText, readInputText } from "#internal/input-text.js";
-import { createLogger } from "#internal/logging.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
+import { attachInputText, readInputText } from "#shared/input-text.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { FactPosition, Scope } from "#protocol/session-events/envelope.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { DeliverPayload } from "#channel/types.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
-import type { UploadPolicy } from "#public/channels/upload-policy.js";
+import type { UploadPolicy } from "#channel/upload-policy.js";
+import { createBackgroundWork } from "#channel/background-work.js";
 import type {
   FetchFileContext,
   FetchFileResult,
@@ -17,6 +19,11 @@ import type {
 } from "#shared/channel-definition.js";
 import type { ChannelAudienceProjector } from "#channel/audience.js";
 import type { ChannelSpaceProjector } from "#channel/space.js";
+import {
+  recordChannelDeliveryFailure,
+  withChannelDeliverySpan,
+} from "#instrumentation/tracing/eve/channel-delivery-span.js";
+import { snapshotValue } from "#shared/value-delta.js";
 
 const log = createLogger("channel.adapter");
 
@@ -31,6 +38,8 @@ export interface ChannelAdapterContext<TState = Record<string, unknown>> extends
   readonly position?: FactPosition;
   readonly scope?: Scope;
   readonly view?: SessionView;
+  /** @internal */
+  readonly waitUntil?: (task: Promise<unknown>) => void;
 }
 
 type StateOf<TCtx> = TCtx extends ChannelAdapterContext<infer S> ? S : Record<string, unknown>;
@@ -136,7 +145,7 @@ export function seedChannelState(
   seed: Record<string, unknown> | undefined,
   state: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
-  return { ...structuredClone(seed), ...state };
+  return { ...structuredClone(seed), ...snapshotValue(state) };
 }
 
 export async function callAdapterEventHandler(
@@ -149,13 +158,103 @@ export async function callAdapterEventHandler(
     | ((event: SessionEvent | CommittedLine, ctx: ChannelAdapterContext) => void | Promise<void>)
     | undefined;
   if (handler === undefined) return;
-  try {
-    await handler(event, ctx);
-  } catch (error) {
-    log.error("adapter event handler threw — event swallowed", {
-      adapterKind: getAdapterKind(adapter),
-      eventType: type,
-      error,
-    });
-  }
+  const adapterKind = getAdapterKind(adapter);
+  const delivery = {
+    adapterKind,
+    eventType: type,
+    reachesPerson: reachesPerson(event),
+    turnId: ctx.scope?.turnId,
+  };
+  await withChannelDeliverySpan(delivery, async () => {
+    try {
+      await handler(event, ctx);
+    } catch (error) {
+      const errorId = logError(log, "adapter event handler threw — event swallowed", error, {
+        adapterKind,
+        eventType: type,
+      });
+      recordChannelDeliveryFailure("channel_handler_failed", errorId);
+    }
+  });
+}
+
+function reachesPerson(event: SessionEvent | CommittedLine): boolean {
+  if ("facts" in event) return false;
+  if (event.type === "interaction.opened") return true;
+  return (
+    event.type === "content.completed" &&
+    event.data.kind === "text" &&
+    contentPhase(event.data.phase) === "reply"
+  );
+}
+
+export interface AdapterEventDispatchItem {
+  readonly event: SessionEvent;
+  readonly position: FactPosition;
+  readonly progress: boolean;
+  readonly view: SessionView;
+}
+
+export interface AdapterEventDispatcher {
+  deliver(items: readonly AdapterEventDispatchItem[]): Promise<void>;
+  settle(): Promise<boolean>;
+  close(): void;
+}
+
+export function createAdapterEventDispatcher(input: {
+  readonly adapter: ChannelAdapter;
+  readonly beforeEvent?: (event: SessionEvent) => Promise<boolean> | boolean;
+  readonly invoke: (
+    event: SessionEvent | CommittedLine,
+    meta: {
+      readonly position: FactPosition;
+      readonly scope: Scope | undefined;
+      readonly view: SessionView;
+      readonly waitUntil: (task: Promise<unknown>) => void;
+    },
+  ) => Promise<void>;
+  readonly onAfterDeliver?: () => void;
+}): AdapterEventDispatcher {
+  const bg = createBackgroundWork({ adapterKind: input.adapter.kind });
+  return {
+    async deliver(items) {
+      if (items.length === 0) return;
+      let line: { facts: SessionEvent[]; position: FactPosition; view: SessionView } | undefined;
+      const flushLine = async () => {
+        if (line === undefined) return;
+        const { facts, position, view } = line;
+        line = undefined;
+        await input.invoke(
+          { facts, position: position.line },
+          {
+            position: { index: 0, line: position.line },
+            scope: undefined,
+            view,
+            waitUntil: bg.waitUntilFor("committed"),
+          },
+        );
+      };
+      for (const { event, position, progress, view } of items) {
+        if (line !== undefined && line.position.line !== position.line) await flushLine();
+        if (input.beforeEvent !== undefined && (await input.beforeEvent(event))) continue;
+        if (!progress) {
+          if (line === undefined) line = { facts: [event], position, view };
+          else {
+            line.facts.push(event);
+            line.view = view;
+          }
+        }
+        await input.invoke(event, {
+          position,
+          scope: "scope" in event ? event.scope : undefined,
+          view,
+          waitUntil: bg.waitUntilFor(event.type),
+        });
+      }
+      await flushLine();
+      input.onAfterDeliver?.();
+    },
+    settle: () => bg.settle(),
+    close: bg.close,
+  };
 }

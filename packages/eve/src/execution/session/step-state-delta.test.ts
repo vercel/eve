@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { applySessionStateDelta } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
-import { applyValueDelta, diffValue } from "#shared/value-delta.js";
+import { applyValueDelta, diffValue } from "#execution/session/value-delta.js";
 
 function deeplyFrozen(value: unknown): boolean {
   if (value === null || typeof value !== "object") return true;
@@ -64,18 +63,27 @@ describe("withSessionStateDelta", () => {
     expect(result.stateDelta).toEqual({});
   });
 
-  it("gives step code editable copies of frozen values", async () => {
-    const sessionState = Object.freeze({ turn: 1, inner: Object.freeze({ n: 1 }) });
-    const result = await run({ sessionState }, async (input) => {
-      const state = input.sessionState;
-      state.turn = 2;
-      state.inner.n = 2;
-      return { sessionState: state };
+  it("passes frozen session values to step code by reference", async () => {
+    const kept = Object.freeze({ n: 1 });
+    const history = Object.freeze([Object.freeze(message("user", "hello"))]);
+    const sessionState = Object.freeze({ turn: 1, kept });
+    const serializedContext = Object.freeze({ memos: Object.freeze({ a: 1 }) });
+    const result = await run({ history, serializedContext, sessionState }, async (input) => {
+      expect(input.history).toBe(history);
+      expect(input.sessionState).toBe(sessionState);
+      expect(input.serializedContext).toBe(serializedContext);
+      return {
+        history: input.history,
+        serializedContext: input.serializedContext,
+        sessionState: { ...input.sessionState, turn: 2 },
+      };
     });
-    expect(sessionState).toEqual({ turn: 1, inner: { n: 1 } });
-    expect(
-      applySessionStateDelta({ sessionState } as never, result.stateDelta as never).sessionState,
-    ).toEqual({ turn: 2, inner: { n: 2 } });
+
+    expect(result.stateDelta.history).toBeUndefined();
+    expect(result.stateDelta.serializedContext).toBeUndefined();
+    const next = applyValueDelta(sessionState, result.stateDelta.sessionState);
+    expect(next).toEqual({ turn: 2, kept: { n: 1 } });
+    expect(next.kept).toBe(kept);
   });
 
   it("returns structural deltas where Workflow stores values in full", async () => {

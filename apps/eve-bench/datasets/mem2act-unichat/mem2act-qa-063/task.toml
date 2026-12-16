@@ -1,0 +1,16 @@
+schema_version = "1.4"
+
+[task]
+name = "mem2act-qa-063"
+description = "Mem2ActBench qa_063 (session_00204, 14 replayed user turns): ground one tool call in a long chat history."
+
+[agent]
+timeout_sec = 1800
+
+[verifier]
+timeout_sec = 60
+
+[environment]
+build_timeout_sec = 600
+cpus = 1
+memory_mb = 2048

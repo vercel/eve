@@ -1,3 +1,4 @@
+// @linux-only: decide spans
 import { context, trace, SpanStatusCode } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
@@ -19,6 +20,7 @@ import {
 import { ensureOtelIntegration } from "#instrumentation/ai-sdk-telemetry.js";
 import {
   createInstrumentationHooks,
+  type InstrumentationEvent,
   type InstrumentationProviderDefinition,
 } from "#instrumentation/lifecycle.js";
 import {
@@ -28,15 +30,15 @@ import {
 } from "#instrumentation/runtime.js";
 import { decide } from "#public/ai/index.js";
 import { decideFor } from "#ai/decide.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 import type { TraceCapturePolicy } from "#shared/trace-policy.js";
-import { createAgentOtelInstrumentation } from "#tracing/eve/agent-otel-provider.js";
-import { ContextAgentTraceStateStore } from "#tracing/eve/agent-trace-context-store.js";
+import { createAgentOtelInstrumentation } from "#instrumentation/tracing/eve/agent-otel-provider.js";
+import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import { AgentSpanIdGenerator, otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
 import { withCapture } from "#compiled/@vercel/agent-runs/otel.js";
-import { traceSessionIdFromContext } from "#tracing/eve/conversation-context.js";
-import { InMemoryAgentTraceStateStore } from "#internal/testing/in-memory-agent-trace-state-store.js";
-import type { AgentTraceStateStore } from "#tracing/eve/agent-trace-state.js";
+import { traceSessionIdFromContext } from "#instrumentation/tracing/eve/conversation-context.js";
+import { InMemoryAgentTraceStateStore } from "#testing/in-memory-agent-trace-state-store.js";
+import type { AgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-state.js";
 
 const questions = {
   team: {
@@ -140,6 +142,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await provider.shutdown();
   trace.disable();
   context.disable();
@@ -149,7 +152,7 @@ afterEach(async () => {
 
 describe("decide tracing", () => {
   it("emits one decision span under the active tool and parents provider work to it", async () => {
-    ensureOtelIntegration();
+    await ensureOtelIntegration();
     const model = new Experimental_DecisionMockModelV4({
       doDecide: async () => {
         trace.getTracer("test.provider").startSpan("decision request").end();
@@ -285,11 +288,29 @@ describe("decide tracing", () => {
     expect(traceSessionId).toBe(expected);
   });
 
-  it("traces standalone calls using the resolved model rather than its alias", async () => {
+  it("starts the standalone span for the resolved model after decision.started handlers finish", async () => {
+    const modelStart = Date.UTC(2025, 0, 1);
+    vi.useFakeTimers({ toFake: ["Date"], now: modelStart - 1_000 });
+    const observed: unknown[] = [];
+    runtime = useRuntime(undefined, undefined, [
+      {
+        name: "audit",
+        events: {
+          "decision.started": async (event, ctx) => {
+            await Promise.resolve();
+            ctx.state.set(event.model.modelId);
+            vi.setSystemTime(modelStart);
+          },
+          "decision.settled": (event, ctx) => void observed.push([event.outcome, ctx.state.get()]),
+        },
+      },
+    ]);
     const model = new Experimental_DecisionMockModelV4({ doDecide: async () => answer });
     vi.stubGlobal("AI_SDK_DEFAULT_PROVIDER", { decisionModel: () => model });
     await decide({ model: "internal-decider", questions, state });
+    expect(observed).toEqual([["completed", model.modelId]]);
     expect(decisions()).toHaveLength(1);
+    expect(decisions()[0]!.startTime).toEqual([modelStart / 1_000, 0]);
     expect(decisions()[0]!.name).toBe(`decision ${model.modelId}`);
     expect(decisions()[0]!.attributes["gen_ai.request.model"]).toBe(model.modelId);
   });
@@ -297,6 +318,13 @@ describe("decide tracing", () => {
   it.each(["provider", "validation", "abort"] as const)(
     "ends failed spans without leaking private %s errors",
     async (failure) => {
+      const settled: InstrumentationEvent<"decision.settled">[] = [];
+      runtime = useRuntime(undefined, undefined, [
+        {
+          name: "audit",
+          events: { "decision.settled": (event) => void settled.push(event) },
+        },
+      ]);
       const error = new Error("private invoice details");
       const model = new Experimental_DecisionMockModelV4({
         doDecide: async () => {
@@ -317,6 +345,8 @@ describe("decide tracing", () => {
       });
       expect(decisions()).toHaveLength(1);
       expect(decisions()[0]!.status.code).toBe(SpanStatusCode.ERROR);
+      expect(settled).toMatchObject([{ outcome: "failed", errorCode: "decision_error" }]);
+      expect(JSON.stringify(settled)).not.toContain(error.message);
       expect(JSON.stringify(decisions()[0]!.events)).not.toContain(error.message);
       expect(JSON.stringify(decisions()[0]!.status)).not.toContain(error.message);
     },
@@ -406,6 +436,14 @@ describe("decide tracing", () => {
   });
 
   it("keeps a partial model refusal distinct from a request failure", async () => {
+    const settled: InstrumentationEvent<"decision.settled">[] = [];
+    runtime = useRuntime(undefined, undefined, [
+      {
+        name: "audit",
+        tracePolicy: () => ({ emit: true, recordInputs: false, recordOutputs: true }),
+        events: { "decision.settled": (event) => void settled.push(event) },
+      },
+    ]);
     const model = new Experimental_DecisionMockModelV4({
       doDecide: async () => ({
         ...answer,
@@ -425,6 +463,7 @@ describe("decide tracing", () => {
       ).rejects.toMatchObject({ questionIds: ["urgent"] });
     });
     expect(decisions()).toHaveLength(1);
+    expect(settled).toMatchObject([{ outcome: "refused", output: { refused: ["urgent"] } }]);
     expect(decisions()[0]!.status.code).toBe(SpanStatusCode.UNSET);
     expect(decisions()[0]!.attributes).not.toHaveProperty("error.type");
     expect(decisions()[0]!.attributes).not.toHaveProperty("gen_ai.decision.results");
@@ -466,13 +505,13 @@ describe("decide AI SDK integration content", () => {
   };
 
   it.each([
-    ["declared", "no file allows", [], false],
-    ["declared", "a file allows", [allowsContent], true],
-    ["undeclared", "no file allows", [], false],
-    ["undeclared", "a file allows", [allowsContent], true],
+    ["declared", "no file allows", []],
+    ["declared", "a file allows", [allowsContent]],
+    ["undeclared", "no file allows", []],
+    ["undeclared", "a file allows", [allowsContent]],
   ] as const)(
-    "with OpenTelemetry %s, follows whether %s private content",
-    async (otel, _files, authored, recordsContent) => {
+    "with OpenTelemetry %s, keeps AI SDK private content off even when %s content in an authored provider",
+    async (otel, _files, authored) => {
       const seen: { recordInputs?: boolean; recordOutputs?: boolean }[] = [];
       vi.stubGlobal("AI_SDK_TELEMETRY_INTEGRATIONS", [
         {
@@ -487,9 +526,28 @@ describe("decide AI SDK integration content", () => {
 
       expect(seen).toHaveLength(1);
       expect(seen[0]).toMatchObject({
-        recordInputs: recordsContent,
-        recordOutputs: recordsContent,
+        recordInputs: false,
+        recordOutputs: false,
       });
     },
   );
+
+  it("opens AI SDK private content when otel tracePolicy allows it", async () => {
+    const seen: { recordInputs?: boolean; recordOutputs?: boolean }[] = [];
+    vi.stubGlobal("AI_SDK_TELEMETRY_INTEGRATIONS", [
+      {
+        experimental_onDecisionModelCallStart: (event: (typeof seen)[number]) => seen.push(event),
+      },
+    ]);
+    runtime = useRuntime(() => ({ emit: true, recordInputs: true, recordOutputs: true }));
+    const model = new Experimental_DecisionMockModelV4({ doDecide: async () => answer });
+
+    await inSession(() => decide({ model, questions, state }));
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      recordInputs: true,
+      recordOutputs: true,
+    });
+  });
 });

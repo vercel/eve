@@ -1,4 +1,5 @@
 import type { Client } from "#client/client.js";
+import { createLogger, logError } from "#context/logging.js";
 import type {
   EveEval,
   EveEvalConfig,
@@ -12,6 +13,7 @@ import { executeEval } from "#evals/runner/execute-eval.js";
 import type { EvalReporter } from "#evals/runner/reporters/types.js";
 
 const DEFAULT_MAX_CONCURRENCY = 8;
+const log = createLogger("eve.evals");
 
 export interface RunEvalsOptions {
   readonly evaluations: readonly EveEval[];
@@ -77,12 +79,13 @@ export async function runEvals(options: RunEvalsOptions): Promise<EveEvalRunSumm
   let reporterQueue: Promise<void> = Promise.resolve();
   const enqueueReporterCallback = (
     evaluation: EveEval,
+    hook: string,
     callback: (reporter: EvalReporter) => void | Promise<void>,
   ): void => {
     reporterQueue = reporterQueue.then(async () => {
       for (const binding of bindings) {
         if (binding.evalIds.has(evaluation.id)) {
-          await callback(binding.reporter);
+          await runReporterHook(binding.reporter, hook, () => callback(binding.reporter));
         }
       }
     });
@@ -96,7 +99,7 @@ export async function runEvals(options: RunEvalsOptions): Promise<EveEvalRunSumm
       const logLabel = formatAttemptLabel(evaluation.id, attempt);
       const evalStartedAt = new Date().toISOString();
 
-      enqueueReporterCallback(evaluation, async (reporter) => {
+      enqueueReporterCallback(evaluation, "onEvalStart", async (reporter) => {
         await reporter.onEvalStart?.({
           evaluation,
           attempt,
@@ -115,7 +118,7 @@ export async function runEvals(options: RunEvalsOptions): Promise<EveEvalRunSumm
               ? undefined
               : (message) => options.onEvalLog?.(logLabel, message),
           onSessionStart: (event) => {
-            enqueueReporterCallback(evaluation, async (reporter) => {
+            enqueueReporterCallback(evaluation, "onSessionStart", async (reporter) => {
               await reporter.onSessionStart?.({
                 evaluation,
                 attempt,
@@ -140,7 +143,7 @@ export async function runEvals(options: RunEvalsOptions): Promise<EveEvalRunSumm
           options.onEvalLog?.(logLabel, `workflow run id (${role}): ${session.sessionId}`);
         }
 
-        enqueueReporterCallback(evaluation, async (reporter) => {
+        enqueueReporterCallback(evaluation, "onEvalComplete", async (reporter) => {
           await reporter.onEvalComplete(result, {
             evaluation,
             target,
@@ -160,8 +163,6 @@ export async function runEvals(options: RunEvalsOptions): Promise<EveEvalRunSumm
     }
   }
 
-  await reporterQueue;
-
   const order = new Map(evaluations.map((evaluation, index) => [evaluation.id, index]));
   results.sort(
     (a, b) =>
@@ -173,11 +174,30 @@ export async function runEvals(options: RunEvalsOptions): Promise<EveEvalRunSumm
   const artifactDir = resolveArtifactDirectory(appRoot);
   await writeArtifacts(artifactDir, summary);
 
+  await reporterQueue;
+
   for (const binding of bindings) {
-    await binding.reporter.onRunComplete(scopeSummary(summary, binding.evalIds));
+    await runReporterHook(binding.reporter, "onRunComplete", () =>
+      binding.reporter.onRunComplete(scopeSummary(summary, binding.evalIds)),
+    );
   }
 
   return summary;
+}
+
+async function runReporterHook(
+  reporter: EvalReporter,
+  hook: string,
+  invoke: () => void | Promise<void>,
+): Promise<void> {
+  try {
+    await invoke();
+  } catch (error) {
+    logError(log, `Eval reporter ${hook} failed`, error, {
+      hook,
+      reporter: reporter.constructor?.name ?? "EvalReporter",
+    });
+  }
 }
 
 function buildReporterBindings(

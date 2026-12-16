@@ -4,8 +4,8 @@ export default defineEval({
   description:
     "Changing dynamic declarations outside memos do not fail the turn; later evaluations can omit them again.",
   async test(t) {
-    const session = await t.session();
     const auth = { authorization: "Bearer workspace-carol" };
+    const session = await t.session({ headers: auth });
 
     const first = await session.send(
       "[lucky] Carol requests a one-sentence status update without calling tools.",

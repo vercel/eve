@@ -6,7 +6,13 @@ import {
   SkillNotFoundError,
   SkillVersionNotFoundError,
 } from "./errors.ts";
-import type { SkillCatalog, SkillHead, SkillRepository, SkillVersionRecord } from "./repository.ts";
+import type {
+  SkillCatalog,
+  SkillHead,
+  SkillRepository,
+  SkillVersionRecord,
+  SkillVersionRef,
+} from "./repository.ts";
 import type {
   SkillApplicationMode,
   SkillAuthor,
@@ -61,6 +67,14 @@ export interface SaveSkillOptions {
   readonly savedBy: SkillAuthor;
   readonly idempotencyKey?: string;
   readonly draft?: boolean;
+}
+
+export interface PinnedSkillRef {
+  readonly id: string;
+  readonly name: string;
+  readonly version: number;
+  readonly latestVersion: number;
+  readonly applicationMode: SkillApplicationMode;
 }
 
 export interface SkillChange {
@@ -205,8 +219,9 @@ export class SkillLifecycle {
     name: string,
     markdown: string,
   ): Promise<void> {
-    const others = (await this.#liveSkills(scope, catalog.heads)).filter(
-      (skill) => skill.name !== name && skill.applicationMode === "always",
+    const others = await this.#liveSkills(
+      scope,
+      catalog.heads.filter((head) => head.name !== name && head.applicationMode === "always"),
     );
     if (others.length >= this.limits.maxAlwaysOn) {
       throw new InvalidSkillTransitionError(
@@ -299,22 +314,50 @@ export class SkillLifecycle {
     return this.#liveSkills(scope, (await this.#repository.listHeads(scope)).heads);
   }
 
+  async loadPinned(scope: SkillScope, refs: readonly PinnedSkillRef[]): Promise<StoredSkill[]> {
+    if (refs.length === 0) return [];
+    const versions = await this.#repository.getVersions(
+      scope,
+      refs.map(({ id, version }) => ({ id, version })),
+    );
+    return refs.flatMap((ref, index): StoredSkill[] => {
+      const version = versions[index];
+      if (!version) return [];
+      return [
+        {
+          id: ref.id,
+          name: ref.name,
+          version: version.version,
+          status: "active",
+          liveVersion: ref.version,
+          latestVersion: Math.max(ref.latestVersion, version.version),
+          description: version.description,
+          instructions: version.markdown,
+          applicationMode: ref.applicationMode,
+          checksum: version.checksum,
+          validation: version.validation,
+          savedBy: version.savedBy,
+          createdAt: version.createdAt,
+        },
+      ];
+    });
+  }
+
   async listSummaries(scope: SkillScope): Promise<SkillSummary[]> {
     const { heads } = await this.#repository.listHeads(scope);
-    const shown = heads.map((head) => head.liveVersion ?? head.latestVersion);
-    const [shownVersions, latestVersions] = await Promise.all([
-      this.#repository.getVersions(
-        scope,
-        heads.map((head, index) => ({ id: head.id, version: shown[index]! })),
-      ),
-      this.#repository.getVersions(
-        scope,
-        heads.map(({ id, latestVersion }) => ({ id, version: latestVersion })),
-      ),
-    ]);
-    return heads
-      .flatMap((head, index): SkillSummary[] => {
-        const shownVersion = shownVersions[index];
+    const refs: SkillVersionRef[] = [];
+    const pairs = heads.map((head) => {
+      const shown = refs.push({ id: head.id, version: head.liveVersion ?? head.latestVersion }) - 1;
+      const latest =
+        head.liveVersion === null || head.liveVersion === head.latestVersion
+          ? shown
+          : refs.push({ id: head.id, version: head.latestVersion }) - 1;
+      return { head, shown, latest };
+    });
+    const versions = await this.#repository.getVersions(scope, refs);
+    return pairs
+      .flatMap(({ head, shown, latest }): SkillSummary[] => {
+        const shownVersion = versions[shown];
         if (!shownVersion) return [];
         const firstDraft = (head.liveVersion ?? 0) + 1;
         return [
@@ -329,7 +372,7 @@ export class SkillLifecycle {
               { length: Math.max(0, head.latestVersion - firstDraft + 1) },
               (_, offset) => firstDraft + offset,
             ),
-            warningCount: latestVersions[index]?.validation.warnings.length ?? 0,
+            warningCount: versions[latest]?.validation.warnings.length ?? 0,
             applicationMode:
               head.liveVersion === null ? shownVersion.applicationMode : head.applicationMode,
             updatedAt: head.updatedAt,

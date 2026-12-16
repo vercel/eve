@@ -3,9 +3,25 @@ import { describe, expect, it } from "vitest";
 import { createRuntimeSubagentRegistry } from "#runtime/subagents/registry.js";
 import type { ResolvedRuntimeSubagentNode } from "#runtime/types.js";
 
-function subagent(tool?: boolean, name = "researcher"): ResolvedRuntimeSubagentNode {
+const SUBAGENT_TOOL_INPUT_SCHEMA = {
+  type: "object",
+  properties: {
+    message: {
+      type: "string",
+      description: "Self-contained instructions for the agent.",
+    },
+  },
+  required: ["message"],
+  additionalProperties: false,
+} as const;
+
+function subagent(
+  tool?: boolean,
+  name = "researcher",
+  description = "Research difficult questions.",
+): ResolvedRuntimeSubagentNode {
   return {
-    description: "Research difficult questions.",
+    description,
     kind: "subagent",
     logicalPath: `subagents/${name}`,
     name,
@@ -17,6 +33,36 @@ function subagent(tool?: boolean, name = "researcher"): ResolvedRuntimeSubagentN
 }
 
 describe("createRuntimeSubagentRegistry", () => {
+  it("lowers local subagent inputs into serializable model-visible tools with a uniform messaging schema", () => {
+    const registry = createRuntimeSubagentRegistry({
+      subagents: [
+        subagent(undefined, "researcher", "Investigate one task in depth."),
+        subagent(undefined, "reviewer", "Review one draft for clarity."),
+      ],
+    });
+
+    expect(registry.preparedTools).toMatchObject([
+      {
+        description: "Investigate one task in depth.",
+        inputSchema: SUBAGENT_TOOL_INPUT_SCHEMA,
+        kind: "subagent",
+        logicalPath: "subagents/researcher",
+        name: "researcher",
+        nodeId: "subagents/researcher",
+        sourceId: "subagents/researcher",
+      },
+      {
+        description: "Review one draft for clarity.",
+        inputSchema: SUBAGENT_TOOL_INPUT_SCHEMA,
+        kind: "subagent",
+        logicalPath: "subagents/reviewer",
+        name: "reviewer",
+        nodeId: "subagents/reviewer",
+        sourceId: "subagents/reviewer",
+      },
+    ]);
+  });
+
   it("registers a tool-disabled subagent without preparing a model tool", () => {
     const registry = createRuntimeSubagentRegistry({ subagents: [subagent(false)] });
 

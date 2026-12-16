@@ -12,14 +12,14 @@ import type {
   SessionAuthContext,
   SessionCallback,
   SessionCapabilities,
-  TurnPolicy,
+  TurnMode,
 } from "#channel/types.js";
 import type { Session } from "#channel/session.js";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
-import { isV26Line } from "#protocol/v26-lines.js";
-import { v26LineStream } from "#execution/v26-history.js";
+import { isV26Line } from "#backcompat/v26/lines.js";
+import { v26LineStream } from "#backcompat/v26/history.js";
 import { parseSessionCallback } from "#channel/session-callback.js";
-import { hasInternalRefScheme } from "#internal/attachments/url-refs.js";
+import { hasInternalRefScheme } from "#attachments/url-refs.js";
 import { isRunExpired, isRunMissing } from "#shared/run-errors.js";
 import {
   EVE_MESSAGE_STREAM_CONTENT_TYPE,
@@ -46,7 +46,7 @@ import {
   collectUploadPolicyViolations,
   formatUploadPolicyViolation,
   type UploadPolicy,
-} from "#public/channels/upload-policy.js";
+} from "#channel/upload-policy.js";
 import { isAnswer, type ValidatedAnswer } from "#shared/input.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { parseTurnPolicyField } from "#eve-channel/turn-policy-request.js";
@@ -56,7 +56,7 @@ const SESSION_STREAM_HEARTBEAT_MS = 10_000;
 const SESSION_STREAM_LEASE_MS = 60_000;
 const SESSION_VERSION_CHECK_TIMEOUT_MS = 5_000;
 
-function rejectUnknownFields(
+export function rejectUnknownFields(
   payload: Record<string, unknown>,
   fields: readonly string[],
 ): Response | undefined {
@@ -180,7 +180,7 @@ interface ParsedSessionMessageBody {
   answers?: readonly ValidatedAnswer[];
   context?: ClientContextValue;
   outputSchema?: JsonObject;
-  turnPolicy?: TurnPolicy;
+  turnPolicy?: TurnMode;
 }
 
 export function parseSessionMessageBody(
@@ -349,40 +349,102 @@ export async function createSessionStreamResponse(
   if (startIndex instanceof Response) return startIndex;
   const follow = parseFollow(request);
   const includeTailIndex = !follow || parseIncludeTailIndex(request);
+  const needsTail = includeTailIndex || (startIndex !== undefined && startIndex < 0);
+  const canOpenEarly = startIndex === undefined || startIndex >= 0;
+  const requestedStart = canOpenEarly ? (startIndex ?? 0) : undefined;
+  const canPeekEarly = !follow && canOpenEarly && requestedStart === 0 && needsTail;
 
   try {
-    const early =
-      startIndex === undefined || startIndex >= 0
-        ? internalSession(session).getLineStream({ follow, startIndex: startIndex ?? 0 })
-        : undefined;
+    const tailInfoPromise = needsTail ? readStreamTailInfo(session) : undefined;
+    const tailIndexPromise = tailInfoPromise?.then((info) => info.tailIndex);
+    const streamVersionPromise = tailInfoPromise?.then((info) => info.streamVersion);
+    tailInfoPromise?.catch(() => {});
+    tailIndexPromise?.catch(() => {});
+    streamVersionPromise?.catch(() => {});
+
+    const early = canOpenEarly
+      ? internalSession(session).getLineStream({
+          follow,
+          startIndex: requestedStart!,
+          ...(tailIndexPromise !== undefined && { tailIndex: tailIndexPromise }),
+        })
+      : undefined;
     early?.catch(() => {});
-    const earlierEve = startedOnEarlierEve(session, follow && (startIndex ?? 0) > 0);
+
+    const earlierEve = canPeekEarly
+      ? undefined
+      : startedOnEarlierEve(session, follow && (startIndex ?? 0) > 0, streamVersionPromise);
+    earlierEve?.catch(() => {});
+
     let tailIndex: number | undefined;
-    if (includeTailIndex || early === undefined) {
-      try {
-        tailIndex = await internalSession(session).getStreamTailIndex();
-      } catch (error) {
-        void early?.then((lines) => lines.cancel()).catch(() => {});
-        throw error;
+    let streamVersion: string | undefined;
+    let v26: boolean;
+    let lines: ReadableStream<unknown> | undefined;
+    try {
+      if (tailInfoPromise !== undefined) {
+        const tailInfo = await tailInfoPromise;
+        tailIndex = tailInfo.tailIndex;
+        streamVersion = tailInfo.streamVersion;
       }
+      if (canPeekEarly) {
+        if (currentSessions.has(session.id)) {
+          v26 = false;
+        } else if (streamVersion === EVE_MESSAGE_STREAM_VERSION) {
+          rememberCurrentSession(session.id);
+          v26 = false;
+        } else if (tailIndex !== undefined && tailIndex < 0) {
+          v26 = false;
+        } else {
+          const opened = await early!;
+          const peeked = await peekFirstLine(opened, request.signal);
+          lines = prependLine(peeked, peeked.reader);
+          if (peeked.done) {
+            v26 = false;
+          } else if (isV26Line(peeked.value)) {
+            v26 = true;
+          } else {
+            rememberCurrentSession(session.id);
+            v26 = false;
+          }
+        }
+      } else {
+        v26 = await earlierEve!;
+      }
+    } catch (error) {
+      if (lines !== undefined) void lines.cancel().catch(() => {});
+      else void early?.then((opened) => opened.cancel()).catch(() => {});
+      throw error;
     }
+
     const from =
       early === undefined
         ? Math.max(0, (tailIndex ?? -1) + 1 + (startIndex ?? 0))
         : (startIndex ?? 0);
-    let lines: ReadableStream<unknown>;
     let lineLimit =
       includeTailIndex && tailIndex !== undefined ? Math.max(0, tailIndex - from + 1) : undefined;
-    if (await earlierEve) {
-      void early?.then((opened) => opened.cancel()).catch(() => {});
-      const live = follow && (await internalSession(session).hasRunnableOwner());
-      if (follow && !live) lineLimit = undefined;
-      lines = v26LineStream(
-        await internalSession(session).getLineStream({ follow: live, startIndex: 0 }),
-        from,
-      );
-    } else {
-      lines = await (early ?? internalSession(session).getLineStream({ follow, startIndex: from }));
+    if (v26) {
+      if (lines !== undefined) {
+        lines = v26LineStream(lines, from);
+      } else {
+        void early?.then((opened) => opened.cancel()).catch(() => {});
+        const live = follow && (await internalSession(session).hasRunnableOwner());
+        if (follow && !live) lineLimit = undefined;
+        lines = v26LineStream(
+          await internalSession(session).getLineStream({
+            follow: live,
+            startIndex: 0,
+            ...(tailIndexPromise !== undefined && !live && { tailIndex: tailIndexPromise }),
+          }),
+          from,
+        );
+      }
+    } else if (lines === undefined) {
+      lines = await (early ??
+        internalSession(session).getLineStream({
+          follow,
+          startIndex: from,
+          ...(tailIndexPromise !== undefined && { tailIndex: tailIndexPromise }),
+        }));
     }
     const headers = new Headers({
       "cache-control": "no-store, no-transform",
@@ -425,8 +487,114 @@ export function rememberCurrentSession(sessionId: string): void {
   currentSessions.add(sessionId);
 }
 
-async function startedOnEarlierEve(session: Session, hasFirstLine: boolean): Promise<boolean> {
+async function readStreamTailInfo(
+  session: Session,
+): Promise<{ readonly tailIndex: number; readonly streamVersion?: string }> {
+  const internal = internalSession(session);
+  if (internal.getStreamTailInfo !== undefined) {
+    return await internal.getStreamTailInfo();
+  }
+  if (currentSessions.has(session.id) || internal.getStreamVersion === undefined) {
+    return { tailIndex: await internal.getStreamTailIndex() };
+  }
+  const [tailIndex, streamVersion] = await Promise.all([
+    internal.getStreamTailIndex(),
+    readStoredStreamVersion(session),
+  ]);
+  return { streamVersion, tailIndex };
+}
+
+async function peekFirstLine(
+  stream: ReadableStream<unknown>,
+  signal?: AbortSignal,
+): Promise<{
+  readonly done: boolean;
+  readonly value?: unknown;
+  readonly reader: ReadableStreamDefaultReader<unknown>;
+}> {
+  if (signal?.aborted) {
+    void stream.cancel().catch(() => {});
+    throw new Error("Session stream read was aborted.");
+  }
+  const reader = stream.getReader();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const read = reader.read();
+  read.catch(() => {});
+  let onAbort: (() => void) | undefined;
+  const guard = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new Error("Session stream read was aborted."));
+    signal?.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(
+      () => reject(new Error("Timed out reading the session's first line.")),
+      SESSION_VERSION_CHECK_TIMEOUT_MS,
+    );
+  });
+  try {
+    const result = await Promise.race([guard, read]);
+    return { done: result.done, reader, value: result.value };
+  } catch (error) {
+    void reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+function prependLine(
+  first: { readonly done: boolean; readonly value?: unknown },
+  reader: ReadableStreamDefaultReader<unknown>,
+): ReadableStream<unknown> {
+  let sentFirst = first.done;
+  return new ReadableStream<unknown>({
+    async pull(controller) {
+      if (!sentFirst) {
+        sentFirst = true;
+        controller.enqueue(first.value);
+        return;
+      }
+      if (first.done) {
+        controller.close();
+        return;
+      }
+      const next = await reader.read();
+      if (next.done) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(next.value);
+    },
+    async cancel(reason) {
+      await reader.cancel(reason).catch(() => {});
+    },
+  });
+}
+
+async function readStoredStreamVersion(session: Session): Promise<string | undefined> {
+  const readVersion = internalSession(session).getStreamVersion;
+  if (readVersion === undefined) return undefined;
+  try {
+    return await readVersion();
+  } catch (error) {
+    if (isRunMissing(error) || isRunExpired(error)) throw error;
+    return undefined;
+  }
+}
+
+async function startedOnEarlierEve(
+  session: Session,
+  hasFirstLine: boolean,
+  knownStreamVersion?: Promise<string | undefined>,
+): Promise<boolean> {
   if (currentSessions.has(session.id)) return false;
+  const version =
+    knownStreamVersion !== undefined
+      ? await knownStreamVersion
+      : await readStoredStreamVersion(session);
+  if (version === EVE_MESSAGE_STREAM_VERSION) {
+    rememberCurrentSession(session.id);
+    return false;
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   let reader: ReadableStreamDefaultReader<unknown> | undefined;
   let settled = false;
@@ -440,20 +608,25 @@ async function startedOnEarlierEve(session: Session, hasFirstLine: boolean): Pro
         })
       : open(false));
     reader = lines.getReader();
-    if (settled) void reader.cancel().catch(() => {});
+    if (settled) {
+      void reader.cancel().catch(() => {});
+      return false;
+    }
     const { done, value } = await reader.read();
     if (done) return false;
     if (isV26Line(value)) return true;
     rememberCurrentSession(session.id);
     return false;
   })();
-  const timeout = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), SESSION_VERSION_CHECK_TIMEOUT_MS);
+  first.catch(() => {});
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error("Timed out reading the session's first line.")),
+      SESSION_VERSION_CHECK_TIMEOUT_MS,
+    );
   });
   try {
     return await Promise.race([first, timeout]);
-  } catch {
-    return false;
   } finally {
     settled = true;
     clearTimeout(timer);

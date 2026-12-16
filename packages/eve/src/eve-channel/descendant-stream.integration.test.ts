@@ -1,3 +1,4 @@
+// @linux-only: descendant stream auth proxies
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client } from "#client/client.js";
 import { StreamExpiredError } from "#compiled/@workflow/errors/index.js";
@@ -5,9 +6,9 @@ import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { InternalSession } from "#channel/session.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import { eveChannel } from "#eve-channel/index.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
-import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operations.js";
-import { attachRemoteAgentStreamHeadersResolver } from "#internal/nitro/routes/channel-route-context.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
+import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
+import { attachRemoteAgentStreamHeadersResolver } from "#channel/route-context.js";
 import {
   createEveSessionStreamRoutePath,
   createEveSubagentStreamRoutePath,
@@ -18,11 +19,23 @@ import {
 import { EVE_MESSAGE_STREAM_CONTENT_TYPE } from "#protocol/session-http.js";
 import { EVE_OBSERVATION_KEY_HEADER } from "#protocol/descendant-observation.js";
 import { eventsOfLine, linesOf } from "#protocol/session-lines.js";
-import { convertLegacyEvents } from "#execution/v26-history.js";
-import { KITCHEN_SINK } from "#execution/v26-history.fixtures.js";
+import { convertLegacyEvents } from "#backcompat/v26/history.js";
+import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { RemoteChildBinding } from "#execution/child-binding.js";
+import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
+
+const ALICE_MEMBER = sessionMembersAttribute({
+  auth: { authenticator: "test", principalId: "alice", principalType: "user", attributes: {} },
+});
+
+vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#hosts/workflow/runtime/runtime.js")>()),
+  getWorld: async () => ({
+    runs: { get: async () => ({ attributes: { [SESSION_MEMBERS_ATTRIBUTE]: ALICE_MEMBER } }) },
+  }),
+}));
 
 async function collect<T>(source: AsyncIterable<T>): Promise<T[]> {
   const result: T[] = [];
@@ -435,6 +448,45 @@ describe("authorized descendant readers", () => {
     );
     await expect(collect(reader.stream({ follow: false }))).rejects.toMatchObject({ status: 422 });
     expect(requests.mock.calls.at(-1)?.[1]?.redirect).toBe("manual");
+  });
+
+  it("reads a remote child mounted at a named agent path", async () => {
+    const home = deployment("https://home.test", "browser");
+    const child = home.link("root", "desk", "https://remote.test/eve/desk");
+    home.tokens.set("https://remote.test/eve/desk", "remote-reader");
+    const requests = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response("", {
+          headers: {
+            "content-type": EVE_MESSAGE_STREAM_CONTENT_TYPE,
+            [EVE_OBSERVATION_KEY_HEADER]: JSON.stringify(["local", "nested"]),
+          },
+        }),
+    );
+    const read = async (path: string) => {
+      const response = await home.serve(
+        new Request(new URL(path, home.origin), { headers: { authorization: "Bearer browser" } }),
+      );
+      expect(response.status).toBe(200);
+      await response.text();
+    };
+    const descendants = (children: unknown) =>
+      `/eve/v1/session/root/descendants/stream?children=${encodeURIComponent(JSON.stringify(children))}`;
+
+    await read(descendants([{ sessionId: "desk", position: 0 }]));
+    await read(
+      descendants([
+        { sessionId: "desk", position: 0 },
+        { sessionId: "nested", position: 0 },
+      ]),
+    );
+    await read(child.data.stream);
+
+    expect(requests.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      "/eve/desk/v1/session/desk/stream",
+      "/eve/desk/v1/session/desk/descendants/stream",
+      "/eve/desk/v1/session/desk/stream",
+    ]);
   });
 
   it("reports an expired ancestor without disguising it as a startup race", async () => {

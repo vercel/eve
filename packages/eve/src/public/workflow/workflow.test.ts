@@ -1,12 +1,12 @@
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
-import * as sdk from "#internal/workflow/index.js";
-import * as sdkRuntime from "#internal/workflow/runtime.js";
+import * as sdk from "#hosts/workflow/runtime/index.js";
+import * as sdkRuntime from "#hosts/workflow/runtime/runtime.js";
 
 import * as api from "./api.ts";
 import * as workflow from "./index.ts";
 
-vi.mock("#internal/workflow/runtime.js", async (importOriginal) => ({
+vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof sdkRuntime>()),
   resumeHook: vi.fn(),
 }));
@@ -17,6 +17,7 @@ describe("eve/workflow", () => {
     expect(workflow.createWebhook).toBe(sdk.createWebhook);
     expect(workflow.sleep).toBe(sdk.sleep);
     expect(workflow.getWorkflowMetadata).toBe(sdk.getWorkflowMetadata);
+    expect(workflow.getStepMetadata).toBe(sdk.getStepMetadata);
     expect(workflow.FatalError).toBe(sdk.FatalError);
     expect(workflow.RetryableError).toBe(sdk.RetryableError);
     expect(new workflow.FatalError("stop")).toBeInstanceOf(sdk.FatalError);
@@ -25,6 +26,7 @@ describe("eve/workflow", () => {
   it("declares signatures the SDK values satisfy", () => {
     expectTypeOf(sdk.createWebhook).toExtend<typeof workflow.createWebhook>();
     expectTypeOf(sdk.getWorkflowMetadata).toExtend<typeof workflow.getWorkflowMetadata>();
+    expectTypeOf(sdk.getStepMetadata).toExtend<typeof workflow.getStepMetadata>();
     expectTypeOf(sdk.FatalError).toExtend<typeof workflow.FatalError>();
     expectTypeOf(sdk.RetryableError).toExtend<typeof workflow.RetryableError>();
 

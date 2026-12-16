@@ -2,11 +2,12 @@ export { auto } from "#models/auto.js";
 
 export type { AutoConfig } from "#models/auto.js";
 export type { EveLanguageModel } from "#shared/agent-definition.js";
+export { type DefinedModel, defineModel, type ModelDefinition } from "#models/definition.js";
 export {
   defineDynamic,
   type DynamicModelResult,
   type ModelSelection,
-} from "#public/definitions/model.js";
+} from "#definitions/authoring/model.js";
 export type {
   DynamicKey,
   DynamicModelContext,

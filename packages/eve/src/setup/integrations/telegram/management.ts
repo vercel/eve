@@ -11,6 +11,13 @@ interface TelegramManagementDeps {
 
 const defaultDeps: TelegramManagementDeps = { fetch };
 
+const TELEGRAM_HTTP_TIMEOUT_MS = 15_000;
+
+function withRequestTimeout(signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(TELEGRAM_HTTP_TIMEOUT_MS);
+  return signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+}
+
 export async function fetchTelegramBotUsername(
   botToken: string,
   signal?: AbortSignal,
@@ -18,7 +25,7 @@ export async function fetchTelegramBotUsername(
 ): Promise<string> {
   const response = await deps.fetch(`https://api.telegram.org/bot${botToken}/getMe`, {
     headers: { accept: "application/json" },
-    signal,
+    signal: withRequestTimeout(signal),
   });
   if (!response.ok) {
     throw new Error(

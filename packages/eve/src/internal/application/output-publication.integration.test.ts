@@ -8,7 +8,7 @@ import {
   publishApplicationBuildArtifactsWithObserver,
   resolveOutputPublicationLockPath,
 } from "#internal/application/output-publication.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 

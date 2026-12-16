@@ -22,6 +22,7 @@ import {
   EarlierRemoteCallerKey,
   SessionCallbackKey,
   SessionTitleKey,
+  SteeredByKey,
   TraceRootKey,
 } from "#context/keys.js";
 import { deriveSessionTitle } from "#execution/eve-workflow-attributes.js";
@@ -29,9 +30,9 @@ import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
 import type { DynamicSubagentAgentConfig } from "#runtime/subagents/dynamic-agent-config.js";
-import { readConversationId } from "#shared/conversation-identity.js";
+import { readConversationId } from "#context/conversation-identity.js";
 import { buildConversationContext } from "#channel/conversation-context.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
 
 export function buildRunContext(input: {
@@ -74,6 +75,7 @@ export function buildRunContext(input: {
     run.schedule?.occurrenceId ?? contextStorage.getStore()?.get(OccurrenceIdKey);
   if (occurrenceId !== undefined) ctx.set(OccurrenceIdKey, occurrenceId);
   ctx.set(AuthKey, auth);
+  if (run.steeredBy !== undefined && run.steeredBy.length > 0) ctx.set(SteeredByKey, run.steeredBy);
   if (run.toolStubs !== undefined) ctx.set(ToolStubsKey, run.toolStubs);
   if (run.initiatorAuth !== undefined || run.input.message !== undefined) {
     ctx.set(InitiatorAuthKey, run.initiatorAuth ?? auth);

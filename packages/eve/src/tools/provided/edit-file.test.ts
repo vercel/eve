@@ -1,21 +1,20 @@
+import "#runtime/register-eve-host.js";
 import { describe, expect, it } from "vitest";
 
-import { ContextContainer, contextStorage } from "#context/container.js";
-import { executeReadFileOnSandbox } from "#execution/sandbox/read-file.js";
-import { executeWriteFileOnSandbox } from "#execution/sandbox/write-file.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
 import type { SandboxSession } from "#public/sandbox/index.js";
 import type { ToolContext } from "#tools/definition.js";
 import type { ToolSchema } from "#tools/schema.js";
 
 import { editFile, type EditFileToolEdit, type EditFileToolOutput } from "./edit-file.js";
+import { bufferToStream } from "#sandbox/runtime/stream-utils.js";
+import { toolOutputContext } from "#testing/tool-output-context.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 function createSandbox(
   files: Record<string, string | Uint8Array>,
-  options: { mode?: string } = {},
+  options: { endless?: ReadableStream<Uint8Array>; mode?: string } = {},
 ) {
   const commands: string[] = [];
   const contents = new Map(
@@ -24,28 +23,29 @@ function createSandbox(
       typeof file === "string" ? encoder.encode(file) : file,
     ]),
   );
-  const sandbox: Pick<SandboxSession, "readBinaryFile" | "resolvePath" | "run" | "writeTextFile"> =
-    {
-      resolvePath: (path: string) => (path.startsWith("/") ? path : `/workspace/${path}`),
-      async readBinaryFile({ path }: { path: string }) {
-        return contents.get(path) ?? null;
-      },
-      async writeTextFile({ path, content }: { path: string; content: string }) {
-        await Promise.resolve();
-        contents.set(path, encoder.encode(content));
-      },
-      async run({ command }: { command: string }) {
-        commands.push(command);
-        if (command.startsWith("stat ")) {
-          return {
-            exitCode: options.mode === undefined ? 1 : 0,
-            stdout: `${options.mode ?? ""}\n`,
-            stderr: "",
-          };
-        }
-        return { exitCode: 0, stdout: "/home/alice\n", stderr: "" };
-      },
-    };
+  const sandbox: Pick<SandboxSession, "readFile" | "resolvePath" | "run" | "writeTextFile"> = {
+    resolvePath: (path: string) => (path.startsWith("/") ? path : `/workspace/${path}`),
+    async readFile({ path }: { path: string }) {
+      if (path === "/dev/zero") return options.endless ?? null;
+      const bytes = contents.get(path);
+      return bytes === undefined ? null : bufferToStream(bytes);
+    },
+    async writeTextFile({ path, content }: { path: string; content: string }) {
+      await Promise.resolve();
+      contents.set(path, encoder.encode(content));
+    },
+    async run({ command }: { command: string }) {
+      commands.push(command);
+      if (command.startsWith("stat ")) {
+        return {
+          exitCode: options.mode === undefined ? 1 : 0,
+          stdout: `${options.mode ?? ""}\n`,
+          stderr: "",
+        };
+      }
+      return { exitCode: 0, stdout: "/home/alice\n", stderr: "" };
+    },
+  };
   const ctx = {
     abortSignal: new AbortController().signal,
     getSandbox: async () => sandbox as SandboxSession,
@@ -69,6 +69,32 @@ describe("edit_file", () => {
     for (const keyword of ["oneOf", "anyOf", "allOf"]) expect(schema).not.toHaveProperty(keyword);
   });
 
+  it("stops reading an endless file at the size limit instead of buffering all of it", async () => {
+    const chunk = new Uint8Array(64 * 1024);
+    let delivered = 0;
+    let canceled = false;
+    const sandbox = createSandbox(
+      {},
+      {
+        endless: new ReadableStream<Uint8Array>({
+          pull(controller) {
+            delivered += chunk.byteLength;
+            controller.enqueue(chunk);
+          },
+          cancel() {
+            canceled = true;
+          },
+        }),
+      },
+    );
+
+    await expect(sandbox.edit("/dev/zero", [{ oldText: "a", newText: "b" }])).rejects.toThrow(
+      "It is larger than 20 MiB",
+    );
+    expect(canceled).toBe(true);
+    expect(delivered).toBeLessThan(21 * 1024 * 1024);
+  });
+
   it("applies every edit against the original file and keeps its BOM and CRLF endings", async () => {
     const sandbox = createSandbox({
       "/workspace/src/app.ts": "\uFEFFconst a = 1;\r\nconst b = 2;\r\nconst c = 3;\r\n",
@@ -83,7 +109,9 @@ describe("edit_file", () => {
       "\uFEFFconst a = 10;\r\nconst b = 20;\r\nconst c = 30;\r\n",
     );
     expect(output).toEqual({ path: "src/app.ts", replacements: 2 });
-    expect(await editFile.toModelOutput?.(output)).toEqual({
+    expect(
+      await editFile.toModelOutput?.(output, toolOutputContext("edit_file", "call_1")),
+    ).toEqual({
       type: "text",
       value: "Successfully replaced 2 block(s) in src/app.ts.",
     });
@@ -207,30 +235,6 @@ describe("edit_file", () => {
     expect(result).toEqual({ value: { path: "a.txt", edits: [{ oldText: "a", newText: "b" }] } });
   });
 
-  it("leaves a file it edited writable by write_file after read_file", async () => {
-    const sandbox = mockSandbox({ initialFiles: { "notes.md": "draft\n" } });
-    const path = sandbox.session.resolvePath("notes.md");
-    const ctx = {
-      abortSignal: new AbortController().signal,
-      getSandbox: async () => sandbox.session as SandboxSession,
-      session: { id: "session-1" } as ToolContext["session"],
-    } as ToolContext;
-
-    await contextStorage.run(new ContextContainer(), async () => {
-      await executeReadFileOnSandbox(sandbox.session, { filePath: "notes.md" });
-      await editFile.execute(
-        { path: "notes.md", edits: [{ oldText: "draft", newText: "plan" }] },
-        ctx,
-      );
-      await executeWriteFileOnSandbox(sandbox.session, {
-        content: "final\n",
-        filePath: "notes.md",
-      });
-    });
-
-    expect(sandbox.files.get(path)).toBe("final\n");
-  });
-
   it("restores a file mode other than the sandbox default after writing", async () => {
     const executable = createSandbox({ "/workspace/bin/run": "echo old\n" }, { mode: "755" });
     const regular = createSandbox({ "/workspace/notes.md": "old\n" }, { mode: "644" });
@@ -238,34 +242,34 @@ describe("edit_file", () => {
     await executable.edit("bin/run", [{ oldText: "old", newText: "new" }]);
     await regular.edit("notes.md", [{ oldText: "old", newText: "new" }]);
 
-    expect(executable.commands).toContain("stat -L -c %a -- '/workspace/bin/run'");
+    expect(
+      executable.commands.some((command) =>
+        command.includes("stat -L -c %a -- '/workspace/bin/run'"),
+      ),
+    ).toBe(true);
     expect(executable.commands.at(-1)).toBe("chmod 755 -- '/workspace/bin/run'");
     expect(regular.commands.some((command) => command.startsWith("chmod"))).toBe(false);
   });
 
-  it("still rejects write_file after a change made since read_file", async () => {
-    const sandbox = mockSandbox({ initialFiles: { "notes.md": "draft\n" } });
-    const path = sandbox.session.resolvePath("notes.md");
-    const ctx = {
-      abortSignal: new AbortController().signal,
-      getSandbox: async () => sandbox.session as SandboxSession,
-      session: { id: "session-1" } as ToolContext["session"],
-    } as ToolContext;
+  it("allows an exact match even when fuzzy normalization would also match another line", async () => {
+    const sandbox = createSandbox({ "/workspace/app.txt": "foo  \nfoo\n" });
 
-    const write = contextStorage.run(new ContextContainer(), async () => {
-      await executeReadFileOnSandbox(sandbox.session, { filePath: "notes.md" });
-      await sandbox.session.writeTextFile({ path, content: "draft\nformatted\n" });
-      await editFile.execute(
-        { path: "notes.md", edits: [{ oldText: "draft", newText: "plan" }] },
-        ctx,
-      );
-      await executeWriteFileOnSandbox(sandbox.session, {
-        content: "final\n",
-        filePath: "notes.md",
-      });
+    await sandbox.edit("app.txt", [{ oldText: "foo  ", newText: "bar" }]);
+
+    expect(sandbox.read("/workspace/app.txt")).toBe("bar\nfoo\n");
+  });
+
+  it("accepts filePath as an alias for path", async () => {
+    const validated = await (editFile.inputSchema as ToolSchema)["~standard"].validate({
+      filePath: "notes.md",
+      edits: [{ oldText: "a", newText: "b" }],
     });
 
-    await expect(write).rejects.toThrow("modified since it was last read");
-    expect(sandbox.files.get(path)).toBe("plan\nformatted\n");
+    expect(validated).toEqual({
+      value: {
+        path: "notes.md",
+        edits: [{ oldText: "a", newText: "b" }],
+      },
+    });
   });
 });

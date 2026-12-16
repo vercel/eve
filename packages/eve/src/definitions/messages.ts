@@ -4,8 +4,8 @@ import {
   type HarnessModelMessage,
   turnAnchorOf,
 } from "#harness/messages.js";
-import { awaitsProviderToolResult } from "#harness/provider-tool-history.js";
-import type { AnchoredEntry, CallRecord } from "./definition.js";
+import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
+import type { AnchoredEntry, CallRecord } from "./harness/stack.js";
 
 export function announce(
   draft: CallRecord,
@@ -24,7 +24,11 @@ export function announce(
     const { [key]: _said, ...others } = messages ?? {};
     messages = others;
     if (content !== undefined) {
-      const message = createFrameworkUserMessage(announcement.kind ?? "context.state", content);
+      const message = createFrameworkUserMessage(
+        announcement.kind ?? "context.state",
+        content,
+        announcement.metadata,
+      );
       added.push(message);
       messages = { ...messages, [key]: announcementDigest(message.kind, message.content) };
     }
@@ -65,6 +69,9 @@ export function placeAnchored(
 
 function checkpointLength(messages: readonly HarnessModelMessage[]): number {
   const [marker, summary] = messages;
+  if ((marker as { readonly summary?: unknown } | undefined)?.summary === true) {
+    return 1;
+  }
   return marker?.role === "user" &&
     marker.kind === "context.compaction" &&
     summary?.role === "assistant"

@@ -1,30 +1,45 @@
-import type { ControlDelivery } from "#harness/types.js";
+import type { Cause } from "#protocol/session-events/envelope.js";
+import type { ControlDelivery, SettledTurn } from "#harness/types.js";
 import type { ControlSettlement } from "#harness/facts.js";
 import { latestTurnIdOf, turnCoordinatesOf } from "#protocol/session-projection.js";
 import type { TurnCaller } from "#channel/types.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
-import { closeSessionStreamStep } from "#execution/close-session-stream-step.js";
-import { emitTerminalSessionCompletionStep } from "#execution/terminal-session-completion-step.js";
+import { closeSessionStreamStep } from "#hosts/workflow/runtime/close-session-stream-step.js";
+import { emitTerminalSessionCompletionStep } from "#hosts/workflow/runtime/terminal-session-completion-step.js";
 import {
   endSessionSandboxStep,
   reportSessionSandboxCleanupFailureStep,
-} from "#execution/session/end-sandbox-step.js";
-import { emitTerminalSessionFailureStep } from "#execution/terminal-session-failure-step.js";
+} from "#hosts/workflow/session/end-sandbox-step.js";
+import { emitTerminalSessionFailureStep } from "#hosts/workflow/runtime/terminal-session-failure-step.js";
 import {
   reportChildSessionTeardownFailureStep,
   terminateChildSessionsStep,
-} from "#execution/terminate-child-sessions-step.js";
+} from "#hosts/workflow/runtime/terminate-child-sessions-step.js";
 import { liveRuns } from "#execution/tasks/table.js";
+import {
+  reportSessionSubscriptionRetireFailureStep,
+  retireSessionSubscriptionsStep,
+} from "#hosts/workflow/subscriptions/steps.js";
 import type { TurnOutcome } from "#execution/session/turn-step-types.js";
 import { normalizeSerializableError } from "#execution/workflow-errors.js";
 import type { WorkflowEntryResult } from "#execution/session/entry-input.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { sessionUsage, takeSessionUsageDelta } from "#harness/session-usage.js";
-import { notifyTurnCallerStep } from "#subagents/parent-notification.js";
+import {
+  notifyCancelledTaskCallerStep,
+  notifyTurnCallerStep,
+} from "#hosts/workflow/subagents/parent-notification.js";
 
 export type SessionTerminalOutcome =
   | { readonly kind: "done"; readonly action: TurnOutcome & { readonly kind: "done" } }
+  | {
+      readonly kind: "ended";
+      readonly cause?: Cause;
+      readonly settles?: readonly ControlSettlement[];
+      readonly settled?: SettledTurn;
+      readonly cancelled?: { readonly usage?: TokenUsage };
+    }
   | {
       readonly kind: "expired";
       readonly control?: ControlDelivery;
@@ -54,6 +69,7 @@ export async function finalizeSession(
   context: SessionFinalizationContext,
 ): Promise<WorkflowEntryResult> {
   const { serializedContext, sessionState } = context.cursor;
+  const sessionId = sessionState?.sessionId ?? (serializedContext["eve.sessionId"] as string);
   if (sessionState !== undefined && mayHaveLiveRuns(sessionState)) {
     try {
       await terminateChildSessionsStep({ sessionState });
@@ -67,7 +83,7 @@ export async function finalizeSession(
   if (sessionState !== undefined) {
     try {
       await endSessionSandboxStep({
-        reason: outcome.kind === "done" ? "completed" : outcome.kind,
+        reason: outcome.kind === "done" || outcome.kind === "ended" ? "completed" : outcome.kind,
         serializedContext,
         sessionState,
       });
@@ -79,14 +95,44 @@ export async function finalizeSession(
       }).catch(() => undefined);
     }
   }
+  if (sessionState?.snapshot.session.rootSessionId === undefined) {
+    try {
+      await retireSessionSubscriptionsStep({ sessionId });
+    } catch (error) {
+      await reportSessionSubscriptionRetireFailureStep({
+        error: normalizeSerializableError(error),
+        sessionId,
+      }).catch(() => undefined);
+    }
+  }
   const session = sessionState?.snapshot.session;
   const usage = session === undefined ? undefined : sessionUsage(session);
   const stored = storedProjection(session?.state);
   const latestTurnId = latestTurnIdOf(stored);
   const latest = latestTurnId === undefined ? undefined : turnCoordinatesOf(stored, latestTurnId);
-  if (outcome.kind === "expired") {
+  const settled = settledResult(outcome, context);
+  if (outcome.kind === "done" && context.caller !== undefined) {
+    const [closeResult, notifyResult] = await Promise.allSettled([
+      closeSessionStreamStep({ sessionWritable: context.sessionWritable }),
+      notifyTurnCallerStep({
+        caller: context.caller,
+        lifecycle: "terminal",
+        sessionId,
+        settled: {
+          ...(settled.isError && { isError: true }),
+          output: settled.output,
+          usage: settled.turnUsage,
+        },
+      }),
+    ]);
+    if (closeResult.status === "rejected") throw closeResult.reason;
+    if (notifyResult.status === "rejected") throw notifyResult.reason;
+    return entryResult(outcome, settled);
+  }
+  if (outcome.kind === "expired" || outcome.kind === "ended") {
     await emitTerminalSessionCompletionStep({
-      control: outcome.control,
+      cause: outcome.kind === "ended" ? outcome.cause : undefined,
+      control: outcome.kind === "expired" ? outcome.control : undefined,
       settles: outcome.settles,
       projection: stored,
       sessionState,
@@ -109,20 +155,39 @@ export async function finalizeSession(
     await closeSessionStreamStep({ sessionWritable: context.sessionWritable });
   }
 
-  const settled = settledResult(outcome, context);
   if (context.caller !== undefined) {
-    const notification: { isError?: boolean; output: unknown; usage?: TokenUsage } = {
-      output: settled.output,
-      usage: settled.turnUsage,
-    };
-    if (settled.isError) notification.isError = true;
-    await notifyTurnCallerStep({
-      caller: context.caller,
-      lifecycle: "terminal",
-      sessionId: sessionState?.sessionId ?? (serializedContext["eve.sessionId"] as string),
-      settled: notification,
-    });
+    if (outcome.kind === "ended" && outcome.cancelled !== undefined) {
+      const notification = {
+        caller: context.caller,
+        lifecycle: "terminal" as const,
+        sessionId,
+      };
+      await notifyCancelledTaskCallerStep(
+        outcome.cancelled.usage === undefined
+          ? notification
+          : { ...notification, usage: outcome.cancelled.usage },
+      );
+    } else {
+      const notification: { isError?: boolean; output: unknown; usage?: TokenUsage } = {
+        output: settled.output,
+        usage: settled.turnUsage,
+      };
+      if (settled.isError) notification.isError = true;
+      await notifyTurnCallerStep({
+        caller: context.caller,
+        lifecycle: "terminal",
+        sessionId,
+        settled: notification,
+      });
+    }
   }
+  return entryResult(outcome, settled);
+}
+
+function entryResult(
+  outcome: SessionTerminalOutcome,
+  settled: ReturnType<typeof settledResult>,
+): WorkflowEntryResult {
   return outcome.kind === "done"
     ? {
         isError: outcome.action.isError,
@@ -163,6 +228,30 @@ function settledResult(
         sessionUsage: outcome.action.usage,
         turnUsage: outcome.action.usageDelta,
       };
+    case "ended":
+      if (outcome.cancelled !== undefined) {
+        return {
+          isError: true,
+          output: "The agent invocation was cancelled.",
+          ...(session !== undefined && { sessionUsage: sessionUsage(session) }),
+          ...(outcome.cancelled.usage !== undefined && { turnUsage: outcome.cancelled.usage }),
+        };
+      }
+      if (outcome.settled !== undefined) {
+        return {
+          isError: outcome.settled.isError === true,
+          output: outcome.settled.output,
+          ...(session !== undefined && { sessionUsage: sessionUsage(session) }),
+          ...(outcome.settled.usage !== undefined && { turnUsage: outcome.settled.usage }),
+        };
+      }
+      return context.caller === undefined
+        ? { isError: false, output: "" }
+        : {
+            isError: true,
+            output: "The session ended before the delegated task completed.",
+            ...usage,
+          };
     case "expired":
       return context.caller === undefined
         ? { isError: false, output: "" }

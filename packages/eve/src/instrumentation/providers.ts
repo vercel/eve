@@ -1,45 +1,30 @@
 import type { InstrumentationProviderDefinition } from "#instrumentation/lifecycle.js";
+import { installProviderOnlyInstrumentationRuntime } from "#instrumentation/non-otel-runtime.js";
+import { agentRuns, localTraces } from "#instrumentation/otel.js";
 import {
-  getInstrumentationRuntime,
-  type InstrumentationRuntime,
-} from "#instrumentation/runtime.js";
+  isInstrumentationDisabled,
+  isInstrumentationProvider,
+  type InstrumentationProvider,
+} from "#instrumentation/provider.js";
+import type { InstrumentationRuntime } from "#instrumentation/runtime.js";
+import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { createInstrumentationSetupContext } from "#instrumentation/setup-context.js";
-import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/workflow/development-world-protocol.js";
-import { agentRuns, localTraces } from "#public/instrumentation/otel.js";
-import { installInstrumentationRuntime } from "#tracing/eve/install-instrumentation-runtime.js";
 import {
   collectOtelPipeline,
   isOtelDeclaration,
   isOtelIntegration,
-} from "#tracing/eve/otel-declaration.js";
-import {
-  isInstrumentationDisabled,
-  type InstrumentationProvider,
-} from "#instrumentation/provider.js";
-
-const INSTRUMENTATION_PROVIDERS_GLOBAL_KEY = Symbol.for("eve.harness-instrumentation-providers");
+} from "#instrumentation/tracing/eve/otel-declaration.js";
+import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
+import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import { eveGlobal } from "#shared/eve-global.js";
 
 export interface RegisteredInstrumentationProvider {
   readonly provider: InstrumentationProvider;
   readonly slot: string;
 }
 
-interface InstrumentationProvidersGlobal {
-  [INSTRUMENTATION_PROVIDERS_GLOBAL_KEY]?: Map<string, InstrumentationProvider>;
-}
-
-const globalContainer = globalThis as typeof globalThis & InstrumentationProvidersGlobal;
-
 function providerRegistry(): Map<string, InstrumentationProvider> {
-  const existing = globalContainer[INSTRUMENTATION_PROVIDERS_GLOBAL_KEY];
-  if (existing !== undefined) {
-    return existing;
-  }
-
-  const created = new Map<string, InstrumentationProvider>();
-  globalContainer[INSTRUMENTATION_PROVIDERS_GLOBAL_KEY] = created;
-  return created;
+  return eveGlobal("eve.harness-instrumentation-providers", () => new Map());
 }
 
 export function seedInstrumentationProviders(): void {
@@ -87,14 +72,22 @@ export function getInstrumentationProviders(): readonly RegisteredInstrumentatio
 }
 
 /** @internal */
-export function finalizeInstrumentationProviders(input: {
+export async function finalizeInstrumentationProviders(input: {
   readonly serviceName: string;
-}): InstrumentationRuntime {
+}): Promise<InstrumentationRuntime> {
   const registered = getInstrumentationProviders();
   const providerDefinitions = registered
     .filter((entry) => !isOtelDeclaration(entry.provider) && !isOtelIntegration(entry.provider))
     .map(toProviderDefinition);
   const collected = collectOtelPipeline(registered.map((entry) => entry.provider));
+  if (!collected.declared) {
+    return installProviderOnlyInstrumentationRuntime({
+      providers: providerDefinitions,
+      runtimeContextResolvers: collected.runtimeContextResolvers,
+    });
+  }
+  const { installInstrumentationRuntime } =
+    await import("#instrumentation/tracing/eve/install-instrumentation-runtime.js");
   return installInstrumentationRuntime({
     collected,
     frameworkVersion: resolveInstalledPackageInfo().version,
@@ -120,5 +113,3 @@ function toProviderDefinition(
     tracePolicy: entry.provider.tracePolicy,
   };
 }
-
-import { isInstrumentationProvider } from "#instrumentation/provider.js";

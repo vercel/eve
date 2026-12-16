@@ -82,12 +82,13 @@ function toDiagnosticSource(
   nodeId: string,
   source: AgentSourceDescriptor,
 ): CompilerDiagnosticSource {
-  return {
+  const result: CompilerDiagnosticSource = {
     logicalPath: source.logicalPath,
     nodeId,
     sourceId: source.sourceId,
-    ...(source.backing.kind === "filesystem" || source.backing.kind === "resource"
-      ? { sourcePath: source.backing.sourcePath }
-      : {}),
   };
+  if (source.backing.kind === "filesystem" || source.backing.kind === "resource") {
+    result.sourcePath = source.backing.sourcePath;
+  }
+  return result;
 }

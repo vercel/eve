@@ -6,8 +6,7 @@
   "homepage": "https://eve.dev/",
   "type": "module",
   "scripts": {
-    "benchmark": "pnpm --filter @eve-internal/benchmarks benchmark",
-    "benchmark:publish": "node apps/benchmarks/publish.mjs",
+    "benchmark": "pnpm --filter @eve-internal/eve-bench bench",
     "build": "turbo run build --filter='./packages/*'",
     "build:compiled": "turbo run build:compiled --filter=eve",
     "build:eve": "turbo run build --filter=eve",
@@ -19,12 +18,26 @@
     "check:sandbox-image-tag": "node ./scripts/sandbox-image-tag.mjs --check",
     "check:template-files": "node ./scripts/sync-template-files.mjs --check",
     "check:templates": "node ./scripts/check-template-compatibility.mjs",
+    "check:templates:lockfile": "node ./scripts/check-template-compatibility.mjs --mode=lockfile",
+    "check:templates:1": "node ./scripts/check-template-compatibility.mjs --mode=tarball --template=openinstinct --phase=agent",
+    "check:templates:2": "node ./scripts/check-template-compatibility.mjs --mode=tarball --template=openinstinct --phase=web",
+    "check:templates:3": "node ./scripts/check-template-compatibility.mjs --mode=tarball --template=personal-agent-template --phase=agent",
+    "check:templates:4": "node ./scripts/check-template-compatibility.mjs --mode=tarball --template=personal-agent-template --phase=web --skip-unchanged-web-build",
+    "check:templates:5": "node ./scripts/check-template-compatibility.mjs --mode=tarball --exclude=openinstinct,personal-agent-template --shard=1/6",
+    "check:templates:6": "node ./scripts/check-template-compatibility.mjs --mode=tarball --exclude=openinstinct,personal-agent-template --shard=2/6",
+    "check:templates:7": "node ./scripts/check-template-compatibility.mjs --mode=tarball --exclude=openinstinct,personal-agent-template --shard=3/6",
+    "check:templates:8": "node ./scripts/check-template-compatibility.mjs --mode=tarball --exclude=openinstinct,personal-agent-template --shard=4/6",
+    "check:templates:9": "node ./scripts/check-template-compatibility.mjs --mode=tarball --exclude=openinstinct,personal-agent-template --shard=5/6",
+    "check:templates:10": "node ./scripts/check-template-compatibility.mjs --mode=tarball --exclude=openinstinct,personal-agent-template --shard=6/6",
     "dev": "node ./scripts/dev.mjs",
-    "docs:check": "node ./scripts/check-docs.mjs && node ./scripts/check-doc-snippets.mjs && node ./scripts/check-doc-mdx.mjs",
+    "docs:check": "node ./scripts/check-docs.mjs && node ./scripts/check-doc-size.mjs && node ./scripts/check-doc-snippets.mjs && node ./scripts/check-doc-mdx.mjs",
     "fix:deps": "syncpack fix-mismatches && syncpack format",
     "fmt": "oxfmt",
     "guard:fixtures": "node ./scripts/guard-test-fixtures.mjs",
     "guard:invariants": "node ./scripts/guard-invariants.mjs",
+    "guard:eve-core": "node ./scripts/guard-eve-core.mjs",
+    "graph:eve-core": "node scripts/eve-core-ts-graph.mjs",
+    "guard:safety-mutations": "node ./scripts/guard-safety-mutations.mjs",
     "guard:docs-budget": "node ./scripts/check-docs-budget.mjs",
     "lint": "oxlint --fix",
     "prepare": "node ./scripts/install-git-hooks.mjs",
@@ -39,6 +52,7 @@
     "test:integration": "turbo run test:integration",
     "test:public-types": "turbo run test:public-types --filter=eve",
     "test:scenario": "turbo run test:scenario",
+    "test:scripts": "node --test .github/scripts/*.test.mjs scripts/guard-invariants.test.mjs scripts/changeset-format.test.mjs scripts/check-docs.test.mjs scripts/check-doc-size.test.mjs scripts/package-changelog.test.mjs scripts/public-exports.test.mjs scripts/vercelignore.test.mjs scripts/guard-safety-mutations.test.mjs scripts/nitro-bundle-report.test.mjs",
     "test:tui": "turbo run test:tui --filter=eve",
     "test:unit": "turbo run test:unit",
     "typecheck": "turbo run typecheck",
@@ -58,7 +72,7 @@
     "typescript": "catalog:"
   },
   "engines": {
-    "node": ">=24"
+    "node": "26.x"
   },
-  "packageManager": "pnpm@12.21.0"
+  "packageManager": "pnpm@12.29.0"
 }

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { JsonLd } from "@/components/geistdocs/json-ld";
 import { canonicalAlternates, canonicalRoutes } from "@/lib/geistdocs/canonical";
 import { pageTitleMetadata, siteTitle } from "@/lib/geistdocs/metadata-title";
-import { staticOgImage } from "@/lib/geistdocs/og";
+import { staticOgImageObject } from "@/lib/geistdocs/og";
 import { webSiteStructuredData } from "@/lib/geistdocs/structured-data";
 import { AgentTypes } from "./agent-types";
 import { ArchitectureDiagram } from "./architecture";
@@ -23,7 +23,7 @@ export const homeMetadata: Metadata = {
   openGraph: {
     ...titleMetadata.openGraph,
     description: tagline,
-    images: [staticOgImage],
+    images: [staticOgImageObject],
     type: "website",
     url: canonicalRoutes.home,
   },
@@ -31,7 +31,7 @@ export const homeMetadata: Metadata = {
     ...titleMetadata.twitter,
     card: "summary_large_image",
     description: tagline,
-    images: [staticOgImage],
+    images: [staticOgImageObject],
   },
 };
 

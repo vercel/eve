@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { transcriptOf } from "#client/transcript.js";
-import { stampTestEvent } from "#internal/testing/events.js";
+import { stampTestEvent } from "#testing/events.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 
@@ -230,5 +230,48 @@ describe("transcriptOf", () => {
         } as SessionEvent,
       ]).messages,
     ).toHaveLength(4);
+  });
+
+  it("leaves out completed reply text from an abandoned model run", () => {
+    expect(
+      reduce([
+        received("Alice asks for the weekly summary."),
+        {
+          data: {
+            kind: "text",
+            partId: "part_abandoned",
+            phase: "reply",
+            runId: "run_0",
+            value: "Draft summary.",
+          },
+          scope: { runId: "run_0", turnId: TURN },
+          type: "content.completed",
+        },
+        {
+          data: { outcome: "abandoned", runId: "run_0" },
+          scope: { runId: "run_0", turnId: TURN },
+          type: "model.settled",
+        },
+        {
+          data: {
+            kind: "text",
+            partId: "part_kept",
+            phase: "reply",
+            runId: "run_1",
+            value: "Final summary.",
+          },
+          scope: { runId: "run_1", turnId: TURN },
+          type: "content.completed",
+        },
+        {
+          data: { outcome: "completed", runId: "run_1" },
+          scope: { runId: "run_1", turnId: TURN },
+          type: "model.settled",
+        },
+      ]).messages,
+    ).toEqual([
+      { role: "user", text: "Alice asks for the weekly summary." },
+      { role: "assistant", text: "Final summary." },
+    ]);
   });
 });

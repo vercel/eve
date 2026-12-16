@@ -1,9 +1,11 @@
+// @linux-only: stranded-session recovery on Workflow
 import { describe, expect, it, vi } from "vitest";
 
 import { createChannelAddress } from "#channel/channel-address.js";
+import { ScheduleDispatcher } from "#channel/schedule.js";
 import { createSession } from "#channel/session.js";
 import { handleConnectionCallbackRequest } from "#execution/connections/callback-route.js";
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import { createSessionStreamResponse } from "#eve-channel/request.js";
 import type { Runtime } from "#channel/types.js";
 import {
@@ -11,29 +13,37 @@ import {
   EVE_TYPE_ATTRIBUTE,
   EVE_VERSION_ATTRIBUTE,
 } from "#execution/eve-workflow-attributes.js";
-import { signalSessionTimeoutStep } from "#execution/session/timeout-steps.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
+import { signalSessionTimeoutStep } from "#hosts/workflow/session/timeout-steps.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { readSessionEventStream, streamSessionEvents } from "#execution/session-event-stream.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { encodeLine } from "#protocol/session-events/envelope.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext, handoffFollowUp } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { captureLogRecords } from "#testing/log-records.js";
 import {
   parkedAnchorWorkflow,
   sessionCommandInboxWorkflow,
-} from "#internal/testing/session-inbox-workflow.js";
-import { startSessionOwner, waitForHook } from "#internal/testing/workflow-test-helpers.js";
-import { getRun, getWorld, start } from "#internal/workflow/runtime.js";
+} from "#testing/session-inbox-workflow.js";
+import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
+import {
+  startSessionOwner,
+  waitForHook,
+  waitForHookOwner,
+} from "#testing/workflow-test-helpers.js";
+import { currentTestWorld } from "#testing/workflow-test-world.js";
+import { getRun, getWorld, start } from "#hosts/workflow/runtime/runtime.js";
 import { type SessionPredecessor } from "#protocol/session-events/families/session.js";
 import { transcriptOf, type TranscriptData } from "#client/transcript.js";
+import { defaultEvents as defaultSlackEvents } from "#channels/slack/defaults.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { sessions } from "#public/server/index.js";
-import { defineDynamic, defineInstructions } from "#public/definitions/instructions.js";
+import { defineDynamic, defineInstructions } from "#definitions/authoring/instructions.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 const PREVIOUS_EVE_VERSION = "0.0.1";
@@ -70,13 +80,16 @@ async function parkStrandedSuccessor(continuationToken: string) {
   return { anchor, owner };
 }
 
-async function deleteOwnerDeployment(runId: string): Promise<() => void> {
+async function deleteOwnerDeployment(
+  runId: string,
+  reason = "Deployment not found.",
+): Promise<() => void> {
   const world = await getWorld();
   const original = world.getEncryptionKeyForRun;
   const getKey = async (run: string | { readonly runId: string }, context?: object) => {
     if ((typeof run === "string" ? run : run.runId) === runId) {
       const error = new Error(
-        `Failed to fetch run key for ${runId} (deployment dpl_deleted): HTTP 404 Not Found — {"error":{"code":"not_found","message":"Deployment not found."}}`,
+        `Failed to fetch run key for ${runId} (deployment dpl_deleted): HTTP 404 Not Found — {"error":{"code":"not_found","message":"${reason}"}}`,
       );
       error.name = "RunKeyFetchError";
       throw Object.assign(error, { status: 404 });
@@ -440,9 +453,10 @@ describe("stranded sessions", () => {
     });
   });
 
-  it("fails a reset before cancelling when the history read stalls", async () => {
+  it("retires a stranded session and starts a fresh one when the history read times out", async () => {
     const test = await createTestRuntime({ agent: { name: "stranded-session-stalled-read" } });
     await test.run(async () => {
+      const logs = captureLogRecords();
       const continuationToken = "http:stranded-session-stalled-read";
       const stranded = await parkStrandedOwner(continuationToken);
       const runtime = channelRuntime();
@@ -455,34 +469,59 @@ describe("stranded sessions", () => {
         stalled();
         return new Promise(() => {});
       });
+      let freshSessionId: string | undefined;
       vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
       try {
-        const reset = runtime.dispatchSession({
-          command: { deliveryId: "reset-delivery", kind: "reset" },
-          sessionId: stranded.runId,
-        });
-        const outcome = expect(reset).rejects.toThrow(
-          `Timed out reading the history of stranded session "${stranded.runId}". Nothing was ended; retry the request.`,
+        const delivery = httpAddress(runtime, "stranded-session-stalled-read").send(
+          "Alice follows up after the upgrade.",
+          { auth: null },
         );
+        delivery.catch(() => {});
         await reached;
         await vi.advanceTimersByTimeAsync(30_000);
-        await outcome;
-        vi.useRealTimers();
+        const fresh = await delivery;
+        freshSessionId = fresh.sessionId;
         stall.mockRestore();
 
-        await expect(stranded.status).resolves.toBe("running");
+        expect(fresh.sessionId).not.toBe(stranded.runId);
+        await expect(stranded.status).resolves.toBe("cancelled");
+        await waitForHook(
+          { runId: fresh.sessionId },
+          { token: sessionInboxHookToken(continuationToken) },
+        );
+        await expect(runtime.resolveContinuation(continuationToken)).resolves.toEqual({
+          sessionId: fresh.sessionId,
+        });
+        await expect(
+          waitForReceivedMessages(fresh.sessionId, ["Alice follows up after the upgrade."]),
+        ).resolves.toEqual([]);
         const types: string[] = [];
         for await (const event of streamSessionEvents(stranded.runId, { follow: false })) {
           types.push(event.type);
         }
         expect(types).not.toContain("session.ended");
-
-        await expect(resetSession(runtime, stranded.runId)).resolves.toBeUndefined();
-        await expect(stranded.status).resolves.toBe("cancelled");
+        expect(logs.records).toContainEqual(
+          expect.objectContaining({
+            fields: { sessionId: stranded.runId },
+            level: "warn",
+            message: "Timed out reading the stranded session history",
+          }),
+        );
+        expect(logs.records).toContainEqual(
+          expect.objectContaining({
+            fields: expect.objectContaining({
+              previousSessionId: stranded.runId,
+              trigger: "message",
+            }),
+            level: "warn",
+            message: "Reset stranded session",
+          }),
+        );
       } finally {
         vi.useRealTimers();
         stall.mockRestore();
         await cancelIfActive(stranded);
+        await resetSession(runtime, freshSessionId);
       }
     });
   });
@@ -715,7 +754,315 @@ describe("stranded sessions", () => {
       }
     });
   });
+
+  it("ends a session whose owner deployment was deleted via sessions.end()", async () => {
+    const test = await createTestRuntime({ agent: { name: "server-end-deleted-owner" } });
+    await test.run(async () => {
+      const logs = captureLogRecords();
+      const continuationToken = "http:server-end-deleted-owner";
+      const owner = await start(sessionCommandInboxWorkflow, [{ token: continuationToken }], {
+        allowReservedAttributes: true,
+        attributes: {
+          [EVE_TYPE_ATTRIBUTE]: "session",
+          [EVE_VERSION_ATTRIBUTE]: resolveInstalledPackageInfo().version,
+        },
+      });
+      await waitForHook(owner, { token: sessionInboxHookToken(continuationToken) });
+      const restoreWorld = await deleteOwnerDeployment(owner.runId);
+      const runtime = channelRuntime();
+      try {
+        const delivery = await sessions.end(owner.runId, { reason: "retire stranded owner" });
+
+        expect(delivery.sessionId).toBe(owner.runId);
+        await expect(owner.status).resolves.toBe("cancelled");
+        await expect(runtime.resolveContinuation(continuationToken)).resolves.toBeUndefined();
+        expect(logs.records).toContainEqual(
+          expect.objectContaining({
+            fields: expect.objectContaining({ previousSessionId: owner.runId, trigger: "reset" }),
+            message: "Reset stranded session",
+          }),
+        );
+      } finally {
+        restoreWorld();
+        await cancelIfActive(owner);
+      }
+    });
+  });
+
+  it("lets a schedule handler retire an idle session with sessions.end() without Slack posting a notice", async () => {
+    const endedOutcomes: string[] = [];
+    const postedNotices: string[] = [];
+    const slackChannel = defineChannel({
+      events: {
+        async "session.ended"(event, ctx) {
+          endedOutcomes.push(event.data.outcome);
+          await defaultSlackEvents["session.ended"]?.(event, {
+            ...ctx,
+            channel: {
+              thread: {
+                post: async (text: string) => {
+                  postedNotices.push(text);
+                },
+              },
+            } as never,
+          });
+        },
+      },
+      routes: [POST("/slack", async () => new Response("ok"))],
+    });
+    const test = await createTestRuntime({
+      agent: { name: "schedule-server-end" },
+      channels: {
+        "slack-end-observer": slackChannel,
+      },
+    });
+    await test.run(async () => {
+      const anchor = await startSessionOwner(workflowEntry, [
+        {
+          kind: "initial",
+          ownerDeploymentId: "dpl_a",
+          sessionTimeoutMs: false,
+          input: { message: "Alice asks for the quarterly checklist." },
+          serializedContext: buildSerializedContext({
+            acceptedDeploymentId: "dpl_a",
+            channelKind: "channel:slack-end-observer",
+            continuationToken: "http:schedule-server-end",
+          }),
+        },
+      ]);
+      const stream = captureTurnEvents(anchor);
+      const runtime = channelRuntime();
+      let endDeliveryId: string | undefined;
+      try {
+        await stream.nextTurn();
+        await waitForParkedTurnStep(anchor.runId);
+
+        const dispatcher = new ScheduleDispatcher({ channels: [], runtime });
+        await dispatcher.trigger({
+          scheduleId: "retire-idle",
+          async run({ appAuth }) {
+            const delivery = await sessions.end(anchor.runId, {
+              auth: appAuth,
+              reason: "scheduled cleanup",
+            });
+            endDeliveryId = delivery.deliveryId;
+          },
+        });
+
+        await vi.waitFor(async () => {
+          expect(await getRun(anchor.runId).status).toBe("completed");
+        });
+        const events: SessionEvent[] = [];
+        for await (const event of sessions.attach(anchor.runId).stream({ follow: false })) {
+          events.push(event);
+        }
+        const ended = events.find((event) => event.type === "session.ended");
+        expect(ended).toMatchObject({
+          type: "session.ended",
+          data: {
+            cause: { deliveryId: endDeliveryId },
+            outcome: "completed",
+          },
+        });
+        expect(endedOutcomes).toEqual(["completed"]);
+        expect(postedNotices).toEqual([]);
+      } finally {
+        stream.dispose();
+        await cancelIfActive(anchor);
+      }
+    });
+  });
+
+  it("retires a handed-off session whose anchor deployment was deleted via sessions.end()", async () => {
+    const channelEndedCalls: string[] = [];
+    const test = await createTestRuntime({
+      agent: { name: "deleted-anchor-end" },
+      channels: {
+        "deleted-anchor-end": defineChannel({
+          events: {
+            async "session.ended"({ data }) {
+              channelEndedCalls.push(data.outcome);
+            },
+          },
+          routes: [POST("/deleted-anchor-end", async () => new Response("ok"))],
+        }),
+      },
+    });
+    await test.run(async () => {
+      const continuationToken = "http:deleted-anchor-end";
+      const runtime = channelRuntime();
+      const { anchor, owner, dispose } = await startHandedOffSession({
+        channelKind: "channel:deleted-anchor-end",
+        continuationToken,
+        runtime,
+      });
+      const restoreWorld = await deleteOwnerDeployment(anchor.runId);
+      let freshSessionId: string | undefined;
+      try {
+        const delivery = await sessions.end(anchor.runId, { reason: "retire deleted anchor" });
+        expect(delivery.sessionId).toBe(anchor.runId);
+
+        await vi.waitFor(
+          async () => {
+            expect(await getRun(owner.runId).status).toBe("completed");
+            expect(await getRun(anchor.runId).status).toBe("cancelled");
+          },
+          { timeout: 15_000 },
+        );
+        expect(channelEndedCalls).toEqual([]);
+        await expect(runtime.resolveContinuation(continuationToken)).resolves.toBeUndefined();
+
+        const fresh = await httpAddress(runtime, "deleted-anchor-end").send(
+          "Alice opens a fresh conversation after retirement.",
+          { auth: null },
+        );
+        freshSessionId = fresh.sessionId;
+        expect(fresh.sessionId).not.toBe(anchor.runId);
+        expect(fresh.sessionId).not.toBe(owner.runId);
+        await expect(
+          waitForReceivedMessages(fresh.sessionId, [
+            "Alice opens a fresh conversation after retirement.",
+          ]),
+        ).resolves.toEqual([]);
+      } finally {
+        restoreWorld();
+        dispose();
+        await cancelIfActive(owner, anchor);
+        await resetSession(runtime, freshSessionId);
+      }
+    });
+  });
+
+  it("retires a handed-off session whose anchor deployment was deleted when its session timeout elapses", async () => {
+    const channelEndedCalls: string[] = [];
+    const test = await createTestRuntime({
+      agent: { name: "deleted-anchor-timeout" },
+      channels: {
+        "deleted-anchor-timeout": defineChannel({
+          events: {
+            async "session.ended"({ data }) {
+              channelEndedCalls.push(data.outcome);
+            },
+          },
+          routes: [POST("/deleted-anchor-timeout", async () => new Response("ok"))],
+        }),
+      },
+    });
+    await test.run(async () => {
+      const continuationToken = "http:deleted-anchor-timeout";
+      const runtime = channelRuntime();
+      const { anchor, owner, dispose } = await startHandedOffSession({
+        channelKind: "channel:deleted-anchor-timeout",
+        continuationToken,
+        runtime,
+      });
+      const writer = getRun(anchor.runId).getWritable<Uint8Array>().getWriter();
+      await writer.write(
+        new TextEncoder().encode(
+          encodeLine({
+            at: "2026-10-01T00:00:00.000Z",
+            facts: [{ data: { deliveryId: "orphaned-line" }, type: "delivery.admitted" }],
+          }),
+        ),
+      );
+      writer.releaseLock();
+
+      const restoreWorld = await deleteOwnerDeployment(anchor.runId);
+      try {
+        await signalSessionTimeoutStep({
+          ownerRunId: owner.runId,
+          token: sessionCommandHookToken(anchor.runId),
+        });
+
+        await vi.waitFor(
+          async () => {
+            expect(await getRun(owner.runId).status).toBe("completed");
+            expect(await getRun(anchor.runId).status).toBe("cancelled");
+          },
+          { timeout: 15_000 },
+        );
+        expect(channelEndedCalls).toEqual([]);
+        await expect(runtime.resolveContinuation(continuationToken)).resolves.toBeUndefined();
+      } finally {
+        restoreWorld();
+        dispose();
+        await cancelIfActive(owner, anchor);
+      }
+    });
+  });
+
+  it("keeps failing when the anchor key lookup returns a non-deleted-deployment 404", async () => {
+    const test = await createTestRuntime({ agent: { name: "deleted-anchor-negative-control" } });
+    await test.run(async () => {
+      const continuationToken = "http:deleted-anchor-negative-control";
+      const runtime = channelRuntime();
+      const { anchor, owner, dispose } = await startHandedOffSession({
+        channelKind: "http",
+        continuationToken,
+        runtime,
+      });
+      const restoreWorld = await deleteOwnerDeployment(anchor.runId, "Project not found.");
+      try {
+        await sessions.end(anchor.runId);
+
+        await vi.waitFor(
+          async () => {
+            expect(await getRun(owner.runId).status).toBe("failed");
+          },
+          { timeout: 15_000 },
+        );
+        await expect(getRun(anchor.runId).status).resolves.toBe("running");
+      } finally {
+        restoreWorld();
+        dispose();
+        await cancelIfActive(owner, anchor);
+      }
+    });
+  });
 });
+
+async function startHandedOffSession(input: {
+  readonly channelKind: string;
+  readonly continuationToken: string;
+  readonly runtime: Runtime;
+}) {
+  const anchor = await startSessionOwner(workflowEntry, [
+    {
+      kind: "initial",
+      ownerDeploymentId: "dpl_a",
+      sessionTimeoutMs: false,
+      input: { message: "Alice starts the release checklist." },
+      serializedContext: buildSerializedContext({
+        acceptedDeploymentId: "dpl_a",
+        channelKind: input.channelKind,
+        continuationToken: input.continuationToken,
+      }),
+    },
+  ]);
+  const stream = captureTurnEvents(anchor);
+  await stream.nextTurn();
+  await waitForParkedTurnStep(anchor.runId);
+  await input.runtime.dispatchSession({
+    command: handoffFollowUp("dpl_b", "Bob reviews the checklist on deployment B.", "handoff-turn"),
+    sessionId: anchor.runId,
+  });
+  await stream.nextTurn();
+  const inboxToken = sessionInboxHookToken(sessionCommandHookToken(anchor.runId));
+  let ownerRunId = "";
+  await vi.waitFor(async () => {
+    const holder = await waitForHookOwner(inboxToken);
+    expect(holder.runId).not.toBe(anchor.runId);
+    ownerRunId = holder.runId;
+  });
+  await waitForHook(anchor, { token: `${anchor.runId}:anchor` });
+  await waitForParkedTurnStep(ownerRunId);
+  await currentTestWorld().idle();
+  return {
+    anchor,
+    owner: getRun(ownerRunId),
+    dispose: () => stream.dispose(),
+  };
+}
 
 type TranscriptRead = TranscriptData & { readonly predecessor: SessionPredecessor };
 
@@ -723,32 +1070,27 @@ async function transcriptReadingRuntime(name: string) {
   const recorded: TranscriptRead[] = [];
   const test = await createTestRuntime({
     agent: { name },
-    modules: [
-      {
-        logicalPath: "instructions/replaced-conversation.ts",
-        loadNamespace: async () => ({
-          default: defineDynamic(async (ctx) => {
-            const predecessor = ctx.session.predecessor;
-            if (predecessor === undefined) return null;
-            const messages = await ctx.memo(predecessor.sessionId, async () => {
-              const events = [];
-              for await (const event of sessions.attach(predecessor.sessionId).stream({
-                follow: false,
-                startIndex: -2000,
-              })) {
-                events.push(event);
-              }
-              const transcript = transcriptOf(events, { maxMessages: 40 });
-              recorded.push({ ...transcript, predecessor });
-              return transcript.messages.map((message) => JSON.stringify(message));
-            });
-            return messages.length === 0
-              ? null
-              : defineInstructions({ content: messages.join("\n"), role: "user" });
-          }),
-        }),
-      },
-    ],
+    instructions: {
+      "replaced-conversation": defineDynamic(async (ctx) => {
+        const predecessor = ctx.session.predecessor;
+        if (predecessor === undefined) return null;
+        const messages = await ctx.memo(predecessor.sessionId, async () => {
+          const events = [];
+          for await (const event of sessions.attach(predecessor.sessionId).stream({
+            follow: false,
+            startIndex: -2000,
+          })) {
+            events.push(event);
+          }
+          const transcript = transcriptOf(events, { maxMessages: 40 });
+          recorded.push({ ...transcript, predecessor });
+          return transcript.messages.map((message) => JSON.stringify(message));
+        });
+        return messages.length === 0
+          ? null
+          : defineInstructions({ content: messages.join("\n"), role: "user" });
+      }),
+    },
   });
   const reads = {
     async wait(): Promise<readonly TranscriptRead[]> {

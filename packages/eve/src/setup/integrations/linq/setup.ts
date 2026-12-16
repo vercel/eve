@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { select, text } from "#setup/ask.js";
 import { appendEnv } from "#setup/append-env.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
-import { deriveSlackConnectorSlug } from "#setup/scaffold/index.js";
+import { connectChannelTemplate, deriveSlackConnectorSlug } from "#setup/scaffold/index.js";
 import { writeTextFile } from "#setup/scaffold/files.js";
 
 import { provisionLinqConnector, type LinqExistingAccountCredentials } from "./connect.js";
@@ -40,13 +40,12 @@ export default linqChannel({
 `;
 
 function connectTemplate(uid: string): string {
-  return `import { connectLinqCredentials } from "@vercel/connect/eve";
-import { linqChannel } from "eve/channels/linq";
-
-export default linqChannel({
-  credentials: connectLinqCredentials(${JSON.stringify(uid)}),
-});
-`;
+  return connectChannelTemplate({
+    channel: "linq",
+    channelExport: "linqChannel",
+    credentialsExport: "connectLinqCredentials",
+    connectorUid: uid,
+  });
 }
 
 export async function prepareLinqSetup(

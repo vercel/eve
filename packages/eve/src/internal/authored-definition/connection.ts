@@ -1,10 +1,10 @@
 import { normalizeApproval } from "#internal/authored-definition/approval.js";
-import type { McpClientConnectionDefinition } from "#public/definitions/connections/mcp.js";
-import type { OpenAPIConnectionDefinition } from "#public/definitions/connections/openapi.js";
+import type { McpClientConnectionDefinition } from "#definitions/authoring/connections/mcp.js";
+import type { OpenAPIConnectionDefinition } from "#definitions/authoring/connections/openapi.js";
 import type {
   ConnectionToolCallDefinition,
   ProvidedArgumentsDefinition,
-} from "#public/definitions/connections/tool-call.js";
+} from "#definitions/authoring/connections/tool-call.js";
 import type {
   ConnectionAuthDefinition,
   HeadersDefinition,
@@ -22,6 +22,7 @@ const KNOWN_TOP_LEVEL_KEYS = [
   "experimental",
   "headers",
   "instanceKey",
+  "listingTimeoutMs",
   "protocolVersionDiscovery",
   "toolCall",
   "tools",
@@ -48,7 +49,8 @@ const KNOWN_AUTHORIZATION_KEYS = [
   "startAuthorization",
   "vercelConnect",
 ] as const;
-const KNOWN_TOOL_CALL_KEYS = ["providedArguments"] as const;
+const KNOWN_TOOL_CALL_KEYS = ["providedArguments", "toModelOutput"] as const;
+const MAX_LISTING_TIMEOUT_MS = 120_000;
 
 export function normalizeMcpClientConnectionDefinition(
   value: unknown,
@@ -135,6 +137,10 @@ export function normalizeMcpClientConnectionDefinition(
     result.forwardPrincipal = record.forwardPrincipal;
   }
 
+  if (record.listingTimeoutMs !== undefined) {
+    result.listingTimeoutMs = normalizeListingTimeoutMs(record.listingTimeoutMs, message);
+  }
+
   if (record.instanceKey !== undefined) {
     result.instanceKey = record.instanceKey as string;
   }
@@ -159,6 +165,20 @@ export function normalizeMcpClientConnectionDefinition(
   return result;
 }
 
+function normalizeListingTimeoutMs(value: unknown, message: string): number {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value <= 0 ||
+    value > MAX_LISTING_TIMEOUT_MS
+  ) {
+    throw new Error(
+      `${message} "listingTimeoutMs" must be a positive integer of at most ${MAX_LISTING_TIMEOUT_MS}.`,
+    );
+  }
+  return value;
+}
+
 function normalizeConnectionToolCall(
   record: Record<string, unknown>,
   message: string,
@@ -173,28 +193,40 @@ function normalizeConnectionToolCall(
   );
   expectOnlyKnownKeys(toolCall, KNOWN_TOOL_CALL_KEYS, `${message} The "toolCall" field`);
 
-  if (toolCall.providedArguments === undefined) {
-    return {};
+  const result: {
+    -readonly [K in keyof ConnectionToolCallDefinition]: ConnectionToolCallDefinition[K];
+  } = {};
+  if (toolCall.providedArguments !== undefined) {
+    result.providedArguments = normalizeProvidedArguments(toolCall.providedArguments, message);
   }
+  if (toolCall.toModelOutput !== undefined) {
+    if (typeof toolCall.toModelOutput !== "function") {
+      throw new Error(`${message} The "toolCall.toModelOutput" field must be a function.`);
+    }
+    result.toModelOutput = toolCall.toModelOutput as ConnectionToolCallDefinition["toModelOutput"];
+  }
+  return result;
+}
 
+function normalizeProvidedArguments(value: unknown, message: string): ProvidedArgumentsDefinition {
   const providedArguments = expectObjectRecord(
-    toolCall.providedArguments,
+    value,
     `${message} The "toolCall.providedArguments" field must be a plain object.`,
   );
 
-  for (const [key, value] of Object.entries(providedArguments)) {
-    if (typeof value === "function") {
+  for (const [key, provided] of Object.entries(providedArguments)) {
+    if (typeof provided === "function") {
       continue;
     }
     if (
-      typeof value === "object" &&
-      value !== null &&
-      typeof (value as { then?: unknown }).then === "function"
+      typeof provided === "object" &&
+      provided !== null &&
+      typeof (provided as { then?: unknown }).then === "function"
     ) {
       continue;
     }
     try {
-      parseJsonValue(value);
+      parseJsonValue(provided);
     } catch {
       throw new Error(
         `${message} The "toolCall.providedArguments.${key}" value must be JSON-serializable, a Promise, or a function.`,
@@ -202,7 +234,7 @@ function normalizeConnectionToolCall(
     }
   }
 
-  return { providedArguments: providedArguments as ProvidedArgumentsDefinition };
+  return providedArguments as ProvidedArgumentsDefinition;
 }
 
 export function normalizeOpenApiConnectionDefinition(

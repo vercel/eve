@@ -1,21 +1,19 @@
-import { createHash } from "node:crypto";
 import type { ModelMessage } from "ai";
 
 import type { HistoryState } from "#context/keys.js";
 import type { UserMessageKind } from "#harness/messages.js";
+import { sha256Base64Url } from "#shared/sha256.js";
 
 export interface Announcement {
   readonly value: string;
   render(previous: string | undefined): string | undefined;
   readonly initial?: string;
+  readonly metadata?: Record<string, unknown>;
   readonly kind?: Extract<UserMessageKind, "context.instruction" | "context.state">;
 }
 
 export function announcementDigest(kind: unknown, content: unknown): string {
-  return createHash("sha256")
-    .update(JSON.stringify([kind, content]))
-    .digest("base64url")
-    .slice(0, 22);
+  return sha256Base64Url(JSON.stringify([kind, content])).slice(0, 22);
 }
 
 export function keptAnnouncements(

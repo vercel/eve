@@ -76,9 +76,9 @@ A static tool keeps its name when a dynamic tool returns the same name, and eve 
 
 If both `agent/sandbox.ts` and `agent/sandbox/` exist, move the definition to `agent/sandbox/sandbox.ts`. A standalone `agent/sandbox.ts` still works. See [Sandbox layout](/docs/sandbox#define-an-environment).
 
-eve's default sandbox image, which the Vercel and Docker sandboxes use, doesn't include pnpm or pip. If your agent needs them, install them in the sandbox `prepare` callback:
+eve's default image for Vercel and Docker sandboxes includes Corepack but doesn't bundle pnpm or pip. Set up project dependencies in the sandbox `prepare` callback:
 
-- For pnpm, run `npm install -g pnpm`.
+- For pnpm, run `corepack pnpm install --frozen-lockfile` to use the version in `packageManager`. Without that pin, run `npm install -g pnpm`.
 - For pip, run `sudo apt-get install -y python3-venv` and use the pip inside a virtual environment. Ubuntu's system Python refuses `pip install`.
 
 Expect the sandbox template to rebuild once after the upgrade. See [Docker sandbox](/docs/sandbox/docker).
@@ -160,7 +160,7 @@ export default git({
 });
 ```
 
-See [Control access with `authorize`](/docs/code-extension#control-access-with-authorize).
+Implement `brokerGitHubLease` in `agent/lib/github.ts` to merge lease rules onto your base network policy; see [Install credential leases with `broker`](/docs/code-extension#install-credential-leases-with-broker). See [Control access with `authorize`](/docs/code-extension#control-access-with-authorize) for access rules.
 
 ## Remove the code extension's `worker` option
 
@@ -204,7 +204,7 @@ import { start, getRun, resumeHook } from "workflow/api"; // [!code --]
 import { start, getRun, resumeHook } from "eve/workflow/api"; // [!code ++]
 ```
 
-`eve/workflow` exports `createHook`, `createWebhook`, `sleep`, `FatalError`, `RetryableError`, and `getWorkflowMetadata`. `eve/workflow/api` exports `start`, `getRun`, and `resumeHook`. Other Workflow SDK subpaths, helpers, and options aren't available, and these exports use eve's own types:
+`eve/workflow` exports `createHook`, `createWebhook`, `sleep`, `FatalError`, `RetryableError`, `getWorkflowMetadata`, and `getStepMetadata`. `eve/workflow/api` exports `start`, `getRun`, and `resumeHook`. Other Workflow SDK subpaths, helpers, and options aren't available, and these exports use eve's own types:
 
 - `getHookByToken` is removed. Pass a deterministic `token` to `createHook({ token })`, then resume the hook with `resumeHook(token, payload)`, which resolves to `void`.
 - `start(workflow, args?)` takes a `"use workflow"` function, not a source string. It takes no options such as `deploymentId` or `world`, because eve runs the workflow on the agent's own queue and deployment.

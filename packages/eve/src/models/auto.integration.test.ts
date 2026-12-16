@@ -1,3 +1,4 @@
+// @linux-only: auto() routing
 import { Experimental_DecisionMockModelV4 } from "ai/test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -20,8 +21,8 @@ vi.mock("#context/container.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#context/container.js")>()),
   loadContext: () => runtime.state!,
 }));
-vi.mock("#internal/logging.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#internal/logging.js")>()),
+vi.mock("#context/logging.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#context/logging.js")>()),
   createLogger: () => ({
     debug: vi.fn(),
     error: vi.fn(),
@@ -29,8 +30,8 @@ vi.mock("#internal/logging.js", async (importOriginal) => ({
     warn: runtime.logWarn,
   }),
 }));
-vi.mock("#internal/model-auth/transport.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#internal/model-auth/transport.js")>()),
+vi.mock("#models/auth/transport.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#models/auth/transport.js")>()),
   localGatewayDecisionModel: runtime.localDecisionModel,
 }));
 

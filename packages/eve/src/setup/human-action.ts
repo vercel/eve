@@ -2,6 +2,7 @@ export interface HumanAction {
   readonly kind: string;
   readonly command: string;
   readonly reason: string;
+  readonly scope?: string;
 }
 
 export class HumanActionRequiredError extends Error {

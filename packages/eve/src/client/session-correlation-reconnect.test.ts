@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ClientSession } from "#client/session.js";
 import { EVE_MESSAGE_STREAM_VERSION, EVE_STREAM_VERSION_HEADER } from "#protocol/session-http.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import { encodeTestLine, testTurnFacts } from "#internal/testing/events.js";
+import { encodeTestLine, testTurnFacts } from "#testing/events.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -30,7 +30,7 @@ function session(
   resolveHeaders = async (_headers?: Readonly<Record<string, string>>) => new Headers(),
 ) {
   return new ClientSession(
-    { baseUrl: "https://eve.test", resolveHeaders },
+    { baseUrl: "https://eve.test", credentials: "include", resolveHeaders },
     { sessionId: "session_1", streamIndex: 0 },
   );
 }
@@ -72,7 +72,7 @@ describe("delivery correlation across reconnects and concurrent sends", () => {
     ).rejects.toMatchObject({ status: 503 });
     expect(fetch).toHaveBeenCalledTimes(2);
   });
-  it("reconnects past only old history with the same headers and advances all consumed events", async () => {
+  it("reconnects with the same headers and credentials and advances all consumed events", async () => {
     const controller = new AbortController();
     const resolveHeaders = vi.fn(
       async (headers?: Readonly<Record<string, string>>) => new Headers(headers),
@@ -96,6 +96,9 @@ describe("delivery correlation across reconnects and concurrent sends", () => {
     expect(resumed.state.streamIndex).toBe(old.length + current.length);
     expect(String(fetch.mock.calls[2]?.[0])).toContain(`startIndex=${old.length}`);
     expect(resolveHeaders).toHaveBeenCalledTimes(3);
+    for (const [, init] of fetch.mock.calls) {
+      expect(init?.credentials).toBe("include");
+    }
     expect(
       resolveHeaders.mock.calls.every(([headers]) => headers?.authorization === "Bearer fixture"),
     ).toBe(true);

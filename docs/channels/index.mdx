@@ -101,7 +101,25 @@ export default defineChannel({
 
 Adjacent queued messages combine into one turn only when their full auth contexts match, including identity, issuer, authenticator, and authorization attributes. Their attachments and context stay in payload order. A different auth context ends the batch, and eve doesn't regroup messages across intervening senders. Anonymous messages stay separate. Turns still share the session's conversation history.
 
-`from(address).send(...)`, fixed `Session.send(...)`, cross-channel sends, and Chat SDK bridge sends accept a per-send `turnPolicy` override. A send with only `answers` answers its pending request without joining the turn. Use `cancel()` to stop without a replacement.
+By default, a steering message joins only a turn whose caller is its sender. Set `principal` on a steering `turnPolicy` to decide what a message does when the running turn belongs to someone else:
+
+```ts
+export default defineChannel({
+  turnPolicy: { mode: "steer", principal: "retain" },
+  routes: [
+    // ...
+  ],
+});
+```
+
+| `principal`         | Behavior                                                                                         |
+| ------------------- | ------------------------------------------------------------------------------------------------ |
+| `"match"` (default) | Another person's message waits for the turn to end, then starts a turn as its sender.            |
+| `"retain"`          | Another signed-in person's message joins the running turn as input. The turn retains its caller. |
+
+`"steer"` is short for `{ mode: "steer" }`, and `"queue"` for `{ mode: "queue" }`. `principal` is server-side only: set it on a channel definition, in a server-side send, or in a built-in channel's message hook result. An HTTP request body and the client SDK accept only `"steer"` or `"queue"`. See [A turn runs as one principal](/docs/concepts/security-model#a-turn-runs-as-one-principal).
+
+`from(address).send(...)`, fixed `Session.send(...)`, cross-channel sends, and Chat SDK bridge sends accept a per-send `turnPolicy` override, which replaces the channel's `turnPolicy`. A send with only `answers` answers its pending request without joining the turn. Use `cancel()` to stop without a replacement.
 
 Events rejected before `send(...)`, such as invalid signatures or filtered mentions, never reach the active turn. A message already sent to the session can interrupt the model before the channel's `deliver` hook runs. If that hook ignores the message, eve resumes the original request with its original auth, source, and channel state.
 
@@ -124,7 +142,7 @@ Install a channel from the registry with `eve add channel/<name>`, such as `eve 
 
 ## The eve HTTP channel (default)
 
-The eve channel is the default HTTP session API that the terminal UI, [`useEveAgent`](/docs/guides/frontend), and `curl` call. It serves the health, agent info, callback, task input, and session routes, which you replace together. eve supplies it when no `agent/channels/eve.ts` exists. Author that file to replace it, most often to change route auth. See [HTTP channel](/docs/channels/eve) for routes, auth, replacement, and disablement.
+The eve channel is the default HTTP session API that the terminal UI, [`useEveAgent`](/docs/guides/frontend), and `curl` call. It serves the health, agent info, callback, workflow webhook, and session routes, which you replace together. eve supplies it when no `agent/channels/eve.ts` exists. Author that file to replace it, most often to change route auth. See [HTTP channel](/docs/channels/eve) for routes, auth, replacement, and disablement.
 
 ## Custom channels
 
@@ -138,24 +156,25 @@ eve's first-class channels handle webhooks, verification, event parsing, and thr
 
 ## Which channel?
 
-| You want…                                   | Use                                                              |
-| ------------------------------------------- | ---------------------------------------------------------------- |
-| A web app / browser chat UI                 | eve channel + [`useEveAgent`](/docs/guides/frontend)             |
-| Local tooling, SDK clients, `curl`          | [eve HTTP channel](/docs/channels/eve) (default)                 |
-| MCP clients handing off long-running work   | [MCP](/docs/channels/mcp)                                        |
-| A2A agents delegating durable tasks         | [A2A](/docs/channels/a2a)                                        |
-| Slack mentions, DMs, buttons                | [Slack](/docs/channels/slack)                                    |
-| iMessage and SMS                            | [Linq](/docs/channels/linq)                                      |
-| iMessage                                    | [Photon](/docs/channels/photon)                                  |
-| Discord messages, DMs, slash commands       | [Discord](/docs/channels/discord)                                |
-| Microsoft Teams messages + Adaptive Cards   | [Teams](/docs/channels/teams)                                    |
-| Telegram bot messages                       | [Telegram](/docs/channels/telegram)                              |
-| SMS or speech-transcribed phone calls       | [Twilio](/docs/channels/twilio)                                  |
-| Zoom, Google Meet, or Teams meetings        | [Recall.ai](/docs/channels/recall) (experimental)                |
-| GitHub @mentions, PR review with checkout   | [GitHub](/docs/channels/github)                                  |
-| Linear issue delegation and Agent Sessions  | [Linear](/docs/channels/linear)                                  |
-| Another Chat SDK-supported service          | [Chat SDK adapters](/docs/channels/chat-sdk)                     |
-| Anything else (internal webhook, WebSocket) | [Custom channel](/docs/channels/custom) (`defineChannel`, above) |
+| You want…                                    | Use                                                              |
+| -------------------------------------------- | ---------------------------------------------------------------- |
+| A web app / browser chat UI                  | eve channel + [`useEveAgent`](/docs/guides/frontend)             |
+| Local tooling, SDK clients, `curl`           | [eve HTTP channel](/docs/channels/eve) (default)                 |
+| MCP clients handing off long-running work    | [MCP](/docs/channels/mcp)                                        |
+| A2A agents delegating durable tasks          | [A2A](/docs/channels/a2a)                                        |
+| Slack mentions, DMs, buttons                 | [Slack](/docs/channels/slack)                                    |
+| iMessage and SMS                             | [Linq](/docs/channels/linq)                                      |
+| iMessage                                     | [Photon](/docs/channels/photon)                                  |
+| Discord messages, DMs, slash commands        | [Discord](/docs/channels/discord)                                |
+| Microsoft Teams messages + Adaptive Cards    | [Teams](/docs/channels/teams)                                    |
+| Telegram bot messages                        | [Telegram](/docs/channels/telegram)                              |
+| SMS or speech-transcribed phone calls        | [Twilio](/docs/channels/twilio)                                  |
+| Zoom, Google Meet, or Teams meetings         | [Recall.ai](/docs/channels/recall) (experimental)                |
+| GitHub @mentions, PR review with checkout    | [GitHub](/docs/channels/github)                                  |
+| Linear issue delegation and Agent Sessions   | [Linear](/docs/channels/linear)                                  |
+| A team's Vercel Board and its synced threads | [Board](/docs/channels/board)                                    |
+| Another Chat SDK-supported service           | [Chat SDK adapters](/docs/channels/chat-sdk)                     |
+| Anything else (internal webhook, WebSocket)  | [Custom channel](/docs/channels/custom) (`defineChannel`, above) |
 
 ## Disclaimer
 
@@ -169,7 +188,7 @@ Where an eve agent communicates with people, the law may require you to disclose
 - [Slack](/docs/channels/slack): the most common platform channel, end to end
 - [MCP](/docs/channels/mcp): let MCP clients hand long-running work to the agent
 - [A2A](/docs/channels/a2a): publish the agent as an Agent2Agent server for other agents
-- [Linq](/docs/channels/linq), [Photon](/docs/channels/photon), [Discord](/docs/channels/discord), [Teams](/docs/channels/teams), [Telegram](/docs/channels/telegram), [Twilio](/docs/channels/twilio), [Recall.ai](/docs/channels/recall), [GitHub](/docs/channels/github), and [Linear](/docs/channels/linear): the other first-class platform channels
+- [Linq](/docs/channels/linq), [Photon](/docs/channels/photon), [Discord](/docs/channels/discord), [Teams](/docs/channels/teams), [Telegram](/docs/channels/telegram), [Twilio](/docs/channels/twilio), [Recall.ai](/docs/channels/recall), [GitHub](/docs/channels/github), [Linear](/docs/channels/linear), and [Board](/docs/channels/board): the other first-class platform channels
 - [Chat SDK adapters](/docs/channels/chat-sdk): reach services eve has no first-class channel for
 - [Custom channels](/docs/channels/custom): build a channel for any surface with `defineChannel`
 - [Durable cross-channel notifications](/docs/patterns/durable-cross-channel-notifications): post to another platform without starting an agent turn

@@ -1,6 +1,10 @@
 ---
 title: "Client SDK"
 description: "Call an eve agent from TypeScript with Client, sessions, auth, and health checks."
+related:
+  - /docs/channels/eve
+  - /docs/concepts/sessions-runs-and-streaming
+  - /docs/guides/frontend
 ---
 
 The `eve/client` entrypoint is the typed TypeScript client for eve's default HTTP API. It replaces a hand-written POST and NDJSON (newline-delimited JSON) stream loop in scripts, server-to-server integrations, tests, evals, backend jobs, and custom UIs.
@@ -134,6 +138,19 @@ await response.result();
 
 Per-request headers override client-level headers with the same name. For example, a turn can set its application user's `Authorization` header while `vercelOidc` still sends the deployment-protection credential in `x-vercel-trusted-oidc-idp-token`.
 
+### Cross-origin cookies
+
+In a browser, pass `credentials: "include"` to send eligible cookies to an agent on another origin. The policy applies to all client requests, including stream reconnects. If omitted, the browser uses its standard `"same-origin"` default. Use `"omit"` to send no browser credentials.
+
+```ts
+const client = new Client({
+  baseUrl: "https://agent.example.com",
+  credentials: "include",
+});
+```
+
+`client.fetch(path, { credentials: "omit" })` can override the mode for one request. The client's redirect policy still applies. The server must [allow credentialed CORS](/docs/channels/eve#cors) and authenticate the cookie; browser cookie restrictions still apply.
+
 ## Faster sends with `inbox`
 
 `session.state` can include an opaque `inbox` value from the server, so save the complete state and pass it back unchanged. Later messages that carry it skip a server-side session lookup. Don't inspect, edit, or construct it, because its contents can change in any release. A missing, stale, or rejected value only costs a slower lookup. Each server instance also remembers the sessions it looked up recently, so a send without a handle skips the lookup when it reaches the same instance.
@@ -214,9 +231,3 @@ Read more about working with sessions:
 - [Continuations](/docs/guides/client/continuations): persist and resume sessions
 - [Streaming](/docs/guides/client/streaming): render events as they arrive
 - [Output schema](/docs/guides/client/output-schema): request structured results
-
-## What to read next
-
-- [eve channel](/docs/channels/eve): the HTTP API this client calls
-- [Sessions, runs & streaming](/docs/concepts/sessions-runs-and-streaming): the raw HTTP contract
-- [Frontend](/docs/guides/frontend): browser UI with `useEveAgent`

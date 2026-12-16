@@ -1,5 +1,5 @@
 import type { WebSearchSelection } from "#shared/web-search.js";
-import type { WorkflowToolEntryPoint } from "#tools/workflow-entry-point.js";
+import type { WorkflowToolEntryPoint } from "#execution/core/workflow-entry-point.js";
 
 /** Session facts that can hide a selected tool without changing source composition. */
 export type ToolAvailabilityCondition = "root-session";

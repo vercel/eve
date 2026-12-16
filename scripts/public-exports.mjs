@@ -1,20 +1,24 @@
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createTsProgram, ts } from "./guard-ast.mjs";
 
-const require = createRequire(import.meta.url);
-const ts = createRequire(require.resolve("@microsoft/api-extractor/package.json"))("typescript");
 const root = fileURLToPath(new URL("../", import.meta.url));
 const eve = join(root, "packages/eve");
 const snapshots = join(eve, "public-api");
 
-export async function checkPublicExports({ write = false } = {}) {
-  execFileSync(process.execPath, [join(eve, "scripts/vendor-compiled.mjs")], {
-    cwd: eve,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+export async function checkPublicExports({
+  write = false,
+  sourceFileCache,
+  skipVendorCompiled = false,
+} = {}) {
+  if (!skipVendorCompiled) {
+    execFileSync(process.execPath, [join(eve, "scripts/vendor-compiled.mjs")], {
+      cwd: eve,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  }
   const manifest = JSON.parse(await readFile(join(eve, "package.json"), "utf8"));
   const entries = new Map();
   // Internal entries have no export snapshot, but other packages still read their declarations.
@@ -38,15 +42,7 @@ export async function checkPublicExports({ write = false } = {}) {
     },
   });
   const emitted = new Set(build.fileNames);
-  const program = ts.createProgram([...entries.values(), ...emitted], {
-    module: ts.ModuleKind.NodeNext,
-    moduleResolution: ts.ModuleResolutionKind.NodeNext,
-    target: ts.ScriptTarget.ES2022,
-    customConditions: ["eve-source"],
-    allowImportingTsExtensions: true,
-    noEmit: true,
-    skipLibCheck: true,
-  });
+  const program = createTsProgram([...entries.values(), ...emitted], { sourceFileCache });
   const checker = program.getTypeChecker();
   const issues = [];
   const expectedPaths = new Set();

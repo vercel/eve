@@ -2,7 +2,7 @@ import { join, relative } from "node:path";
 
 import { select, text } from "#setup/ask.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
-import { deriveSlackConnectorSlug } from "#setup/scaffold/index.js";
+import { connectChannelTemplate, deriveSlackConnectorSlug } from "#setup/scaffold/index.js";
 import { WriteFileExistsError, writeTextFile } from "#setup/scaffold/files.js";
 
 import {
@@ -58,13 +58,13 @@ function validateCommandName(value: string): string | null {
 }
 
 function connectTemplate(uid: string, gateway: boolean): string {
-  return `import { connectDiscordCredentials } from "@vercel/connect/eve";
-import { discordChannel } from "eve/channels/discord";
-
-export default discordChannel({
-  credentials: connectDiscordCredentials(${JSON.stringify(uid)}),${gateway ? "\n  gateway: {}," : ""}
-});
-`;
+  return connectChannelTemplate({
+    channel: "discord",
+    channelExport: "discordChannel",
+    credentialsExport: "connectDiscordCredentials",
+    connectorUid: uid,
+    trailingProperties: gateway ? ["  gateway: {},"] : [],
+  });
 }
 
 const COMMAND_PERMISSIONS = "3072";

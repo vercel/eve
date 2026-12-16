@@ -10,8 +10,11 @@ const REPLY_TOOL_DESCRIPTION =
 
 export const FINAL_OUTPUT_BESIDE_PENDING_CALLS = `Your reply wasn't delivered because other calls in this response were still running. Use their results, then call ${REPLY_TOOL_NAME} again.`;
 
+export const FINAL_OUTPUT_MISSING = `Your reply wasn't delivered because text doesn't reach the caller on this turn. Call ${REPLY_TOOL_NAME} with your final answer in the required structure. Do not repeat completed work and do not mention this notice.`;
+
 export function buildFinalOutputTool(schema: JsonObject): Tool {
-  const modelSchema = toModelSchema(defineJsonSchema(schema), "input");
+  const toolSchema = defineJsonSchema(schema);
+  const modelSchema = toModelSchema(toolSchema, "input");
   return {
     description: REPLY_TOOL_DESCRIPTION,
     inputSchema: modelSchema,

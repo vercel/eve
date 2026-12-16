@@ -1,5 +1,5 @@
 import type { ApprovalResponseContext, ApprovalResponseDecision } from "#approval/definition.js";
-import type { SessionAuthContext } from "#channel/types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 
 export const REQUESTER_ONLY_FEEDBACK =
   "Only the person who requested this action can respond to this approval.";
@@ -13,8 +13,8 @@ export function sameResponder(left: SessionAuthContext, right: SessionAuthContex
   );
 }
 
-export function requesterOnlyResponse(
-  context: Pick<ApprovalResponseContext, "request" | "response">,
+export function requesterOnlyResponse<TInput = unknown>(
+  context: Pick<ApprovalResponseContext<TInput>, "request" | "response">,
 ): ApprovalResponseDecision {
   const requester = context.request.principal;
   return requester === null || sameResponder(requester, context.response.principal)

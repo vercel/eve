@@ -1,0 +1,26 @@
+{
+  "rows": [
+    {
+      "sku": "Fast Data Transfer",
+      "miu": 12.5,
+      "usageDollars": 25
+    },
+    {
+      "sku": "Function Duration",
+      "miu": 3.75,
+      "usageDollars": 15
+    },
+    {
+      "sku": "Edge Requests",
+      "miu": 8,
+      "usageDollars": 4
+    },
+    {
+      "sku": "Image Optimization",
+      "miu": 2.4,
+      "usageDollars": 3
+    }
+  ],
+  "totalMiu": 26.65,
+  "totalUsageDollars": 47
+}

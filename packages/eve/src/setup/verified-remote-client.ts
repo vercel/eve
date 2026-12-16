@@ -42,14 +42,16 @@ export async function resolveVerifiedRemoteDevelopmentClient(input: {
   let deploymentResolution: VercelDeploymentResolution | undefined;
 
   if (!hasDevelopmentAuthorizationHeader(input.headers)) {
-    deploymentResolution = await deps.resolveVercelDeployment({
+    const baseResolve = {
       workspaceRoot: input.workspaceRoot,
       host: new URL(input.serverUrl).host,
-      ...(input.projectSource === undefined
-        ? { scope: input.vercelScope }
-        : { source: input.projectSource }),
       signal: input.signal,
-    });
+    };
+    deploymentResolution = await deps.resolveVercelDeployment(
+      input.projectSource === undefined
+        ? { ...baseResolve, scope: input.vercelScope }
+        : { ...baseResolve, source: input.projectSource },
+    );
 
     if (deploymentResolution.kind === "resolved") {
       const { ownerId, projectId } = deploymentResolution.target.deployment;

@@ -1,10 +1,19 @@
 import {
   type Approval,
   type ApprovalPolicy,
+  type ApprovalResponsePolicy,
   type ApprovalStatus,
   resolveApprovalPolicy,
 } from "#approval/definition.js";
+import { requesterOnlyResponse } from "#approval/requester-only.js";
 import { normalizeApprovalStatus } from "#approval/status.js";
+import {
+  isSteeredApprovalPolicy,
+  isSteeredResponseContext,
+  markSteeredApprovalPolicy,
+} from "#approval/steered-marker.js";
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
+import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 
 function rank(status: ApprovalStatus): number {
   const normalized = normalizeApprovalStatus(status);
@@ -16,7 +25,7 @@ function rank(status: ApprovalStatus): number {
 }
 
 export function strictestApproval(policies: readonly ApprovalPolicy[]): ApprovalPolicy {
-  return async (ctx) => {
+  const combined: ApprovalPolicy = async (ctx) => {
     let strictest: ApprovalStatus = undefined;
     for (const policy of policies) {
       const status = await policy(ctx);
@@ -24,6 +33,19 @@ export function strictestApproval(policies: readonly ApprovalPolicy[]): Approval
       if (rank(strictest) === 3) break;
     }
     return strictest;
+  };
+  return policies.some(isSteeredApprovalPolicy) ? markSteeredApprovalPolicy(combined) : combined;
+}
+
+function withSteeredResponseGuard<TInput>(
+  response: ApprovalResponsePolicy<TInput>,
+): ApprovalResponsePolicy<TInput> {
+  return (ctx) => {
+    if (isSteeredResponseContext(ctx)) {
+      const callerOnly = requesterOnlyResponse(ctx);
+      if (callerOnly.status === "rejected") return callerOnly;
+    }
+    return response(ctx);
   };
 }
 
@@ -33,12 +55,17 @@ export function withAgentApproval(
 ): Approval | undefined {
   if (agent === undefined) return own;
   if (own === undefined) return agent;
-  const request = strictestApproval([agent, resolveApprovalPolicy(own)]);
-  return typeof own === "function" ? request : { ...own, request };
+  const ownRequest = resolveApprovalPolicy(own);
+  const request = strictestApproval([agent, ownRequest]);
+  if (typeof own === "function") return request;
+  const steeredGuard = isSteeredApprovalPolicy(agent) || isSteeredApprovalPolicy(ownRequest);
+  if (own.response === undefined || !steeredGuard) return { ...own, request };
+  return { ...own, request, response: withSteeredResponseGuard(own.response) };
 }
 
 export function withAgentApprovalOnEntries<
   T extends {
+    readonly agentApprovalIncluded?: boolean;
     readonly approval?: Approval;
     readonly frameworkAction?: unknown;
     readonly interactionOnly?: boolean;
@@ -48,9 +75,21 @@ export function withAgentApprovalOnEntries<
   return new Map(
     [...entries].map(([name, entry]) => [
       name,
-      entry.frameworkAction !== undefined || entry.interactionOnly === true
+      entry.agentApprovalIncluded === true ||
+      entry.frameworkAction !== undefined ||
+      entry.interactionOnly === true
         ? entry
         : { ...entry, approval: withAgentApproval(agent, entry.approval) },
     ]),
   );
+}
+
+export function resolveAgentApproval(
+  bundle: Pick<CompiledBundle, "graph" | "nodeId" | "resolvedAgent">,
+): ApprovalPolicy | undefined {
+  const root = bundle.graph.nodesByNodeId.get(ROOT_RUNTIME_AGENT_NODE_ID)?.agent.config?.approval;
+  if (bundle.nodeId === undefined || bundle.nodeId === ROOT_RUNTIME_AGENT_NODE_ID) return root;
+  const own = bundle.resolvedAgent.config?.approval;
+  if (own === undefined) return root;
+  return root === undefined ? own : strictestApproval([root, own]);
 }

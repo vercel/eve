@@ -1,5 +1,4 @@
-import type { InstrumentationChannel } from "#public/channels/index.js";
-import type { ModelMessage, SystemModelMessage } from "ai";
+import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
 
 import type {
   ChannelInstrumentationProjection,
@@ -14,34 +13,23 @@ import {
   InitiatorAuthKey,
   ParentSessionKey,
 } from "#context/keys.js";
-import type { TurnPosition } from "#harness/session-machine/view.js";
-import type { HarnessSession } from "#harness/types.js";
-import type { RuntimeContextResolver } from "#tracing/eve/otel-declaration.js";
-import {
-  normalizeInstrumentationChannelKind,
-  resolveInstrumentationProjection,
-} from "#internal/instrumentation.js";
-import { createLogger, formatError } from "#internal/logging.js";
+import type { StepInstrumentationRuntimeContextInput } from "#harness/types.js";
+import type { RuntimeContextResolver } from "#instrumentation/tracing/eve/otel-declaration.js";
+import { resolveInstrumentationProjection } from "#internal/instrumentation.js";
+import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
+import { createLogger, formatError } from "#context/logging.js";
 import type {
   InstrumentationRuntimeContext,
   InstrumentationModelStartedInput,
-} from "#public/instrumentation/index.js";
+} from "#instrumentation/public-types.js";
 import { parseJsonValue, type JsonObject, type JsonValue } from "#shared/json.js";
 
 const log = createLogger("harness.instrumentation-runtime-context");
 
-export interface BuildTelemetryRuntimeContextInput {
-  readonly attempt: number;
+export interface BuildTelemetryRuntimeContextInput extends StepInstrumentationRuntimeContextInput {
   readonly capturesContent: boolean;
   readonly context?: InstrumentationRuntimeContextSnapshot;
-  readonly emissionState: TurnPosition;
-  readonly environment: string;
-  readonly modelInput: {
-    readonly instructions: string | SystemModelMessage | readonly SystemModelMessage[] | undefined;
-    readonly messages: readonly ModelMessage[];
-  };
   readonly providerResolvers?: readonly RuntimeContextResolver[];
-  readonly session: HarnessSession;
 }
 
 export interface InstrumentationRuntimeContextSnapshot {
@@ -111,7 +99,7 @@ function buildInstrumentationModelStartedInput(
     session: {
       auth: projectSessionAuth(context),
       id: input.session.sessionId,
-      parent: context.parent,
+      parent: snapshotForInstrumentation(context.parent, "session.parent"),
     },
     run: { id: input.emissionState.runId!, attempt: input.attempt },
     turn:
@@ -179,8 +167,8 @@ function projectSessionAuth(context: InstrumentationRuntimeContextSnapshot): {
   readonly initiator: SessionAuthContext | null;
 } {
   return {
-    current: context.currentAuth,
-    initiator: context.initiatorAuth,
+    current: snapshotForInstrumentation(context.currentAuth, "session.auth.current") ?? null,
+    initiator: snapshotForInstrumentation(context.initiatorAuth, "session.auth.initiator") ?? null,
   };
 }
 

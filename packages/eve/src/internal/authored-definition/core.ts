@@ -1,3 +1,4 @@
+import { compactionStrategy } from "#shared/compaction-strategy.js";
 import { validateScheduleTimezone } from "#shared/schedule-timezone.js";
 import { isAgentReasoningDefinition } from "#internal/runtime-model.js";
 import { normalizeAgentApproval } from "#internal/authored-definition/approval.js";
@@ -5,9 +6,9 @@ import type {
   AgentDefinition,
   AgentBuildDefinition,
   AgentWorkflowDefinition,
-} from "#public/definitions/agent.js";
-import type { ScheduleDefinition, ScheduleRunHandler } from "#public/definitions/schedule.js";
-import type { SkillDefinition, SkillFileContent } from "#public/definitions/skill.js";
+} from "#definitions/authoring/agent.js";
+import type { ScheduleDefinition, ScheduleRunHandler } from "#definitions/authoring/schedule.js";
+import type { SkillDefinition, SkillFileContent } from "#definitions/authoring/skill.js";
 import {
   expectAgentToolExposure,
   expectBoolean,
@@ -21,13 +22,11 @@ import {
 } from "#internal/authored-module.js";
 import {
   AGENT_WORKFLOW_RETENTION_VALUES,
-  ANTHROPIC_PROMPT_CACHE_TTLS,
-  type AgentPromptCacheDefinition,
-  type AnthropicPromptCacheTtl,
   type PublicAgentStaticModelDefinition,
   type SessionUsageLimit,
 } from "#shared/agent-definition.js";
 import { assertDynamicSentinelKeys, isDynamicSentinel } from "#dynamic/definition.js";
+import { isDefinedModel } from "#models/definition.js";
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
@@ -47,6 +46,23 @@ export function normalizeAgentDefinition(
     );
   }
   const record = expectObjectRecord(value, message);
+  const inlineFields = (
+    [
+      "instructions",
+      "tools",
+      "subagents",
+      "sandbox",
+      "memory",
+      "skills",
+      "hooks",
+      "connections",
+    ] as const
+  ).filter((field) => record[field] !== undefined);
+  if (inlineFields.length > 0) {
+    throw new Error(
+      `${message} Filesystem agent.ts cannot declare inline ${inlineFields.map((f) => `"${f}"`).join(", ")}; author them on disk under agent/ instead.`,
+    );
+  }
   expectOnlyKnownKeys(
     record,
     [
@@ -89,12 +105,12 @@ export function normalizeAgentDefinition(
     definition.defaultTools = expectBoolean(record.defaultTools, message);
   }
 
-  if (record.compaction !== undefined) {
-    definition.compaction = normalizeAgentCompactionDefinition(record.compaction, message);
-  }
-
   if (record.build !== undefined) {
     definition.build = normalizeAgentBuildDefinition(record.build, message);
+  }
+
+  if (record.compaction !== undefined) {
+    definition.compaction = normalizeAgentCompactionDefinition(record.compaction, message);
   }
 
   if (record.experimental !== undefined) {
@@ -258,8 +274,23 @@ function normalizeAgentExperimentalDefinition(
   message: string,
 ): NonNullable<NormalizedAgentDefinition["experimental"]> {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["workflow"], message);
+  expectOnlyKnownKeys(record, ["compaction", "eagerToolExecution", "workflow"], message);
   const normalizedDefinition: Mutable<NonNullable<NormalizedAgentDefinition["experimental"]>> = {};
+
+  if (record.compaction !== undefined) {
+    try {
+      normalizedDefinition.compaction = compactionStrategy(
+        record.compaction,
+        "experimental.compaction",
+      );
+    } catch (error) {
+      throw new Error(`${message} ${(error as Error).message}`, { cause: error });
+    }
+  }
+
+  if (record.eagerToolExecution !== undefined) {
+    normalizedDefinition.eagerToolExecution = expectBoolean(record.eagerToolExecution, message);
+  }
 
   if (record.workflow !== undefined) {
     normalizedDefinition.workflow = normalizeAgentWorkflowDefinition(record.workflow, message);
@@ -273,7 +304,7 @@ function normalizeAgentModelOptions(
   message: string,
 ): NonNullable<NormalizedAgentDefinition["modelOptions"]> {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["promptCache", "providerOptions"], message);
+  expectOnlyKnownKeys(record, ["gatewayAgentTag", "promptCache", "providerOptions"], message);
   const options: Mutable<NonNullable<NormalizedAgentDefinition["modelOptions"]>> = {};
 
   if (record.providerOptions !== undefined) {
@@ -284,34 +315,19 @@ function normalizeAgentModelOptions(
     options.promptCache = normalizeAgentPromptCache(record.promptCache, message);
   }
 
+  if (record.gatewayAgentTag !== undefined) {
+    options.gatewayAgentTag = expectBoolean(record.gatewayAgentTag, message);
+  }
+
   return options;
 }
 
-export function normalizeAgentPromptCache(
-  value: unknown,
-  message: string,
-): AgentPromptCacheDefinition {
-  const record = expectObjectRecord(
-    value,
-    `${message} "modelOptions.promptCache" must be an object.`,
-  );
-  expectOnlyKnownKeys(record, ["anthropic"], `${message} In "modelOptions.promptCache":`);
-  if (record.anthropic === undefined) return {};
+import {
+  normalizeAgentPromptCache,
+  normalizeInstructionsDefinition,
+} from "#internal/authored-guards.js";
 
-  const anthropic = expectObjectRecord(
-    record.anthropic,
-    `${message} "modelOptions.promptCache.anthropic" must be an object.`,
-  );
-  expectOnlyKnownKeys(anthropic, ["ttl"], `${message} In "modelOptions.promptCache.anthropic":`);
-  const ttl = anthropic.ttl;
-  if (ttl === undefined) return { anthropic: {} };
-  if (!ANTHROPIC_PROMPT_CACHE_TTLS.includes(ttl as AnthropicPromptCacheTtl)) {
-    throw new Error(
-      `${message} "modelOptions.promptCache.anthropic.ttl" must be "5m" or "1h"; received ${JSON.stringify(ttl)}.`,
-    );
-  }
-  return { anthropic: { ttl: ttl as AnthropicPromptCacheTtl } };
-}
+export { normalizeAgentPromptCache, normalizeInstructionsDefinition };
 
 function normalizeAgentCompactionDefinition(
   value: unknown,
@@ -330,6 +346,11 @@ function normalizeAgentCompactionDefinition(
     if (isDynamicSentinel(record.model)) {
       throw new Error(
         `${message} "compaction.model" does not support defineDynamic — provide a static model.`,
+      );
+    }
+    if (isDefinedModel(record.model)) {
+      throw new Error(
+        `${message} "compaction.model" takes a model ID or a model instance. A defineModel value needs a credential, and the summary call can't hold the turn for a sign-in.`,
       );
     }
     normalizedDefinition.model = record.model as PublicAgentStaticModelDefinition;
@@ -358,23 +379,6 @@ function normalizeAgentCompactionDefinition(
   }
 
   return normalizedDefinition;
-}
-
-export function normalizeInstructionsDefinition(
-  value: unknown,
-  message: string,
-): { readonly content: string; readonly role: "system" | "user" } {
-  const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["content", "role"], message);
-
-  const role = record.role === undefined ? "system" : expectString(record.role, message);
-  if (role !== "system" && role !== "user") {
-    throw new Error(`${message} Expected "role" to be one of: system, user.`);
-  }
-  return {
-    content: expectString(record.content, message),
-    role,
-  };
 }
 
 export function normalizeSkillDefinition(value: unknown, message: string): SkillDefinition {

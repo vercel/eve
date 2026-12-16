@@ -1,4 +1,4 @@
-import { type ChannelCors } from "#channel/cors.js";
+import type { ChannelCors } from "#channel/cors.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { ChannelReceiveContext } from "#channel/channel-operations.js";
 import type { RouteDefinition } from "#channel/routes.js";
@@ -7,13 +7,14 @@ import type { ChannelContext } from "#shared/channel-context.js";
 import type { Delivery } from "#shared/delivery.js";
 import type { TurnPolicy } from "#channel/types.js";
 import type { ChannelDelivery, ChannelDeliveryReplacement } from "#shared/channel-delivery.js";
-import type { UploadPolicyInput } from "#public/channels/upload-policy.js";
+import type { UploadPolicyInput } from "#shared/upload-policy.js";
 import type {
   AudienceContext,
   ConversationSpace,
   ConversationSpaceContext,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
+import type { ChannelSubscriptionsDefinition } from "#shared/channel-subscriptions.js";
 
 /**
  * Enriched return shape from a channel's {@link ChannelAdapter.fetchFile}
@@ -105,6 +106,18 @@ export interface GenericChannelDefinition<
   context?(state: NonNullable<TState>, channel: ChannelContext): TCtx;
 
   readonly routes: readonly RouteDefinition<TState>[];
+
+  /**
+   * Experimental. These fields can change in a minor release.
+   */
+  readonly experimental?: {
+    /**
+     * Lets a session of this agent subscribe to this channel's events with `eve__subscribe`, and
+     * decides what each subscription receives. A route delivers an occurrence with
+     * `experimental.subscriptions.emit`.
+     */
+    readonly subscriptions?: ChannelSubscriptionsDefinition;
+  };
   receive?(
     input: GenericReceiveInput<TReceiveTarget>,
     ctx: ChannelReceiveContext<TState>,

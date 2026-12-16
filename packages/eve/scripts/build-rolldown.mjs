@@ -1,10 +1,14 @@
 import { readdir } from "node:fs/promises";
 import { isBuiltin } from "node:module";
 import { join, parse, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { buildWithRolldown } from "./rolldown.mjs";
 import vendoredZod from "./vendor-compiled/zod.mjs";
+import { createAuthoredAssetImportPlugin } from "../src/internal/authored-asset-import-plugin.ts";
 import { onVendoredDependencyLog } from "../src/internal/bundler/vendored-dependency-log.ts";
+
+const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 const ROLLDOWN_RUNTIME_HELPER_NAMES = [
   "__commonJS",
@@ -80,7 +84,7 @@ function createWorkflowMetadataTransformPlugin() {
     name: "eve:workflow-metadata-transform",
     async transform(code, id) {
       if (!code.includes("use workflow")) return null;
-      transformPromise ??= import("../src/internal/workflow-bundle/workflow-builders.ts").then(
+      transformPromise ??= import("../src/internal/workflow-build/workflow-builders.ts").then(
         (mod) => mod.applyWorkflowTransform,
       );
       const transformFn = await transformPromise;
@@ -99,14 +103,11 @@ const EXCLUDED_FILE_PATTERNS = [
   /\.integration\.test\.ts$/,
   /\.scenario\.test\.ts$/,
   /\.e2e\.test\.ts$/,
+  /\.fixtures\.ts$/,
   /\/setup\/build\.ts$/,
-  /\/execution\/workflow-host\/step-boundary\.ts$/,
 ];
 
-const EXCLUDED_DIRECTORIES = new Set([
-  join("internal", "testing"),
-  join("execution", "in-process"),
-]);
+const EXCLUDED_DIRECTORIES = new Set(["testing"]);
 
 const EXTERNAL_PACKAGES = new Set([
   "@nuxt/kit",
@@ -118,6 +119,7 @@ const EXTERNAL_PACKAGES = new Set([
   "nitro",
   "react",
   "rolldown",
+  "solid-js",
   "svelte",
   "undici",
   "vite",
@@ -250,6 +252,7 @@ await buildWithRolldown({
   external: isExternalPackageSpecifier,
   platform: "node",
   plugins: [
+    createAuthoredAssetImportPlugin({ packageRoot: PACKAGE_ROOT }),
     createVendoredZodPlugin(),
     createVendoredConnectPlugin(),
     createVendoredTelemetryPlugin(),
@@ -265,7 +268,8 @@ await buildWithRolldown({
   output: {
     comments: false,
     dir: OUTPUT_DIR,
-    entryFileNames: "[name].js",
+    entryFileNames: (chunk) =>
+      `${chunk.name.replaceAll("node_modules", "vendor").replaceAll("?", ".")}.js`,
     format: "esm",
     minify: {
       compress: { joinVars: false },
@@ -283,95 +287,43 @@ await buildWithRolldown({
   onLog: onVendoredDependencyLog,
 });
 
-const vueSourceFiles = await collectSourceFiles(join(SRC_ROOT, "vue"));
+function isFrameworkBindingBuildExternal(source) {
+  if (source.startsWith("#compiled/")) {
+    return true;
+  }
 
-if (vueSourceFiles.length > 0) {
-  const vueInput = Object.fromEntries(
-    vueSourceFiles.map((sourcePath) => {
-      const parsed = parse(sourcePath);
-      return [join(parsed.dir, parsed.name).replaceAll("\\", "/"), sourcePath];
-    }),
-  );
-
-  function isVueBuildExternal(source) {
-    if (source.startsWith("#compiled/")) {
-      return true;
-    }
-
-    if (source.startsWith("#")) {
-      return false;
-    }
-
-    if (isBuiltin(source)) {
-      return true;
-    }
-
-    for (const packageName of EXTERNAL_PACKAGES) {
-      if (source === packageName || source.startsWith(`${packageName}/`)) {
-        return true;
-      }
-    }
-
+  if (source.startsWith("#")) {
     return false;
   }
 
-  await buildWithRolldown({
-    input: vueInput,
-    external: isVueBuildExternal,
-    platform: "node",
-    resolve: {
-      conditionNames: ["eve-source"],
-      mainFields: ["module", "main"],
-    },
-    treeshake: true,
-    output: {
-      chunkFileNames: "src/chunks/[name]-[hash].js",
-      comments: false,
-      dir: "dist",
-      entryFileNames: "[name].js",
-      format: "esm",
-      minify: false,
-      sourcemap: false,
-    },
-    onLog: onVendoredDependencyLog,
-  });
+  if (isBuiltin(source)) {
+    return true;
+  }
+
+  for (const packageName of EXTERNAL_PACKAGES) {
+    if (source === packageName || source.startsWith(`${packageName}/`)) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
-const svelteSourceFiles = await collectSourceFiles(join(SRC_ROOT, "svelte"));
+for (const binding of ["vue", "svelte", "solid"]) {
+  const bindingSourceFiles = await collectSourceFiles(join(SRC_ROOT, "public", binding));
 
-if (svelteSourceFiles.length > 0) {
-  const svelteInput = Object.fromEntries(
-    svelteSourceFiles.map((sourcePath) => {
-      const parsed = parse(sourcePath);
-      return [join(parsed.dir, parsed.name).replaceAll("\\", "/"), sourcePath];
-    }),
-  );
-
-  function isSvelteBuildExternal(source) {
-    if (source.startsWith("#compiled/")) {
-      return true;
-    }
-
-    if (source.startsWith("#")) {
-      return false;
-    }
-
-    if (isBuiltin(source)) {
-      return true;
-    }
-
-    for (const packageName of EXTERNAL_PACKAGES) {
-      if (source === packageName || source.startsWith(`${packageName}/`)) {
-        return true;
-      }
-    }
-
-    return false;
+  if (bindingSourceFiles.length === 0) {
+    continue;
   }
 
   await buildWithRolldown({
-    input: svelteInput,
-    external: isSvelteBuildExternal,
+    input: Object.fromEntries(
+      bindingSourceFiles.map((sourcePath) => {
+        const parsed = parse(sourcePath);
+        return [join(parsed.dir, parsed.name).replaceAll("\\", "/"), sourcePath];
+      }),
+    ),
+    external: isFrameworkBindingBuildExternal,
     platform: "node",
     resolve: {
       conditionNames: ["eve-source"],

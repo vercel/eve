@@ -4,7 +4,7 @@ import type {
   CapabilityKind,
   CallOwner,
   ClearedBy,
-} from "#protocol/session-events/families/call.js";
+} from "#protocol/session-events/families/call-types.js";
 import type { ChildOpenedData } from "#protocol/session-events/families/child.js";
 import type { ContentKind, ContentPhase } from "#protocol/session-events/families/content.js";
 import type { ContextKind, ContextOutcome } from "#protocol/session-events/families/context.js";
@@ -15,9 +15,15 @@ import type {
 import type {
   InteractionOpenedData,
   InteractionOutcome,
+  InteractionRequest,
+  SignInChallenge,
 } from "#protocol/session-events/families/interaction.js";
 import type { ModelOutcome, ModelOwner } from "#protocol/session-events/families/model.js";
-import type { ResponseOutcome, ResponseValue } from "#protocol/session-events/families/response.js";
+import type {
+  Answer,
+  ResponseOutcome,
+  ResponseValue,
+} from "#protocol/session-events/families/response.js";
 import type { RuntimeIdentity, SessionOutcome } from "#protocol/session-events/families/session.js";
 import type { TaskOutcome } from "#protocol/session-events/families/task.js";
 import type { TurnOutcome } from "#protocol/session-events/families/turn.js";
@@ -63,6 +69,7 @@ export interface DeliveryRow extends Introduced, Ended {
   readonly deliveryId: string;
   readonly principal?: Principal;
   readonly source?: DeliverySource;
+  readonly reply?: true;
   readonly status: "admitted" | "consumed" | "settled";
   /** The turn that consumed it, or the turn its settlement points at. */
   readonly turnId?: string;
@@ -95,6 +102,7 @@ export interface RunRow extends Introduced, Ended {
   readonly outcome?: ModelOutcome;
   readonly finishReason?: string;
   readonly generationId?: string;
+  readonly responseModelId?: string;
   readonly error?: ErrorInfo;
   readonly usage?: Usage;
 }
@@ -188,6 +196,18 @@ export interface UsageTotals {
   readonly byKind: { readonly [kind: string]: Usage };
 }
 
+export interface DataRow extends Introduced {
+  readonly kind: string;
+  readonly id?: string;
+  readonly value: JsonValue;
+  readonly turnId?: string;
+  readonly taskId?: string;
+  readonly runId?: string;
+  readonly changeId?: string;
+  readonly updatedAt: number;
+  readonly updatedAtTime: string;
+}
+
 type Table<TRow> = { readonly [id: string]: TRow };
 
 export interface SessionView {
@@ -203,6 +223,7 @@ export interface SessionView {
   readonly responses: Table<ResponseRow>;
   readonly children: Table<ChildRow>;
   readonly changes: Table<ChangeRow>;
+  readonly data: readonly DataRow[];
   readonly usage: UsageTotals;
   readonly selection?: null | { readonly turnId: string };
 }
@@ -227,4 +248,28 @@ export interface CallPreview {
   readonly input: string;
   readonly output?: JsonValue;
   readonly label?: string;
+}
+
+/** The call an interaction asks about. */
+export interface AskedCall {
+  readonly callId: string;
+  readonly name: string;
+  readonly input?: JsonValue;
+}
+
+/** An interaction as a conversation reader shows it: what it asks, where, and how it stands. */
+export interface Interaction {
+  readonly interactionId: string;
+  readonly turnId: string;
+  readonly stepIndex: number;
+  readonly taskId?: string;
+  readonly request: Omit<InteractionRequest, "signIn"> & {
+    readonly signIn?: Omit<SignInChallenge, "callbackUrl">;
+  };
+  readonly call?: AskedCall;
+  readonly status: "open" | "settled";
+  readonly outcome?: InteractionOutcome;
+  readonly reason?: string;
+  /** The deciding answer once settled; while open, the latest unsettled submitted answer. */
+  readonly answer?: Answer;
 }

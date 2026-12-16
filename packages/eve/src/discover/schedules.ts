@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import type { ScheduleDefinition } from "#public/definitions/schedule.js";
+import type { ScheduleDefinition } from "#definitions/authoring/schedule.js";
 import { lowerScheduleMarkdown } from "#internal/helpers/markdown.js";
 import type { DiscoverDiagnostic } from "#discover/diagnostics.js";
 import { discoverNamedSourceDirectory } from "#discover/grammar.js";

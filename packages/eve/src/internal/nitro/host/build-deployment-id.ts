@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { BUILD_DEPLOYMENT_ID_PATTERN } from "#execution/install-workflow-deployment-id.js";
+import { BUILD_DEPLOYMENT_ID_PATTERN } from "#hosts/workflow/deployment-id.js";
 
 export const BUILD_DEPLOYMENT_ID_PLACEHOLDER = "eve_BUILD_DEPLOYMENT_ID_PLACEHOLDER_";
 const READ_AHEAD = 16;

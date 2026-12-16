@@ -62,7 +62,7 @@ export async function runDeployFlow(input: {
 
   try {
     const application = await deps.inspectApplication(appRoot);
-    const routing = application.compiledState?.manifest.config.model?.routing;
+    const routing = application.compiledState?.graph.root.agent.config?.modelRouting;
     if (isChatGptModelRouting(routing)) {
       return { kind: "local-model" };
     }

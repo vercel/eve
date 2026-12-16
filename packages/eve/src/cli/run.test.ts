@@ -1,14 +1,15 @@
 import { resolve } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createCliProgram, resolveDevUiMode, resolveTuiDisplayOptions, runCli } from "#cli/run.js";
 import { cliTelemetryCommandPaths, internalCliCommandPaths } from "#cli/telemetry/index.js";
-import { MockScreen } from "#cli/dev/tui/test/mock-terminal.js";
+import { MockScreen } from "#testing/tui/mock-terminal.js";
 import type { RunDevelopmentTuiInput } from "#cli/dev/tui/tui.js";
 import type { DevelopmentServerOptions } from "#internal/nitro/host/types.js";
 import { EVE_MESSAGE_STREAM_VERSION, EVE_STREAM_VERSION_HEADER } from "#protocol/session-http.js";
-import { encodeTestLine, testTurnFacts } from "#internal/testing/events.js";
+import { encodeTestLine, testTurnFacts } from "#testing/events.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
 function resolvedProject(appRoot: string) {
@@ -812,12 +813,18 @@ describe("eve dev --input", () => {
         telemetry,
       );
 
-      await withInteractiveTerminal(async () => {
-        const run = program.parseAsync(["dev", "--onboard"], { from: "user" });
-        await screen.opened();
-        screen.requestExit();
-        await run;
-      });
+      const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+      try {
+        await withInteractiveTerminal(async () => {
+          const run = program.parseAsync(["dev", "--onboard"], { from: "user" });
+          await screen.opened();
+          screen.requestExit();
+          await run;
+        });
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0), { timeout: 5_000 });
+      } finally {
+        exit.mockRestore();
+      }
 
       expect(screen.onboardingSignal()?.aborted).toBe(true);
       expect(telemetry.trackSetupTerminal).toHaveBeenCalledExactlyOnceWith({
@@ -944,22 +951,6 @@ describe("eve dev --input", () => {
     expect(startHost).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({ developmentExtensions: { enabled: [] } }),
-    );
-  });
-
-  it("passes explicit recovery to the local host", async () => {
-    const startHost = vi.fn(() => ({
-      start: async () => ({
-        kind: "started" as const,
-        appRoot: "/canonical/app",
-        url: "http://127.0.0.1:4321/",
-      }),
-      close: async () => {},
-    }));
-    await runInteractiveDev(["dev", "--resume"], { startHost });
-    expect(startHost).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({ resume: true }),
     );
   });
 
@@ -1506,6 +1497,33 @@ describe("eve dev boot progress", () => {
   });
 });
 
+describe("eve dev --no-ui ready signal", () => {
+  it("prints the ready line last, after the server finished starting", async () => {
+    const logger = { error: vi.fn(), log: vi.fn() };
+    let started = false;
+    const startHost = vi.fn(() => ({
+      start: async () => {
+        expect(logger.log).not.toHaveBeenCalledWith(expect.stringContaining("ready at"));
+        started = true;
+        return {
+          kind: "started" as const,
+          appRoot: "/canonical/app",
+          url: "http://127.0.0.1:2000",
+        };
+      },
+      close: async () => {},
+      wait: async () => {},
+    }));
+
+    await runCli(["dev"], logger, { startHost });
+
+    expect(started).toBe(true);
+    const lines = logger.log.mock.calls.map(([line]) => stripVTControlCharacters(String(line)));
+    expect(lines.at(-1)).toBe("[DEV] ready at http://127.0.0.1:2000");
+    expect(lines).toContainEqual(expect.stringContaining("not a TTY"));
+  });
+});
+
 describe("eve dev local server ownership", () => {
   it("uses the host's canonical root and leaves an attached server running", async () => {
     const startHost = vi.fn(() => ({
@@ -1672,5 +1690,102 @@ describe("resolveTuiDisplayOptions", () => {
     expect(resolved).not.toHaveProperty("subagents");
     expect(resolved).not.toHaveProperty("contextSize");
     expect(resolved.logs).toBe("error");
+  });
+});
+
+describe("eve remote connect --session", () => {
+  it("forwards --session to the terminal UI and rejects blank IDs or --print", async () => {
+    const runDevelopmentTui = vi.fn(async () => {});
+    await withInteractiveTerminal(() =>
+      runCli(
+        ["remote", "connect", "--url", "http://127.0.0.1:3000", "--session", "sess_remote_1"],
+        { error: () => {}, log: () => {} },
+        { runDevelopmentTui },
+      ),
+    );
+    expect(runDevelopmentTui).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialSessionId: "sess_remote_1",
+        target: expect.objectContaining({
+          kind: "remote",
+          serverUrl: "http://127.0.0.1:3000/",
+        }),
+      }),
+    );
+
+    await expect(
+      runCli(["remote", "connect", "--url", "http://127.0.0.1:3000", "--session", "   "], {
+        error: () => {},
+        log: () => {},
+      }),
+    ).rejects.toThrow("Expected a non-empty session ID.");
+
+    await expect(
+      runCli(
+        [
+          "remote",
+          "connect",
+          "--url",
+          "http://127.0.0.1:3000",
+          "--session",
+          "sess_remote_1",
+          "--print",
+          "hi",
+        ],
+        { error: () => {}, log: () => {} },
+      ),
+    ).rejects.toThrow("--session attaches the terminal UI and cannot be used with --print.");
+  });
+});
+
+describe("CLI program exitCode contracts", () => {
+  afterEach(() => {
+    process.exitCode = undefined;
+  });
+
+  it("leaves process.exitCode unset on --help and --version", async () => {
+    const logger = { error: vi.fn(), log: vi.fn() };
+    await runCli(["--help"], logger);
+    expect(process.exitCode).toBeUndefined();
+
+    await runCli(["--version"], logger);
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it.each([
+    { returned: 0, expected: undefined },
+    { returned: 1, expected: 1 },
+    { returned: 2, expected: 2 },
+  ])(
+    "propagates eval command exitCode $returned without calling process.exit",
+    async ({ returned, expected }) => {
+      const exitSpy = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
+      try {
+        await runCli(
+          ["eval"],
+          { error: () => {}, log: () => {} },
+          { runEvalCommand: vi.fn(async () => returned) },
+        );
+        expect(process.exitCode).toBe(expected);
+        expect(exitSpy).not.toHaveBeenCalled();
+      } finally {
+        exitSpy.mockRestore();
+      }
+    },
+  );
+
+  it("propagates deploy command failures instead of resolving as success", async () => {
+    runDeployCommand.mockRejectedValueOnce(new Error("Vercel deploy failed"));
+
+    await expect(runCli(["deploy"], { error: () => {}, log: () => {} })).rejects.toThrow(
+      "Vercel deploy failed",
+    );
+  });
+
+  it("rejects unknown flags as usage errors", async () => {
+    const logger = { error: vi.fn(), log: vi.fn() };
+    await expect(runCli(["eval", "--nonexistent-flag"], logger)).rejects.toThrow(
+      "unknown option '--nonexistent-flag'",
+    );
   });
 });

@@ -5,6 +5,7 @@ import type { SessionAuthContext } from "#channel/types.js";
 import { readForwardedParentSessionBaggage } from "#protocol/baggage.js";
 import { REMOTE_AGENT_PROTOCOL_VERSION } from "#protocol/remote-agent-protocol.js";
 import {
+  RemoteAgentSessionGoneError,
   cancelRemoteAgentTurn,
   continueRemoteAgentSession,
   resetRemoteAgentSession,
@@ -14,10 +15,10 @@ import {
 } from "#execution/agent-sessions/remote.js";
 import type { RuntimeRemoteAgentDispatchRequest } from "#shared/action-types.js";
 import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
-import { defineRemoteAgent } from "#public/definitions/remote-agent.js";
+import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";
 import { remoteAgentCredentials } from "#execution/agent-sessions/remote-credentials.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
-import { digestOf } from "#definitions/state.js";
+import { digestOf } from "#definitions/memo-version.js";
 
 vi.mock("#execution/session-event-stream.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#execution/session-event-stream.js")>()),
@@ -191,7 +192,7 @@ describe("startRemoteAgentSession", () => {
   it("uses the library transport handoff for a worker dispatch", async () => {
     const { AsyncLocalStorageContextManager } = await import("@opentelemetry/context-async-hooks");
     const { context } = await import("@opentelemetry/api");
-    const { agentDelegation } = await import("#tracing/eve/delegation.js");
+    const { agentDelegation } = await import("#instrumentation/tracing/eve/delegation.js");
     const manager = new AsyncLocalStorageContextManager().enable();
     context.setGlobalContextManager(manager);
     const fetchMock = vi.fn().mockResolvedValue(
@@ -1185,6 +1186,71 @@ describe("respondToRemoteAgentSession", () => {
       ],
     });
   });
+
+  it.each([
+    {
+      gone: true,
+      label: "HTTP 404",
+      response: () => new Response("session not found", { status: 404 }),
+    },
+    {
+      gone: true,
+      label: "HTTP 410",
+      response: () => new Response("session expired", { status: 410 }),
+    },
+    {
+      gone: true,
+      label: "HTTP 409 session_not_active",
+      response: () => Response.json({ code: "session_not_active", ok: false }, { status: 409 }),
+    },
+    {
+      gone: true,
+      label: "HTTP 409 session_stranded",
+      response: () => Response.json({ code: "session_stranded", ok: false }, { status: 409 }),
+    },
+    {
+      gone: false,
+      label: "HTTP 409 session_not_ready",
+      response: () => Response.json({ code: "session_not_ready", ok: false }, { status: 409 }),
+    },
+    {
+      gone: false,
+      label: "HTTP 409 without a terminal session code",
+      response: () => new Response("conflict", { status: 409 }),
+    },
+    {
+      gone: false,
+      label: "HTTP 503",
+      response: () => new Response("unavailable", { status: 503 }),
+    },
+    {
+      gone: false,
+      label: "network failure",
+      response: () => {
+        throw new TypeError("fetch failed");
+      },
+    },
+  ])(
+    "classifies $label when forwarding remote answers (gone=$gone)",
+    async ({ gone, response }) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => response()),
+      );
+      const error = await respondToRemoteAgentSession({
+        auth: null,
+        headers: {},
+        remote: {
+          name: "research",
+          sessionId: "remote-session",
+          url: "https://remote.example.com",
+        },
+        responses: [{ interactionId: "approval-1", optionId: "approve" }],
+      }).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(Error);
+      expect(error instanceof RemoteAgentSessionGoneError).toBe(gone);
+    },
+  );
 });
 
 describe("continueRemoteAgentSession", () => {

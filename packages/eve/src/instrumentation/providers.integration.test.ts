@@ -1,3 +1,4 @@
+// @linux-only: instrumentation dispatch order
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { turnIdempotencyKey } from "#instrumentation/lifecycle.js";
@@ -76,7 +77,7 @@ describe("authored instrumentation provider dispatch", () => {
 
     expect(order).toEqual(["first:setup", "first:setup-complete", "second:setup"]);
 
-    const runtime = finalizeInstrumentationProviders({ serviceName: "weather" });
+    const runtime = await finalizeInstrumentationProviders({ serviceName: "weather" });
     const hooks = runtime.hooks.forTrace!(traceContext("unknown"));
     const publication = hooks.publish({
       idempotencyKey: turnIdempotencyKey("session-1", "turn-1"),

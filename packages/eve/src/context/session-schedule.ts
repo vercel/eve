@@ -1,4 +1,5 @@
 import type { ContextReader } from "#context/key.js";
+import type { SessionCapabilities } from "#shared/session-types.js";
 import { ScheduleIdKey, ScheduleInstanceKey, OccurrenceIdKey } from "#context/keys.js";
 
 /** Framework-owned provenance for the scheduled work that started the current turn. */
@@ -31,5 +32,19 @@ export function readSessionSchedule(
     definition,
     instance: context.get(ScheduleInstanceKey),
     occurrenceId: context.get(OccurrenceIdKey),
+  };
+}
+
+export function isUnattendedTurn(schedule: SessionSchedule | undefined): boolean {
+  return schedule?.instance !== undefined;
+}
+
+export function turnCapabilities(
+  capabilities: SessionCapabilities | undefined,
+  schedule: SessionSchedule | undefined,
+): SessionCapabilities {
+  return {
+    ...capabilities,
+    requestInput: capabilities?.requestInput === true && !isUnattendedTurn(schedule),
   };
 }

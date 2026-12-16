@@ -9,7 +9,7 @@ import {
   type InstrumentationEvent,
 } from "#instrumentation/lifecycle.js";
 import { bindInstrumentationRuntime } from "#instrumentation/runtime.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 import { eventsOf } from "#harness/publication.js";
 import {
   enterSessionProjectionAt,

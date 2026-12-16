@@ -8,7 +8,8 @@ export {
   ClientSessionStrandedError,
   type ClientErrorCode,
 } from "#client/client-error.js";
-export { SessionNotActiveError } from "#channel/session-not-active-error.js";
+export { SessionFailedError, TurnFailedError } from "#client/recorded-failure-error.js";
+export { SessionNotActiveError } from "#shared/session-not-active-error.js";
 export { conversationOf } from "#client/conversation.js";
 export { agentCallActivity } from "#client/conversation-state.js";
 export {
@@ -35,6 +36,7 @@ export type {
   MessagePart,
   MessageTextPart,
 } from "#shared/message-content.js";
+export { MAX_MESSAGE_PARTS } from "#shared/message-content.js";
 export type { ClientAgentSession } from "#client/agent-session.js";
 export type { ClientSession } from "#client/session.js";
 export type {
@@ -44,12 +46,14 @@ export type {
 } from "#client/sessions.js";
 
 export type {
+  CustomDataEvent,
   SessionStoreCallbacks,
   SessionStoreInit,
   SessionStoreSnapshot,
   SessionStoreStatus,
   PrepareSend,
 } from "#client/session-store.js";
+export type { AppDataMap } from "#protocol/session-projection/public-view.js";
 
 export type {
   AgentInfoEntry,
@@ -70,6 +74,7 @@ export type {
   AgentInfoToolEntry,
   AgentInfoTools,
   ClientAuth,
+  ClientCredentialsPolicy,
   ClientOptions,
   ClientRedirectPolicy,
   CreateSessionOptions,
@@ -83,9 +88,11 @@ export type {
   ClientSessionState,
   ReconnectOptions,
   TokenValue,
+  TurnMode,
 } from "#client/types.js";
 
 export type {
+  EveDataPart,
   EveInteractionPart,
   EveMessage,
   EveMessageMetadata,

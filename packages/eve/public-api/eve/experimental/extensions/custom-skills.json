@@ -4,5 +4,12 @@
   "SkillScope",
   "SkillScopeResolver",
   "SkillValidator",
-  "default"
+  "StoredSkill",
+  "create",
+  "default",
+  "list",
+  "publish",
+  "read",
+  "remove",
+  "set_mode"
 ]
