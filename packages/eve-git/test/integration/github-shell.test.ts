@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
 import type { ConnectTokenParams } from "@vercel/connect";
@@ -1551,12 +1551,11 @@ test("folds githubConfig and bodyFile cleanup into finishReleaseCommand without 
   try {
     const sandbox: SandboxSession = {
       ...fakeSandbox([], { exitCode: 0, stdout: "", stderr: "" }),
-      resolvePath: (path: string) => (path.startsWith("/") ? path : join(workDir, path)),
       async readTextFile() {
         return "PR body";
       },
       async writeTextFile(options) {
-        const localPath = join(workDir, options.path.replace(/^\/tmp\//u, ""));
+        const localPath = join(workDir, basename(options.path));
         createdBodyFile = localPath;
         writeFileSync(localPath, options.content);
       },
@@ -1565,7 +1564,8 @@ test("folds githubConfig and bodyFile cleanup into finishReleaseCommand without 
           const rewritten = input.command
             .replaceAll(LEASE_LOCK_PATH, lockPath)
             .replaceAll("/tmp/eve-code-gh-", `${workDir}/eve-code-gh-`)
-            .replaceAll("/tmp/eve-git-body-", `${workDir}/eve-git-body-`);
+            .replaceAll("/tmp/eve-git-body-", `${workDir}/eve-git-body-`)
+            .replaceAll("/workspace/notes/", `${workDir}/`);
           return await runLockCommand(rewritten, lockPath);
         }
         const configDir = input.env?.GH_CONFIG_DIR;
@@ -1582,6 +1582,7 @@ test("folds githubConfig and bodyFile cleanup into finishReleaseCommand without 
 
     for (const command of [
       "gh pr create --repo vercel/internal-agents --body-file body.md",
+      "gh pr comment 1 --body-file notes/reply.md --attach notes/after.png",
       "gh api repos/vercel/internal-agents/pulls/1/comments/2/replies -F body=@reply.md",
       "gh api repos/vercel/internal-agents/issues/1/comments --field=body=@reply.md",
     ]) {

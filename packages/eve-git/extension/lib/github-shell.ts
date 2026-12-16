@@ -4,12 +4,7 @@ import type { SessionAuthContext } from "eve/context";
 import type { SandboxSession } from "eve/sandbox";
 import type { ToolAuthProvider, ToolContext } from "eve/tools";
 
-import {
-  attributeCommand,
-  coAuthorTrailer,
-  isAttributable,
-  type GitHubCoAuthor,
-} from "./attribution.ts";
+import { attributeCommand, type GitHubCoAuthor } from "./attribution.ts";
 import { validateRepositoryRoot } from "./repository-root.ts";
 import { withSessionGitHubLease, type LeaseRules } from "./session-lease-group.ts";
 import { connectUserAuthorization } from "./connect-user-auth.ts";
@@ -268,7 +263,6 @@ export async function executeGitHubShell(
   if (tokenResult.status === "rejected") throw tokenResult.reason;
   const { sandbox, workingDirectory } = sandboxResult.value;
   const token = tokenResult.value;
-  const bodyFile = `/tmp/eve-git-body-${crypto.randomUUID()}.md`;
   const auth = dependencies.auth ?? null;
   if (!token)
     throw new Error(`Connect returned an empty token for ${JSON.stringify(config.connector)}.`);
@@ -281,23 +275,25 @@ export async function executeGitHubShell(
       `The current caller is not authorized to run this command${repository ? ` on ${repository}` : owner ? ` for ${owner}` : ""}.`,
     );
   }
-  const coAuthor =
-    config.attribution && dependencies.context && isAttributable(argv)
-      ? await config.attribution(dependencies.context)
-      : null;
-  const commandArgv = coAuthor
-    ? await attributeCommand(argv, coAuthorTrailer(coAuthor), sandbox, workingDirectory, bodyFile)
-    : argv;
-  if (!Array.isArray(commandArgv)) {
+  const { attribution } = config;
+  const { context } = dependencies;
+  const tempBody = `/tmp/eve-git-body-${crypto.randomUUID()}.md`;
+  const attributed =
+    attribution && context
+      ? await attributeCommand(
+          argv,
+          () => attribution(context),
+          sandbox,
+          workingDirectory,
+          tempBody,
+        )
+      : { argv };
+  if ("missingBodyFile" in attributed) {
     throw new GitHubCommandInputError(
-      `Body file ${JSON.stringify(commandArgv.missingBodyFile)} not found.`,
+      `Body file ${JSON.stringify(attributed.missingBodyFile)} not found.`,
     );
   }
-  const wroteBodyFile =
-    commandArgv !== argv &&
-    commandArgv.some(
-      (arg) => arg === bodyFile || arg.endsWith(`=${bodyFile}`) || arg.endsWith(`=@${bodyFile}`),
-    );
+  const { argv: commandArgv, bodyFile } = attributed;
 
   const executable = executablePath(commandArgv[0]!);
   const command = `mkdir -m 0700 -- "$GH_CONFIG_DIR" && cd ${shellQuote(workingDirectory)} && exec ${shellQuote(executable)} ${commandArgv
@@ -315,7 +311,7 @@ export async function executeGitHubShell(
     token,
   });
   const scopeKey = leaseScopeKey(commandArgv, config, auth, owner, repository);
-  const cleanupPaths = wroteBodyFile ? [githubConfig, bodyFile] : [githubConfig];
+  const cleanupPaths = bodyFile ? [githubConfig, bodyFile] : [githubConfig];
   let ranCommand = false;
   let result: Awaited<ReturnType<SandboxSession["run"]>>;
   try {
@@ -354,7 +350,7 @@ export async function executeGitHubShell(
       sessionId: dependencies.sessionId,
     });
   } finally {
-    if (!ranCommand && wroteBodyFile) {
+    if (!ranCommand && bodyFile) {
       await sandbox.removePath({ path: bodyFile, force: true });
     }
   }
