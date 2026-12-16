@@ -7,7 +7,7 @@
     "build": "eve build",
     "dev": "eve dev",
     "start": "eve start",
-    "typecheck": "eve build --skip-sandbox-prewarm && tsc",
+    "typecheck": "tsc",
     "test:e2e": "eve eval --strict"
   },
   "dependencies": {
@@ -20,7 +20,29 @@
     "@types/node": "catalog:",
     "typescript": "catalog:"
   },
+  "engines": {
+    "node": "26.x"
+  },
   "e2e": {
-    "modelMatrix": "full"
+    "modelMatrix": "full",
+    "modelShards": [
+      {
+        "name": "lifecycle",
+        "evals": [
+          "continues-an-agent",
+          "fans-out-then-waits",
+          "keeps-tasks-after-unrelated-message",
+          "no-rush"
+        ]
+      },
+      {
+        "name": "coordination",
+        "evals": [
+          "redirects-an-agent",
+          "side-effect-after-result",
+          "waits-when-needed"
+        ]
+      }
+    ]
   }
 }

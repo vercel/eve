@@ -63,6 +63,7 @@ export class ClientAgentSession implements SessionReader {
       baseUrl: this.#context.baseUrl,
       path: createEveDescendantStreamRoutePath(this.#rootId),
       searchParams: { children: JSON.stringify(this.#children) },
+      credentials: this.#context.credentials,
       redirect: "error",
       resolveHeaders: () => this.#context.resolveHeaders(),
       signal: options?.signal,

@@ -1,4 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "tmp=\"$(mktemp -d)\" && pnpm --filter ../../packages/eve pack --pack-destination \"$tmp\" && mkdir -p public && cp \"$tmp\"/eve-*.tgz public/eve.tgz && pnpm build"
+  "installCommand": "PNPM_CONFIG_VIRTUAL_STORE_TYPE=project pnpm install --frozen-lockfile",
+  "ignoreCommand": "node ../../scripts/docs-deploy-ignore.mjs",
+  "buildCommand": "export PNPM_CONFIG_VIRTUAL_STORE_TYPE=project && tmp=\"$(mktemp -d)\" && pnpm --filter ../../packages/eve pack --pack-destination \"$tmp\" && mkdir -p public && cp \"$tmp\"/eve-*.tgz public/eve.tgz && pnpm --filter @eve/recall build && pnpm build"
 }

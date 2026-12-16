@@ -1,0 +1,9 @@
+{
+  "id": "31-local-dev-capability-signature-check",
+  "invariant": "getLocalDevCapability verifies the HMAC signature of the serialized local-dev request scope before trusting interactiveClient.",
+  "file": "packages/eve/src/runtime/local-dev-capability.ts",
+  "find": "isTrustedDevelopmentClientAddress(\n      requestScope.address,\n      requestScope.signature,\n      process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV],\n    )",
+  "replace": "true",
+  "test": "src/runtime/local-dev-capability.test.ts",
+  "filter": "invalidates a rotated or tampered dev-TUI hint without revoking source access"
+}

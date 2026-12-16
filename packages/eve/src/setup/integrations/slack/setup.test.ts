@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import {
   headlessAsker,
   InteractionRequired,
@@ -8,10 +8,10 @@ import {
   withPolicy,
 } from "#setup/ask.js";
 import type { SlackConnectorSlug } from "#setup/scaffold/index.js";
-import type { SlackbotConnectorInspection, SlackConnectorCandidate } from "#setup/slackbot.js";
 import { integrationSetupEnvironment } from "../shared/environment.js";
 import { createSetupContexts } from "../shared/ui.js";
 import { applySlackSetup, prepareSlackSetup, type SlackSetupDeps } from "./setup.js";
+import type { SlackbotConnectorInspection, SlackConnectorCandidate } from "./slackbot.js";
 
 function channelResult(action: "created" | "skipped" = "created") {
   return action === "skipped"
@@ -272,7 +272,6 @@ describe("Slack setup", () => {
       expect.stringContaining("`slack/gone`, which was not found in team team"),
     );
     expect(selectedConnector(effects)).toBe(replacement);
-    // The file still names the missing UID, so apply patches it.
     expect(vi.mocked(effects.reconcileSlackUid).mock.calls[0]?.[3]).toBe("slack/gone");
   });
   it("leaves a portable-credential channel file alone and reports missing variables", async () => {

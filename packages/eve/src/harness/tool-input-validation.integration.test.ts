@@ -1,15 +1,14 @@
+// @linux-only: framework tool input validation
 import { jsonSchema, type LanguageModel, type ModelMessage } from "ai";
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
-import { createToolLoopHarness } from "#harness/tool-loop.js";
+import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
-import type { HarnessSession, ToolLoopHarnessConfig } from "#harness/types.js";
-import { eachEvent } from "#internal/testing/session-machine.js";
-
-// The harness runs outside a workflow body here, where run attributes cannot
-// be written; the attribute contract is covered by emit.test.ts.
-vi.mock("#runtime/attributes/emit.js", () => ({ setEveAttributes: vi.fn(async () => {}) }));
+import type { HarnessSession } from "#harness/types.js";
+import type { SessionEvent } from "#protocol/session-event.js";
+import { eachEvent } from "#testing/session-machine.js";
+import { defineJsonSchema } from "#tools/schema.js";
 
 const usage = {
   inputTokens: {
@@ -30,7 +29,6 @@ type StreamPart =
     ? Part
     : never;
 
-/** Streams one scripted response per model call, in order. */
 function scriptedStreams(responses: readonly (readonly StreamPart[])[]) {
   const queue = [...responses];
   return async () => {
@@ -83,41 +81,33 @@ describe("framework tool input validation (real AI SDK)", () => {
       modelId: "final-output-validation-model",
       provider: "eve-integration-mock",
     });
-    const config: ToolLoopHarnessConfig = {
+    const config: TestKernelConfig = {
+      agent: { model: { id: "final-output-validation-model" } },
       resolveModel: async (): Promise<LanguageModel> => model,
       tools: new Map(),
     };
     const session: HarnessSession = {
-      agent: {
-        modelReference: { id: "final-output-validation-model" },
-        system: "Return structured output.",
-        tools: [],
-      },
-      compaction: { recentWindowSize: 10, threshold: 100_000 },
+      compaction: {},
       continuationToken: "task:final-output-validation-session",
       history: [],
       outputSchema,
       sessionId: "final-output-validation-session",
     };
-    const runStep = createToolLoopHarness(config);
+    const runStep = createTestKernel(config);
 
     const invalidStep = await runStep(session, { message: "Finish the task." });
 
-    expect(typeof invalidStep.next).toBe("function");
+    expect(invalidStep.outcome.kind).toBe("continue");
     expect(findToolResult(invalidStep.session.history, invalidCallId)).toMatchObject({
       output: expect.objectContaining({ type: "error-text" }),
       toolName: REPLY_TOOL_NAME,
     });
 
-    if (typeof invalidStep.next !== "function") {
-      throw new TypeError("Expected invalid final output to continue the tool loop.");
-    }
-    const validStep = await invalidStep.next(invalidStep.session);
+    const validStep = await runStep(invalidStep.session);
 
     expect(model.doStreamCalls).toHaveLength(2);
     expect(findToolResult(model.doStreamCalls[1]?.prompt ?? [], invalidCallId)).toBeDefined();
-    expect(validStep.next).toBeNull();
-    expect(validStep.settledTurn).toEqual({ output: { answer: "done" } });
+    expect(validStep.outcome).toEqual({ kind: "settled", turn: { output: { answer: "done" } } });
   });
 
   it.each([
@@ -149,7 +139,8 @@ describe("framework tool input validation (real AI SDK)", () => {
       provider: "eve-integration-mock",
     });
     const execute = vi.fn(async () => ({ text: "Meeting moved to Friday." }));
-    const runStep = createToolLoopHarness({
+    const runStep = createTestKernel({
+      agent: { model: { id: "output-limit-model" } },
       resolveModel: async (): Promise<LanguageModel> => model,
       tools: new Map([
         [
@@ -168,19 +159,14 @@ describe("framework tool input validation (real AI SDK)", () => {
       ]),
     });
     const session: HarnessSession = {
-      agent: {
-        modelReference: { id: "output-limit-model" },
-        system: "Help Alice with her notes.",
-        tools: [],
-      },
-      compaction: { recentWindowSize: 10, threshold: 100_000 },
+      compaction: {},
       continuationToken: "task:output-limit-session",
       history: [],
       sessionId: "output-limit-session",
     };
 
     const cutShortStep = await runStep(session, { message: "Read Alice's and Bob's notes." });
-    if (typeof cutShortStep.next !== "function") {
+    if (cutShortStep.outcome.kind !== "continue") {
       throw new TypeError("Expected the cut-short step to continue the tool loop.");
     }
     const expectedResult = {
@@ -192,7 +178,7 @@ describe("framework tool input validation (real AI SDK)", () => {
     expect(findToolResult(cutShortStep.session.history, skippedCallId)).toMatchObject(
       expectedResult,
     );
-    const nextStep = await cutShortStep.next(cutShortStep.session);
+    const nextStep = await runStep(cutShortStep.session);
 
     expect(execute).not.toHaveBeenCalled();
     expect(model.doStreamCalls).toHaveLength(2);
@@ -201,7 +187,7 @@ describe("framework tool input validation (real AI SDK)", () => {
     for (const call of truncated) {
       expect(findToolResult(retryPrompt, call.toolCallId)).toBeDefined();
     }
-    expect(nextStep.next).toBeNull();
+    expect(nextStep.outcome.kind).toBe("settled");
   });
 
   it("settles a streamed call cut short at the output limit before the step completes", async () => {
@@ -221,7 +207,8 @@ describe("framework tool input validation (real AI SDK)", () => {
       provider: "eve-integration-mock",
     });
     const events: string[] = [];
-    const runStep = createToolLoopHarness({
+    const runStep = createTestKernel({
+      agent: { model: { id: "output-limit-model" } },
       handleEvent: eachEvent((event) => {
         if (event.type === "call.requested") events.push(`call.requested:${event.data.callId}`);
         if (event.type === "call.settled") {
@@ -247,12 +234,7 @@ describe("framework tool input validation (real AI SDK)", () => {
 
     await runStep(
       {
-        agent: {
-          modelReference: { id: "output-limit-model" },
-          system: "Help Alice with her notes.",
-          tools: [],
-        },
-        compaction: { recentWindowSize: 10, threshold: 100_000 },
+        compaction: {},
         continuationToken: "task:output-limit-stream-session",
         history: [],
         sessionId: "output-limit-stream-session",
@@ -266,5 +248,102 @@ describe("framework tool input validation (real AI SDK)", () => {
       "call.settled:read-skipped:failed",
       "model.settled",
     ]);
+  });
+
+  it("records calls the AI SDK rejects without persisting their raw input", async () => {
+    const pasted = "Alice's pasted meeting notes. ".repeat(100);
+    const secret = "privKey";
+    const model = new MockLanguageModelV4({
+      doStream: scriptedStreams([
+        [
+          toolCall("call-unknown", "read_calendar", JSON.stringify({ day: "friday" })),
+          toolCall("call-schema", "read_note", JSON.stringify({ path: 7, notes: pasted })),
+          toolCall("call-json", "read_note", `{"path": ${secret}}`),
+          finish("tool-calls"),
+        ],
+        [
+          { id: "reply", type: "text-start" },
+          { delta: "I will retry with a valid path.", id: "reply", type: "text-delta" },
+          { id: "reply", type: "text-end" },
+          finish("stop"),
+        ],
+      ]),
+      modelId: "invalid-call-model",
+      provider: "eve-integration-mock",
+    });
+    const events: Extract<SessionEvent, { type: "call.requested" | "call.settled" }>[] = [];
+    const execute = vi.fn(async () => ({ text: "Meeting moved to Friday." }));
+    const runStep = createTestKernel({
+      agent: { model: { id: "invalid-call-model" } },
+      handleEvent: eachEvent((event) => {
+        if (event.type === "call.requested" || event.type === "call.settled") events.push(event);
+      }),
+      resolveModel: async (): Promise<LanguageModel> => model,
+      tools: new Map([
+        [
+          "read_note",
+          {
+            name: "read_note",
+            description: "Read one of Alice's notes.",
+            execute,
+            inputSchema: defineJsonSchema({
+              properties: { path: { type: "string" } },
+              required: ["path"],
+              type: "object",
+            }),
+          },
+        ],
+      ]),
+    });
+
+    const invalidStep = await runStep(
+      {
+        compaction: {},
+        continuationToken: "task:invalid-call-session",
+        history: [],
+        sessionId: "invalid-call-session",
+      },
+      { message: "Read Alice's note." },
+    );
+
+    expect(events.map((event) => `${event.type}:${event.data.callId}`)).toEqual([
+      "call.requested:call-unknown",
+      "call.settled:call-unknown",
+      "call.requested:call-schema",
+      "call.settled:call-schema",
+      "call.requested:call-json",
+      "call.settled:call-json",
+    ]);
+    for (const event of events) {
+      if (event.type === "call.requested") {
+        expect(event.data.input).toBeUndefined();
+        expect(event.data.inputError?.code).toBe("INVALID_TOOL_INPUT");
+      } else if (event.type === "call.settled") {
+        expect(event.data.outcome).toBe("failed");
+      }
+      expect(JSON.stringify(event)).not.toContain("pasted meeting notes");
+      expect(JSON.stringify(event)).not.toContain(secret);
+      expect(JSON.stringify(event).length).toBeLessThan(2000);
+    }
+    expect(events[0]?.data).toMatchObject({
+      capability: { name: "read_calendar" },
+      inputError: { message: expect.stringContaining("read_calendar") },
+    });
+    expect(events[2]?.data).toMatchObject({
+      capability: { name: "read_note" },
+      inputError: { message: expect.stringContaining("path") },
+    });
+    expect(events[4]?.data).toMatchObject({
+      inputError: { message: "Tool input is not valid JSON." },
+    });
+    expect(events[5]?.data).toMatchObject({ output: "Tool input is not valid JSON." });
+
+    expect(invalidStep.outcome.kind).toBe("continue");
+    await runStep(invalidStep.session);
+    const retryPrompt = model.doStreamCalls[1]?.prompt ?? [];
+    expect(execute).not.toHaveBeenCalled();
+    expect(findToolResult(retryPrompt, "call-unknown")).toBeDefined();
+    expect(findToolResult(retryPrompt, "call-schema")).toBeDefined();
+    expect(findToolResult(retryPrompt, "call-json")).toBeDefined();
   });
 });

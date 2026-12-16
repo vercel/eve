@@ -1,4 +1,4 @@
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import type { DevBootProgressReporter } from "#internal/dev-boot-progress.js";
 import { startCliLiveRow } from "#cli/ui/live-row.js";
 

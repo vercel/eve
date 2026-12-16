@@ -1,9 +1,8 @@
-// The unions of every fact and progress type. Types only.
-
-import type { CallFact, CallProgressRecord } from "./families/call.js";
+import type { CallFact, CallProgressRecord } from "./families/call-types.js";
 import type { ChildFact } from "./families/child.js";
 import type { ContentFact, ContentProgress } from "./families/content.js";
 import type { ContextFact } from "./families/context.js";
+import type { DataFact } from "./families/data.js";
 import type { DeliveryFact } from "./families/delivery.js";
 import type { InteractionFact } from "./families/interaction.js";
 import type { ModelFact } from "./families/model.js";
@@ -26,6 +25,7 @@ export type Fact =
   | ResponseFact
   | ChildFact
   | ContextFact
+  | DataFact
   | UsageFact;
 
 /** A preview of a value a fact will complete. Never folded into the lifecycle tables. */

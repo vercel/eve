@@ -5,8 +5,8 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { describe, it } from "vitest";
-import { runPnpmCommand } from "../../src/internal/testing/run-pnpm-command.js";
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createTemporaryDirectory = useTemporaryDirectories();
 const runFile = promisify(execFile);
@@ -30,8 +30,6 @@ describe("packed client declarations", () => {
       args: ["install", "--ignore-scripts", "--config.minimum-release-age=0"],
       cwd: app,
     });
-    // Deliberately no AI SDK, Zod, or workspace links: these two data contracts
-    // must stand alone even when other eve entries need integration peers.
     await writeFile(
       join(app, "consumer.ts"),
       `

@@ -2,7 +2,7 @@ import { instrumentationScope } from "#instrumentation/scope.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { deserializeContext, serializeContext } from "#context/serialize.js";
+import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
 import {
   actionIdempotencyKey,
   attemptIdempotencyKey,
@@ -33,7 +33,7 @@ const traceContext = (
   principalType: "anonymous",
 });
 
-vi.mock("#internal/logging.js", () => ({
+vi.mock("#context/logging.js", () => ({
   createLogger: () => ({ debug: logDebug, warn: logWarn }),
   formatError: (error: unknown) => error,
 }));
@@ -509,6 +509,51 @@ describe("provider dispatch groups", () => {
     expect(mutableScope.turnId).toBe(scope.turnId);
   });
 
+  it("isolates decision file data from the caller and other providers", async () => {
+    class Attachment {
+      readonly type = "file";
+      readonly data = new Uint8Array([1, 2]);
+      readonly mediaType = "application/pdf";
+    }
+    const attachment = new Attachment();
+    const url = new URL("https://example.com/invoice");
+    const observed: unknown[] = [];
+    const hooks = createInstrumentationHooks(
+      ["first", "second"].map((name) => ({
+        name,
+        events: {
+          "decision.started": (event: InstrumentationEvent<"decision.started">) => {
+            const state = event.input?.state;
+            if (!Array.isArray(state)) return;
+            const [file, link] = state;
+            observed.push([file.data[0], link.data.url.pathname]);
+            file.data[0] = 9;
+            link.data.url.pathname = "/changed";
+          },
+        },
+      })),
+    ).forTrace!(traceContext("billing", "public"));
+    await hooks.publish({
+      type: "decision.started",
+      purpose: "custom",
+      idempotencyKey: "decision:invoice",
+      model: { modelId: "test" },
+      input: {
+        state: [
+          attachment,
+          { type: "file", data: { type: "url", url }, mediaType: "application/pdf" },
+        ],
+        questions: {},
+      },
+    });
+    expect(observed).toEqual([
+      [1, "/invoice"],
+      [1, "/invoice"],
+    ]);
+    expect(attachment.data[0]).toBe(1);
+    expect(url.pathname).toBe("/invoice");
+  });
+
   it("reuses the frozen scope snapshot across publications", async () => {
     const observedScopes: InstrumentationScope[] = [];
     const hooks = createInstrumentationHooks([
@@ -898,6 +943,36 @@ describe("trace policies", () => {
       { input: undefined },
       { content: [{ text: "private answer", type: "text" }] },
     ]);
+  });
+
+  it("narrows every provider's policy to a forwarded ceiling", async () => {
+    const observed: InstrumentationEvent[] = [];
+    const hooks = createUnboundInstrumentationHooks({
+      parallel: [
+        {
+          events: { "model.call.started": (event) => void observed.push(event) },
+          name: "sentry",
+          tracePolicy: () => ({ emit: true, recordInputs: true, recordOutputs: true }),
+        },
+      ],
+    }).forTrace!(traceContext("weather", "public"), {
+      ceiling: { recordInputs: false, recordOutputs: false },
+    });
+
+    await hooks.publish({
+      idempotencyKey: "model-1",
+      input: { instructions: "private prompt", messages: [] },
+      model: { modelId: "test", provider: "test" },
+      scope,
+      type: "model.call.started",
+    });
+
+    expect(hooks).toMatchObject({
+      capturesContent: false,
+      capturesInputs: false,
+      capturesOutputs: false,
+    });
+    expect(observed).toMatchObject([{ input: undefined }]);
   });
 
   it("does not snapshot denied error content", async () => {

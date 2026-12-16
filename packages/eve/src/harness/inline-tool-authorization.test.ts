@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { requestAuthorization } from "#harness/authorization.js";
-import type { ToolSignIn } from "#harness/call-executor.js";
+import type { ToolSignIn } from "#execution/tool-port/call-executor.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
 
 function signIn(callId: string, attemptId: string): ToolSignIn {

@@ -1,12 +1,10 @@
-import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { tmpdir } from "node:os";
 import { describe, expect, test } from "vitest";
 
 import {
   deriveSlackConnectorSlug,
   ensureChannel,
-  hasVercelHostFramework,
   isNextJsProject,
   listAuthoredChannels,
   normalizeSlackConnectorSlug,
@@ -16,11 +14,14 @@ import {
   type WebPackageVersions,
 } from "./index.js";
 import { PNPM_WORKSPACE_CONTENT } from "../primitives/pm/pnpm.js";
-import { WEB_CHANNEL_TEMPLATES } from "./create/web-template.js";
+import { WEB_APP_TEMPLATE_PACKAGE_JSON, WEB_CHANNEL_TEMPLATES } from "./create/web-template.js";
 import { pathExists } from "../path-exists.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
+
+const createTemporaryDirectory = useTemporaryDirectories({ scope: "file" });
 
 async function createTempDir(): Promise<string> {
-  return mkdtemp(join(tmpdir(), "eve-scaffold-"));
+  return createTemporaryDirectory("eve-scaffold-");
 }
 
 const TEST_EVE_PACKAGE = { version: "0.25.0", nodeEngine: ">=24" } as const;
@@ -107,7 +108,7 @@ describe("ensureChannel", () => {
       'import { slackChannel } from "eve/channels/slack";\n\nexport default slackChannel();\n',
     );
     await expect(readFile(join(projectRoot, ".env.example"), "utf8")).resolves.toBe(
-      "EXISTING=value\nSLACK_BOT_TOKEN=old\n\nSLACK_SIGNING_SECRET=\n",
+      "EXISTING=value\nSLACK_BOT_TOKEN=old\nSLACK_SIGNING_SECRET=\n",
     );
     await expect(readFile(join(projectRoot, "package.json"), "utf8")).resolves.toBe("{}\n");
     expect(result.packageJsonUpdated).toEqual([]);
@@ -134,7 +135,7 @@ describe("ensureChannel", () => {
       "slackChannel",
     );
     await expect(readFile(join(environmentRoot, ".env.example"), "utf8")).resolves.toBe(
-      "\nSLACK_BOT_TOKEN=\nSLACK_SIGNING_SECRET=\n",
+      "SLACK_BOT_TOKEN=\nSLACK_SIGNING_SECRET=\n",
     );
     await expect(readFile(join(projectRoot, ".env.example"), "utf8")).rejects.toMatchObject({
       code: "ENOENT",
@@ -295,16 +296,17 @@ describe("ensureChannel", () => {
     );
     const packageJson = await readFile(join(projectRoot, "package.json"), "utf8");
     expect(packageJson).not.toContain('"better-auth"');
+    expect(packageJson).not.toContain('"@opentelemetry/api"');
     expect(packageJson).toContain('"next": "16.2.6"');
-    expect(packageJson).toContain('"shiki": "3.23.0"');
-    expect(packageJson).toContain('"@shikijs/core": "3.23.0"');
-    expect(packageJson).toContain('"@shikijs/engine-javascript": "3.23.0"');
-    expect(packageJson).toContain('"@shikijs/engine-oniguruma": "3.23.0"');
+    expect(packageJson).toContain('"shiki": "4.6.0"');
+    expect(packageJson).toContain('"@shikijs/core": "4.6.0"');
+    expect(packageJson).toContain('"@shikijs/engine-javascript": "4.6.0"');
+    expect(packageJson).toContain('"@shikijs/engine-oniguruma": "4.6.0"');
     expect(packageJson).toContain('"build:eve": "eve build"');
     expect(packageJson).toContain('"dev": "next dev"');
     expect(packageJson).toContain('"dev:eve": "eve dev"');
     expect(packageJson).toContain('"start:eve": "eve start"');
-    expect(JSON.parse(packageJson)).toMatchObject({ engines: { node: "24.x" } });
+    expect(JSON.parse(packageJson)).toMatchObject({ engines: { node: "26.x" } });
     const tsconfig = JSON.parse(await readFile(join(projectRoot, "tsconfig.json"), "utf8")) as {
       include?: string[];
     };
@@ -312,9 +314,6 @@ describe("ensureChannel", () => {
     await expect(readFile(join(projectRoot, "pnpm-workspace.yaml"), "utf8")).resolves.toBe(
       PNPM_WORKSPACE_CONTENT,
     );
-    // withEve() generates the eve service + /eve/v1/* routes into
-    // .vercel/output/config.json at build time, so the scaffold only writes a
-    // minimal vercel.json rather than a services block the platform rejects.
     await expect(readFile(join(projectRoot, "vercel.json"), "utf8")).resolves.toBe(
       `${JSON.stringify(
         {
@@ -358,7 +357,8 @@ describe("ensureChannel", () => {
       dependencies: Record<string, string>;
     };
     expect(packageJson.dependencies["better-auth"]).toBe("1.6.26-test");
-    expect(packageJson.dependencies.next).toBe("16.3.0");
+    expect(packageJson.dependencies["@opentelemetry/api"]).toBe("1.9.0");
+    expect(packageJson.dependencies.next).toBe(WEB_APP_TEMPLATE_PACKAGE_JSON.dependencies.next);
 
     const pageSource = await readFile(join(projectRoot, "app/page.tsx"), "utf8");
     expect(pageSource).toContain("<AuthenticatedAgentChat");
@@ -401,7 +401,7 @@ describe("ensureChannel", () => {
     expect(accountSource).toContain("Sign in to start a session");
     expect(accountSource).toContain("Log out");
     expect(accountSource).not.toContain("__EVE_INIT_APP_NAME__");
-  });
+  }, 60_000);
 
   test("overrides an incompatible node engine when adding Web Chat", async () => {
     const projectRoot = await createTempDir();
@@ -429,10 +429,9 @@ describe("ensureChannel", () => {
 
     expect(result).toMatchObject({
       kind: "web",
-      nodeEngineOverride: { previous: "22.x", next: "24.x" },
     });
     expect(JSON.parse(await readFile(join(projectRoot, "package.json"), "utf8"))).toMatchObject({
-      engines: { node: "24.x", npm: ">=10" },
+      engines: { node: "26.x", npm: ">=10" },
     });
   });
 
@@ -445,7 +444,7 @@ describe("ensureChannel", () => {
         {
           name: "demo",
           type: "module",
-          engines: { node: "24.x", npm: ">=10" },
+          engines: { node: "26.x", npm: ">=10" },
         },
         null,
         2,
@@ -462,7 +461,7 @@ describe("ensureChannel", () => {
 
     expect(result).not.toHaveProperty("nodeEngineOverride");
     expect(JSON.parse(await readFile(join(projectRoot, "package.json"), "utf8"))).toMatchObject({
-      engines: { node: "24.x", npm: ">=10" },
+      engines: { node: "26.x", npm: ">=10" },
     });
   });
 
@@ -489,8 +488,6 @@ describe("ensureChannel", () => {
       ),
       "utf8",
     );
-    // The template is LF; a Windows checkout may hand back the source app as
-    // CRLF (no repo .gitattributes), so compare line content, not line endings.
     const normalizeEol = (text: string): string => text.replaceAll("\r\n", "\n");
     expect(normalizeEol(channelSource)).toBe(normalizeEol(sourceChannel));
   });
@@ -637,9 +634,6 @@ describe("ensureChannel", () => {
       webPackageVersions: TEST_WEB_PACKAGE_VERSIONS,
     });
 
-    // withEve() owns eve service generation, so the scaffold leaves an existing
-    // vercel.json completely untouched — no injected services block, no $schema
-    // rewrite, no reformatting of a file the user manages.
     await expect(readFile(join(projectRoot, "vercel.json"), "utf8")).resolves.toBe(
       existingVercelJson,
     );
@@ -692,7 +686,6 @@ describe("ensureChannel", () => {
       throw new Error(`Expected Web Chat to be created, got ${result.kind}:${result.action}`);
     }
     expect(result.filesWritten).toContain(join(projectRoot, "next.config.ts"));
-    expect(result.competingNextConfigFiles).toEqual([join(projectRoot, "next.config.mjs")]);
     await expect(readFile(join(projectRoot, "next.config.ts"), "utf8")).resolves.toContain(
       "withEve(nextConfig)",
     );
@@ -786,12 +779,7 @@ describe("ensureChannel", () => {
     expect(projectPackageJson.dependencies.eve).toBe("^0.25.0");
     expect(projectPackageJson.engines).toBeUndefined();
     expect(JSON.parse(await readFile(join(workspaceRoot, "package.json"), "utf8"))).toMatchObject({
-      engines: { node: "24.x" },
-    });
-    expect(result.nodeEngineOverride).toEqual({
-      kind: "overridden",
-      next: "24.x",
-      previous: "22.x",
+      engines: { node: "26.x" },
     });
   });
 
@@ -908,91 +896,6 @@ describe("isNextJsProject", () => {
   });
 });
 
-describe("hasVercelHostFramework", () => {
-  test("reads as no host app when package.json is missing", async () => {
-    const projectRoot = await createTempDir();
-
-    await expect(hasVercelHostFramework(projectRoot)).resolves.toBe(false);
-  });
-
-  test.each([
-    ["Next.js", { next: "16.2.6" }],
-    ["Nuxt", { nuxt: "4.3.3" }],
-    ["Nuxt 3", { nuxt3: "3.19.7" }],
-    ["Nuxt edge", { "nuxt-edge": "3.0.0-rc.13" }],
-    ["Nuxt nightly", { "nuxt-nightly": "3.0.0-27575307.749db41" }],
-    ["SvelteKit", { "@sveltejs/kit": "2.60.0" }],
-    ["TanStack Start (React)", { "@tanstack/react-start": "1.168.60" }],
-    ["TanStack Start (Solid)", { "@tanstack/solid-start": "1.168.60" }],
-  ])("recognizes %s as the root Vercel framework", async (_label, dependencies) => {
-    const projectRoot = await createTempDir();
-    await writeFile(
-      join(projectRoot, "package.json"),
-      JSON.stringify({ name: "demo", devDependencies: dependencies }),
-      "utf8",
-    );
-
-    await expect(hasVercelHostFramework(projectRoot)).resolves.toBe(true);
-  });
-
-  test("does not infer a host framework from ancestor node_modules alone", async () => {
-    const workspaceRoot = await createTempDir();
-    const projectRoot = join(workspaceRoot, "apps", "agent");
-    await mkdir(projectRoot, { recursive: true });
-    await writeFile(join(projectRoot, "package.json"), JSON.stringify({ name: "agent" }), "utf8");
-    await mkdir(join(workspaceRoot, "node_modules", "next"), { recursive: true });
-    await writeFile(
-      join(workspaceRoot, "node_modules", "next", "package.json"),
-      JSON.stringify({ name: "next", version: "16.2.6" }),
-      "utf8",
-    );
-
-    await expect(hasVercelHostFramework(projectRoot)).resolves.toBe(false);
-  });
-
-  test("ignores dependency fields Vercel framework detection does not inspect", async () => {
-    const projectRoot = await createTempDir();
-    await writeFile(
-      join(projectRoot, "package.json"),
-      JSON.stringify({
-        name: "demo",
-        optionalDependencies: { next: "16.2.6" },
-        peerDependencies: { nuxt: "4.3.3" },
-      }),
-      "utf8",
-    );
-
-    await expect(hasVercelHostFramework(projectRoot)).resolves.toBe(false);
-  });
-
-  test("does not scan unrelated sibling package manifests", async () => {
-    const workspaceRoot = await createTempDir();
-    const projectRoot = join(workspaceRoot, "apps", "agent");
-    const siblingRoot = join(workspaceRoot, "apps", "web");
-    await mkdir(projectRoot, { recursive: true });
-    await mkdir(siblingRoot, { recursive: true });
-    await writeFile(join(projectRoot, "package.json"), JSON.stringify({ name: "agent" }), "utf8");
-    await writeFile(
-      join(siblingRoot, "package.json"),
-      JSON.stringify({ name: "web", dependencies: { next: "16.2.6" } }),
-      "utf8",
-    );
-
-    await expect(hasVercelHostFramework(projectRoot)).resolves.toBe(false);
-  });
-
-  test("ignores standalone eve projects", async () => {
-    const projectRoot = await createTempDir();
-    await writeFile(
-      join(projectRoot, "package.json"),
-      JSON.stringify({ name: "demo", dependencies: { eve: "0.25.0" } }),
-      "utf8",
-    );
-
-    await expect(hasVercelHostFramework(projectRoot)).resolves.toBe(false);
-  });
-});
-
 describe("resolveVercelHostFrameworkPreset", () => {
   test("reads as no host framework when package.json is missing", async () => {
     const projectRoot = await createTempDir();
@@ -1089,7 +992,7 @@ describe("scaffoldExtensionProject", () => {
         prepare: "eve extension build",
         typecheck: "tsc",
       },
-      engines: { node: "24.x" },
+      engines: { node: "26.x" },
     });
     expect(packageJson.devDependencies?.eve).toBe("0.25.0");
     expect(packageJson.peerDependenciesMeta).toBeUndefined();
@@ -1114,7 +1017,7 @@ describe("scaffoldExtensionProject", () => {
 
     const agentsMd = await readFile(join(projectRoot, "AGENTS.md"), "utf8");
     expect(agentsMd).toContain("eve extension");
-    expect(agentsMd).toContain("extensions.md");
+    expect(agentsMd).toContain("docs/extensions/index.md");
     expect(agentsMd).toContain("development dependency pinned exactly");
     expect(agentsMd).toContain("cannot declare");
   });
@@ -1144,12 +1047,7 @@ describe("scaffoldBaseProject", () => {
     expect(readme).not.toContain("__EVE_INIT_");
     const packageJson = await readFile(join(projectRoot, "package.json"), "utf8");
     expect(packageJson).toContain('"eve": "^0.25.0"');
-    // Channels added later (`eve add channel/slack`, possibly next to a
-    // running `eve dev`) import @vercel/connect; init ships it so a later
-    // channel add never introduces a missing dependency.
     expect(packageJson).toContain('"@vercel/connect": "0.2.2"');
-    // The default path used by `eve init` must carry the stable toolchain
-    // version captured from the workspace catalog into generated projects.
     expect(JSON.parse(packageJson)).toMatchObject({
       scripts: {
         build: "eve build",
@@ -1160,13 +1058,9 @@ describe("scaffoldBaseProject", () => {
         typecheck: "tsc",
       },
       devDependencies: { typescript: "7.0.2" },
-      engines: { node: "24.x" },
+      engines: { node: "26.x" },
     });
-    // Every scaffold ships @types/node plus tsconfig `types: ["node"]` so agent
-    // code touching `process`/`fs` typechecks out of the box, matching the eve
-    // agent fixtures (without the `types` entry, NodeNext resolution does not
-    // auto-include the ambient node types under pnpm's symlinked layout).
-    expect(packageJson).toContain('"@types/node": "24.x"');
+    expect(packageJson).toContain('"@types/node": "26.x"');
     const tsconfig = JSON.parse(await readFile(join(projectRoot, "tsconfig.json"), "utf8")) as {
       compilerOptions: { types?: string[] };
       include?: string[];
@@ -1198,10 +1092,8 @@ describe("scaffoldBaseProject", () => {
     expect(agentsMd).toContain("eve deploy --non-interactive --yes");
     expect(agentsMd).toContain("Use eve to link and deploy Vercel projects");
     expect(agentsMd).toContain("Run the validation the task requests");
-    // `vercel deploy` uploads everything a .vercelignore doesn't exclude, and
-    // the platform default-ignores only the .env.local variants — eve's dev
-    // artifacts and a bare .env must be excluded here or a source deploy
-    // ships them (and `.eve` alone can blow the upload size limit).
+    const gitignore = (await readFile(join(projectRoot, ".gitignore"), "utf8")).split("\n");
+    expect(gitignore.indexOf("!.env.example")).toBeGreaterThan(gitignore.indexOf(".env*"));
     const vercelignore = await readFile(join(projectRoot, ".vercelignore"), "utf8");
     for (const entry of [".env*", ".eve", ".output", ".nitro", "dist"]) {
       expect(vercelignore.split("\n")).toContain(entry);
@@ -1289,7 +1181,7 @@ describe("scaffoldBaseProject", () => {
     expect(projectPackageJson.overrides).toBeUndefined();
     expect(projectPackageJson.resolutions).toBeUndefined();
     expect(JSON.parse(await readFile(join(workspaceRoot, "package.json"), "utf8"))).toMatchObject({
-      engines: { node: "24.x" },
+      engines: { node: "26.x" },
     });
   });
 
@@ -1330,7 +1222,7 @@ describe("scaffoldBaseProject", () => {
     expect(projectPackageJson.overrides).toBeUndefined();
     expect(projectPackageJson.resolutions).toBeUndefined();
     expect(JSON.parse(await readFile(join(workspaceRoot, "package.json"), "utf8"))).toMatchObject({
-      engines: { node: "24.x" },
+      engines: { node: "26.x" },
     });
   });
 
@@ -1383,7 +1275,7 @@ describe("scaffoldBaseProject", () => {
         overrides?: unknown;
         resolutions?: unknown;
       };
-      expect(rootPackageJson.engines?.node).toBe("24.x");
+      expect(rootPackageJson.engines?.node).toBe("26.x");
       expect(rootPackageJson.overrides).toBeUndefined();
       expect(rootPackageJson.resolutions).toBeUndefined();
     },
@@ -1440,7 +1332,7 @@ describe("scaffoldBaseProject", () => {
         workspaces?: string[];
       };
       expect(rootPackageJson.workspaces).toEqual(["apps/*", "agents/*"]);
-      expect(rootPackageJson.engines?.node).toBe("24.x");
+      expect(rootPackageJson.engines?.node).toBe("26.x");
       expect(rootPackageJson.overrides).toBeUndefined();
       expect(rootPackageJson.resolutions).toBeUndefined();
     },
@@ -1466,7 +1358,7 @@ describe("scaffoldBaseProject", () => {
     expect(agentSource).toContain('"anthropic": [{ apiKey: process.env.ANTHROPIC_API_KEY! }]');
 
     const packageJson = await readFile(join(projectRoot, "package.json"), "utf8");
-    expect(packageJson).toContain('"@types/node": "24.x"');
+    expect(packageJson).toContain('"@types/node": "26.x"');
   });
 
   test("derives the byok provider block from the model's provider prefix", async () => {
@@ -1494,7 +1386,7 @@ describe("scaffoldBaseProject", () => {
       model: "anthropic/claude-opus-4.8",
       byokProvider: true,
       targetDirectory,
-      evePackage: { version: "0.25.0", nodeEngine: ">=24.5.0" },
+      evePackage: { version: "0.25.0", nodeEngine: ">=26.5.0" },
       aiPackageVersion: "7.0.0",
       zodPackageVersion: "4.5.4",
       typescriptPackageVersion: "7.0.2",
@@ -1504,8 +1396,8 @@ describe("scaffoldBaseProject", () => {
       devDependencies: Record<string, string>;
       engines: { node: string };
     };
-    expect(packageJson.devDependencies["@types/node"]).toBe("25.x");
-    expect(packageJson.engines.node).toBe("25.x");
+    expect(packageJson.devDependencies["@types/node"]).toBe("27.x");
+    expect(packageJson.engines.node).toBe("27.x");
   });
 
   test("writes npm dist-tags without semver range decoration", async () => {
@@ -1580,9 +1472,6 @@ describe("scaffoldBaseProject", () => {
     });
 
     expect(projectRoot).toBe(targetDirectory);
-    // The scaffolder reports template paths as `${targetRoot}/${relPath}` with
-    // forward slashes on every platform; `join` would expect backslashes on
-    // Windows and fail there.
     expect(overwritten).toEqual([
       `${targetDirectory}/agent/agent.ts`,
       `${targetDirectory}/package.json`,

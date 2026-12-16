@@ -15,18 +15,18 @@ export default defineMcpClientConnection({
   description: "Search products and build carts and checkouts on a Shopify storefront.",
   toolCall: {
     providedArguments: {
-      meta: ({ callId, session, toolName }) => ({
-        "ucp-agent": {
-          profile: agentProfileUrl(),
-        },
-
+      meta: ({ callId, session, toolName }) => {
+        const meta: Record<string, string | { profile: string }> = {
+          "ucp-agent": {
+            profile: agentProfileUrl(),
+          },
+        };
         // Include callId so sibling calls are unique while durable replays reuse the same key.
-        ...(["cancel_cart", "complete_checkout", "cancel_checkout"].includes(toolName)
-          ? {
-              "idempotency-key": `${session.id}:${session.turn.id}:${toolName}:${callId}`,
-            }
-          : {}),
-      }),
+        if (["cancel_cart", "complete_checkout", "cancel_checkout"].includes(toolName)) {
+          meta["idempotency-key"] = `${session.id}:${session.turn.id}:${toolName}:${callId}`;
+        }
+        return meta;
+      },
     },
   },
 });

@@ -1,0 +1,15 @@
+virtualStoreType: project
+
+minimumReleaseAgeExclude:
+  - "@chat-adapter/*"
+  - "@ai-sdk/*"
+  - "@vercel/*"
+  - "@workflow/*"
+  - ai
+  - chat
+  - eve
+  - workflow
+
+overrides:
+  "@mongodb-js/zstd:optional": "-"
+  "node-liblzma:optional": "-"

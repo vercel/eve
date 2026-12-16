@@ -1,24 +1,23 @@
-import type { SessionEvent } from "#protocol/session-event.js";
 import type { Cause, ErrorInfo, JsonValue } from "#protocol/session-events/envelope.js";
-import type { FactOf } from "#protocol/session-events/facts.js";
+import type { FactOf, Progress } from "#protocol/session-events/facts.js";
 import type {
   Capability,
   CapabilityKind,
   CallOwner,
   ClearedBy,
-} from "#protocol/session-events/families/call.js";
+} from "#protocol/session-events/families/call-types.js";
 import { isTaskControlTool } from "#protocol/task-tools.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
-import type { RuntimeActionRequest, RuntimeActionResult } from "#shared/action-types.js";
+import type { RuntimeActionRequest, RuntimeActionResult } from "#shared/runtime-action-types.js";
 import { callOutcomeOf } from "#harness/call-outcome.js";
 import { defined, fact } from "#harness/facts.js";
 
-// The facts for one call, built where the call streams and runs: what the model asked for, that
-// it started, and how it settled. Calls never reach the wire any other way.
-
-/** What a call invokes: a tool, an agent, the skill it loads, or a task control, with its label. */
-export function capabilityOf(action: RuntimeActionRequest, label?: string): Capability {
+export function capabilityOf(
+  action: RuntimeActionRequest,
+  label?: string,
+  hidden?: boolean,
+): Capability {
   const capability: Capability =
     action.kind === "load-skill"
       ? { kind: "skill", name: action.name }
@@ -27,10 +26,10 @@ export function capabilityOf(action: RuntimeActionRequest, label?: string): Capa
         : action.kind === "remote-agent-call"
           ? { kind: "agent", name: action.name, remote: true }
           : { kind: toolKind(action.toolName), name: action.toolName };
+  if (hidden === true) return { ...capability, hidden: true };
   return label === undefined ? capability : { ...capability, label };
 }
 
-/** What a call to an entry invokes, as its input starts streaming. */
 export function announcedKind(
   name: string,
   definition: Pick<HarnessToolDefinition, "behavior"> | undefined,
@@ -46,24 +45,23 @@ function toolKind(name: string): CapabilityKind {
   return isTaskControlTool(name) ? "control" : "tool";
 }
 
-/** The model asked for a call. */
 export function callRequested(input: {
   readonly action: RuntimeActionRequest;
   readonly owner: CallOwner;
   readonly label?: string;
+  readonly hidden?: boolean;
   readonly inputError?: ErrorInfo;
 }): FactOf<"call.requested"> {
   const { action, inputError } = input;
   return fact("call.requested", {
     callId: action.callId,
-    capability: capabilityOf(action, input.label),
+    capability: capabilityOf(action, input.label, input.hidden),
     input: inputError === undefined ? toJsonValue(action.input) : undefined,
     inputError,
     owner: input.owner,
   });
 }
 
-/** A call was cleared and began running. */
 export function callStarted(
   callId: string,
   options: { readonly clearedBy?: ClearedBy } = {},
@@ -71,7 +69,6 @@ export function callStarted(
   return fact("call.started", { callId, clearedBy: options.clearedBy });
 }
 
-/** A call settled from its runtime result: failed if the result says so, otherwise completed. */
 export function callSettledFrom(
   result: RuntimeActionResult,
   options: {
@@ -81,7 +78,6 @@ export function callSettledFrom(
   } = {},
 ): FactOf<"call.settled"> {
   const { error, outcome } = callOutcomeOf(result);
-  // Rejection is an explicit adjudication, never inferred from an output's error code.
   const rejected = options.rejected === true;
   return fact("call.settled", {
     callId: result.callId,
@@ -93,12 +89,13 @@ export function callSettledFrom(
   });
 }
 
-/** A call's partial output, as progress. */
-export function callProgress(callId: string, output: unknown, label?: string): SessionEvent {
-  return { data: defined({ callId, output: toJsonValue(output), label }), type: "call.progress" };
+export function callProgress(callId: string, output: unknown, label?: string): Progress {
+  return {
+    data: defined({ callId, output: toJsonValue(output), label }),
+    type: "call.progress",
+  } as Progress;
 }
 
-/** A value as the wire carries it: JSON, with anything else as its string form. */
 export function toJsonValue(value: unknown): JsonValue {
   if (value === undefined) return null;
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;

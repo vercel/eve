@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import type { SelfModificationSetupOperations } from "#self-modification/setup.js";
 import { headlessAsker, interactiveAsker, withAnswers } from "#setup/ask.js";
 import type { ProjectResolution } from "#setup/project-resolution.js";
+import { resolveConnectPackageVersion } from "#setup/scaffold/version-tokens.js";
 
 import { integrationSetupEnvironment } from "../shared/environment.js";
 import { createSetupContexts } from "../shared/ui.js";
@@ -151,7 +152,7 @@ describe("self-modification integration setup", () => {
       projectId: "project",
     });
     expect(deps.ensurePackageDependencies).toHaveBeenCalledWith({
-      dependencies: { "@vercel/connect": "2.5.2" },
+      dependencies: { "@vercel/connect": resolveConnectPackageVersion() },
       projectRoot: "/project",
     });
     expect(deps.installScaffoldDependencies).toHaveBeenCalledWith(

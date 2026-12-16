@@ -1,29 +1,23 @@
 import { describe, expect, it } from "vitest";
 
 import type { StoredLine, UserPart } from "#protocol/session-events/envelope.js";
-import { turnInput } from "#reactions/turn.js";
+import { turnInput } from "#definitions/turn.js";
 import {
   emptySessionView,
   emptyPreviews,
   copyView,
-  foldEvents,
   foldLines,
+  foldReceivedEvent,
   type ReceivedEvent,
 } from "#protocol/session-projection/fold.js";
-import {
-  activeTurn,
-  idle,
-  openInteractions,
-  openWork,
-  queue,
-  reply,
-  waiting,
-} from "#protocol/session-projection/selectors.js";
+import { foldEvents } from "#protocol/session-projection/fold-events.js";
+import { eventsOfLine } from "#protocol/session-lines.js";
+import { activeTurn, openInteractions, openWork } from "#protocol/session-projection/selectors.js";
+import { idle, queue, reply, waiting } from "#protocol/session-projection/ui-selectors.js";
 
 const at = "2026-10-09T00:00:00.000Z";
 const spent = { inputTokens: 10, outputTokens: 2 };
 
-/** One turn: the message `deliveryId` asks, a run that replies, and its usage. */
 function turnLines(
   index: number,
   options: { readonly opensSession?: boolean; readonly parts?: readonly UserPart[] } = {},
@@ -242,7 +236,6 @@ describe("the shared fold", () => {
     const view = folded(lines);
     expect(view.turns.turn_0).toMatchObject({ outcome: "completed", status: "settled" });
     expect(view.deliveries.d_0).toMatchObject({ outcome: "handled", status: "settled" });
-    // Rows say where they began and ended, so a reader can order a close against an opening.
     expect(view.turns.turn_0).toMatchObject({ closedAt: 3, endedAt: at, introducedAt: 1 });
     expect(view.runs.run_0).toMatchObject({ closedAt: 2, introducedAt: 1 });
     expect(reply(view, "turn_0").map((part) => part.value)).toEqual(["Reply 0."]);
@@ -336,9 +329,107 @@ describe("the shared fold", () => {
     });
     const answered = folded([opening!, request!, interim!, resumed(true)]);
     expect(reply(answered, "turn_0").map((part) => part.value)).toEqual(["Done."]);
-    // A step that resumes after the tasks and writes nothing leaves the answer the turn gave.
     const quiet = folded([opening!, request!, interim!, resumed(false)]);
     expect(reply(quiet, "turn_0").map((part) => part.value)).toEqual(["Reply 0."]);
+  });
+
+  it("answers a turn with a reply the turn wrote itself, over its run's", () => {
+    const [opening, request, answered] = turnLines(0, { opensSession: true });
+    const own: StoredLine = {
+      at,
+      facts: [
+        {
+          data: { kind: "text", partId: "p_own", phase: "reply", value: "Mine." },
+          scope: { turnId: "turn_0" },
+          type: "content.completed",
+        },
+      ],
+    };
+    const view = folded([opening!, request!, answered!, own]);
+    expect(reply(view, "turn_0").map((part) => part.value)).toEqual(["Mine."]);
+  });
+
+  it("drops reply parts and previews of an abandoned run, and ignores deltas after settlement", () => {
+    const [opening, request] = turnLines(0, { opensSession: true });
+    const scope = { runId: "run_0", turnId: "turn_0" };
+    const view = emptySessionView();
+    const previews = emptyPreviews();
+    foldLines(
+      view,
+      [
+        opening!,
+        request!,
+        {
+          progress: {
+            data: { delta: "The", kind: "reasoning", partId: "p_live" },
+            scope,
+            type: "content.delta",
+          },
+        },
+        {
+          at,
+          facts: [
+            {
+              data: {
+                kind: "text",
+                partId: "p_reply",
+                phase: "reply",
+                runId: "run_0",
+                value: "Draft.",
+              },
+              scope,
+              type: "content.completed",
+            },
+          ],
+        },
+      ],
+      0,
+      { previews },
+    );
+    expect(previews.parts.p_live?.text).toBe("The");
+    expect(reply(view, "turn_0").map((part) => part.value)).toEqual(["Draft."]);
+
+    foldLines(
+      view,
+      [
+        {
+          at,
+          facts: [{ data: { outcome: "abandoned", runId: "run_0" }, scope, type: "model.settled" }],
+        },
+        {
+          progress: {
+            data: { delta: "Late", kind: "reasoning", partId: "p_late" },
+            scope,
+            type: "content.delta",
+          },
+        },
+      ],
+      view.position,
+      { previews },
+    );
+    expect(previews.parts.p_live).toBeUndefined();
+    expect(previews.parts.p_late).toBeUndefined();
+    expect(reply(view, "turn_0")).toEqual([]);
+    expect(view.turns.turn_0?.reply).toBeUndefined();
+
+    foldLines(
+      view,
+      [
+        {
+          at,
+          facts: [
+            {
+              data: { outcome: "completed", reply: ["p_reply"], turnId: "turn_0" },
+              scope: { turnId: "turn_0" },
+              type: "turn.settled",
+            },
+          ],
+        },
+      ],
+      view.position,
+      { previews },
+    );
+    expect(reply(view, "turn_0")).toEqual([]);
   });
 
   it("records a run's current attempt, each retry's start moving it on", () => {
@@ -378,6 +469,53 @@ describe("the shared fold", () => {
     expect(activeTurn(view)).toBeUndefined();
   });
 
+  it("folds live progress trailing the last folded line, but never a replayed progress line", () => {
+    const [opening, request] = turnLines(0, { opensSession: true });
+    const scope = { runId: "run_0", turnId: "turn_0" };
+    const delta = (text: string, partId: string) => ({
+      data: { delta: text, kind: "text" as const, partId },
+      scope,
+      type: "content.delta" as const,
+    });
+    const view = emptySessionView();
+    const previews = emptyPreviews();
+    foldLines(view, [opening!, request!, { progress: delta("Stored", "p_stored") }], 0, {
+      previews,
+    });
+    const last = view.position - 1;
+    const replayed = { at, endOfLine: true, position: { index: 0, line: last } };
+    foldReceivedEvent(view, { ...delta(" again", "p_stored"), meta: replayed }, previews);
+    expect(previews.parts.p_stored?.text).toBe("Stored");
+
+    const live = { ...replayed, position: { index: 1, line: last } };
+    foldReceivedEvent(view, { ...delta("Live", "p_live"), meta: live }, previews);
+    expect(previews.parts.p_live?.text).toBe("Live");
+    expect(view.position).toBe(last + 1);
+  });
+
+  it("keeps previews of live progress trailing a line in batched folds, alone or beside its facts", () => {
+    const [opening, request] = turnLines(0, { opensSession: true });
+    const lines = [opening!, request!];
+    const received = lines.flatMap((line, position) => eventsOfLine(line, position, at));
+    const live = (text: string, index: number): ReceivedEvent => ({
+      data: { delta: text, kind: "text", partId: `p_${text}` },
+      meta: { at, endOfLine: true, position: { index, line: lines.length - 1 } },
+      scope: { runId: "run_0", turnId: "turn_0" },
+      type: "content.delta",
+    });
+
+    const separate = { previews: emptyPreviews(), view: emptySessionView() };
+    expect(foldEvents(separate.view, received, { previews: separate.previews })).toEqual([]);
+    foldEvents(separate.view, [live("Alone", 7)], { previews: separate.previews });
+    foldEvents(separate.view, [live("Replayed", 0)], { previews: separate.previews });
+    expect(Object.keys(separate.previews.parts)).toEqual(["p_Alone"]);
+
+    const together = { previews: emptyPreviews(), view: emptySessionView() };
+    foldEvents(together.view, [...received, live("Beside", 7)], { previews: together.previews });
+    expect(together.previews.parts.p_Beside?.text).toBe("Beside");
+    expect(together.view.position).toBe(lines.length);
+  });
+
   it("folds a line once, however often a reader replays it", () => {
     const lines = turnLines(0, { opensSession: true });
     const view = folded(lines);
@@ -392,7 +530,6 @@ describe("the shared fold", () => {
     ];
     const view = folded(lines, "operational");
 
-    // Only what the latest line touched survives; the session's usage still counts every turn.
     expect(Object.keys(view.turns)).toEqual(["turn_20"]);
     expect(Object.keys(view.runs).length).toBeLessThanOrEqual(1);
     expect(Object.keys(view.parts)).toEqual(["p_20"]);
@@ -590,7 +727,6 @@ describe("the shared fold", () => {
     const lines: StoredLine[] = [
       admitted!,
       started!,
-      // A run's reply can span commits, as text and then a file the agent sends would.
       part("p_text", "text"),
       part("p_file", "file"),
       {

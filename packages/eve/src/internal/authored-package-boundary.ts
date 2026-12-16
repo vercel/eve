@@ -1,7 +1,9 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import type { ImportKind, Plugin, PluginContext } from "rolldown";
 
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
 import {
@@ -9,6 +11,15 @@ import {
   resolvePackageRoot,
   resolveWorkflowModulePath,
 } from "#internal/application/package.js";
+import { prefixRegex } from "#internal/bundler/filters.js";
+import { hasEsmModuleSyntaxWithRolldown } from "#internal/bundler/rolldown.js";
+import { matchesHostTracedDependency } from "#internal/host-traced-dependencies.js";
+import {
+  type InstalledPackage,
+  installedDependencyClosure,
+  installedPackageRoot,
+} from "#internal/installed-packages.js";
+import { isPathInsideOrEqual } from "#shared/path-inside.js";
 
 export const RESOLVE_EXTENSIONS = [
   ".ts",
@@ -22,56 +33,124 @@ export const RESOLVE_EXTENSIONS = [
   ".json",
 ] as const;
 
-type RolldownResolveResult = {
-  readonly id: string;
-};
-
-export type RolldownResolveContext = {
-  resolve(
-    source: string,
-    importer: string | undefined,
-    options: { kind: string; skipSelf: boolean },
-  ): Promise<RolldownResolveResult | null>;
-};
-
 interface ResolvedAuthoredExternalModule {
   readonly packageName: string;
   readonly resolvedId: string;
+}
+
+export interface GenerationHostBundle {
+  readonly tracedDependencies: readonly string[];
+  readonly externalPackageRoots: Set<string>;
+}
+
+const VIRTUAL_CJS_EXTERNAL_PREFIX = "\0eve-cjs-external:";
+const VIRTUAL_CJS_EXTERNAL_RAW_PREFIX = "\0eve-cjs-external-raw:";
+const VIRTUAL_CJS_EXTERNAL_SUFFIX = ".proxy";
+
+const commonJsExternalProxyLoadHook = {
+  filter: {
+    id: [prefixRegex(VIRTUAL_CJS_EXTERNAL_PREFIX), prefixRegex(VIRTUAL_CJS_EXTERNAL_RAW_PREFIX)],
+  },
+  handler(id: string) {
+    if (!id.endsWith(VIRTUAL_CJS_EXTERNAL_SUFFIX)) {
+      return undefined;
+    }
+    if (id.startsWith(VIRTUAL_CJS_EXTERNAL_PREFIX)) {
+      const target = id.slice(
+        VIRTUAL_CJS_EXTERNAL_PREFIX.length,
+        -VIRTUAL_CJS_EXTERNAL_SUFFIX.length,
+      );
+      const rawId = `${VIRTUAL_CJS_EXTERNAL_RAW_PREFIX}${target}${VIRTUAL_CJS_EXTERNAL_SUFFIX}`;
+      return {
+        code: `import d from ${JSON.stringify(target)}; export default d; export * from ${JSON.stringify(rawId)}; export * from ${JSON.stringify(target)};`,
+        moduleType: "js" as const,
+      };
+    }
+    if (id.startsWith(VIRTUAL_CJS_EXTERNAL_RAW_PREFIX)) {
+      const target = id.slice(
+        VIRTUAL_CJS_EXTERNAL_RAW_PREFIX.length,
+        -VIRTUAL_CJS_EXTERNAL_SUFFIX.length,
+      );
+      return {
+        code: `import d from ${JSON.stringify(target)}; module.exports = d;`,
+        moduleType: "js" as const,
+      };
+    }
+    return undefined;
+  },
+};
+
+function resolveCommonJsExternalProxyEdge(
+  source: string,
+  importer: string | undefined,
+): { readonly external: true; readonly id: string } | { readonly id: string } | undefined {
+  if (source.startsWith(VIRTUAL_CJS_EXTERNAL_RAW_PREFIX)) {
+    return { id: source };
+  }
+  if (
+    importer?.startsWith(VIRTUAL_CJS_EXTERNAL_PREFIX) === true ||
+    importer?.startsWith(VIRTUAL_CJS_EXTERNAL_RAW_PREFIX) === true
+  ) {
+    return { external: true, id: source };
+  }
+  return undefined;
 }
 
 export function createGenerationPackageBoundaryPlugin(input: {
   readonly externalDependencies: readonly string[];
   readonly packageRoot: string;
   readonly extensionSpecifiers?: ReadonlySet<string>;
+  readonly portable?: boolean;
   readonly resolveExternalPaths?: boolean;
-}): Record<string, unknown> {
+  readonly hostBundle?: GenerationHostBundle;
+}): Plugin {
+  const dependencyClosures = new Map<string, readonly InstalledPackage[]>();
+  const commonJsByFilePath = new Map<string, boolean>();
   return {
     name: "eve-generation-package-boundary",
-    async resolveId(
-      this: RolldownResolveContext,
-      source: string,
-      importer: string | undefined,
-      options: { kind: string },
-    ) {
+    buildStart() {
+      commonJsByFilePath.clear();
+    },
+    async resolveId(source, importer, options) {
+      const proxyEdge = resolveCommonJsExternalProxyEdge(source, importer);
+      if (proxyEdge !== undefined) {
+        return proxyEdge;
+      }
+
       if (!isPackageImport(source)) {
         return undefined;
       }
 
       if (input.extensionSpecifiers?.has(source)) return undefined;
       if (isFrameworkRuntimeImport(source, importer)) {
-        if (input.extensionSpecifiers?.has(source)) return undefined;
         return {
           external: true,
-          id: toExternalModuleId(resolveFrameworkRuntimeImport(source), options.kind),
+          id: input.portable
+            ? source
+            : toExternalModuleId(resolveFrameworkRuntimeImport(source), options.kind),
         };
       }
 
-      // Package-private imports must be resolved before this bundle is moved
-      // into the generated host, where the owning package scope no longer exists.
       if (source.startsWith("#")) {
         const resolvedPackageImport = resolvePackageImport(source, importer, input.packageRoot);
         if (resolvedPackageImport !== undefined) {
-          return { id: resolvedPackageImport };
+          if (!isFrameworkPackagePath(resolvedPackageImport)) return { id: resolvedPackageImport };
+          if (input.portable) {
+            if (source.startsWith(COMPILED_IMPORT_PREFIX)) {
+              return {
+                external: true,
+                id: `eve/internal/compiled/${source.slice(COMPILED_IMPORT_PREFIX.length)}`,
+              };
+            }
+            assertPortableFrameworkImport(source);
+          }
+          return {
+            external: true,
+            id: toExternalModuleId(
+              normalizeEsmImportSpecifier(resolvedPackageImport),
+              options.kind,
+            ),
+          };
         }
       }
 
@@ -82,35 +161,77 @@ export function createGenerationPackageBoundaryPlugin(input: {
         packageRoot: input.packageRoot,
         source,
       });
-      if (externalModule === undefined) {
-        return undefined;
+      if (externalModule !== undefined) {
+        const resolvedId =
+          resolveExistingExternalFilePath(externalModule.resolvedId) ?? externalModule.resolvedId;
+        const externalId =
+          input.resolveExternalPaths && !input.portable
+            ? toExternalModuleId(normalizeEsmImportSpecifier(resolvedId), options.kind)
+            : source;
+        return await resolveExternalWithCommonJsInterop(
+          externalId,
+          resolvedId,
+          options,
+          commonJsByFilePath,
+        );
       }
 
-      return {
-        external: true,
-        id: input.resolveExternalPaths
-          ? toExternalModuleId(normalizeEsmImportSpecifier(externalModule.resolvedId), options.kind)
-          : source,
-      };
+      if (input.hostBundle === undefined || !isHostBundleImportKind(options.kind)) return undefined;
+      const resolved = await this.resolve(source, importer, {
+        kind: options.kind,
+        skipSelf: true,
+      });
+      if (
+        resolved !== null &&
+        typeof resolved.id === "string" &&
+        !resolved.id.startsWith("\0") &&
+        isNodeModulesPath(resolved.id) &&
+        !isFrameworkPackagePath(resolved.id) &&
+        canHostBundleInstalledPackage(
+          resolved.id,
+          input.hostBundle.tracedDependencies,
+          dependencyClosures,
+        )
+      ) {
+        const packageRoot = installedPackageRoot(resolved.id);
+        if (packageRoot !== undefined) input.hostBundle.externalPackageRoots.add(packageRoot);
+        return {
+          external: true,
+          id: input.portable ? source : normalizeEsmImportSpecifier(resolved.id),
+        };
+      }
+
+      return undefined;
     },
+    load: commonJsExternalProxyLoadHook,
   };
 }
 
 export function createRuntimeLoaderPackageBoundaryPlugin(input: {
   readonly externalDependencies: readonly string[];
   readonly packageRoot: string;
+  readonly ownedPackageRoots?: readonly string[];
   readonly extensionSpecifiers?: ReadonlySet<string>;
-}): Record<string, unknown> {
+}): Plugin {
   const canonicalPackageRoot = toCanonicalPath(input.packageRoot);
+  const canonicalOwnedPackageRoots = [
+    ...new Set([canonicalPackageRoot, ...(input.ownedPackageRoots ?? []).map(toCanonicalPath)]),
+  ];
+  const commonJsByFilePath = new Map<string, boolean>();
+  const packageTypeByDirectory = new Map<string, boolean>();
 
   return {
     name: "eve-runtime-loader-package-boundary",
-    async resolveId(
-      this: RolldownResolveContext,
-      source: string,
-      importer: string | undefined,
-      options: { kind: string },
-    ) {
+    buildStart() {
+      commonJsByFilePath.clear();
+      packageTypeByDirectory.clear();
+    },
+    async resolveId(source, importer, options) {
+      const proxyEdge = resolveCommonJsExternalProxyEdge(source, importer);
+      if (proxyEdge !== undefined) {
+        return proxyEdge;
+      }
+
       if (!isPackageImport(source)) {
         return undefined;
       }
@@ -123,12 +244,6 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
         };
       }
 
-      // The published package maps #imports to dist, while the eve-source
-      // condition used by the app build maps them to TypeScript source.
-      // Resolve through Node's default package-import conditions here so a
-      // packed eve installation does not leak #shared/* into the bundle.
-      // eve's own compiled modules load by path: inlining them re-bundles most
-      // of the framework for every eve-owned module this loader evaluates.
       if (source.startsWith("#")) {
         const resolvedPackageImport = resolvePackageImport(source, importer, input.packageRoot);
         if (resolvedPackageImport !== undefined) {
@@ -154,37 +269,30 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
       if (externalModule !== undefined) {
         const resolvedId =
           resolveExistingExternalFilePath(externalModule.resolvedId) ?? externalModule.resolvedId;
-
-        return {
-          external: true,
-          id: toExternalModuleId(normalizeEsmImportSpecifier(resolvedId), options.kind),
-        };
+        const externalId = toExternalModuleId(
+          normalizeEsmImportSpecifier(resolvedId),
+          options.kind,
+        );
+        return await resolveExternalWithCommonJsInterop(
+          externalId,
+          resolvedId,
+          options,
+          commonJsByFilePath,
+        );
       }
 
-      const importerPath =
-        importer === undefined || importer.startsWith("\0") ? undefined : resolve(importer);
+      if (importer === undefined || importer.startsWith("\0")) {
+        return undefined;
+      }
 
-      // Keep package imports authored directly by the app external by
-      // default, but let symlinked/file workspace packages compile as
-      // source. Those packages often export `.ts` files and rely on the
-      // bundler's extension resolution for their own relative imports.
-      if (
-        importerPath !== undefined &&
-        isPathInsideOrEqual(toCanonicalPath(importerPath), canonicalPackageRoot)
-      ) {
-        const resolved = await this.resolve(source, importer, {
-          kind: options.kind,
-          skipSelf: true,
-        });
+      const importerPath = resolve(importer);
+      const resolved = await this.resolve(source, importer, {
+        kind: options.kind,
+        skipSelf: true,
+      });
 
+      if (isOwnedByPackageRoot(toCanonicalPath(importerPath), canonicalPackageRoot)) {
         if (resolved === null || typeof resolved.id !== "string") {
-          // Failing here (instead of emitting the bare specifier as an
-          // external) is load-bearing: importing a bundle whose package is
-          // missing poisons Node's process-wide package-config cache with a
-          // negative entry, and once the package is installed the same
-          // long-running process keeps failing resolution until restart.
-          // The bundler's resolver is fresh on every rebuild, so failing at
-          // bundle time keeps the dev server able to recover after install.
           throw new Error(
             `Cannot resolve package "${source}" imported from "${importerPath}". ` +
               `Install it with your package manager (e.g. \`pnpm install\`); ` +
@@ -192,37 +300,55 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
           );
         }
 
-        if (isNodeModulesPath(resolved.id)) {
-          return {
-            external: true,
-            id: source,
-          };
-        }
+        return isNodeModulesPath(resolved.id)
+          ? await resolveExternalWithCommonJsInterop(
+              source,
+              resolved.id,
+              options,
+              commonJsByFilePath,
+            )
+          : undefined;
+      }
+
+      if (
+        resolved === null ||
+        resolved.external ||
+        typeof resolved.id !== "string" ||
+        resolved.id.startsWith("\0")
+      ) {
+        return undefined;
+      }
+
+      const canonicalResolvedId = toExistingCanonicalPath(resolved.id);
+      if (
+        isNodeModulesPath(canonicalResolvedId) &&
+        !isFrameworkPackagePath(canonicalResolvedId) &&
+        !canonicalOwnedPackageRoots.some((root) =>
+          isOwnedByPackageRoot(canonicalResolvedId, root),
+        ) &&
+        isInstalledEsmModule(canonicalResolvedId, packageTypeByDirectory)
+      ) {
+        return {
+          external: true,
+          id: toExternalModuleId(normalizeEsmImportSpecifier(canonicalResolvedId), options.kind),
+        };
       }
 
       return undefined;
     },
+    load: commonJsExternalProxyLoadHook,
   };
 }
 
-/**
- * Keeps package imports external in an extension distribution while enforcing
- * that every runtime package is declared by the extension.
- */
 export function createDistributionPackageBoundaryPlugin(input: {
   readonly runtimeDependencies: readonly string[];
   readonly packageRoot: string;
-}): Record<string, unknown> {
+}): Plugin {
   const declaredDependencies = new Set(input.runtimeDependencies);
 
   return {
     name: "eve-extension-distribution-package-boundary",
-    async resolveId(
-      this: RolldownResolveContext,
-      source: string,
-      importer: string | undefined,
-      options: { kind: string },
-    ) {
+    async resolveId(source, importer, options) {
       if (!isPackageImport(source)) {
         return undefined;
       }
@@ -282,11 +408,11 @@ export function createDistributionPackageBoundaryPlugin(input: {
 }
 
 async function resolveConfiguredExternalModule(
-  this: RolldownResolveContext,
+  this: PluginContext,
   input: {
     readonly externalDependencies: readonly string[];
     readonly importer: string | undefined;
-    readonly kind: string;
+    readonly kind: ImportKind;
     readonly packageRoot: string;
     readonly source: string;
   },
@@ -316,13 +442,9 @@ async function resolveConfiguredExternalModule(
 export function normalizeExternalDependencies(
   externalDependencies: readonly string[] = [],
 ): string[] {
-  // This is intentionally explicit-only. Nitro owns hosted dependency
-  // classification; applying its trace set to authored generation bundles
-  // would turn bundleable packages into a second dev-only packaging graph.
   return [...new Set(externalDependencies)].sort();
 }
 
-/** Returns the configured external that `source` imports (the entry itself or one of its subpaths). */
 export function resolveConfiguredExternalDependency(
   source: string,
   externalDependencies: readonly string[],
@@ -332,35 +454,127 @@ export function resolveConfiguredExternalDependency(
   );
 }
 
-/** Returns the package part of a bare specifier: `@acme/db/x` → `@acme/db`, `pg/native` → `pg`. */
 export function packageImportName(source: string): string {
   return source.startsWith("@") ? source.split("/", 2).join("/") : source.split("/", 1)[0]!;
 }
 
-function nearestPackageName(filePath: string): string | undefined {
-  const packageRoot = nearestPackageRoot(filePath);
-  if (packageRoot === undefined) return undefined;
-
+function readPackageJson(packageRoot: string): { name?: unknown; type?: unknown } | undefined {
   try {
-    const manifest = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as {
+    return JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as {
       name?: unknown;
+      type?: unknown;
     };
-    return typeof manifest.name === "string" && manifest.name.length > 0
-      ? manifest.name
-      : undefined;
   } catch {
     return undefined;
   }
 }
 
+function nearestPackageName(filePath: string): string | undefined {
+  const packageRoot = nearestPackageRoot(filePath);
+  const name = packageRoot === undefined ? undefined : readPackageJson(packageRoot)?.name;
+  return typeof name === "string" && name.length > 0 ? name : undefined;
+}
+
+function isHostBundleImportKind(kind: ImportKind): boolean {
+  return kind === "import-statement" || kind === "dynamic-import";
+}
+
+function canHostBundleInstalledPackage(
+  resolvedId: string,
+  tracedDependencies: readonly string[],
+  dependencyClosures: Map<string, readonly InstalledPackage[]>,
+): boolean {
+  const packageRoot = installedPackageRoot(resolvedId);
+  if (packageRoot === undefined) return false;
+  if (tracedDependencies.length === 0) return true;
+  let closure = dependencyClosures.get(packageRoot);
+  if (closure === undefined) {
+    closure = installedDependencyClosure([packageRoot], { includeOptional: false });
+    dependencyClosures.set(packageRoot, closure);
+  }
+  return closure.every(
+    (installed) =>
+      installed.name === undefined ||
+      !matchesHostTracedDependency(installed.name, tracedDependencies),
+  );
+}
+
 function nearestPackageRoot(filePath: string): string | undefined {
+  if (!isAbsolute(filePath)) return undefined;
   let directory = dirname(toCanonicalPath(filePath));
-  while (true) {
+  while (basename(directory) !== "node_modules") {
     if (existsSync(join(directory, "package.json"))) return directory;
     const parent = dirname(directory);
     if (parent === directory) return undefined;
     directory = parent;
   }
+  return undefined;
+}
+
+async function resolveExternalWithCommonJsInterop(
+  externalId: string,
+  resolvedFilePath: string,
+  options: { readonly kind: ImportKind },
+  commonJsByFilePath: Map<string, boolean>,
+): Promise<{ readonly external: true; readonly id: string } | { readonly id: string }> {
+  if (
+    options.kind === "import-statement" &&
+    (await isCommonJsModuleFile(resolvedFilePath, commonJsByFilePath))
+  ) {
+    return {
+      id: `${VIRTUAL_CJS_EXTERNAL_PREFIX}${externalId}${VIRTUAL_CJS_EXTERNAL_SUFFIX}`,
+    };
+  }
+  return { external: true, id: externalId };
+}
+
+async function isCommonJsModuleFile(
+  filePath: string,
+  cache: Map<string, boolean>,
+): Promise<boolean> {
+  const cleanPath = stripPathQuery(filePath);
+  const cached = cache.get(cleanPath);
+  if (cached !== undefined) return cached;
+  const result = await detectCommonJsModuleFile(cleanPath);
+  cache.set(cleanPath, result);
+  return result;
+}
+
+async function detectCommonJsModuleFile(cleanPath: string): Promise<boolean> {
+  const extension = extname(cleanPath).toLowerCase();
+  if (extension === ".cjs" || extension === ".cts") return true;
+  if (
+    extension === ".mjs" ||
+    extension === ".mts" ||
+    extension === ".json" ||
+    extension === ".wasm" ||
+    extension === ".node"
+  ) {
+    return false;
+  }
+
+  const packageType = nearestPackageType(cleanPath);
+  if (packageType === "module") return false;
+  if (packageType === "commonjs") return true;
+
+  let source: string;
+  try {
+    source = readFileSync(cleanPath, "utf8");
+  } catch {
+    return false;
+  }
+  return !(await hasEsmModuleSyntaxWithRolldown(cleanPath, source));
+}
+
+function nearestPackageType(filePath: string): "commonjs" | "module" | undefined {
+  const packageRoot = nearestPackageRoot(filePath);
+  if (packageRoot === undefined) return undefined;
+  const type = readPackageJson(packageRoot)?.type;
+  return type === "module" || type === "commonjs" ? type : undefined;
+}
+
+function stripPathQuery(filePath: string): string {
+  return existsSync(filePath) ? filePath : (filePath.split(/[?#]/u, 1)[0] ?? filePath);
 }
 
 function resolvePackageImport(
@@ -389,10 +603,29 @@ function isFrameworkPackagePath(path: string): boolean {
   return nearestPackageRoot(path) === canonicalFrameworkPackageRoot;
 }
 
-/**
- * ESM imports need `file:` URLs for Windows absolute paths, but CommonJS
- * `require()` rejects URLs, so a `require()` of an external keeps its path.
- */
+function isOwnedByPackageRoot(canonicalPath: string, canonicalPackageRoot: string): boolean {
+  return (
+    isAbsolute(canonicalPath) &&
+    isPathInsideOrEqual(canonicalPath, canonicalPackageRoot) &&
+    !isNodeModulesPath(`/${relative(canonicalPackageRoot, canonicalPath)}`)
+  );
+}
+
+function isInstalledEsmModule(
+  filePath: string,
+  packageTypeByDirectory: Map<string, boolean>,
+): boolean {
+  if (filePath.endsWith(".mjs")) return true;
+  if (!filePath.endsWith(".js")) return false;
+  const packageScope = nearestPackageRoot(filePath);
+  if (packageScope === undefined) return false;
+  const cached = packageTypeByDirectory.get(packageScope);
+  if (cached !== undefined) return cached;
+  const isModule = readPackageJson(packageScope)?.type === "module";
+  packageTypeByDirectory.set(packageScope, isModule);
+  return isModule;
+}
+
 function toExternalModuleId(id: string, kind: string): string {
   return kind === "require-call" && id.startsWith("file:") ? fileURLToPath(id) : id;
 }
@@ -436,17 +669,11 @@ const SELF_MODIFICATION_MOUNT_SPECIFIERS = new Set([
 ]);
 
 function isFrameworkRuntimeImport(source: string, importer: string | undefined): boolean {
-  // Packaged extension mounts are authored code: each mount and its child must share a scoped handle.
   if (SELF_MODIFICATION_MOUNT_SPECIFIERS.has(source)) return false;
   if (source === "eve" || source.startsWith("eve/")) {
     return true;
   }
 
-  // Workflow runtime imports in authored source must bind to the
-  // process-shared workflow runtime. Third-party packages inlined into a
-  // bundle keep their own copies instead: eve vendors `@workflow/*`, so a
-  // bare transitive import (e.g. `@ai-sdk/provider-utils` → `@workflow/serde`)
-  // is not resolvable from a materialized generation.
   if (source === "workflow" || source.startsWith("workflow/") || source.startsWith("@workflow/")) {
     return importer === undefined || !isNodeModulesPath(importer);
   }
@@ -454,12 +681,14 @@ function isFrameworkRuntimeImport(source: string, importer: string | undefined):
   return false;
 }
 
-/**
- * `eve` and `eve/*` stay bare: the application installs eve, so Node resolves
- * them to the one installed copy. The public `workflow` surface is not a
- * dependency of the application; eve vendors it, so those specifiers bind to
- * eve's own modules by path and share the process-wide Workflow runtime.
- */
+const COMPILED_IMPORT_PREFIX = "#compiled/";
+
+function assertPortableFrameworkImport(source: string): never {
+  throw new Error(
+    `Cannot compile a portable bundle: authored code imports the eve-internal specifier "${source}", which has no public package export.`,
+  );
+}
+
 function resolveFrameworkRuntimeImport(source: string): string {
   if (source === "eve" || source.startsWith("eve/")) {
     return source;
@@ -467,12 +696,6 @@ function resolveFrameworkRuntimeImport(source: string): string {
   return normalizeEsmImportSpecifier(resolveWorkflowModulePath(source));
 }
 
-/**
- * Immediate loader bundles live in a cache below the authored package root.
- * Resolve eve self-references before moving eve-owned authored modules below a
- * nested node_modules boundary, where Node can no longer see the owning package
- * scope. Generation bundles remain portable and keep these imports bare.
- */
 function resolveRuntimeLoaderFrameworkImport(source: string): string {
   if (source === "eve" || source.startsWith("eve/")) {
     return normalizeEsmImportSpecifier(resolvePackageDependencyPath(source));
@@ -484,6 +707,10 @@ export function isNodeModulesPath(path: string): boolean {
   return path.replaceAll("\\", "/").includes("/node_modules/");
 }
 
+export function isAuthoredSourcePath(path: string): boolean {
+  return isAbsolute(path) && !isNodeModulesPath(path);
+}
+
 export function resolveAuthoredPackageRoot(modulePath: string): string {
   const packageRoot = findAuthoredPackageRoot(dirname(modulePath));
   if (packageRoot === undefined) {
@@ -492,7 +719,6 @@ export function resolveAuthoredPackageRoot(modulePath: string): string {
   return packageRoot;
 }
 
-/** Returns the nearest directory at or above `directory` that has a `package.json`. */
 export function findAuthoredPackageRoot(directory: string): string | undefined {
   let currentDirectory = directory;
 
@@ -511,19 +737,14 @@ export function findAuthoredPackageRoot(directory: string): string | undefined {
   }
 }
 
+function toExistingCanonicalPath(filePath: string): string {
+  return isAbsolute(filePath) ? toCanonicalPath(filePath) : filePath;
+}
+
 function toCanonicalPath(path: string): string {
   try {
-    return realpathSync(path);
+    return realpathSync.native(path);
   } catch {
     return resolve(path);
   }
-}
-
-function isPathInsideOrEqual(path: string, directory: string): boolean {
-  const resolvedPath = resolve(path);
-  const resolvedDirectory = resolve(directory);
-
-  return (
-    resolvedPath === resolvedDirectory || resolvedPath.startsWith(`${resolvedDirectory}${sep}`)
-  );
 }

@@ -1,6 +1,3 @@
-// The schemas for every fact and progress type, for tests and development. Readers never load
-// this module: they rely on the catalog and tolerate what they don't know.
-
 import { z } from "#compiled/zod/index.js";
 
 import type { FactType, ProgressType } from "./catalog.js";
@@ -8,6 +5,7 @@ import { callProgressSchemas, callSchemas } from "./families/call.js";
 import { childSchemas } from "./families/child.js";
 import { contentProgressSchemas, contentSchemas } from "./families/content.js";
 import { contextSchemas } from "./families/context.js";
+import { dataSchemas } from "./families/data.js";
 import { deliverySchemas } from "./families/delivery.js";
 import { interactionSchemas } from "./families/interaction.js";
 import { modelSchemas } from "./families/model.js";
@@ -29,6 +27,7 @@ export const FACT_SCHEMAS = {
   ...responseSchemas,
   ...childSchemas,
   ...contextSchemas,
+  ...dataSchemas,
   ...usageSchemas,
 } satisfies { readonly [TType in FactType]: z.ZodType };
 
@@ -37,10 +36,6 @@ export const PROGRESS_SCHEMAS = {
   ...callProgressSchemas,
 } satisfies { readonly [TType in ProgressType]: z.ZodType };
 
-/**
- * Checks one fact or progress record of a known type against its schema, and returns what's
- * wrong, or `undefined`. Records of unknown types pass: readers ignore them.
- */
 export function schemaViolation(record: unknown, kind: "fact" | "progress"): string | undefined {
   const type =
     record !== null && typeof record === "object"

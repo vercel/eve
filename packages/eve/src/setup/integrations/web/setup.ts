@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import { select } from "#setup/ask.js";
+import semver from "#compiled/semver/index.js";
 import type { RegistrySetupCompletion } from "#setup/registry-setup-protocol.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
 import type { PackageManagerKind } from "#setup/package-manager.js";
@@ -8,15 +8,13 @@ import { WEB_APP_TANSTACK_TEMPLATE_FILES } from "#setup/scaffold/create/web-temp
 import { installScaffoldDependencies } from "../shared/scaffold.js";
 import { prepareWebAuthScaffold } from "./auth-scaffold.js";
 import { WEB_AUTHENTICATION_QUESTION } from "./auth-options.js";
-import {
-  detectWebChatFramework,
-  WEB_CHAT_FRAMEWORK_LABELS,
-  type WebChatFramework,
-} from "./framework.js";
+import { detectWebChatFramework, type WebChatFramework } from "./framework.js";
+import { FRAMEWORK_HOSTED_CONFIGS, nextConfigVariants } from "./hosted-config.js";
 import {
   defaultWebChatHostingDeps,
   peerServiceVercelConfig,
   prepareWebChatHosting,
+  readFileOwnership,
   resolveWebChatProject,
   runScriptCommand,
   type WebChatHostingDeps,
@@ -28,65 +26,48 @@ import {
   type SetupPrepareContext,
 } from "../types.js";
 
-const NEXT_HOSTED_CONFIG = `import type { NextConfig } from "next";
-import { withEve } from "eve/next";
-import { fileURLToPath } from "node:url";
+const NEXT_GLOBAL_VIRTUAL_STORE_MIN_VERSION = "16.5.0";
+const NEXT_GLOBAL_VIRTUAL_STORE_RANGE = `>=${NEXT_GLOBAL_VIRTUAL_STORE_MIN_VERSION}`;
 
-const nextConfig: NextConfig = {};
-const eveRoot = fileURLToPath(new URL("../..", import.meta.url));
+const PEER_SERVICE_NEXT_CONFIGS = nextConfigVariants(
+  (body) => `import type { NextConfig } from "next";
 
-export default withEve(nextConfig, { eveRoot });
-`;
-const PEER_SERVICE_NEXT_CONFIG = `import type { NextConfig } from "next";
-
-const nextConfig: NextConfig = {};
+const nextConfig: NextConfig = ${body};
 
 export default nextConfig;
-`;
-const REGISTRY_NEXT_CONFIG = `import type { NextConfig } from "next";
+`,
+);
+const REGISTRY_NEXT_CONFIGS = nextConfigVariants(
+  (body) => `import type { NextConfig } from "next";
 import { withEve } from "eve/next";
 
-const nextConfig: NextConfig = {};
+const nextConfig: NextConfig = ${body};
 
 export default withEve(nextConfig);
-`;
+`,
+);
 const NEXT_PEER_SERVICE_VERCEL_CONFIG = peerServiceVercelConfig(
   "nextjs",
   "node ../../node_modules/next/dist/bin/next build",
 );
-const LEGACY_NEXT_PEER_SERVICE_VERCEL_CONFIG = NEXT_PEER_SERVICE_VERCEL_CONFIG.replace(
-  /    web: \{[^}]+\},/,
-  '    web: { framework: "nextjs", root: "apps/web" },',
-);
+const LEGACY_NEXT_PEER_SERVICE_VERCEL_CONFIG = `import { withEve } from "eve/vercel";
 
-const TANSTACK_REGISTRY_VITE_CONFIG = WEB_APP_TANSTACK_TEMPLATE_FILES["vite.config.ts"];
-const TANSTACK_HOSTED_VITE_CONFIG = `import { tanstackStart } from "@tanstack/react-start/plugin/vite";
-import tailwindcss from "@tailwindcss/vite";
-import viteReact from "@vitejs/plugin-react";
-import { eveTanStack } from "eve/tanstack";
-import { nitro } from "nitro/vite";
-import { fileURLToPath } from "node:url";
-import { defineConfig } from "vite";
-
-const eveRoot = fileURLToPath(new URL("../..", import.meta.url));
-
-export default defineConfig({
-  resolve: { tsconfigPaths: true },
-  plugins: [
-    eveTanStack({ eveRoot }),
-    tailwindcss(),
-    tanstackStart({ srcDirectory: "app" }),
-    viteReact(),
-    nitro(),
+export default await withEve({
+  services: {
+    web: { framework: "nextjs", root: "apps/web" },
+  },
+  routes: [
+    { src: "^(.*)$", destination: { type: "service", service: "web" } },
   ],
 });
 `;
+
+const TANSTACK_REGISTRY_VITE_CONFIG = WEB_APP_TANSTACK_TEMPLATE_FILES["vite.config.ts"];
 const TANSTACK_PEER_SERVICE_VERCEL_CONFIG = peerServiceVercelConfig(
   "tanstack-start",
   "node ../../node_modules/vite/bin/vite.js build",
 );
 
-/** Every `vercel.ts` the installer has written, so switching frameworks may replace it. */
 const INSTALLER_VERCEL_CONFIGS = [
   NEXT_PEER_SERVICE_VERCEL_CONFIG,
   LEGACY_NEXT_PEER_SERVICE_VERCEL_CONFIG,
@@ -114,28 +95,13 @@ interface WebSetupPlan {
   rootWebChat?: boolean;
 }
 
-function hostingQuestion(framework: WebChatFramework) {
-  const label = WEB_CHAT_FRAMEWORK_LABELS[framework];
-  return select<WebChatFramework | "vercel">({
-    key: "web-hosting",
-    message: "How should Web Chat and your agents be deployed?",
-    options: [
-      {
-        id: "vercel",
-        label: "Vercel services",
-        hint: "(Recommended) Web Chat and agents deploy as separate services.",
-        value: "vercel",
-      },
-      {
-        id: framework,
-        label,
-        hint: `One ${label} app serves Web Chat and routes agent requests.`,
-        value: framework,
-      },
-    ],
-    recommended: "vercel",
-    required: true,
-  });
+async function hostsAgentInApp(
+  framework: WebChatFramework,
+  webRoot: string,
+  deps: WebSetupDeps,
+): Promise<boolean> {
+  const { file, sources } = FRAMEWORK_HOSTED_CONFIGS[framework];
+  return (await readFileOwnership(join(webRoot, file), sources, deps)) === "installer";
 }
 
 export async function prepareWebSetup(
@@ -143,21 +109,17 @@ export async function prepareWebSetup(
   deps: WebSetupDeps = defaultWebSetupDeps,
 ): Promise<WebSetupPlan> {
   const project = await resolveWebChatProject(context.appRoot, deps);
-  // `eve add channel/web` installed the framework's files, so they decide it.
-  const framework =
-    (await detectWebChatFramework(join(project.environmentRoot, "apps", "web"), deps.pathExists)) ??
-    "next";
+  const webAppRoot = join(project.environmentRoot, "apps", "web");
+  const framework = (await detectWebChatFramework(webAppRoot, deps.pathExists)) ?? "next";
   const rootWebChat =
     framework === "next" &&
     (await deps.pathExists(join(project.environmentRoot, "app", "eve-agent.ts"))) &&
-    !(await deps.pathExists(join(project.environmentRoot, "apps", "web", "app", "eve-agent.ts")));
-  // `eveTanStack()` mounts one agent, so a TanStack workspace member deploys as a peer service.
-  const hosting = rootWebChat
-    ? "next"
-    : framework === "tanstack" && project.agentName !== undefined
-      ? "vercel"
-      : await context.asker.ask(hostingQuestion(framework));
-  // Sign in with Vercel ships as Next.js files.
+    !(await deps.pathExists(join(webAppRoot, "app", "eve-agent.ts")));
+  const canHostInApp = framework === "next" || project.agentName === undefined;
+  const hosting =
+    rootWebChat || (canHostInApp && (await hostsAgentInApp(framework, webAppRoot, deps)))
+      ? framework
+      : "vercel";
   const authentication =
     framework === "next" ? await context.asker.ask(WEB_AUTHENTICATION_QUESTION) : "custom";
   const authProject =
@@ -174,20 +136,78 @@ export async function prepareWebSetup(
   return plan;
 }
 
-function hostConfig(plan: WebSetupPlan, webRoot: string) {
+async function supportsGlobalVirtualStoreNextVersion(
+  roots: readonly string[],
+  deps: WebSetupDeps,
+): Promise<boolean | undefined> {
+  const readJson = async (path: string) => {
+    if (!(await deps.pathExists(path))) return undefined;
+    try {
+      return JSON.parse(await deps.readTextFile(path)) as {
+        version?: unknown;
+        dependencies?: Record<string, unknown>;
+        devDependencies?: Record<string, unknown>;
+      };
+    } catch {
+      return undefined;
+    }
+  };
+  for (const root of roots) {
+    const installed = await readJson(join(root, "node_modules", "next", "package.json"));
+    if (typeof installed?.version === "string") {
+      const parsed = semver.valid(installed.version);
+      if (parsed !== null) return semver.gte(parsed, NEXT_GLOBAL_VIRTUAL_STORE_MIN_VERSION);
+    }
+  }
+  for (const root of roots) {
+    const manifest = await readJson(join(root, "package.json"));
+    const raw = manifest?.dependencies?.next ?? manifest?.devDependencies?.next;
+    if (typeof raw !== "string" || raw.trim().length === 0) continue;
+    const range = semver.validRange(raw);
+    if (range !== null) {
+      return semver.subset(range, NEXT_GLOBAL_VIRTUAL_STORE_RANGE, { includePrerelease: true });
+    }
+  }
+  return undefined;
+}
+
+async function hostConfig(
+  plan: WebSetupPlan,
+  webRoot: string,
+  environmentRoot: string,
+  deps: WebSetupDeps,
+) {
   const vercelServices = plan.hosting === "vercel";
   if (plan.framework === "tanstack") {
+    const { file, sources } = FRAMEWORK_HOSTED_CONFIGS.tanstack;
     return {
-      path: join(webRoot, "vite.config.ts"),
-      source: vercelServices ? TANSTACK_REGISTRY_VITE_CONFIG : TANSTACK_HOSTED_VITE_CONFIG,
-      owned: [TANSTACK_REGISTRY_VITE_CONFIG, TANSTACK_HOSTED_VITE_CONFIG],
+      path: join(webRoot, file),
+      source: vercelServices ? TANSTACK_REGISTRY_VITE_CONFIG : sources[0],
+      owned: [TANSTACK_REGISTRY_VITE_CONFIG, ...sources],
     };
   }
-  const hostedNextConfig = plan.rootWebChat ? REGISTRY_NEXT_CONFIG : NEXT_HOSTED_CONFIG;
+  const { file, sources: hostedNextConfigs } = FRAMEWORK_HOSTED_CONFIGS.next;
+  const path = join(webRoot, file);
+  const targetConfigs = vercelServices
+    ? PEER_SERVICE_NEXT_CONFIGS
+    : plan.rootWebChat
+      ? REGISTRY_NEXT_CONFIGS
+      : hostedNextConfigs;
+  const legacyConfigs = [
+    REGISTRY_NEXT_CONFIGS[1],
+    hostedNextConfigs[1],
+    PEER_SERVICE_NEXT_CONFIGS[1],
+  ];
+  const roots = webRoot === environmentRoot ? [webRoot] : [webRoot, environmentRoot];
+  const supported = await supportsGlobalVirtualStoreNextVersion(roots, deps);
+  const useLegacy =
+    supported !== undefined
+      ? !supported
+      : (await readFileOwnership(path, legacyConfigs, deps)) === "installer";
   return {
-    path: join(webRoot, "next.config.ts"),
-    source: vercelServices ? PEER_SERVICE_NEXT_CONFIG : hostedNextConfig,
-    owned: [REGISTRY_NEXT_CONFIG, NEXT_HOSTED_CONFIG, PEER_SERVICE_NEXT_CONFIG],
+    path,
+    source: targetConfigs[useLegacy ? 1 : 0],
+    owned: [...REGISTRY_NEXT_CONFIGS, ...hostedNextConfigs, ...PEER_SERVICE_NEXT_CONFIGS],
   };
 }
 
@@ -220,7 +240,7 @@ export async function applyWebSetup(
       webRoot,
       force: context.force,
       writeChannel: writeAuth === undefined,
-      hostConfig: hostConfig(plan, webRoot),
+      hostConfig: await hostConfig(plan, webRoot, project.environmentRoot, deps),
       vercelServices,
       vercelConfigs: [
         vercelConfig,

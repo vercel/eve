@@ -1,18 +1,16 @@
+// @linux-only: idle window across compaction handoff
 import { afterEach, expect, it, vi } from "vitest";
 import { hydrateStepReturnValue, hydrateWorkflowArguments } from "@workflow/core/serialization";
-import { workflowEntry } from "#execution/session/entry.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
-import { createWorkflowRuntime, waitForCommandHookOwner } from "#execution/workflow-runtime.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext, handoffFollowUp } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
-import { captureConsoleOutput, workflowSdkNotice } from "#internal/testing/log-records.js";
-import { waitForParkedTurnStep } from "#internal/testing/session-test-helpers.js";
-import { startSessionOwner } from "#internal/testing/workflow-test-helpers.js";
-import { getWorld } from "#internal/workflow/runtime.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext, handoffFollowUp } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { captureConsoleOutput, workflowSdkNotice } from "#testing/log-records.js";
+import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
+import { startSessionOwner, waitForHookOwner } from "#testing/workflow-test-helpers.js";
+import { getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -27,7 +25,6 @@ it("restarts the idle window across a compaction handoff", async () => {
     vi.spyOn(world.events, "create").mockImplementation(async (...args) => {
       if (delayFirstStart && args[1].eventType === "run_started") {
         delayFirstStart = false;
-        // Separate the optimistic start time from the persisted replay timestamp.
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
       return createEvent(...args);
@@ -58,9 +55,9 @@ it("restarts the idle window across a compaction handoff", async () => {
       });
       await stream.nextUntil((event) => event.type === "context.settled");
       const inboxToken = sessionInboxHookToken(sessionCommandHookToken(anchor.runId));
-      let successor: Awaited<ReturnType<typeof waitForCommandHookOwner>> | undefined;
+      let successor: Awaited<ReturnType<typeof waitForHookOwner>> | undefined;
       await vi.waitFor(async () => {
-        successor = await waitForCommandHookOwner(inboxToken);
+        successor = await waitForHookOwner(inboxToken);
         expect(successor.runId).not.toBe(anchor.runId);
       });
       expect((await readSessionTimer(successor!.runId)).deadline.getTime()).toBeGreaterThan(

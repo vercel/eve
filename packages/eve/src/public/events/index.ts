@@ -1,11 +1,3 @@
-/**
- * The session event contract: the catalog of facts and progress records a session stream
- * carries, the shared fold that turns them into tables, and the selectors and guards that hooks,
- * channels, and clients read them with. No runtime dependencies.
- *
- * @packageDocumentation
- */
-
 export {
   type Family,
   type FactRole,
@@ -37,9 +29,16 @@ export {
   type ValueReference,
   type JsonValue,
   type UserPart,
+  type StoredLine,
+  type CommitLine,
+  type ProgressLine,
 } from "#protocol/session-events/envelope.js";
 
 export { isTerminal, isCompleted } from "#protocol/session-events/guards.js";
+
+export { createStreamChecker } from "#protocol/stream-checker.js";
+
+export type { StreamChecker, Violation, ViolationRule } from "#protocol/session-events/checker.js";
 
 export {
   type Fact,
@@ -101,7 +100,11 @@ export type {
   DeliverySource,
   DeliveryAdmittedData,
   DeliveryConsumedData,
+  ImportedFilePart,
   ImportedMessage,
+  ImportedPart,
+  ImportedTextPart,
+  ImportedToolPart,
   DeliveryOutcome,
   DeliverySettledData,
   DeliveryAdmitted,
@@ -187,6 +190,13 @@ export type {
 } from "#protocol/session-events/families/turn.js";
 
 export type {
+  EmitDataOptions,
+  DataEmittedData,
+  DataEmitted,
+  DataFact,
+} from "#protocol/session-events/families/data.js";
+
+export type {
   UsageOwner,
   UsageRecordedData,
   UsageRecorded,
@@ -205,12 +215,14 @@ export {
   call,
   calls,
   callLabel,
+  showsActivity,
   callState,
   callOutputSource,
   callPreview,
   interaction,
   interactions,
   openInteractions,
+  nextPrompt,
   delivery,
   deliveries,
   queue,
@@ -222,6 +234,8 @@ export {
   reply,
   children,
   contentPreviews,
+  data,
+  latestData,
   usage,
   failure,
   idle,
@@ -246,9 +260,12 @@ export {
   type SessionUsage,
   type CallPreviewObservation,
   type ContentPreviewObservation,
+  type AppDataMap,
+  type DataFilter,
+  type DataObservation,
 } from "#protocol/session-projection/public-view.js";
 
-export { signInEnding, type Interaction } from "#protocol/session-projection/reader.js";
+export { signInEnding, type Interaction } from "#protocol/session-projection/ui-selectors.js";
 
 export { APPROVE_OPTION_ID, DENY_OPTION_ID } from "#protocol/interaction-options.js";
 

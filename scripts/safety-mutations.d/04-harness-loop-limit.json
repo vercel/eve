@@ -1,0 +1,9 @@
+{
+  "id": "04-harness-loop-limit",
+  "invariant": "A harness next stage cannot keep one turn looping past the fixed step limit; the turn fails with HARNESS_LOOP_LIMIT.",
+  "file": "packages/eve/src/execution/core/harness-next.ts",
+  "find": "if (countsAsHarnessStep && nextSteps > MAX_HARNESS_NEXT_STEPS) {",
+  "replace": "if (false) {",
+  "test": "src/execution/core/harness-next.test.ts",
+  "filter": "caps harness-originated \\{ model: \\{ message \\} \\} continuations at 25 steps"
+}

@@ -3,13 +3,13 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 
 describe("package identity", () => {
   afterEach(() => {
     vi.doUnmock("node:fs");
     vi.doUnmock("node:module");
-    vi.doUnmock("#internal/application/stamped-package-version.js");
+    vi.doUnmock("#shared/stamped-package-version.js");
   });
 
   it("resolves package identity from the installed package metadata", () => {
@@ -36,7 +36,7 @@ describe("package identity", () => {
         resolve: resolvePackageJson,
       }),
     }));
-    vi.doMock("#internal/application/stamped-package-version.js", () => ({
+    vi.doMock("#shared/stamped-package-version.js", () => ({
       readStampedPackageVersion: () => "1.2.3",
     }));
 
@@ -70,7 +70,7 @@ describe("package identity", () => {
         resolve: () => workspacePackageJsonPath,
       }),
     }));
-    vi.doMock("#internal/application/stamped-package-version.js", () => ({
+    vi.doMock("#shared/stamped-package-version.js", () => ({
       readStampedPackageVersion: () => undefined,
     }));
 
@@ -101,7 +101,7 @@ describe("package identity", () => {
       readFileSync: readPackageJson,
       realpathSync,
     }));
-    vi.doMock("#internal/application/stamped-package-version.js", () => ({
+    vi.doMock("#shared/stamped-package-version.js", () => ({
       readStampedPackageVersion: () => "1.2.3",
     }));
 

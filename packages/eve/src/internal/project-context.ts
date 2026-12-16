@@ -5,6 +5,16 @@ import { createDiskProjectSource, type ProjectSource } from "#discover/project-s
 import { assertValidPublicAgentName } from "#internal/agent-name.js";
 import { findEveProjectRoot } from "#internal/eve-project-root.js";
 
+export class MissingAgentFilesError extends Error {
+  readonly projectRoot: string;
+
+  constructor(projectRoot: string) {
+    super(`Invalid eve project at ${projectRoot}: found no agent files.`);
+    this.name = "MissingAgentFilesError";
+    this.projectRoot = projectRoot;
+  }
+}
+
 export interface AgentWorkspaceMember {
   readonly appRoot: string;
   readonly name: string;
@@ -66,7 +76,6 @@ async function resolveWorkspace(root: string, source: ProjectSource): Promise<Ag
   return { members, root };
 }
 
-/** Try to resolve the owning eve package and classify the input path within it. */
 export async function findEveProjectContext(
   startPath: string,
   options: { readonly source?: ProjectSource } = {},
@@ -115,10 +124,9 @@ export async function findEveProjectContext(
       kind: "workspace",
     };
   }
-  throw new Error(`Invalid eve project at ${projectRoot}: found no agent files.`);
+  throw new MissingAgentFilesError(projectRoot);
 }
 
-/** Resolve the owning eve project, throwing when the path has no eve package owner. */
 export async function resolveEveProjectContext(
   startPath: string,
   options: { readonly source?: ProjectSource } = {},

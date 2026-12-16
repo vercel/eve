@@ -19,9 +19,9 @@ import { indexSession, sessionFailures } from "./measurements/session.mjs";
 const NETWORK_FAILURE =
   /\b(UND_ERR_(?:BODY|CONNECT|HEADERS)_TIMEOUT|UND_ERR_SOCKET|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND)\b/;
 // v27 failures carry only a code and message, not the provider's status. eve
-// words the transient failures it recognizes (harness/semantic-errors/rules,
+// words the transient failures it recognizes (execution/model-port/semantic-errors/rules,
 // pinned by standard.test.mjs). Other 408, 429, and 5xx failures keep the
-// provider's message (model-call/errors.ts), which is often its status text.
+// provider's message (execution/model-port/call/errors.ts), which is often its status text.
 export const PROVIDER_UNAVAILABLE_MESSAGES = [
   "AI Gateway rate-limited the request.",
   "The model provider is overloaded or timing out upstream of AI Gateway.",

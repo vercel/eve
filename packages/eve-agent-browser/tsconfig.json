@@ -1,0 +1,8 @@
+{
+  "extends": "../tsconfig.extension.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "resolveJsonModule": true
+  },
+  "include": ["extension/**/*.ts"]
+}

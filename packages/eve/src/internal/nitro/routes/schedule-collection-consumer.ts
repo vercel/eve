@@ -7,32 +7,31 @@ import { SchedulesApiError, SchedulesClient } from "#compiled/@vercel/schedules/
 
 import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
-import { EVE_SCHEDULE_CONSUMER_MAX_DELIVERIES } from "#internal/schedules/consumer-route.js";
+import { EVE_SCHEDULE_CONSUMER_MAX_DELIVERIES } from "#schedules/internal/consumer-route.js";
 import {
   expectScheduleQueueMessage,
   PermanentScheduleMessageError,
   verifyScheduleDelivery,
   type VerifiedScheduleMessage,
-} from "#internal/schedules/verify-delivery.js";
+} from "#schedules/internal/verify-delivery.js";
 import type {
   DynamicSchedulesDefinition,
   ScheduleOccurrenceIdentity,
-} from "#public/schedules/subscription.js";
+} from "#schedules/subscription.js";
 import {
   readVercelScheduleClientOptions,
   VERCEL_SCHEDULES_CLIENT_HEADERS,
-} from "#public/schedules/providers/vercel.js";
-import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
-import { dispatchScheduledOccurrence } from "#runtime/schedules/dispatch-occurrence.js";
+} from "#schedules/providers/vercel.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";
+import { dispatchScheduledOccurrence } from "#schedules/runtime/dispatch-occurrence.js";
 import {
   loadScheduleCollectionDefinition,
   ScheduleCollectionNotDeployedError,
-} from "#runtime/schedules/load-collection.js";
-import { parseSchedulePayload } from "#runtime/schedules/payload.js";
-import { deriveEveScheduleQueueTopic } from "#runtime/schedules/queue-namespace.js";
+} from "#schedules/runtime/load-collection.js";
+import { parseSchedulePayload } from "#schedules/runtime/payload.js";
+import { deriveEveScheduleQueueTopic } from "#schedules/runtime/queue-namespace.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 
-/** Receives verified Vercel Schedules occurrences and dispatches at-least-once callbacks. */
 export async function handleScheduleCollectionConsumer(
   config: NitroArtifactsConfig,
   request: Request,
@@ -41,7 +40,6 @@ export async function handleScheduleCollectionConsumer(
   return await handleCallback(handler, { retry })(request);
 }
 
-/** Shares occurrence verification and dispatch between hosted callbacks and local queue polling. */
 export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): {
   readonly handler: MessageHandler<unknown>;
   readonly retry: RetryHandler;
@@ -51,12 +49,15 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
       const queue = expectScheduleQueueMessage(message);
       const application = queue.payload.eve.application;
       const collection = queue.payload.eve.collection;
-      const source = resolveNitroCompiledArtifactsSource(config);
-      const [bundle, manifest] = await Promise.all([
-        getCompiledRuntimeAgentBundle({ compiledArtifactsSource: source }),
-        loadCompiledManifest({ compiledArtifactsSource: source }),
-      ]);
-      if (manifest.config.name !== application)
+      const inProcess = config.kind === "development" ? config.inProcess : undefined;
+      const overrideBundle = inProcess?.getAgent().compiled;
+      const source =
+        overrideBundle?.compiledArtifactsSource ?? resolveNitroCompiledArtifactsSource(config);
+      const bundle =
+        overrideBundle !== undefined
+          ? overrideBundle
+          : await getCompiledRuntimeAgentBundle({ compiledArtifactsSource: source });
+      if (bundle.resolvedAgent.config?.name !== application)
         throw new PermanentScheduleMessageError("Schedule application does not match this agent.");
       if (
         !queue.namespace.startsWith("eve-") ||
@@ -66,7 +67,6 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
       let definition: DynamicSchedulesDefinition<unknown>;
       try {
         definition = await loadScheduleCollectionDefinition(bundle, collection, {
-          manifest,
           providerKind: "vercel",
         });
       } catch (error) {
@@ -93,10 +93,17 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
         }
         await dispatchScheduledOccurrence({
           bundle,
+          runtime:
+            inProcess?.runtime ??
+            createWorkflowRuntime({
+              compiledArtifactsSource:
+                bundle.compiledArtifactsSource ?? resolveNitroCompiledArtifactsSource(config),
+            }),
           collection,
           definition,
           occurrence,
           payload,
+          namespace: queue.namespace,
           verifyDelivery: async () =>
             verifyScheduleDelivery(
               queue,
@@ -106,7 +113,6 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
             ),
         });
       } catch (error) {
-        // Report failure only when the provider stops retrying this callback.
         const final =
           error instanceof PermanentScheduleMessageError ||
           metadata.deliveryCount >= EVE_SCHEDULE_CONSUMER_MAX_DELIVERIES;
@@ -133,7 +139,6 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
   };
 }
 
-/** Reads the delivered schedule with the collection provider's own client options. */
 async function getSchedule(
   definition: DynamicSchedulesDefinition<unknown>,
   queue: VerifiedScheduleMessage,

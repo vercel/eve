@@ -1,14 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { ModelMessage } from "ai";
 import { pausedOnCalls } from "#execution/session/pending-turn-state.js";
-import { withParkedStep } from "#internal/testing/session-machine.js";
+import { withParkedStep } from "#testing/session-machine.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
 import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 
 const session: HarnessSession = {
-  agent: { modelReference: { id: "test-model" }, system: "", tools: [] },
-  compaction: { recentWindowSize: 10, threshold: 100_000 },
+  compaction: {},
   continuationToken: "http:test-session",
   history: [],
   sessionId: "test-session",

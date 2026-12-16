@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { context } from "@opentelemetry/api";
+import { setImmediate } from "node:timers/promises";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { context, createContextKey, SpanStatusCode } from "@opentelemetry/api";
 import { createAgentDelegationTransport } from "@vercel/agent-runs/delegation";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
@@ -11,8 +12,10 @@ import {
   AgentSpanIdGenerator,
   createAgentRun,
   otelTelemetry,
+  type AgentRunOptions,
   type TraceCheckpointer,
 } from "@vercel/agent-runs";
+import { aiSdkContentSerializer } from "./adapters/serialization.js";
 
 const identity = { conversationId: "conversation", runId: "run", turnId: "turn" };
 
@@ -29,7 +32,11 @@ function memoryCheckpointer() {
   return { checkpointer, entries };
 }
 
-function worker(checkpointer: TraceCheckpointer, exporter: InMemorySpanExporter) {
+function worker(
+  checkpointer: TraceCheckpointer,
+  exporter: InMemorySpanExporter,
+  options: Pick<AgentRunOptions, "serializer" | "onError"> = {},
+) {
   const idGenerator = new AgentSpanIdGenerator();
   const provider = new BasicTracerProvider({
     idGenerator,
@@ -38,6 +45,7 @@ function worker(checkpointer: TraceCheckpointer, exporter: InMemorySpanExporter)
   return createAgentRun({
     telemetry: otelTelemetry({ provider, idGenerator }),
     checkpointer,
+    ...options,
   });
 }
 
@@ -58,7 +66,6 @@ describe("durable agent tracing", () => {
     await tool.approval({ requestId: "approval" });
     expect(entries.size).toBe(1);
 
-    // The first worker is lost while Alice reviews the approval.
     const second = worker(checkpointer, exporter);
     const resumedTurn = await second.turn({ agentName: "support", identity, sequence: 0 });
     const resumedAttempt = await resumedTurn.attempt({ stepIndex: 0, attempt: 0 });
@@ -103,7 +110,6 @@ describe("durable agent tracing", () => {
     await turn.complete();
     expect(entries.size).toBe(1);
 
-    // Bob approves the request after the turn has parked.
     const second = worker(checkpointer, exporter);
     expect(await second.resume({ identity: { ...identity, turnId: "other" } })).toBeUndefined();
     const resumed = await second.resume({ identity });
@@ -129,13 +135,151 @@ describe("durable agent tracing", () => {
     expect(entries.size).toBe(0);
   });
 
+  it("records a wait no tool call owns under its turn, across workers", async () => {
+    const { checkpointer, entries } = memoryCheckpointer();
+    const exporter = new InMemorySpanExporter();
+    const first = worker(checkpointer, exporter);
+    const turn = await first.turn({ agentName: "support", identity, sequence: 0 });
+    await turn.approval({ requestId: "sign-in", kind: "sign-in", connectionName: "calendar" });
+    await turn.complete();
+    expect(entries.size).toBe(1);
+
+    const second = worker(checkpointer, exporter);
+    const resumed = (await second.resume({ identity }))!;
+    expect(resumed.findApproval("missing")).toBeUndefined();
+    await resumed.findApproval("sign-in")!.complete({ outcome: "approved" });
+    expect(resumed.findApproval("sign-in")).toBeUndefined();
+    await second.forceFlush();
+
+    const spans = exporter.getFinishedSpans();
+    expect(spans.map((span) => span.name)).toEqual(["invoke_agent support", "agent.approval"]);
+    const approval = spans[1];
+    expect(approval!.parentSpanContext?.spanId).toBe(turn.reference.spanId);
+    expect(approval!.attributes["agent.approval.kind"]).toBe("sign-in");
+    expect(approval!.attributes["agent.approval.outcome"]).toBe("approved");
+    expect(approval!.attributes["agent.connection.name"]).toBe("calendar");
+    expect(approval!.attributes["gen_ai.agent.name"]).toBe("support");
+    expect(approval!.attributes["gen_ai.tool.call.id"]).toBeUndefined();
+    expect(approval!.attributes["agent.turn.id"]).toBe("turn");
+    expect(approval!.attributes["agent.step.index"]).toBeUndefined();
+    expect(entries.size).toBe(0);
+  });
+
+  it("resumes a failure recorded by onError during checkpoint serialization", async () => {
+    const { checkpointer } = memoryCheckpointer();
+    const exporter = new InMemorySpanExporter();
+    const json = vi.fn(aiSdkContentSerializer.json);
+    const first = worker(checkpointer, exporter, {
+      serializer: { ...aiSdkContentSerializer, json },
+      onError(error, { phase }) {
+        if (phase === "serialize") turn.recordError(error);
+      },
+    });
+    const turn = await first.turn({ identity, sequence: 0 });
+    json.mockImplementationOnce(() => {
+      throw new Error("serialization failed");
+    });
+    turn.attributes({ phase: "active" });
+    await setImmediate();
+
+    const resumed = (await worker(checkpointer, exporter).resume({ identity }))!;
+    await resumed.complete();
+    expect(exporter.getFinishedSpans()[0]!.status.code).toBe(SpanStatusCode.ERROR);
+  });
+
+  it.each(["live", "resumed"])(
+    "captures array attributes at assignment for a %s turn",
+    async (state) => {
+      const { checkpointer } = memoryCheckpointer();
+      const exporter = new InMemorySpanExporter();
+      const tags = ["first"];
+      const turn = await worker(checkpointer, exporter).turn({
+        identity,
+        sequence: 0,
+        attributes: { initial: tags },
+      });
+      tags.push("second");
+      turn.attributes({ updated: tags });
+      await setImmediate();
+      tags.push("late");
+
+      const target =
+        state === "live" ? turn : (await worker(checkpointer, exporter).resume({ identity }))!;
+      await target.complete();
+      expect(exporter.getFinishedSpans()[0]!.attributes).toMatchObject({
+        initial: ["first"],
+        updated: ["first", "second"],
+      });
+    },
+  );
+
+  it("keeps one tree when a resume reads a checkpoint this process wrote earlier", async () => {
+    const { checkpointer, entries } = memoryCheckpointer();
+    let stale: string | undefined;
+    let staleReads = 0;
+    const viewing: TraceCheckpointer = {
+      ...checkpointer,
+      get: (key) => {
+        if (staleReads > 0 && stale !== undefined) {
+          staleReads--;
+          return JSON.parse(stale);
+        }
+        return checkpointer.get(key);
+      },
+    };
+    const exporter = new InMemorySpanExporter();
+    const tracing = worker(viewing, exporter);
+    const turn = await tracing.turn({ agentName: "support", identity, sequence: 0 });
+    const attempt = await turn.attempt({ stepIndex: 0, attempt: 0 });
+    await attempt.tool({ callId: "weather", name: "weather" });
+    stale = entries.values().next().value;
+    await attempt.tool({ callId: "note", name: "note" });
+
+    staleReads = 1;
+    const resumed = (await tracing.resume({ identity }))!;
+    await resumed.findTool("weather")!.complete({ outcome: "completed" });
+    await resumed.findTool("note")!.complete({ outcome: "completed" });
+    await attempt.complete();
+    await turn.complete();
+    await tracing.forceFlush();
+
+    expect(entries.size).toBe(0);
+    const names = exporter.getFinishedSpans().map((span) => span.name);
+    expect(names.filter((name) => name.startsWith("execute_tool")).sort()).toEqual([
+      "execute_tool note",
+      "execute_tool weather",
+    ]);
+    expect(names.filter((name) => name === "agent.step")).toHaveLength(1);
+    expect(names.filter((name) => name === "invoke_agent support")).toHaveLength(1);
+  });
+
+  it("stops a replaced tree from writing after another process's checkpoint wins", async () => {
+    const { checkpointer, entries } = memoryCheckpointer();
+    const exporter = new InMemorySpanExporter();
+    const first = worker(checkpointer, exporter);
+    const turn = await first.turn({ agentName: "support", identity, sequence: 0 });
+    const attempt = await first
+      .resume({ identity })
+      .then(() => turn.attempt({ stepIndex: 0, attempt: 0 }));
+    await attempt.tool({ callId: "lookup", name: "lookup" });
+    const other = worker(checkpointer, exporter);
+    const elsewhere = (await other.resume({ identity }))!;
+    await elsewhere.findTool("lookup")!.complete({ outcome: "completed" });
+    const written = entries.values().next().value;
+
+    const replaced = (await first.resume({ identity }))!;
+    expect(replaced.findTool("lookup")).toBeUndefined();
+    attempt.attributes({ "test.stale": true });
+    await first.forceFlush();
+    expect(entries.values().next().value).toBe(written);
+  });
+
   it("merges a tool call reported twice into one span", async () => {
     const { checkpointer } = memoryCheckpointer();
     const exporter = new InMemorySpanExporter();
     const tracing = worker(checkpointer, exporter);
     const turn = await tracing.turn({ agentName: "support", identity, sequence: 0 });
     const attempt = await turn.attempt({ stepIndex: 0, attempt: 0 });
-    // The SDK runs the tool before the runtime records its dispatch.
     const requestedAt = Date.now() - 60_000;
     const executed = await attempt.tool({
       callId: "lookup",
@@ -238,7 +382,6 @@ describe("content capture after a narrower decision", () => {
   const NO_OUTPUTS = { emit: true, recordInputs: true, recordOutputs: false } as const;
   const NO_INPUTS = { emit: true, recordInputs: false, recordOutputs: true } as const;
   const METADATA = { emit: true, recordInputs: false, recordOutputs: false } as const;
-  // Run ceilings reach nested work through the active context.
   beforeEach(() => {
     context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   });
@@ -511,5 +654,103 @@ describe("turn content", () => {
     expect(JSON.stringify(exporter.getFinishedSpans().map((span) => span.attributes))).not.toMatch(
       /Alice|Bob/,
     );
+  });
+
+  it("stores the turn's copy of the model input once and keeps it across a restore", async () => {
+    const { checkpointer, entries } = memoryCheckpointer();
+    const exporter = new InMemorySpanExporter();
+    const all = { emit: true, recordInputs: true, recordOutputs: true };
+    const prompt = "Alice's long email thread. ".repeat(3000);
+
+    const first = worker(checkpointer, exporter);
+    const turn = await first.turn({ agentName: "support", identity, sequence: 0, capture: all });
+    const attempt = await turn.attempt({ stepIndex: 0, attempt: 0 });
+    await attempt.modelCall(
+      { provider: "test", modelId: "model", messages: [{ role: "user", content: prompt }] },
+      () => ({
+        result: "call lookup",
+        finishReason: "tool-calls",
+        usage: { inputTokens: 1, outputTokens: 1 },
+      }),
+    );
+    await attempt.tool({ callId: "lookup", name: "lookup" });
+    const saved = JSON.parse([...entries.values()][0]!);
+    expect(saved.attributes["gen_ai.input.messages"]).toContain("Alice's long email thread.");
+    expect(saved.data.options.attributes?.["gen_ai.input.messages"]).toBeUndefined();
+
+    const second = worker(checkpointer, exporter);
+    const resumedTurn = await second.turn({
+      agentName: "support",
+      identity,
+      sequence: 0,
+      capture: all,
+    });
+    const resumedAttempt = await resumedTurn.attempt({ stepIndex: 0, attempt: 0 });
+    const tool = await resumedAttempt.tool({ callId: "lookup", name: "lookup" });
+    await tool.complete({ outcome: "completed", output: "found" });
+    await resumedAttempt.complete();
+    await resumedTurn.complete();
+    await second.forceFlush();
+
+    const invocation = exporter
+      .getFinishedSpans()
+      .find((span) => span.name === "invoke_agent support")!;
+    expect(invocation.attributes["agent.trace.content.input"]).toBe(true);
+    expect(invocation.attributes["agent.trace.content.output"]).toBe(true);
+    expect(invocation.attributes["gen_ai.input.messages"]).toContain("Alice's long email thread.");
+  });
+
+  it("runs concurrent checkpoint writes in each caller's AsyncLocalStorage context", async () => {
+    const manager = new AsyncLocalStorageContextManager();
+    context.setGlobalContextManager(manager.enable());
+    const storeKey = createContextKey("test-checkpoint-store");
+    const currentStore = () =>
+      context.active().getValue(storeKey) as Map<string, string> | undefined;
+    const ctxA = new Map<string, string>();
+    const ctxB = new Map<string, string>();
+    const checkpointer: TraceCheckpointer = {
+      get: (key) => {
+        const value = currentStore()?.get(key);
+        return value === undefined ? undefined : JSON.parse(value);
+      },
+      set: (key, value) => void currentStore()?.set(key, JSON.stringify(value)),
+      delete: (key) => void currentStore()?.delete(key),
+    };
+    const exporter = new InMemorySpanExporter();
+    const first = worker(checkpointer, exporter);
+
+    try {
+      const { attempt, turn } = await context.with(
+        context.active().setValue(storeKey, ctxA),
+        async () => {
+          const createdTurn = await first.turn({ agentName: "support", identity, sequence: 0 });
+          const createdAttempt = await createdTurn.attempt({ stepIndex: 0, attempt: 0 });
+          return { attempt: createdAttempt, turn: createdTurn };
+        },
+      );
+
+      const [toolA, toolB] = await Promise.all([
+        context.with(context.active().setValue(storeKey, ctxA), () =>
+          attempt.tool({ callId: "call-a", name: "lookup" }),
+        ),
+        context.with(context.active().setValue(storeKey, ctxB), () =>
+          attempt.tool({ callId: "call-b", name: "lookup" }),
+        ),
+      ]);
+
+      expect(ctxA.size).toBe(1);
+      expect(ctxB.size).toBe(1);
+      expect([...ctxB.values()][0]).toContain("call-b");
+
+      await context.with(context.active().setValue(storeKey, ctxB), async () => {
+        await toolA.complete({ outcome: "completed", output: "a" });
+        await toolB.complete({ outcome: "completed", output: "b" });
+        await attempt.complete();
+        await turn.complete();
+      });
+      expect(ctxB.size).toBe(0);
+    } finally {
+      context.disable();
+    }
   });
 });

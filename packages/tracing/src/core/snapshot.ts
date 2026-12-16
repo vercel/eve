@@ -1,10 +1,106 @@
 import type { ScopeRecord } from "./types.js";
 import type { ContentSerializer } from "./types.js";
 import { capturedScopeData } from "./span-kinds.js";
-const SERIALIZED_BYTES = 32768;
-const SNAPSHOT_BYTES = 65536;
+const SERIALIZED_BYTES = 256 * 1024;
+const SNAPSHOT_BYTES = 512 * 1024;
 const UNFINISHED_CHILDREN = 10000;
-import { withoutDeclinedContent } from "./content-policy.js";
+import { preservingCapturePolicy, withoutDeclinedContent } from "./content-policy.js";
+
+const TRUNCATION_MARKER = "… [truncated]";
+const TURN_CONTENT_ATTRIBUTES = ["gen_ai.input.messages", "gen_ai.output.messages"] as const;
+const encoder = new TextEncoder();
+
+function byteLength(value: string): number {
+  return typeof Buffer === "function"
+    ? Buffer.byteLength(value, "utf8")
+    : encoder.encode(value).length;
+}
+
+function messageText(parts: unknown): string {
+  if (!Array.isArray(parts)) return "";
+  let text = "";
+  for (const part of parts) {
+    if (typeof part !== "object" || part === null) continue;
+    const record = part as Record<string, unknown>;
+    if (record.type !== "text" || typeof record.content !== "string") continue;
+    text += (text.length === 0 ? "" : "\n") + record.content;
+  }
+  return text;
+}
+
+function fitTurnContent(input: string, budgetBytes: number): string | undefined {
+  if (budgetBytes <= 0) return undefined;
+  if (byteLength(input) <= budgetBytes) return input;
+  let messages: unknown;
+  try {
+    messages = JSON.parse(input);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(messages) || messages.length === 0) return undefined;
+  const last = messages.at(-1);
+  if (typeof last !== "object" || last === null) return undefined;
+  const message = last as Record<string, unknown>;
+  if (typeof message.role !== "string") return undefined;
+  const text = messageText(message.parts);
+  const base =
+    typeof message.kind === "string"
+      ? { kind: message.kind, role: message.role }
+      : { role: message.role };
+  const candidate = (length: number): string =>
+    JSON.stringify([
+      {
+        ...base,
+        parts: [{ content: `${text.slice(0, length)}${TRUNCATION_MARKER}`, type: "text" }],
+      },
+    ]);
+  let best: string | undefined;
+  let low = 1;
+  let high = text.length;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const probe = candidate(middle);
+    if (byteLength(probe) <= budgetBytes) {
+      best = probe;
+      low = middle + 1;
+    } else {
+      high = middle - 1;
+    }
+  }
+  if (best !== undefined) return best;
+  const minimal = candidate(0);
+  return byteLength(minimal) <= budgetBytes ? minimal : undefined;
+}
+
+function withFittedTurnContent(
+  attributes: Record<string, unknown>,
+  original: Readonly<Record<string, unknown>>,
+  record: ScopeRecord,
+): Record<string, unknown> {
+  let fitted = attributes;
+  for (const key of TURN_CONTENT_ATTRIBUTES) {
+    const value = original[key];
+    if (typeof value !== "string") continue;
+    const withoutKey = { ...fitted };
+    delete withoutKey[key];
+    const bare = { ...record, attributes: withoutKey } as ScopeRecord;
+    let budget = Math.min(
+      SERIALIZED_BYTES - byteLength(JSON.stringify(bare.data)),
+      SNAPSHOT_BYTES - nodeBytes(bare),
+    );
+    while (budget > 0) {
+      const truncated = fitTurnContent(value, budget);
+      if (truncated === undefined) break;
+      const candidate = { ...fitted, [key]: truncated };
+      if (nodeBytes({ ...record, attributes: candidate } as ScopeRecord) <= SNAPSHOT_BYTES) {
+        fitted = candidate;
+        break;
+      }
+      budget = Math.floor(budget / 2);
+    }
+  }
+  return fitted;
+}
 
 import type { TraceSnapshot } from "./types.js";
 export function boundedSerializer(
@@ -17,9 +113,7 @@ export function boundedSerializer(
   function bounded(serialize: () => string | undefined): string | undefined {
     try {
       const value = serialize();
-      return value === undefined || new TextEncoder().encode(value).length > SERIALIZED_BYTES
-        ? undefined
-        : value;
+      return value === undefined || byteLength(value) > SERIALIZED_BYTES ? undefined : value;
     } catch (error) {
       try {
         onError?.(error, { phase: "serialize" });
@@ -46,13 +140,16 @@ export function boundedSerializer(
   };
 }
 
-/** Each node is capped on its own; settled children leave the tree. */
 function nodeBytes(record: ScopeRecord): number {
-  return new TextEncoder().encode(JSON.stringify({ ...record, children: undefined })).length;
+  return byteLength(JSON.stringify({ ...record, children: undefined }));
 }
 
 export function traceSnapshot(value: unknown): TraceSnapshot {
   return JSON.parse(JSON.stringify(value)) as TraceSnapshot;
+}
+
+export function asTraceSnapshot(value: unknown): TraceSnapshot {
+  return value as TraceSnapshot;
 }
 
 export function validSnapshot(
@@ -108,10 +205,18 @@ export function validSnapshot(
       step: [],
       model: ["provider", "modelId"],
       tool: ["callId", "name"],
-      approval: ["requestId", "callId", "toolName"],
+      approval: ["requestId"],
       memory: ["operation", "phase", "slot", "storeId"],
+      decision: ["modelId"],
     };
     if (!fields[record.data.type].every((key) => typeof options[key] === "string")) return false;
+    if (
+      record.data.type === "approval" &&
+      !["kind", "connectionName", "callId", "toolName"].every(
+        (key) => options[key] === undefined || typeof options[key] === "string",
+      )
+    )
+      return false;
     if (record.data.type === "activation" && !Number.isSafeInteger(options.sequence)) return false;
     if (record.data.type === "step" && !Number.isSafeInteger(options.index)) return false;
     if (
@@ -145,26 +250,11 @@ export function validSnapshot(
   }
 }
 
-export function snapshotRecord(record: ScopeRecord, serializer: ContentSerializer): ScopeRecord {
+export function snapshotOwnRecordJson(record: ScopeRecord, serializer: ContentSerializer): string {
   const terminal = record.terminal;
-  record = {
+  const own: ScopeRecord = {
     ...record,
-    children: record.children?.map((child) =>
-      snapshotRecord(
-        {
-          ...child,
-          capture: {
-            emit: child.capture.emit && record.capture.emit,
-            recordInputs: child.capture.recordInputs && record.capture.recordInputs,
-            recordOutputs: child.capture.recordOutputs && record.capture.recordOutputs,
-          },
-        },
-        serializer,
-      ),
-    ),
-  };
-  record = {
-    ...record,
+    children: undefined,
     terminal:
       terminal === undefined || record.finished
         ? undefined
@@ -189,57 +279,74 @@ export function snapshotRecord(record: ScopeRecord, serializer: ContentSerialize
                     content: record.capture.recordOutputs ? terminal.model.content : undefined,
                   },
           },
-  };
-  record = {
-    ...record,
     attributes: (withoutDeclinedContent(record.attributes ?? {}, record.capture) ??
       record.attributes) as ScopeRecord["attributes"],
   };
-  const data = capturedScopeData(record.data, record.capture);
+  const data = capturedScopeData(own.data, own.capture);
   let json: string | undefined;
   try {
     json = serializer.json(data);
   } catch {}
-  const fallback = () => {
-    let structural = capturedScopeData(data, {
-      emit: record.capture.emit,
+  const fallback = (): string => {
+    const declined = {
+      emit: own.capture.emit,
       recordInputs: false,
       recordOutputs: false,
-    });
+    };
+    let structural = capturedScopeData(data, declined);
     if (structural.type === "step")
       structural = { ...structural, options: { ...structural.options, runtimeContext: undefined } };
     if (structural.type === "model")
       structural = { ...structural, options: { ...structural.options, runtimeContext: undefined } };
-    return JSON.parse(
-      JSON.stringify({
-        ...record,
-        version: 1,
-        data: structural,
-        terminal:
-          record.terminal === undefined
-            ? undefined
-            : {
-                outcome: record.terminal.outcome,
-                failed: record.terminal.failed,
-                errorCode: record.terminal.errorCode,
-                usage: record.terminal.usage,
-              },
-        attributes:
-          withoutDeclinedContent(record.attributes ?? {}, {
-            recordInputs: false,
-            recordOutputs: false,
-          }) ?? record.attributes,
-      }),
-    ) as ScopeRecord;
+    const original = own.attributes ?? {};
+    const attributes = withFittedTurnContent(
+      preservingCapturePolicy(withoutDeclinedContent(original, declined) ?? {}, original),
+      original,
+      { ...own, version: 1, data: structural },
+    );
+    return JSON.stringify({
+      ...own,
+      version: 1,
+      data: structural,
+      terminal:
+        own.terminal === undefined
+          ? undefined
+          : {
+              outcome: own.terminal.outcome,
+              failed: own.terminal.failed,
+              errorCode: own.terminal.errorCode,
+              usage: own.terminal.usage,
+            },
+      attributes,
+    });
   };
-  if (json === undefined || new TextEncoder().encode(json).length > SERIALIZED_BYTES)
-    return fallback();
+  if (json === undefined || byteLength(json) > SERIALIZED_BYTES) return fallback();
   try {
-    const snapshot = JSON.parse(
-      JSON.stringify({ ...record, version: 1, data: JSON.parse(json) }),
-    ) as ScopeRecord;
-    return nodeBytes(snapshot) <= SNAPSHOT_BYTES ? snapshot : fallback();
+    const serialized = JSON.stringify({ ...own, version: 1, data: JSON.parse(json) });
+    return byteLength(serialized) <= SNAPSHOT_BYTES ? serialized : fallback();
   } catch {
     return fallback();
   }
+}
+
+export function snapshotOwnRecord(record: ScopeRecord, serializer: ContentSerializer): ScopeRecord {
+  return JSON.parse(snapshotOwnRecordJson(record, serializer)) as ScopeRecord;
+}
+
+export function snapshotRecord(record: ScopeRecord, serializer: ContentSerializer): ScopeRecord {
+  const children = record.children?.map((child) =>
+    snapshotRecord(
+      {
+        ...child,
+        capture: {
+          emit: child.capture.emit && record.capture.emit,
+          recordInputs: child.capture.recordInputs && record.capture.recordInputs,
+          recordOutputs: child.capture.recordOutputs && record.capture.recordOutputs,
+        },
+      },
+      serializer,
+    ),
+  );
+  const self = snapshotOwnRecord(record, serializer);
+  return children === undefined ? self : { ...self, children };
 }

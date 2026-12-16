@@ -10,18 +10,15 @@ import type {
   EveToolPart,
 } from "eve/react";
 import { signInEnding } from "eve/events";
-import { useState, type FormEvent } from "react";
+import { Fragment, useState, type FormEvent, type ReactNode } from "react";
 import {
   BotIcon,
   BrainIcon,
-  CheckCircleIcon,
   ExternalLinkIcon,
   FileIcon,
   ImageIcon,
-  KeyRoundIcon,
   TerminalIcon,
   WrenchIcon,
-  XCircleIcon,
 } from "lucide-react";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { BashToolContent, ToolInput, ToolOutput } from "@/components/ai-elements/tool";
@@ -166,13 +163,28 @@ function Steps({
   const working = states.some((state) => state === "working");
   const waiting = states.some((state) => state === "waiting");
   const failed = states.filter((state) => state === "failed").length;
+  const toolLines = (call: EveToolPart): ReactNode => {
+    const nested = steps.filter(
+      (step): step is EveToolPart => step.type === "tool" && parentCallIdOf(step) === call.callId,
+    );
+    return (
+      <Fragment key={call.callId}>
+        <ToolLine part={call} state={toolCallState(view, call)} />
+        {nested.length > 0 ? (
+          <div className="ml-[calc(--spacing(2)-1px)] border-l pl-4">
+            <Trace>{nested.map(toolLines)}</Trace>
+          </div>
+        ) : null}
+      </Fragment>
+    );
+  };
   const lines = (
     <Trace>
       {steps.map((step, index) =>
         step.type === "reasoning" ? (
           <ReasoningLine key={partKey(step, index)} part={step} />
-        ) : (
-          <ToolLine key={step.callId} part={step} state={callState(view, step.callId)} />
+        ) : isNested(step, steps) ? null : (
+          toolLines(step)
         ),
       )}
     </Trace>
@@ -220,9 +232,29 @@ function Steps({
   );
 }
 
+/**
+ * Whether a call shows under another call of its run: the one it was made inside, such as a
+ * `workflow()` program call.
+ */
+function isNested(step: Step, steps: readonly Step[]): boolean {
+  if (step.type !== "tool") return false;
+  const parent = parentCallIdOf(step);
+  return steps.some((other) => other.type === "tool" && other.callId === parent);
+}
+
+/** The call a call was made inside. Earlier eve releases report none. */
+function parentCallIdOf(part: EveToolPart): string | undefined {
+  const parent = "parentCallId" in part ? part.parentCallId : undefined;
+  return typeof parent === "string" ? parent : undefined;
+}
+
+function toolCallState(view: SessionView, part: EveToolPart): CallState | undefined {
+  return callState(view, part.callId) ?? (part.state === "streaming" ? undefined : part.state);
+}
+
 function stepState(step: Step, view: SessionView): "working" | "waiting" | "failed" | "done" {
   if (step.type === "reasoning") return step.state === "streaming" ? "working" : "done";
-  const state = callState(view, step.callId);
+  const state = toolCallState(view, step);
   if (state === "approval" || state === "blocked") return "waiting";
   const status = state === undefined ? "running" : CALL_LINES[state].status;
   return status === "error" ? "failed" : status === undefined ? "done" : "working";
@@ -412,7 +444,7 @@ function AttachmentPart({ part }: { readonly part: EveFilePart }) {
   const isImage = part.mediaType.startsWith("image/") && part.url !== undefined;
   const Icon = isImage ? ImageIcon : FileIcon;
   const body = (
-    <span className="flex max-w-sm items-center gap-3 rounded-md border bg-background/60 p-2 text-sm">
+    <span className="flex max-w-sm items-center gap-3 rounded-xl border bg-card p-3 text-sm">
       {isImage ? (
         <img alt={label} className="size-12 shrink-0 rounded-sm object-cover" src={part.url} />
       ) : (
@@ -463,72 +495,68 @@ function InteractionPrompt({
 function SignInPrompt({ part }: { readonly part: EveInteractionPart }) {
   const signIn = part.request.signIn;
   const name = signIn?.displayName ?? signIn?.name ?? "the service";
-  const isAuthorized = part.outcome === "accepted";
   const isCompleted = part.status === "settled";
-  const Icon = isAuthorized ? CheckCircleIcon : isCompleted ? XCircleIcon : KeyRoundIcon;
+  const isAuthorized = part.outcome === "accepted";
   const instructions = signIn?.instructions;
-  const description = isCompleted
-    ? isAuthorized
-      ? `${name} connected.`
-      : `${name} authorization ${signInEnding(part.outcome ?? "withdrawn")}${
-          part.reason !== undefined ? ` (${part.reason})` : ""
-        }.`
-    : part.request.prompt;
+  const description = isCompleted ? part.reason : part.request.prompt;
+  const shouldShowInstructions =
+    !isCompleted && instructions !== undefined && instructions !== description;
+  const activeSignIn = isCompleted ? undefined : signIn;
 
   return (
-    <div
-      className={cn(
-        "space-y-3 rounded-md border p-3",
-        isAuthorized
-          ? "border-emerald-500/30 bg-emerald-500/5"
-          : isCompleted
-            ? "border-destructive/30 bg-destructive/5"
-            : "border-blue-500/30 bg-blue-500/5",
-      )}
-    >
-      <div className="flex items-start gap-3">
-        <span
-          className={cn(
-            "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full",
-            isAuthorized
-              ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-              : isCompleted
-                ? "bg-destructive/10 text-destructive"
-                : "bg-blue-500/10 text-blue-700 dark:text-blue-300",
-          )}
-        >
-          <Icon className="size-4" />
-        </span>
-        <div className="min-w-0 flex-1 space-y-2">
-          <p className="font-medium text-sm">
+    <div className="min-w-0 space-y-3 rounded-xl border bg-card p-4 [overflow-wrap:anywhere]">
+      <div className="space-y-1.5">
+        <p className="flex items-center gap-2 font-medium text-sm leading-snug">
+          {isCompleted ? (
+            <span
+              aria-hidden="true"
+              className={
+                isAuthorized
+                  ? "size-1.5 shrink-0 rounded-full bg-emerald-600 dark:bg-emerald-400"
+                  : part.outcome === "failed"
+                    ? "size-1.5 shrink-0 rounded-full bg-destructive"
+                    : "size-1.5 shrink-0 rounded-full bg-muted-foreground"
+              }
+            />
+          ) : null}
+          <span className="min-w-0">
             {isCompleted
               ? isAuthorized
                 ? `${name} connected`
                 : `${name} authorization ${signInEnding(part.outcome ?? "withdrawn")}`
               : `Connect ${name}`}
-          </p>
-          <p className="text-muted-foreground text-sm">{description}</p>
-          {!isCompleted && instructions !== undefined && instructions !== description ? (
-            <p className="text-muted-foreground text-sm">{instructions}</p>
-          ) : null}
-          {!isCompleted && signIn?.userCode ? (
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <span className="text-muted-foreground">Code</span>
-              <code className="rounded-md bg-background px-2 py-1 font-mono">
-                {signIn.userCode}
-              </code>
-            </div>
-          ) : null}
-          {!isCompleted && signIn?.url ? (
-            <Button asChild size="sm">
-              <a href={signIn.url} rel="noreferrer" target="_blank">
-                <ExternalLinkIcon className="size-4" />
-                Sign in with {name}
+          </span>
+        </p>
+        {description ? (
+          <p className="text-muted-foreground text-sm leading-relaxed">{description}</p>
+        ) : null}
+        {shouldShowInstructions ? (
+          <p className="text-muted-foreground text-sm leading-relaxed">{instructions}</p>
+        ) : null}
+      </div>
+      {activeSignIn?.userCode || activeSignIn?.url ? (
+        <div className="flex flex-wrap items-center gap-2">
+          {activeSignIn.url ? (
+            <Button
+              asChild
+              className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-sm! shadow-none"
+              size="sm"
+            >
+              <a href={activeSignIn.url} rel="noreferrer" target="_blank">
+                <span className="min-w-0">Connect {name}</span>
               </a>
             </Button>
           ) : null}
+          {activeSignIn.userCode ? (
+            <div className="flex min-h-8 min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 px-1 py-1.5 text-sm leading-5">
+              <span className="text-muted-foreground">Code</span>
+              <code className="min-w-0 select-all font-mono text-sm leading-5">
+                {activeSignIn.userCode}
+              </code>
+            </div>
+          ) : null}
         </div>
-      </div>
+      ) : null}
     </div>
   );
 }
@@ -561,16 +589,17 @@ function InteractionActions({
   );
 
   return (
-    <div className="space-y-3 rounded-md border border-yellow-500/30 bg-yellow-500/5 p-3">
-      <p className="text-muted-foreground text-sm">{interaction.request.prompt}</p>
+    <div className="space-y-3 rounded-xl border bg-card p-4 [overflow-wrap:anywhere]">
+      <p className="font-medium text-sm leading-snug">{interaction.request.prompt}</p>
       {answer ? (
-        <p className="font-medium text-sm">
+        <p className="text-muted-foreground text-sm">
           Responded: {selectedOption?.label ?? answer.text ?? answer.optionId}
         </p>
       ) : (
         <div className="flex flex-wrap gap-2">
           {interaction.request.options?.map((option, index) => (
             <Button
+              className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-sm! shadow-none"
               disabled={!asks.canRespond(interaction.interactionId)}
               key={option.id}
               onClick={() => {
@@ -583,9 +612,7 @@ function InteractionActions({
               }}
               size="sm"
               type="button"
-              variant={
-                option.style === "danger" ? "destructive" : index === 0 ? "default" : "outline"
-              }
+              variant={option.style === "danger" ? "outline" : index === 0 ? "default" : "outline"}
             >
               {option.label}
             </Button>

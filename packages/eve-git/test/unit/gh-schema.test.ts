@@ -22,7 +22,14 @@ test("gh accepts an owner/name, an owner, or no repository", () => {
   assert.equal(githubShellInputSchema.safeParse({ ...input, repository: "vercel" }).success, true);
   const { repository: _repository, ...unscoped } = input;
   assert.equal(githubShellInputSchema.safeParse(unscoped).success, true);
-  for (const repository of ["", "vercel/eve/extra", "-vercel", "vercel/"]) {
+  for (const repository of [
+    "",
+    "vercel/eve/extra",
+    "-vercel",
+    "vercel/",
+    "vercel/.",
+    "vercel/..",
+  ]) {
     assert.equal(
       githubShellInputSchema.safeParse({ ...input, repository }).success,
       false,

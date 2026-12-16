@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { deserializeContext, serializeContext } from "#context/serialize.js";
+import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
 import {
   abandonInstrumentationState,
   instrumentationStateSlot,
@@ -106,5 +106,26 @@ describe("instrumentation state", () => {
     contextStorage.run(restored, () => {
       expect(isInstrumentationStateAbandoned("sink", "model:1")).toBe(true);
     });
+  });
+
+  it("reuses deeply frozen state values by reference across serialization", async () => {
+    const frozenValue = Object.freeze({ nested: Object.freeze({ count: 1 }) });
+    const restored = await deserializeContext(
+      Object.freeze({
+        "eve.harness.instrumentationState": Object.freeze({
+          "sink\0model:1": Object.freeze({ value: frozenValue }),
+        }),
+      }),
+    );
+    contextStorage.run(restored, () => {
+      expect(instrumentationStateSlot("sink", "model:1").get()).toBe(frozenValue);
+    });
+    const serialized = serializeContext(restored) as Record<
+      string,
+      Record<string, { value?: unknown }>
+    >;
+    expect(serialized["eve.harness.instrumentationState"]?.["sink\0model:1"]?.value).toBe(
+      frozenValue,
+    );
   });
 });

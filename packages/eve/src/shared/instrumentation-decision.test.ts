@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { readInstrumentationDecision } from "#shared/instrumentation-decision.js";
+import { readInstrumentationDecision } from "#shared/trace-policy.js";
 
 describe("readInstrumentationDecision", () => {
   it("preserves absence and valid decisions", () => {

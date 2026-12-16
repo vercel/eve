@@ -13,7 +13,7 @@ import {
   seedInstrumentationProviders,
   shutdownInstrumentationProviders,
 } from "#instrumentation/providers.js";
-import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/workflow/development-world-protocol.js";
+import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
 import { agentRuns, localTraces, otelIntegration } from "#public/instrumentation/otel.js";
 import {
@@ -118,9 +118,6 @@ describe("registerInstrumentationProvider", () => {
     expect(getInstrumentationProviders()).toEqual([]);
   });
 
-  // A slot that registers nothing is telemetry that silently does nothing —
-  // the failure this surface exists to prevent — so the shape check throws
-  // rather than skipping the file.
   it.each([
     ["a bare object", { events: {} }],
     ["a function", () => {}],
@@ -234,7 +231,7 @@ describe("finalizeInstrumentationProviders", () => {
     const started = vi.fn();
     await register("rows", defineInstrumentation({ events: { "turn.started": started } }));
 
-    const runtime = finalizeInstrumentationProviders({ serviceName: "weather-agent" });
+    const runtime = await finalizeInstrumentationProviders({ serviceName: "weather-agent" });
     await runtime.hooks.forTrace!(traceContext("unknown")).publish(turnStarted);
 
     expect(started).toHaveBeenCalledOnce();
@@ -253,7 +250,7 @@ describe("finalizeInstrumentationProviders", () => {
         },
       }),
     );
-    const runtime = finalizeInstrumentationProviders({ serviceName: "weather-agent" });
+    const runtime = await finalizeInstrumentationProviders({ serviceName: "weather-agent" });
     const hooks = runtime.hooks.forTrace!(traceContext("unknown"));
     const scope = instrumentationScope(
       {
@@ -307,12 +304,9 @@ describe("finalizeInstrumentationProviders", () => {
   });
 
   it("still runs execution when no destination was declared", async () => {
-    // A directory with no `otel()` has nothing to hang a span on, so
-    // `runInContext` degrades to running the work directly rather than
-    // going missing.
     await register("rows", defineInstrumentation({}));
 
-    const runtime = finalizeInstrumentationProviders({ serviceName: "weather-agent" });
+    const runtime = await finalizeInstrumentationProviders({ serviceName: "weather-agent" });
     const result = await runtime.runInContext(
       {
         idempotencyKey: "tool:session-1:turn-1:0:0:call-1:0",
@@ -338,7 +332,11 @@ describe("finalizeInstrumentationProviders", () => {
     const shutdown = vi.fn();
     await register("rows", defineInstrumentation({ flush, shutdown }));
 
-    const runtime = finalizeInstrumentationProviders({ serviceName: "weather-agent" });
+    const runtime = await finalizeInstrumentationProviders({ serviceName: "weather-agent" });
+    expect(runtime.ownsAgentSpans).toBe(false);
+    expect(runtime.otelSettings).toBeUndefined();
+    expect(runtime.idGenerator?.allocateSpanId()).toMatch(/^[0-9a-f]{16}$/);
+    expect(runtime.idGenerator?.generateTraceId()).toMatch(/^[0-9a-f]{32}$/);
     await runtime.forceFlush();
     await shutdownInstrumentationProviders();
     await shutdownInstrumentationProviders();

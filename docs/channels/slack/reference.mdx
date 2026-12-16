@@ -1,0 +1,165 @@
+---
+title: "Slack Reference"
+description: "Slack channel options, credentials, inbound hooks, code channels, rendering, human-in-the-loop, proactive targets, and attachments."
+type: reference
+related:
+  - /docs/channels
+  - /docs/guides/auth-and-route-protection
+  - /docs/channels/chat-sdk
+---
+
+This page documents every part of `slackChannel` from `eve/channels/slack`. For setup and common tasks, start with [Slack](/docs/channels/slack).
+
+The Slack channel connects your agent to a Slack workspace through `agent/channels/slack.ts`. It answers mentions, DMs, slash commands, shortcuts, and button clicks, replies in threads, and shows approvals and questions as buttons. See [Channels](/docs/channels) for what every channel shares.
+
+[Vercel Connect](https://vercel.com/kb/guide/vercel-connect) holds the bot token, rotates it, verifies requests, and supports installs in several workspaces, so no Slack secrets go into your project environment. Without Connect, you provide the bot token and signing secret yourself.
+
+## Add the channel
+
+Run the guided setup from your agent project:
+
+```bash
+eve add channel/slack
+```
+
+With Vercel Connect, setup does these steps:
+
+1. Signs you in to Vercel and links a project.
+2. Reuses or creates a Slack app (a Connect connector) and prompts you to install it in a workspace.
+3. Routes the app's events to `/eve/v1/slack`.
+4. Writes the channel file:
+
+```ts title="agent/channels/slack.ts"
+import { connectSlackCredentials } from "@vercel/connect/eve";
+import { slackChannel } from "eve/channels/slack";
+
+export default slackChannel({
+  credentials: connectSlackCredentials("slack/my-agent"),
+});
+```
+
+Deploy with `eve deploy` once setup finishes.
+
+### Resume setup
+
+Run `eve add channel/slack` again if setup stops partway or Slack events stop reaching the agent. Setup runs only the missing steps, and finishes the connector that `agent/channels/slack.ts` names without prompting. It never runs `vercel connect detach`, which would remove the project's token access and trigger destinations.
+
+### Manage Slack credentials yourself
+
+Choose **Use portable credentials** when the agent doesn't run on Vercel or you can't use Vercel Connect. eve adds `SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET` to `.env.example` but doesn't create the Slack app. In [Slack app settings](https://api.slack.com/apps):
+
+1. Add the `app_mentions:read` and `chat:write` bot scopes, plus `channels:history`, `groups:history`, `im:history`, and `mpim:history` for DMs and [message edits](#message-edits), `files:read` for inbound attachments, and `files:write` for long-response snippets.
+2. Install the app, then set `SLACK_BOT_TOKEN` to its Bot User OAuth Token and `SLACK_SIGNING_SECRET` to the signing secret from **Basic Information**. Put both in `.env.local` for local development or in the deployed runtime's environment.
+3. Set the Request URL to `https://your-agent.example/eve/v1/slack` under **Event Subscriptions** (subscribe to `app_mention`, `agent_session_stopped` for Slack's native Stop button when Agents are enabled on the app, plus `message.channels`, `message.groups`, `message.im`, and `message.mpim` for DMs and message edits), **Interactivity & Shortcuts**, and each **Slash Command**.
+
+For an app installed in several workspaces, pass a function as `botToken`. It receives the installation workspace as `{ teamId }`: `credentials: { botToken: ({ teamId }) => loadInstallationToken(teamId) }`. Reject a missing `teamId` instead of falling back to a default installation.
+
+## How the channel handles inbound events
+
+Without hooks, the channel answers app mentions and DMs and ignores other messages. Add hooks to `slackChannel(...)` to decide who can start a turn and which messages reach the agent.
+
+[Slack Message Hooks, Status, and Edits](./_parts/reference/message-hooks.mdx "eve:include")
+
+[Slack Auth, Caller Identity, and Action Tokens](./_parts/reference/auth-and-access.mdx "eve:include")
+
+[Slack Threads, Ambient Replies, Turn Control, and Attachments](./_parts/reference/threads-turns-and-attachments.mdx "eve:include")
+
+[Slack Delivery, Task Cards, and HITL](./_parts/reference/delivery-and-hitl.mdx "eve:include")
+
+## Audience
+
+Public channels are `public`; DMs, group DMs, and private channels are `private`. When an event doesn't say what kind of conversation it came from, eve asks Slack. It treats an unclear or failed lookup as `private`. The audience controls what traces capture, not who can use the channel. See [Audience](/docs/channels#audience).
+
+## Options
+
+`slackChannel(config)` takes these options. All are optional.
+
+| Option            | Default                                                     | Description                                                                                                                                      |
+| ----------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `credentials`     | `SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET`                | Bot token and inbound verification, from `connectSlackCredentials(...)` or `{ botToken, signingSecret, webhookVerifier }`.                       |
+| `route`           | `/eve/v1/slack`                                             | Path for Events API, interactivity, and slash command requests.                                                                                  |
+| `api`             | Slack's own hosts and the global `fetch`                    | `{ apiBaseUrl, fileBaseUrl, fetch }`. See [Point the channel at a different Slack API host](#point-the-channel-at-a-different-slack-api-host).   |
+| `botName`         | The channel name, cut to 35 characters                      | App name in the generated Slack app manifest.                                                                                                    |
+| `turnPolicy`      | `"steer"`                                                   | `"steer"`, `"queue"`, or `{ mode: "steer", principal }`. See [Control overlapping turns](#control-overlapping-turns).                            |
+| `messageContext`  | Off                                                         | `{ users }` adds sender names, and emails with `email: true`, to model context. See [Add sender names and emails](#add-sender-names-and-emails). |
+| `threadContext`   | Off                                                         | Load earlier thread replies. `{}` means `since: "thread-root"`. See [Load prior thread messages](#load-prior-thread-messages).                   |
+| `codeChannels`    | `false`                                                     | Serve Slack code channels as one session each. See [Serve Slack code channels](#serve-slack-code-channels).                                      |
+| `uploadPolicy`    | Any media type, up to 25 MB                                 | `"disabled"` or `{ maxBytes, allowedMediaTypes }` for inbound files.                                                                             |
+| `approvalChannel` | `"thread"`                                                  | `(request, ctx) => "thread" \| "ephemeral" \| "direct-message"`. See [Human-in-the-loop](#human-in-the-loop-hitl).                               |
+| `renderers`       | eve's default renderer                                      | Renderers that wrap eve's default. See [Customize rendering](#customize-rendering).                                                              |
+| `onAppMention`    | Dispatch with workspace-scoped auth                         | `(ctx, message)` hook for `app_mention` events.                                                                                                  |
+| `onDirectMessage` | Dispatch with workspace-scoped auth                         | `(ctx, message)` hook for DMs.                                                                                                                   |
+| `onMessage`       | None                                                        | `(ctx, message)` hook for other posted messages. See [Message hooks](#message-hooks).                                                            |
+| `onMessageEdited` | Run the message hook a new message of the same kind reaches | `(ctx, edit)` hook for message edits. See [Message edits](#message-edits).                                                                       |
+| `onAnswers`       | Accept with `ctx.defaultAuth`                               | `(ctx, submission)` hook that authorizes HITL answers.                                                                                           |
+| `onStop`          | Turn owner only (`onEvent` first when set)                  | `(ctx, event)` hook that authorizes Slack's native Stop button (`agent_session_stopped`).                                                        |
+| `onEvent`         | None                                                        | `(ctx, event)` hook for other Events API callbacks. See [Other Events API callbacks](#other-events-api-callbacks).                               |
+| `onInteraction`   | None                                                        | `(action, ctx)` hook for your own `block_actions` callbacks.                                                                                     |
+| `onView`          | Close the modal                                             | `(event, ctx)` hook for submissions and closes of your own modals. See [Custom modals](#custom-modals).                                          |
+| `onShortcut`      | None                                                        | `(shortcut, ctx)` hook for message and global shortcuts.                                                                                         |
+| `onSlashCommand`  | None                                                        | `(command, ctx)` hook for slash commands.                                                                                                        |
+
+Slack link and media previews are off by default. To enable either for session replies, set `unfurls: { unfurlLinks: true, unfurlMedia: true }` in `slackChannel(config)` and omit any preview you want to keep off. A `thread.post` object can override either setting.
+
+The channel mounts `POST /eve/v1/slack`. It reads `SLACK_BOT_TOKEN` when `credentials` has no bot token, and `SLACK_SIGNING_SECRET` when it has neither a signing secret nor a `webhookVerifier`.
+
+## Advanced use
+
+[Slack Code Channels, Events Callbacks, Cards, and Custom Modals](./_parts/reference/code-channels-and-callbacks.mdx "eve:include")
+
+[Slack Proactive Sessions and Direct API Calls](./_parts/reference/proactive-and-api.mdx "eve:include")
+
+[Slack Rendering and Custom HITL Controls](./_parts/reference/rendering-and-controls.mdx "eve:include")
+
+## Test a preview branch
+
+Create a second connector for preview traffic and route it to your preview branch:
+
+```bash
+vercel connect create slack --name my-agent-preview --triggers
+vercel connect attach slack/my-agent-preview \
+  --environment preview \
+  --triggers \
+  --trigger-branch your-preview-branch \
+  --trigger-path /eve/v1/slack \
+  --yes
+```
+
+Then select the connector at runtime:
+
+```ts title="agent/channels/slack.ts"
+import { connectSlackCredentials } from "@vercel/connect/eve";
+import { slackChannel } from "eve/channels/slack";
+
+const connectorUid =
+  process.env.VERCEL_ENV === "preview" ? "slack/my-agent-preview" : "slack/my-agent";
+
+export default slackChannel({
+  credentials: connectSlackCredentials(connectorUid),
+});
+```
+
+In the [Connect dashboard](https://vercel.com/d?to=/%5Bteam%5D/~/connect&title=Go+to+Connect):
+
+- Remove the production destination that `connect create --triggers` adds, so preview traffic stays separate.
+- Set the production connector's project access to **Production** and the preview connector's to **Preview**, because guided setup doesn't restrict credential environments.
+
+A connector can have at most three trigger destinations.
+
+Slack must reach the preview route without an authentication challenge. For a Connect trigger, exempt the branch domain with a [Deployment Protection Exception](https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection/deployment-protection-exceptions) or use an unprotected domain. For a self-managed Slack app, append `?x-vercel-protection-bypass=your-generated-secret` to its event and interaction Request URLs. Slack doesn't send the [automation bypass](https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection/protection-bypass-automation) header.
+
+## Troubleshoot Slack delivery
+
+| What you see                                            | What to do                                                                                                                                                                                                    |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `eve add channel/slack` stops before finishing          | Fix the step the error names, then rerun `eve add channel/slack`.                                                                                                                                             |
+| Setup says the Slack app isn't installed in a workspace | Rerun `eve add channel/slack`, then finish the install in the browser page it opens while setup waits.                                                                                                        |
+| Setup says a connector is used by another project       | Let setup create a new Slack app, or remove the existing app from the other project in the Connect dashboard first.                                                                                           |
+| Setup says the connector has too many destinations      | Remove an unused destination in the Connect dashboard, then rerun setup.                                                                                                                                      |
+| Mentions never reach the deployment                     | Rerun `eve add channel/slack` to repair the production destination, and check branch destinations in the Connect dashboard.                                                                                   |
+| A preview request receives an authentication page       | Exempt the branch domain from Deployment Protection, or add the bypass secret to a self-managed app's Request URLs.                                                                                           |
+| Mentions work but DMs or thread replies don't           | Add `message.im` and `im:history` for DMs, or the matching message event and history scope for channel replies, then reinstall the app.                                                                       |
+| Hovering shows "Stop isn't available for this agent"    | Enable **Agents** in Slack app settings, subscribe to the `agent_session_stopped` bot event (`chat:write`), and reinstall the app. For Vercel Connect, subscribe to `agent_session_stopped` on the connector. |
+| A long response can't be uploaded as a snippet          | Add the `files:write` bot scope and reinstall the app.                                                                                                                                                        |
+| The thread says the agent couldn't deliver its answer   | Search the Vercel runtime logs for the notice's error id on the `final reply was not delivered to Slack` line.                                                                                                |
+| The webhook arrives but the agent doesn't reply         | Check the Vercel runtime logs, then the session in [**Agent Runs**](/docs/observability/agent-runs) when your team has access.                                                                                |

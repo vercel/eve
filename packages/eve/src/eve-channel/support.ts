@@ -1,14 +1,18 @@
 import type { JsonValue } from "#shared/json.js";
 import type { MessageContent } from "#shared/message-content.js";
 
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { HttpError } from "#channel/http-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { DeliveryReceipt } from "#protocol/delivery.js";
 import { EVE_SESSION_ID_HEADER } from "#protocol/session-http.js";
-import type { SessionAuthContext } from "#channel/types.js";
+import type { SessionAuthContext, TurnMode, TurnPolicy } from "#channel/types.js";
+import type { RemoteAgentBinding } from "#shared/session-types.js";
+
+export type { RemoteAgentBinding } from "#shared/session-types.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
-import { workflowEntryReference } from "#execution/workflow-runtime.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { workflowEntryReference } from "#hosts/workflow/references.js";
+import { createLogger, logError } from "#context/logging.js";
 import {
   type ClientContextValue,
   defaultEveAuth,
@@ -21,6 +25,34 @@ import {
 const log = createLogger("eve.channel");
 
 const CLIENT_CONTEXT_PREFIX = "Client context:\n";
+const EVE_CHANNEL_AUTH = Symbol.for("eve.channel.eveAuth");
+const EVE_BUILT_IN_HEALTH_HANDLER = Symbol.for("eve.channel.builtInHealthHandler");
+
+export function markBuiltInHealthHandler<T extends Function>(handler: T): T {
+  Object.defineProperty(handler, EVE_BUILT_IN_HEALTH_HANDLER, {
+    configurable: true,
+    enumerable: false,
+    value: true,
+  });
+  return handler;
+}
+
+export function isBuiltInHealthHandler(value: unknown): boolean {
+  return typeof value === "function" && Reflect.get(value, EVE_BUILT_IN_HEALTH_HANDLER) === true;
+}
+
+export function setEveChannelAuth(channel: object, auth: EveChannelConfig["auth"]): void {
+  Object.defineProperty(channel, EVE_CHANNEL_AUTH, {
+    configurable: true,
+    enumerable: false,
+    value: auth,
+  });
+}
+
+export function getEveChannelAuth(value: unknown): EveChannelConfig["auth"] | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  return Reflect.get(value, EVE_CHANNEL_AUTH) as EveChannelConfig["auth"] | undefined;
+}
 
 export function healthResponse(): Response {
   return Response.json({
@@ -30,7 +62,6 @@ export function healthResponse(): Response {
   });
 }
 
-/** Clients display the error text directly; keep operator details in structured fields. */
 export function sessionCommandErrorResponse(error: unknown): Response | undefined {
   if (SessionNotActiveError.is(error)) {
     return Response.json(
@@ -69,28 +100,12 @@ export function deliveryResponse(receipt: DeliveryReceipt): Response {
   );
 }
 
-/** Where a remote child the parent session recorded runs, and its credential key. */
-export interface RemoteAgentBinding {
-  readonly forwardPrincipal?: boolean;
-  readonly name: string;
-  readonly resolverId?: string;
-  /**
-   * A dynamic remote agent's binding: what its credentials are built from again. Private: only
-   * the parent session's own state and steps carry it, never a request.
-   */
-  readonly dynamicBinding?: JsonValue;
-  readonly url: string;
-  /** The child's remote agent protocol, when it speaks an earlier one. */
-  readonly earlierProtocol?: number;
-}
-
 interface RemoteAgentStreamCoordinates {
   readonly callId: string;
   readonly childSessionId: string;
   readonly childStreamPath: string;
 }
 
-/** Finds the remote child the parent session recorded for one proxy route, from its private binding. */
 export async function findRemoteAgentBinding(
   input: RemoteAgentStreamCoordinates & {
     readonly parent: {
@@ -110,7 +125,6 @@ export async function findRemoteAgentBinding(
   },
 ): Promise<RemoteAgentBinding | undefined> {
   const recorded = await input.parent.getChildBinding?.(input.childSessionId);
-  // The stream path embeds the parent session id, so matching it binds the parent.
   if (
     recorded === undefined ||
     recorded.callId !== input.callId ||
@@ -129,11 +143,11 @@ export async function findRemoteAgentBinding(
 
 interface OnMessageOutcome {
   readonly auth: SessionAuthContext | null;
-  /** Model-ready turn context: `onMessage`'s replacement, or the request's labeled entries. */
   readonly clientContext?: readonly string[];
   readonly context?: readonly string[];
   readonly history?: readonly SessionHistoryMessage[];
   readonly title?: string;
+  readonly turnPolicy?: TurnPolicy;
 }
 
 export async function resolveOnMessage(input: {
@@ -144,6 +158,7 @@ export async function resolveOnMessage(input: {
   readonly message: MessageContent;
   readonly request: Request;
   readonly sessionId?: string;
+  readonly turnPolicy?: TurnMode;
 }): Promise<OnMessageOutcome | Response> {
   const handler = input.config.onMessage ?? defaultOnMessage;
 
@@ -153,6 +168,7 @@ export async function resolveOnMessage(input: {
       caller: input.auth,
       clientContext: input.clientContext,
       request: input.request,
+      ...(input.turnPolicy !== undefined && { turnPolicy: input.turnPolicy }),
     };
     const eve: EveHandle =
       input.sessionId === undefined
@@ -166,6 +182,7 @@ export async function resolveOnMessage(input: {
       throw new TypeError("eveChannel onMessage must return an auth result.");
     }
   } catch (error) {
+    if (HttpError.is(error)) return error.response;
     const errorId = logError(log, "onMessage handler failed", error, {
       sessionId: input.sessionId,
     });
@@ -181,13 +198,10 @@ export async function resolveOnMessage(input: {
     context: result.context,
     history: result.history,
     title: result.title,
+    turnPolicy: result.turnPolicy,
   };
 }
 
-/**
- * The turn's model context messages: `onMessage`'s replacement as written, otherwise
- * the request's entries labeled as client-supplied. Empty means none.
- */
 export function resolveTurnClientContext(
   replacement: ClientContextValue | undefined,
   requested: ClientContextValue | undefined,
@@ -199,7 +213,6 @@ export function resolveTurnClientContext(
   return messages.length === 0 ? undefined : messages;
 }
 
-/** One model message per string; an object is JSON-serialized into one. */
 function toContextEntries(value: ClientContextValue | undefined): readonly string[] {
   if (value === undefined || value === "") return [];
   if (typeof value === "string") return [value];

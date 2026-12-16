@@ -1,7 +1,3 @@
-/**
- * Tool authoring helpers for `agent/tools/*.ts` files.
- */
-
 export {
   type DisabledToolSentinel,
   defineTool,
@@ -14,10 +10,12 @@ export {
   type ToolDefinition,
   type ToolContext,
   type ToolModelOutput,
+  type ToolModelOutputContext,
   type ToolModelOutputPart,
 } from "#tools/definition.js";
 export { defineDynamic } from "#tools/dynamic.js";
-export { toolOutput, toolOutputPart } from "#tools/model-output.js";
+export { toolOutput, toolOutputPart } from "#tools/model-output-builders.js";
+export { offloadContent, type OffloadContentOptions } from "#tools/offload-content.js";
 export type {
   DynamicContext,
   DynamicKey,
@@ -35,7 +33,7 @@ export {
   type MatchedToolResult,
   type ToolResultFromFn,
   type ToolResultSource,
-} from "#public/tools/result.js";
+} from "#tools/result.js";
 
 export {
   defineWorkflowTool,

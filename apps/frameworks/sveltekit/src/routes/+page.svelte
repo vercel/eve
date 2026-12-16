@@ -1,5 +1,5 @@
 <script lang="ts">
-  import EveAgentConsole from "$lib/EveAgentConsole.svelte";
+  import EveAgentConsole from "#lib/EveAgentConsole.svelte";
 </script>
 
 <svelte:head>

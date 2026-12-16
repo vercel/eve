@@ -1,0 +1,163 @@
+{
+  "schemaVersion": 3,
+  "taskId": "customer-sku-breakdown",
+  "customer": "team_fixture_atlas",
+  "tools": {
+    "search_context": [
+      {
+        "input": {
+          "query": "customer SKU usage",
+          "terms": [],
+          "limit": 5
+        },
+        "output": {
+          "matches": [
+            {
+              "id": "00000000-0000-4000-8000-000000000003",
+              "title": "Customer SKU usage normalization",
+              "kind": "methodology",
+              "status": "published",
+              "aliases": ["customer SKU usage", "MIU normalization"],
+              "semanticRefs": ["customer_sku_usage"],
+              "matchedOn": ["title"],
+              "sourceKinds": ["benchmark_fixture"],
+              "trustNotice": "Frozen benchmark context; use executable fixture results for values."
+            }
+          ],
+          "nextStepHint": "Read selected context IDs before using their guidance.",
+          "queryTerms": ["customer", "sku", "usage"],
+          "truncated": false
+        }
+      }
+    ],
+    "read_context": [
+      {
+        "input": {
+          "ids": ["00000000-0000-4000-8000-000000000003"]
+        },
+        "output": {
+          "contextMemoryReads": [
+            {
+              "id": "00000000-0000-4000-8000-000000000003",
+              "status": "published",
+              "title": "Customer SKU usage normalization"
+            }
+          ],
+          "memories": [
+            {
+              "id": "00000000-0000-4000-8000-000000000003",
+              "title": "Customer SKU usage normalization",
+              "kind": "methodology",
+              "status": "published",
+              "bodyMd": "Use the complete requested date range, preserve SKU labels, calculate MIU from usage units, and calculate dollars from the per-million unit price.",
+              "applicabilityMd": "Frozen customer SKU benchmark task.",
+              "semanticRefs": ["customer_sku_usage"],
+              "sourceKinds": ["benchmark_fixture"],
+              "trustNotice": "Frozen benchmark context; use executable fixture results for values."
+            }
+          ],
+          "nextStepHint": "Use executable fixture data for current values.",
+          "totalEstimatedTokens": 67
+        }
+      }
+    ],
+    "lookup_glossary_terms": [
+      {
+        "input": {
+          "terms": ["MIU", "usage dollars"]
+        },
+        "output": {
+          "terms": [
+            {
+              "term": "MIU",
+              "definition": "One million usage units."
+            },
+            {
+              "term": "usage dollars",
+              "definition": "Usage units divided by one million, multiplied by the SKU's per-million unit price."
+            }
+          ]
+        }
+      }
+    ],
+    "lookup_metrics": [
+      {
+        "input": {
+          "queries": ["customer SKU usage"],
+          "limit": 10,
+          "metricSetLimit": 5
+        },
+        "output": {
+          "results": [
+            {
+              "label": "Customer SKU usage",
+              "metricId": "customer_sku_usage",
+              "supportedQueries": [
+                {
+                  "mode": "metric_query",
+                  "metricIds": ["customer_sku_usage"],
+                  "time": {
+                    "startDate": "2026-07-30",
+                    "endDate": "2026-08-28"
+                  },
+                  "customer": "team_fixture_atlas"
+                }
+              ]
+            }
+          ],
+          "truncated": false
+        }
+      }
+    ],
+    "resolve_semantic_sql": [
+      {
+        "input": {
+          "mode": "metric_query",
+          "metricIds": ["customer_sku_usage"],
+          "time": {
+            "startDate": "2026-07-30",
+            "endDate": "2026-08-28"
+          }
+        },
+        "output": {
+          "readyForSql": true,
+          "sql": "fixture://customer-sku-breakdown/usage",
+          "violations": []
+        }
+      }
+    ],
+    "execute_sql": [
+      {
+        "input": {
+          "sql": "fixture://customer-sku-breakdown/usage"
+        },
+        "output": {
+          "success": true,
+          "truncated": false,
+          "rows": [
+            {
+              "SKU": "Fast Data Transfer",
+              "USAGE_UNITS": 12500000,
+              "UNIT_PRICE_PER_MILLION": 2
+            },
+            {
+              "SKU": "Edge Requests",
+              "USAGE_UNITS": 8000000,
+              "UNIT_PRICE_PER_MILLION": 0.5
+            },
+            {
+              "SKU": "Function Duration",
+              "USAGE_UNITS": 3750000,
+              "UNIT_PRICE_PER_MILLION": 4
+            },
+            {
+              "SKU": "Image Optimization",
+              "USAGE_UNITS": 2400000,
+              "UNIT_PRICE_PER_MILLION": 1.25
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

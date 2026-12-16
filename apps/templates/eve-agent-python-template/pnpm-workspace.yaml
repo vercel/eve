@@ -1,0 +1,22 @@
+virtualStoreType: project
+
+packages:
+  - "."
+
+overrides:
+  "dompurify@>=3.0.0 <3.4.17": 3.4.17
+
+minimumReleaseAgeExclude:
+  - eve
+  - ai
+  - zod
+  - "@ai-sdk/*"
+
+permissions:
+  sharp:
+    build: true
+  # Optional native compression add-ons pulled in by just-bash (local sandbox); not needed.
+  "@mongodb-js/zstd":
+    build: false
+  node-liblzma:
+    build: false

@@ -178,6 +178,9 @@ async function runInitCommand(input) {
       ...process.env,
       CODEX_CI: "1",
       EVE_INIT_PACKAGE_SPEC: input.evePackageSpec,
+      npm_config_audit: "false",
+      npm_config_fund: "false",
+      npm_config_prefer_offline: "true",
       npm_config_user_agent: `npm/? node/${process.versions.node} ${process.platform} ${process.arch}`,
     },
     maxBuffer: 32 * 1024 * 1024,
@@ -185,6 +188,29 @@ async function runInitCommand(input) {
   });
 
   return true;
+}
+
+// `eve init` installs a fresh npm scaffold with `--legacy-peer-deps`, which
+// skips required peers too. That's only safe while the scaffold lists every
+// required peer in the tree directly, so fail when npm reports one missing.
+async function assertCompleteNpmTree(projectRoot) {
+  try {
+    await execFile("npm", ["ls", "--all"], {
+      cwd: projectRoot,
+      maxBuffer: 32 * 1024 * 1024,
+      shell: process.platform === "win32",
+    });
+  } catch (error) {
+    const problems = String(error?.stderr ?? "")
+      .split("\n")
+      .filter((line) => /\b(missing|invalid):/.test(line));
+    throw new Error(
+      [
+        "`npm ls --all` found problems in the `eve init` install. Add each missing required peer to the scaffold's dependencies.",
+        ...(problems.length > 0 ? problems : [String(error?.message ?? error)]),
+      ].join("\n"),
+    );
+  }
 }
 
 export async function collectInitInstallReportFromTarball(options) {
@@ -202,6 +228,7 @@ export async function collectInitInstallReportFromTarball(options) {
     }
 
     const projectRoot = join(initDirectory, INIT_PROJECT_NAME);
+    await assertCompleteNpmTree(projectRoot);
     const packageJson = await readJson(join(projectRoot, "package.json"));
     const nodeModulesRoot = join(projectRoot, "node_modules");
     const installedFiles = (await pathExists(nodeModulesRoot))
@@ -284,7 +311,9 @@ export async function collectInitInstallReport(options) {
   const packDirectory = await mkdtemp(join(tmpdir(), "eve-init-package-pack-"));
 
   try {
-    const packResult = await runPack(packageRoot, packDirectory);
+    const packResult = await runPack(packageRoot, packDirectory, {
+      skipPrepack: options.skipPrepack === true,
+    });
     const tarballFilename = typeof packResult.filename === "string" ? packResult.filename : null;
 
     if (!tarballFilename) {

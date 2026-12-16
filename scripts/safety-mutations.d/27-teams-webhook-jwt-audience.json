@@ -1,0 +1,9 @@
+{
+  "id": "27-teams-webhook-jwt-audience",
+  "invariant": "Teams Bot Connector JWT verification pins the token audience to the configured Microsoft app ID.",
+  "file": "packages/eve/src/channels/teams/verify.ts",
+  "find": "audience: appId,",
+  "replace": "audience: undefined,",
+  "test": "src/channels/teams/verify.test.ts",
+  "filter": "rejects bad audiences"
+}

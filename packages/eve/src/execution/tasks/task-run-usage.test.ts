@@ -1,4 +1,6 @@
+import { applyRunMessagesStep } from "#hosts/workflow/tools/apply-run-messages-step.js";
 import { describe, expect, it, vi } from "vitest";
+import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 
 import type { DurableSession, DurableSessionState } from "#execution/durable-session-store.js";
 import type { SessionView } from "#harness/session-machine/view.js";
@@ -6,35 +8,60 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import type { SessionInbox } from "#execution/session-inbox/inbox.js";
 import { SessionInputQueue } from "#execution/session/input-queue.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
-import { SessionExecution } from "#execution/session/turn.js";
-import { cancelTasksStep } from "#execution/tasks/steps.js";
+import { SessionExecution, type SessionTurnHost } from "#execution/session/turn.js";
+import { sleep } from "#compiled/@workflow/core/index.js";
+import { dispatchCoordinationStep } from "#hosts/workflow/host/dispatch-step.js";
+import { turnStep } from "#hosts/workflow/host/turn-step.js";
+import {
+  cancelTasksStep,
+  DEPLOYMENT_HANDOFF_TASK_END_REASON,
+  retireIdleTasksStep,
+} from "#hosts/workflow/tasks/steps.js";
 import {
   cancelTask,
   createTask,
+  findTask,
+  markTaskRunStarted,
   readTaskTable,
   recordTaskRun,
+  settleTaskCalls,
   writeTaskTable,
 } from "#execution/tasks/table.js";
+import { SESSION_PROJECTION_STATE_KEY, storedProjection } from "#harness/session-machine/view.js";
+import { foldReceivedEvent } from "#protocol/session-projection/fold.js";
 import type { WorkflowToolRunRef } from "#execution/tools/workflow/messages.js";
 import { sessionUsage } from "#harness/session-usage.js";
 import { checkSessionUsageLimit } from "#harness/hitl/budget.js";
-import { createTestSessionState } from "#internal/testing/session-state.js";
-import { withSessionUsage } from "#internal/testing/session-usage.js";
+import { createTestSessionState } from "#testing/session-state.js";
+import { withSessionUsage } from "#testing/session-usage.js";
 import type { TokenUsage } from "#shared/token-usage.js";
+
+const WORKFLOW_TURN_HOST: SessionTurnHost = {
+  applyRunMessages: (input) => applyRunMessagesStep(input),
+  dispatchRuns: (input) => dispatchCoordinationStep(input),
+  runTurnStep: (input) => turnStep(input),
+  until: (at) => sleep(new Date(at)),
+};
 
 const publishedFacts = vi.hoisted((): SessionEvent[] => []);
 const sentCommands = vi.hoisted(() => vi.fn(async (_token: string, _message: unknown) => {}));
+const stopRunsMock = vi.hoisted(() =>
+  vi.fn(
+    async (
+      targets: readonly { readonly run: { readonly runId: string }; readonly ends: boolean }[],
+      _stop: unknown,
+      _options?: unknown,
+    ) => targets.filter((target) => target.ends).map((target) => target.run.runId),
+  ),
+);
 
-vi.mock("#internal/workflow/runtime.js", () => ({ resumeHook: sentCommands }));
+vi.mock("#hosts/workflow/runtime/runtime.js", () => ({ resumeHook: sentCommands }));
 
 vi.mock("#execution/stop-runs.js", () => ({
-  stopRuns: async (
-    targets: readonly { readonly run: { readonly runId: string }; readonly ends: boolean }[],
-  ) => targets.filter((target) => target.ends).map((target) => target.run.runId),
+  stopRuns: stopRunsMock,
   waitedCallRuns: () => [],
 }));
 
-// A task step's commit folds what it decides into the session's saved view, as the writer does.
 vi.mock("#execution/publish-session-events.js", async () => {
   const { readDurableSession, replaceDurableSessionSnapshot } =
     await import("#execution/durable-session-store.js");
@@ -45,6 +72,7 @@ vi.mock("#execution/publish-session-events.js", async () => {
   return {
     followInterruptedAttempt: (_writable: unknown, state: DurableSessionState) => state,
     readOrphanedLines: async () => [],
+    enterSessionStep: (input: object) => ({ ...input, rerun: false }),
     commitSessionStep: async (
       target: { serializedContext: Record<string, unknown>; sessionState: DurableSessionState },
       decide: (view: SessionView) => readonly { readonly events: readonly SessionEvent[] }[],
@@ -69,14 +97,12 @@ vi.mock("#execution/publish-session-events.js", async () => {
   };
 });
 
+installWorkflowHost();
+
 function usage(inputTokens: number, costUsd?: number): TokenUsage {
   return { cacheReadTokens: 0, cacheWriteTokens: 0, costUsd, inputTokens, outputTokens: 0 };
 }
 
-/**
- * A session that has spent `ownInputTokens` itself, with one
- * agent task, `name`, whose run is working on a call.
- */
 function sessionWithTask(input: {
   readonly name: string;
   readonly ownInputTokens: number;
@@ -117,6 +143,7 @@ function sessionWithTask(input: {
     sessionWritable: new WritableStream<Uint8Array>(),
   });
   const execution = new SessionExecution({
+    host: WORKFLOW_TURN_HOST,
     cursor,
     inbox,
     queue: new SessionInputQueue([]),
@@ -274,13 +301,11 @@ describe("delegated agent usage", () => {
       output: "The plan looks ready.",
       usage: usage(300, 0.25),
     };
-    // The reply is delivered twice.
     await alice.execution.handleWorkflowMessage(reply);
     await alice.execution.handleWorkflowMessage(reply);
 
     expect(spent(alice.cursor)).toEqual(usage(400, 0.25));
 
-    // Alice cancels the reviewer's next turn; no reply carries its usage.
     await alice.execution.handleWorkflowMessage({ from, kind: "usage", usage: usage(600, 0.5) });
 
     expect(spent(alice.cursor)).toEqual(usage(700, 0.5));
@@ -300,7 +325,6 @@ describe("delegated agent usage", () => {
       result: { output: "Reviewed.", status: "completed" as const },
       usage: usage(900, 0.75),
     };
-    // The outcome is delivered twice too; the second arrives after the task's run finished.
     await alice.execution.handleWorkflowMessage(outcome);
     await alice.execution.handleWorkflowMessage(outcome);
 
@@ -310,5 +334,152 @@ describe("delegated agent usage", () => {
       code: "SESSION_USAGE_LIMIT_REACHED",
       details: { total: { inputTokens: 1_000 } },
     });
+  });
+
+  it("retires idle tasks on deployment handoff, clears outright-cancelled runs, preserves unread results, and counts late usage", async () => {
+    const base = createTestSessionState({ sessionId: "handoff-parent" });
+    let table = readTaskTable(undefined);
+    const idle = createTask(table, {
+      callId: "call_idle",
+      kind: "agent",
+      name: "researcher",
+      resumable: true,
+      turnId: "turn_1",
+    });
+    table = recordTaskRun(idle.table, idle.taskId, {
+      hookToken: "idle-run-control",
+      runId: "idle-run",
+    });
+    table = markTaskRunStarted(table, idle.taskId, "idle-run").table;
+    table = settleTaskCalls(table, {
+      callIds: ["call_idle"],
+      outcome: { output: "draft notes", status: "completed" },
+      taskId: idle.taskId,
+    }).table;
+
+    const serve = createTask(table, {
+      callId: "call_serve",
+      kind: "tool",
+      name: "watcher",
+      resumable: true,
+      turnId: "turn_1",
+    });
+    table = recordTaskRun(serve.table, serve.taskId, {
+      hookToken: "serve-run-control",
+      runId: "serve-run",
+    });
+    table = cancelTask(table, serve.taskId).table;
+
+    const withUsage = withSessionUsage(base.snapshot.session, usage(100));
+    const projection = storedProjection(withUsage.state);
+    for (const [taskId, callId, kind, name] of [
+      [idle.taskId, "call_idle", "agent", "researcher"],
+      [serve.taskId, "call_serve", "tool", "watcher"],
+    ] as const) {
+      const started: SessionEvent = {
+        data: { kind, name, startedBy: { callId }, taskId },
+        type: "task.started",
+      };
+      foldReceivedEvent(projection.view, { ...started, meta: { endOfLine: false } });
+    }
+    const snapshot = writeTaskTable(
+      {
+        ...withUsage,
+        state: { ...withUsage.state, [SESSION_PROJECTION_STATE_KEY]: projection },
+      },
+      table,
+    );
+    const inbox = {
+      claimSessionHooks: vi.fn(),
+      onDelivery: () => () => {},
+      onInterrupt: () => () => {},
+      takeLeading: () => [],
+    } as Partial<SessionInbox> as SessionInbox;
+    const cursor = new SessionStateCursor({
+      history: [],
+      inbox,
+      serializedContext: {},
+      sessionState: { ...base, snapshot: { session: snapshot } },
+      sessionWritable: new WritableStream<Uint8Array>(),
+    });
+    const execution = new SessionExecution({
+      cursor,
+      host: WORKFLOW_TURN_HOST,
+      inbox,
+      queue: new SessionInputQueue([]),
+      sessionId: base.sessionId,
+    });
+
+    publishedFacts.length = 0;
+    sentCommands.mockClear();
+    stopRunsMock.mockClear();
+    stopRunsMock.mockResolvedValueOnce(["serve-run"]);
+
+    await cursor.advance((state) => retireIdleTasksStep(state));
+
+    expect(stopRunsMock).toHaveBeenCalledExactlyOnceWith(
+      [
+        { ends: true, run: { hookToken: "idle-run-control", runId: "idle-run" } },
+        { ends: true, run: { hookToken: "serve-run-control", runId: "serve-run" } },
+      ],
+      { kind: "end", reason: DEPLOYMENT_HANDOFF_TASK_END_REASON },
+      { waitForEnd: false },
+    );
+    expect(publishedFacts).toEqual([
+      {
+        data: { outcome: "cancelled", reason: "deployment-handoff", taskId: idle.taskId },
+        type: "task.ended",
+      },
+      {
+        data: { outcome: "cancelled", reason: "deployment-handoff", taskId: serve.taskId },
+        type: "task.ended",
+      },
+    ]);
+    const view = storedProjection(committed(cursor).state).view;
+    expect(view.tasks[idle.taskId]).toMatchObject({
+      outcome: "cancelled",
+      reason: "deployment-handoff",
+      status: "ended",
+    });
+    expect(view.tasks[serve.taskId]?.status).toBe("ended");
+
+    const retiredTable = readTaskTable(committed(cursor).state);
+    expect(findTask(retiredTable, serve.taskId)?.run).toBeUndefined();
+    const retiredIdle = findTask(retiredTable, idle.taskId)!;
+    expect(retiredIdle.run?.runId).toBe("idle-run");
+    expect(retiredIdle.results).toHaveLength(1);
+
+    const from: WorkflowToolRunRef = {
+      callId: "call_idle",
+      input: {},
+      runId: "idle-run",
+      sequence: 1,
+      stepIndex: 0,
+      taskId: idle.taskId,
+      toolName: "researcher",
+      turnId: "turn_1",
+    };
+    await execution.handleWorkflowMessage({
+      callIds: ["call_stray"],
+      from,
+      kind: "reply",
+      output: "ignored stray reply",
+    });
+    expect(findTask(readTaskTable(committed(cursor).state), idle.taskId)?.results).toHaveLength(1);
+
+    await execution.handleWorkflowMessage({ from, kind: "usage", usage: usage(250, 0.2) });
+    expect(spent(cursor)).toEqual(usage(350, 0.2));
+
+    await execution.handleWorkflowMessage({
+      from,
+      kind: "outcome",
+      result: { status: "cancelled" },
+      usage: usage(400, 0.35),
+    });
+    expect(spent(cursor)).toEqual(usage(500, 0.35));
+    expect(publishedFacts.filter((event) => event.type === "task.ended")).toHaveLength(2);
+    const finished = findTask(readTaskTable(committed(cursor).state), idle.taskId)!;
+    expect(finished.run).toBeUndefined();
+    expect(finished.results).toHaveLength(1);
   });
 });

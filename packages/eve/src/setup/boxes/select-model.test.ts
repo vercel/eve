@@ -35,6 +35,7 @@ const CATALOG: GatewayCatalogModel[] = [
     released: 300,
     tags: ["web-search"],
     reasoningEfforts: [],
+    toggleReasoning: false,
   },
   {
     id: "openai/gpt-5-mini",
@@ -44,6 +45,7 @@ const CATALOG: GatewayCatalogModel[] = [
     released: 200,
     tags: ["web-search"],
     reasoningEfforts: [],
+    toggleReasoning: false,
   },
   {
     id: "openai/gpt-6-luna-fast",
@@ -53,16 +55,16 @@ const CATALOG: GatewayCatalogModel[] = [
     released: 100,
     tags: ["reasoning"],
     reasoningEfforts: [],
+    toggleReasoning: false,
   },
-  // Filtered out: not a language model.
   {
     id: "openai/dall-e-3",
     name: "DALL-E 3",
     type: "image",
     owned_by: "openai",
     reasoningEfforts: [],
+    toggleReasoning: false,
   },
-  // Filtered out: missing the web-search tag.
   {
     id: "google/gemma-2",
     name: "Gemma 2",
@@ -70,6 +72,7 @@ const CATALOG: GatewayCatalogModel[] = [
     owned_by: "google",
     tags: [],
     reasoningEfforts: [],
+    toggleReasoning: false,
   },
 ];
 
@@ -103,7 +106,6 @@ describe("modelOptionsFromCatalog", () => {
   });
 
   it("orders the curated shortlist first and marks only it featured", () => {
-    // The curated order keeps the default ahead of the newer Opus entry.
     const options = modelOptionsFromCatalog([
       {
         id: "anthropic/claude-opus-4.8",
@@ -113,6 +115,7 @@ describe("modelOptionsFromCatalog", () => {
         released: 400,
         tags: ["web-search"],
         reasoningEfforts: [],
+        toggleReasoning: false,
       },
       ...CATALOG,
     ]);
@@ -138,6 +141,7 @@ describe("modelOptionsFromCatalog", () => {
         owned_by: "acme",
         tags: ["web-search"],
         reasoningEfforts: [],
+        toggleReasoning: false,
       };
       if (released !== undefined) entry.released = released;
       return entry;
@@ -173,7 +177,7 @@ describe("parseGatewayModelCatalog", () => {
     expect(models.map((model) => model.id)).toEqual(["zai/glm-4.6", "openai/gpt-5-mini"]);
   });
 
-  it("keeps valid reasoning efforts while ignoring malformed optional metadata", () => {
+  it("keeps valid reasoning options and context window while ignoring malformed optional metadata", () => {
     expect(
       parseGatewayModelCatalog({
         data: [
@@ -182,6 +186,7 @@ describe("parseGatewayModelCatalog", () => {
             name: "Experimental",
             type: "language",
             owned_by: "vendor",
+            context_window: 200_000,
             released: "unannounced",
             tags: null,
             reasoning_options: [
@@ -189,6 +194,13 @@ describe("parseGatewayModelCatalog", () => {
               { type: "effort", values: ["low", "high"] },
               { type: "effort", values: null },
             ],
+          },
+          {
+            id: "vendor/bad-window",
+            name: "Bad Window",
+            type: "language",
+            owned_by: "vendor",
+            context_window: -10,
           },
         ],
       }),
@@ -198,7 +210,17 @@ describe("parseGatewayModelCatalog", () => {
         name: "Experimental",
         type: "language",
         owned_by: "vendor",
+        contextWindow: 200_000,
         reasoningEfforts: ["low", "high"],
+        toggleReasoning: true,
+      },
+      {
+        id: "vendor/bad-window",
+        name: "Bad Window",
+        type: "language",
+        owned_by: "vendor",
+        reasoningEfforts: [],
+        toggleReasoning: false,
       },
     ]);
   });

@@ -19,7 +19,6 @@ async function readOptional(path: string): Promise<string | undefined> {
   }
 }
 
-/** Checks authored files before provisioning, then returns the local scaffold operation. */
 export async function prepareWebAuthScaffold(input: {
   environmentRoot: string;
   agentAppRoot: string;
@@ -69,7 +68,7 @@ export async function prepareWebAuthScaffold(input: {
       ...document.dependencies,
       "better-auth":
         document.dependencies?.["better-auth"] ??
-        resolveWebPackageVersions(undefined, "sign-in-with-vercel").betterAuthPackageVersion,
+        resolveWebPackageVersions(undefined).betterAuthPackageVersion,
     };
     for (const file of writes) await writeTextFile(file.path, file.source, { force: true });
     await writeTextFile(packagePath, `${JSON.stringify(document, null, 2)}\n`, { force: true });

@@ -3,12 +3,12 @@ import type { MessageContent } from "#shared/message-content.js";
 import type { StandardJSONSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
 
 import type { CancelTurnResult } from "#protocol/cancel-turn.js";
-import type { ClearStatus } from "#protocol/clear-session.js";
-import type { CompactStatus } from "#protocol/compact-session.js";
-import type { TurnPolicy } from "#channel/types.js";
+import type { ClearStatus, CompactStatus } from "#protocol/session-control.js";
+import type { TurnMode } from "#protocol/turn-mode.js";
+export type { TurnMode };
 import type { Answer } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
-import type { ToolStub } from "#tool-stubs/types.js";
+import type { ToolStub } from "#shared/tool-stubs.js";
 export type { HealthResult } from "#client/health-types.js";
 
 export type {
@@ -54,20 +54,15 @@ export type HeadersValue =
 export type ClientAuth =
   | { readonly basic: { readonly username: string; readonly password: TokenValue } }
   | { readonly bearer: TokenValue }
-  // The client-side mirror of the framework's server `vercelOidc()` channel
-  // auth: one token the client expands into both Vercel deployment-protection
-  // headers (Authorization and {@link VERCEL_TRUSTED_OIDC_IDP_TOKEN_HEADER}).
   | { readonly vercelOidc: { readonly token: TokenValue } };
 
-/**
- * Vercel header that presents a trusted OIDC token as proof the caller is
- * authorized for a protected deployment. The client emits it alongside
- * `Authorization` for the {@link ClientAuth} `vercelOidc` variant.
- */
-export const VERCEL_TRUSTED_OIDC_IDP_TOKEN_HEADER = "x-vercel-trusted-oidc-idp-token";
+export { VERCEL_TRUSTED_OIDC_IDP_TOKEN_HEADER } from "#shared/vercel-oidc-header.js";
 
 /** Redirect modes supported by the configured fetch implementation. */
 export type ClientRedirectPolicy = NonNullable<RequestInit["redirect"]>;
+
+/** Fetch credentials mode, used by browsers to decide whether to include cookies. */
+export type ClientCredentialsPolicy = NonNullable<RequestInit["credentials"]>;
 
 /**
  * Configuration for creating a new {@link Client}.
@@ -91,6 +86,9 @@ export interface ClientOptions {
    * that need to be refreshed alongside the bearer credential).
    */
   readonly headers?: HeadersValue;
+
+  /** Fetch credentials mode for every request. Defaults to the platform's fetch behavior. */
+  readonly credentials?: ClientCredentialsPolicy;
 
   /**
    * Redirect policy for every request, including streams. Defaults to
@@ -125,7 +123,7 @@ export interface CreateSessionOptions {
 /** Options shared by message sends and HITL responses on a client session. */
 export interface SendTurnOptions<TOutput = unknown> {
   /** Policy for a message sent while the fixed session has an active turn. */
-  readonly turnPolicy?: TurnPolicy;
+  readonly turnPolicy?: TurnMode;
 
   /**
    * Ephemeral client/page context for the current turn.
@@ -185,53 +183,26 @@ export type SendTurnPayload<TOutput = unknown> =
       readonly message?: never;
     });
 
-/** Settings for opening client stream connections and retrying bounded reads. */
-export interface ReconnectOptions {
-  /** Initial delay before retrying a connection open, in milliseconds (default: 250). */
-  readonly baseDelayMs?: number;
+import type { ReconnectOptions } from "#shared/session.js";
+export type { ReconnectOptions, SessionStreamOptions } from "#shared/session.js";
 
-  /**
-   * Maximum attempts to open each HTTP connection (default: 12). Also bounds consecutive
-   * transport failures for `follow: false`; following reads reconnect until stopped.
-   */
-  readonly maxAttempts?: number;
-
-  /** Maximum delay between connection-open retries, in milliseconds (default: 5000). */
-  readonly maxDelayMs?: number;
-
-  /**
-   * HTTP response statuses to retry; replaces the default list
-   * (404, 409, 425, 500, 502, 503, 504).
-   */
-  readonly retryableStatuses?: readonly number[];
-}
-
-export type { SessionStreamOptions } from "#shared/session.js";
-
-/** Result of requesting cancellation for a client session's active turn. */
 export type CancelSessionResult = CancelTurnResult;
 
-/** Result of requesting a context clear for a client session. */
 export type ClearResult =
   | {
-      /** Session whose clear request was queued. */
       readonly sessionId: string;
       readonly status: Extract<ClearStatus, "accepted">;
     }
   | {
-      /** The fixed session ID was unknown or no longer active. */
       readonly status: Extract<ClearStatus, "no_active_session">;
     };
 
-/** Result of requesting context compaction for a client session. */
 export type CompactResult =
   | {
-      /** Session whose compaction request was queued. */
       readonly sessionId: string;
       readonly status: Extract<CompactStatus, "accepted">;
     }
   | {
-      /** The fixed session ID was unknown or no longer active. */
       readonly status: Extract<CompactStatus, "no_active_session">;
     };
 

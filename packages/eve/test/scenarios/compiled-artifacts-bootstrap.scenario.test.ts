@@ -1,23 +1,13 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
 import { compileAgent } from "../../src/compiler/compile-agent.js";
-import { writeCompiledArtifactsFiles } from "../../src/internal/application/compiled-artifacts.js";
+import { writeCompiledArtifactsFiles } from "../../src/internal/nitro/host/compiled-artifacts.js";
 import { resolvePackageSourceFilePath } from "../../src/internal/application/package.js";
-import {
-  createBundledRuntimeCompiledArtifactsSource,
-  createDiskRuntimeCompiledArtifactsSource,
-} from "../../src/runtime/compiled-artifacts-source.js";
-import { loadCompileMetadata } from "../../src/runtime/loaders/compile-metadata.js";
-import { loadModelMetadata } from "../../src/runtime/loaders/model-metadata.js";
-import {
-  createRuntimeSession,
-  withRuntimeSession,
-} from "../../src/runtime/sessions/runtime-session.js";
-import { useTemporaryAppRoots } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const createAppRoot = useTemporaryAppRoots();
 
@@ -31,60 +21,13 @@ const traceContext = (audience: "public" | "private" | "unknown") => ({
 
 describe("writeCompiledArtifactsFiles", () => {
   afterEach(() => {
+    delete (globalThis as Record<string, unknown>).__eveChannelFactoryCalls;
+    delete (globalThis as Record<string, unknown>).__eveToolLoaded;
     delete (globalThis as Record<string, unknown>).__eveInstrumentationLoaded;
     delete (globalThis as Record<string, unknown>).__eveProviderSetups;
     delete (globalThis as Record<symbol, unknown>)[
       Symbol.for("eve.harness-instrumentation-providers")
     ];
-  });
-
-  it("installs compile and model metadata into bundled compiled artifacts", async () => {
-    const { agentRoot, appRoot } = await createAppRoot("eve-compiled-artifacts-bootstrap-", {
-      packageName: "compiled-artifacts-bootstrap-test-agent",
-    });
-    const outDir = join(appRoot, ".workflow-build");
-
-    await writeFile(
-      join(agentRoot, "agent.ts"),
-      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
-    );
-    await writeFile(join(agentRoot, "instructions.md"), "You are a precise assistant.\n");
-
-    const compileResult = await compileAgent({
-      startPath: appRoot,
-    });
-    const generatedArtifacts = await writeCompiledArtifactsFiles({
-      compileResult,
-      defaultWorkflowWorld: "local",
-      outDir,
-    });
-    const bootstrapSource = await readFile(generatedArtifacts.bootstrapPath, "utf8");
-
-    expect(bootstrapSource).toContain(
-      resolvePackageSourceFilePath("src/runtime/loaders/bundled-artifacts.ts").replaceAll(
-        "\\",
-        "/",
-      ),
-    );
-
-    await withRuntimeSession(createRuntimeSession("compiled-artifacts-bootstrap"), async () => {
-      await import(pathToFileURL(generatedArtifacts.bootstrapPath).href);
-
-      await expect(
-        loadCompileMetadata({
-          compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-        }),
-      ).resolves.toEqual(compileResult.metadata);
-      const bundledModelMetadata = await loadModelMetadata(
-        createBundledRuntimeCompiledArtifactsSource(),
-      );
-      expect(bundledModelMetadata).toEqual(
-        await loadModelMetadata(createDiskRuntimeCompiledArtifactsSource(appRoot)),
-      );
-      expect(bundledModelMetadata.models).toContainEqual(
-        expect.objectContaining({ slug: "openai/gpt-5.4" }),
-      );
-    });
   });
 
   it("writes instrumentation into a dedicated Nitro plugin instead of inlining it", async () => {
@@ -229,9 +172,6 @@ describe("writeCompiledArtifactsFiles", () => {
       },
     });
 
-    // The plugin resolves the registry by absolute path while the assertion
-    // resolves it by package alias, so this also proves the globalThis rooting
-    // survives two module instances.
     const { getInstrumentationProviders } = await import("../../src/instrumentation/providers.js");
 
     expect((globalThis as Record<string, unknown>).__eveProviderSetups).toEqual([
@@ -362,14 +302,20 @@ describe("writeCompiledArtifactsFiles", () => {
       outDir,
     });
 
-    const bootstrapSource = await readFile(generatedArtifacts.bootstrapPath, "utf8");
+    const generatedSources = await Promise.all(
+      (await readdir(dirname(generatedArtifacts.bootstrapPath))).map((name) =>
+        readFile(join(dirname(generatedArtifacts.bootstrapPath), name), "utf8"),
+      ),
+    );
 
-    expect(compileResult.manifest.skills).toContainEqual(
+    expect(compileResult.graph.root.agent.skills).toContainEqual(
       expect.objectContaining({ name: "research", sourceKind: "skill-package" }),
     );
-    expect(bootstrapSource).not.toContain("workspaceResources");
-    expect(bootstrapSource).not.toContain("contentBase64");
-    expect(bootstrapSource).not.toContain("Always confirm the source of truth.");
+    for (const source of generatedSources) {
+      expect(source).not.toContain("workspaceResources");
+      expect(source).not.toContain("contentBase64");
+      expect(source).not.toContain("Always confirm the source of truth.");
+    }
     await expect(
       readFile(
         join(
@@ -384,5 +330,85 @@ describe("writeCompiledArtifactsFiles", () => {
         "utf8",
       ),
     ).resolves.toBe("Always confirm the source of truth.\n");
+  });
+
+  it("shares root channel module bindings between channels and agent entries without duplicating factories or loading tools on ingress", async () => {
+    const { agentRoot, appRoot } = await createAppRoot("eve-compiled-artifacts-shared-channels-", {
+      packageName: "compiled-artifacts-shared-channels-test-agent",
+    });
+    const outDir = join(appRoot, ".workflow-build");
+    const channelApiPath = resolvePackageSourceFilePath("src/public/channels/index.ts").replaceAll(
+      "\\",
+      "/",
+    );
+    const toolApiPath = resolvePackageSourceFilePath("src/public/tools/index.ts").replaceAll(
+      "\\",
+      "/",
+    );
+
+    await writeFile(
+      join(agentRoot, "agent.ts"),
+      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+    );
+    await writeFile(join(agentRoot, "instructions.md"), "Help Alice.\n");
+    await mkdir(join(agentRoot, "channels"), { recursive: true });
+    await writeFile(
+      join(agentRoot, "channels", "hook.ts"),
+      [
+        `import { defineChannel, GET } from ${JSON.stringify(channelApiPath)};`,
+        "const g = globalThis as Record<string, unknown>;",
+        "export default () => {",
+        "  g.__eveChannelFactoryCalls = ((g.__eveChannelFactoryCalls as number | undefined) ?? 0) + 1;",
+        '  return defineChannel({ routes: [GET("/hook", async () => new Response("ok"))] });',
+        "};",
+        "",
+      ].join("\n"),
+    );
+    await mkdir(join(agentRoot, "tools"), { recursive: true });
+    await writeFile(
+      join(agentRoot, "tools", "check.ts"),
+      [
+        `import { defineTool } from ${JSON.stringify(toolApiPath)};`,
+        "(globalThis as Record<string, unknown>).__eveToolLoaded = true;",
+        'export default defineTool({ description: "Check", inputSchema: { type: "object" }, execute: async () => "ok" });',
+        "",
+      ].join("\n"),
+    );
+
+    const compileResult = await compileAgent({ startPath: appRoot });
+    await writeCompiledArtifactsFiles({
+      compileResult,
+      defaultWorkflowWorld: "local",
+      outDir,
+    });
+    (globalThis as Record<string, unknown>).__eveChannelFactoryCalls = 0;
+    (globalThis as Record<string, unknown>).__eveToolLoaded = false;
+
+    const { agentEntryData } = JSON.parse(
+      await readFile(join(outDir, "compiled-artifacts-data.json"), "utf8"),
+    );
+    const channelsEntry = (await import(
+      pathToFileURL(join(outDir, "compiled-artifacts-channels-entry.mjs")).href
+    )) as {
+      createRootChannels: (data: unknown) => Promise<readonly { readonly name: string }[]>;
+    };
+    const rootChannels = await channelsEntry.createRootChannels(agentEntryData);
+
+    expect(rootChannels.some((channel) => channel.name === "hook")).toBe(true);
+    expect((globalThis as Record<string, unknown>).__eveChannelFactoryCalls).toBe(1);
+    expect((globalThis as Record<string, unknown>).__eveToolLoaded).toBe(false);
+
+    const agentEntry = (await import(
+      pathToFileURL(join(outDir, "compiled-artifacts-agent-entry.mjs")).href
+    )) as {
+      createAgentEntry: (data: unknown) => {
+        buildGraph: () => Promise<{ root: { channels: readonly { readonly name: string }[] } }>;
+      };
+    };
+    const graph = await agentEntry.createAgentEntry(agentEntryData).buildGraph();
+
+    expect(graph.root.channels.some((channel) => channel.name === "hook")).toBe(true);
+    expect((globalThis as Record<string, unknown>).__eveChannelFactoryCalls).toBe(1);
+    expect((globalThis as Record<string, unknown>).__eveToolLoaded).toBe(true);
   });
 });

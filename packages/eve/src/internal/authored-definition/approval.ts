@@ -10,7 +10,6 @@ import type {
   ApprovalResponsePolicy,
 } from "#approval/definition.js";
 
-/** Validates the function shorthand or explicit request/response/prompt approval shape. */
 export function normalizeApproval(value: unknown, message: string): Approval {
   if (typeof value === "function") return value as Approval;
 
@@ -26,4 +25,8 @@ export function normalizeApproval(value: unknown, message: string): Approval {
       ? undefined
       : expectFunction<ApprovalResponsePolicy>(approval.response, message);
   return { request, prompt, response };
+}
+
+export function normalizeAgentApproval(value: unknown, message: string): ApprovalPolicy {
+  return expectFunction<ApprovalPolicy>(value, message);
 }

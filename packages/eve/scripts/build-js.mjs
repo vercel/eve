@@ -12,7 +12,6 @@ const require = createRequire(import.meta.url);
 
 await run(["./scripts/vendor-compiled.mjs"]);
 await rm(new URL("../dist", import.meta.url), { recursive: true, force: true });
-// Declarations and JavaScript have disjoint outputs. Drain both before packaging.
 const results = await Promise.allSettled([
   run([
     join(dirname(require.resolve("typescript/package.json")), "bin", "tsc"),
@@ -27,6 +26,7 @@ const errors = results
   .map((result) => result.reason);
 if (errors.length > 0) throw new AggregateError(errors, "Failed to build eve.");
 await copyRuntimeAssets();
+await run(["./scripts/stamp-version-tokens.mjs"]);
 
 async function run(args) {
   await new Promise((resolve, reject) => {

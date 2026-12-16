@@ -4,8 +4,8 @@ import { AgentInfoResponseError } from "#client/agent-info-error.js";
 import { Client } from "#client/client.js";
 import { ClientError } from "#client/client-error.js";
 import { HealthResponseError } from "#client/health-response-error.js";
-import { createTestAgentInfoResult } from "#internal/testing/agent-info-fixture.js";
-import { resolveTestVercelTarget } from "#internal/testing/verified-vercel-target.js";
+import { createTestAgentInfoResult } from "#testing/channel-fixtures/agent-info-fixture.js";
+import { resolveTestVercelTarget } from "#testing/auth-oidc/verified-vercel-target.js";
 import { resolveRemoteDevelopmentClientOptions } from "#services/dev-client/client-options.js";
 import { createDevelopmentCredentialGate } from "#services/dev-client/credential-gate.js";
 import { EVE_MESSAGE_STREAM_VERSION, EVE_STREAM_VERSION_HEADER } from "#protocol/session-http.js";
@@ -34,7 +34,6 @@ function testBinding(
   };
 }
 
-/** A stream whose one line ends the session. */
 function endedStream(): Response {
   return new Response(
     encodeLine({
@@ -118,9 +117,13 @@ describe("Client request policy", () => {
     }
   });
 
-  it.each([undefined, "manual", "error"] as const)(
-    "enforces redirect policy %s for info, health, raw fetch, and sessions",
-    async (redirect) => {
+  it.each([
+    { redirect: undefined, credentials: undefined },
+    { redirect: "manual", credentials: "include" },
+    { redirect: "error", credentials: "same-origin" },
+  ] as const)(
+    "applies request policies ($redirect, $credentials) to info, health, raw fetch, and sessions",
+    async ({ redirect, credentials }) => {
       const fetchMock = vi
         .spyOn(globalThis, "fetch")
         .mockResolvedValueOnce(Response.json(AGENT_INFO))
@@ -133,6 +136,7 @@ describe("Client request policy", () => {
       const client = new Client({
         baseUrl: "https://eve.test",
         headers: { "x-client-credential": "test-only-credential" },
+        credentials,
         redirect,
       });
 
@@ -143,6 +147,7 @@ describe("Client request policy", () => {
 
       expect(fetchMock.mock.calls).toHaveLength(5);
       for (const [, init] of fetchMock.mock.calls) {
+        expect(init?.credentials).toBe(credentials);
         expect(init?.redirect).toBe(redirect ?? "error");
         expect(new Headers(init?.headers).get("x-client-credential")).toBe("test-only-credential");
       }
@@ -173,6 +178,20 @@ describe("Client request policy", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("allows a raw fetch to override credentials but not redirect", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
+    const client = new Client({ baseUrl: "https://eve.test", credentials: "include" });
+
+    await client.fetch("/custom", { credentials: "omit", redirect: "follow" });
+    await client.fetch("/custom");
+
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ credentials: "omit", redirect: "error" });
+    expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({
+      credentials: "include",
+      redirect: "error",
+    });
   });
 
   it("expands vercelOidc auth into the bearer and trusted-oidc headers", async () => {
@@ -251,6 +270,14 @@ describe("Client request policy", () => {
       },
       { data: "https://files.test/note.txt", mediaType: "text/plain", type: "file" },
     ]);
+  });
+
+  it("preserves the original rejection from raw fetch", async () => {
+    const failure = new TypeError("fetch failed");
+    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(failure);
+    const client = new Client({ baseUrl: "https://eve.test" });
+
+    await expect(client.fetch("/custom")).rejects.toBe(failure);
   });
 
   it("includes response headers in info request errors", async () => {

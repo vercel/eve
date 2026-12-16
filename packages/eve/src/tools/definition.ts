@@ -1,4 +1,5 @@
-import type { Principal } from "#protocol/session-events/envelope.js";
+import type { JsonValue, Principal } from "#protocol/session-events/envelope.js";
+import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
 import type { ToolExecutionOptions } from "ai";
 import type { HistoryMessage as ModelMessage } from "#shared/history-message.js";
 import type {
@@ -7,19 +8,19 @@ import type {
 } from "#compiled/@standard-schema/spec/index.js";
 
 import type { Approval } from "#approval/definition.js";
-import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
+import type { CrossChannelToFn } from "#shared/channel-context.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
-import type { SessionAuthContext } from "#channel/types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
+import type { AlsContext } from "#context/container.js";
 import type { SessionContext } from "#context/session-context.js";
 import { stampDefinitionKey } from "#internal/authored-definition/source-identity.js";
 import type { JsonObject } from "#shared/json.js";
 import type { TokenResult } from "#shared/connection-types.js";
 import type { ToolAuthOptions, ToolAuthProvider } from "#tools/auth.js";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
-import { TOOL_BRAND } from "#tools/dynamic.js";
-import type { ToolModelOutput } from "#tools/model-output.js";
+import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
+import type { ToolModelOutput, ToolModelOutputContext } from "#tools/model-output.js";
 
-// `any` passes through so `ToolDefinition<any, any>` stays the type every defined tool fits.
 type ApprovalContextInput<TInput> = 0 extends 1 & TInput
   ? TInput
   : unknown extends TInput
@@ -27,11 +28,16 @@ type ApprovalContextInput<TInput> = 0 extends 1 & TInput
     : TInput;
 
 export type { ToolAuthDefinition, ToolAuthOptions, ToolAuthProvider } from "#tools/auth.js";
-export type { ToolModelOutput, ToolModelOutputPart } from "#tools/model-output.js";
+export type {
+  ToolModelOutput,
+  ToolModelOutputContext,
+  ToolModelOutputPart,
+} from "#tools/model-output.js";
 
 export type ToolExecuteOptions = Omit<ToolExecutionOptions<unknown>, "context"> & {
-  /** Who approved the call, when it runs after a person approved it. */
+  readonly allowTaskPromotion?: boolean;
   readonly approval?: { readonly responder: SessionAuthContext };
+  readonly ctx?: AlsContext;
 };
 
 export type ToolExecuteFn<TInput = unknown, TOutput = unknown> = (
@@ -50,6 +56,7 @@ interface ToolDefinitionBase {
   readonly description: string;
 }
 
+/** Activity text for a tool's calls, shown by channels while a call runs and after it completes. */
 export interface ToolLabelDefinition<TInput = unknown, TOutput = unknown> {
   /** Returns the presentation-safe label when one action invocation starts. */
   start(input: Readonly<TInput>): string;
@@ -59,13 +66,6 @@ export interface ToolLabelDefinition<TInput = unknown, TOutput = unknown> {
   complete?(input: Readonly<TInput>, output: Readonly<TOutput>): string;
 }
 
-/**
- * Internal/compiled tool definition shape. Carries `name` because the
- * compiler stamps a path-derived identifier onto every tool entry.
- *
- * Authored public definitions (see {@link PublicToolDefinition}) do not
- * carry `name`; identity comes from the file path.
- */
 export interface InternalToolLabelDefinition {
   readonly complete?: (input: unknown, output: unknown) => string;
   readonly delta?: (input: unknown, partial: unknown) => string;
@@ -74,7 +74,7 @@ export interface InternalToolLabelDefinition {
 
 export interface InternalToolDefinition extends ToolDefinitionBase {
   readonly endsTurn?: ToolDefinition["endsTurn"];
-  label?: InternalToolLabelDefinition;
+  label?: InternalToolLabelDefinition | false;
   name: string;
   inputSchema: JsonObject | null;
   outputSchema?: JsonObject;
@@ -97,7 +97,11 @@ export interface PublicToolDefinition<
   TInput = unknown,
   TOutput = unknown,
 > extends ToolDefinitionBase {
-  label?: ToolLabelDefinition<TInput, TOutput>;
+  /**
+   * Activity text for each call. `false` keeps the tool's calls out of activity: channels show no
+   * status for them, and a call doesn't end a quiet turn's silence.
+   */
+  label?: ToolLabelDefinition<TInput, TOutput> | false;
   inputSchema: PublicToolInputSchema<TInput>;
   /**
    * Optional schema describing the value returned by the tool executor.
@@ -120,7 +124,7 @@ export interface InternalToolDefinitionWithExecuteFn<
  */
 export type ToolQuestion = Pick<
   InteractionRequest,
-  "prompt" | "title" | "options" | "allowFreeform" | "display"
+  "prompt" | "title" | "options" | "allowFreeform" | "display" | "initialOptionId"
 >;
 
 /**
@@ -232,6 +236,11 @@ export type ToolContext = SessionContext & {
    * person approved it; absent for calls that needed no approval.
    */
   readonly approval?: ApprovedCall;
+  /**
+   * Streams an app-defined custom data event onto the session stream, scoped to the active turn.
+   * Pass `{ id }` to reconcile updates in place, or `{ scope: "session" }` for session-level data.
+   */
+  emitData(kind: string, value: JsonValue, options?: EmitDataOptions): void;
 };
 
 /**
@@ -263,6 +272,14 @@ export interface ApprovalResponder extends SessionAuthContext {
 }
 
 /**
+ * One tool a dynamic resolver returns, created with `defineTool()`, or a `defineWorkflowTool()`
+ * that a top-level `const` holds. A single returned entry is named after the file; entries of a
+ * returned map are named by their keys, prefixed with the mount namespace for an extension's
+ * resolver.
+ */
+export type DynamicToolEntry = Pick<ToolDefinition, "description" | "inputSchema">;
+
+/**
  * Public tool definition authored in `agent/tools/*.ts`.
  *
  * The tool's runtime name is the filename slug under `agent/tools/` without
@@ -277,10 +294,12 @@ export interface ToolDefinition<TInput = unknown, TOutput = unknown> extends Pub
   /**
    * Ends the turn after this tool succeeds, without another model call and
    * without a final reply. Use it for a tool whose action is the whole
-   * answer, such as reacting to a message. The turn ends only when every
-   * tool call in the model's step ends the turn and succeeds; a failed call
-   * lets the model recover. Ignored in delegated sessions, which must return
-   * a reply to their caller, and on turns that request structured output.
+   * answer, such as reacting to a message. Other tool calls in the same
+   * model step still run, including ones that wait on approval or a
+   * workflow, and the turn ends once they all settle, whatever their
+   * outcome; a failed ending call lets the model recover. Ignored in
+   * delegated sessions, which must return a reply to their caller, and on
+   * turns that request structured output.
    * With `true`, eve appends a sentence to the description the model sees
    * telling it the call ends its turn, so write `description` for what the
    * tool does.
@@ -311,9 +330,22 @@ export interface ToolDefinition<TInput = unknown, TOutput = unknown> extends Pub
    * When omitted, the model sees the full `execute` return value
    * (default AI SDK serialization). Channel event handlers
    * (`call.settled`) always receive the full output regardless.
+   *
+   * The second argument, {@link ToolModelOutputContext}, gives the call id,
+   * the tool name and the session's sandbox. eve always passes it, and a
+   * function that takes only the output keeps working. `defineTool` types it
+   * as always present.
    */
-  toModelOutput?: (output: TOutput) => ToolModelOutput | Promise<ToolModelOutput>;
+  toModelOutput?(
+    output: TOutput,
+    ctx?: ToolModelOutputContext,
+  ): ToolModelOutput | Promise<ToolModelOutput>;
 }
+
+type DefinedToolModelOutput<TOutput> = (
+  output: TOutput,
+  ctx: ToolModelOutputContext,
+) => ToolModelOutput | Promise<ToolModelOutput>;
 
 type ToolOutputFromExecuteReturn<TReturn> =
   TReturn extends Promise<infer TOutput>
@@ -352,10 +384,7 @@ export function defineTool<
     StandardJSONSchemaV1.InferOutput<TOutputSchema>
   >["label"];
   approval?: ToolDefinition<StandardSchemaV1.InferOutput<TInputSchema>, unknown>["approval"];
-  toModelOutput?: ToolDefinition<
-    unknown,
-    StandardJSONSchemaV1.InferOutput<TOutputSchema>
-  >["toModelOutput"];
+  toModelOutput?: DefinedToolModelOutput<StandardJSONSchemaV1.InferOutput<TOutputSchema>>;
 }): ToolDefinitionWithExecuteReturn<
   StandardSchemaV1.InferOutput<TInputSchema>,
   StandardJSONSchemaV1.InferOutput<TOutputSchema>,
@@ -375,7 +404,7 @@ export function defineTool<
     ToolOutputFromExecuteReturn<TReturn>
   >["label"];
   approval?: ToolDefinition<StandardSchemaV1.InferOutput<TSchema>, unknown>["approval"];
-  toModelOutput?: ToolDefinition<unknown, ToolOutputFromExecuteReturn<TReturn>>["toModelOutput"];
+  toModelOutput?: DefinedToolModelOutput<ToolOutputFromExecuteReturn<TReturn>>;
 }): ToolDefinitionWithExecuteReturn<
   StandardSchemaV1.InferOutput<TSchema>,
   ToolOutputFromExecuteReturn<TReturn>,
@@ -398,10 +427,7 @@ export function defineTool<
     StandardJSONSchemaV1.InferOutput<TOutputSchema>
   >["label"];
   approval?: ToolDefinition<Record<string, unknown>, unknown>["approval"];
-  toModelOutput?: ToolDefinition<
-    unknown,
-    StandardJSONSchemaV1.InferOutput<TOutputSchema>
-  >["toModelOutput"];
+  toModelOutput?: DefinedToolModelOutput<StandardJSONSchemaV1.InferOutput<TOutputSchema>>;
 }): ToolDefinitionWithExecuteReturn<
   Record<string, unknown>,
   StandardJSONSchemaV1.InferOutput<TOutputSchema>,
@@ -415,7 +441,7 @@ export function defineTool<TReturn>(definition: {
   execute(input: Record<string, unknown>, ctx: ToolContext): TReturn;
   label?: ToolDefinition<Record<string, unknown>, ToolOutputFromExecuteReturn<TReturn>>["label"];
   approval?: ToolDefinition<Record<string, unknown>, unknown>["approval"];
-  toModelOutput?: ToolDefinition<unknown, ToolOutputFromExecuteReturn<TReturn>>["toModelOutput"];
+  toModelOutput?: DefinedToolModelOutput<ToolOutputFromExecuteReturn<TReturn>>;
 }): ToolDefinitionWithExecuteReturn<
   Record<string, unknown>,
   ToolOutputFromExecuteReturn<TReturn>,
@@ -436,7 +462,7 @@ export function stampToolDefinition<
     readonly inputSchema?: unknown;
     readonly outputSchema?: unknown;
     readonly execute?: (...args: never[]) => unknown;
-    readonly label?: ToolLabelDefinition;
+    readonly label?: ToolLabelDefinition | false;
     readonly approval?: Approval<never>;
     readonly toModelOutput?: (...args: never[]) => unknown;
   },
@@ -482,10 +508,6 @@ export function disableTool(): DisabledToolSentinel {
   return { [DISABLED_TOOL]: true };
 }
 
-/**
- * Type guard: returns whether `value` is a {@link DisabledToolSentinel}
- * produced by {@link disableTool}.
- */
 export function isDisabledToolSentinel(value: unknown): value is DisabledToolSentinel {
   return typeof value === "object" && value !== null && Reflect.get(value, DISABLED_TOOL) === true;
 }

@@ -1,0 +1,96 @@
+[
+  {
+    "prompt": [
+      {
+        "content": "Instructions (instructions/agent)\nYou are Ada, a release assistant.",
+        "role": "system"
+      },
+      {
+        "content": [
+          {
+            "text": "Your connections have more tools than are loaded here. Before saying you have no tool for a task, look for one with eve__search, which searches your own catalog, not the web. Call them with eve__tool({ name, input }).\nConnections, whose tools are named <connection>__<tool>; search one connection's tools with \"<connection>__\":\n- linear: Linear issues for the release team.\n- notion: Alice's Notion workspace.",
+            "type": "text"
+          }
+        ],
+        "role": "user"
+      },
+      {
+        "content": [
+          {
+            "text": "What can you reach?",
+            "type": "text"
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "tools": [
+      "bash",
+      "read_file",
+      "write_file",
+      "edit_file",
+      "web_fetch",
+      "agent",
+      "eve__task_wait",
+      "eve__task_cancel",
+      "eve__search",
+      "eve__tool"
+    ]
+  },
+  {
+    "prompt": [
+      {
+        "content": "Instructions (instructions/agent)\nYou are Ada, a release assistant.",
+        "role": "system"
+      },
+      {
+        "content": [
+          {
+            "text": "Your connections have more tools than are loaded here. Before saying you have no tool for a task, look for one with eve__search, which searches your own catalog, not the web. Call them with eve__tool({ name, input }).\nConnections, whose tools are named <connection>__<tool>; search one connection's tools with \"<connection>__\":\n- linear: Linear issues for the release team.\n- notion: Alice's Notion workspace.",
+            "type": "text"
+          }
+        ],
+        "role": "user"
+      },
+      {
+        "content": [
+          {
+            "text": "What can you reach?",
+            "type": "text"
+          }
+        ],
+        "role": "user"
+      },
+      {
+        "content": [
+          {
+            "text": "I can reach Linear and Notion.",
+            "type": "text"
+          }
+        ],
+        "role": "assistant"
+      },
+      {
+        "content": [
+          {
+            "text": "Thanks.",
+            "type": "text"
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "tools": [
+      "bash",
+      "read_file",
+      "write_file",
+      "edit_file",
+      "web_fetch",
+      "agent",
+      "eve__task_wait",
+      "eve__task_cancel",
+      "eve__search",
+      "eve__tool"
+    ]
+  }
+]

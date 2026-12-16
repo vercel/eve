@@ -1,40 +1,52 @@
 import {
   developmentModelBrokerAvailable,
   readDevelopmentModelCredential,
-} from "#internal/model-auth/development-broker-client.js";
-import type { ChatGptAuthState } from "#public/models/openai/chatgpt/token-broker.js";
+} from "#models/auth/development-broker-client.js";
+import type { ChatGptAuthState } from "#models/openai/chatgpt/token-broker.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
-import { resolveGatewayModelCredential } from "#internal/model-auth/gateway-credential.js";
+import { resolveGatewayModelCredential } from "#models/auth/gateway-credential.js";
 import { getVercelOidcToken } from "#compiled/@vercel/oidc/index.js";
 import { hasEnvValue } from "#internal/resolve-model-endpoint-status.js";
 import { buildAgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
-import {
-  loadAgentInfoManifestData,
-  resolveAgentInfoCompiledArtifactsSource,
-} from "#internal/nitro/routes/agent-info/load-agent-info-data.js";
+import { loadAgentInfoData } from "#internal/nitro/routes/agent-info/load-agent-info-data.js";
 import type { GatewayCredentialPresence } from "#internal/resolve-model-endpoint-status.js";
-import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
-import { getDefaultCodexTokenBroker } from "#public/models/openai/chatgpt/token-broker.js";
+import {
+  resolveNitroCompiledArtifactsSource,
+  type NitroArtifactsConfig,
+} from "#internal/nitro/routes/runtime-artifacts.js";
+import { getDefaultCodexTokenBroker } from "#models/openai/chatgpt/token-broker.js";
+import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { ModelRouting } from "#shared/agent-definition.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { isChatGptModelRouting } from "#shared/chatgpt-model.js";
 
-async function createAgentInfoPayload(input: NitroArtifactsConfig) {
-  const data = await loadAgentInfoManifestData({
-    compiledArtifactsSource: resolveAgentInfoCompiledArtifactsSource(input),
-  });
+export async function createAgentInfoPayload(
+  input: NitroArtifactsConfig,
+  compiledArtifactsSource: RuntimeCompiledArtifactsSource = resolveNitroCompiledArtifactsSource(
+    input,
+  ),
+) {
+  const data = await loadAgentInfoData({ compiledArtifactsSource });
 
+  const rootConfig = data.graph.root.agent.config;
   const routing =
-    data.manifest.config.dynamicModel === undefined
-      ? data.manifest.config.model.routing
+    rootConfig?.dynamicModel === undefined
+      ? (data.hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]?.modelRouting ??
+        rootConfig?.modelRouting)
       : undefined;
-  return buildAgentInfoResponse(data, {
+  const baseOptions = {
     mode: input.kind,
     gatewayCredentials:
       routing === undefined
         ? { apiKey: false, oidc: false }
         : await resolveGatewayCredentialPresence(routing),
-    ...(isChatGptModelRouting(routing) ? { chatgptAuth: await resolveChatGptAuthState() } : {}),
-  });
+  };
+  return buildAgentInfoResponse(
+    data,
+    isChatGptModelRouting(routing)
+      ? { ...baseOptions, chatgptAuth: await resolveChatGptAuthState() }
+      : baseOptions,
+  );
 }
 
 async function resolveChatGptAuthState(): Promise<ChatGptAuthState> {
@@ -47,11 +59,6 @@ async function resolveChatGptAuthState(): Promise<ChatGptAuthState> {
   }
 }
 
-/**
- * Mirrors the AI Gateway credential selection order. The Vercel OIDC SDK owns
- * request-context, environment, and linked-project token resolution; lookup
- * failure means the gateway is unavailable and must not break agent inspection.
- */
 async function resolveGatewayCredentialPresence(
   routing: ModelRouting,
 ): Promise<GatewayCredentialPresence> {
@@ -84,14 +91,17 @@ async function resolveGatewayCredentialPresence(
   }
 }
 
-/**
- * Builds the package-owned JSON inspection response for the current agent.
- */
-export async function handleAgentInfoRequest(input: NitroArtifactsConfig): Promise<Response> {
-  return new Response(JSON.stringify(await createAgentInfoPayload(input)), {
-    headers: {
-      "cache-control": "no-store",
-      "content-type": "application/json; charset=utf-8",
+export async function handleAgentInfoRequest(
+  input: NitroArtifactsConfig,
+  compiledArtifactsSource: RuntimeCompiledArtifactsSource,
+): Promise<Response> {
+  return new Response(
+    JSON.stringify(await createAgentInfoPayload(input, compiledArtifactsSource)),
+    {
+      headers: {
+        "cache-control": "no-store",
+        "content-type": "application/json; charset=utf-8",
+      },
     },
-  });
+  );
 }

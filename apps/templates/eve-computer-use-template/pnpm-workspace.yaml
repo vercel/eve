@@ -1,0 +1,19 @@
+virtualStoreType: project
+
+permissions:
+  sharp:
+    build: true
+minimumReleaseAgeExclude:
+  - "@ai-sdk/*"
+  - "@ui-sdk/*"
+  - "@vercel/*"
+  - "@workflow/*"
+  - ai
+  - eve
+  - workflow
+  - "@agent-browser/eve@0.44.0"
+  - "@agent-browser/sandbox@0.44.0"
+
+overrides:
+  "@mongodb-js/zstd:optional": "-"
+  "node-liblzma:optional": "-"

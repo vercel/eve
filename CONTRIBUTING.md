@@ -29,7 +29,7 @@ commits need both.
 
 ## Prerequisites
 
-- **Node.js 24+** — see [`.nvmrc`](./.nvmrc) (`nvm use` or `fnm use`)
+- **Node.js 26** — pinned in [`.nvmrc`](./.nvmrc) (`nvm use` or `fnm use`)
 - **pnpm** — the version pinned in [`package.json`](./package.json) (`corepack enable` handles this automatically)
 
 ## Getting started
@@ -46,7 +46,7 @@ The repo is a pnpm workspace orchestrated with [Turborepo](https://turborepo.com
 - [`packages/eve`](./packages/eve) — the framework and `eve` CLI
 - [`packages/eve-catalog`](./packages/eve-catalog) — internal (unpublished) integration catalog
 - [`apps/fixtures`](./apps/fixtures) — shared agent fixtures used by e2e tests, TUI smoke tests, local dev, and bundle analysis
-- [`apps/frameworks`](./apps/frameworks) — framework integration apps for Next.js, Nuxt, SvelteKit, and TanStack Start
+- [`apps/frameworks`](./apps/frameworks) — framework integration apps for Next.js, Nuxt, SvelteKit, TanStack Start, and other Vite apps
 - [`apps/templates`](./apps/templates) — source apps for generated templates
 - [`docs`](./docs) — the published documentation content
 - [`e2e/`](./e2e) — fixture-owned `eve eval` end-to-end tests
@@ -65,8 +65,9 @@ This runs the `eve` package build in watch mode alongside the [`apps/fixtures/we
 pnpm test               # unit + integration
 pnpm test:unit          # unit tests
 pnpm test:integration   # integration tests
-pnpm test:scenario      # scenario tests (Turbo builds prerequisites)
-pnpm test:framework-fixtures # apps/frameworks smoke builds (Turbo builds prerequisites)
+pnpm test:scenario      # scenarios that run eve: eve dev, eve start, real files and shells (Turbo builds prerequisites)
+pnpm test:build         # building and packaging apps with eve (Turbo builds prerequisites)
+pnpm test:public-types  # type checks of the published declarations (Turbo builds prerequisites)
 pnpm test:e2e           # fixture-owned eve eval suites
 pnpm test:tui           # TUI smoke scripts (not e2e)
 ```
@@ -87,7 +88,7 @@ deployment URL. All fixture deployments link to the same Vercel project id; the
 shared project's Preview env must provide those same model-provider
 credentials.
 
-Do not commit fixture trees under `packages/eve/test/fixtures/` — scenario app content is defined inline as `ScenarioAppDescriptor` objects under `packages/eve/src/internal/testing/scenario-apps/` (CI enforces this).
+Do not commit fixture trees under `packages/eve/test/fixtures/` — scenario app content is defined inline as `ScenarioAppDescriptor` objects under `packages/eve/src/testing/scenario-apps/` (CI enforces this).
 
 ### Testing packaged builds
 
@@ -101,6 +102,15 @@ pnpm dlx https://pkg.eve.dev/pr/<pull-request-id>/eve.tgz dev
 
 `pnpm dlx` may reuse a cached package for the same PR URL. To test a newer
 commit, use its full-SHA URL: `https://pkg.eve.dev/<full-sha>/eve.tgz`.
+
+Every public package in `packages/` is published the same way, named like its
+`npm pack` tarball without the version. Install an extension next to the eve
+build from the same PR:
+
+```bash
+npm install https://pkg.eve.dev/pr/<pull-request-id>/eve.tgz \
+  https://pkg.eve.dev/pr/<pull-request-id>/eve-recall.tgz
+```
 
 ## Linting and formatting
 
@@ -122,10 +132,10 @@ contract generation in `_manifest.json`. Build against the oldest eve release
 your extension intends to support, then test that same distribution against
 newer releases. A consumer rejects distributions built by a newer eve release
 or against an unsupported distribution generation before executing extension
-code. The first release of this manifest format rejects older epoch-based
-distributions. If the release candidate's distribution contract remains
-compatible, 1.0 continues to support its generation without a rebuild; a
-breaking change requires an explicit generation change and rebuild guidance.
+code. This manifest format rejects older epoch-based distributions.
+Generations are independent of eve versions: a new eve major release still
+loads every supported generation without a rebuild, and a breaking distribution
+contract change requires an explicit generation change and rebuild guidance.
 
 Review changes to extension-facing APIs and runtime behavior for backwards
 compatibility within a supported generation. An API change does not require an
@@ -226,7 +236,7 @@ on when one exists. Do not create an issue solely to accompany a pull request.
 1. Fork the repo and create a branch from `main`.
 2. Make your change, including tests and docs where relevant.
 3. Sign off every commit with `git commit -s`.
-4. If the change affects the published `eve` package, add a changeset:
+4. If the change alters user-visible behavior, performance, or the public API of a published package, add a changeset (skip pure refactors, unpublished/inaccessible internal code, tests, tooling, and docs-only changes):
 
    ```bash
    pnpm changeset
@@ -237,6 +247,32 @@ on when one exists. Do not create an issue solely to accompany a pull request.
    or decision behind the change before describing the solution.
 
 Releases are managed with [Changesets](https://github.com/changesets/changesets) by the maintainers.
+
+When a release ships, add its migration steps and fixes that remove workarounds to [Upgrade within 1.x](./docs/guides/upgrade/index.md#upgrade-within-1x).
+
+### Versioning
+
+eve follows [semantic versioning](https://semver.org/). Pick the changeset bump
+from the change's effect on the public API described in the
+[stability policy](./docs/reference/typescript-api.md#stability-policy):
+
+| Bump    | Use for                                                                     |
+| ------- | --------------------------------------------------------------------------- |
+| `patch` | User-visible bug fixes and performance improvements that add no public API. |
+| `minor` | New features and other backward-compatible additions to the public API.     |
+| `major` | A breaking change to a stable public API.                                   |
+
+Experimental and internal APIs have no compatibility promise, so changes to
+them never need `major`. When a stable API needs an incompatible replacement,
+add the replacement beside it, mark the old API `@deprecated`, and remove it in
+the next major release.
+
+When `.changeset/pre.json` has `"mode": "pre"`, `main` is in Changesets prerelease mode:
+each release PR publishes the next prerelease, such as `1.1.0-rc.1`, under the
+npm dist-tag named in that file, and `latest` stays on the last stable release.
+Maintainers enter and leave prerelease mode with `pnpm changeset pre enter <tag>`
+and `pnpm changeset pre exit`. The release after exiting collects every
+prerelease's changesets into the stable version's notes.
 
 ### Changeset summaries
 
@@ -252,13 +288,21 @@ Restore the connection sign-in page after an authorization error.
 Thanks @octocat for reporting this in #1234.
 ```
 
-For a PR with a changeset, start the PR title with `feat:`, `perf:`, or `fix:`. For documentation changes, use `docs(feature):` or `docs(bugfix):` to choose the release-note section. Use `chore:`, `refactor:`, `test:`, `ci:`, `build:`, or `internal:` for changes that should not appear in either section. Except for `docs`, these types also accept a scope, such as `fix(eve):`. A stacked PR prefix such as `[1/2]` is also allowed. GitHub uses the PR title as the squash-merge subject; keep the prefix in that subject, which selects the category. A `minor` or `major` changeset always appears under **Breaking Changes**, whatever its prefix. Put migration details and contributor credits in following paragraphs; release notes retain them. Use `Thanks @handle` to credit a contributor.
+For a PR with a changeset, start the PR title with `feat:`, `perf:`, or `fix:`. For documentation changes, use `docs(feature):` or `docs(bugfix):` to choose the release-note section. Use `chore:`, `refactor:`, `test:`, `ci:`, `build:`, or `internal:` for changes that should not appear in either section. Except for `docs`, these types also accept a scope, such as `fix(eve):`. A stacked PR prefix such as `[1/2]` is also allowed. GitHub uses the PR title as the squash-merge subject; keep the prefix in that subject, which selects the category. A `major` changeset always appears under **Breaking Changes**, whatever its prefix. Put migration details and contributor credits in following paragraphs; release notes retain them. Use `Thanks @handle` to credit a contributor.
 
 Run `pnpm guard:invariants` to validate changeset summaries. CI also checks the actual PR title.
 
 The release workflow classifies from the immutable commit that introduced the changeset, not the editable PR title. Unrecognized commit subjects do not block the release; review them through the compare link under the version heading. That link compares with the newest earlier version that has a tag; without one, it opens the repository history at the new tag. To generate a release locally, run `pnpm version-packages` with `GITHUB_TOKEN` or `GH_TOKEN` set; use this command rather than `changeset version` so the release sections are assembled. The date is the UTC date when the release notes are generated, which can be earlier than the publication date.
 
 The published packages contain only their own release notes in `CHANGELOG.md`, with a link to the full changelog at that release's tag. Packing fails if the package version has no changelog entry. Git preview builds use the base version's notes, identify them as such, and link to the source commit when it contains that version's newest notes. Use `pnpm pack` in the package directory; the build stages the package without modifying the repository changelog.
+
+### Crediting contributors
+
+When a change builds on an external (non-maintainer / non-Vercel) contributor's issue, reproduction, prompt, implementation plan, or closed outside pull request, credit them by GitHub handle (do not add `Thanks @handle` notes for core `eve` developers or teammates):
+
+- Thank them in the changeset body (for example, `Thanks @octocat for the original implementation in #1234.` or `Thanks @octocat for reporting this in #1234.`). If the change needs no changeset, put the thanks in the PR description.
+- When they wrote code or an implementation plan that the change follows, add a `Co-authored-by: Name <email>` trailer to the commit and keep it in the squash-merge message. Use their GitHub noreply address (`<id>+<login>@users.noreply.github.com`) when they have no public email.
+- Link their issue or pull request from the PR description.
 
 ## Developer Certificate of Origin (DCO)
 

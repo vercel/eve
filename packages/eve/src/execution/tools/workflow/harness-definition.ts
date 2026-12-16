@@ -1,3 +1,4 @@
+import { TASK_TOOL_DESCRIPTION } from "#execution/tasks/render.js";
 import { withTaskIdInput } from "#execution/tasks/task-id-input.js";
 import { entryPointOf } from "#execution/tasks/tool-entry-point.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -12,22 +13,30 @@ export interface WorkflowToolHarnessDefinitionInput {
   readonly workflowId: string;
 }
 
-/**
- * Workflow tools run outside the model step, so the harness definition carries
- * no `execute`. A `serve` tool's model input gains `taskId`.
- */
 export function createWorkflowToolHarnessDefinition(
   input: WorkflowToolHarnessDefinitionInput,
 ): HarnessToolDefinition {
+  const entryPoint = entryPointOf(input.definition);
   const definition =
-    entryPointOf(input.definition) === "serve"
+    entryPoint === "serve"
       ? withTaskIdInput(input.definition)
-      : input.definition;
+      : entryPoint === "task"
+        ? withTaskDescription(input.definition)
+        : input.definition;
   return {
     ...definition,
     execute: undefined,
     executeInput: input.executeInput,
     workflowId: input.workflowId,
+  };
+}
+
+function withTaskDescription(definition: HarnessToolDefinition): HarnessToolDefinition {
+  const base = definition.description?.trim();
+  if (base?.includes(TASK_TOOL_DESCRIPTION)) return definition;
+  return {
+    ...definition,
+    description: base ? `${base}\n\n${TASK_TOOL_DESCRIPTION}` : TASK_TOOL_DESCRIPTION,
   };
 }
 
@@ -48,6 +57,8 @@ export function createPreparedWorkflowToolHarnessDefinition(
       name: tool.name,
       outputSchema: toOutputSchema(tool.outputSchema),
       rootOnly: tool.rootOnly,
+      ...(tool.kind === "authored-tool" &&
+        tool.workflowProgram !== undefined && { workflowProgram: tool.workflowProgram }),
     },
     workflowId,
   });

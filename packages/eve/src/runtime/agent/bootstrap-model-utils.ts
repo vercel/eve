@@ -1,18 +1,16 @@
-import type { MockLanguageModelV3 } from "ai/test";
+import type { MockLanguageModelV4 } from "ai/test";
 
 import { TASK_RESULT_TAG, TASKS_NOTE_LABEL } from "#execution/tasks/render.js";
 
-export type BootstrapGenerateOptions = Parameters<MockLanguageModelV3["doGenerate"]>[0];
+export type BootstrapGenerateOptions = Parameters<MockLanguageModelV4["doGenerate"]>[0];
 export type BootstrapPrompt = BootstrapGenerateOptions["prompt"];
-export type BootstrapGenerateResult = Awaited<ReturnType<MockLanguageModelV3["doGenerate"]>>;
-type BootstrapStreamResult = Awaited<ReturnType<MockLanguageModelV3["doStream"]>>;
+export type BootstrapGenerateResult = Awaited<ReturnType<MockLanguageModelV4["doGenerate"]>>;
+type BootstrapStreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
+type BootstrapStreamPart =
+  BootstrapStreamResult["stream"] extends ReadableStream<infer TPart> ? TPart : never;
 
 const BOOTSTRAP_RESPONSE_TIMESTAMP = new Date("2026-03-16T00:00:00.000Z");
 
-/**
- * Builds a deterministic `doGenerate` result from a text response and token
- * estimates. Shared by the real bootstrap model and the authored-model mock.
- */
 export function createBootstrapGenerateResult(input: {
   readonly inputTokens: number;
   readonly modelId: string;
@@ -46,17 +44,13 @@ export function createBootstrapGenerateResult(input: {
       },
     },
     warnings: [],
-  } as unknown as BootstrapGenerateResult;
+  };
 }
 
-/**
- * Converts a `doGenerate` result into a synchronous `doStream` result by
- * replaying content parts through a `ReadableStream`.
- */
 export function createBootstrapStreamResult(
   result: BootstrapGenerateResult,
 ): BootstrapStreamResult {
-  const parts: Record<string, unknown>[] = [
+  const parts: BootstrapStreamPart[] = [
     {
       type: "stream-start",
       warnings: result.warnings,
@@ -98,7 +92,7 @@ export function createBootstrapStreamResult(
         break;
       }
       case "tool-call":
-        parts.push(part as unknown as Record<string, unknown>);
+        parts.push(part);
         break;
       default:
         break;
@@ -112,7 +106,7 @@ export function createBootstrapStreamResult(
   });
 
   return {
-    stream: new ReadableStream({
+    stream: new ReadableStream<BootstrapStreamPart>({
       start(controller) {
         for (const part of parts) {
           controller.enqueue(part);
@@ -121,19 +115,13 @@ export function createBootstrapStreamResult(
         controller.close();
       },
     }),
-  } as unknown as BootstrapStreamResult;
+  };
 }
 
-/**
- * Rough token estimate based on character length (1 token per 4 chars).
- */
 export function estimateTokenCount(value: string): number {
   return Math.max(1, Math.ceil(value.trim().length / 4));
 }
 
-/**
- * Extracts all text from a prompt message's content, joining text parts.
- */
 export function getPromptContentText(content: BootstrapPrompt[number]["content"]): string {
   if (typeof content === "string") {
     return content;
@@ -155,13 +143,6 @@ export function getPromptContentText(content: BootstrapPrompt[number]["content"]
     .join("");
 }
 
-/**
- * Returns the text from the last user message in the prompt, or `null`.
- *
- * Skips framework-injected `[Tasks]` notes and task results: they ride the
- * user role in conversation history, but they are not authored input and must
- * not drive mock directive parsing.
- */
 export function getLastUserPromptText(prompt: BootstrapPrompt): string | null {
   for (const message of [...prompt].reverse()) {
     if (message.role !== "user") {
@@ -182,18 +163,10 @@ export function getLastUserPromptText(prompt: BootstrapPrompt): string | null {
   return null;
 }
 
-/**
- * True when the text is a framework-injected `[Tasks]` note or task result:
- * user-role scaffolding, not authored input. Mock model heuristics must scan
- * past it instead of treating it as the turn's message or as a turn boundary.
- */
 export function isFrameworkAnnouncementText(text: string): boolean {
   return text.startsWith(TASKS_NOTE_LABEL) || text.startsWith(TASK_RESULT_TAG);
 }
 
-/**
- * Joins all message content in the prompt into a single string.
- */
 export function getPromptText(prompt: BootstrapPrompt): string {
   return prompt
     .map((message: BootstrapPrompt[number]) => getPromptContentText(message.content))

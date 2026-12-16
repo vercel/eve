@@ -1,6 +1,6 @@
 import { PrewarmResponseSchema, type PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import { createClientError } from "#client/client-error.js";
-import type { ClientRedirectPolicy } from "#client/types.js";
+import type { ClientSessionContext } from "#client/session.js";
 import { createClientUrl } from "#client/url.js";
 import { DeliveryResponseSchema, type DeliveryReceipt } from "#protocol/delivery.js";
 import {
@@ -19,21 +19,17 @@ const paths = {
 };
 
 export async function prewarmClientSession(input: {
-  readonly context: {
-    readonly baseUrl: string;
-    readonly redirect?: ClientRedirectPolicy;
-    resolveHeaders(): Promise<Headers>;
-  };
+  readonly context: ClientSessionContext;
   readonly sessionId: string;
   readonly signal?: AbortSignal;
 }): Promise<PrewarmSessionResult> {
-  // An empty body is the route's preparation request; any field makes it an input delivery.
   const response = await fetch(
     createClientUrl(input.context.baseUrl, createEveSessionRoutePath(input.sessionId)),
     {
       headers: await input.context.resolveHeaders(),
       method: "POST",
       signal: input.signal,
+      credentials: input.context.credentials,
       redirect: input.context.redirect,
     },
   );
@@ -51,11 +47,7 @@ export async function prewarmClientSession(input: {
 }
 
 export async function sendClientControl(input: {
-  readonly context: {
-    readonly baseUrl: string;
-    readonly redirect?: ClientRedirectPolicy;
-    resolveHeaders(): Promise<Headers>;
-  };
+  readonly context: ClientSessionContext;
   readonly kind: keyof typeof paths;
   readonly sessionId: string;
   readonly options?: {
@@ -65,8 +57,6 @@ export async function sendClientControl(input: {
   };
 }): Promise<DeliveryReceipt> {
   const { signal, turnId, reason } = input.options ?? {};
-  // Controls reject unknown fields, and option objects passed by variable skip
-  // excess-property checks, so each body carries only its own control fields.
   const body = input.kind === "cancel" ? { turnId } : input.kind === "end" ? { reason } : {};
   const headers = await input.context.resolveHeaders();
   headers.set("content-type", "application/json");
@@ -77,6 +67,7 @@ export async function sendClientControl(input: {
       headers,
       method: "POST",
       signal,
+      credentials: input.context.credentials,
       redirect: input.context.redirect,
     },
   );

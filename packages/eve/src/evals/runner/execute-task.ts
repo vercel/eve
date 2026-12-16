@@ -25,27 +25,16 @@ import { EvalRequirementFailed, EvalSkipped } from "#evals/control-flow.js";
 
 const EVAL_TIMEOUT_CLEANUP_TIMEOUT_MS = 5_000;
 
-/**
- * Options for executing one eval's task.
- */
 interface ExecuteTaskOptions {
   readonly client: Client;
   readonly evaluation: EveEval;
-  /** Receives each `t.log` line as it is written (used by `--verbose`). */
   readonly onLog?: (message: string) => void;
-  /** Receives the first trace context observed for each session. */
   readonly onSessionStart?: (event: EvalSessionStartedEvent) => void;
-  /** Shared setup context; stays in the runner process. */
   readonly setupContext?: unknown;
   readonly target: EveEvalTargetHandle;
   readonly timeoutMs?: number;
 }
 
-/**
- * Task result plus the assertions the eval's `test(t)` recorded. `error` is
- * set when the `test` body threw (e.g. a failed `expectOk()` or a bespoke
- * `throw`); the partial run is still captured so recorded assertions report.
- */
 interface ExecuteTaskResult {
   readonly result: EveEvalTaskResult;
   readonly assertions: readonly AssertionResult[];
@@ -53,11 +42,6 @@ interface ExecuteTaskResult {
   readonly skipReason?: string;
 }
 
-/**
- * Executes one eval's `test(t)` against an eve agent target: drives the
- * session(s), captures the run, then finalizes the recorded assertions
- * against the completed task result.
- */
 export async function executeTask(options: ExecuteTaskOptions): Promise<ExecuteTaskResult> {
   const { client, evaluation, target, timeoutMs } = options;
   const signal = timeoutMs !== undefined ? AbortSignal.timeout(timeoutMs) : neverAbortSignal();
@@ -65,6 +49,7 @@ export async function executeTask(options: ExecuteTaskOptions): Promise<ExecuteT
   const manager = new EvalSessionManager({
     client,
     collector,
+    devRoutes: target.capabilities?.devRoutes === true,
     onSessionStart: options.onSessionStart,
     signal,
   });
@@ -160,14 +145,14 @@ function collectTraceContexts(
   });
 }
 
-/**
- * Each session's facts once. Handles that read the same session, such as a turn watched after
- * the handle that sent it, saw parts of one stream: a call one requested, another settled. Their
- * events merge by position before facts are derived.
- */
+interface SessionDerivedEntry {
+  readonly sessionId: string | undefined;
+  readonly derived: EveEvalDerivedFacts;
+}
+
 function derivedBySession(
   sessions: readonly EveEvalSessionResult[],
-): readonly EveEvalSessionResult["derived"][] {
+): readonly SessionDerivedEntry[] {
   const groups: EveEvalSessionResult[][] = [];
   const byId = new Map<string, EveEvalSessionResult[]>();
   for (const session of sessions) {
@@ -181,7 +166,7 @@ function derivedBySession(
     if (session.sessionId !== undefined) byId.set(session.sessionId, created);
   }
   return groups.map((group) => {
-    if (group.length === 1) return group[0]!.derived;
+    const sessionId = group[0]!.sessionId;
     const byPosition = new Map<string, SessionStreamEvent>();
     for (const session of group) {
       for (const event of session.events) {
@@ -194,23 +179,22 @@ function derivedBySession(
         a.meta.position.line - b.meta.position.line ||
         a.meta.position.index - b.meta.position.index,
     );
-    return deriveRunFacts(events, { sessionId: group[0]!.sessionId });
+    return { sessionId, derived: deriveRunFacts(events, { sessionId }) };
   });
 }
 
-/** The facts of every session an eval read, each session's handles read as one stream. */
 export function combineDerivedFacts(
   sessions: readonly EveEvalSessionResult[],
 ): EveEvalDerivedFacts {
   if (sessions.length === 0) return createEmptyDerivedFacts();
 
-  const derived = derivedBySession(sessions);
+  const entries = derivedBySession(sessions);
+  const derived = entries.map((entry) => entry.derived);
   const toolCalls = derived.flatMap((facts) => facts.toolCalls);
   const skillLoads = derived.flatMap((facts) => facts.skillLoads);
   const subagentCalls = derived.flatMap((facts) => facts.subagentCalls);
   const interactions = derived.flatMap((facts) => facts.interactions);
-  const failureCode = sessions.find((session) => session.derived.failureCode !== undefined)?.derived
-    .failureCode;
+  const failureCode = derived.find((facts) => facts.failureCode !== undefined)?.failureCode;
 
   return {
     toolCalls,
@@ -219,26 +203,19 @@ export function combineDerivedFacts(
     subagentCalls,
     subagentCallCount: subagentCalls.length,
     interactions,
-    // A session read in several handles is parked only if its merged stream still is.
     parked: derived.some((facts) => facts.parked),
-    messageCount: sum(sessions, (session) => session.derived.messageCount),
-    reasoningBlockCount: sum(sessions, (session) => session.derived.reasoningBlockCount),
-    models: [...new Set(sessions.flatMap((session) => session.derived.models))],
-    usage: evalUsage(sessions),
+    messageCount: sum(derived, (facts) => facts.messageCount),
+    reasoningBlockCount: sum(derived, (facts) => facts.reasoningBlockCount),
+    models: [...new Set(derived.flatMap((facts) => facts.models))],
+    usage: evalUsage(sessions, entries),
     failureCode,
   };
 }
 
-/**
- * The eval's usage: each captured session's latest usage, counted once however often the eval
- * captured it, less the sessions another captured session opened, whose spend that session already
- * counts. No usage when a counted session reported none, and no cost when a counted session reported
- * none, so a partial sum never reads as the eval's cost.
- *
- * "Latest" is by time across captures, not capture order: an eval can capture a session again with
- * an earlier snapshot (fewer events) after a fuller capture.
- */
-function evalUsage(sessions: readonly EveEvalSessionResult[]): TokenUsage | undefined {
+function evalUsage(
+  sessions: readonly EveEvalSessionResult[],
+  entries: readonly SessionDerivedEntry[],
+): TokenUsage | undefined {
   const opened = new Set(
     sessions.flatMap((session) =>
       session.events.flatMap((event) =>
@@ -246,17 +223,8 @@ function evalUsage(sessions: readonly EveEvalSessionResult[]): TokenUsage | unde
       ),
     ),
   );
-  const latestById = new Map<string | undefined, { at: number; usage: TokenUsage | undefined }>();
-  for (const session of sessions) {
-    // A capture that recorded no usage never replaces one that did; on equal times the later
-    // capture wins.
-    const at = lastUsageRecordedAt(session.events) ?? -Infinity;
-    const prior = latestById.get(session.sessionId);
-    if (prior === undefined || at >= prior.at)
-      latestById.set(session.sessionId, { at, usage: session.derived.usage });
-  }
-  const counted = [...latestById].flatMap(([id, latest]) =>
-    id !== undefined && opened.has(id) ? [] : [latest.usage],
+  const counted = entries.flatMap(({ sessionId, derived }) =>
+    sessionId !== undefined && opened.has(sessionId) ? [] : [derived.usage],
   );
   if (counted.length === 0) return undefined;
   if (!counted.every((usage): usage is TokenUsage => usage !== undefined)) return undefined;
@@ -266,22 +234,10 @@ function evalUsage(sessions: readonly EveEvalSessionResult[]): TokenUsage | unde
   return withoutCost;
 }
 
-function lastUsageRecordedAt(events: readonly SessionStreamEvent[]): number | undefined {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const event = events[i];
-    if (event?.type === "usage.recorded") return Date.parse(event.meta.at);
-  }
-  return undefined;
-}
-
 function selectPrimarySessionId(sessions: readonly EveEvalSessionResult[]): string | undefined {
   return sessions.find((session) => session.primary)?.sessionId ?? sessions[0]?.sessionId;
 }
 
-/**
- * Extracts the {@link RuntimeIdentity} from the first `session.started` event
- * in the stream, if present.
- */
 function extractRuntimeIdentity(
   events: readonly SessionStreamEvent[],
 ): RuntimeIdentity | undefined {
