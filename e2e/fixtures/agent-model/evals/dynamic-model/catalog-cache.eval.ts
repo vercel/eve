@@ -12,15 +12,14 @@ export default defineEval({
     const session = first.session;
     first.expectOk();
     first.messageIncludes("catalog one");
+    first.event("model.started", { data: { modelId: model } }).label("first turn");
 
     const second = await session.send(
       '[model: catalog] Reply with exactly the text "catalog two" and nothing else.',
     );
     second.expectOk();
     second.messageIncludes("catalog two");
-    second.eventsSatisfy("the model call is attributed to the selected model", (events) =>
-      events.some((event) => event.type === "model.started" && event.data.modelId === model),
-    );
+    second.event("model.started", { data: { modelId: model } }).label("second turn");
 
     t.succeeded();
     t.usedNoTools();
