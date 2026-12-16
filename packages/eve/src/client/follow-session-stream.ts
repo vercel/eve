@@ -11,6 +11,7 @@ export type FollowSessionStreamHeaders =
   | FetchHeaders
   | (() => FetchHeaders | Promise<FetchHeaders>);
 
+/** Where and how to read a session stream with `followSessionStream`. */
 export interface FollowSessionStreamInput {
   /** Origin and optional path prefix of the server, for example `https://api.example.com`. */
   readonly baseUrl: string;

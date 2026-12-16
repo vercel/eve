@@ -58,7 +58,7 @@ function liveSession(initial: readonly unknown[], options: { readonly hasOwner?:
     hasRunnableOwner: async () => options.hasOwner ?? !ended,
   };
   return {
-    session: session as unknown as Session,
+    session: session as Session,
     push(...more: unknown[]) {
       for (const stored of more) {
         lines.push(stored);
