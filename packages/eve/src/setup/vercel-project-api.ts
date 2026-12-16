@@ -60,13 +60,20 @@ export function parseVercelJson(stdout: string, description: string): unknown {
   }
 }
 
-export function requireVercelTeamAccess(failure: VercelCaptureFailure): never {
+export function vercelAccessDeniedMessage(scope?: string): string {
+  const label =
+    scope === undefined ? "the current Vercel scope" : `Vercel team ${JSON.stringify(scope)}`;
+  return `Access denied to ${label}.`;
+}
+
+export function requireVercelTeamAccess(failure: VercelCaptureFailure, team?: string): never {
   const stderr = failure.stderr.trim();
   const detail = stderr ? ` ${stderr}` : "";
   throw new HumanActionRequiredError({
     kind: "vercel-forbidden",
     command: "vercel login",
-    reason: `Vercel denied access to this scope.${detail} Re-authenticate (for example to complete a team's SSO) or switch to a team you can access.`,
+    reason: `${vercelAccessDeniedMessage(team)}${detail} Re-authenticate (for example to complete a team's SSO) or switch to a team you can access.`,
+    scope: team,
   });
 }
 
@@ -224,7 +231,7 @@ async function fetchProjectPage(
   });
   options.signal?.throwIfAborted();
   if (!result.ok) {
-    if (isForbiddenApiFailure(result.failure)) requireVercelTeamAccess(result.failure);
+    if (isForbiddenApiFailure(result.failure)) requireVercelTeamAccess(result.failure, team);
     throw new Error(`Could not list Vercel projects in ${team}. ${result.failure.message}`);
   }
   const parsed = VercelProjectPageSchema.safeParse(parseVercelJson(result.stdout, "projects"));

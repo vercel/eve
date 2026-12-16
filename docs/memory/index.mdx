@@ -2,6 +2,11 @@
 title: "Memory"
 description: "Give an agent context that outlives a session: eve owns the memory slots, scope, and lifecycle; a provider owns the storage and retrieval."
 url: /memory
+related:
+  - /docs/memory/file
+  - /docs/memory/custom-provider
+  - /docs/patterns/multi-tenant-memory
+  - /docs/concepts/default-harness
 ---
 
 Memory gives an agent context that carries over from one session to the next.
@@ -72,12 +77,13 @@ in the same agent.
 
 Each file exports one `defineMemory()` value with these fields:
 
-| Field         | Required | Purpose                                                                                  |
-| ------------- | -------- | ---------------------------------------------------------------------------------------- |
-| `provider`    | Yes      | The `MemoryProvider` that stores and retrieves memory for this slot                      |
-| `scope`       | Yes      | Who or what shares this slot's memory; see [Scope](#scope)                               |
-| `description` | No       | Prepended to every provider tool description to tell the model what belongs in this slot |
-| `namespace`   | No       | The application domain the scope lives in; see [Namespace](#namespace)                   |
+| Field         | Required | Purpose                                                                                                   |
+| ------------- | -------- | --------------------------------------------------------------------------------------------------------- |
+| `provider`    | Yes      | The `MemoryProvider` that stores and retrieves memory for this slot                                       |
+| `scope`       | Yes      | Who or what shares this slot's memory; see [Scope](#scope)                                                |
+| `description` | No       | Prepended to every provider tool description to tell the model what belongs in this slot                  |
+| `namespace`   | No       | The application domain the scope lives in; see [Namespace](#namespace)                                    |
+| `supersede`   | No       | Whether to [keep older versions when a keyed recall changes](/docs/memory/custom-provider#recall-results) |
 
 Slots are independent. Two slots can use the same provider, and their recalled
 context and tools stay separate. The default namespace includes the slot name,
@@ -144,212 +150,7 @@ also be separate per tenant, channel, or conversation. See
 The provider receives an opaque `memory.scope.key`, made from the namespace and scope, to partition storage.
 eve records only that key with recalled messages, never the raw scope values.
 
-## Choose a provider
-
-Every slot needs a provider. Providers differ in how they recall context and in
-how they capture it.
-
-| Provider                                | Ships as                | Recall                                                 | Capture                                              |
-| --------------------------------------- | ----------------------- | ------------------------------------------------------ | ---------------------------------------------------- |
-| [File memory](#file-memory)             | Built into eve          | One bounded document per scope                         | Model-driven `save_memory` / `remove_memory`         |
-| [Supermemory](#supermemory)             | `@supermemory/eve`      | Semantic search over stored memories                   | Automatic after each turn, plus tools                |
-| [Upstash AgentKit](#upstash-agentkit)   | `@upstash/agentkit-eve` | Ranked Redis Search recall or a Redis document backend | Automatic user-message capture or model-driven tools |
-| [Kybernesis Arcana](#kybernesis-arcana) | `@kybernesis/arcana`    | Semantic search and brain notes                        | Model-driven tools or optional automatic capture     |
-| [memco](#memco)                         | `@memco/eve`            | Briefing and reminders; search through tools           | Model-driven tools only                              |
-| [claude-mem](#claude-mem)               | `claude-mem`            | Scope's newest memory and matching records each turn   | Automatic after each turn, plus `remember`           |
-| [Your own provider](#build-your-own)    | Your code               | Whatever your store returns                            | Whatever rules you implement                         |
-
-### File memory
-
-`fileMemory()` from `eve/memory/file` keeps one bounded document per scope. The
-model decides what to save with the `save_memory` and `remove_memory` tools. It
-needs no external service in `eve dev`. When you deploy to Vercel with Blob
-configured, it stores to Vercel Blob.
-
-Read [File memory](/docs/memory/file) for size limits, storage backends, and options.
-
-### Supermemory
-
-[Supermemory](https://github.com/supermemoryai/eve-supermemory#readme) is a
-hosted memory service with an eve provider. It recalls relevant context before
-each turn and captures each completed turn automatically. It gives the model
-tools to search, remember, forget, and extract sources.
-
-```bash
-eve add memory/supermemory
-```
-
-The command installs `@supermemory/eve` and writes a `supermemory` slot:
-
-```ts title="agent/memory/supermemory.ts"
-import supermemory from "@supermemory/eve";
-import { defineMemory } from "eve/memory";
-import { byPrincipal } from "eve/memory/scope";
-
-export default defineMemory({
-  description: "Recall and manage durable context for the current user.",
-  provider: supermemory({
-    apiKey: process.env.SUPERMEMORY_API_KEY!,
-  }),
-  scope: byPrincipal,
-});
-```
-
-See the [Supermemory integration page](/integrations/supermemory) for provider
-options.
-
-### Upstash AgentKit
-
-[Upstash AgentKit](https://upstash.com/docs/redis/sdks/agentkit/eve) stores a
-memory slot in your Upstash Redis database. `redisMemory()` recalls the most
-relevant facts before each turn. By default, it captures user messages after
-each completed turn. It gives the model tools to save, search, read past
-sessions, and forget.
-
-```bash
-eve add memory/upstash-agentkit
-```
-
-The command installs `@upstash/agentkit-eve` and writes an `upstash-agentkit`
-slot:
-
-```ts title="agent/memory/upstash-agentkit.ts"
-import { redisMemory } from "@upstash/agentkit-eve/memory";
-import { defineMemory } from "eve/memory";
-import { byPrincipal } from "eve/memory/scope";
-
-export default defineMemory({
-  description: "Recall and manage durable context for the current user.",
-  provider: redisMemory({ topK: 5 }),
-  scope: byPrincipal,
-});
-```
-
-See the [Upstash AgentKit integration page](/integrations/upstash-agentkit) for
-options.
-
-### Kybernesis Arcana
-
-[Kybernesis Arcana](https://github.com/KybernesisAI/platform/tree/master/packages/arcana#readme)
-stores a memory slot with semantic search and brain notes. It gives the model
-tools to remember, recall, and search memory. Capture is off by default.
-
-```bash
-eve add memory/arcana
-```
-
-The command installs `@kybernesis/arcana` and writes an `arcana` slot:
-
-```ts title="agent/memory/arcana.ts"
-import { arcanaMemory } from "@kybernesis/arcana/memory";
-import { defineMemory } from "eve/memory";
-import { byPrincipal } from "eve/memory/scope";
-
-export default defineMemory({
-  description: "Recall and manage durable context for the current user.",
-  provider: arcanaMemory({
-    apiKey: process.env.ARCANA_API_KEY!,
-    workspace: process.env.ARCANA_WORKSPACE!,
-  }),
-  scope: byPrincipal,
-});
-```
-
-Set `capture: { enabled: true }` when you want Arcana to capture completed
-turns automatically. See the [Arcana package documentation](https://github.com/KybernesisAI/platform/tree/master/packages/arcana#readme)
-for provider options.
-
-### memco
-
-[memco](https://docs.memco.ai/integrations/eve/) provides hosted shared memory.
-Agents search existing knowledge, save findings, and add evidence or feedback
-through tools. The provider supplies guidance and search reminders, not automatic
-retrieval or transcript capture.
-
-```bash
-eve add memory/memco
-```
-
-The command installs the independently maintained `@memco/eve` package and writes
-this slot:
-
-```ts title="agent/memory/memco.ts"
-import { memco } from "@memco/eve";
-import { defineMemory } from "eve/memory";
-import { byPrincipal } from "eve/memory/scope";
-
-export default defineMemory({
-  description: "The team's shared memory: search it before working something out.",
-  provider: memco({ domain: "knowledge" }),
-  scope: byPrincipal,
-});
-```
-
-Set `MEMCO_API_TOKEN` in your server environment. Every caller using this token
-shares its memco identity and accessible memory; `byPrincipal` does not partition
-the token's stored memory. For separate customers, use API client credentials and
-`byTenant` from `@memco/eve`.
-
-The provider requires Node.js 24 or later. See the
-[memco integration page](/integrations/memco) for credentials, both identity
-setups, and deployment boundaries.
-
-### claude-mem
-
-[claude-mem](https://docs.claude-mem.ai/eve-integration) connects a slot to your
-hosted claude-mem memory on cmem.ai. By default, each scope gets its own project.
-Before every turn, the provider adds that project's newest memory and records that
-match the message. It records each completed turn, and gives the model tools to
-search, browse, and save notes.
-
-```bash
-eve add memory/claude-mem
-```
-
-The command installs `claude-mem` and writes a `claude-mem` slot:
-
-```ts title="agent/memory/claude-mem.ts"
-import { claudeMem } from "claude-mem/eve";
-import { defineMemory } from "eve/memory";
-import { byPrincipal } from "eve/memory/scope";
-
-const provider = claudeMem({ apiKey: process.env.CLAUDE_MEM_API_KEY });
-
-export default defineMemory({
-  description: "Recall and save durable context for the current user.",
-  provider: {
-    ...provider,
-    // get_observations fetches by ID across every project the key can see, so it
-    // would let one principal read another's memory through the shared key.
-    async tools(context) {
-      const { get_observations: _unscoped, ...tools } = (await provider.tools?.(context)) ?? {};
-      return tools;
-    },
-  },
-  scope: byPrincipal,
-});
-```
-
-The slot omits the provider's `get_observations` tool, which has no project filter
-and would let one caller read another caller's observations by ID.
-
-Recording spends the key owner's cmem.ai allowance for every caller and needs a
-key with write access. Pass `capture: false` to `claudeMem(...)` to turn it off, and
-keep the `tools` wrapper. To recall your Claude
-Code and Codex work, a single-owner agent can set `searchAllProjects: true`. See the
-[claude-mem integration page](/integrations/claude-mem) for options and the
-security boundaries of `searchAllProjects`.
-
-### Build your own
-
-A provider is an object with a `recall` handler and optional `capture` and
-`tools` handlers. Every handler receives the slot's scope key. `recall` and
-`capture` also receive the conversation and a stable `operationId`. Any store that reads and writes under
-that key can back a provider, such as a Postgres table, a vector index, or an
-HTTP API.
-
-Read [Build a memory provider](/docs/memory/custom-provider) for the contract, a
-working example, and how eve handles provider failures.
+[Choose a Memory Provider](./_parts/memory/providers.mdx "eve:include")
 
 ## Namespace
 
@@ -420,10 +221,3 @@ session, such as a plan or a counter, and ends with the session. Use memory for 
 Calling `clear()` on a session removes its recalled messages and resets its
 scopes. The provider's store stays as it is, and a later turn recalls from it
 again.
-
-## What to read next
-
-- [File memory](/docs/memory/file): options, limits, and storage backends for the built-in provider.
-- [Build a memory provider](/docs/memory/custom-provider): the provider contract and failure behavior.
-- [Multi-tenant memory](/docs/patterns/multi-tenant-memory): scope any provider by authenticated tenant and caller.
-- [Default harness](/docs/concepts/default-harness): how compaction treats recalled memory.

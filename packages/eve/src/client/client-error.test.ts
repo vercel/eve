@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { ClientError, createClientError } from "#client/client-error.js";
 
 describe("ClientError", () => {

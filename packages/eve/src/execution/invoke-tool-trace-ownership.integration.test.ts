@@ -1,3 +1,4 @@
+// @linux-only: trace ownership
 import { context as apiContext, trace as apiTrace, TraceFlags } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
@@ -16,8 +17,8 @@ import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { defineJsonSchema } from "#tools/schema.js";
-import { AgentTraceSpanProcessor } from "#tracing/local/agent-trace-span-processor.js";
-import { traceSessionIdFromContext } from "#tracing/eve/conversation-context.js";
+import { AgentTraceSpanProcessor } from "#instrumentation/tracing/local/agent-trace-span-processor.js";
+import { traceSessionIdFromContext } from "#instrumentation/tracing/eve/conversation-context.js";
 
 const CLIENT_TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
 const alice: SessionAuthContext = {

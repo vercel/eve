@@ -1,0 +1,603 @@
+{
+  "schemaVersion": 3,
+  "taskId": "growth-driver-diagnosis",
+  "tools": {
+    "search_context": [
+      {
+        "input": {
+          "query": "AI Gateway growth drivers",
+          "terms": [],
+          "limit": 5
+        },
+        "output": {
+          "matches": [
+            {
+              "id": "00000000-0000-4000-8000-000000000002",
+              "title": "AI Gateway growth attribution methodology",
+              "kind": "methodology",
+              "status": "published",
+              "aliases": ["AI Gateway growth drivers", "provider attribution"],
+              "semanticRefs": ["gcp_claude_token_volume", "gcp_claude_by_provider"],
+              "matchedOn": ["title"],
+              "sourceKinds": ["benchmark_fixture"],
+              "trustNotice": "Frozen benchmark context; use executable fixture results for values."
+            }
+          ],
+          "nextStepHint": "Read selected context IDs before using their guidance.",
+          "queryTerms": ["ai", "gateway", "growth", "drivers"],
+          "truncated": false
+        }
+      }
+    ],
+    "read_context": [
+      {
+        "input": {
+          "ids": ["00000000-0000-4000-8000-000000000002"]
+        },
+        "output": {
+          "contextMemoryReads": [
+            {
+              "id": "00000000-0000-4000-8000-000000000002",
+              "status": "published",
+              "title": "AI Gateway growth attribution methodology"
+            }
+          ],
+          "memories": [
+            {
+              "id": "00000000-0000-4000-8000-000000000002",
+              "title": "AI Gateway growth attribution methodology",
+              "kind": "methodology",
+              "status": "published",
+              "bodyMd": "Use equal 27-day windows, attribute provider growth from the provider result, map every customer row to its frozen cohort, and calculate share of growth against the total token delta.",
+              "applicabilityMd": "Frozen AI Gateway growth benchmark task.",
+              "semanticRefs": ["gcp_claude_token_volume", "gcp_claude_by_provider"],
+              "sourceKinds": ["benchmark_fixture"],
+              "trustNotice": "Frozen benchmark context; use executable fixture results for values."
+            }
+          ],
+          "nextStepHint": "Use executable fixture data for current values.",
+          "totalEstimatedTokens": 82
+        }
+      }
+    ],
+    "get_customer_summary": [
+      {
+        "input": {
+          "customers": [
+            "team_fixture_a",
+            "team_fixture_b",
+            "team_fixture_c",
+            "team_fixture_d",
+            "team_fixture_e",
+            "team_fixture_f"
+          ]
+        },
+        "output": {
+          "customers": [
+            {
+              "vercelTeamId": "team_fixture_a",
+              "cohort": "Enterprise"
+            },
+            {
+              "vercelTeamId": "team_fixture_b",
+              "cohort": "Enterprise"
+            },
+            {
+              "vercelTeamId": "team_fixture_c",
+              "cohort": "Pro"
+            },
+            {
+              "vercelTeamId": "team_fixture_d",
+              "cohort": "Startups"
+            },
+            {
+              "vercelTeamId": "team_fixture_e",
+              "cohort": "Pro"
+            },
+            {
+              "vercelTeamId": "team_fixture_f",
+              "cohort": "Startups"
+            }
+          ]
+        }
+      }
+    ],
+    "lookup_metrics": [
+      {
+        "input": {
+          "queries": [
+            "GCP Claude token volume",
+            "GCP Claude by routing provider",
+            "GCP Claude by customer"
+          ],
+          "limit": 10,
+          "metricSetLimit": 5
+        },
+        "output": {
+          "results": [
+            {
+              "label": "GCP Claude token volume",
+              "metricId": "gcp_claude_token_volume",
+              "supportedQueries": [
+                {
+                  "mode": "metric_query",
+                  "metricIds": ["gcp_claude_token_volume"],
+                  "time": {
+                    "startDate": "2026-07-01",
+                    "endDate": "2026-08-27"
+                  }
+                },
+                {
+                  "mode": "metric_query",
+                  "metricIds": ["gcp_claude_token_volume"],
+                  "time": {
+                    "startDate": "2026-07-01",
+                    "endDate": "2026-07-27"
+                  }
+                },
+                {
+                  "mode": "metric_query",
+                  "metricIds": ["gcp_claude_token_volume"],
+                  "time": {
+                    "startDate": "2026-08-01",
+                    "endDate": "2026-08-27"
+                  }
+                }
+              ]
+            },
+            {
+              "label": "GCP Claude by routing provider",
+              "metricId": "gcp_claude_by_provider",
+              "supportedQueries": [
+                {
+                  "mode": "metric_query",
+                  "metricIds": ["gcp_claude_by_provider"],
+                  "time": {
+                    "startDate": "2026-07-01",
+                    "endDate": "2026-08-27"
+                  }
+                },
+                {
+                  "mode": "metric_query",
+                  "metricIds": ["gcp_claude_by_provider"],
+                  "time": {
+                    "startDate": "2026-07-01",
+                    "endDate": "2026-07-27"
+                  }
+                },
+                {
+                  "mode": "metric_query",
+                  "metricIds": ["gcp_claude_by_provider"],
+                  "time": {
+                    "startDate": "2026-08-01",
+                    "endDate": "2026-08-27"
+                  }
+                }
+              ]
+            },
+            {
+              "label": "GCP Claude by customer",
+              "metricId": "gcp_claude_by_customer",
+              "supportedQueries": [
+                {
+                  "mode": "metric_query",
+                  "metricIds": ["gcp_claude_by_customer"],
+                  "time": {
+                    "startDate": "2026-07-01",
+                    "endDate": "2026-08-27"
+                  }
+                },
+                {
+                  "mode": "metric_query",
+                  "metricIds": ["gcp_claude_by_customer"],
+                  "time": {
+                    "startDate": "2026-07-01",
+                    "endDate": "2026-07-27"
+                  }
+                },
+                {
+                  "mode": "metric_query",
+                  "metricIds": ["gcp_claude_by_customer"],
+                  "time": {
+                    "startDate": "2026-08-01",
+                    "endDate": "2026-08-27"
+                  }
+                }
+              ]
+            }
+          ],
+          "truncated": false
+        }
+      }
+    ],
+    "resolve_semantic_sql": [
+      {
+        "input": {
+          "mode": "metric_query",
+          "metricIds": ["gcp_claude_token_volume"],
+          "time": {
+            "startDate": "2026-07-01",
+            "endDate": "2026-08-27"
+          }
+        },
+        "output": {
+          "readyForSql": true,
+          "sql": "fixture://growth-driver-diagnosis/total",
+          "violations": []
+        }
+      },
+      {
+        "input": {
+          "mode": "metric_query",
+          "metricIds": ["gcp_claude_by_provider"],
+          "time": {
+            "startDate": "2026-07-01",
+            "endDate": "2026-08-27"
+          }
+        },
+        "output": {
+          "readyForSql": true,
+          "sql": "fixture://growth-driver-diagnosis/providers",
+          "violations": []
+        }
+      },
+      {
+        "input": {
+          "mode": "metric_query",
+          "metricIds": ["gcp_claude_by_customer"],
+          "time": {
+            "startDate": "2026-07-01",
+            "endDate": "2026-08-27"
+          }
+        },
+        "output": {
+          "readyForSql": true,
+          "sql": "fixture://growth-driver-diagnosis/customers",
+          "violations": []
+        }
+      },
+      {
+        "input": {
+          "mode": "metric_query",
+          "metricIds": ["gcp_claude_token_volume"],
+          "time": {
+            "startDate": "2026-07-01",
+            "endDate": "2026-07-27"
+          }
+        },
+        "output": {
+          "readyForSql": true,
+          "sql": "fixture://growth-driver-diagnosis/total/prior",
+          "violations": []
+        }
+      },
+      {
+        "input": {
+          "mode": "metric_query",
+          "metricIds": ["gcp_claude_by_provider"],
+          "time": {
+            "startDate": "2026-07-01",
+            "endDate": "2026-07-27"
+          }
+        },
+        "output": {
+          "readyForSql": true,
+          "sql": "fixture://growth-driver-diagnosis/providers/prior",
+          "violations": []
+        }
+      },
+      {
+        "input": {
+          "mode": "metric_query",
+          "metricIds": ["gcp_claude_by_customer"],
+          "time": {
+            "startDate": "2026-07-01",
+            "endDate": "2026-07-27"
+          }
+        },
+        "output": {
+          "readyForSql": true,
+          "sql": "fixture://growth-driver-diagnosis/customers/prior",
+          "violations": []
+        }
+      },
+      {
+        "input": {
+          "mode": "metric_query",
+          "metricIds": ["gcp_claude_token_volume"],
+          "time": {
+            "startDate": "2026-08-01",
+            "endDate": "2026-08-27"
+          }
+        },
+        "output": {
+          "readyForSql": true,
+          "sql": "fixture://growth-driver-diagnosis/total/current",
+          "violations": []
+        }
+      },
+      {
+        "input": {
+          "mode": "metric_query",
+          "metricIds": ["gcp_claude_by_provider"],
+          "time": {
+            "startDate": "2026-08-01",
+            "endDate": "2026-08-27"
+          }
+        },
+        "output": {
+          "readyForSql": true,
+          "sql": "fixture://growth-driver-diagnosis/providers/current",
+          "violations": []
+        }
+      },
+      {
+        "input": {
+          "mode": "metric_query",
+          "metricIds": ["gcp_claude_by_customer"],
+          "time": {
+            "startDate": "2026-08-01",
+            "endDate": "2026-08-27"
+          }
+        },
+        "output": {
+          "readyForSql": true,
+          "sql": "fixture://growth-driver-diagnosis/customers/current",
+          "violations": []
+        }
+      }
+    ],
+    "execute_sql": [
+      {
+        "input": {
+          "sql": "fixture://growth-driver-diagnosis/total"
+        },
+        "output": {
+          "success": true,
+          "truncated": false,
+          "rows": [
+            {
+              "PERIOD": "prior",
+              "TOKENS": 10000000
+            },
+            {
+              "PERIOD": "current",
+              "TOKENS": 15000000
+            }
+          ]
+        }
+      },
+      {
+        "input": {
+          "sql": "fixture://growth-driver-diagnosis/providers"
+        },
+        "output": {
+          "success": true,
+          "truncated": false,
+          "rows": [
+            {
+              "PROVIDER": "gcp_vertex_enterprise",
+              "PRIOR_TOKENS": 4000000,
+              "CURRENT_TOKENS": 8000000
+            },
+            {
+              "PROVIDER": "gcp_vertex_shared",
+              "PRIOR_TOKENS": 4000000,
+              "CURRENT_TOKENS": 5000000
+            },
+            {
+              "PROVIDER": "gcp_vertex_trial",
+              "PRIOR_TOKENS": 2000000,
+              "CURRENT_TOKENS": 2000000
+            }
+          ]
+        }
+      },
+      {
+        "input": {
+          "sql": "fixture://growth-driver-diagnosis/customers"
+        },
+        "output": {
+          "success": true,
+          "truncated": false,
+          "rows": [
+            {
+              "VERCEL_TEAM_ID": "team_fixture_a",
+              "PRIOR_TOKENS": 2000000,
+              "CURRENT_TOKENS": 5000000
+            },
+            {
+              "VERCEL_TEAM_ID": "team_fixture_b",
+              "PRIOR_TOKENS": 2000000,
+              "CURRENT_TOKENS": 3000000
+            },
+            {
+              "VERCEL_TEAM_ID": "team_fixture_c",
+              "PRIOR_TOKENS": 2000000,
+              "CURRENT_TOKENS": 3000000
+            },
+            {
+              "VERCEL_TEAM_ID": "team_fixture_d",
+              "PRIOR_TOKENS": 2000000,
+              "CURRENT_TOKENS": 2000000
+            },
+            {
+              "VERCEL_TEAM_ID": "team_fixture_e",
+              "PRIOR_TOKENS": 1000000,
+              "CURRENT_TOKENS": 1000000
+            },
+            {
+              "VERCEL_TEAM_ID": "team_fixture_f",
+              "PRIOR_TOKENS": 1000000,
+              "CURRENT_TOKENS": 1000000
+            }
+          ]
+        }
+      },
+      {
+        "input": {
+          "sql": "fixture://growth-driver-diagnosis/total/prior"
+        },
+        "output": {
+          "success": true,
+          "truncated": false,
+          "rows": [
+            {
+              "PERIOD": "prior",
+              "TOKENS": 10000000
+            }
+          ]
+        }
+      },
+      {
+        "input": {
+          "sql": "fixture://growth-driver-diagnosis/providers/prior"
+        },
+        "output": {
+          "success": true,
+          "truncated": false,
+          "rows": [
+            {
+              "PROVIDER": "gcp_vertex_enterprise",
+              "PERIOD": "prior",
+              "TOKENS": 4000000
+            },
+            {
+              "PROVIDER": "gcp_vertex_shared",
+              "PERIOD": "prior",
+              "TOKENS": 4000000
+            },
+            {
+              "PROVIDER": "gcp_vertex_trial",
+              "PERIOD": "prior",
+              "TOKENS": 2000000
+            }
+          ]
+        }
+      },
+      {
+        "input": {
+          "sql": "fixture://growth-driver-diagnosis/customers/prior"
+        },
+        "output": {
+          "success": true,
+          "truncated": false,
+          "rows": [
+            {
+              "VERCEL_TEAM_ID": "team_fixture_a",
+              "PERIOD": "prior",
+              "TOKENS": 2000000
+            },
+            {
+              "VERCEL_TEAM_ID": "team_fixture_b",
+              "PERIOD": "prior",
+              "TOKENS": 2000000
+            },
+            {
+              "VERCEL_TEAM_ID": "team_fixture_c",
+              "PERIOD": "prior",
+              "TOKENS": 2000000
+            },
+            {
+              "VERCEL_TEAM_ID": "team_fixture_d",
+              "PERIOD": "prior",
+              "TOKENS": 2000000
+            },
+            {
+              "VERCEL_TEAM_ID": "team_fixture_e",
+              "PERIOD": "prior",
+              "TOKENS": 1000000
+            },
+            {
+              "VERCEL_TEAM_ID": "team_fixture_f",
+              "PERIOD": "prior",
+              "TOKENS": 1000000
+            }
+          ]
+        }
+      },
+      {
+        "input": {
+          "sql": "fixture://growth-driver-diagnosis/total/current"
+        },
+        "output": {
+          "success": true,
+          "truncated": false,
+          "rows": [
+            {
+              "PERIOD": "current",
+              "TOKENS": 15000000
+            }
+          ]
+        }
+      },
+      {
+        "input": {
+          "sql": "fixture://growth-driver-diagnosis/providers/current"
+        },
+        "output": {
+          "success": true,
+          "truncated": false,
+          "rows": [
+            {
+              "PROVIDER": "gcp_vertex_enterprise",
+              "PERIOD": "current",
+              "TOKENS": 8000000
+            },
+            {
+              "PROVIDER": "gcp_vertex_shared",
+              "PERIOD": "current",
+              "TOKENS": 5000000
+            },
+            {
+              "PROVIDER": "gcp_vertex_trial",
+              "PERIOD": "current",
+              "TOKENS": 2000000
+            }
+          ]
+        }
+      },
+      {
+        "input": {
+          "sql": "fixture://growth-driver-diagnosis/customers/current"
+        },
+        "output": {
+          "success": true,
+          "truncated": false,
+          "rows": [
+            {
+              "VERCEL_TEAM_ID": "team_fixture_a",
+              "PERIOD": "current",
+              "TOKENS": 5000000
+            },
+            {
+              "VERCEL_TEAM_ID": "team_fixture_b",
+              "PERIOD": "current",
+              "TOKENS": 3000000
+            },
+            {
+              "VERCEL_TEAM_ID": "team_fixture_c",
+              "PERIOD": "current",
+              "TOKENS": 3000000
+            },
+            {
+              "VERCEL_TEAM_ID": "team_fixture_d",
+              "PERIOD": "current",
+              "TOKENS": 2000000
+            },
+            {
+              "VERCEL_TEAM_ID": "team_fixture_e",
+              "PERIOD": "current",
+              "TOKENS": 1000000
+            },
+            {
+              "VERCEL_TEAM_ID": "team_fixture_f",
+              "PERIOD": "current",
+              "TOKENS": 1000000
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,55 @@
+name: Nightly Deep DST
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: "Number of fresh DST seeds per suite"
+        required: false
+        default: "2000"
+
+permissions:
+  contents: read
+
+jobs:
+  dst:
+    name: Deep DST (${{ inputs.seeds || '2000' }} seeds)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: ./.github/actions/setup-pnpm
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install dependencies
+        uses: ./.github/actions/pnpm-install
+        with:
+          cache-key: dst-nightly
+          filters: |
+            eve...
+
+      - name: Build compiled vendor artifacts
+        run: pnpm build:compiled
+
+      - name: Run DST suites
+        env:
+          DST_SEEDS: ${{ inputs.seeds || '2000' }}
+        run: |
+          pnpm --filter eve exec vitest run --config vitest.unit.config.ts \
+            src/hosts/fenced/fenced-actor.dst.test.ts \
+            src/hosts/fenced/core-subagents.dst.test.ts \
+            src/hosts/local/local-actor.dst.test.ts \
+            src/definitions/harness/harness-adversarial.dst.test.ts \
+            src/execution/core-host.dst.test.ts

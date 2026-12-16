@@ -2,28 +2,22 @@ import type { ModelMessage, UserContent } from "ai";
 
 import type { MessageContent, MessagePart } from "#shared/message-content.js";
 
-import type {
-  ChannelDeliveryMetadataEntry,
-  DeliverPayload,
-  SessionAuthContext,
-  TurnCaller,
-} from "#channel/types.js";
 import type { Answer } from "#shared/input.js";
+import type { HistoryMessageKind } from "#shared/history-message.js";
 import type { HarnessStepInput } from "#harness/types.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
-import { attachInputText, readInputText } from "#internal/input-text.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
+import { attachInputText, readInputText } from "#shared/input-text.js";
+import { mediaTypeEssence } from "#shared/attachments/media-metadata.js";
+import type { UploadPolicy } from "#shared/upload-policy.js";
+import type {
+  SessionHistoryAssistantPart,
+  SessionHistoryMessage,
+  SessionHistoryToolPart,
+} from "#shared/session-history.js";
 
-export type FrameworkMessageKind =
-  | "context.instruction"
-  | "context.state"
-  | "context.compaction"
-  | "memory.load"
-  | "execution.continuation"
-  | "execution.retry"
-  | "task.result";
+export type FrameworkMessageKind = Exclude<HistoryMessageKind, "user">;
 
-export type UserMessageKind = "user" | FrameworkMessageKind;
+export type UserMessageKind = HistoryMessageKind;
 
 export type UserModelMessage = Extract<ModelMessage, { readonly role: "user" }> & {
   readonly kind: UserMessageKind;
@@ -59,15 +53,117 @@ export function createUserMessage(
 
 export const IMPORTED_MESSAGE_METADATA_KEY = "eve.imported";
 
+const IMPORTED_CALL_ID_PREFIX = "imported_";
+
 export function createImportedHistoryMessages(
   history: readonly SessionHistoryMessage[],
+  sessionHistory: readonly HarnessModelMessage[] = [],
 ): HarnessModelMessage[] {
-  return history.map((message) =>
-    message.role === "user"
-      ? createUserMessage("user", message.text, { [IMPORTED_MESSAGE_METADATA_KEY]: true })
-      : { content: message.text, role: "assistant" },
-  );
+  let nextCallIndex = nextImportedCallIndex(sessionHistory);
+  const lowered: HarnessModelMessage[] = [];
+  for (const message of history) {
+    if (message.role === "user") {
+      const content =
+        message.text !== undefined
+          ? message.text
+          : message.parts.some((part) => part.type === "file")
+            ? userContentOf(message.parts)
+            : message.parts.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+      lowered.push(createUserMessage("user", content, { [IMPORTED_MESSAGE_METADATA_KEY]: true }));
+      continue;
+    }
+    if ("text" in message && message.text !== undefined) {
+      lowered.push({ content: message.text, role: "assistant" });
+      continue;
+    }
+    const { messages, nextIndex } = lowerAssistantHistoryParts(message.parts!, nextCallIndex);
+    nextCallIndex = nextIndex;
+    lowered.push(...messages);
+  }
+  return lowered;
 }
+
+function lowerAssistantHistoryParts(
+  parts: readonly SessionHistoryAssistantPart[],
+  startIndex: number,
+): { readonly messages: HarnessModelMessage[]; readonly nextIndex: number } {
+  let nextIndex = startIndex;
+  const messages: HarnessModelMessage[] = [];
+  let pendingText: Array<{ readonly text: string; readonly type: "text" }> = [];
+  let pendingCalls: Array<{
+    readonly call: SessionHistoryToolPart;
+    readonly toolCallId: string;
+  }> = [];
+
+  const flushCalls = (): void => {
+    if (pendingCalls.length === 0) return;
+    messages.push({
+      content: [
+        ...pendingText,
+        ...pendingCalls.map(({ call, toolCallId }) => ({
+          input: call.input ?? {},
+          toolCallId,
+          toolName: call.name,
+          type: "tool-call" as const,
+        })),
+      ],
+      role: "assistant",
+    });
+    messages.push({
+      content: pendingCalls.map(({ call, toolCallId }) => ({
+        output:
+          call.error !== undefined
+            ? { type: "error-text" as const, value: call.error }
+            : typeof call.output === "string"
+              ? { type: "text" as const, value: call.output }
+              : { type: "json" as const, value: call.output },
+        toolCallId,
+        toolName: call.name,
+        type: "tool-result" as const,
+      })),
+      role: "tool",
+    });
+    pendingText = [];
+    pendingCalls = [];
+  };
+
+  for (const part of parts) {
+    if (part.type === "text") {
+      flushCalls();
+      pendingText.push({ text: part.text, type: "text" });
+    } else {
+      pendingCalls.push({
+        call: part,
+        toolCallId: `${IMPORTED_CALL_ID_PREFIX}${String(nextIndex++)}`,
+      });
+    }
+  }
+  flushCalls();
+  if (pendingText.length > 0) {
+    messages.push({
+      content: pendingText.length === 1 ? pendingText[0]!.text : pendingText,
+      role: "assistant",
+    });
+  }
+  return { messages, nextIndex };
+}
+
+function nextImportedCallIndex(sessionHistory: readonly HarnessModelMessage[]): number {
+  let next = 0;
+  for (const message of sessionHistory) {
+    if (message.role !== "assistant" || typeof message.content === "string") continue;
+    for (const part of message.content) {
+      if (part.type !== "tool-call" || !part.toolCallId.startsWith(IMPORTED_CALL_ID_PREFIX)) {
+        continue;
+      }
+      const index = Number(part.toolCallId.slice(IMPORTED_CALL_ID_PREFIX.length));
+      if (Number.isInteger(index) && index >= next) next = index + 1;
+    }
+  }
+  return next;
+}
+
+export const CONTINUATION_MESSAGE = "Continue.";
 
 export function createFrameworkUserMessage(
   kind: FrameworkMessageKind,
@@ -78,15 +174,26 @@ export function createFrameworkUserMessage(
 }
 
 const TURN_ANCHOR_KEY = "eve.turn";
+export const MESSAGE_ORIGIN_KEY = "eve.origin";
+export const AUTHOR_KIND_KEY = "eve.kind";
 
-export function anchorToTurn<T extends UserModelMessage>(message: T, turnId: string): T {
-  return { ...message, metadata: { ...message.metadata, [TURN_ANCHOR_KEY]: turnId } };
+export function anchorToTurn<T extends HarnessModelMessage>(message: T, turnId: string): T {
+  const metadata = (message as { readonly metadata?: Record<string, unknown> }).metadata;
+  return { ...message, metadata: { ...metadata, [TURN_ANCHOR_KEY]: turnId } };
 }
 
 export function turnAnchorOf(message: HarnessModelMessage): string | undefined {
-  if (message.role !== "user") return undefined;
-  const turnId = message.metadata?.[TURN_ANCHOR_KEY];
+  const turnId = (message as { readonly metadata?: Record<string, unknown> }).metadata?.[
+    TURN_ANCHOR_KEY
+  ];
   return typeof turnId === "string" ? turnId : undefined;
+}
+
+export function messageOriginOf(message: HarnessModelMessage): "injected" | undefined {
+  const origin = (message as { readonly metadata?: Record<string, unknown> }).metadata?.[
+    MESSAGE_ORIGIN_KEY
+  ];
+  return origin === "injected" ? "injected" : undefined;
 }
 
 export function isUserMessageKind(value: unknown): value is UserMessageKind {
@@ -150,6 +257,41 @@ export function frameworkMessageKindForStepInput(
 
 type TurnInput = Omit<HarnessStepInput, "answers"> & { readonly answers?: readonly Answer[] };
 
+function intersectAllowedMediaTypes(
+  a: readonly string[] | "*",
+  b: readonly string[] | "*",
+): readonly string[] | "*" {
+  if (a === "*") return b;
+  if (b === "*") return a;
+  const left = a.map(mediaTypeEssence);
+  const right = b.map(mediaTypeEssence);
+  const matches = (pattern: string, candidate: string): boolean => {
+    if (pattern === "*/*" || pattern === candidate) return true;
+    return pattern.endsWith("/*") && candidate.startsWith(pattern.slice(0, -1));
+  };
+  const out = new Set<string>();
+  for (const item of left) {
+    if (right.some((other) => matches(other, item))) out.add(item);
+  }
+  for (const item of right) {
+    if (left.some((other) => matches(other, item))) out.add(item);
+  }
+  return [...out];
+}
+
+export function mergeUploadPolicies(
+  a: UploadPolicy | undefined,
+  b: UploadPolicy | undefined,
+): UploadPolicy | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  if (a === "disabled" || b === "disabled") return "disabled";
+  return {
+    allowedMediaTypes: intersectAllowedMediaTypes(a.allowedMediaTypes, b.allowedMediaTypes),
+    maxBytes: Math.min(a.maxBytes, b.maxBytes),
+  };
+}
+
 export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
   const answers = coalesceAnswers({
     a: a.answers,
@@ -170,6 +312,7 @@ export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
     b: readClientContext(b),
   });
   const outputSchema = b.outputSchema ?? a.outputSchema;
+  const uploadPolicy = mergeUploadPolicies(a.uploadPolicy, b.uploadPolicy);
 
   const result: {
     history?: HarnessStepInput["history"];
@@ -178,6 +321,7 @@ export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
     message?: MessageContent;
     context?: readonly string[];
     outputSchema?: HarnessStepInput["outputSchema"];
+    uploadPolicy?: HarnessStepInput["uploadPolicy"];
   } = {};
   const deliveries = [...(a.deliveries ?? []), ...(b.deliveries ?? [])];
   if (deliveries.length > 0) result.deliveries = deliveries;
@@ -199,6 +343,10 @@ export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
 
   if (outputSchema !== undefined) {
     result.outputSchema = outputSchema;
+  }
+
+  if (uploadPolicy !== undefined) {
+    result.uploadPolicy = uploadPolicy;
   }
 
   const inputText =
@@ -235,10 +383,6 @@ export function normalizeMessage(content: MessageContent | undefined): MessageCo
 }
 
 export const TOOL_RESULT_BOUNDARY = "…";
-
-export function followsToolResults(messages: readonly ModelMessage[]): boolean {
-  return messages.findLast((message) => message.role !== "user")?.role === "tool";
-}
 
 export function normalizeModelMessages(messages: readonly ModelMessage[]): ModelMessage[] {
   return messages.flatMap((message) => {
@@ -375,69 +519,4 @@ function partsOf(value: MessageContent): readonly MessagePart[] {
 
 export function userContentOf(message: MessageContent): string | UserContent {
   return typeof message === "string" ? message : [...message];
-}
-
-interface DeliverLike {
-  readonly auth?: SessionAuthContext | null;
-  readonly caller?: TurnCaller;
-  readonly deliveryMetadata?: readonly ChannelDeliveryMetadataEntry[];
-  readonly kind: "deliver";
-  readonly payloads: readonly DeliverPayload[];
-}
-
-export function coalesceDeliveries<T extends DeliverLike>(items: readonly T[]): T {
-  const [first, ...rest] = items;
-
-  if (first === undefined) {
-    throw new Error("Cannot coalesce an empty delivery batch.");
-  }
-
-  let auth = first.auth;
-  let caller = first.caller;
-  const payloads = [...first.payloads];
-  const deliveryMetadata = [...(first.deliveryMetadata ?? [])];
-
-  for (const item of rest) {
-    const payloadOffset = payloads.length;
-    if (item.auth !== undefined) {
-      auth = item.auth;
-    }
-    if (item.caller !== undefined) {
-      if (caller !== undefined && caller.callId !== item.caller.callId) {
-        throw new Error("Cannot coalesce deliveries from different turns.");
-      }
-      caller = item.caller;
-    }
-    payloads.push(...item.payloads);
-    deliveryMetadata.push(
-      ...(item.deliveryMetadata ?? []).map((entry) => ({
-        ...entry,
-        payloadIndex: entry.payloadIndex + payloadOffset,
-      })),
-    );
-  }
-
-  return {
-    ...first,
-    auth,
-    caller,
-    deliveryMetadata: deliveryMetadata.length === 0 ? undefined : deliveryMetadata,
-    payloads,
-  };
-}
-
-export function selectDeliveryPayloads<T extends DeliverLike>(
-  delivery: T,
-  selected: readonly { readonly index: number; readonly payload: DeliverPayload }[],
-): T {
-  const metadata = selected.flatMap(({ index }, payloadIndex) =>
-    (delivery.deliveryMetadata ?? [])
-      .filter((entry) => entry.payloadIndex === index)
-      .map((entry) => ({ ...entry, payloadIndex })),
-  );
-  return {
-    ...delivery,
-    payloads: selected.map(({ payload }) => payload),
-    deliveryMetadata: metadata.length === 0 ? undefined : metadata,
-  };
 }

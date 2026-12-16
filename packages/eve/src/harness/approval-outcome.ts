@@ -1,5 +1,5 @@
 import { createRuntimeToolResultFromValue } from "#harness/action-result-helpers.js";
-import type { SettledCall } from "#harness/session-machine/transitions.js";
+import type { CallReceipt } from "#harness/session-machine/transitions.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { ResponseValue } from "#protocol/session-events/families/response.js";
 
@@ -70,7 +70,7 @@ export function failedCall(call: {
   readonly callId: string;
   readonly message: string | Error;
   readonly toolName: string;
-}): Required<Pick<SettledCall, "part" | "result">> {
+}): Required<Pick<CallReceipt, "part" | "result">> {
   const { callId, message, toolName } = call;
   return {
     part: {

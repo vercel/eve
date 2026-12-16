@@ -4,9 +4,9 @@ import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
+import { loadDevelopmentEnvironmentFiles } from "#internal/development-environment.js";
 import type { ProductionServerHandle } from "#internal/nitro/host/types.js";
-import { EVE_SCHEDULES_DISABLED_ENV } from "#internal/schedules/disabled.js";
+import { EVE_SCHEDULES_DISABLED_ENV } from "#schedules/internal/disabled.js";
 import {
   BuiltServerPortInUseError,
   readBuiltServerStartFailure,
@@ -25,9 +25,9 @@ function resolveOutputServerEntry(appRoot: string): string {
   return join(resolve(appRoot), ".output", "server", "index.mjs");
 }
 
-function readEnvironmentPort(): number | undefined {
-  const raw = process.env.PORT;
-
+export function readEnvironmentPort(
+  raw: string | undefined = process.env.PORT,
+): number | undefined {
   if (raw === undefined || raw.trim() === "") {
     return undefined;
   }

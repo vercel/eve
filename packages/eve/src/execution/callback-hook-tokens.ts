@@ -1,7 +1,7 @@
 import {
   isSessionCommandHookToken,
   logicalSessionInboxToken,
-} from "#execution/session-inbox/address.js";
+} from "#shared/session-inbox-address.js";
 
 const REMOTE_REPLY_PREFIX = "eve:reply:v1:";
 const SIGN_IN_PREFIX = "eve:sign-in:v1:";

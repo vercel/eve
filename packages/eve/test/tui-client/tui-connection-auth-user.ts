@@ -47,7 +47,6 @@ runEnvironment("tui-connection-auth-user", async ({ cleanup, target: resolveTarg
 
   const target = await resolveTarget({
     app: "agent-tui-client",
-    kind: "local-build",
     startEnv: {
       ...process.env,
       EVE_TEST_MCP_STUB_URL: mcp.url,

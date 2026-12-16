@@ -19,7 +19,10 @@
       "label": "Extensions declare a broad eve peer range",
       "dependencies": ["eve"],
       "packages": [
+        "@eve/board",
+        "@eve/self-improvement",
         "@eve/recall",
+        "@eve/video",
         "eve-code",
         "@eve/agent-desktop",
         "@eve/agent-browser",
@@ -63,13 +66,6 @@
       ],
       "dependencyTypes": ["dev"],
       "pinVersion": "6.0.3"
-    },
-    {
-      "label": "Extension fixtures consumed via file: cannot use the catalog protocol",
-      "dependencies": ["zod"],
-      "packages": ["gadget-extension", "gizmo-extension"],
-      "dependencyTypes": ["prod"],
-      "pinVersion": "4.6.7"
     },
     {
       "label": "Shared third-party deps must use the catalog: protocol",

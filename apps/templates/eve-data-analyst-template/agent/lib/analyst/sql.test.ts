@@ -40,6 +40,7 @@ describe(normalizeSql, () => {
   ])("stays fast with %s", (_name, input) => {
     const started = performance.now();
     expect(normalizeSql(input)).toBe(input);
+    // @timing-ok: linear-time guard; catastrophic backtracking over 20k characters takes minutes
     expect(performance.now() - started).toBeLessThan(1000);
   });
 });

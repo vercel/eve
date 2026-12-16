@@ -1,0 +1,31 @@
+services:
+  main:
+    depends_on:
+      email:
+        condition: service_healthy
+    volumes:
+      - workspace:/workspace
+
+  email:
+    build:
+      context: .
+      dockerfile: loca/Dockerfile
+    # The server attaches files by path and only accepts paths under /task/agent_workspace,
+    # which is the agent's /workspace.
+    volumes:
+      - workspace:/task/agent_workspace
+    expose:
+      - "8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+
+volumes:
+  workspace:

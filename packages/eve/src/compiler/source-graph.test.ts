@@ -31,4 +31,20 @@ describe("memoizeModuleNamespaceFactories", () => {
     expect(callable("second")).toBe("second");
     expect(exported).toHaveBeenCalledTimes(3);
   });
+
+  it("clears a rejected factory promise so a subsequent call can retry", async () => {
+    const factory = vi
+      .fn<() => Promise<{ readonly ready: boolean }>>()
+      .mockRejectedValueOnce(new Error("transient config failure"))
+      .mockResolvedValueOnce({ ready: true });
+    const namespace = memoizeModuleNamespaceFactories({ default: factory });
+
+    await expect(
+      materializeAuthoredModuleExport(namespace.default as () => unknown),
+    ).rejects.toThrow("transient config failure");
+    await expect(
+      materializeAuthoredModuleExport(namespace.default as () => unknown),
+    ).resolves.toEqual({ ready: true });
+    expect(factory).toHaveBeenCalledTimes(2);
+  });
 });

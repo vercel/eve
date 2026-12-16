@@ -11,7 +11,7 @@ import type {
 import type { HarnessSession } from "#harness/types.js";
 import type { RuntimeSubagentDispatchRequest } from "#shared/action-types.js";
 import { mintSubagentContinuationToken } from "#execution/session.js";
-import type { ConversationContext } from "#shared/conversation-context.js";
+import type { ConversationContext } from "#context/conversation-context.js";
 
 export type SubagentInputSource =
   | {
@@ -50,11 +50,13 @@ export function buildSubagentRunInput(input: {
   readonly inheritedConversation?: ConversationContext;
   readonly initiatorAuth: SessionAuthContext | null;
   readonly graph?: SubagentSandboxGraph;
+  readonly replyId?: string;
   readonly sandboxSessionId?: string;
   readonly selfAgent: boolean;
   readonly parent: SubagentParentContext;
   readonly session: Pick<HarnessSession, "continuationToken" | "sandboxState" | "sessionId">;
   readonly source: SubagentInputSource;
+  readonly steeredBy?: readonly SessionAuthContext[];
 }): SubagentRunInputBuild {
   const {
     action,
@@ -72,6 +74,7 @@ export function buildSubagentRunInput(input: {
     callId: action.callId,
     parentContinuationToken: input.parent.continuationToken ?? session.continuationToken,
     parentSessionId: session.sessionId,
+    ...(input.replyId !== undefined && { replyId: input.replyId }),
     subagentName: action.subagentName,
   };
   const reusesOwnerSandbox =
@@ -110,6 +113,9 @@ export function buildSubagentRunInput(input: {
     parentTraceContext: input.parent.traceContext,
     traceRoot: input.parent.traceRoot,
   };
+  if (input.steeredBy !== undefined && input.steeredBy.length > 0) {
+    runInput.steeredBy = input.steeredBy;
+  }
   return { childContinuationToken, runInput };
 }
 

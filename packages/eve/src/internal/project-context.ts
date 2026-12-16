@@ -5,6 +5,16 @@ import { createDiskProjectSource, type ProjectSource } from "#discover/project-s
 import { assertValidPublicAgentName } from "#internal/agent-name.js";
 import { findEveProjectRoot } from "#internal/eve-project-root.js";
 
+export class MissingAgentFilesError extends Error {
+  readonly projectRoot: string;
+
+  constructor(projectRoot: string) {
+    super(`Invalid eve project at ${projectRoot}: found no agent files.`);
+    this.name = "MissingAgentFilesError";
+    this.projectRoot = projectRoot;
+  }
+}
+
 export interface AgentWorkspaceMember {
   readonly appRoot: string;
   readonly name: string;
@@ -114,7 +124,7 @@ export async function findEveProjectContext(
       kind: "workspace",
     };
   }
-  throw new Error(`Invalid eve project at ${projectRoot}: found no agent files.`);
+  throw new MissingAgentFilesError(projectRoot);
 }
 
 export async function resolveEveProjectContext(

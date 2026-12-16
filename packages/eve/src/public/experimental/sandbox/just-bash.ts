@@ -8,4 +8,4 @@ export type {
   JustBashFilesystem,
   JustBashFilesystemContext,
   JustBashLazyCommand,
-} from "#public/sandbox/just-bash-sandbox.js";
+} from "#sandbox/contracts/just-bash-sandbox.js";

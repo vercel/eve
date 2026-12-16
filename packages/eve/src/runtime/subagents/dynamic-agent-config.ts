@@ -1,30 +1,27 @@
 import { normalizeAgentDefinition } from "#internal/authored-definition/core.js";
-import { isDefinedAgent } from "#public/definitions/agent.js";
+import { isDefinedAgent } from "#definitions/authoring/agent.js";
 import type { ContextAccessor } from "#context/key.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import { currentModel } from "#definitions/model.js";
+import type {
+  DynamicSubagentAgentConfig,
+  DynamicSubagentModelReference,
+} from "#shared/dynamic-agent-config.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
+import { currentModel } from "#definitions/harness/stack.js";
+import { inheritsParentModel } from "#runtime/subagents/inherit-parent-model.js";
+import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
 import { resolveRuntimeModelSelection } from "#runtime/agent/resolve-model.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import {
   isDynamicModelDefinition,
-  type AgentLimitsDefinition,
   type AgentReasoningDefinition,
   type AgentToolExposure,
 } from "#shared/agent-definition.js";
 
-export interface DynamicSubagentAgentConfig {
-  readonly compaction?: {
-    readonly model?: DynamicSubagentModelReference;
-    readonly thresholdPercent?: number;
-  };
-  readonly description: string;
-  readonly limits?: Pick<AgentLimitsDefinition, "sessionTimeoutMs">;
-  readonly model: DynamicSubagentModelReference;
-  readonly reasoning?: AgentReasoningDefinition;
-  readonly tool?: AgentToolExposure;
-}
-
-export type DynamicSubagentModelReference = RuntimeModelReference;
+export {
+  assertDynamicSubagentConfigSelected,
+  type DynamicSubagentAgentConfig,
+  type DynamicSubagentModelReference,
+} from "#shared/dynamic-agent-config.js";
 
 export async function normalizeDynamicSubagentAgentConfig(input: {
   readonly modelMetadata: () => Promise<ModelMetadata>;
@@ -75,15 +72,18 @@ export async function normalizeDynamicSubagentAgentConfig(input: {
     tool?: AgentToolExposure;
   } = {
     description: definition.description,
-    model: await normalizeDurableModelSelection({
-      modelMetadata: input.modelMetadata,
-      selection: {
-        model: definition.model,
-        modelContextWindowTokens:
-          definition.modelContextWindowTokens ?? parentContextWindow(input.state, definition.model),
-        modelOptions: definition.modelOptions,
-      },
-    }),
+    model:
+      parentProviderModel(input.state, input.value) ??
+      (await normalizeDurableModelSelection({
+        modelMetadata: input.modelMetadata,
+        selection: {
+          model: definition.model,
+          modelContextWindowTokens:
+            definition.modelContextWindowTokens ??
+            parentContextWindow(input.state, definition.model),
+          modelOptions: definition.modelOptions,
+        },
+      })),
   };
 
   if (definition.compaction !== undefined) {
@@ -131,8 +131,23 @@ async function normalizeDurableModelSelection(input: {
   return resolved.reference;
 }
 
+function parentProviderModel(
+  state: ContextAccessor,
+  definition: unknown,
+): DynamicSubagentModelReference | undefined {
+  if (!inheritsParentModel(definition)) return undefined;
+  const parent = currentModel(state) ?? compiledBundleOf(state)?.turnAgent.model;
+  if (parent?.source === undefined) return undefined;
+  const { liveModelId: _liveModelId, reasoning: _reasoning, ...reference } = parent;
+  return {
+    ...reference,
+    sourceNodeId:
+      reference.sourceNodeId ?? compiledBundleOf(state)?.nodeId ?? ROOT_COMPILED_AGENT_NODE_ID,
+  };
+}
+
 function parentContextWindow(state: ContextAccessor, model: unknown): number | undefined {
   if (typeof model !== "string") return undefined;
-  const parent = currentModel(state);
+  const parent = currentModel(state) ?? compiledBundleOf(state)?.turnAgent.model;
   return parent?.id === model ? parent.contextWindowTokens : undefined;
 }

@@ -6,7 +6,7 @@ import type { NodeEngineOverride } from "../../node-engine.js";
 import type { AgentReasoningDefinition } from "../../../shared/agent-definition.js";
 import { pathExists, writeTextFile } from "../files.js";
 import { patchPackageJson, type PackageJsonPatch } from "../update/package-json.js";
-import { resolveVersionToken } from "../version-tokens.js";
+import { resolveConnectPackageVersion, resolveVersionToken } from "../version-tokens.js";
 import {
   applyPackageManagerWorkspaceConfiguration,
   isPackageManagerWorkspaceMember,
@@ -15,7 +15,6 @@ import {
 import {
   agentTemplateFiles,
   DEFAULT_AI_PACKAGE_VERSION,
-  DEFAULT_CONNECT_PACKAGE_VERSION,
   DEFAULT_ZOD_PACKAGE_VERSION,
   formatEveDependencySpecifier,
   resolveEvePackageContract,
@@ -106,10 +105,7 @@ export async function addAgentToProject(
     "aiPackageVersion",
     options.aiPackageVersion ?? DEFAULT_AI_PACKAGE_VERSION,
   );
-  const connectVersion = resolveVersionToken(
-    "connectPackageVersion",
-    options.connectPackageVersion ?? DEFAULT_CONNECT_PACKAGE_VERSION,
-  );
+  const connectVersion = resolveConnectPackageVersion(options.connectPackageVersion);
   const zodVersion = resolveVersionToken(
     "zodPackageVersion",
     options.zodPackageVersion ?? DEFAULT_ZOD_PACKAGE_VERSION,

@@ -1,6 +1,11 @@
 ---
 title: "Running Evals"
 description: "The eve eval CLI: flags, filters, exit codes, artifacts, and how to wire evals into CI."
+related:
+  - /docs/evals/ci
+  - /docs/evals/targets
+  - /docs/evals/reporters
+  - /docs/reference/cli
 ---
 
 `eve eval` runs every `.eval.ts` file under `evals/` concurrently and prints a per-eval summary. It boots a local dev server, or targets a remote one with `--url`.
@@ -79,14 +84,4 @@ eve eval --strict --junit .eve/junit.xml
 - `--strict` turns soft threshold misses into failures, so score regressions block the merge.
 - `--junit` gives the CI provider per-eval annotations; upload the `.eve/evals/` directory as a failure artifact for the full event streams.
 
-Evals run against a live model, so the CI environment must provide the model-provider credentials. Against a deployed app, add `--url`:
-
-```bash
-eve eval --strict --url "$DEPLOY_URL" --junit .eve/junit.xml
-```
-
-## What to read next
-
-- [Targets](./targets): what `--url` interacts with
-- [Reporters](./reporters): Braintrust and JUnit output
-- [CLI reference](../reference/cli): the rest of the `eve` CLI
+For complete GitHub Actions workflows, including model credentials, artifact upload, and runs against a Vercel preview deployment with `--url`, see [Evals in CI](./ci).

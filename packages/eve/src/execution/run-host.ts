@@ -1,7 +1,7 @@
 import type {
-  AgentSessionMessage,
   AgentSessionOpenInput,
   AgentSessionReceipt,
+  AgentSessionSendInput,
   OpenedAgentSession,
   StartedAgentSession,
 } from "#execution/agent-sessions/start.js";
@@ -15,7 +15,7 @@ export interface RunHook<T> extends AsyncIterable<T> {
 
 export interface RunAgentSessions {
   open(input: AgentSessionOpenInput): Promise<StartedAgentSession>;
-  send(input: AgentSessionMessage & OpenedAgentSession): Promise<AgentSessionReceipt>;
+  send(input: AgentSessionSendInput): Promise<AgentSessionReceipt>;
   cancelTurn(opened: OpenedAgentSession): Promise<void>;
   end(input: { readonly sessions: readonly OpenedAgentSession[] }): Promise<void>;
   stopLate(opened: OpenedAgentSession): Promise<void>;

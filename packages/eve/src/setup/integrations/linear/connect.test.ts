@@ -1,36 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { ChannelSetupLog } from "#setup/cli/index.js";
-import {
-  findLinearConnector,
-  parseCreatedLinearConnector,
-  provisionLinearConnector,
-} from "./connect.js";
-
-function log(): ChannelSetupLog {
-  return {
-    message: vi.fn(),
-    info: vi.fn(),
-    success: vi.fn(),
-    warning: vi.fn(),
-    error: vi.fn(),
-    commandOutput: vi.fn(),
-  };
-}
+import { createFakePrompter } from "#testing/fake-prompter.js";
+import { findLinearConnector, provisionLinearConnector } from "./connect.js";
 
 describe("Linear Connect provisioning", () => {
-  it("parses an app-scoped Linear connector", () => {
-    expect(
-      parseCreatedLinearConnector(
-        JSON.stringify({
-          id: "scl_linear",
-          uid: "linear/agent",
-          supportedSubjectTypes: ["app"],
-        }),
-      ),
-    ).toEqual({ id: "scl_linear", uid: "linear/agent" });
-  });
-
   it("finds an existing Linear connector", async () => {
     const runVercelCaptureStdout = vi.fn(async () => ({
       ok: true as const,
@@ -48,7 +21,7 @@ describe("Linear Connect provisioning", () => {
         project: { orgId: "team_123", projectId: "prj_123" },
         projectRoot: "/project",
         slug: "agent",
-        deps: { runVercel: vi.fn(), runVercelCaptureStdout },
+        deps: { runVercelCaptureStdout },
       }),
     ).resolves.toEqual({ id: "scl_agent", uid: "linear/agent" });
   });
@@ -67,7 +40,7 @@ describe("Linear Connect provisioning", () => {
 
     await expect(
       provisionLinearConnector({
-        log: log(),
+        log: createFakePrompter().prompter.log,
         project: { orgId: "team_123", projectId: "prj_123" },
         projectRoot: "/project",
         slug: "agent",

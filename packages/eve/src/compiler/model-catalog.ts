@@ -42,77 +42,53 @@ export interface CompiledRuntimeModelCatalogLoader {
   loadModelMetadata(): Promise<ModelMetadata>;
 }
 
-export function resolveCompiledRuntimeModelCatalogCachePath(appRoot: string): string {
-  return join(appRoot, ".eve", "cache", "model-catalog.json");
-}
+export const resolveCompiledRuntimeModelCatalogCachePath = (appRoot: string): string =>
+  join(appRoot, ".eve", "cache", "model-catalog.json");
 
 export function createCompiledRuntimeModelCatalogLoader(
   appRoot: string,
 ): CompiledRuntimeModelCatalogLoader {
-  let cachedCatalogPromise: Promise<ModelCatalogCache | null> | null = null;
-  let fetchedCatalogError: unknown = null;
-  let fetchedCatalogPromise: Promise<ModelCatalogCache> | null = null;
+  let cachedPromise: Promise<ModelCatalogCache | null> | null = null;
+  let fetchedError: unknown = null;
+  let fetchedPromise: Promise<ModelCatalogCache> | null = null;
 
-  const getCachedCatalog = async (): Promise<ModelCatalogCache | null> => {
-    cachedCatalogPromise ??= readModelCatalogCache(appRoot);
-    return await cachedCatalogPromise;
-  };
-
-  const getFetchedCatalog = async (): Promise<ModelCatalogCache> => {
-    if (fetchedCatalogError !== null) {
-      throw fetchedCatalogError;
-    }
-
-    if (fetchedCatalogPromise !== null) {
-      return await fetchedCatalogPromise;
-    }
-
-    fetchedCatalogPromise = fetchAndPersistModelCatalog(appRoot).then((catalog) => {
-      cachedCatalogPromise = Promise.resolve(catalog);
+  const getCached = () => (cachedPromise ??= readModelCatalogCache(appRoot));
+  const getFetched = async (): Promise<ModelCatalogCache> => {
+    if (fetchedError !== null) throw fetchedError;
+    if (fetchedPromise !== null) return await fetchedPromise;
+    fetchedPromise = fetchAndPersistModelCatalog(appRoot).then((catalog) => {
+      cachedPromise = Promise.resolve(catalog);
       return catalog;
     });
-
     try {
-      return await fetchedCatalogPromise;
+      return await fetchedPromise;
     } catch (error) {
-      fetchedCatalogError = error;
+      fetchedError = error;
       throw error;
     }
   };
-
-  const resolveCatalog = async (options?: {
-    forceRefresh?: boolean;
-  }): Promise<ModelCatalogCache> => {
-    const cachedCatalog = await getCachedCatalog();
-
-    if (options?.forceRefresh !== true && cachedCatalog !== null && isCacheFresh(cachedCatalog)) {
-      return cachedCatalog;
-    }
-
-    try {
-      return await getFetchedCatalog();
-    } catch (error) {
-      if (cachedCatalog !== null) {
-        return cachedCatalog;
+  const resolveCatalog = async (forceRefresh = false): Promise<ModelCatalogCache> => {
+    const cached = await getCached();
+    if (!forceRefresh && cached !== null) {
+      const fetchedAt = Date.parse(cached.fetchedAt);
+      if (Number.isFinite(fetchedAt) && Date.now() - fetchedAt <= MODEL_CATALOG_CACHE_TTL_MS) {
+        return cached;
       }
+    }
+    try {
+      return await getFetched();
+    } catch (error) {
+      if (cached !== null) return cached;
       throw error;
     }
   };
-
-  const lookup = async (
-    find: (catalog: ModelCatalog) => ModelCatalogEntry | null,
-  ): Promise<ModelCatalogEntry | null> =>
-    find(await resolveCatalog()) ?? find(await resolveCatalog({ forceRefresh: true }));
+  const lookup = async (find: (catalog: ModelCatalog) => ModelCatalogEntry | null) =>
+    find(await resolveCatalog()) ?? find(await resolveCatalog(true));
 
   return {
-    getModelLimits: async (modelId) =>
-      await lookup((catalog) => lookupCatalogModelBySlug(catalog, modelId)),
-
-    getByProviderModelId: async (provider, providerModelId) =>
-      await lookup((catalog) =>
-        lookupCatalogModelByProviderModelId(catalog, provider, providerModelId),
-      ),
-
+    getByProviderModelId: (provider, id) =>
+      lookup((c) => lookupCatalogModelByProviderModelId(c, provider, id)),
+    getModelLimits: (modelId) => lookup((c) => lookupCatalogModelBySlug(c, modelId)),
     async loadModelMetadata() {
       try {
         const catalog = await resolveCatalog();
@@ -146,18 +122,16 @@ async function fetchModelCatalog(): Promise<unknown> {
           (error.message === "fetch failed" || error.message === "terminated"));
       if (delayMs === undefined || !transient) throw error;
       retriedError = error;
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      await new Promise((r) => setTimeout(r, delayMs));
     }
   }
 }
 
 async function fetchAndPersistModelCatalog(appRoot: string): Promise<ModelCatalogCache> {
   const parsed = modelCatalogResponseSchema.safeParse(await fetchModelCatalog());
-
   if (!parsed.success) {
     throw new Error("AI Gateway model catalog response did not match the expected schema.");
   }
-
   const cacheArtifact: ModelCatalogCache = {
     fetchedAt: new Date().toISOString(),
     kind: MODEL_CATALOG_CACHE_KIND,
@@ -165,30 +139,23 @@ async function fetchAndPersistModelCatalog(appRoot: string): Promise<ModelCatalo
     providerAliases: parsed.data.providerAliases,
     version: MODEL_CATALOG_CACHE_VERSION,
   };
-
   try {
-    const cachePath = resolveCompiledRuntimeModelCatalogCachePath(appRoot);
     await mkdir(join(appRoot, ".eve", "cache"), { recursive: true });
-    await writeFile(cachePath, `${JSON.stringify(cacheArtifact, null, 2)}\n`, "utf8");
+    await writeFile(
+      resolveCompiledRuntimeModelCatalogCachePath(appRoot),
+      `${JSON.stringify(cacheArtifact, null, 2)}\n`,
+      "utf8",
+    );
   } catch {}
-
   return cacheArtifact;
 }
 
 async function readModelCatalogCache(appRoot: string): Promise<ModelCatalogCache | null> {
   try {
-    const cacheText = await readFile(resolveCompiledRuntimeModelCatalogCachePath(appRoot), "utf8");
-    const parsed = modelCatalogCacheSchema.safeParse(JSON.parse(cacheText));
+    const raw = await readFile(resolveCompiledRuntimeModelCatalogCachePath(appRoot), "utf8");
+    const parsed = modelCatalogCacheSchema.safeParse(JSON.parse(raw));
     return parsed.success ? parsed.data : null;
   } catch {
     return null;
   }
-}
-
-function isCacheFresh(cache: ModelCatalogCache): boolean {
-  const fetchedAt = Date.parse(cache.fetchedAt);
-  if (!Number.isFinite(fetchedAt)) {
-    return false;
-  }
-  return Date.now() - fetchedAt <= MODEL_CATALOG_CACHE_TTL_MS;
 }

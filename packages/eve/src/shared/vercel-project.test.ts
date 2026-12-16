@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createFakeVercelOidcToken } from "#internal/testing/vercel-oidc-token.js";
+import { createFakeVercelOidcToken } from "#testing/auth-oidc/vercel-oidc-token.js";
 import {
   decodeVercelOidcTokenClaims,
   resolveVercelProjectIdFromEnvironment,

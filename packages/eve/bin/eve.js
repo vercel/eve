@@ -184,11 +184,21 @@ async function assertSupportedNodeVersion(
   requiredRange = packageNodeEngine,
   options = createBootstrapOptions(),
   dependencies = {},
+  bunVersion = process.versions.bun,
 ) {
   const semver = await loadVendoredSemver(options, dependencies);
 
   if (semver.validRange(requiredRange) === null) {
     throw new Error(`eve declares an invalid Node.js engine range: "${requiredRange}".`);
+  }
+  if (bunVersion !== undefined) {
+    throw new Error(
+      [
+        `eve requires Node.js ${requiredRange}.`,
+        `You are running Bun ${bunVersion}.`,
+        "Run the app without `--bun`, or make sure `node` on PATH is Node.js.",
+      ].join(" "),
+    );
   }
   if (semver.satisfies(version, requiredRange)) {
     return;
@@ -302,6 +312,7 @@ export async function runEveCli(argv = process.argv.slice(2), overrides = {}, de
     dependencies.nodeEngineRequirement,
     options,
     dependencies,
+    dependencies.bunVersion,
   );
 
   const cliEntrypointPath = await ensureBuiltCli(options, dependencies);
@@ -315,10 +326,22 @@ export async function runEveCli(argv = process.argv.slice(2), overrides = {}, de
   if (await (dependencies.exists ?? fileExists)(packageImportsHookPath)) {
     await importModule(pathToFileURL(packageImportsHookPath).href);
   }
-  const cliModule = await importModule(pathToFileURL(cliEntrypointPath).href);
+  const isDevFastPath =
+    overrides.cliEntrypointPath === undefined &&
+    argv[0] === "dev" &&
+    !argv.includes("--help") &&
+    !argv.includes("-h");
+  const devEntryPath = isDevFastPath
+    ? resolve(dirname(cliEntrypointPath), "dev-entry.js")
+    : undefined;
+  const targetEntryPath =
+    devEntryPath !== undefined && (await (dependencies.exists ?? fileExists)(devEntryPath))
+      ? devEntryPath
+      : cliEntrypointPath;
+  const cliModule = await importModule(pathToFileURL(targetEntryPath).href);
 
   if (typeof cliModule.runCli !== "function") {
-    throw new Error(`The eve CLI module at ${cliEntrypointPath} does not export runCli().`);
+    throw new Error(`The eve CLI module at ${targetEntryPath} does not export runCli().`);
   }
 
   await cliModule.runCli(argv);

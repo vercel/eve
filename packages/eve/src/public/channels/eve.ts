@@ -1,1 +1,1 @@
-export * from "#eve-channel/index.js";
+export * from "#channels/eve.js";

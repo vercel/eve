@@ -1,13 +1,15 @@
 import { mkdir, readdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { resolvePackageRoot } from "#internal/application/package.js";
+import { resolvePackageExportPath, resolvePackageRoot } from "#internal/application/package.js";
+import { buildSingleRolldownChunk } from "#internal/bundler/rolldown.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
 import { createHostedGraphPlugin } from "#internal/nitro/host/hosted-graph-plugin.js";
-import { bundleThroughPlugins } from "#internal/testing/rolldown-plugin-harness.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { bundleThroughPlugins } from "#testing/rolldown-plugin-harness.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createDirectory = useTemporaryDirectories();
 
@@ -15,7 +17,6 @@ const APP_ROOT = join("/app");
 
 const NO_EXTERNALS: ExternalsPolicy = {
   checkedExternals: [],
-  pruneDevelopmentRuntime: false,
   pruneSandboxProviders: false,
   traceDeps: [],
   untracedExternals: [],
@@ -177,12 +178,12 @@ async function bundleImport(
 
 describe("hosted graph substitutions", () => {
   it("stubs development-only sandbox preparation and its engine installer", async () => {
-    const plugin = hostedGraph({ pruneDevelopmentRuntime: true });
+    const plugin = hostedGraph({});
 
     for (const specifier of [
-      "/repo/packages/eve/dist/src/execution/sandbox/development-lazy-prewarm.js",
-      "/repo/packages/eve/src/execution/sandbox/development-lazy-prewarm.ts?query",
-      "#execution/sandbox/development-lazy-prewarm.js",
+      "/repo/packages/eve/dist/src/runtime/sandbox/development-lazy-prewarm.js",
+      "/repo/packages/eve/src/runtime/sandbox/development-lazy-prewarm.ts?query",
+      "#runtime/sandbox/development-lazy-prewarm.js",
     ]) {
       expect(await bundleImport(plugin, specifier), specifier).toContain(
         "async function ensureDevelopmentSandboxesPrepared() {}",
@@ -198,12 +199,12 @@ describe("hosted graph substitutions", () => {
     }
   });
 
-  it.each(["docker.ts", "just-bash.ts", "local.js", "local.ts"])(
+  it.each(["docker.ts", "host.ts", "just-bash.ts", "local.js", "local.ts"])(
     "stubs the local sandbox binding %s with every export of the local facade",
     async (fileName) => {
       const code = await bundleImport(
         hostedGraph({ pruneSandboxProviders: true }),
-        `/repo/packages/eve/dist/src/execution/sandbox/bindings/${fileName}`,
+        `/repo/packages/eve/dist/src/sandbox/runtime/bindings/${fileName}`,
       );
 
       expect(code).toContain("isLinuxDockerDaemonAvailableSync = () => false");
@@ -211,13 +212,16 @@ describe("hosted graph substitutions", () => {
     },
   );
 
-  it("stubs local sandbox provider constructors reached by path", async () => {
+  it.each([
+    ["docker.ts", "DockerSandbox"],
+    ["host.ts", "HostSandbox"],
+  ] as const)("stubs local sandbox provider constructor %s reached by path", async (file, name) => {
     expect(
       await bundleImport(
         hostedGraph({ pruneSandboxProviders: true }),
-        "/repo/packages/eve/src/sandbox/providers/docker.ts",
+        `/repo/packages/eve/src/sandbox/providers/${file}`,
       ),
-    ).toContain("DockerSandbox");
+    ).toContain(name);
   });
 
   it("keeps unconfigured optional engines as plain externals and leaves other packages alone", async () => {
@@ -239,7 +243,7 @@ describe("hosted graph substitutions", () => {
 
     const code = await bundleThroughPlugins({
       files: { [appModule]: lazyRolldown("loadForApp"), [eveModule]: lazyRolldown("loadForEve") },
-      plugins: [hostedGraph({ pruneDevelopmentRuntime: true })],
+      plugins: [hostedGraph({})],
       reexports: [eveModule, appModule],
     });
 
@@ -256,14 +260,123 @@ describe("hosted graph substitutions", () => {
     },
   );
 
-  it("applies only the substitutions the policy enables", async () => {
+  it("only prunes local sandbox providers when the policy enables it", async () => {
     const plugin = hostedGraph({ untracedExternals: ["just-bash"] });
 
-    expect(await bundleImport(plugin, "#execution/sandbox/development-lazy-prewarm.js")).toContain(
-      '"unresolved:#execution/sandbox/development-lazy-prewarm.js"',
-    );
     expect(
-      await bundleImport(plugin, "/repo/packages/eve/dist/src/execution/sandbox/bindings/local.js"),
+      await bundleImport(plugin, "/repo/packages/eve/dist/src/sandbox/runtime/bindings/local.js"),
     ).not.toContain("isLinuxDockerDaemonAvailableSync");
+  });
+
+  it("fails a production host build when a chunk leaves an external eve package import, while allowing nested node_modules", async () => {
+    const appModule = join(APP_ROOT, "agent", "tools", "probe.js");
+    const packageRoot = resolvePackageRoot();
+    const internalFileUrl = pathToFileURL(
+      join(packageRoot, "dist", "src", "sandbox", "runtime", "internal-shell.js"),
+    ).href;
+    const nestedDepUrl = pathToFileURL(join(packageRoot, "node_modules", "dep", "index.js")).href;
+    const externalize = (target: string) => ({
+      name: "test:externalize",
+      resolveId: {
+        order: "pre" as const,
+        handler(source: string) {
+          return source === target ? { external: true, id: target } : null;
+        },
+      },
+    });
+    const runWithExternal = (target: string) =>
+      bundleThroughPlugins({
+        files: {
+          [appModule]: `export * from ${JSON.stringify(target)};\n`,
+        },
+        plugins: [externalize(target), hostedGraph({})],
+        reexports: [appModule],
+      });
+
+    await expect(runWithExternal("eve/sandbox/host")).rejects.toThrow(
+      /Production host left 1 external eve package import\(s\) that must be bundled:[\s\S]*-> eve\/sandbox\/host/u,
+    );
+    await expect(runWithExternal("nitro:traced/0/eve/sandbox/host")).rejects.toThrow(
+      /Production host left 1 external eve package import\(s\) that must be bundled:[\s\S]*-> nitro:traced\/0\/eve\/sandbox\/host/u,
+    );
+    await expect(runWithExternal(internalFileUrl)).rejects.toThrow(
+      /Production host left 1 external eve package import\(s\) that must be bundled:[\s\S]*internal-shell\.js/u,
+    );
+    await expect(runWithExternal(nestedDepUrl)).resolves.toContain(JSON.stringify(nestedDepUrl));
+    const workflowExportPath = resolvePackageExportPath("eve/tools/workflow")!;
+    await expect(
+      bundleThroughPlugins({
+        files: {
+          [appModule]: 'export { workflow } from "eve/tools/workflow";\n',
+          [workflowExportPath]: 'export const workflow = "resolved-eve-export";\n',
+        },
+        plugins: [hostedGraph({})],
+        reexports: [appModule],
+      }),
+    ).resolves.toContain("resolved-eve-export");
+  });
+
+  it("redirects compiled @opentelemetry/api to a compatible app install and skips absent or major-2 installs", async () => {
+    const bundleWithAppOtel = async (version: string | undefined) => {
+      const appRoot = await createDirectory("eve-hosted-graph-otel-");
+      await writeFile(join(appRoot, "package.json"), JSON.stringify({ name: "app" }));
+      if (version !== undefined) {
+        const apiDir = join(appRoot, "node_modules", "@opentelemetry", "api");
+        await mkdir(join(apiDir, "build", "esm"), { recursive: true });
+        await mkdir(join(apiDir, "build", "src"), { recursive: true });
+        await writeFile(
+          join(apiDir, "package.json"),
+          JSON.stringify({
+            name: "@opentelemetry/api",
+            version,
+            main: "build/src/index.js",
+            module: "build/esm/index.js",
+            exports: {
+              ".": {
+                module: "./build/esm/index.js",
+                default: "./build/src/index.js",
+              },
+            },
+          }),
+        );
+        await writeFile(
+          join(apiDir, "build", "esm", "index.js"),
+          `export const marker = ${JSON.stringify(`peer-esm-${version}`)};\n`,
+        );
+        await writeFile(
+          join(apiDir, "build", "src", "index.js"),
+          `module.exports = { marker: ${JSON.stringify(`peer-cjs-${version}`)} };\n`,
+        );
+      }
+      const entry = join(appRoot, "entry.js");
+      await writeFile(entry, 'export { marker } from "#compiled/@opentelemetry/api/index.js";\n');
+      const fallback = {
+        name: "test:fallback",
+        resolveId(source: string) {
+          return source === "#compiled/@opentelemetry/api/index.js" ? "\0vendored-otel-api" : null;
+        },
+        load(id: string) {
+          return id === "\0vendored-otel-api" ? 'export const marker = "vendored-1.9.1";\n' : null;
+        },
+      };
+      const chunk = await buildSingleRolldownChunk("hosted-graph otel peer test", {
+        input: entry,
+        output: { comments: false, format: "esm" },
+        platform: "node",
+        plugins: [
+          createHostedGraphPlugin({
+            appRoot,
+            authoredPackageRoot: appRoot,
+            externals: NO_EXTERNALS,
+          }),
+          fallback,
+        ],
+      });
+      return chunk.code;
+    };
+
+    expect(await bundleWithAppOtel("1.10.0")).toContain("peer-esm-1.10.0");
+    expect(await bundleWithAppOtel(undefined)).toContain("vendored-1.9.1");
+    expect(await bundleWithAppOtel("2.0.0")).toContain("vendored-1.9.1");
   });
 });

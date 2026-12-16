@@ -7,7 +7,7 @@ import { WEB_CHAT_TEAM_REQUIREMENT } from "./integrations/web/auth-options.js";
 
 import { HumanActionRequiredError } from "#setup/human-action.js";
 import type { Prompter, PrompterValue, SingleSelectOptions } from "./prompter.js";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import { readProjectLink } from "./project-resolution.js";
 import { configureTraceSampling } from "./vercel-trace-sampling.js";
 import {
@@ -1305,25 +1305,22 @@ describe("pickProject selection", () => {
 describe("validateTeam", () => {
   it("throws fast when the slug is absent from a non-empty team list", async () => {
     stubVercel({ teams: [{ name: "Other", slug: "other", current: true }] });
-    const { prompter } = answeringPrompter({});
 
-    await expect(validateTeam(prompter, "/tmp/parent", "missing")).rejects.toThrow(
+    await expect(validateTeam("/tmp/parent", "missing")).rejects.toThrow(
       /Team "missing" was not found/,
     );
   });
 
   it("does not block when the readable team list is empty", async () => {
     stubVercel({ teams: [] });
-    const { prompter } = answeringPrompter({});
 
-    await expect(validateTeam(prompter, "/tmp/parent", "missing")).resolves.toBeUndefined();
+    await expect(validateTeam("/tmp/parent", "missing")).resolves.toBeUndefined();
   });
 
   it("rejects when the team list is unreadable", async () => {
     stubVercel({ teams: undefined });
-    const { prompter } = answeringPrompter({});
 
-    await expect(validateTeam(prompter, "/tmp/parent", "missing")).rejects.toThrow(
+    await expect(validateTeam("/tmp/parent", "missing")).rejects.toThrow(
       /Could not list Vercel teams/,
     );
   });

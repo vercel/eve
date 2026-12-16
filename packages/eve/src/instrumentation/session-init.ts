@@ -7,24 +7,24 @@ import {
   SessionTraceSeedKey,
   type SessionTraceSeed,
 } from "#context/keys.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
 import {
   ConversationContextKey,
   resolveConversationContext,
   type ConversationContext,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 import {
   formatTraceContentCeiling,
   readForwardedTraceAssertion,
   type ForwardedTraceAssertion,
   traceContentCeilingToDecision,
-} from "#shared/forwarded-trace-policy.js";
+} from "#shared/trace-policy.js";
 import {
   intersectInstrumentationDecisions,
   readInstrumentationDecision,
   type InstrumentationDecision,
-} from "#shared/instrumentation-decision.js";
+} from "#shared/trace-policy.js";
 import {
   isSampledTrace,
   resolveTracePolicy,

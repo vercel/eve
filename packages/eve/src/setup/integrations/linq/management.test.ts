@@ -28,6 +28,7 @@ describe("Linq management", () => {
       "https://api.linqapp.com/api/partner/v3/phone_numbers",
       expect.objectContaining({
         headers: { accept: "application/json", authorization: "Bearer linq-token" },
+        signal: expect.any(AbortSignal),
       }),
     );
   });

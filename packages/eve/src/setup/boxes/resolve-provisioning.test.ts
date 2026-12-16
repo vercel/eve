@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { captureVercel, type VercelCaptureResult } from "#setup/primitives/index.js";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 
 import { headlessAsker, interactiveAsker } from "../ask.js";
 import type { ProjectResolution } from "../project-resolution.js";
@@ -118,7 +118,7 @@ describe("resolveProvisioning box", () => {
     expect(next.aiGateway).toEqual({ kind: "inherit" });
     expect(next.modelWiring).toBe("gateway");
     expect(deps.requireAuth).toHaveBeenCalledWith("/tmp/parent", undefined, { signal: undefined });
-    expect(deps.validateTeam).toHaveBeenCalledWith(expect.anything(), "/tmp/parent", "team", {
+    expect(deps.validateTeam).toHaveBeenCalledWith("/tmp/parent", "team", {
       signal: undefined,
     });
     expect(deps.resolveTeam).toHaveBeenCalledWith("/tmp/parent", "team", { signal: undefined });

@@ -5,11 +5,11 @@ import type {
   CapabilityKind,
   CallOwner,
   ClearedBy,
-} from "#protocol/session-events/families/call.js";
+} from "#protocol/session-events/families/call-types.js";
 import { isTaskControlTool } from "#protocol/task-tools.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
-import type { RuntimeActionRequest, RuntimeActionResult } from "#shared/action-types.js";
+import type { RuntimeActionRequest, RuntimeActionResult } from "#shared/runtime-action-types.js";
 import { callOutcomeOf } from "#harness/call-outcome.js";
 import { defined, fact } from "#harness/facts.js";
 

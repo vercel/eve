@@ -87,7 +87,7 @@ async function collectTsConfigDependencyPaths(input: {
   }
 }
 
-export async function readTextFileIfExists(path: string): Promise<string | undefined> {
+async function readTextFileIfExists(path: string): Promise<string | undefined> {
   try {
     return await readFile(path, "utf8");
   } catch {
@@ -95,7 +95,7 @@ export async function readTextFileIfExists(path: string): Promise<string | undef
   }
 }
 
-export function parseTsConfigObject(source: string): Record<string, unknown> | undefined {
+function parseTsConfigObject(source: string): Record<string, unknown> | undefined {
   const parseErrors: ParseError[] = [];
   const parsedConfig = parseJsonc(source, parseErrors, {
     allowTrailingComma: true,

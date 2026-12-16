@@ -11,6 +11,9 @@ describe("canonical routes", () => {
     expect(canonicalRoutes).toEqual({
       home: "/",
       benchmarks: "/benchmarks",
+      challenge: "/challenge",
+      changelog: "/changelog",
+      eves: "/eves",
       integrations: "/integrations",
     });
     expect(integrationPath("slack")).toBe("/integrations/slack");
@@ -23,14 +26,21 @@ describe("canonical routes", () => {
     );
   });
 
-  it("preserves alternate representations while setting the HTML canonical", () => {
+  it("preserves alternate representations and site RSS discovery while setting the HTML canonical", () => {
+    expect(canonicalAlternates("/")).toEqual({
+      canonical: "/",
+      types: { "application/rss+xml": "/rss.xml" },
+    });
     expect(
       canonicalAlternates("/docs/channels/overview?view=all", {
         types: { "text/markdown": "/docs/channels/overview.md" },
       }),
     ).toEqual({
       canonical: "/docs/channels/overview",
-      types: { "text/markdown": "/docs/channels/overview.md" },
+      types: {
+        "application/rss+xml": "/rss.xml",
+        "text/markdown": "/docs/channels/overview.md",
+      },
     });
   });
 

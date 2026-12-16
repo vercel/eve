@@ -12,8 +12,13 @@ import type {
   SessionStateValues,
   WithSessionStateDelta,
 } from "#execution/session/state-delta.js";
-import { freeze, isDraftable, produce } from "#compiled/immer/index.js";
-import { applyValueDelta, diffValue, snapshotValue, type ValueDelta } from "#shared/value-delta.js";
+import { isPlainObject, markDeeplyFrozen, type PlainObject } from "#shared/value-delta.js";
+import {
+  applyValueDelta,
+  diffValue,
+  snapshotMutableParts,
+  type ValueDelta,
+} from "#execution/session/value-delta.js";
 
 const SESSION_VALUE_KEYS = ["serializedContext", "sessionState", "history"] as const;
 
@@ -25,43 +30,25 @@ function storedByReference(): boolean {
   return process.env.WORKFLOW_VM !== "quickjs";
 }
 
-function nextVersion(given: unknown, delta: ValueDelta): unknown {
-  if (delta.kind === "value" || !isDraftable(given)) {
-    return freeze(applyValueDelta(given, delta), true);
-  }
-  return produce(given, (draft) => applyToDraft(draft, delta));
-}
-
-function applyToDraft(draft: any, delta: ValueDelta): void {
-  if (delta.kind === "value") throw new Error("A whole value replaces the draft.");
-  const apply = (key: string | number, change: ValueDelta) => {
-    if (change.kind === "value") draft[key] = change.value;
-    else applyToDraft(draft[key], change);
-  };
-  if (delta.kind === "array") {
-    if (draft.length > delta.length) draft.length = delta.length;
-    for (const [index, value] of Object.entries(delta.set ?? {})) draft[Number(index)] = value;
-    for (const [index, change] of Object.entries(delta.patch ?? {})) apply(Number(index), change);
-    return;
-  }
-  const keys = delta.keys;
-  if (keys !== undefined) {
-    const kept = new Set(keys);
-    for (const key of Object.keys(draft)) if (!kept.has(key)) delete draft[key];
-  }
-  for (const [key, value] of Object.entries(delta.set ?? {})) draft[key] = value;
-  for (const [key, change] of Object.entries(delta.patch ?? {})) apply(key, change);
-  if (keys !== undefined && !sameOrder(Object.keys(draft), keys)) {
-    for (const key of keys) {
-      const value = draft[key];
-      delete draft[key];
-      draft[key] = value;
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== "object") return value;
+  if (!Array.isArray(value) && !isPlainObject(value)) return value;
+  if (!markDeeplyFrozen(value)) return value;
+  if (!Object.isFrozen(value)) Object.freeze(value);
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index++) {
+      deepFreeze(value[index]);
+    }
+  } else {
+    for (const key in value) {
+      if (Object.hasOwn(value, key)) deepFreeze((value as PlainObject)[key]);
     }
   }
+  return value;
 }
 
-function sameOrder(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((key, index) => key === right[index]);
+function nextVersion(given: unknown, delta: ValueDelta): unknown {
+  return deepFreeze(applyValueDelta(given, delta));
 }
 
 export async function withSessionStateDelta<
@@ -73,7 +60,7 @@ export async function withSessionStateDelta(
   work: (step: Entered<StepValues>) => Promise<Partial<SessionStateValues>>,
 ): Promise<SessionStateTransition> {
   const base = Object.fromEntries(
-    SESSION_VALUE_KEYS.map((key) => [key, snapshotValue(input[key])]),
+    SESSION_VALUE_KEYS.map((key) => [key, snapshotMutableParts(input[key])]),
   );
   const step = enterSessionStep(input);
   const { sessionWritable } = step;
@@ -87,14 +74,7 @@ export async function withSessionStateDelta(
       sessionWritable,
     });
   }
-  const editable = <T>(value: T): T =>
-    value !== null && typeof value === "object" && Object.isFrozen(value)
-      ? snapshotValue(value)
-      : value;
-  const given = { ...step };
-  if ("serializedContext" in step) given.serializedContext = editable(step.serializedContext);
-  if ("sessionState" in step) given.sessionState = editable(step.sessionState);
-  const { serializedContext, sessionState, history, ...result } = await work(given);
+  const { serializedContext, sessionState, history, ...result } = await work(step);
   const candidateState = sessionState ?? base.sessionState;
   const next = {
     serializedContext,

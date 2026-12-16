@@ -58,9 +58,9 @@ Loading on first use moves the cost to the first call that needs it. It helps mo
 
 Keep credentials in your deployment environment or secret manager, not in source or compiled artifacts.
 
-Your model configuration determines the required credential. A string model ID uses the [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) and requires Vercel project OpenID Connect (OIDC) or `AI_GATEWAY_API_KEY`. A provider-authored model uses that provider’s package and API key. See [Agent configuration](/docs/agent-config#set-the-model) for both forms.
+Your model configuration determines the required credential. A string model ID uses the [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) and requires Vercel project OpenID Connect (OIDC) or `AI_GATEWAY_API_KEY`. When both are set, AI Gateway uses `AI_GATEWAY_API_KEY`. A `VERCEL_OIDC_TOKEN` pulled into `.env.local` expires, and only a Vercel CLI login with a linked project can refresh it. On a self-hosted server or in CI, set `AI_GATEWAY_API_KEY`. A provider-authored model uses that provider’s package and API key. See [Agent configuration](/docs/agent-config#set-the-model) for both forms.
 
-Route authentication is separate from model access. The default policy rejects browser traffic in production. See [Authentication](/docs/guides/auth-and-route-protection) for the available policies and secret requirements.
+Route authentication is separate from model access and works on any host without Vercel OIDC. The default policy rejects browser traffic in production. See [Authentication](/docs/guides/auth-and-route-protection) for the available policies and secret requirements.
 
 ## Verify the deployment
 
@@ -83,3 +83,4 @@ Set `VERCEL_AUTOMATION_BYPASS_SECRET` locally first if a Vercel deployment uses 
 - [Deploy to Vercel](/docs/guides/deployment/vercel): use Vercel Build Output, Workflow, Sandbox, Cron, and observability
 - [Self-host eve](/docs/guides/deployment/self-hosting): run the eve server on Node with backends you choose
 - [Frontend integrations](/docs/guides/frontend): mount eve alongside Next.js, Nuxt, SvelteKit, TanStack Start, or another Vite app
+- [Data storage, retention, and residency](/docs/guides/deployment/data-storage-and-residency): see where each backend keeps data, what deletion covers, and how to keep data in one region

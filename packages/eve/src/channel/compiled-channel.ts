@@ -1,25 +1,22 @@
 import type { ChannelAdapter } from "#channel/adapter.js";
 import type { ChannelReceiveContext } from "#channel/channel-operations.js";
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
-import type { TypedReceiveTarget } from "#channel/receive-target.js";
+import { CHANNEL_SENTINEL, type ChannelReference } from "#shared/channel-context.js";
 import type { RouteDefinition } from "#channel/routes.js";
 import type { Delivery } from "#shared/delivery.js";
 import type { TurnPolicy } from "#channel/types.js";
 import type { GenericReceiveInput } from "#shared/channel-definition.js";
 import type { JsonObject } from "#shared/json.js";
+import type {
+  ChannelSubscriptionsDefinition,
+  ChannelOnEvent,
+  ChannelOnSubscribe,
+} from "#shared/channel-subscriptions.js";
 
-export const CHANNEL_SENTINEL = "eve:channel" as const;
+export { CHANNEL_SENTINEL };
 const CHANNEL_BUILD_METADATA = Symbol.for("eve.channel.buildMetadata");
 const CHANNEL_INSTRUMENTATION_KIND = Symbol.for("eve.channel.instrumentationKind");
-const CHANNEL_INSTRUMENTATION_KINDS = Symbol.for("eve.channel.instrumentationKinds");
-
-type ChannelInstrumentationKindGlobal = typeof globalThis & {
-  [CHANNEL_INSTRUMENTATION_KINDS]?: Map<string, string>;
-};
-
-const channelInstrumentationKindGlobal = globalThis as ChannelInstrumentationKindGlobal;
-channelInstrumentationKindGlobal[CHANNEL_INSTRUMENTATION_KINDS] ??= new Map();
-const channelInstrumentationKinds = channelInstrumentationKindGlobal[CHANNEL_INSTRUMENTATION_KINDS];
+const channelInstrumentationKinds = new Map<string, string>();
 
 interface ChannelBuildMetadata {
   readonly externalCredentials?: unknown;
@@ -28,12 +25,7 @@ interface ChannelBuildMetadata {
 
 type ChannelBuildMetadataFactory = (channelName: string) => ChannelBuildMetadata;
 
-/** Structural identity shared by public authored channels and compiled channels. */
-export interface ChannelReference<
-  TReceiveTarget = Record<string, unknown>,
-> extends TypedReceiveTarget<TReceiveTarget> {
-  readonly __kind: typeof CHANNEL_SENTINEL;
-}
+export type { ChannelReference };
 
 export interface CompiledChannel<
   TState = undefined,
@@ -49,13 +41,16 @@ export interface CompiledChannel<
     ctx: ChannelReceiveContext<TState>,
   ) => Promise<Delivery>;
   readonly turnPolicy?: TurnPolicy;
+  readonly onEvent?: ChannelOnEvent;
+  readonly onSubscribe?: ChannelOnSubscribe;
+  readonly catalog?: ChannelSubscriptionsDefinition["catalog"];
 }
 
 export function isCompiledChannel(value: unknown): value is CompiledChannel {
   return (
     typeof value === "object" &&
     value !== null &&
-    (value as { __kind?: unknown }).__kind === "eve:channel"
+    (value as { __kind?: unknown }).__kind === CHANNEL_SENTINEL
   );
 }
 
@@ -102,15 +97,18 @@ export function getChannelInstrumentationKind(value: unknown): string | undefine
 }
 
 export function setChannelInstrumentationKind(channel: CompiledChannel, kind: string): void {
+  const routeSignature = channelRouteSignature(channel);
+  if (routeSignature !== undefined) {
+    channelInstrumentationKinds.set(routeSignature, kind);
+  }
+  if (!Object.isExtensible(channel)) {
+    return;
+  }
   Object.defineProperty(channel, CHANNEL_INSTRUMENTATION_KIND, {
     configurable: true,
     enumerable: false,
     value: kind,
   });
-  const routeSignature = channelRouteSignature(channel);
-  if (routeSignature !== undefined) {
-    channelInstrumentationKinds.set(routeSignature, kind);
-  }
 }
 
 function channelRouteSignature(channel: CompiledChannel): string | undefined {

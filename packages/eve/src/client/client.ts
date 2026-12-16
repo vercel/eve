@@ -2,7 +2,7 @@ import { EVE_HEALTH_ROUTE_PATH, EVE_INFO_ROUTE_PATH } from "#protocol/routes.js"
 import { AgentInfoResponseError } from "#client/agent-info-error.js";
 import { HealthResponseError } from "#client/health-response-error.js";
 import { HealthResultSchema } from "#client/health-schema.js";
-import { encodeBasicCredentials } from "#internal/http/basic-auth.js";
+import { encodeBasicCredentials } from "#shared/basic-auth.js";
 import {
   AgentInfoResultSchema,
   describeAgentInfoVersionMismatch,
@@ -13,6 +13,7 @@ import { createClientUrl } from "#client/url.js";
 import type {
   AgentInfoResult,
   ClientAuth,
+  ClientCredentialsPolicy,
   ClientOptions,
   ClientRedirectPolicy,
   HeadersValue,
@@ -33,6 +34,7 @@ export class Client {
   readonly #headers: HeadersValue | undefined;
   readonly #baseUrl: string;
   readonly #redirect: ClientRedirectPolicy;
+  readonly #credentials: ClientCredentialsPolicy | undefined;
   /** Explicit create/attach surface for ID-addressed sessions. */
   readonly sessions: ClientSessions;
 
@@ -41,8 +43,10 @@ export class Client {
     this.#auth = options.auth;
     this.#headers = options.headers;
     this.#redirect = options.redirect ?? "error";
+    this.#credentials = options.credentials;
     this.sessions = new ClientSessions({
       baseUrl: this.#baseUrl,
+      credentials: this.#credentials,
       redirect: this.#redirect,
       resolveHeaders: (perRequest) => this.#resolveHeaders(perRequest),
     });
@@ -54,9 +58,7 @@ export class Client {
    * @throws {ClientError} If the server returns a non-successful status.
    */
   async health(): Promise<HealthResult> {
-    const url = createClientUrl(this.#baseUrl, EVE_HEALTH_ROUTE_PATH);
-    const headers = await this.#resolveHeaders();
-    const response = await fetch(url, withRedirectPolicy({ headers }, this.#redirect));
+    const response = await this.fetch(EVE_HEALTH_ROUTE_PATH);
 
     if (!response.ok) {
       const body = await response.text();
@@ -134,11 +136,17 @@ export class Client {
    * This is the raw escape hatch for framework-owned routes (for example
    * channel ingress or dev-only schedule dispatch) while preserving the same
    * auth/header cascade used by {@link health}, {@link info}, and sessions.
+   * `init.credentials` overrides the client default; `init.redirect` does not.
    */
   async fetch(path: string, init: RequestInit = {}): Promise<Response> {
     const url = createClientUrl(this.#baseUrl, path);
     const headers = await this.#resolveHeaders(headersInitToRecord(init.headers));
-    return await fetch(url, withRedirectPolicy({ ...init, headers }, this.#redirect));
+    return await fetch(url, {
+      ...init,
+      headers,
+      credentials: init.credentials ?? this.#credentials,
+      redirect: this.#redirect,
+    });
   }
 
   async #resolveHeaders(perRequest?: Readonly<Record<string, string>>): Promise<Headers> {
@@ -213,8 +221,4 @@ function headersInitToRecord(
 ): Readonly<Record<string, string>> {
   if (headers === undefined) return {};
   return Object.fromEntries(new Headers(headers).entries());
-}
-
-function withRedirectPolicy(init: RequestInit, redirect: ClientRedirectPolicy): RequestInit {
-  return { ...init, redirect };
 }

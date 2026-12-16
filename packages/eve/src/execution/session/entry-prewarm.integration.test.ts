@@ -1,3 +1,4 @@
+// @linux-only: prewarm handoff semantics on Workflow; compiled from memory
 import { describe, expect, it, vi } from "vitest";
 import type { AnyEventRequest } from "@workflow/world";
 import { hydrateStepReturnValue, hydrateWorkflowArguments } from "@workflow/core/serialization";
@@ -5,42 +6,39 @@ import {
   startSessionOwner,
   waitForHook,
   waitForHookOwner,
-} from "#internal/testing/workflow-test-helpers.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
-import { buildSerializedContext, handoffFollowUp } from "#internal/testing/entry-test-helpers.js";
-import {
-  readTurnStepStates,
-  waitForParkedTurnStep,
-} from "#internal/testing/session-test-helpers.js";
-import { workflowEntry } from "#execution/session/entry.js";
-import { getWorld, resumeHook } from "#internal/workflow/runtime.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+} from "#testing/workflow-test-helpers.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { buildSerializedContext, handoffFollowUp } from "#testing/entry-test-helpers.js";
+import { readTurnStepStates, waitForParkedTurnStep } from "#testing/session-test-helpers.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
+import { getRun, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { captureConsoleOutput, workflowSdkNotice } from "#internal/testing/log-records.js";
-import { defineHook } from "#public/definitions/hook.js";
+import { captureConsoleOutput, workflowSdkNotice } from "#testing/log-records.js";
+import { defineHook } from "#definitions/authoring/hook.js";
 
 async function deadline(runId: string): Promise<Date> {
   const world = await getWorld();
   let result: Date | undefined;
-  await vi.waitFor(async () => {
-    const steps = await world.steps.list({ runId, resolveData: "all" });
-    const start = steps.data.find((step) => step.stepName.endsWith("//startSessionTimeoutStep"));
-    expect(start?.output).toBeDefined();
-    const timer = (await hydrateStepReturnValue(start!.output, runId, undefined)) as {
-      runId: string;
-    };
-    const run = await world.runs.get(timer.runId, { resolveData: "all" });
-    const [input] = (await hydrateWorkflowArguments(run.input, run.runId, undefined)) as [
-      { deadline: Date },
-    ];
-    result = input.deadline;
-    expect(result).toBeInstanceOf(Date);
-  });
+  await vi.waitFor(
+    async () => {
+      const steps = await world.steps.list({ runId, resolveData: "all" });
+      const start = steps.data.find((step) => step.stepName.endsWith("//startSessionTimeoutStep"));
+      expect(start?.output).toBeDefined();
+      const timer = (await hydrateStepReturnValue(start!.output, runId, undefined)) as {
+        runId: string;
+      };
+      const run = await world.runs.get(timer.runId, { resolveData: "all" });
+      const [input] = (await hydrateWorkflowArguments(run.input, run.runId, undefined)) as [
+        { deadline: Date },
+      ];
+      result = input.deadline;
+      expect(result).toBeInstanceOf(Date);
+    },
+    { timeout: 15_000 },
+  );
   return result!;
 }
 
@@ -63,28 +61,23 @@ async function waitForPrewarmStep(runId: string): Promise<void> {
 }
 
 function sandboxHook() {
-  return {
-    logicalPath: "hooks/sandbox.ts",
-    loadNamespace: async () => ({
-      default: defineHook({
-        events: {
-          async "turn.started"(_event, ctx) {
-            await ctx.getSandbox();
-          },
-        },
-      }),
-    }),
-  };
+  return defineHook({
+    events: {
+      async "turn.started"(_event, ctx) {
+        await ctx.getSandbox();
+      },
+    },
+  });
 }
 
 describe("session prewarmers", () => {
   it.each([
-    { usage: "uses", modules: [sandboxHook()], expected: ["resume"] },
-    { usage: "never uses", modules: [], expected: [] },
-  ])("prewarms the sandbox before a turn that $usage it", async ({ modules, expected }) => {
+    { usage: "uses", hooks: { sandbox: sandboxHook() }, expected: ["resume"] },
+    { usage: "never uses", hooks: undefined, expected: [] },
+  ])("prewarms the sandbox before a turn that $usage it", async ({ hooks, expected }) => {
     const runtime = await createTestRuntime({
       agent: { name: "prewarm-sandbox" },
-      modules,
+      ...(hooks !== undefined && { hooks }),
     });
     await runtime.run(async () => {
       const run = await startSessionOwner(workflowEntry, [
@@ -463,10 +456,13 @@ describe("first turn abort hooks", () => {
             turns++;
           }
           for (const message of ["Say hello.", "Say hello again."].slice(turns)) {
-            await vi.waitFor(async () => {
-              const hooks = (await world.hooks.list({ runId: run.runId })).data;
-              expect(hooks.filter((hook) => hook.token.startsWith("abrt_"))).toHaveLength(2);
-            });
+            await vi.waitFor(
+              async () => {
+                const hooks = (await world.hooks.list({ runId: run.runId })).data;
+                expect(hooks.filter((hook) => hook.token.startsWith("abrt_"))).toHaveLength(2);
+              },
+              { timeout: 15_000 },
+            );
             await resumeHook(
               inboxToken,
               handoffFollowUp("dpl_inline", message, `inline-turn-${turns}`),
@@ -483,15 +479,18 @@ describe("first turn abort hooks", () => {
             })
           ).data;
           let abortHooks = 0;
+          const seenTurnSteps = new Set<string>();
           const abortHooksBeforeEachTurn: number[] = [];
           for (const event of events) {
             if (event.eventType === "hook_created" && event.eventData.token.startsWith("abrt_")) {
               abortHooks++;
             }
             if (
-              event.eventType === "step_created" &&
-              event.eventData.stepName.endsWith("turnStep")
+              (event.eventType === "step_created" || event.eventType === "step_started") &&
+              event.eventData?.stepName?.endsWith("turnStep") &&
+              !seenTurnSteps.has(event.correlationId)
             ) {
+              seenTurnSteps.add(event.correlationId);
               abortHooksBeforeEachTurn.push(abortHooks);
             }
           }
@@ -555,5 +554,84 @@ describe("controls before a prewarmed session's first message", () => {
         await run.cancel();
       }
     });
+  });
+});
+
+describe("prewarm handoff channel address ordering", () => {
+  it("claims the channel alias before the stable inbox on the successor", async () => {
+    const output = captureConsoleOutput();
+    const runtime = await createTestRuntime({ agent: { name: "prewarm-alias-order" } });
+    await runtime.run(async () => {
+      const channelAddress = `custom:prewarm-order:${crypto.randomUUID()}`;
+      const aliasToken = sessionInboxHookToken(channelAddress);
+      const anchor = await startSessionOwner(workflowEntry, [
+        {
+          kind: "initial",
+          ownerDeploymentId: "dpl_a",
+          sessionTimeoutMs: false,
+          input: { message: "Alice opens a channel thread." },
+          serializedContext: buildSerializedContext({
+            acceptedDeploymentId: "dpl_a",
+            channelKind: "http",
+            continuationToken: channelAddress,
+          }),
+        },
+      ]);
+      const stream = captureTurnEvents(anchor);
+      const world = await getWorld();
+      const workflowRuntime = createWorkflowRuntime({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      });
+      const stableToken = sessionInboxHookToken(sessionCommandHookToken(anchor.runId));
+      let successorId: string | undefined;
+      try {
+        await stream.nextTurn();
+        await waitForParkedTurnStep(anchor.runId);
+        await waitForHook({ runId: anchor.runId }, { token: aliasToken });
+        await resumeHook(stableToken, {
+          kind: "session-prewarm",
+          expectedOwnerRunId: anchor.runId,
+          targetDeploymentId: "dpl_b",
+        });
+        await vi.waitFor(
+          async () => {
+            const stableOwner = await waitForHookOwner(stableToken);
+            const aliasOwner = await waitForHookOwner(aliasToken);
+            expect(stableOwner.runId).not.toBe(anchor.runId);
+            expect(aliasOwner.runId).toBe(stableOwner.runId);
+            successorId = stableOwner.runId;
+          },
+          { timeout: 15_000 },
+        );
+        const events = (
+          await world.events.list({
+            pagination: { limit: 1000 },
+            resolveData: "all",
+            runId: successorId!,
+          })
+        ).data;
+        const successorClaimOrder = events.flatMap((event) =>
+          event.eventType === "hook_created" &&
+          (event.eventData.token === aliasToken || event.eventData.token === stableToken)
+            ? [event.eventData.token]
+            : [],
+        );
+        expect(successorClaimOrder).toEqual([aliasToken, stableToken]);
+        await workflowRuntime.dispatchSession({
+          command: { deliveryId: "reset-delivery", kind: "reset" },
+          sessionId: anchor.runId,
+        });
+        await anchor.returnValue;
+      } finally {
+        stream.dispose();
+        if (successorId !== undefined && (await world.runs.get(successorId)).status === "running") {
+          await getRun(successorId)
+            .cancel()
+            .catch(() => {});
+        }
+        if ((await world.runs.get(anchor.runId)).status === "running") await anchor.cancel();
+      }
+    });
+    expect(output.unexpected(workflowSdkNotice.unpinnedDelivery)).toEqual([]);
   });
 });

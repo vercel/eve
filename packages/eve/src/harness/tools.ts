@@ -1,22 +1,24 @@
 import { mintClearance, requireClearance, type Clearance } from "#harness/clearance.js";
 import { type ToolSet, tool } from "ai";
 
-import type { ModelProfile } from "#harness/model-profile.js";
+import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { isObject } from "#shared/guards.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { resolveApprovalPolicy } from "#approval/definition.js";
-import { resolveWebSearchBackend, resolveWebSearchProviderTool } from "#harness/provider-tools.js";
+import { resolvedCoreHost } from "#context/core-host.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import { isAuthorizationSignal } from "#harness/authorization.js";
 import { type ApprovalMemory, evaluateApproval } from "#approval/evaluation.js";
 import type { ApprovalDecision } from "#approval/status.js";
 import { toModelSchema } from "#tools/schema.js";
-import { normalizeToolJsonOutput } from "#harness/tool-model-output.js";
-import { createLogger } from "#internal/logging.js";
+import { normalizeToolJsonOutput } from "#shared/tool-output-serialization.js";
+import { createLogger } from "#context/logging.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
-import { executeWithToolStub } from "#tool-stubs/execute.js";
+import type { JsonObject } from "#shared/json.js";
+import { isTaskPromotion, readTaskPromotionCancel } from "#tools/task-handoff.js";
+import { snapshotValue } from "#shared/value-delta.js";
 
 const log = createLogger("harness.tools");
 
@@ -63,7 +65,7 @@ export function invokeTool(
   let output: unknown;
   try {
     requireClearance(clearance, options.toolCallId);
-    output = executeWithToolStub(definition.name, input, options, () => execute(input, options));
+    output = execute(input, options);
   } catch (error) {
     return Promise.reject(error);
   }
@@ -83,16 +85,30 @@ async function* normalizeToolExecuteIterable(
   options: ToolExecuteOptions,
 ): AsyncIterable<unknown> {
   for await (const value of output) {
-    yield normalizeToolExecuteOutput(value, toolName, options);
+    yield await normalizeToolExecuteOutput(value, toolName, options);
   }
 }
 
-function normalizeToolExecuteOutput(
+async function normalizeToolExecuteOutput(
   output: unknown,
   toolName: string,
   options: ToolExecuteOptions,
-): unknown {
+): Promise<unknown> {
   if (isAuthorizationSignal(output)) return output;
+  if (isTaskPromotion(output)) {
+    try {
+      const handoff = normalizeToolJsonOutput({
+        boundary: "execute",
+        output: output.handoff,
+        toolCallId: options.toolCallId,
+        toolName,
+      }) as JsonObject;
+      return { ...output, handoff };
+    } catch (error) {
+      await Promise.resolve(readTaskPromotionCancel(output)?.()).catch(() => {});
+      throw error;
+    }
+  }
   return normalizeToolJsonOutput({
     boundary: "execute",
     output,
@@ -117,7 +133,8 @@ export async function buildToolSetWithProviderTools(input: {
       definition.execute === undefined &&
       !disabled?.has(definition.name)
     ) {
-      const backend = resolveWebSearchBackend(input.profile, handling);
+      const { webSearchProvider } = resolvedCoreHost();
+      const backend = webSearchProvider.resolveWebSearchBackend(input.profile, handling);
       if (backend === null) {
         log.debug("model has no web search backend; leaving the tool out", {
           gateway: input.profile.gateway,
@@ -127,7 +144,7 @@ export async function buildToolSetWithProviderTools(input: {
         });
         delete tools[definition.name];
       } else {
-        tools[definition.name] = await resolveWebSearchProviderTool(backend);
+        tools[definition.name] = await webSearchProvider.resolveWebSearchProviderTool(backend);
       }
     }
   }
@@ -160,7 +177,11 @@ export async function decideApproval(
             ...buildCallbackContext(),
             abortSignal: call.abortSignal ?? new AbortController().signal,
             callId: call.callId,
-            toolInput: isObject(call.input) ? call.input : undefined,
+            toolInput: isObject(call.input)
+              ? call.recheck === true || Object.isFrozen(call.input)
+                ? snapshotValue(call.input)
+                : call.input
+              : undefined,
             toolName: definition.name,
           },
           { memory: call.approvalMemory, recheck: call.recheck },

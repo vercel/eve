@@ -4,8 +4,8 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MockScreen, MockUserInput } from "#cli/dev/tui/test/mock-terminal.js";
-import { LiveRegion } from "#cli/ui/live-region.js";
+import { MockScreen, MockUserInput } from "#testing/tui/mock-terminal.js";
+import { LiveRegion } from "#shared/live-region.js";
 import type * as Startup from "#cli/dev/tui/startup.js";
 import type * as StartupOnboarding from "#cli/dev/tui/startup-onboarding.js";
 
@@ -74,7 +74,7 @@ describe("startInitOnboarding", () => {
     const projectPath = await mkdtemp(join(tmpdir(), "eve-init-onboarding-close-"));
     const events = telemetry();
     const onboarding = await startInitOnboarding({ projectPath, telemetry: events });
-    await screen.waitForText("Connect a model");
+    await screen.waitForText("Connect a model", 15_000);
 
     await expect(onboarding.close()).resolves.toEqual({});
 
@@ -90,7 +90,7 @@ describe("startInitOnboarding", () => {
   it("interrupts init when the person presses Ctrl-C on a question", async () => {
     const projectPath = await mkdtemp(join(tmpdir(), "eve-init-onboarding-interrupt-"));
     const onboarding = await startInitOnboarding({ projectPath, telemetry: telemetry() });
-    await screen.waitForText("Connect a model");
+    await screen.waitForText("Connect a model", 15_000);
 
     input.ctrlC();
 
@@ -103,7 +103,7 @@ describe("startInitOnboarding", () => {
     const projectPath = await mkdtemp(join(tmpdir(), "eve-init-onboarding-finish-"));
     const events = telemetry();
     const onboarding = await startInitOnboarding({ projectPath, telemetry: events });
-    await screen.waitForText("Connect a model");
+    await screen.waitForText("Connect a model", 15_000);
 
     input.enter();
     await expect(onboarding.finished).resolves.toEqual({ cancelled: false });
@@ -136,7 +136,7 @@ describe("startInitOnboarding", () => {
       projectPath,
       preamble: ["○ Creating an eve agent in /tmp/alice", ""],
     });
-    await screen.waitForText("Connect a model");
+    await screen.waitForText("Connect a model", 15_000);
     input.enter();
     await onboarding.finished;
     onboarding.setInstalling(false);

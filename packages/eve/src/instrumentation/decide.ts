@@ -4,52 +4,173 @@ import {
   resolveDecisionModel,
 } from "#ai/decision-adapter.js";
 import type { DecisionPurpose } from "#ai/decide.js";
-import type { DecisionOptions, DecisionQuestion } from "#ai/decision-types.js";
+import type { DecisionModel, DecisionOptions, DecisionQuestion } from "#ai/decision-types.js";
+import { mergeGatewayTranscriptSuppression } from "#execution/model-port/provider-safety.js";
 import { decisionResults } from "#instrumentation/decision-results.js";
 import { Experimental_DecisionRefusalError as DecisionRefusalError } from "#compiled/@ai-sdk/provider/index.js";
 import { context } from "#compiled/@opentelemetry/api/index.js";
-import { currentCapture } from "#compiled/@vercel/agent-runs/index.js";
+import { currentCapture, type DecisionOperation } from "#compiled/@vercel/agent-runs/index.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
-import {
-  aiSdkCapture,
-  getRegisteredTelemetryIntegrations,
-} from "#instrumentation/ai-sdk-telemetry.js";
+import { getRegisteredTelemetryIntegrations } from "#instrumentation/ai-sdk-telemetry.js";
+import type { InstrumentationDecisionCall } from "#instrumentation/lifecycle.js";
+import type { InstrumentationRuntime } from "#instrumentation/runtime.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
-import { resolveInstrumentationTraceDecision } from "#instrumentation/trace-decision.js";
+import {
+  fallbackTelemetryForContentCapture,
+  resolveDefaultContentCapture,
+  resolveInstrumentationTraceDecision,
+} from "#instrumentation/content-policy.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import {
   applyLiveDeliveryAudienceCeiling,
-  defaultContentCapture,
-} from "#shared/forwarded-trace-policy.js";
-import { readSessionTraceDecision } from "#tracing/eve/agent-trace-context-store.js";
-import { withChannelAudience } from "#tracing/eve/channel-audience-context.js";
-import { withOperationTraceContext } from "#tracing/eve/conversation-context.js";
-import { gatewayCostAttributes, readGatewayCostData } from "#tracing/eve/gateway.js";
-import { eveTurnIdentity } from "#tracing/eve/operation-input.js";
-import { resolveTraceRootSessionId } from "#shared/trace-root.js";
+  shouldSuppressGatewayTranscripts,
+} from "#shared/trace-policy.js";
+import { readSessionTraceDecision } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
+import { withChannelAudience } from "#instrumentation/tracing/eve/channel-audience-context.js";
+import { withOperationTraceContext } from "#instrumentation/tracing/eve/conversation-context.js";
+import {
+  gatewayCostAttributes,
+  readGatewayCostData,
+} from "#instrumentation/tracing/eve/gateway.js";
+import { eveTurnIdentity } from "#instrumentation/tracing/eve/operation-input.js";
+import { resolveTraceRootSessionId } from "#context/trace-root.js";
+import type { JsonObject } from "#shared/json.js";
+
+function isGatewayDecisionModel(model: DecisionModel): boolean {
+  if (typeof model === "string") return true;
+  return (
+    typeof model.provider === "string" && model.provider.toLowerCase().split(".")[0] === "gateway"
+  );
+}
+
+function applyDecisionGatewayTranscripts<
+  const Questions extends Readonly<Record<string, DecisionQuestion>>,
+>(
+  options: DecisionOptions<Questions>,
+  model: DecisionModel,
+  suppress: boolean,
+): DecisionOptions<Questions> {
+  if (!suppress || !isGatewayDecisionModel(model)) {
+    return { ...options, model };
+  }
+  const providerOptions = mergeGatewayTranscriptSuppression(
+    options.providerOptions,
+    true,
+  ) as Record<string, JsonObject>;
+  return { ...options, model, providerOptions };
+}
 
 export async function decideWithTracing<
   const Questions extends Readonly<Record<string, DecisionQuestion>>,
 >(options: DecisionOptions<Questions>, purpose: DecisionPurpose) {
   const runtime = getInstrumentationRuntime();
-  if (runtime === undefined) return decideWithMetadata(options);
-  const ctx = contextStorage.getStore() ?? new ContextContainer();
+  const store = contextStorage.getStore();
+  const ctx = store ?? new ContextContainer();
   const session = readInstrumentationSessionContext(ctx);
+  const model = resolveDecisionModel(options.model ?? DEFAULT_DECISION_MODEL);
+  if (runtime === undefined) {
+    const defaultCapture = resolveDefaultContentCapture(session, currentCapture());
+    const suppress = shouldSuppressGatewayTranscripts(defaultCapture);
+    const telemetry = fallbackTelemetryForContentCapture(defaultCapture);
+    return decideWithMetadata(
+      applyDecisionGatewayTranscripts(options, model, suppress),
+      telemetry === undefined ? undefined : { telemetry },
+    );
+  }
   const agentName = ctx.get(SessionAgentKey)?.name ?? "eve";
-  const ceiling = session.forwardedTracePolicy?.ceiling;
+  const sessionId = ctx.get(SessionIdKey);
+  const call: InstrumentationDecisionCall = {
+    idempotencyKey: `decision:${crypto.randomUUID()}`,
+    purpose,
+    model:
+      typeof model === "string"
+        ? { modelId: model }
+        : { modelId: model.modelId, provider: model.provider },
+    sessionId,
+    turnId: ctx.get(SessionKey)?.turn.id,
+    rootSessionId: session.parent?.rootSessionId ?? sessionId,
+    traceSessionId: sessionId === undefined ? undefined : resolveTraceRootSessionId(ctx, sessionId),
+  };
   const hooks =
-    runtime.hooks.forTrace?.({ agentName, ...session.conversation }, { ceiling }) ?? runtime.hooks;
+    runtime.hooks.hasHandlers?.("decision.started", "decision.settled") === false
+      ? undefined
+      : (runtime.hooks.forTrace?.(
+          { agentName, ...session.conversation },
+          { ceiling: session.forwardedTracePolicy?.ceiling },
+        ) ?? runtime.hooks);
+  const run = async () => {
+    await hooks?.publish({
+      ...call,
+      type: "decision.started",
+      input: { state: options.state, questions: options.questions },
+    });
+    let operation: DecisionOperation | undefined;
+    try {
+      const trace = await startDecisionSpan(runtime, session, agentName, call);
+      operation = trace?.operation;
+      const telemetry = trace?.telemetry ?? resolveDefaultContentCapture(session, currentCapture());
+      const request = applyDecisionGatewayTranscripts(
+        options,
+        model,
+        shouldSuppressGatewayTranscripts(telemetry),
+      );
+      const execute = () => decideWithMetadata(request, { telemetry });
+      if (!hooks && !operation) return execute();
+      const result = await (operation === undefined ? execute() : operation.run(execute));
+      const cost = readGatewayCostData(result.providerMetadata);
+      const usage = {
+        inputTokens: result.usage.inputTokens,
+        outputTokens: result.usage.outputTokens,
+      };
+      const output = { answers: result.answers };
+      operation?.attributes({
+        "gen_ai.response.id": result.response.id,
+        "gen_ai.response.model": result.response.modelId,
+        ...gatewayCostAttributes(cost ?? {}),
+      });
+      await operation?.complete({ output: decisionResults(options.questions, output), usage });
+      await hooks?.publish({
+        ...call,
+        type: "decision.settled",
+        outcome: "completed",
+        output,
+        usage: { ...usage, costUsd: cost?.cost },
+        responseId: result.response.id,
+        responseModelId: result.response.modelId,
+      });
+      return result;
+    } catch (error) {
+      if (DecisionRefusalError.isInstance(error)) {
+        const output = { refused: error.questionIds };
+        await operation?.complete({ output: decisionResults(options.questions, output) });
+        await hooks?.publish({ ...call, type: "decision.settled", outcome: "refused", output });
+      } else {
+        await operation?.complete({ failed: true, errorCode: "decision_error" });
+        await hooks?.publish({
+          ...call,
+          type: "decision.settled",
+          outcome: "failed",
+          errorCode: "decision_error",
+        });
+      }
+      throw error;
+    }
+  };
+  return hooks !== undefined && store === undefined ? contextStorage.run(ctx, run) : run();
+}
+
+async function startDecisionSpan(
+  runtime: InstrumentationRuntime,
+  session: ReturnType<typeof readInstrumentationSessionContext>,
+  agentName: string,
+  call: InstrumentationDecisionCall,
+) {
   const settings = runtime.otelSettings;
   const traceDecision = runtime.decision;
-  if (settings === undefined || traceDecision === undefined) {
-    return decideWithMetadata(options, {
-      telemetry: aiSdkCapture(defaultContentCapture(session.conversation, ceiling), hooks),
-    });
-  }
-  const sessionId = ctx.get(SessionIdKey);
-  const turnId = ctx.get(SessionKey)?.turn.id;
+  if (settings === undefined || traceDecision === undefined) return undefined;
+  const { sessionId, turnId } = call;
   const turnContext =
     sessionId === undefined || turnId === undefined
       ? undefined
@@ -59,7 +180,7 @@ export async function decideWithTracing<
     agentName,
     session.conversation,
     session.traceSeed,
-    sessionId === undefined ? undefined : readSessionTraceDecision(ctx, sessionId),
+    sessionId === undefined ? undefined : readSessionTraceDecision(session.context, sessionId),
   );
   const effective =
     decision === undefined
@@ -72,23 +193,22 @@ export async function decideWithTracing<
         );
   const inherited = currentCapture();
   const record = effective?.action === "record";
+  const emit = record && inherited?.emit !== false;
   const capture = {
-    emit: record && inherited?.emit !== false,
-    recordInputs: record && effective.recordInputs && inherited?.recordInputs !== false,
-    recordOutputs: record && effective.recordOutputs && inherited?.recordOutputs !== false,
+    emit,
+    recordInputs: emit && effective.recordInputs && inherited?.recordInputs !== false,
+    recordOutputs: emit && effective.recordOutputs && inherited?.recordOutputs !== false,
   };
   let host = withChannelAudience(context.active(), session.audience);
   if (sessionId !== undefined)
     host = withOperationTraceContext(host, {
       sessionId,
       rootSessionId: session.parent?.rootSessionId,
-      traceSessionId: resolveTraceRootSessionId(ctx, sessionId),
+      traceSessionId: call.traceSessionId,
     });
-  const model = resolveDecisionModel(options.model ?? DEFAULT_DECISION_MODEL);
   const operation = await traceDecision({
-    modelId: typeof model === "string" ? model : model.modelId,
-    provider: typeof model === "string" ? undefined : model.provider,
-    purpose,
+    ...call.model,
+    purpose: call.purpose,
     identity:
       sessionId === undefined || turnId === undefined
         ? undefined
@@ -100,28 +220,9 @@ export async function decideWithTracing<
   });
   const telemetry = {
     integrations: [...getRegisteredTelemetryIntegrations({ excludeEveOtelIntegration: true })],
-    ...aiSdkCapture(operation.capture, hooks),
+    recordInputs: capture.recordInputs && operation.capture.emit && operation.capture.recordInputs,
+    recordOutputs:
+      capture.recordOutputs && operation.capture.emit && operation.capture.recordOutputs,
   };
-  try {
-    const result = await operation.run(() =>
-      decideWithMetadata({ ...options, model }, { telemetry }),
-    );
-    operation.attributes({
-      "gen_ai.response.id": result.response.id,
-      "gen_ai.response.model": result.response.modelId,
-      ...gatewayCostAttributes(readGatewayCostData(result.providerMetadata) ?? {}),
-    });
-    await operation.complete({
-      output: decisionResults(options.questions, { answers: result.answers }),
-      usage: { inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens },
-    });
-    return result;
-  } catch (error) {
-    await operation.complete(
-      DecisionRefusalError.isInstance(error)
-        ? { output: decisionResults(options.questions, { refused: error.questionIds }) }
-        : { failed: true, errorCode: "decision_error" },
-    );
-    throw error;
-  }
+  return { operation, telemetry };
 }

@@ -1,6 +1,11 @@
 ---
 title: "Session Views & Selectors"
 description: "Query session state with the same selectors in evals, hooks, channels, dynamic capabilities, and clients."
+related:
+  - /docs/evals/assertions
+  - /docs/guides/hooks
+  - /docs/guides/dynamic-capabilities
+  - /docs/concepts/sessions-runs-and-streaming
 ---
 
 Whenever you have a `SessionView` and want to know what is happening in a session, start with selectors from `eve/events`. Use them to inspect calls, replies, tasks, pending requests, usage, and failures instead of reconstructing session state from events or keeping a parallel copy.
@@ -58,6 +63,7 @@ Ask a question about the session, then select the relevant observations:
 | What happened to one call?                  | `call(view, callId)` / `callState(view, callId)`                               | Its observation or display state, or `undefined`                           |
 | What still needs a response?                | `openInteractions(view, { kind?, about? })`                                    | Open approvals, questions, and sign-ins, oldest first                      |
 | Did a person approve?                       | `interaction(view, interactionId)`                                             | Request, answer, status, and outcome when known                            |
+| What custom data was emitted?               | `latestData(view, kind)` / `data(view, { kind?, turnId? })`                    | Durable app-defined `data.emitted` values, reconciled by `id`              |
 | What did a turn reply?                      | `reply(view, turnId)`                                                          | Reply content parts in order, not joined text                              |
 | What did the model produce?                 | `parts(view, { runId?, turnId?, kind? })` / `part(view, partId)`               | Content observations with kind, phase, value, and references               |
 | What turns are retained?                    | `turns(view)` / `turn(view, turnId)`                                           | Turn status, outcome, error, and timing                                    |
@@ -149,10 +155,3 @@ for await (const event of session.stream()) {
 Use events for exact occurrence and ordering, individual progress deltas, or event payloads a selector does not expose. For example, checking that a content delta arrived before its matching completion requires events, not just the completed content part. In evals, use event assertions when the event itself is the contract under test.
 
 Events tell you what changed. Selectors answer where things stand. Use both in a handler: react to a `call.settled` event, then read `call(ctx.view, event.data.callId)` for the call's current observation rather than maintaining your own call table.
-
-## What to read next
-
-- [Assertions](../evals/assertions): grade selected facts in evals
-- [Hooks](../guides/hooks): inspect the session when an event is recorded
-- [Dynamic capabilities](../guides/dynamic-capabilities): compute definitions from session state
-- [Sessions, runs & streaming](./sessions-runs-and-streaming): the event protocol, positions, and reconnecting

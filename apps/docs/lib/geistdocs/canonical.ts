@@ -3,6 +3,9 @@ import type { Metadata } from "next";
 export const canonicalRoutes = {
   home: "/",
   benchmarks: "/benchmarks",
+  challenge: "/challenge",
+  changelog: "/changelog",
+  eves: "/eves",
   integrations: "/integrations",
 } as const;
 
@@ -16,10 +19,18 @@ export const canonicalPathname = (value: string): string => {
   return pathname;
 };
 
+export const siteAlternateTypes = {
+  "application/rss+xml": "/rss.xml",
+} as const;
+
 export const canonicalAlternates = (
   pathname: string,
   alternates?: Metadata["alternates"],
 ): NonNullable<Metadata["alternates"]> => ({
   ...alternates,
   canonical: canonicalPathname(pathname),
+  types: {
+    ...siteAlternateTypes,
+    ...alternates?.types,
+  },
 });

@@ -1,6 +1,8 @@
-import { connectionToolName } from "#connections/ownership.js";
+import { connectionToolName } from "#shared/connection-ownership.js";
+import type { AlsContext } from "#context/container.js";
 import type { OfferedCatalogTools } from "#context/keys.js";
-import type { Route, RouteMiss, ToolEntry } from "#definitions/definition.js";
+import type { ToolEntry } from "#definitions/harness/stack.js";
+import type { Route, RouteMiss } from "./step-catalog.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import {
@@ -9,15 +11,15 @@ import {
   SKILL_ENTRY_NAME,
   SKILL_TOOL_NAME,
 } from "#protocol/catalog-tools.js";
-import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import { isObject } from "#shared/guards.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
-import { closestNames } from "./rank.js";
-import { createSearchTool } from "./search.js";
+import { createSearchTool, type SearchOutput } from "./search.js";
+import { subscriptionSources, subscriptionTools } from "./subscription-tools.js";
 import { entrySignature } from "./signatures.js";
 import { unknownSkillMessage } from "./skills.js";
+import type { Callable as CoreCallable } from "#shared/step-catalog.js";
 import type { Callable } from "./step-catalog.js";
 
 const CALL_TOOL_DESCRIPTION = `Call a tool that isn't in your tool list by its exact name from ${SEARCH_TOOL_NAME}, with \`input\` matching its signature.`;
@@ -27,13 +29,52 @@ const LISTED_SKILL_DESCRIPTION =
   "Load a skill's instructions when the request clearly matches one of your listed skills or the user asks for it, then follow them.";
 const SEARCHABLE_SKILL_DESCRIPTION = `Load a skill's instructions when the request clearly matches a listed skill or one ${SEARCH_TOOL_NAME} found, or the user asks for it, then follow them.`;
 
+import { callableByName, programEntry, unknownEntryMessage } from "./program-entry.js";
+
+export { programEntry };
+
+export function programInputIssue(
+  callable: CoreCallable,
+  entry: HarnessToolDefinition,
+  message: string,
+): string {
+  return isConnectionTool(entry.name, callable.connections)
+    ? message
+    : `${message}\nSignature: ${entrySignature(entry)}`;
+}
+
+export async function programSearch(
+  callable: CoreCallable,
+  input: unknown,
+  ctx?: AlsContext,
+): Promise<SearchOutput> {
+  const skills = [...callable.skills.values()].filter((skill) => skill.deferred);
+  const tool = createSearchTool({
+    connections: callable.connections,
+    deferred: [...callable.deferred.values()],
+    describe: callable.describe,
+    reach: {
+      connections: callable.connections.length > 0,
+      skills: skills.length > 0,
+      subscriptions: false,
+      tools: callable.connections.length > 0 || callable.deferred.size > 0,
+    },
+    registry: callable.registry,
+    skills,
+    subscriptions: { channels: [], connections: [] },
+  });
+  return (await tool.execute!(input ?? {}, { ctx, messages: [], toolCallId: "" })) as SearchOutput;
+}
+
 export function catalogReach(callable: Callable): OfferedCatalogTools {
   const skills = [...callable.skills.values()];
   const connections = callable.connections.length > 0;
+  const sources = subscriptionSources(callable);
   return {
     connections,
     searchableSkills: skills.some((skill) => skill.deferred),
     skills: skills.length > 0,
+    subscriptions: sources.channels.length > 0 || sources.connections.length > 0,
     tools: connections || callable.deferred.size > 0,
   };
 }
@@ -46,8 +87,10 @@ export function catalogTools(
     readonly skills: Readonly<Record<string, Announcement>>;
   },
 ): ReadonlyMap<string, ToolEntry> {
-  const search = offered.tools || offered.searchableSkills;
+  const search = offered.tools || offered.searchableSkills || offered.subscriptions;
+  const subscription = subscriptionTools(callable);
   const listed = new Set([
+    ...subscription.keys(),
     ...(search ? [SEARCH_TOOL_NAME] : []),
     ...(offered.tools ? [CALL_TOOL_NAME] : []),
     ...(offered.skills ? [SKILL_TOOL_NAME] : []),
@@ -57,19 +100,23 @@ export function catalogTools(
     tools.set(SEARCH_TOOL_NAME, {
       announcements: announcements.catalog,
       definition: createSearchTool({
+        connections: callable.connections,
         deferred: [...callable.deferred.values()],
         describe: callable.describe,
         reach: {
           connections: offered.connections,
           skills: offered.searchableSkills,
+          subscriptions: offered.subscriptions,
           tools: offered.tools,
         },
         registry: callable.registry,
         skills: [...callable.skills.values()].filter((skill) => skill.deferred),
+        subscriptions: subscriptionSources(callable),
       }),
     });
   }
   if (offered.tools) tools.set(CALL_TOOL_NAME, callRoute(callable, listed, offered));
+  for (const [name, entry] of subscription) tools.set(name, entry);
   if (offered.skills) {
     tools.set(SKILL_TOOL_NAME, {
       ...skillRoute(callable, listed, offered),
@@ -181,14 +228,6 @@ function miss(issue: string): RouteMiss {
   return { issue, path: "name" };
 }
 
-function callableByName(definition: HarnessToolDefinition): boolean {
-  return (
-    definition.deferred === true ||
-    (eveNamespaceReservation(definition.name) === undefined &&
-      (definition.execute !== undefined || definition.workflowId !== undefined))
-  );
-}
-
 function isConnectionTool(
   name: string,
   connections: readonly ResolvedConnectionDefinition[],
@@ -196,20 +235,4 @@ function isConnectionTool(
   return connections.some(({ connectionName }) =>
     name.startsWith(connectionToolName(connectionName, "")),
   );
-}
-
-function unknownEntryMessage(name: string, callable: Callable): string {
-  if (callable.skills.has(name)) {
-    return `"${name}" is a skill; load it with ${SKILL_TOOL_NAME}({ name: "${name}" }).`;
-  }
-  const candidates = [...callable.deferred.values()].map(({ description, name }) => ({
-    description,
-    name,
-  }));
-  const suggestions = closestNames(name, candidates);
-  const hint =
-    suggestions.length > 0
-      ? ` Closest tools: ${suggestions.join(", ")}.`
-      : ` Find tools with ${SEARCH_TOOL_NAME}.`;
-  return `No tool named "${name}".${hint}`;
 }

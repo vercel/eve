@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { advance } from "#harness/session-machine/current.js";
+import { advanceProjection as advance } from "#kernel/projection.js";
 import { usageSince } from "#shared/token-usage-math.js";
 import {
   markUsageReported,
@@ -10,7 +10,7 @@ import {
   turnUsage,
 } from "#harness/session-usage.js";
 import type { HarnessSession } from "#harness/types.js";
-import { acceptSessionBudget, withSessionUsage } from "#internal/testing/session-usage.js";
+import { acceptSessionBudget, withSessionUsage } from "#testing/session-usage.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { emptySessionView, foldLine } from "#protocol/session-projection/fold.js";
 

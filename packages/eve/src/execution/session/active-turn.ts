@@ -1,18 +1,20 @@
+import { pendingSessionEnd } from "#definitions/continuation.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
-import { settleControlDeliveryStep } from "#execution/session/settle-control-delivery-step.js";
+import { settleControlDeliveryStep } from "#hosts/workflow/session/settle-control-delivery-step.js";
 import type { ControlOrigin } from "#execution/session/input-queue.js";
 import type { DeliverHookPayload, TurnCaller } from "#channel/types.js";
-import { mapHeldAnswersStep } from "#execution/proxied-deliver-step.js";
-import { routeDeliverToChildren } from "#execution/route-child-delivery.js";
+import { mapHeldAnswersStep } from "#hosts/workflow/runtime/proxied-deliver-step.js";
+import { ingestDelivery } from "#execution/session/ingest-delivery.js";
 import { admitSessionInboxPayload } from "#execution/session/admission.js";
 import {
+  cancelsRunningTurn,
   isSteeringDelivery,
   isSteeringMessage,
   type SteeringOptions,
   type SteeringTurn,
-} from "#execution/session/input-queue.js";
-import { routeSelectedDelivery } from "#execution/session/route-selected-delivery.js";
+} from "#kernel/admission.js";
 import type { SessionExecutionInput } from "#execution/session/turn.js";
+import type { TurnStepPayload } from "#execution/session/turn-step-types.js";
 import { createTurnControl, type TurnControl } from "#execution/session/turn-control.js";
 import type { SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import { decodeSessionInboxPayload } from "#execution/session-inbox/protocol.js";
@@ -25,10 +27,11 @@ import {
   isAppliedRunMessage,
   takeLeadingAppliedRunMessages,
 } from "#execution/session-workflow-tool-run.js";
-import type { AppliedRunMessage } from "#execution/tools/workflow/apply-run-messages.js";
+import type { AppliedRunMessage } from "#hosts/workflow/tools/apply-run-messages.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
+import { openRequests, openSignIns } from "#protocol/session-projection/reader.js";
 import { activeTurnId, storedProjection, turnPosition } from "#harness/session-machine/view.js";
-import { coalesceDeliveries, selectDeliveryPayloads } from "#harness/messages.js";
+import { selectDeliveryPayloads } from "#execution/session/delivery-batches.js";
 import { TurnCancelledError } from "#harness/turn-cancellation.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 import { answersDeliveryId } from "#shared/answers-delivery-id.js";
@@ -41,10 +44,15 @@ export type RuntimeEvent =
   | { readonly kind: "input" }
   | "cancelled";
 
+interface TrackedDelivery {
+  mappedForHeldRequest: boolean;
+  reportedSteering: boolean;
+}
+
+type Steering = Pick<TurnStepPayload, "context"> & { readonly delivery: DeliverHookPayload };
+
 export class ActiveTurn {
-  private readonly admitted = new Set<number>();
-  private readonly routedToChildren = new Set<number>();
-  private readonly mappedForHeldRequest = new Set<number>();
+  private readonly tracked = new Map<number, TrackedDelivery>();
   private readonly runtimeResults: RuntimeEvent[] = [];
   private readonly controller: AbortController;
   #cancelledBy: ControlOrigin | undefined;
@@ -92,11 +100,17 @@ export class ActiveTurn {
     if (
       delivery.kind === "deliver" &&
       !this.input.queue.isDuplicate(delivery) &&
-      isSteeringMessage(delivery, this.identity) &&
+      isSteeringMessage(delivery, this.identity, { paused: this.awaitsPerson }) &&
       !this.input.cursor.sessionState.hasProxyInputRequests
     )
       this.steeringController.abort();
   };
+
+  private get awaitsPerson(): boolean {
+    const { state } = readDurableSession(this.input.cursor.sessionState);
+    const view = storedProjection(state).view;
+    return openRequests(view).length > 0 || openSignIns(view).length > 0;
+  }
 
   get signal(): AbortSignal {
     return this.controller.signal;
@@ -118,29 +132,45 @@ export class ActiveTurn {
     this.unsubscribeDelivery = this.input.inbox.onDelivery(this.signalSteering);
   }
 
+  private steersNow(sequence: number): boolean {
+    const delivery = this.input.queue.delivery(sequence);
+    return (
+      delivery !== undefined &&
+      (this.input.queue.context(sequence) !== undefined ||
+        isSteeringMessage(delivery, this.identity, { paused: this.awaitsPerson }))
+    );
+  }
+
+  private forget(sequence: number): void {
+    this.tracked.delete(sequence);
+  }
+
   async admitBoundary(settled = false): Promise<void> {
     const pending = this.input.inbox.drain();
     for (const payload of pending) await this.admit(payload, settled);
   }
 
-  async takeSteering(options?: SteeringOptions): Promise<DeliverHookPayload | undefined> {
-    const steering: DeliverHookPayload[] = [];
-    while (true) {
-      const selection = this.input.queue.takeSteering(this.admitted, this.identity, options);
-      if (selection === undefined) break;
-      for (const sequence of selection.sequences) this.admitted.delete(sequence);
-      const routed = await routeSelectedDelivery(selection, this.input.cursor);
-      if (routed.kind === "cancel-turn") {
-        this.abort();
-        break;
-      }
-      if (routed.kind === "turn") steering.push(routed.delivery);
+  takeSteering(options?: SteeringOptions): Steering | undefined {
+    const heldOnPersonSequences = new Set<number>(options?.heldOnPersonSequences);
+    for (const sequence of this.tracked.keys()) {
+      if (this.input.queue.context(sequence) !== undefined) heldOnPersonSequences.add(sequence);
     }
+    const selection = this.input.queue.takeSteering(new Set(this.tracked.keys()), this.identity, {
+      ...options,
+      ...(heldOnPersonSequences.size > 0 && { heldOnPersonSequences }),
+      paused: this.awaitsPerson,
+    });
+    for (const sequence of selection?.sequences ?? []) this.forget(sequence);
     this.resetSteering();
-    if (steering.length === 0) return undefined;
-    const delivery = steering.length === 1 ? steering[0]! : coalesceDeliveries(steering);
+    if (
+      !this.input.cursor.sessionState.hasProxyInputRequests &&
+      [...this.tracked.keys()].some((sequence) => this.steersNow(sequence))
+    )
+      this.steeringController.abort();
+    if (selection === undefined) return undefined;
+    const { context, delivery } = selection;
     if (delivery.caller !== undefined) this.caller = delivery.caller;
-    return delivery;
+    return context === undefined ? { delivery } : { context, delivery };
   }
 
   takeBoundaryMessages(
@@ -176,8 +206,14 @@ export class ActiveTurn {
 
   async nextRuntimeEvent(timers: readonly Promise<string>[]): Promise<RuntimeEvent> {
     while (true) {
-      const steered = await this.routeAdmittedToChildren();
-      if (this.signal.aborted) return "cancelled";
+      const steered = this.reportSteering();
+      if (
+        this.signal.aborted ||
+        pendingSessionEnd(this.input.cursor.serializedContext) !== undefined
+      ) {
+        this.abort();
+        return "cancelled";
+      }
       if (steered) return { kind: "steering" };
       const event = this.runtimeResults.shift();
       if (event !== undefined) return event;
@@ -187,18 +223,22 @@ export class ActiveTurn {
       if (payload === undefined)
         throw new Error("Session inbox closed before runtime actions completed.");
       if (await this.admit(payload)) return { kind: "input" };
+      if (pendingSessionEnd(this.input.cursor.serializedContext) !== undefined) {
+        this.abort();
+        return "cancelled";
+      }
     }
   }
 
-  async takeAnswers(requestIds: ReadonlySet<string>): Promise<DeliverHookPayload | undefined> {
-    for (const sequence of this.admitted) {
+  async takeAnswers(requestIds: ReadonlySet<string>): Promise<Steering | undefined> {
+    for (const [sequence, flags] of this.tracked) {
       let delivery = this.input.queue.delivery(sequence);
       if (delivery === undefined) continue;
       const responses = delivery.payloads.flatMap((payload) => payload.answers ?? []);
       if (responses.length === 0) continue;
       if (!responses.some((response) => requestIds.has(response.interactionId))) {
-        if (this.mappedForHeldRequest.has(sequence)) continue;
-        this.mappedForHeldRequest.add(sequence);
+        if (flags.mappedForHeldRequest) continue;
+        flags.mappedForHeldRequest = true;
         const target = delivery;
         const mapped = await this.input.cursor.advance((state) =>
           mapHeldAnswersStep({ delivery: target, requestIds: [...requestIds], ...state }),
@@ -206,12 +246,14 @@ export class ActiveTurn {
         if (mapped.delivery === undefined) continue;
         delivery = mapped.delivery;
       }
-      this.admitted.delete(sequence);
+      this.forget(sequence);
+      const context = this.input.queue.context(sequence);
       const split = isSteeringDelivery(delivery, this.identity, { heldOnPerson: true })
         ? undefined
         : splitAnswers(delivery);
       this.input.queue.replaceDelivery(sequence, split?.rest);
-      return split?.answers ?? delivery;
+      if (split !== undefined) return { delivery: split.answers };
+      return context === undefined ? { delivery } : { context: [context], delivery };
     }
     return undefined;
   }
@@ -225,19 +267,17 @@ export class ActiveTurn {
   }
 
   private cancelsThisTurn(payload: SessionInboxPayload): boolean {
-    if (payload.kind === "reset" || payload.kind === "session-failure") return true;
-    if (this.#control) return false;
-    if (payload.kind === "clear") return true;
-    if (payload.kind !== "cancel") return false;
-    return payload.turnId === undefined || payload.turnId === this.expectedTurnId;
+    return cancelsRunningTurn(payload, {
+      control: this.#control,
+      expectedTurnId: this.expectedTurnId,
+    });
   }
 
   private async admit(value: SessionInboxPayload, settled = false): Promise<boolean> {
     const admitted = await admitSessionInboxPayload(value, this.input);
     switch (admitted.kind) {
       case "delivery":
-        this.admitted.add(admitted.admission.sequence);
-        return true;
+        return settled || (await this.ingest(admitted.admission.sequence));
       case "runtime-action-result":
         this.runtimeResults.push({
           kind: "runtime-action-result",
@@ -277,31 +317,36 @@ export class ActiveTurn {
     }
   }
 
-  private async routeAdmittedToChildren(): Promise<boolean> {
+  private async ingest(sequence: number): Promise<boolean> {
+    const delivery = this.input.queue.delivery(sequence);
+    if (delivery === undefined) return false;
+    const ingested = await this.input.cursor.advance((state) =>
+      ingestDelivery({ ...state, delivery, turn: this.identity }),
+    );
+    if (ingested.kind === "cancel-turn" || ingested.kind === "consumed") {
+      this.input.queue.replaceDelivery(sequence, undefined);
+      if (ingested.kind === "cancel-turn") this.abort();
+      return false;
+    }
+    this.input.queue.replaceDelivery(
+      sequence,
+      ingested.delivery,
+      ingested.kind === "steer" ? ingested.context : undefined,
+    );
+    this.tracked.set(sequence, { mappedForHeldRequest: false, reportedSteering: false });
+    return true;
+  }
+
+  private reportSteering(): boolean {
     let steered = false;
-    for (const sequence of this.admitted) {
-      if (this.routedToChildren.has(sequence)) continue;
-      const delivery = this.input.queue.delivery(sequence);
-      if (delivery === undefined) {
-        this.admitted.delete(sequence);
+    for (const [sequence, flags] of this.tracked) {
+      if (this.input.queue.delivery(sequence) === undefined) {
+        this.forget(sequence);
         continue;
       }
-      this.routedToChildren.add(sequence);
-      const routed = await this.input.cursor.advance((state) =>
-        routeDeliverToChildren({ delivery, ...state }),
-      );
-      if (routed.kind === "cancel-turn") {
-        this.input.queue.replaceDelivery(sequence, undefined);
-        this.admitted.delete(sequence);
-        this.abort();
-        return false;
-      }
-      this.input.queue.replaceDelivery(sequence, routed.remainder);
-      if (routed.remainder === undefined) {
-        this.admitted.delete(sequence);
-        continue;
-      }
-      if (isSteeringMessage(routed.remainder, this.identity)) steered = true;
+      if (flags.reportedSteering || !this.steersNow(sequence)) continue;
+      flags.reportedSteering = true;
+      steered = true;
     }
     return steered;
   }

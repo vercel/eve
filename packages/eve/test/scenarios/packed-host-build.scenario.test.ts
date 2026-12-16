@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 
-import { useScenarioApp } from "#internal/testing/scenario-app.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
 
 const runFile = promisify(execFile);
 const scenarioApp = useScenarioApp();
@@ -30,7 +30,11 @@ describe("packed host build", () => {
 
     const { stderr, stdout } = await runFile(
       process.execPath,
-      [join(app.appRoot, "node_modules", "eve", "bin", "eve.js"), "build"],
+      [
+        join(app.appRoot, "node_modules", "eve", "bin", "eve.js"),
+        "build",
+        "--skip-sandbox-prewarm",
+      ],
       { cwd: app.appRoot, env, maxBuffer: 20 * 1024 * 1024 },
     );
 

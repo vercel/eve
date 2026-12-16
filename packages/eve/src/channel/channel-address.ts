@@ -1,6 +1,6 @@
 import type { MessageContent } from "#shared/message-content.js";
 import type { Delivery } from "#shared/delivery.js";
-import { commandDelivery } from "#channel/delivery.js";
+import { commandDelivery, getAttachedCommandDelivery } from "#channel/delivery.js";
 
 import { type ChannelAdapter, seedChannelState } from "#channel/adapter.js";
 import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
@@ -9,11 +9,15 @@ import {
   type ChannelDeliverySource,
 } from "#channel/delivery-metadata.js";
 import type { SendPayload } from "#channel/routes.js";
-import { normalizeSendInput, serializeFilePartsInMessage } from "#channel/send-input.js";
-import { attachInputText, readInputText } from "#internal/input-text.js";
+import {
+  normalizeSendInput,
+  prepareSessionHistory,
+  serializeFilePartsInMessage,
+} from "#channel/send-input.js";
+import { attachInputText, readInputText } from "#shared/input-text.js";
 import { createSession, sessionCallbackToTurnCaller, type Session } from "#channel/session.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
-import { describeStrandedSession, SessionStrandedError } from "#channel/session-stranded-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
+import { describeStrandedSession, SessionStrandedError } from "#shared/session-stranded-error.js";
 import type {
   RunInput,
   Runtime,
@@ -22,12 +26,11 @@ import type {
   SessionCommand,
   TurnPolicy,
 } from "#channel/types.js";
-import { controlCommand, DEFAULT_TURN_POLICY } from "#channel/types.js";
+import { controlCommand, DEFAULT_TURN_POLICY, storedTurnPolicy } from "#channel/types.js";
 import type { SessionControlOptions } from "#channel/types.js";
-import { isReservedSessionCommandToken } from "#execution/session-inbox/address.js";
+import { isReservedSessionCommandToken } from "#shared/session-inbox-address.js";
 import { contextStorage } from "#context/container.js";
 import { readSessionSchedule } from "#context/session-schedule.js";
-import { validateSessionHistory } from "#shared/session-history.js";
 
 interface BaseChannelAddressCreateOptions {
   readonly auth: SessionAuthContext | null;
@@ -130,10 +133,9 @@ export function createChannelAddress<TState = undefined>(input: {
           message: serializeFilePartsInMessage(payload.message),
         },
         requestId: metadata.requestId,
-        turnPolicy:
-          payload.message === undefined
-            ? undefined
-            : (options.turnPolicy ?? input.turnPolicy ?? DEFAULT_TURN_POLICY),
+        ...(payload.message === undefined
+          ? { turnPolicy: undefined }
+          : storedTurnPolicy(options.turnPolicy ?? input.turnPolicy ?? DEFAULT_TURN_POLICY)),
       };
       const command: Extract<SessionCommand, { readonly kind: "send" }> =
         caller === undefined ? commandWithoutCaller : { ...commandWithoutCaller, caller };
@@ -181,6 +183,8 @@ export function createChannelAddress<TState = undefined>(input: {
         throw new SessionNotActiveError();
       }
       const started = await input.runtime.createSession(runInput);
+      const attached = getAttachedCommandDelivery(started);
+      if (attached !== undefined) return attached;
       return commandDelivery(
         input.runtime,
         { status: "accepted", sessionId: started.sessionId },
@@ -188,7 +192,7 @@ export function createChannelAddress<TState = undefined>(input: {
       );
     },
     async create(options) {
-      const history = validateSessionHistory(options.history);
+      const history = prepareSessionHistory(options.history);
       const toSession = (sessionId: string) =>
         createSession(sessionId, input.runtime, { ...metadata, turnPolicy: input.turnPolicy });
       let owner: { readonly sessionId: string } | undefined;
@@ -293,6 +297,6 @@ export function createChannelAddressFn<TState = undefined>(input: {
 
 function withValidatedHistory(payload: SendPayload): SendPayload {
   const { history, ...rest } = payload;
-  const validated = validateSessionHistory(history);
+  const validated = prepareSessionHistory(history);
   return validated === undefined ? rest : { ...rest, history: validated };
 }

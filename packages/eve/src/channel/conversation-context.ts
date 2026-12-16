@@ -8,8 +8,8 @@ import {
   type AudienceCaller,
   type ConversationContext,
   type ConversationEnvironment,
-} from "#shared/conversation-context.js";
-import { readForwardedTraceAssertion } from "#shared/forwarded-trace-policy.js";
+} from "#context/conversation-context.js";
+import { readForwardedTraceAssertion } from "#shared/trace-policy.js";
 
 type ConversationSource =
   | RunInput

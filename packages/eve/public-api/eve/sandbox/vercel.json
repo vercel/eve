@@ -6,6 +6,7 @@
   "VercelSandboxMount",
   "VercelSandboxMountMode",
   "VercelSandboxMounts",
+  "VercelSandboxNetworkPolicyOptions",
   "VercelSandboxRuntimeOptions",
   "VercelSandboxSession"
 ]
