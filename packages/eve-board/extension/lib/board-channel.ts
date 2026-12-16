@@ -15,7 +15,7 @@ import {
 import { mentionedActors } from "@vercel/board/schemas";
 import type { SessionAuthContext } from "eve/context";
 import { SessionNotActiveError } from "eve/sessions";
-import { call as callOf, type Interaction, type SessionView } from "eve/events";
+import { call as callOf, nextPrompt, type Interaction, type SessionView } from "eve/events";
 import {
   createLogger,
   LiveTurnStatus,
@@ -135,6 +135,8 @@ export interface BoardChannelState {
   task?: BoardClaim | null;
   /** Whether the current turn answers a board-only message, so its automatic replies stay off synced platforms. */
   noSync?: boolean;
+  /** The request a plain-text prompt last showed, which a typed reply answers; unset while cards show every request. */
+  shownPromptId?: string;
   pendingSignIns?: Record<string, string>;
   /** The open approval, question, and budget cards in this thread, by interaction ID, for the edit when they settle. */
   cards?: Record<string, string>;
@@ -249,7 +251,7 @@ export function createBoardChannel(
   const surface = surfaceEvents<BoardEventContext>({
     post: postChunks,
     restart: "thread",
-    requests: { show: showCard, settle: settleCard },
+    requests: { show: showRequest, settle: settleCard },
     signIns: (channel) => boardSignIns(channel, options.privateChannelFor),
   });
 
@@ -443,6 +445,7 @@ export function createBoardChannel(
 
     events: {
       ...surface,
+      committed: showNextPrompt,
       async "turn.started"(event, ctx) {
         await keepClaim(ctx.channel.state);
         await liveTyping.turnStarted(ctx.channel, startsReplyTurn(event, ctx.view));
@@ -1244,10 +1247,38 @@ async function postCard(
   }
 }
 
-export async function showCard(channel: BoardEventContext, request: Interaction): Promise<void> {
+/** Posts a request's card. Returns `false` when the board took only plain text, which no click can answer. */
+export async function showCard(channel: BoardEventContext, request: Interaction): Promise<boolean> {
   const noSync = channel.state.noSync === true;
   const id = await postCard((text) => channel.board.reply({ noSync, text }), cardOf(request));
   if (id !== undefined) postedIn(channel.state, "cards").set(request.interactionId, id);
+  return id !== undefined;
+}
+
+/**
+ * Shows a request as a card. A card a click can't answer (the board has no schemas) is answered by
+ * a typed reply, and a typed reply answers the first open request, so then only that request is
+ * shown and `showNextPrompt` shows the next once it settles. Otherwise every request is shown.
+ */
+export async function showRequest(channel: BoardEventContext, request: Interaction): Promise<void> {
+  if (channel.state.shownPromptId !== undefined) return;
+  if (!(await showCard(channel, request))) channel.state.shownPromptId = request.interactionId;
+}
+
+/** While a plain-text prompt is the one a typed reply answers, shows the next open request after it settles. */
+export async function showNextPrompt(
+  _line: unknown,
+  { channel, view }: { readonly channel: BoardEventContext; readonly view: SessionView },
+): Promise<void> {
+  if (channel.state.shownPromptId === undefined) return;
+  const head = nextPrompt(view);
+  if (head === undefined) {
+    delete channel.state.shownPromptId;
+    return;
+  }
+  if (head.interactionId === channel.state.shownPromptId) return;
+  await showCard(channel, head);
+  channel.state.shownPromptId = head.interactionId;
 }
 
 function outcomeOf(kind: InteractionCard["kind"], outcome: string): InteractionCardOutcome {
@@ -1273,12 +1304,15 @@ export async function settleCard(
   if (id === undefined) return;
   cards.set(settlement.interactionId, undefined);
   await bestEffort("card edit", async () => {
-    const card = parseInteractionCard((await channel.board.read(id)).text);
+    const message = await channel.board.read(id);
+    const card = parseInteractionCard(message.text);
     if (card === undefined) return;
-    const { answer } = settlement;
+    // A Board-only answer must not be copied into a card that synced platforms can read.
+    const redacted = !message.noSync && channel.state.noSync === true;
+    const answer = redacted ? undefined : settlement.answer;
     const label = card.options?.find((option) => option.id === answer?.optionId)?.label;
     const answeredBy =
-      settlement.responder === undefined
+      redacted || settlement.responder === undefined
         ? undefined
         : ((await channel.board.handleOf(settlement.responder.id).catch(() => undefined)) ??
           settlement.responder.id);

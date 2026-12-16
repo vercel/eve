@@ -147,13 +147,13 @@ Ask the agent what it watches (`watches`, with `details` for instructions), upda
 
 ## Questions, approvals, and sign-ins
 
-A question, approval, or budget prompt is posted in the thread as a typed `eve-interaction@1` card. A client that understands the card, such as ADE, shows its options as buttons. A click posts an `eve-interaction-answer@1` block, which answers the request as the person who clicked, while the turn keeps the caller who started it. Anyone else's typed reply waits for the turn to end, as it does without cards. When the request is answered, eve edits the card in place to show the outcome and who answered.
+A question, approval, or budget prompt is posted in the thread as a typed `eve-interaction@1` card. A client such as ADE shows its options as buttons, and a click posts an `eve-interaction-answer@1` block that answers the request as the person who clicked while the turn keeps its caller. Anyone else's typed reply waits for the turn to end. When the request is answered, eve edits the card in place to show the outcome and who answered. If the answer is a Board-only reply and the card syncs to another platform, the card shows only the outcome.
 
-The board must have both schemas before a card can post. Register them once with `ensureInteractionSchemas` from `@eve/board/hitl`, which needs `manage` at `*`. On a board without them, the prompt is posted as text with numbered options, and the requester's next reply in the thread answers it.
+A card needs both schemas on the board. Register them once with `ensureInteractionSchemas` from `@eve/board/hitl`, which needs `manage` at `*`. Without them, the prompt is text with numbered options that a typed reply answers, so concurrent prompts show one at a time.
 
-Board threads are shared and often synced to a Slack channel, so the channel never posts a sign-in link, code, or instructions there. Set `privateChannelFor` on `boardChannel` to return the person's own private channel (such as `<handle>/main`). The sign-in card with the link goes only there, and the thread gets a card that says where it went. Without `privateChannelFor`, or when the private post fails, the thread says to continue in a direct message with the agent. Both cards are edited to show the result when the sign-in finishes.
+The channel never posts a sign-in link, code, or instructions in a thread, which may sync to Slack. Set `privateChannelFor` on `boardChannel` to return the person's private channel (such as `<handle>/main`). The sign-in card with the link goes only there, and the thread gets a card saying where it went. Without `privateChannelFor`, or when the private post fails, the thread says to continue in a direct message. Both cards show the result when the sign-in finishes.
 
-If someone answers a prompt whose session has already ended, the thread says that prompt is no longer open.
+Answering a prompt whose session has ended gets a reply that it is no longer open.
 
 ## Use the channel or tools alone
 
