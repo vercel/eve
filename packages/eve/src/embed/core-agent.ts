@@ -1,7 +1,7 @@
 import type { LanguageModel } from "ai";
 
 import type { StepLifecyclePort } from "#context/core-host.js";
-import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
+import { DynamicSubagentAgentConfigKey, type AgentIdentity } from "#context/keys.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
@@ -93,8 +93,10 @@ export interface CoreAgentInput {
   readonly preLayers?: readonly HarnessLayer[];
   readonly postLayers?: readonly HarnessLayer[];
   readonly resolveModel?: KernelConfig["resolveModel"];
+  readonly eagerToolExecution?: boolean;
   readonly reasoning?: AgentReasoningDefinition;
   readonly compaction?: {
+    readonly model?: RuntimeModelReference;
     readonly threshold?: number;
   };
   readonly limits?: {
@@ -252,8 +254,10 @@ const DEFAULT_SLEEP = defineBuiltinDurableTool<{ readonly seconds: number }>({
 
 export interface CoreAgent {
   readonly actorName?: string;
+  readonly agentIdentity: AgentIdentity;
   readonly cacheScope: string;
   readonly defaultSettings?: KernelConfig["defaultSettings"];
+  readonly eagerToolExecution?: boolean;
   readonly harness: HarnessStack;
   readonly modelReference: RuntimeModelReference;
   readonly resolveModel: KernelConfig["resolveModel"];
@@ -414,8 +418,11 @@ export function createCoreAgent(input: CoreAgentInput): CoreAgent {
 
   const limit = input.limits?.sessionUsage;
   const defaultSettings: KernelConfig["defaultSettings"] =
-    input.reasoning !== undefined || input.compaction?.threshold !== undefined
+    input.reasoning !== undefined ||
+    input.compaction?.threshold !== undefined ||
+    input.compaction?.model !== undefined
       ? {
+          ...(input.compaction?.model !== undefined && { compactionModel: input.compaction.model }),
           ...(input.reasoning !== undefined && { reasoning: input.reasoning }),
           ...(input.compaction?.threshold !== undefined && {
             thresholdPercent: input.compaction.threshold,
@@ -424,8 +431,15 @@ export function createCoreAgent(input: CoreAgentInput): CoreAgent {
       : undefined;
   return {
     ...(input.name !== undefined && { actorName: input.name }),
+    agentIdentity: {
+      ...(input.model !== undefined && { defaultModelId: modelId }),
+      id,
+      ...(input.name !== undefined && { name: input.name }),
+      ...(input.nodeId !== undefined && { nodeId: input.nodeId }),
+    },
     cacheScope: id,
     ...(defaultSettings !== undefined && { defaultSettings }),
+    ...(input.eagerToolExecution === true && { eagerToolExecution: true }),
     harness: stack,
     modelReference,
     resolveModel: input.resolveModel ?? (async (reference) => reference.id),

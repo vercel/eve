@@ -1,6 +1,7 @@
 import { adoptLegacyStateLayout } from "#backcompat/state-layout/adopt-legacy-state-layout.js";
 import { type AlsContext, ContextContainer } from "#context/container.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { AgentIdentityKey } from "#context/keys.js";
 import {
   assertCompatibleStateLayout,
   deserializeValidatedCoreEntries,
@@ -55,6 +56,13 @@ export async function deserializeContext(
       data = await adoptLegacyStateLayout(data, agent.compiled);
     }
     ctx.set(SessionAgentKey, agent);
+    const defaultModelId = agent.compiled?.turnAgent?.model?.id;
+    ctx.setVirtualContext(AgentIdentityKey, {
+      ...(defaultModelId !== undefined && { defaultModelId }),
+      id: agent.id,
+      ...(agent.name !== undefined && { name: agent.name }),
+      ...(agent.nodeId !== undefined && { nodeId: agent.nodeId }),
+    });
   }
 
   return await deserializeValidatedCoreEntries(data, ctx, AGENT_FIELDS);

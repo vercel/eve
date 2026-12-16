@@ -10,6 +10,7 @@ import type { StepLifecyclePort, StepLifecycleScope } from "#context/core-host.j
 import { ContextKey } from "#context/key.js";
 import { createLogger } from "#context/logging.js";
 import {
+  AgentIdentityKey,
   ChannelInstrumentationKey,
   ConnectionRegistryKey,
   SandboxKey,
@@ -108,7 +109,6 @@ import {
   owningSandboxDefinition,
   type RuntimeSandboxRegistry,
 } from "#runtime/sandbox/registry.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import type { AgentSandbox } from "#runtime/sessions/session-agent.js";
 import { resolveConnectionValue } from "#runtime/resolve-resources.js";
 import type {
@@ -229,7 +229,10 @@ export interface RuntimeStepLifecycleOptions {
 
 export interface InlineNodeResources {
   readonly agentId?: string;
+  readonly agentName?: string;
+  readonly catalogScopeId?: string;
   readonly connections?: () => readonly ResolvedConnectionDefinition[] | undefined;
+  readonly defaultModelId?: string;
   readonly nodeId?: string;
   readonly sandbox?: () => Promise<AgentSandbox | undefined>;
 }
@@ -360,19 +363,32 @@ export function createRuntimeStepLifecycle(
 
     if (resources?.agentId !== undefined && resources.nodeId !== undefined) {
       ctx.setVirtualContext(McpToolCatalogAgentScopeKey, {
-        agentId: resources.agentId,
+        agentId: resources.catalogScopeId ?? resources.agentId,
         nodeId: resources.nodeId,
       });
     }
 
-    const connectionRegistry = createStepConnectionRegistry(
-      ctx,
-      resources?.connections !== undefined
-        ? resources.connections()
-        : ctx.get(SessionAgentKey)?.connections(),
-    );
+    const connectionRegistry = createStepConnectionRegistry(ctx, resources?.connections?.());
     if (connectionRegistry !== undefined) {
       ctx.setVirtualContext(ConnectionRegistryKey, connectionRegistry);
+    }
+    if (resources?.agentId !== undefined) {
+      const existing = ctx.get(AgentIdentityKey);
+      if (
+        existing === undefined ||
+        (resources.defaultModelId !== undefined && existing.defaultModelId === undefined)
+      ) {
+        ctx.setVirtualContext(AgentIdentityKey, {
+          ...(existing ?? {
+            id: resources.agentId,
+            ...(resources.agentName !== undefined && { name: resources.agentName }),
+            ...(resources.nodeId !== undefined && { nodeId: resources.nodeId }),
+          }),
+          ...(resources.defaultModelId !== undefined && {
+            defaultModelId: resources.defaultModelId,
+          }),
+        });
+      }
     }
 
     const sandboxCreated = await createStepSandboxAccess(
@@ -380,7 +396,7 @@ export function createRuntimeStepLifecycle(
       hydratedSession,
       resources?.sandbox !== undefined
         ? { nodeId: resources.nodeId, sandbox: resources.sandbox }
-        : ctx.get(SessionAgentKey),
+        : undefined,
     );
     const ensuredSandbox = sandboxCreated?.value;
     let trackedSandboxKey: string | undefined;
@@ -1415,6 +1431,7 @@ export function toServerCoreAgentInput(
     lifecycle !== undefined && (connectionInfo.hasConnections || sandboxInfo !== undefined)
       ? lifecycle.bindNode({
           agentId,
+          agentName: name,
           ...(connectionInfo.hasConnections && {
             connections: () => connectionInfo.staticConnections,
           }),

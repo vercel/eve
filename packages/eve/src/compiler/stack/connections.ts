@@ -129,7 +129,14 @@ export const connectionsLayer: HarnessLayer = {
   },
 };
 
-export function connectionLayer(resolver: ResolvedDynamicDefinition<"connection">): HarnessLayer {
+export interface ConnectionNodeInfo {
+  readonly staticEntryNames: readonly string[];
+}
+
+export function connectionLayer(
+  resolver: ResolvedDynamicDefinition<"connection">,
+  node?: ConnectionNodeInfo,
+): HarnessLayer {
   const evaluate = authoredEvaluate(resolver.evaluate);
   return dynamicSlotLayer(
     {
@@ -149,7 +156,7 @@ export function connectionLayer(resolver: ResolvedDynamicDefinition<"connection"
           }),
         );
         const resolved = entries.map((entry) => entry.resolved);
-        assertOwnsNoEntries(ctx, resolved, resolver);
+        assertOwnsNoEntries(ctx, resolved, resolver, node);
         if (entries.length === 0) return null;
         if (entries.length === 1) {
           const only = entries[0]!;
@@ -161,6 +168,8 @@ export function connectionLayer(resolver: ResolvedDynamicDefinition<"connection"
     },
   );
 }
+
+export const connectionLayerFor = connectionLayer;
 
 function target(connection: ResolvedConnectionDefinition): JsonObject {
   const authorization = connection.authorization;
@@ -204,14 +213,20 @@ function assertOwnsNoEntries(
   ctx: ContextContainer,
   connections: readonly ResolvedConnectionDefinition[],
   resolver: ResolvedDynamicDefinition<"connection">,
+  node?: ConnectionNodeInfo,
 ): void {
-  const bundle = compiledBundleOf(ctx);
-  const entryNames = [
-    ...(bundle?.toolRegistry.toolsByName.keys() ?? []),
-    ...(bundle?.subagentRegistry.subagentsByName.keys() ?? []),
-    ...(bundle?.subagentRegistry.dynamicResolvers.map((dynamic) => dynamic.name) ?? []),
-    ...dynamicToolNames(ctx),
-  ];
+  const staticNames =
+    node !== undefined
+      ? node.staticEntryNames
+      : (() => {
+          const bundle = compiledBundleOf(ctx);
+          return [
+            ...(bundle?.toolRegistry.toolsByName.keys() ?? []),
+            ...(bundle?.subagentRegistry.subagentsByName.keys() ?? []),
+            ...(bundle?.subagentRegistry.dynamicResolvers.map((dynamic) => dynamic.name) ?? []),
+          ];
+        })();
+  const entryNames = [...staticNames, ...dynamicToolNames(ctx)];
   const connectionNames = connections.map((connection) => connection.connectionName);
   for (const name of entryNames) {
     assertNotConnectionOwned({

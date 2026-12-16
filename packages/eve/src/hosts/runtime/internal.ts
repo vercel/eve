@@ -1,7 +1,6 @@
 import type { PrincipalPolicy, SessionAuthContext, TurnMode } from "#channel/types.js";
 import type { HostPorts } from "#context/core-host.js";
 import type { CoreAgentInput } from "#embed/core-agent.js";
-import type { DefinedAgent } from "#definitions/authoring/agent.js";
 import type { AuthorizationCallbackInput, KernelConfig } from "#harness/types.js";
 import type { ActorChannelHost } from "#hosts/fenced/actor-channel.js";
 import type {
@@ -10,7 +9,7 @@ import type {
   SessionRecord,
 } from "#hosts/fenced/session-record.js";
 import type { SessionHistoryMessage } from "#channel/send-input.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { AgentGraph } from "#runtime/graph-types.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import type { Delivery } from "#shared/delivery.js";
 import { eveGlobal } from "#shared/eve-global.js";
@@ -52,9 +51,9 @@ export const LOADED_AGENT: unique symbol = Symbol.for("eve.runtime.loaded-agent"
 export const SESSION_STRATEGY: unique symbol = Symbol.for("eve.runtime.session-strategy");
 
 export interface LoadedAgentInternals {
+  readonly graph: AgentGraph;
   readonly id: string;
   readonly name?: string;
-  readonly sessionAgent: SessionAgent;
   readonly resolveModel: KernelConfig["resolveModel"];
 }
 
@@ -70,7 +69,10 @@ export interface StrategyInit {
   readonly now: () => number;
   readonly hostPorts?: HostPorts;
   readonly resolveModel?: RuntimeOptions["resolveModel"];
-  readonly toCoreAgent?: (agent: DefinedAgent<any>, name?: string) => CoreAgentInput;
+  readonly toCoreAgent?: (
+    agent: RuntimeAgentInput,
+    name?: string,
+  ) => CoreAgentInput | Promise<CoreAgentInput>;
 }
 
 export interface RuntimeLineStreamOptions {

@@ -1,5 +1,6 @@
 import type { ModelMessage } from "ai";
 
+import type { AgentIdentity } from "#context/keys.js";
 import type { SessionCapabilities } from "#shared/session-types.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import type { HostPorts } from "#context/core-host.js";
@@ -93,6 +94,7 @@ export interface FencedActorConfig {
   readonly storage: SessionStorage;
   readonly harness: HarnessStack;
   readonly actorName?: string;
+  readonly agentIdentity?: AgentIdentity;
   readonly cacheScope?: string;
   readonly defaultSettings?: KernelConfig["defaultSettings"];
   readonly eagerToolExecution?: boolean;

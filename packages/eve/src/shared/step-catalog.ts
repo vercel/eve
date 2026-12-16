@@ -8,6 +8,11 @@ import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 
+export interface CatalogChannel {
+  readonly name: string;
+  readonly definition?: unknown;
+}
+
 export interface CatalogSkill {
   readonly deferred: boolean;
   readonly description: string;

@@ -13,7 +13,7 @@ import {
   type LiveDynamicModelSelection,
 } from "#context/keys.js";
 import { announce, placeAnchored } from "#definitions/messages.js";
-import type { CatalogSkill, Route, StepCatalog } from "#shared/step-catalog.js";
+import type { CatalogChannel, CatalogSkill, Route, StepCatalog } from "#shared/step-catalog.js";
 import type { Announcement } from "#harness/announcements.js";
 import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
@@ -94,6 +94,7 @@ export type ToolEntry = {
 export type ToolTable = {
   readonly agentApproval?: ApprovalPolicy;
   readonly catalog?: StepCatalog;
+  readonly channels?: readonly CatalogChannel[];
   readonly entries: ReadonlyMap<string, ToolEntry>;
   readonly connections: readonly ResolvedConnectionDefinition[];
   readonly skills: ReadonlyMap<string, CatalogSkill>;
