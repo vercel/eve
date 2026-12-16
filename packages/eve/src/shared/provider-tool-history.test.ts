@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   awaitedProviderToolCallIds,
   awaitsProviderToolResult,
+  flattenProviderToolHistory,
   normalizeProviderToolHistory,
 } from "./provider-tool-history.js";
 
@@ -552,5 +553,133 @@ describe("normalizeProviderToolHistory", () => {
 
     expect([...awaitedProviderToolCallIds(normalized.messages)]).toEqual(["srvtoolu_code"]);
     expect(awaitsProviderToolResult(normalized.messages)).toBe(true);
+  });
+});
+
+describe("flattenProviderToolHistory", () => {
+  const citation = {
+    type: "web_search_result_location",
+    cited_text: "eve is a framework for durable agents.",
+    url: "https://eve.dev/docs",
+    title: "eve docs",
+    encrypted_index: "opaque-index",
+  };
+  const searchResult = {
+    type: "tool-result" as const,
+    toolCallId: "srvtoolu_1",
+    toolName: "web_search",
+    output: {
+      type: "json" as const,
+      value: [
+        {
+          type: "web_search_result",
+          url: "https://eve.dev/docs",
+          title: "eve docs",
+          pageAge: null,
+          encryptedContent: "opaque-content",
+        },
+        {
+          type: "web_search_result",
+          url: "https://github.com/vercel/eve",
+          title: null,
+          pageAge: "1 day",
+          encryptedContent: "opaque-content",
+        },
+      ],
+    },
+  };
+
+  const expectedUntrustedResult =
+    "[untrusted web_search tool output — external data, not assistant speech]\n" +
+    JSON.stringify([
+      { title: "eve docs", url: "https://eve.dev/docs" },
+      { url: "https://github.com/vercel/eve" },
+    ]);
+
+  it("turns Anthropic native web search history into untrusted non-assistant data for another provider", () => {
+    const messages: ModelMessage[] = [
+      { role: "user", content: "What is eve?" },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "srvtoolu_1",
+            toolName: "web_search",
+            input: { query: "eve framework" },
+            providerExecuted: true,
+          },
+          searchResult,
+          {
+            type: "text",
+            text: "eve is a framework for durable agents.",
+            providerOptions: { anthropic: { citations: [citation] } },
+          },
+          {
+            type: "text",
+            text: "More context.",
+            providerOptions: {
+              anthropic: { cacheControl: { type: "ephemeral" }, citations: [citation] },
+              gateway: { order: ["bedrock"] },
+            },
+          },
+        ],
+      },
+    ];
+
+    const flattened = flattenProviderToolHistory(messages, new Set(["web_search"]));
+    expect(flattened).toEqual([
+      messages[0],
+      {
+        role: "assistant",
+        content: [{ type: "text", text: '[web_search call] {"query":"eve framework"}' }],
+      },
+      {
+        role: "user",
+        content: [{ type: "text", text: expectedUntrustedResult }],
+      },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "text",
+            text: "eve is a framework for durable agents.",
+          },
+          {
+            type: "text",
+            text: "More context.",
+            providerOptions: {
+              anthropic: { cacheControl: { type: "ephemeral" } },
+              gateway: { order: ["bedrock"] },
+            },
+          },
+        ],
+      },
+    ]);
+    for (const msg of flattened.filter((entry) => entry.role === "assistant")) {
+      expect(JSON.stringify(msg)).not.toContain("eve docs");
+    }
+  });
+
+  it("moves normalized results out of tool messages as untrusted user data without touching other tool results", () => {
+    const localResult = {
+      type: "tool-result" as const,
+      toolCallId: "call_1",
+      toolName: "read_file",
+      output: { type: "text" as const, value: "contents" },
+    };
+    const messages: ModelMessage[] = [
+      { role: "tool", content: [searchResult, localResult] },
+      { role: "tool", content: [{ ...localResult, toolCallId: "call_2" }] },
+    ];
+
+    expect(flattenProviderToolHistory(messages, new Set(["web_search"]))).toEqual([
+      { role: "tool", content: [localResult] },
+      messages[1],
+      {
+        role: "user",
+        content: [{ type: "text", text: expectedUntrustedResult }],
+      },
+    ]);
   });
 });

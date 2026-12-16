@@ -1099,6 +1099,20 @@ describe("extractUnsupportedProviderToolTypes", () => {
     expect(extractUnsupportedProviderToolTypes(error)).toEqual(["web_search_20250305"]);
   });
 
+  it.each(["search_result", "web_search_result"])(
+    "identifies a rejection of encrypted web search history in a %s block",
+    (block) => {
+      const error = Object.assign(new Error("Bad Request"), {
+        responseBody: JSON.stringify({
+          error: { message: `messages.1.content.1: Invalid encrypted_content in ${block} block` },
+        }),
+        statusCode: 400,
+      });
+
+      expect(extractUnsupportedProviderToolTypes(error)).toEqual(["web_search"]);
+    },
+  );
+
   it("deduplicates when multiple providerAttempts reference the same tool type", () => {
     const error = gatewayProviderToolFailure({
       unsupportedTypes: ["web_search_20250305", "web_search_20250305"],
