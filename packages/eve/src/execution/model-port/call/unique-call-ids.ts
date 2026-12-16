@@ -4,7 +4,7 @@ import { type LanguageModel, wrapLanguageModel } from "ai";
 import { resolveDefaultLanguageModel } from "./model.js";
 
 export function withUniqueCallIds(model: LanguageModel, taken: Iterable<string>): LanguageModel {
-  const target = typeof model === "string" ? resolveDefaultLanguageModel(model) : model;
+  const target = resolveDefaultLanguageModel(model);
   if (target === undefined) return model;
   return wrapLanguageModel({ model: target, middleware: uniqueCallIds(new Set(taken)) });
 }

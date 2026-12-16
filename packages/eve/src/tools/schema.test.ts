@@ -498,16 +498,7 @@ describe("toModelSchema", () => {
         version: 1 as const,
       },
     };
-    const lazySchema = () =>
-      jsonSchema(
-        { properties: { ok: { type: "boolean" } }, type: "object" },
-        {
-          validate: (value) =>
-            typeof (value as { readonly ok?: unknown })?.ok === "boolean"
-              ? { success: true, value }
-              : { error: new Error("ok must be a boolean"), success: false },
-        },
-      );
+    const native = jsonSchema({ type: "object" });
 
     await expect(
       resolveModelSchema(asyncStandard, "input")?.validate?.({ count: 3 }),
@@ -515,14 +506,13 @@ describe("toModelSchema", () => {
     await expect(
       resolveModelSchema(asyncStandard, "input")?.validate?.({ count: "bad" }),
     ).resolves.toMatchObject({ success: false });
-    expect(await resolveModelSchema(lazySchema, "input")?.validate?.({ ok: true })).toEqual({
-      success: true,
-      value: { ok: true },
-    });
-    expect(await resolveModelSchema(lazySchema, "input")?.validate?.({ ok: "no" })).toMatchObject({
-      success: false,
-    });
+    expect(resolveModelSchema(native, "input")).toBe(native);
+    expect(resolveModelSchema(() => native, "input")).toBe(native);
+    await expect(
+      resolveModelSchema(() => asyncStandard as never, "input")?.validate?.({ count: 7 }),
+    ).resolves.toEqual({ success: true, value: { count: 7 } });
     expect(resolveModelSchema(undefined, "input")).toBeUndefined();
+    expect(() => resolveModelSchema({ type: "object" } as never, "input")).toThrow(TypeError);
   });
 });
 

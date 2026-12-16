@@ -19,11 +19,7 @@ const MAX_REJECTION_MESSAGE_LENGTH = 500;
 const NO_SUCH_TOOL_ERROR_MARKER = Symbol.for("vercel.ai.error.AI_NoSuchToolError");
 
 export function isNoSuchToolError(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    Reflect.get(error, NO_SUCH_TOOL_ERROR_MARKER) === true
-  );
+  return isObject(error) && Reflect.get(error, NO_SUCH_TOOL_ERROR_MARKER) === true;
 }
 
 export function isInvalidToolCall(toolCall: TypedToolCall<ToolSet>): boolean {

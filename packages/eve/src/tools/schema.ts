@@ -7,7 +7,7 @@ import type {
 } from "#compiled/@standard-schema/spec/index.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
-import { requireNodePackage } from "#shared/node-runtime.js";
+import { nodeBuiltin, nodeCwd } from "#shared/node-runtime.js";
 import { createCfworkerJsonSchemaValidator } from "#tools/json-schema-validator.js";
 import {
   emitJsonSchema,
@@ -135,14 +135,21 @@ const LEGACY_ZOD_ERROR =
 
 function loadLegacyZodAsSchema(): AiAsSchema {
   if (cachedAsSchema !== undefined) return cachedAsSchema;
-  let ai: { readonly asSchema: AiAsSchema } | undefined;
-  try {
-    ai = requireNodePackage<{ readonly asSchema: AiAsSchema }>("ai", import.meta.url);
-  } catch (cause) {
-    throw new Error(LEGACY_ZOD_ERROR, { cause });
-  }
-  if (ai === undefined) {
+  const nodeModule = nodeBuiltin("node:module");
+  if (nodeModule === undefined) {
     throw new Error(LEGACY_ZOD_ERROR);
+  }
+  let ai: { readonly asSchema: AiAsSchema };
+  try {
+    ai = nodeModule.createRequire(import.meta.url)("ai") as { readonly asSchema: AiAsSchema };
+  } catch {
+    try {
+      ai = nodeModule.createRequire(`${nodeCwd()}/package.json`)("ai") as {
+        readonly asSchema: AiAsSchema;
+      };
+    } catch (cause) {
+      throw new Error(LEGACY_ZOD_ERROR, { cause });
+    }
   }
   cachedAsSchema = ai.asSchema;
   return cachedAsSchema;
@@ -192,13 +199,19 @@ export function toModelSchema(
   return result;
 }
 
+function isAiSdkSchema(value: unknown): value is Schema {
+  return isObject(value) && Reflect.get(value, AI_SDK_SCHEMA) === true;
+}
+
 export function resolveModelSchema(
   schema: FlexibleSchema | undefined,
   direction: SchemaDirection,
 ): Schema | undefined {
+  if (schema === undefined || schema === null) return undefined;
   const lowered = toModelSchema(schema, direction);
-  if (lowered === undefined || lowered === null) return undefined;
-  return typeof lowered === "function" ? lowered() : (lowered as Schema);
+  const resolved = typeof lowered === "function" ? toModelSchema(lowered(), direction) : lowered;
+  if (isAiSdkSchema(resolved)) return resolved;
+  throw new TypeError("Expected a Standard Schema, AI SDK Schema, or LazySchema.");
 }
 
 function toModelJsonSchema(source: StandardSchemaV1, direction: SchemaDirection): JsonObject {
