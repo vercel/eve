@@ -8,7 +8,7 @@ import { summarizeKnownError } from "#execution/model-port/semantic-errors/index
 import { isModelCallError } from "#shared/model-error.js";
 import { sleep } from "#shared/wait-with-signal.js";
 
-const log = createLogger("harness.tool-loop");
+const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 const MODEL_CALL_MAX_ATTEMPTS = 5;
 const GATEWAY_STREAM_TIMEOUT_MAX_ATTEMPTS = 2;
 const MODEL_CALL_RETRY_BASE_DELAY_MS = 500;

@@ -75,7 +75,7 @@ export interface CallResult {
   readonly part: SkillLoadResultPart;
 }
 
-const log = createLogger("harness.tool-loop");
+const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 
 export const APPROVED_CALL_INTERRUPTED_MESSAGE =
   "The turn was cancelled while this approved tool call was running. It may have partially run; it was not retried.";
