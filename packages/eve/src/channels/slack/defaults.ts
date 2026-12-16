@@ -58,79 +58,56 @@ import {
   showStatusBehindTurn,
   statusWritesSettled,
 } from "#channels/slack/thread-status.js";
-import { reasoningStatus } from "#channel/reasoning-status.js";
+import {
+  heldWithin,
+  LiveTurnStatus,
+  THINKING_STATUS,
+  type LiveStatusShownCheck,
+} from "#channel/live-status.js";
 import { startsReplyTurn } from "#channel/reply-turn.js";
 
 const log = createLogger("slack.defaults");
-const STATUS_HOLD_MS = 3_000;
-const WRITING_REPLY_MIN_CHARS = 280;
 
 interface StepStream {
   calls: { readonly count: number; readonly label: string; readonly narrated: boolean } | null;
-  reasoning: string;
-  reasoningShownAtMs: number | null;
-  replyChars: number;
   rootGone?: Promise<boolean>;
   readonly runId: string;
-  readonly partKinds: Map<string, string>;
 }
 const streamByState = new WeakMap<SlackChannelState, StepStream>();
+const liveByState = new WeakMap<SlackChannelState, LiveTurnStatus>();
 const turnsJustStarted = new WeakSet<SlackChannelState>();
 
+function liveStatus(state: SlackChannelState): LiveTurnStatus {
+  let live = liveByState.get(state);
+  if (live === undefined) {
+    live = new LiveTurnStatus({ maxLength: SLACK_TYPING_STATUS_MAX_LENGTH });
+    liveByState.set(state, live);
+  }
+  return live;
+}
+
 function stepStream(state: SlackChannelState, runId: string): StepStream {
+  liveStatus(state).enter(runId);
   const current = streamByState.get(state);
   if (current?.runId === runId) return current;
-  const fresh: StepStream = {
-    calls: null,
-    partKinds: new Map(),
-    reasoning: "",
-    reasoningShownAtMs: null,
-    replyChars: 0,
-    runId,
-  };
+  const fresh: StepStream = { calls: null, runId };
   streamByState.set(state, fresh);
   return fresh;
 }
 
-function deltaStream(
-  state: SlackChannelState,
-  event: { readonly partId: string; readonly kind?: string },
-  runId: string | undefined,
-): { readonly stream: StepStream; readonly kind: string } | undefined {
-  if (runId !== undefined && event.kind !== undefined) {
-    const stream = stepStream(state, runId);
-    stream.partKinds.set(event.partId, event.kind);
-    return { kind: event.kind, stream };
-  }
-  const current = streamByState.get(state);
-  const kind = current?.partKinds.get(event.partId);
-  return current === undefined || kind === undefined ? undefined : { kind, stream: current };
+function slackStatusShown(ctx: ChannelEventContext<SlackEventContext>): LiveStatusShownCheck {
+  return {
+    alreadyShown: (piece) => truncateTypingStatus(piece) === ctx.channel.state.threadStatus?.text,
+  };
 }
 
-function heldWithin(atMs: number | null | undefined, now: number): boolean {
-  return atMs != null && now - atMs >= 0 && now - atMs < STATUS_HOLD_MS;
+function showLiveStatus(ctx: ChannelEventContext<SlackEventContext>, text: string | undefined) {
+  if (text !== undefined) showStatusBehindTurn(ctx, () => ({ text }));
 }
 
 function madeInsideCall(view: SessionView, callId: string): boolean {
   const owner = sessionTables(view).calls[callId]?.owner;
   return owner !== undefined && "callId" in owner;
-}
-
-function showReasoning(
-  ctx: ChannelEventContext<SlackEventContext>,
-  stream: StepStream,
-  options?: { readonly complete?: boolean },
-): void {
-  const piece = reasoningStatus(stream.reasoning, {
-    complete: options?.complete,
-    maxLength: SLACK_TYPING_STATUS_MAX_LENGTH,
-  });
-  if (piece === undefined) return;
-  if (truncateTypingStatus(piece) === ctx.channel.state.threadStatus?.text) return;
-  const now = Date.now();
-  if (heldWithin(stream.reasoningShownAtMs, now)) return;
-  stream.reasoningShownAtMs = now;
-  showStatusBehindTurn(ctx, () => ({ text: piece }));
 }
 
 const SLACK_FAILURE_NOTICE: FailureNoticeOptions = {
@@ -477,8 +454,8 @@ export const defaultEvents: SlackChannelInternalEvents = {
     channel.state.pendingTaskResults = null;
     const results = pending?.turnId === turnId ? reviewingResults(pending.names) : undefined;
     showStatusBehindTurn(ctx, () => {
-      const text = results ?? channel.state.threadStatus?.text ?? "Thinking...";
-      return { text, force: !firstRun || text !== "Thinking..." };
+      const text = results ?? channel.state.threadStatus?.text ?? THINKING_STATUS;
+      return { text, force: !firstRun || text !== THINKING_STATUS };
     });
   },
 
@@ -487,32 +464,26 @@ export const defaultEvents: SlackChannelInternalEvents = {
     channel.state.pendingTaskResults = null;
     channel.state.pendingToolCallMessage = null;
     streamByState.delete(channel.state);
+    liveStatus(channel.state).reset();
     if (startsReplyTurn(event, ctx.view)) return;
     turnsJustStarted.add(channel.state);
-    showStatusBehindTurn(ctx, () => ({ text: "Thinking...", force: true }));
+    showStatusBehindTurn(ctx, () => ({ text: THINKING_STATUS, force: true }));
   },
 
   "content.delta"(event, ctx) {
     const { data } = event;
     const { channel } = ctx;
-    const found = deltaStream(channel.state, data, event.scope?.runId);
-    if (found === undefined) return;
-    const { kind, stream } = found;
-    if (kind === "reasoning") {
-      if (stream.reasoning === "") stream.reasoningShownAtMs = null;
-      stream.reasoning += data.delta;
-      showReasoning(ctx, stream);
-      return;
+    const runId = event.scope?.runId;
+    if (runId !== undefined && data.kind !== undefined) stepStream(channel.state, runId);
+    const live = liveStatus(channel.state).delta(data, runId, slackStatusShown(ctx));
+    if (live === undefined) return;
+    if (live.startedReply) {
+      const stream = streamByState.get(channel.state);
+      if (stream !== undefined && stream.rootGone === undefined) {
+        stream.rootGone = checkThreadRootGone(channel);
+      }
     }
-    if (kind !== "text") return;
-    const before = stream.replyChars;
-    stream.replyChars += data.delta.length;
-    if (before === 0 && stream.replyChars > 0 && stream.rootGone === undefined) {
-      stream.rootGone = checkThreadRootGone(channel);
-    }
-    if (before < WRITING_REPLY_MIN_CHARS && stream.replyChars >= WRITING_REPLY_MIN_CHARS) {
-      showStatusBehindTurn(ctx, () => ({ text: "Writing a reply..." }));
-    }
+    showLiveStatus(ctx, live.status);
   },
 
   "call.requested"({ data }, ctx) {
@@ -575,12 +546,10 @@ export const defaultEvents: SlackChannelInternalEvents = {
   async "content.completed"({ data }, ctx) {
     const { channel } = ctx;
     if (data.kind === "reasoning") {
-      const stream = streamByState.get(channel.state);
-      if (stream === undefined || stream.runId !== data.runId || typeof data.value !== "string")
-        return;
-      stream.reasoning = data.value;
-      showReasoning(ctx, stream, { complete: true });
-      stream.reasoning = "";
+      showLiveStatus(
+        ctx,
+        liveStatus(channel.state).reasoningCompleted(data.runId, data.value, slackStatusShown(ctx)),
+      );
       return;
     }
     if (data.kind !== "text") return;
