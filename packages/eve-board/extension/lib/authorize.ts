@@ -1,9 +1,14 @@
 import type { SessionAuthContext } from "eve/context";
 
 /** Operation passed to {@link BoardAuthorize}. */
-export type BoardAuthorizeAction = "watch" | "watches" | "unwatch";
+export type BoardAuthorizeAction =
+  | "watch"
+  | "watches"
+  | "unwatch"
+  | "create_channel"
+  | "add_channel_users";
 
-/** Context passed to `authorize` before creating, updating, listing, or removing board watches. */
+/** Context passed to `authorize` before creating, updating, listing, or removing board watches, or before creating a channel or granting access to one. */
 export interface BoardAuthorizeRequest {
   /** Which operation is being requested. */
   readonly action: BoardAuthorizeAction;
@@ -15,8 +20,10 @@ export interface BoardAuthorizeRequest {
   readonly boardName?: string;
   /** The board's configured team, when set. */
   readonly team?: string;
-  /** For `"watch"`, the channel selector being watched. */
+  /** For `"watch"`, the channel selector being watched; for `"create_channel"`, the channel to create. */
   readonly channel?: string;
+  /** For `"add_channel_users"`, the channel patterns the grant covers. */
+  readonly patterns?: readonly string[];
   /** For `"watch"` with `claim`, the queue channel selector. */
   readonly claimChannel?: string;
   /** For `"unwatch"`, or for `"watch"` when updating an existing watch in place, the watch ID. */
@@ -24,7 +31,8 @@ export interface BoardAuthorizeRequest {
 }
 
 /**
- * Decides whether the current caller may create, update, list, or remove watches on a board.
+ * Decides whether the current caller may create, update, list, or remove watches on a board, create
+ * a channel, or grant people access to channels.
  * Return `true` to allow the operation; any other value denies it.
  */
 export type BoardAuthorize = (request: BoardAuthorizeRequest) => boolean | Promise<boolean>;

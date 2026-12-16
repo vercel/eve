@@ -20,6 +20,11 @@ export type BoardAuthorizationPolicy =
       readonly details?: Pick<BoardAuthorizeRequest, "channel" | "claimChannel" | "watchId">;
     }
   | {
+      readonly kind: "channels";
+      readonly action: Extract<BoardAuthorizeAction, "create_channel" | "add_channel_users">;
+      readonly details?: Pick<BoardAuthorizeRequest, "channel" | "patterns">;
+    }
+  | {
       readonly kind: "claim";
       readonly details?: Pick<BoardClaimAuthorizeRequest, "claimChannel" | "taskId">;
     }
@@ -34,19 +39,25 @@ export async function authorizationDenial(
   policy: BoardAuthorizationPolicy,
 ): Promise<string | undefined> {
   const caller = ctx.session.auth?.current ?? null;
+  const personOnly = policy.kind === "watch" || policy.kind === "channels";
   const denied =
     policy.kind === "watch"
       ? "You are not authorized to manage board watches on this agent."
-      : policy.kind === "schedule"
-        ? "You are not authorized to schedule board check-ins on this agent."
-        : "You are not authorized to claim board tasks on this agent.";
+      : policy.kind === "channels"
+        ? "You are not authorized to create board channels or change who can access them on this agent."
+        : policy.kind === "schedule"
+          ? "You are not authorized to schedule board check-ins on this agent."
+          : "You are not authorized to claim board tasks on this agent.";
   const baseRequest = {
     auth: caller,
     board: board.key,
     ...(board.name !== undefined && { boardName: board.name }),
     ...(board.team !== undefined && { team: board.team }),
   };
-  if (policy.kind === "watch" && board.authorize !== undefined) {
+  if (policy.kind === "channels" && board.authorize === undefined) {
+    return "Creating board channels and changing who can access them uses this deployment's own board authority, so it needs an `authorize` callback that checks the requester. Configure `authorize` on the board extension to allow it.";
+  }
+  if (personOnly && board.authorize !== undefined) {
     try {
       const allowed =
         (await board.authorize({
@@ -65,7 +76,7 @@ export async function authorizationDenial(
       return denied;
     }
   }
-  if (policy.kind !== "watch" && board.authorizeClaim !== undefined) {
+  if (!personOnly && board.authorizeClaim !== undefined) {
     const action = policy.kind === "schedule" ? "schedule" : "claim_task";
     try {
       const allowed =
@@ -93,7 +104,7 @@ export async function authorizationDenial(
     return `Only a signed-in caller, an agent schedule, or an internal board watch may ${action} with this agent. Ask from a channel where you're signed in.`;
   }
   if (caller.authenticator === "board-watcher") {
-    if (policy.kind === "watch") {
+    if (personOnly) {
       if (caller.attributes.actor_kind !== "person") {
         return "Only a person on the team may change this agent's board watches, not a synced platform user or another agent.";
       }
@@ -136,4 +147,17 @@ export async function authorizingWatch(
   const denial = await authorizationDenial(resolved, ctx, { action, details, kind: "watch" });
   if (denial !== undefined) throw new Error(denial);
   return { config: resolved, ...boardClients(resolved) };
+}
+
+export async function authorizingChannels(
+  settings: Settings,
+  board: string | undefined,
+  action: Extract<BoardAuthorizeAction, "create_channel" | "add_channel_users">,
+  ctx: ToolContext,
+  details?: Pick<BoardAuthorizeRequest, "channel" | "patterns">,
+) {
+  const resolved = await targetBoard(settings, board, ctx, { needsMetadata: true });
+  const denial = await authorizationDenial(resolved, ctx, { action, details, kind: "channels" });
+  if (denial !== undefined) throw new Error(denial);
+  return boardClients(resolved).model;
 }
