@@ -12,7 +12,7 @@ runs:
   steps:
     - name: Restore cached Vercel CLI
       id: cache
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@v6.1.0
       with:
         path: ${{ runner.temp }}/vercel-cli
         key: vercel-cli-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}
@@ -26,7 +26,7 @@ runs:
 
     - name: Save Vercel CLI cache
       if: steps.cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/save@v6.1.0
       with:
         path: ${{ runner.temp }}/vercel-cli
         key: ${{ steps.cache.outputs.cache-primary-key }}
