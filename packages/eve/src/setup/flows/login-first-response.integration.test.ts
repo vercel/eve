@@ -1,13 +1,14 @@
+// @linux-only: login flow; key store mocked
 import { afterEach, expect, it, vi } from "vitest";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 const state = vi.hoisted(() => ({
   key: "",
   model: vi.fn(),
   selection: vi.fn(),
   defaults: vi.fn(),
 }));
-vi.mock("#internal/model-auth/store.js", async (original) => ({
-  ...(await original<typeof import("#internal/model-auth/store.js")>()),
+vi.mock("#models/auth/store.js", async (original) => ({
+  ...(await original<typeof import("#models/auth/store.js")>()),
   readModelSecret: async () => state.key,
   writeModelSecret: async (_name: string, key: string) => {
     state.key = key;
@@ -33,6 +34,7 @@ vi.mock("./model-source-change.js", () => ({
 }));
 import { runModelLogin } from "./model-login.js";
 import { openai } from "#public/models/openai/index.js";
+import { toAiSdkLanguageModel } from "#internal/runtime-model.js";
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -87,7 +89,7 @@ it("logs in and streams the first response without exposing the entered key", as
   });
   expect(state.defaults).toHaveBeenCalledWith("openai");
   expect(JSON.stringify(fake)).not.toContain("fixture-key");
-  const model = openai();
+  const model = toAiSdkLanguageModel(openai());
   if (typeof model === "string") throw new Error("Expected a model");
   const response = await model.doStream({
     prompt: [{ role: "user", content: [{ type: "text", text: "Hello" }] }],

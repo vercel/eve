@@ -9,16 +9,14 @@ import { describe, expect, it } from "vitest";
 import {
   COMPILE_METADATA_KIND,
   COMPILE_METADATA_VERSION,
+} from "../../src/shared/compile-artifact.js";
+import {
   createCompileMetadata,
   resolveCompilerArtifactPaths,
   writeCompilerArtifacts,
 } from "../../src/compiler/artifacts.js";
 import { CompileAgentError, compileAgent } from "../../src/compiler/compile-agent.js";
-import {
-  COMPILED_AGENT_MANIFEST_VERSION,
-  ROOT_COMPILED_AGENT_NODE_ID,
-  type CompiledAgentManifest,
-} from "../../src/compiler/manifest.js";
+import type { HostBuildMetadata } from "../../src/shared/host-metadata.js";
 import { createDiscoverWarningDiagnostic } from "../../src/discover/diagnostics.js";
 import {
   createAgentSourceManifest,
@@ -26,14 +24,16 @@ import {
   createModuleSourceRef,
 } from "../../src/discover/manifest.js";
 import { resolveInstalledPackageInfo } from "../../src/internal/application/package.js";
-import { useScenarioApp } from "../../src/internal/testing/scenario-app.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
 import {
   EXTENSION_AGENT_DESCRIPTOR,
   TOOL_OVERRIDES_DESCRIPTOR,
   VERBOSE_BUNDLING_DESCRIPTOR,
-} from "../../src/internal/testing/scenario-apps/index.js";
+} from "#testing/scenario-apps/index.js";
 import { defineInstructions } from "../../src/public/instructions/index.js";
-import { useTemporaryAppRoots } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "../../src/runtime/graph.js";
+import { declared } from "../../src/runtime/types.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const scenarioApp = useScenarioApp();
 const createAppRoot = useTemporaryAppRoots();
@@ -50,16 +50,17 @@ const TSC_BIN_PATH = fileURLToPath(
 const DEFAULT_AGENT_MODEL_ID = "openai/gpt-6-luna-fast";
 
 function applicationOwnedEntries<TEntry extends { readonly sourceId: string }>(
-  manifest: CompiledAgentManifest,
+  hostMetadata: HostBuildMetadata,
   entries: readonly TEntry[],
 ): TEntry[] {
-  return entries.filter((entry) => manifest.bindings[entry.sourceId]?.owner.kind === "application");
+  const bindings = hostMetadata.nodes.__root__?.bindings ?? {};
+  return entries.filter((entry) => bindings[entry.sourceId]?.owner.kind === "application");
 }
 
 describe("compiler artifacts", () => {
-  it("loads the selected memory and derived wrapper from a generated map in a fresh process", async () => {
+  it("loads a selected memory from a generated map in a fresh process", async () => {
     const { agentRoot, appRoot } = await createAppRoot(
-      "eve-compiler-memory-wrapper-",
+      "eve-compiler-memory-tools-",
       APP_ROOT_OPTIONS,
     );
     await mkdir(join(agentRoot, "memory"), { recursive: true });
@@ -90,37 +91,29 @@ describe("compiler artifacts", () => {
     );
 
     const compiled = await compileAgent({ startPath: appRoot });
-    const memory = compiled.manifest.memories[0]!;
-    const wrapper = compiled.manifest.dynamicTools.find((entry) => entry.slug === "profile")!;
+    expect(declared(compiled.graph.root.agent, "memory")).toHaveLength(1);
+    expect(declared(compiled.graph.root.agent, "tool")).toEqual([]);
     const script = [
       "const loaded = await import(process.argv[1]);",
-      "const modules = loaded.default.nodes.__root__.modules;",
-      "const memory = modules[process.argv[2]];",
-      "const wrapper = modules[process.argv[3]];",
-      "const memoryDefinition = await memory.default();",
+      "const graph = await loaded.createAgentEntry(loaded.agentEntryData).buildGraph();",
+      "const memories = graph.root.agent.definitions.filter((d) => d.kind === 'memory');",
+      "const memory = memories[0];",
       "console.log(JSON.stringify({",
-      '  memory: typeof memoryDefinition.provider?.recall?.["turn.started"] === "function",',
+      '  memory: typeof memory?.provider?.recall?.["turn.started"] === "function",',
       "  memoryFactoryCalls: globalThis.__memoryFactoryCalls,",
-      '  wrapper: typeof wrapper.default?.events?.["turn.started"] === "function",',
+      '  tools: typeof memory?.provider?.tools === "function",',
       "}));",
     ].join("\n");
     const loaded = await runFile(
       process.execPath,
-      [
-        "--input-type=module",
-        "--eval",
-        script,
-        compiled.paths.moduleMapPath,
-        memory.sourceId,
-        wrapper.sourceId,
-      ],
+      ["--input-type=module", "--eval", script, compiled.paths.agentEntryPath],
       { cwd: appRoot },
     );
 
     expect(JSON.parse(loaded.stdout)).toEqual({
       memory: true,
       memoryFactoryCalls: 1,
-      wrapper: true,
+      tools: true,
     });
   });
 
@@ -133,7 +126,7 @@ describe("compiler artifacts", () => {
 
     const withoutConfig = await compileAgent({ startPath: appRoot });
 
-    expect(withoutConfig.manifest.config).toMatchObject({
+    expect(withoutConfig.graph.root.agent.config).toMatchObject({
       compaction: {},
       model: {
         contextWindowTokens: expect.any(Number),
@@ -142,24 +135,29 @@ describe("compiler artifacts", () => {
       name: "test-agent",
       reasoning: "high",
     });
-    expect(withoutConfig.manifest.config.source).toMatchObject({
+    expect(withoutConfig.graph.root.agent.config?.source).toMatchObject({
       logicalPath: "agent.ts",
       sourceId: "eve:defaults:agent.ts",
       sourceKind: "module",
     });
     expect(
-      withoutConfig.manifest.bindings[withoutConfig.manifest.config.source.sourceId]?.owner,
+      withoutConfig.hostMetadata.nodes.__root__?.bindings[
+        withoutConfig.graph.root.agent.config!.source!.sourceId
+      ]?.owner,
     ).toEqual({ feature: "eve:defaults", kind: "framework" });
 
     await writeFile(
       join(agentRoot, "agent.mjs"),
-      'export default { model: "openai/gpt-6-luna-fast" };\n',
+      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-6-luna-fast" });\n',
     );
     const authoredConfig = await compileAgent({ startPath: appRoot });
-    expect(authoredConfig.manifest.config.model?.id).toBe("openai/gpt-6-luna-fast");
-    expect(authoredConfig.manifest.config.reasoning).toBeUndefined();
+    expect(authoredConfig.graph.root.agent.config?.model?.id).toBe("openai/gpt-6-luna-fast");
+    expect(authoredConfig.graph.root.agent.config?.reasoning).toBeUndefined();
 
-    await writeFile(join(agentRoot, "agent.mjs"), "export default {};\n");
+    await writeFile(
+      join(agentRoot, "agent.mjs"),
+      "import { defineAgent } from 'eve';\nexport default defineAgent({});\n",
+    );
     await expect(compileAgent({ startPath: appRoot })).rejects.toThrow(
       'The "model" field is required.',
     );
@@ -174,13 +172,13 @@ describe("compiler artifacts", () => {
     await writeFile(join(agentRoot, "instructions.md"), "Wait when requested.");
     await writeFile(
       join(agentRoot, "tools", "sleep.mjs"),
-      'import { sleep } from "eve/tools/sleep";\nexport default sleep();\n',
+      'import { sleep } from "eve/tools/sleep";\nexport default sleep;\n',
     );
 
     const result = await compileAgent({ startPath: appRoot });
     const packageInfo = resolveInstalledPackageInfo();
 
-    expect(result.manifest.tools).toContainEqual(
+    expect(result.graph.root.agent.tools).toContainEqual(
       expect.objectContaining({
         behavior: {
           availability: [],
@@ -205,7 +203,10 @@ describe("compiler artifacts", () => {
     await mkdir(join(agentRoot, "channels"), {
       recursive: true,
     });
-    await writeFile(join(agentRoot, "agent.mjs"), 'export default { model: "openai/gpt-5.4" };\n');
+    await writeFile(
+      join(agentRoot, "agent.mjs"),
+      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+    );
     await writeFile(
       join(agentRoot, "channels", "support.mjs"),
       [
@@ -225,11 +226,6 @@ describe("compiler artifacts", () => {
       agentId: "test-agent",
       agentRoot,
       appRoot,
-      channels: [
-        createModuleSourceRef({
-          logicalPath: "channels/support.mjs",
-        }),
-      ],
       configModule: createModuleSourceRef({
         logicalPath: "agent.mjs",
       }),
@@ -240,10 +236,13 @@ describe("compiler artifacts", () => {
           sourcePath: join(agentRoot, "drafts"),
         }),
       ],
-      instructions: [
+      sources: [
+        createModuleSourceRef({
+          logicalPath: "channels/support.mjs",
+        }),
         {
           definition: defineInstructions({
-            markdown: "You are a precise assistant.",
+            content: "You are a precise assistant.",
           }),
           sourceKind: "markdown",
           logicalPath: "instructions.md",
@@ -268,19 +267,13 @@ describe("compiler artifacts", () => {
       manifest,
     });
 
-    const [
-      compiledManifestText,
-      discoveryManifestText,
-      diagnosticsText,
-      metadataText,
-      moduleMapText,
-    ] = await Promise.all([
-      readFile(writtenArtifacts.paths.compiledManifestPath, "utf8"),
-      readFile(writtenArtifacts.paths.discoveryManifestPath, "utf8"),
-      readFile(writtenArtifacts.paths.diagnosticsPath, "utf8"),
-      readFile(writtenArtifacts.paths.compileMetadataPath, "utf8"),
-      readFile(writtenArtifacts.paths.moduleMapPath, "utf8"),
-    ]);
+    const [discoveryManifestText, diagnosticsText, metadataText, agentEntryText] =
+      await Promise.all([
+        readFile(writtenArtifacts.paths.discoveryManifestPath, "utf8"),
+        readFile(writtenArtifacts.paths.diagnosticsPath, "utf8"),
+        readFile(writtenArtifacts.paths.compileMetadataPath, "utf8"),
+        readFile(writtenArtifacts.paths.agentEntryPath, "utf8"),
+      ]);
 
     expect(normalizeArtifactValue(JSON.parse(discoveryManifestText), appRoot)).toMatchObject({
       agentId: "test-agent",
@@ -290,59 +283,43 @@ describe("compiler artifacts", () => {
         errors: 0,
         warnings: 1,
       },
-      channels: [
+      kind: "eve-agent-discovery-manifest",
+      sources: [
         {
           logicalPath: "channels/support.mjs",
           sourceId: "channels/support.mjs",
           sourceKind: "module",
         },
-      ],
-      kind: "eve-agent-discovery-manifest",
-      instructions: [
         {
           definition: {
-            markdown: "You are a precise assistant.",
+            content: "You are a precise assistant.",
           },
           sourceKind: "markdown",
           logicalPath: "instructions.md",
           sourceId: "instructions.md",
         },
       ],
-      version: 15,
+      version: 16,
     });
-    const compiledArtifact = normalizeArtifactValue(
-      JSON.parse(compiledManifestText) as CompiledAgentManifest,
-      appRoot,
-    );
-    expect(compiledArtifact).toMatchObject({
-      agentRoot: "<app-root>/agent",
-      appRoot: "<app-root>",
-      config: {
-        compaction: {},
-        model: {
-          contextWindowTokens: expect.any(Number),
-          id: "openai/gpt-5.4",
-        },
-        name: "test-agent",
+    expect(writtenArtifacts.graph.root.agent.config).toMatchObject({
+      compaction: {},
+      model: {
+        contextWindowTokens: expect.any(Number),
+        id: "openai/gpt-5.4",
       },
-      diagnosticsSummary: {
-        errors: 0,
-        warnings: 1,
-      },
-      kind: "eve-agent-compiled-manifest",
-      instructions: [
-        {
-          content: "You are a precise assistant.",
-          name: "instructions",
-          logicalPath: "instructions.md",
-          role: "system",
-          sourceId: "instructions.md",
-          sourceKind: "markdown",
-        },
-      ],
-      version: COMPILED_AGENT_MANIFEST_VERSION,
+      name: "test-agent",
     });
-    expect(compiledArtifact.channelRoutes.effective).toEqual(
+    expect(writtenArtifacts.graph.root.agent.instructions).toEqual([
+      expect.objectContaining({
+        content: "You are a precise assistant.",
+        name: "instructions",
+        logicalPath: "instructions.md",
+        role: "system",
+        sourceId: "instructions.md",
+        sourceKind: "markdown",
+      }),
+    ]);
+    expect(writtenArtifacts.hostMetadata.nodes.__root__!.channelRoutes.effective).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           kind: "channel",
@@ -395,8 +372,8 @@ describe("compiler artifacts", () => {
     expect(compileMetadata.generator).toEqual(resolveInstalledPackageInfo());
     expect(normalizeCompileMetadata(compileMetadata)).toMatchObject({
       compile: {
-        moduleMap: {
-          path: ".eve/compile/module-map.mjs",
+        agentEntry: {
+          path: ".eve/compile/agent-entry.mjs",
           sha256: "<sha256>",
         },
       },
@@ -423,11 +400,10 @@ describe("compiler artifacts", () => {
       status: "ready",
       version: COMPILE_METADATA_VERSION,
     });
-    expect(moduleMapText).toContain('"nodes": Object.freeze({');
-    expect(moduleMapText).toContain(`"${ROOT_COMPILED_AGENT_NODE_ID}": Object.freeze({`);
-    expect(moduleMapText).toMatch(/"channels\/support\.mjs": module_\d+/);
-    expect(moduleMapText).not.toContain('"agent.mjs":');
-    expect(moduleMapText).not.toContain('"subagents": Object.freeze({');
+    expect(agentEntryText).toContain("createBundledAgentEntry");
+    expect(agentEntryText).toContain(`"${ROOT_RUNTIME_AGENT_NODE_ID}"`);
+    expect(agentEntryText).toMatch(/"channels\/support\.mjs": module_\d+/);
+    expect(agentEntryText).not.toContain('from "../../agent/agent.mjs";');
   });
 
   it("generates a recursive module map for module-backed authored sources", async () => {
@@ -449,18 +425,21 @@ describe("compiler artifacts", () => {
     await mkdir(join(reviewerRoot, "tools"), {
       recursive: true,
     });
-    await writeFile(join(agentRoot, "agent.mjs"), 'export default { model: "openai/gpt-5.4" };\n');
+    await writeFile(
+      join(agentRoot, "agent.mjs"),
+      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+    );
     await writeFile(
       join(agentRoot, "instructions.mjs"),
-      'export default { markdown: "Root instructions prompt." };\n',
+      'export default { content: "Root instructions prompt." };\n',
     );
     await writeFile(
       join(agentRoot, "schedules", "daily-digest.mjs"),
-      'export default { cron: "0 8 * * *", markdown: "Send a digest." };\n',
+      'export default { cron: "0 8 * * *", content: "Send a digest." };\n',
     );
     await writeFile(
       join(agentRoot, "skills", "route.mjs"),
-      'export default { description: "Route requests.", markdown: "Route requests." };\n',
+      'export default { description: "Route requests.", content: "Route requests." };\n',
     );
     await writeFile(
       join(agentRoot, "tools", "get_weather.mjs"),
@@ -468,11 +447,11 @@ describe("compiler artifacts", () => {
     );
     await writeFile(
       join(reviewerRoot, "agent.mjs"),
-      'export default { model: "openai/gpt-5.4", description: "Review one draft." };\n',
+      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4", description: "Review one draft." });\n',
     );
     await writeFile(
       join(reviewerRoot, "instructions.mjs"),
-      'export default { markdown: "Reviewer instructions prompt." };\n',
+      'export default { content: "Reviewer instructions prompt." };\n',
     );
     await writeFile(
       join(reviewerRoot, "tools", "review.mjs"),
@@ -482,12 +461,10 @@ describe("compiler artifacts", () => {
     const reviewerManifest = createAgentSourceManifest({
       agentRoot: reviewerRoot,
       appRoot,
-      instructions: [
+      sources: [
         createModuleSourceRef({
           logicalPath: "instructions.mjs",
         }),
-      ],
-      tools: [
         createModuleSourceRef({
           logicalPath: "tools/review.mjs",
         }),
@@ -502,22 +479,16 @@ describe("compiler artifacts", () => {
       configModule: createModuleSourceRef({
         logicalPath: "agent.mjs",
       }),
-      instructions: [
+      sources: [
         createModuleSourceRef({
           logicalPath: "instructions.mjs",
         }),
-      ],
-      schedules: [
         createModuleSourceRef({
           logicalPath: "schedules/daily-digest.mjs",
         }),
-      ],
-      skills: [
         createModuleSourceRef({
           logicalPath: "skills/route.mjs",
         }),
-      ],
-      tools: [
         createModuleSourceRef({
           logicalPath: "tools/get_weather.mjs",
         }),
@@ -542,50 +513,42 @@ describe("compiler artifacts", () => {
       diagnostics: [],
       manifest,
     });
-    const moduleMapText = await readFile(writtenArtifacts.paths.moduleMapPath, "utf8");
+    const agentEntryText = await readFile(writtenArtifacts.paths.agentEntryPath, "utf8");
+    const normalizedEntryText = normalizeArtifactValue(agentEntryText.trimEnd(), appRoot);
 
-    const normalizedModuleMapText = normalizeArtifactValue(moduleMapText.trimEnd(), appRoot);
-
-    // The manifest retains the total binding graph, while the runtime map
-    // contains only executable entries.
-    expect(normalizedModuleMapText).not.toContain('from "../../agent/agent.mjs";');
-    expect(normalizedModuleMapText).not.toContain('from "../../agent/instructions.mjs";');
-    expect(normalizedModuleMapText).toContain('from "../../agent/tools/get_weather.mjs";');
-    expect(normalizedModuleMapText).not.toContain(
-      'from "../../agent/subagents/reviewer/agent.mjs";',
-    );
-    expect(normalizedModuleMapText).not.toContain(
+    expect(normalizedEntryText).not.toContain('from "../../agent/agent.mjs";');
+    expect(normalizedEntryText).not.toContain('from "../../agent/instructions.mjs";');
+    expect(normalizedEntryText).toContain('from "../../agent/tools/get_weather.mjs";');
+    expect(normalizedEntryText).not.toContain('from "../../agent/subagents/reviewer/agent.mjs";');
+    expect(normalizedEntryText).not.toContain(
       'from "../../agent/subagents/reviewer/instructions.mjs";',
     );
-    expect(normalizedModuleMapText).toContain(
+    expect(normalizedEntryText).toContain(
       'from "../../agent/subagents/reviewer/tools/review.mjs";',
     );
-    expect(normalizedModuleMapText).toContain('"nodes": Object.freeze({');
-    expect(normalizedModuleMapText).toContain(`"${ROOT_COMPILED_AGENT_NODE_ID}": Object.freeze({`);
-    expect(normalizedModuleMapText).not.toContain('"agent.mjs":');
-    expect(normalizedModuleMapText).toMatch(/"tools\/get_weather\.mjs": module_\d+/);
-    expect(normalizedModuleMapText).toContain('"subagents/reviewer": Object.freeze({');
-    expect(normalizedModuleMapText).toMatch(/"tools\/review\.mjs": module_\d+/);
+    expect(normalizedEntryText).toContain(`"${ROOT_RUNTIME_AGENT_NODE_ID}"`);
+    expect(normalizedEntryText).toMatch(/"tools\/get_weather\.mjs": module_\d+/);
+    expect(normalizedEntryText).toContain('"subagents/reviewer"');
+    expect(normalizedEntryText).toMatch(/"tools\/review\.mjs": module_\d+/);
   });
 
   it("records versioned artifact hashes in compile metadata", () => {
     const appRoot = "/tmp/weather-agent";
     const paths = resolveCompilerArtifactPaths(appRoot);
     const firstMetadata = createCompileMetadata({
+      agentEntrySource: "export default {};\n",
       appRoot,
-      compiledManifestJson: '{"kind":"eve-compiled-agent-manifest"}\n',
       diagnosticsArtifactJson: '{"kind":"eve-compiler-diagnostics"}\n',
       diagnosticsSummary: {
         errors: 0,
         warnings: 1,
       },
       discoveryManifestJson: '{"kind":"eve-agent-discovery-manifest","agentId":"weather-agent"}\n',
-      moduleMapSource: "export const moduleMap = {};\n",
       paths,
     });
     const secondMetadata = createCompileMetadata({
+      agentEntrySource: "export default {};\n",
       appRoot,
-      compiledManifestJson: '{"kind":"eve-compiled-agent-manifest"}\n',
       diagnosticsArtifactJson: '{"kind":"eve-compiler-diagnostics"}\n',
       diagnosticsSummary: {
         errors: 0,
@@ -593,13 +556,12 @@ describe("compiler artifacts", () => {
       },
       discoveryManifestJson:
         '{"kind":"eve-agent-discovery-manifest","agentId":"weather-agent-v2"}\n',
-      moduleMapSource: "export const moduleMap = {};\n",
       paths,
     });
 
     expect(firstMetadata.kind).toBe(COMPILE_METADATA_KIND);
     expect(firstMetadata.version).toBe(COMPILE_METADATA_VERSION);
-    expect(firstMetadata.compile.moduleMap.path).toBe(".eve/compile/module-map.mjs");
+    expect(firstMetadata.compile.agentEntry.path).toBe(".eve/compile/agent-entry.mjs");
     expect(firstMetadata.discovery.manifest.path).toBe(
       ".eve/discovery/agent-discovery-manifest.json",
     );
@@ -617,7 +579,8 @@ describe("compileAgent", () => {
   it("narrows authored channel metadata without generated declarations", async () => {
     const app = await scenarioApp({
       files: {
-        "agent/agent.mjs": 'export default { model: "openai/gpt-5.4" };\n',
+        "agent/agent.mjs":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
         "agent/channels/support.ts": [
           'import { defineChannel, POST } from "eve/channels";',
           "",
@@ -630,7 +593,7 @@ describe("compileAgent", () => {
         ].join("\n"),
         "agent/instructions.md": "You are a precise assistant.\n",
         "agent/instrumentation/support.ts": [
-          'import { isChannel } from "eve/instrumentation";',
+          'import { isChannel } from "eve/channels";',
           'import { otelIntegration } from "eve/instrumentation/otel";',
           'import supportChannel from "../channels/support.js";',
           "",
@@ -684,9 +647,9 @@ describe("compileAgent", () => {
     const result = await compileAgent({
       startPath: app.appRoot,
     });
-    const moduleMapText = await readFile(result.paths.moduleMapPath, "utf8");
+    const agentEntryText = await readFile(result.paths.agentEntryPath, "utf8");
 
-    expect(result.manifest.config).toMatchObject({
+    expect(result.graph.root.agent.config).toMatchObject({
       model: {
         id: "openai/gpt-5.4",
       },
@@ -697,7 +660,7 @@ describe("compileAgent", () => {
         sourceId: "agent.cjs",
       },
     });
-    expect(result.manifest.schedules).toMatchObject([
+    expect(result.graph.root.agent.schedules).toMatchObject([
       {
         cron: "0 0 * * *",
         hasRun: false,
@@ -708,17 +671,19 @@ describe("compileAgent", () => {
         sourceKind: "module",
       },
     ]);
-    expect(result.manifest.skills).toMatchObject([
+    expect(result.graph.root.agent.skills).toMatchObject([
       {
         description: "Hand off the task to the next specialist.",
         logicalPath: "skills/handoff.mts",
-        markdown: "Use this skill when routing tasks across specialized agents.",
+        content: "Use this skill when routing tasks across specialized agents.",
         name: "handoff",
         sourceId: "skills/handoff.mts",
         sourceKind: "module",
       },
     ]);
-    expect(applicationOwnedEntries(result.manifest, result.manifest.tools)).toMatchObject([
+    expect(
+      applicationOwnedEntries(result.hostMetadata, result.graph.root.agent.tools),
+    ).toMatchObject([
       {
         description:
           "Get weather details using lib extension imports through mixed extension loading across cjs/js/mts/mjs modules.",
@@ -729,21 +694,21 @@ describe("compileAgent", () => {
         sourceKind: "module",
       },
     ]);
-    expect(result.manifest.sandbox).toEqual({
+    expect(result.graph.root.agent.sandbox).toMatchObject({
       providerName: expect.any(String),
       environmentExportName: "environment",
-      exportName: undefined,
-      inheritsParent: undefined,
       logicalPath: "sandbox/sandbox.cjs",
       revisionHash: expect.any(String),
       sourceId: "sandbox/sandbox.cjs",
       sourceKind: "module",
     });
-    expect(normalizeArtifactValue(moduleMapText, app.appRoot)).not.toContain('"agent.cjs":');
-    expect(normalizeArtifactValue(moduleMapText, app.appRoot)).toMatch(
+    expect(normalizeArtifactValue(agentEntryText, app.appRoot)).not.toContain(
+      'from "../../agent/agent.cjs";',
+    );
+    expect(normalizeArtifactValue(agentEntryText, app.appRoot)).toMatch(
       /"sandbox\/sandbox\.cjs": module_\d+/,
     );
-    expect(normalizeArtifactValue(moduleMapText, app.appRoot)).toMatch(
+    expect(normalizeArtifactValue(agentEntryText, app.appRoot)).toMatch(
       /"tools\/get_weather\.mts": module_\d+/,
     );
   });
@@ -758,7 +723,9 @@ describe("compileAgent", () => {
       startPath: app.appRoot,
     });
 
-    expect(applicationOwnedEntries(result.manifest, result.manifest.tools)).toMatchObject([
+    expect(
+      applicationOwnedEntries(result.hostMetadata, result.graph.root.agent.tools),
+    ).toMatchObject([
       {
         description: "Return alias path markers from @/ and @/lib/ imports.",
         inputSchema: null,
@@ -777,18 +744,12 @@ describe("compileAgent", () => {
       startPath: app.appRoot,
     });
 
-    expect(
-      result.manifest.sourceComposition.entries
-        .filter((entry) => entry.kind === "disabled")
-        .map((entry) => entry.source.logicalPath)
-        .sort(),
-    ).toEqual(["tools/agent.ts", "tools/web_fetch.ts", "tools/web_search.ts"]);
+    expect(result.graph.root.agent.tools.map((t) => t.name)).not.toContain("agent");
+    expect(result.graph.root.agent.tools.map((t) => t.name)).not.toContain("web_fetch");
+    expect(result.graph.root.agent.tools.map((t) => t.name)).not.toContain("web_search");
 
-    // Both the wrapped bash and the replacement write_file land in `tools` as
-    // ordinary CompiledToolDefinitions. Disabled slots are absent from the
-    // effective tool graph and retained only as composition diagnostics.
     const toolsByName = new Map(
-      applicationOwnedEntries(result.manifest, result.manifest.tools).map((tool) => [
+      applicationOwnedEntries(result.hostMetadata, result.graph.root.agent.tools).map((tool) => [
         tool.name,
         tool,
       ]),
@@ -825,18 +786,24 @@ describe("compileAgent", () => {
     await writeFile(join(agentRoot, "instructions.md"), "You are a precise assistant.");
     await writeFile(
       join(agentRoot, "agent.cjs"),
-      ["module.exports = {", '  model: "openai/gpt-5.4",', "};", ""].join("\n"),
+      [
+        'const { defineAgent } = require("eve");',
+        "module.exports = defineAgent({",
+        '  model: "openai/gpt-5.4",',
+        "});",
+        "",
+      ].join("\n"),
     );
     await writeFile(
       join(agentRoot, "schedules", "cleanup.cts"),
-      'export default { cron: "0 0 * * *", markdown: "Clean stale workflow state." };\n',
+      'export default { cron: "0 0 * * *", content: "Clean stale workflow state." };\n',
     );
 
     const result = await compileAgent({
       startPath: appRoot,
     });
 
-    expect(result.manifest.config).toMatchObject({
+    expect(result.graph.root.agent.config).toMatchObject({
       model: {
         id: "openai/gpt-5.4",
       },
@@ -847,7 +814,7 @@ describe("compileAgent", () => {
         sourceId: "agent.cjs",
       },
     });
-    expect(result.manifest.schedules).toMatchObject([
+    expect(result.graph.root.agent.schedules).toMatchObject([
       {
         cron: "0 0 * * *",
         hasRun: false,
@@ -869,14 +836,17 @@ describe("compileAgent", () => {
     await mkdir(join(agentRoot, "skills"), {
       recursive: true,
     });
-    await writeFile(join(agentRoot, "agent.mjs"), 'export default { model: "openai/gpt-5.4" };\n');
+    await writeFile(
+      join(agentRoot, "agent.mjs"),
+      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+    );
     await writeFile(join(agentRoot, "instructions.md"), "You are a precise assistant.");
     await writeFile(
       join(agentRoot, "skills", "research.mjs"),
       [
         "export default {",
         '  description: "Research unfamiliar topics.",',
-        '  markdown: "Gather evidence first.",',
+        '  content: "Gather evidence first.",',
         "  files: {",
         '    "references/checklist.md": "# Checklist\\n\\n- Find primary sources.\\n",',
         '    "assets/query-template.bin": new Uint8Array([0, 1, 255]),',
@@ -892,35 +862,32 @@ describe("compileAgent", () => {
     const skillRoot = join(
       result.paths.compileDirectoryPath,
       "workspace-resources",
-      ROOT_COMPILED_AGENT_NODE_ID,
+      ROOT_RUNTIME_AGENT_NODE_ID,
       "skills",
       "research",
     );
-    const [skillMarkdown, checklist, asset, compiledManifestText, moduleMapText] =
-      await Promise.all([
-        readFile(join(skillRoot, "SKILL.md"), "utf8"),
-        readFile(join(skillRoot, "references", "checklist.md"), "utf8"),
-        readFile(join(skillRoot, "assets", "query-template.bin")),
-        readFile(result.paths.compiledManifestPath, "utf8"),
-        readFile(result.paths.moduleMapPath, "utf8"),
-      ]);
+    const [skillMarkdown, checklist, asset, agentEntryText] = await Promise.all([
+      readFile(join(skillRoot, "SKILL.md"), "utf8"),
+      readFile(join(skillRoot, "references", "checklist.md"), "utf8"),
+      readFile(join(skillRoot, "assets", "query-template.bin")),
+      readFile(result.paths.agentEntryPath, "utf8"),
+    ]);
 
     expect(skillMarkdown).toBe("Gather evidence first.");
     expect(checklist).toBe("# Checklist\n\n- Find primary sources.\n");
     expect(asset).toEqual(Buffer.from([0, 1, 255]));
-    expect(result.manifest.skills).toMatchObject([
+    expect(result.graph.root.agent.skills).toMatchObject([
       {
         description: "Research unfamiliar topics.",
         logicalPath: "skills/research.mjs",
-        markdown: "Gather evidence first.",
+        content: "Gather evidence first.",
         name: "research",
         sourceId: "skills/research.mjs",
         sourceKind: "module",
       },
     ]);
-    expect(compiledManifestText).not.toContain("Find primary sources");
-    expect(compiledManifestText).not.toContain("query-template.bin");
-    expect(moduleMapText).not.toContain("Find primary sources");
+    expect(agentEntryText).not.toContain("Find primary sources");
+    expect(agentEntryText).not.toContain("query-template.bin");
   });
 
   it("compiles nested authored tools using the path-derived tool name", async () => {
@@ -930,7 +897,10 @@ describe("compileAgent", () => {
     );
 
     await mkdir(join(agentRoot, "tools", "billing"), { recursive: true });
-    await writeFile(join(agentRoot, "agent.mjs"), 'export default { model: "openai/gpt-5.4" };\n');
+    await writeFile(
+      join(agentRoot, "agent.mjs"),
+      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+    );
     await writeFile(join(agentRoot, "instructions.md"), "You are a precise assistant.");
     await writeFile(
       join(agentRoot, "tools", "ping.ts"),
@@ -945,7 +915,9 @@ describe("compileAgent", () => {
       startPath: appRoot,
     });
 
-    expect(applicationOwnedEntries(result.manifest, result.manifest.tools)).toMatchObject([
+    expect(
+      applicationOwnedEntries(result.hostMetadata, result.graph.root.agent.tools),
+    ).toMatchObject([
       {
         description: "Refund a charge.",
         inputSchema: null,
@@ -971,7 +943,10 @@ describe("compileAgent", () => {
     await mkdir(join(agentRoot, "schedules"), {
       recursive: true,
     });
-    await writeFile(join(agentRoot, "agent.mjs"), 'export default { model: "openai/gpt-5.4" };\n');
+    await writeFile(
+      join(agentRoot, "agent.mjs"),
+      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+    );
     await writeFile(join(agentRoot, "instructions.md"), "You are a precise assistant.");
     await writeFile(
       join(agentRoot, "schedules", "daily-digest.mjs"),
@@ -989,14 +964,14 @@ describe("compileAgent", () => {
     );
     await writeFile(
       join(agentRoot, "schedules", "heartbeat.mjs"),
-      'export default { cron: "*/1 * * * *", markdown: "Heartbeat — no channel." };\n',
+      'export default { cron: "*/1 * * * *", content: "Heartbeat — no channel." };\n',
     );
 
     const result = await compileAgent({
       startPath: appRoot,
     });
 
-    expect(result.manifest.schedules).toMatchObject([
+    expect(result.graph.root.agent.schedules).toMatchObject([
       {
         cron: "0 0 * * 0",
         hasRun: false,
@@ -1036,17 +1011,21 @@ describe("compileAgent", () => {
     await mkdir(subagentRoot, {
       recursive: true,
     });
-    await writeFile(join(agentRoot, "agent.mjs"), 'export default { model: "openai/gpt-5.4" };\n');
+    await writeFile(
+      join(agentRoot, "agent.mjs"),
+      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+    );
     await writeFile(join(agentRoot, "instructions.md"), "You are a precise assistant.");
     await writeFile(join(subagentRoot, "instructions.md"), "Research tasks deeply.");
     await writeFile(
       join(subagentRoot, "agent.mjs"),
       [
-        "export default {",
+        'import { defineAgent } from "eve";',
+        "export default defineAgent({",
         '  model: "openai/gpt-5.4",',
         '  description: "Investigate one task in depth.",',
         "  tools: [],",
-        "};",
+        "});",
         "",
       ].join("\n"),
     );
@@ -1070,10 +1049,11 @@ describe("compileAgent", () => {
     await writeFile(
       join(agentRoot, "agent.mjs"),
       [
-        "export default {",
+        'import { defineAgent } from "eve";',
+        "export default defineAgent({",
         '  model: "openai/gpt-5.4",',
         '  workspace: { kind: "sandbox" },',
-        "};",
+        "});",
         "",
       ].join("\n"),
     );
@@ -1097,10 +1077,11 @@ describe("compileAgent", () => {
     await writeFile(
       join(agentRoot, "agent.mjs"),
       [
-        "export default {",
+        'import { defineAgent } from "eve";',
+        "export default defineAgent({",
         '  model: "openai/gpt-5.4",',
         "  experimental: { codeMode: true },",
-        "};",
+        "});",
         "",
       ].join("\n"),
     );
@@ -1118,10 +1099,11 @@ describe("compileAgent", () => {
     await writeFile(
       join(agentRoot, "agent.mjs"),
       [
-        "export default {",
+        'import { defineAgent } from "eve";',
+        "export default defineAgent({",
         '  model: "openai/gpt-5.4",',
         "  experimental: { subagentPersistentSessions: true },",
-        "};",
+        "});",
         "",
       ].join("\n"),
     );
@@ -1141,16 +1123,20 @@ describe("compileAgent", () => {
     await mkdir(subagentRoot, {
       recursive: true,
     });
-    await writeFile(join(agentRoot, "agent.mjs"), 'export default { model: "openai/gpt-5.4" };\n');
+    await writeFile(
+      join(agentRoot, "agent.mjs"),
+      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+    );
     await writeFile(join(agentRoot, "instructions.md"), "You are a precise assistant.");
     await writeFile(join(subagentRoot, "instructions.md"), "Research tasks deeply.");
     await writeFile(
       join(subagentRoot, "agent.mjs"),
       [
-        "export default {",
+        'import { defineAgent } from "eve";',
+        "export default defineAgent({",
         '  model: "openai/gpt-5.4",',
         '  description: "Investigate one task in depth.",',
-        "};",
+        "});",
         "",
       ].join("\n"),
     );
@@ -1159,16 +1145,15 @@ describe("compileAgent", () => {
       startPath: appRoot,
     });
 
-    expect(result.manifest.subagents).toHaveLength(1);
-    expect(result.manifest.subagents[0]).toMatchObject({
+    const researcherSub = result.graph.root.subagentRegistry.subagentsByName.get("researcher");
+    expect(researcherSub?.definition).toMatchObject({
       sourceId: "subagents/researcher",
     });
-    const researcher = result.manifest.subagents[0];
-    if (researcher?.configResolver !== undefined) throw new Error("expected a static subagent");
-    expect(researcher?.agent.config.name).toBe("researcher");
+    const researcherNode = result.graph.nodesByNodeId.get(researcherSub!.definition.nodeId);
+    expect(researcherNode?.agent.config?.name).toBe("researcher");
   });
 
-  it("compiles remote subagents into the owning node manifest", async () => {
+  it("compiles remote subagents into the owning node", async () => {
     const { agentRoot, appRoot } = await createAppRoot(
       "eve-compile-remote-subagent-owned-manifest-",
       APP_ROOT_OPTIONS,
@@ -1178,7 +1163,10 @@ describe("compileAgent", () => {
     await mkdir(join(researcherRoot, "subagents"), {
       recursive: true,
     });
-    await writeFile(join(agentRoot, "agent.mjs"), 'export default { model: "openai/gpt-5.4" };\n');
+    await writeFile(
+      join(agentRoot, "agent.mjs"),
+      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+    );
     await writeFile(join(agentRoot, "instructions.md"), "You are a precise assistant.");
     await writeFile(
       join(agentRoot, "subagents", "weather.ts"),
@@ -1194,10 +1182,11 @@ describe("compileAgent", () => {
     await writeFile(
       join(researcherRoot, "agent.mjs"),
       [
-        "export default {",
+        'import { defineAgent } from "eve";',
+        "export default defineAgent({",
         '  model: "openai/gpt-5.4",',
         '  description: "Investigate one task in depth.",',
-        "};",
+        "});",
         "",
       ].join("\n"),
     );
@@ -1216,38 +1205,33 @@ describe("compileAgent", () => {
     const result = await compileAgent({
       startPath: appRoot,
     });
-    const moduleMapText = await readFile(result.paths.moduleMapPath, "utf8");
-    const normalizedModuleMapText = normalizeArtifactValue(moduleMapText.trimEnd(), appRoot);
+    const agentEntryText = await readFile(result.paths.agentEntryPath, "utf8");
+    const normalizedEntryText = normalizeArtifactValue(agentEntryText.trimEnd(), appRoot);
 
-    expect(result.manifest.remoteAgents).toMatchObject([
-      {
-        description: "Answer weather questions remotely.",
-        logicalPath: "subagents/weather.ts",
-        name: "weather",
-        nodeId: "subagents/weather.ts",
-        path: "/eve/v1/session",
-        sourceId: "subagents/weather.ts",
-      },
-    ]);
-    // A function `url` is resolved at runtime, so nothing is baked here.
-    expect(result.manifest.remoteAgents[0]).not.toHaveProperty("url");
-    expect(result.manifest.subagents).toHaveLength(1);
-    expect(result.manifest.subagents[0]?.agent.remoteAgents).toMatchObject([
-      {
-        description: "Answer niche follow-up questions remotely.",
-        logicalPath: "subagents/qux.ts",
-        name: "qux",
-        nodeId: "subagents/researcher::subagents/qux.ts",
-        path: "/eve/v1/session",
-        sourceId: "subagents/qux.ts",
-        url: "https://qux.example.com",
-      },
-    ]);
-    expect(result.manifest.subagents.map((subagent) => subagent.name)).toEqual(["researcher"]);
-    expect(normalizedModuleMapText).toContain('"../../agent/subagents/weather.ts"');
-    expect(normalizedModuleMapText).toContain(
-      '"../../agent/subagents/researcher/subagents/qux.ts"',
-    );
+    const weather = result.graph.root.subagentRegistry.subagentsByName.get("weather");
+    expect(weather?.definition).toMatchObject({
+      description: "Answer weather questions remotely.",
+      kind: "remote",
+      logicalPath: "subagents/weather.ts",
+      name: "weather",
+      nodeId: "subagents/weather.ts",
+      path: "/eve/v1/session",
+      sourceId: "subagents/weather.ts",
+    });
+    const researcherNode = result.graph.nodesByNodeId.get("subagents/researcher");
+    const qux = researcherNode?.subagentRegistry.subagentsByName.get("qux");
+    expect(qux?.definition).toMatchObject({
+      description: "Answer niche follow-up questions remotely.",
+      kind: "remote",
+      logicalPath: "subagents/qux.ts",
+      name: "qux",
+      nodeId: "subagents/researcher::subagents/qux.ts",
+      path: "/eve/v1/session",
+      sourceId: "subagents/qux.ts",
+      url: "https://qux.example.com",
+    });
+    expect(normalizedEntryText).toContain('"../../agent/subagents/weather.ts"');
+    expect(normalizedEntryText).toContain('"../../agent/subagents/researcher/subagents/qux.ts"');
   });
 
   it("compiles authored subagent sandboxes into child runtime nodes", async () => {
@@ -1260,16 +1244,20 @@ describe("compileAgent", () => {
     await mkdir(join(subagentRoot, "sandbox"), {
       recursive: true,
     });
-    await writeFile(join(agentRoot, "agent.mjs"), 'export default { model: "openai/gpt-5.4" };\n');
+    await writeFile(
+      join(agentRoot, "agent.mjs"),
+      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+    );
     await writeFile(join(agentRoot, "instructions.md"), "You are a precise assistant.");
     await writeFile(join(subagentRoot, "instructions.md"), "Research tasks deeply.");
     await writeFile(
       join(subagentRoot, "agent.mjs"),
       [
-        "export default {",
+        'import { defineAgent } from "eve";',
+        "export default defineAgent({",
         '  model: "openai/gpt-5.4",',
         '  description: "Investigate one task in depth.",',
-        "};",
+        "});",
         "",
       ].join("\n"),
     );
@@ -1290,37 +1278,30 @@ describe("compileAgent", () => {
     const result = await compileAgent({
       startPath: appRoot,
     });
-    const moduleMapText = await readFile(result.paths.moduleMapPath, "utf8");
-    const normalizedModuleMapText = normalizeArtifactValue(moduleMapText.trimEnd(), appRoot);
+    const agentEntryText = await readFile(result.paths.agentEntryPath, "utf8");
+    const normalizedEntryText = normalizeArtifactValue(agentEntryText.trimEnd(), appRoot);
 
-    expect(result.manifest.subagents[0]).toMatchObject({
-      agent: {
-        sandbox: {
-          logicalPath: "sandbox/sandbox.mjs",
-          sourceId: "sandbox/sandbox.mjs",
-          sourceKind: "module",
-        },
-      },
-      nodeId: "subagents/researcher",
-      sourceId: "subagents/researcher",
+    expect(result.graph.nodesByNodeId.get("subagents/researcher")?.agent.sandbox).toMatchObject({
+      logicalPath: "sandbox/sandbox.mjs",
+      sourceId: "sandbox/sandbox.mjs",
+      sourceKind: "module",
     });
-    expect(normalizedModuleMapText).not.toContain('from "../../agent/agent.mjs";');
-    expect(normalizedModuleMapText).not.toContain(
-      'from "../../agent/subagents/researcher/agent.mjs";',
-    );
-    expect(normalizedModuleMapText).toContain(
+    expect(normalizedEntryText).not.toContain('from "../../agent/agent.mjs";');
+    expect(normalizedEntryText).not.toContain('from "../../agent/subagents/researcher/agent.mjs";');
+    expect(normalizedEntryText).toContain(
       'from "../../agent/subagents/researcher/sandbox/sandbox.mjs";',
     );
-    expect(normalizedModuleMapText).toContain('"subagents/researcher": Object.freeze({');
-    expect(normalizedModuleMapText).toMatch(/"sandbox\/sandbox\.mjs": module_\d+/);
+    expect(normalizedEntryText).toContain('"subagents/researcher"');
+    expect(normalizedEntryText).toMatch(/"sandbox\/sandbox\.mjs": module_\d+/);
   });
 
   it("fails fast on discovery errors after writing inspectable artifacts", async () => {
     const { agentRoot, appRoot } = await createAppRoot("eve-compile-fast-fail-", APP_ROOT_OPTIONS);
 
-    await writeFile(join(agentRoot, "agent.mjs"), 'export default { model: "openai/gpt-5.4" };\n');
-    // No instructions.md or instructions.ts authored — discovery should fail
-    // with DISCOVER_REQUIRED_INSTRUCTIONS_MISSING.
+    await writeFile(
+      join(agentRoot, "agent.mjs"),
+      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+    );
 
     let thrownError: unknown;
 
@@ -1338,13 +1319,11 @@ describe("compileAgent", () => {
       throw new Error("Expected compileAgent to throw a CompileAgentError.");
     }
 
-    const [compiledManifestText, discoveryManifestText, diagnosticsText, metadataText] =
-      await Promise.all([
-        readFile(thrownError.result.paths.compiledManifestPath, "utf8"),
-        readFile(thrownError.result.paths.discoveryManifestPath, "utf8"),
-        readFile(thrownError.result.paths.diagnosticsPath, "utf8"),
-        readFile(thrownError.result.paths.compileMetadataPath, "utf8"),
-      ]);
+    const [discoveryManifestText, diagnosticsText, metadataText] = await Promise.all([
+      readFile(thrownError.result.paths.discoveryManifestPath, "utf8"),
+      readFile(thrownError.result.paths.diagnosticsPath, "utf8"),
+      readFile(thrownError.result.paths.compileMetadataPath, "utf8"),
+    ]);
     const diagnosticsArtifact = JSON.parse(diagnosticsText) as {
       summary: {
         errors: number;
@@ -1368,13 +1347,6 @@ describe("compileAgent", () => {
     expect(thrownError.result.metadata.status).toBe("failed");
     expect(JSON.parse(discoveryManifestText)).toMatchObject({
       kind: "eve-agent-discovery-manifest",
-      diagnosticsSummary: {
-        errors: 1,
-        warnings: 0,
-      },
-    });
-    expect(JSON.parse(compiledManifestText)).toMatchObject({
-      kind: "eve-agent-compiled-manifest",
       diagnosticsSummary: {
         errors: 1,
         warnings: 0,

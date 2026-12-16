@@ -6,6 +6,7 @@
   "scripts": {
     "build": "eve build",
     "dev": "eve dev",
+    "e2e:dependencies": "node ./scripts/sync-extensions.mjs",
     "start": "eve start",
     "test:e2e": "eve eval --strict"
   },
@@ -19,5 +20,8 @@
   "devDependencies": {
     "@types/node": "catalog:",
     "typescript": "catalog:"
+  },
+  "engines": {
+    "node": "26.x"
   }
 }

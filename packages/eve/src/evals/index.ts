@@ -1,24 +1,12 @@
-// ---------------------------------------------------------------------------
-// Eval definition
-// ---------------------------------------------------------------------------
-
 export { defineEval } from "#evals/define-eval.js";
 export { defineEvalConfig } from "#evals/define-eval-config.js";
 export { EveEvalTurnFailedError } from "#evals/session.js";
 export { mockModel } from "#evals/mock-model.js";
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-export type { RuntimeIdentity, RuntimeTraceContext } from "#protocol/message.js";
-export type { InputRequest } from "#shared/input.js";
-export type { CancelSessionResult } from "#client/types.js";
-
 export type {
   EveEvalCountMatcher,
   EveEvalEventMatch,
-  EveEvalInputRequestMatchOptions,
+  EveEvalInteractionMatchOptions,
   EveEvalValueMatcher,
   EveEvalToolCallMatchOptions,
   EveEvalSkillLoadMatchOptions,
@@ -39,8 +27,12 @@ export type {
   EveEvalJudgeConfig,
   EveEvalRunSummary,
   EveEvalSession,
+  EveEvalSendTiming,
+  EveEvalSessionClock,
+  EveEvalSessionOptions,
   EveEvalSessionResult,
   EveEvalScheduleDispatchResult,
+  EveEvalSkillLoad,
   EveEvalSubagentCall,
   EveEval,
   EveEvalConfig,
@@ -49,6 +41,7 @@ export type {
   EveEvalDefinition,
   EveEvalInput,
   EveEvalLiveTurn,
+  EveEvalWatchOptions,
   EveEvalResult,
   EveEvalTarget,
   EveEvalTargetCapabilities,
@@ -65,6 +58,7 @@ export type {
   JudgeQuestion,
   JudgeContext,
   JudgeOpts,
+  ScoreInput,
 } from "#evals/types.js";
 
 export type {
@@ -78,3 +72,14 @@ export type {
   MockModelToolResult,
   MockModelUsage,
 } from "#evals/mock-model.js";
+export type { ToolStub, ToolStubOutcome } from "#tool-stubs/types.js";
+export type {
+  SessionHistoryAssistantMessage,
+  SessionHistoryAssistantPart,
+  SessionHistoryFilePart,
+  SessionHistoryMessage,
+  SessionHistoryTextPart,
+  SessionHistoryToolPart,
+  SessionHistoryUserMessage,
+  SessionHistoryUserPart,
+} from "#shared/session-history.js";

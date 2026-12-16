@@ -8,6 +8,9 @@ const sources = [
   { pathname: "/docs/getting-started", lastModified: sourceDate },
   { pathname: "/docs/getting-started", lastModified: new Date("2026-08-01") },
   { pathname: "/benchmarks" },
+  { pathname: "/challenge" },
+  { pathname: "/changelog" },
+  { pathname: "/eves" },
   { pathname: "/integrations" },
   { pathname: "/integrations/slack" },
   { pathname: "/templates" },
@@ -32,15 +35,16 @@ describe("createCanonicalSitemap", () => {
     expect(sitemap.map(({ url }) => url)).toEqual([
       "https://eve.dev/",
       "https://eve.dev/benchmarks",
+      "https://eve.dev/challenge",
+      "https://eve.dev/changelog",
       "https://eve.dev/docs/getting-started",
+      "https://eve.dev/eves",
       "https://eve.dev/integrations",
       "https://eve.dev/integrations/slack",
-      "https://eve.dev/templates",
-      "https://eve.dev/templates/eve-chat-template",
     ]);
   });
 
-  it("excludes redirects, queries, locale aliases, machine routes, and errors", () => {
+  it("excludes retired templates, redirects, queries, locale aliases, machine routes, and errors", () => {
     const urls = createCanonicalSitemap({
       excludedPathnames: ["/docs/channels"],
       origin: "https://eve.dev",
@@ -54,6 +58,8 @@ describe("createCanonicalSitemap", () => {
         expect.stringMatching(/\.(?:md|mdx|txt|xml)$/),
         "https://eve.dev/docs/channels",
         "https://eve.dev/api",
+        "https://eve.dev/templates",
+        "https://eve.dev/templates/eve-chat-template",
       ]),
     );
   });

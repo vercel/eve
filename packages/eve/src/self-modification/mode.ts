@@ -1,11 +1,17 @@
+import type { SessionAuthContext } from "#context/keys.js";
+import { isVercelDevelopmentUser } from "#connections/runtime/principal.js";
+
 import type { ResolvedSelfModificationConfig } from "./config.js";
 
-type SelfModificationMode = "local" | "disabled" | "deployed";
+export function isLocalSelfModificationEnabled(config: ResolvedSelfModificationConfig): boolean {
+  return process.platform !== "win32" && process.env.EVE_DEV === "1" && config.localEnabled;
+}
 
-/** Resolves the mutually exclusive local or deployed editing mode. */
-export function resolveSelfModificationMode(
-  config: ResolvedSelfModificationConfig,
-): SelfModificationMode {
-  if (process.env.EVE_DEV === "1") return config.localEnabled ? "local" : "disabled";
-  return config.deployed === undefined ? "disabled" : "deployed";
+export function isLocalDeveloper(principal: SessionAuthContext | null): boolean {
+  if (principal === null) return false;
+  return principal.authenticator === "local-dev" || isVercelDevelopmentUser(principal);
+}
+
+export function isDeployedRuntime(): boolean {
+  return process.env.EVE_DEV !== "1";
 }

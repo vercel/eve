@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
-import { packageInstallResult } from "#internal/testing/package-process.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
+import { packageInstallResult } from "#testing/process-cli/package-process.js";
 import type { DeployProjectDeps } from "#setup/boxes/deploy-project.js";
 import type { LinkProjectDeps } from "#setup/boxes/link-project.js";
 import type { ResolveProvisioningDeps } from "#setup/boxes/resolve-provisioning.js";
@@ -103,8 +103,12 @@ describe("runDeployFlow", () => {
           detectDeployment,
           inspectApplication: vi.fn(async () => ({
             compiledState: {
-              manifest: {
-                config: { model: { routing: { kind: "external", provider: "codex" } } },
+              graph: {
+                root: {
+                  agent: {
+                    config: { modelRouting: { kind: "external", provider: "codex" } },
+                  },
+                },
               },
             },
           })) as never,
@@ -135,7 +139,7 @@ describe("runDeployFlow", () => {
     expect(login).toHaveBeenCalledOnce();
     expect(fake.selectMessages).toEqual([]);
     expect(deployDeps.runVercel).toHaveBeenCalledWith(
-      ["deploy", "--prod", "--yes"],
+      expect.arrayContaining(["deploy", "--prod", "--yes"]),
       expect.objectContaining({ cwd: APP_ROOT }),
     );
   });
@@ -206,7 +210,7 @@ describe("runDeployFlow", () => {
       { signal: undefined, traceSampling: false },
     );
     expect(deployDeps.runVercel).toHaveBeenCalledWith(
-      ["deploy", "--prod", "--yes"],
+      expect.arrayContaining(["deploy", "--prod", "--yes"]),
       expect.objectContaining({ cwd: APP_ROOT }),
     );
   });
@@ -255,7 +259,7 @@ describe("runDeployFlow", () => {
     expect(result).toEqual({ kind: "deployed", productionUrl: "https://my-agent.vercel.app" });
     expect(login).not.toHaveBeenCalled();
     expect(deployDeps.runVercel).toHaveBeenCalledWith(
-      ["deploy", "--prod", "--yes", "--non-interactive"],
+      expect.arrayContaining(["deploy", "--prod", "--yes", "--non-interactive"]),
       expect.objectContaining({ cwd: APP_ROOT, nonInteractive: true }),
     );
   });

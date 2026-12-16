@@ -8,7 +8,6 @@ const DiscordApplicationSchema = z.object({
   verify_key: z.string(),
 });
 
-/** Non-secret Discord application metadata resolved from a bot token. */
 interface DiscordApplication {
   id: string;
   name: string;
@@ -31,7 +30,6 @@ async function discordRequest(
   });
 }
 
-/** Validates a bot token and returns its Discord application. */
 export async function resolveDiscordApplication(
   botToken: string,
   fetchImpl: typeof fetch = fetch,
@@ -48,7 +46,6 @@ export async function resolveDiscordApplication(
   return { id: parsed.data.id, name: parsed.data.name, publicKey: parsed.data.verify_key };
 }
 
-/** Registers the global command consumed by the default Discord channel. */
 export async function registerDiscordCommand(
   applicationId: string,
   botToken: string,
@@ -71,6 +68,12 @@ export async function registerDiscordCommand(
             type: 3,
             required: true,
           },
+          {
+            name: "file",
+            description: "A file for the agent to read",
+            type: 11,
+            required: false,
+          },
         ],
       }),
     },
@@ -81,7 +84,6 @@ export async function registerDiscordCommand(
   }
 }
 
-/** Points Discord HTTP Interactions at a persisted Connect connector. */
 export async function configureDiscordInteractionsEndpoint(
   botToken: string,
   connectorId: string,
@@ -101,4 +103,32 @@ export async function configureDiscordInteractionsEndpoint(
   if (!response.ok) {
     throw new Error(`Discord rejected the interactions endpoint (HTTP ${response.status}).`);
   }
+}
+
+const GATEWAY_MESSAGE_CONTENT = 1 << 18;
+const GATEWAY_MESSAGE_CONTENT_LIMITED = 1 << 19;
+const EDITABLE_INTENT_FLAGS = (1 << 13) | (1 << 15) | GATEWAY_MESSAGE_CONTENT_LIMITED;
+
+const DiscordApplicationFlagsSchema = z.object({ flags: z.number().optional() });
+
+export async function enableDiscordMessageContentIntent(
+  botToken: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  const current = await discordRequest(botToken, "/applications/@me", { method: "GET" }, fetchImpl);
+  if (!current.ok) return false;
+  const flags = DiscordApplicationFlagsSchema.safeParse(await current.json()).data?.flags ?? 0;
+  if ((flags & (GATEWAY_MESSAGE_CONTENT | GATEWAY_MESSAGE_CONTENT_LIMITED)) !== 0) return true;
+  const response = await discordRequest(
+    botToken,
+    "/applications/@me",
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        flags: (flags & EDITABLE_INTENT_FLAGS) | GATEWAY_MESSAGE_CONTENT_LIMITED,
+      }),
+    },
+    fetchImpl,
+  );
+  return response.ok;
 }

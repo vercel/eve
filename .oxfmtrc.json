@@ -1,8 +1,17 @@
 {
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "overrides": [
+    {
+      "files": ["docs/patterns/ambient-listening.mdx"],
+      "options": { "printWidth": 80 }
+    }
+  ],
   "ignorePatterns": [
     "packages/eve/CHANGELOG.md",
+    "packages/eve/src/testing/channel-conformance/MATRIX.md",
     "apps/docs/registry.json",
-    "packages/eve/src/setup/scaffold/create/web-template.ts"
+    "apps/frameworks/tanstack/src/routeTree.gen.ts",
+    "packages/eve/src/setup/scaffold/create/web-template.ts",
+    "packages/eve/src/**/__golden__/**"
   ]
 }

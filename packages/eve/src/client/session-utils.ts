@@ -1,127 +1,205 @@
+import type { SessionEvent } from "#protocol/session-event.js";
+import { deliveryStatus, type RequestStatus } from "#protocol/session-projection/request-status.js";
 import type {
-  AuthorizationRequiredStreamEvent,
-  MessageCompletedStreamEvent,
-  MessageStreamEvent,
-  TurnFailureStreamEvent,
-  UnstampedMessageStreamEvent,
-} from "#protocol/message.js";
-import { isCurrentTurnBoundaryEvent, isTurnFailureEvent } from "#protocol/message.js";
-import type { InputRequest } from "#shared/input.js";
+  DeliveryOutcome,
+  DeliverySettledData,
+} from "#protocol/session-events/families/delivery.js";
+import type { TurnOutcome } from "#protocol/session-events/families/turn.js";
+import type { ErrorInfo } from "#protocol/session-events/envelope.js";
+import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
+import { openInteractions } from "#protocol/session-projection/selectors.js";
+import { interaction, type Interaction } from "#protocol/session-projection/ui-selectors.js";
 
-/** A connection authorization challenge that remains unresolved at a turn boundary. */
-interface PendingAuthorization {
-  readonly authorization?: AuthorizationRequiredStreamEvent["data"]["authorization"];
-  readonly description: string;
-  readonly name: string;
-  readonly webhookUrl?: string;
-}
-
-/** Canonical projection of the lifecycle state represented by one turn's events. */
 interface TurnEventSummary {
-  readonly boundary: UnstampedMessageStreamEvent | undefined;
-  readonly failure: TurnFailureStreamEvent | undefined;
-  readonly inputRequests: readonly InputRequest[];
+  readonly boundary: SessionEvent | undefined;
+  readonly failure: ErrorInfo | undefined;
+  readonly interactions: readonly Interaction[];
   readonly message: string | undefined;
-  readonly pendingAuthorizations: readonly PendingAuthorization[];
-  readonly status: "completed" | "failed" | "waiting";
+  readonly result: unknown;
+  readonly status: RequestStatus | "working";
+  readonly outcome: DeliveryOutcome | undefined;
+  readonly sessionEnded: boolean;
 }
 
-/** Reduces one turn's protocol events into their client-facing lifecycle state. */
 export function summarizeTurnEvents(
-  events: readonly UnstampedMessageStreamEvent[],
+  events: readonly SessionEvent[],
+  deliveryId?: string,
 ): TurnEventSummary {
-  let boundary: UnstampedMessageStreamEvent | undefined;
-  let failure: TurnFailureStreamEvent | undefined;
-  let message: string | undefined;
-  const inputRequests: InputRequest[] = [];
-  const pendingInputRequests = new Set<string>();
-  const pendingAuthorizations = new Map<string, PendingAuthorization>();
+  const summary = turnSummary(deliveryId);
+  for (const event of events) summary.observe(event);
+  return summary.result();
+}
 
-  for (const event of events) {
-    updatePendingInputRequests(pendingInputRequests, event);
-    if (isTurnSegmentBoundary(event, pendingInputRequests)) boundary = event;
-    if (isTurnFailureEvent(event)) failure = event;
-    if (isFinalMessageCompleted(event)) message = event.data.message ?? undefined;
-    // Text completed before the turn parked was interim; the reply comes after it resumes.
-    if (event.type === "turn.waiting") message = undefined;
-    if (event.type === "input.requested") inputRequests.push(...event.data.requests);
-    if (event.type === "authorization.required") {
-      pendingAuthorizations.set(event.data.name, event.data);
+export function turnSummary(deliveryId?: string): {
+  observe(event: SessionEvent): void;
+  result(): TurnEventSummary;
+} {
+  const segment = new ResponseSegment({ deliveryId });
+  let settlement: DeliverySettledData | undefined;
+  let consumedBy: string | undefined;
+  let sessionEnded = false;
+  const outcomes = new Map<string, TurnOutcome>();
+  const turnReplies = new Map<string, string | undefined>();
+  const turnResults = new Map<string, unknown>();
+  const turnFailures = new Map<string, ErrorInfo>();
+  let sessionFailure: ErrorInfo | undefined;
+  const parts = new Map<string, { readonly kind: string; readonly value: unknown }>();
+  let boundary: SessionEvent | undefined;
+  let failure: ErrorInfo | undefined;
+  let message: string | undefined;
+  let result: unknown;
+
+  function observe(event: SessionEvent): void {
+    if (event.type === "session.ended") sessionEnded = true;
+    if (event.type === "delivery.consumed" && event.data.deliveryId === deliveryId)
+      consumedBy = event.data.turnId;
+    if (event.type === "delivery.settled" && event.data.deliveryId === deliveryId)
+      settlement = event.data;
+    if (event.type === "turn.settled") outcomes.set(event.data.turnId, event.data.outcome);
+    if (segment.observe(event)) boundary = segment.boundary;
+    const failed = failureOf(event);
+    failure = failed ?? failure;
+    if (failed !== undefined) {
+      if (event.type === "turn.settled") turnFailures.set(event.data.turnId, failed);
+      if (event.type === "session.ended") sessionFailure = failed;
     }
-    if (event.type === "authorization.completed") {
-      pendingAuthorizations.delete(event.data.name);
+    if (event.type === "content.completed") {
+      parts.set(event.data.partId, { kind: event.data.kind, value: event.data.value });
+      if (event.data.kind === "result") {
+        result = event.data.value;
+        if (event.scope?.turnId !== undefined) turnResults.set(event.scope.turnId, result);
+      }
+    }
+    if (event.type === "turn.settled") {
+      const text = (event.data.reply ?? []).flatMap((partId) => {
+        const part = parts.get(partId);
+        return part?.kind === "text" && typeof part.value === "string" ? [part.value] : [];
+      });
+      message = text.length === 0 ? undefined : text.join("\n");
+      turnReplies.set(event.data.turnId, message);
+      for (const partId of event.data.reply ?? []) {
+        const part = parts.get(partId);
+        if (part?.kind === "result") turnResults.set(event.data.turnId, part.value);
+      }
     }
   }
 
-  return {
-    boundary,
-    failure,
-    inputRequests,
-    message,
-    pendingAuthorizations: [...pendingAuthorizations.values()],
-    status: summarizeBoundaryStatus(boundary),
-  };
+  function summarize(): TurnEventSummary {
+    const turnId = settlement?.turnId ?? consumedBy;
+    const status =
+      deliveryId === undefined
+        ? summarizeBoundaryStatus(boundary, failure)
+        : deliveryStatus(
+            settlement?.outcome,
+            outcomes.get(turnId ?? ""),
+            sessionFailure === undefined ? undefined : "failed",
+          );
+    if (deliveryId !== undefined) {
+      const conversational =
+        settlement?.outcome === "handled" || settlement?.outcome === "awaiting-input";
+      message = conversational && turnId !== undefined ? turnReplies.get(turnId) : undefined;
+      result = conversational && turnId !== undefined ? turnResults.get(turnId) : undefined;
+      failure =
+        status === "failed" ? (turnFailures.get(turnId ?? "") ?? sessionFailure) : undefined;
+      if (status === "failed" && failure === undefined) {
+        failure = {
+          code: settlement?.outcome === "refused" ? "DELIVERY_REFUSED" : "DELIVERY_FAILED",
+          message:
+            settlement?.reason ??
+            (settlement?.outcome === "refused"
+              ? "The delivery was refused."
+              : "The delivery failed."),
+        };
+      }
+    }
+    return {
+      boundary,
+      failure,
+      interactions: segment.interactions,
+      message,
+      result,
+      sessionEnded,
+      status,
+      outcome: settlement?.outcome,
+    };
+  }
+  return { observe, result: summarize };
 }
 
 function summarizeBoundaryStatus(
-  boundary: UnstampedMessageStreamEvent | undefined,
+  boundary: SessionEvent | undefined,
+  failure: ErrorInfo | undefined,
 ): TurnEventSummary["status"] {
-  if (boundary?.type === "session.waiting" || boundary?.type === "turn.waiting") return "waiting";
-  if (boundary?.type === "session.failed") return "failed";
-  return "completed";
+  if (failure !== undefined) return "failed";
+  if (boundary?.type === "turn.settled") return boundary.data.outcome;
+  if (boundary?.type === "session.ended") return boundary.data.outcome;
+  return boundary?.type === "turn.paused" ? "awaiting-input" : "working";
 }
 
-/** Collects one segment of an event stream through its current-turn boundary. */
+export function failureOf(event: SessionEvent): ErrorInfo | undefined {
+  if (event.type === "turn.settled" && event.data.outcome === "failed") {
+    return event.data.error ?? { code: "TURN_FAILED", message: "The turn failed." };
+  }
+  if (event.type === "session.ended" && event.data.outcome === "failed") {
+    return event.data.error ?? { code: "SESSION_FAILED", message: "The session failed." };
+  }
+  return undefined;
+}
+
 export async function collectTurnEvents(
-  stream: AsyncIterable<UnstampedMessageStreamEvent>,
-): Promise<readonly UnstampedMessageStreamEvent[]> {
-  const events: UnstampedMessageStreamEvent[] = [];
-  const pendingInputRequests = new Set<string>();
+  stream: AsyncIterable<SessionEvent>,
+  deliveryId?: string,
+): Promise<readonly SessionEvent[]> {
+  const events: SessionEvent[] = [];
+  const segment = new ResponseSegment({ deliveryId });
   for await (const event of stream) {
     events.push(event);
-    updatePendingInputRequests(pendingInputRequests, event);
-    if (isTurnSegmentBoundary(event, pendingInputRequests)) break;
+    if (segment.observe(event)) break;
   }
   return events;
 }
 
 /**
- * Returns true when one segment of a turn's events ends at `event`: at a
- * current-turn boundary, or at `turn.waiting` while an input request read in
- * the segment is unanswered. The turn stays open there until a person answers;
- * without a pending request, `turn.waiting` is informational and reading goes
- * on to the turn's real end.
+ * True when a read that follows no delivery ends at `event`: the turn settled, the session
+ * ended, or the turn paused on a person, who must act before it goes on.
  */
-export function isTurnSegmentBoundary(
-  event: UnstampedMessageStreamEvent,
-  pendingInputRequests: ReadonlySet<string>,
-): boolean {
-  if (event.type === "turn.waiting") return pendingInputRequests.size > 0;
-  return isCurrentTurnBoundaryEvent(event);
+export function endsTurn(event: SessionEvent): boolean {
+  if (event.type === "turn.settled" || event.type === "session.ended") return true;
+  return (
+    event.type === "turn.paused" && event.data.awaiting.some((entry) => "interactionId" in entry)
+  );
 }
 
-/** Tracks the input requests read in a segment that no `input.resolved` has answered yet. */
-export function updatePendingInputRequests(
-  pending: Set<string>,
-  event: UnstampedMessageStreamEvent,
-): void {
-  if (event.type === "input.requested") {
-    for (const request of event.data.requests) pending.add(request.requestId);
-  } else if (event.type === "input.resolved") {
-    for (const resolution of event.data.resolutions) pending.delete(resolution.requestId);
+export class ResponseSegment {
+  readonly #view = emptySessionView();
+  readonly #deliveryId: string | undefined;
+  #boundary: SessionEvent | undefined;
+
+  constructor(options: { readonly deliveryId?: string } = {}) {
+    this.#deliveryId = options.deliveryId;
   }
-}
 
-function isFinalMessageCompleted(
-  event: UnstampedMessageStreamEvent,
-): event is MessageCompletedStreamEvent {
-  return event.type === "message.completed" && event.data.finishReason !== "tool-calls";
-}
+  get interactions(): readonly Interaction[] {
+    return openInteractions(this.#view).flatMap(
+      (row) => interaction(this.#view, row.interactionId) ?? [],
+    );
+  }
 
-export function updatePendingAuthorizations(pending: Set<string>, event: MessageStreamEvent): void {
-  if (event.type === "authorization.required" && event.data.webhookUrl !== undefined) {
-    pending.add(event.data.name);
-  } else if (event.type === "authorization.completed") {
-    pending.delete(event.data.name);
+  get boundary(): SessionEvent | undefined {
+    return this.#boundary;
+  }
+
+  observe(event: SessionEvent): boolean {
+    foldReceivedEvent(this.#view, event);
+    const ends =
+      this.#deliveryId === undefined
+        ? endsTurn(event)
+        : event.type === "session.ended" ||
+          (event.type === "delivery.settled" && event.data.deliveryId === this.#deliveryId);
+    if (ends) this.#boundary = event;
+    const meta = "meta" in event ? event.meta : undefined;
+    const endOfLine =
+      meta !== null && typeof meta === "object" && "endOfLine" in meta ? meta.endOfLine : undefined;
+    return this.#boundary !== undefined && endOfLine !== false;
   }
 }

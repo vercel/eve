@@ -1,30 +1,15 @@
 import type { SessionAuthContext } from "#channel/types.js";
 import { AuthKey } from "#context/keys.js";
 import type { TurnStepPayload } from "#execution/session/turn-step-types.js";
+import {
+  ANONYMOUS_PRINCIPAL,
+  continueTurnAuth,
+  principalOf,
+  steeredByAfter,
+} from "#kernel/principal.js";
 
-/** Every anonymous caller shares this one principal. */
-export const ANONYMOUS_PRINCIPAL = "anonymous";
+export { ANONYMOUS_PRINCIPAL, continueTurnAuth, principalOf, steeredByAfter };
 
-/**
- * Stable key for the principal a session identity acts as: only a turn's own
- * principal steers it, and one principal's queued messages share a turn.
- */
-export function principalOf(auth: SessionAuthContext | null | undefined): string {
-  if (auth === null || auth === undefined || auth.principalType === "anonymous") {
-    return ANONYMOUS_PRINCIPAL;
-  }
-  return JSON.stringify([
-    auth.authenticator,
-    auth.issuer ?? null,
-    auth.principalType,
-    auth.principalId,
-  ]);
-}
-
-/**
- * The principal of the delivery that starts or continues a turn. A delivery
- * without auth keeps the session's current identity, as the turn step does.
- */
 export function resolveTurnPrincipal(
   payload: TurnStepPayload | undefined,
   serializedContext: Record<string, unknown>,

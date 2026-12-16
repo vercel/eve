@@ -1,109 +1,67 @@
+import type { SessionEvent } from "#protocol/session-event.js";
+import { contentPhase } from "#protocol/session-events/catalog.js";
 import type { ContextAccessor } from "#context/key.js";
 import type { StepInput } from "#harness/types.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
-import { createLogger } from "#internal/logging.js";
-import type { UnstampedMessageStreamEvent } from "#protocol/message.js";
-import type { SessionHandle } from "#channel/session.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
+import { attachInputText, readInputText } from "#shared/input-text.js";
+import { createLogger, logError } from "#context/logging.js";
+import type { FactPosition, Scope } from "#protocol/session-events/envelope.js";
+import type { ChannelContext } from "#shared/channel-context.js";
+import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { DeliverPayload } from "#channel/types.js";
+import type { ChannelDelivery } from "#shared/channel-delivery.js";
+import type { UploadPolicy } from "#channel/upload-policy.js";
+import { createBackgroundWork } from "#channel/background-work.js";
 import type {
   FetchFileContext,
   FetchFileResult,
   FetchFileFunction,
 } from "#shared/channel-definition.js";
 import type { ChannelAudienceProjector } from "#channel/audience.js";
+import type { ChannelSpaceProjector } from "#channel/space.js";
+import {
+  recordChannelDeliveryFailure,
+  withChannelDeliverySpan,
+} from "#instrumentation/tracing/eve/channel-delivery-span.js";
+import { snapshotValue } from "#shared/value-delta.js";
 
 const log = createLogger("channel.adapter");
 
-// ---------------------------------------------------------------------------
-// Adapter context
-// ---------------------------------------------------------------------------
-
-/**
- * Context available to every adapter handler (`deliver` and event handlers).
- *
- * `state` is a mutable reference to the adapter's durable state. The runtime
- * auto-snapshots it at step boundaries — no manual `serialize()` needed.
- *
- * `ctx` provides read/write access to durable context keys (the same
- * {@link ContextAccessor} that tools and providers use).
- *
- * `session` is a live handle to the current session — id, auth,
- * optional channel continuation address, including an imperative `alias()`
- * for channels that need to add an alias for the session mid-turn (e.g. Slack's
- * auto-anchor on first post).
- */
-export interface ChannelAdapterContext<TState = Record<string, unknown>> {
-  /**
-   * Mutable adapter state. Auto-serialized at step boundaries via
-   * JSON snapshot. The adapter reads and writes this directly.
-   */
+export interface ChannelAdapterContext<TState = Record<string, unknown>> extends ChannelContext {
   state: TState;
 
-  /**
-   * Read/write access to durable context keys. Seed keys here for tools
-   * to read during the turn.
-   */
   readonly ctx: ContextAccessor;
 
-  /**
-   * Live handle to the current session.
-   */
-  readonly session: SessionHandle;
-
-  /** @internal Independent source of a relayed child input batch. */
+  /** @internal */
   readonly inputSource?: string;
+
+  readonly position?: FactPosition;
+  readonly scope?: Scope;
+  readonly view?: SessionView;
+  /** @internal */
+  readonly waitUntil?: (task: Promise<unknown>) => void;
 }
 
-/**
- * Extracts the state type from a {@link ChannelAdapterContext} generic.
- * Used internally so adapter-level types can declare their state shape
- * once (via `TCtx`) and have helpers narrow consistently.
- */
 type StateOf<TCtx> = TCtx extends ChannelAdapterContext<infer S> ? S : Record<string, unknown>;
 
-// ---------------------------------------------------------------------------
-// Event handler types
-// ---------------------------------------------------------------------------
-
-/**
- * Extracts the `data` field type from a stream event by its `type` discriminant.
- * Events that carry no `data` field (e.g. `session.completed`) resolve to `undefined`.
- */
-type EventData<T extends UnstampedMessageStreamEvent["type"]> =
-  Extract<UnstampedMessageStreamEvent, { type: T }> extends { data: infer D } ? D : undefined;
-
-/**
- * A single outbound event handler. Receives the event's `data` (not the full
- * envelope) and the adapter context. Void return — side effects only.
- */
 type EventHandler<
-  T extends UnstampedMessageStreamEvent["type"],
+  T extends SessionEvent["type"],
   TCtx extends ChannelAdapterContext<any> = ChannelAdapterContext,
-> = (data: EventData<T>, ctx: TCtx) => void | Promise<void>;
+> = (event: Extract<SessionEvent, { type: T }>, ctx: TCtx) => void | Promise<void>;
 
-/**
- * Map of outbound event handlers keyed by event type. The adapter declares
- * handlers for the event types it cares about. For undeclared types, the
- * framework's default handlers run.
- */
 export type ChannelEventHandlers<TCtx extends ChannelAdapterContext<any> = ChannelAdapterContext> =
   {
-    [K in UnstampedMessageStreamEvent["type"]]?: EventHandler<K, TCtx>;
+    [K in SessionEvent["type"]]?: EventHandler<K, TCtx>;
+  } & {
+    committed?: (line: CommittedLine, ctx: TCtx) => void | Promise<void>;
   };
 
-// ---------------------------------------------------------------------------
-// File fetch
-// ---------------------------------------------------------------------------
+/** A line the session committed: the facts its channel heard, in order, and its position. */
+export interface CommittedLine {
+  readonly facts: readonly SessionEvent[];
+  readonly position: number;
+}
 
-/**
- * Enriched return shape from a channel's {@link ChannelAdapter.fetchFile}
- * function. Return a bare {@link Buffer} when only bytes are known, or
- * this record when the fetch discovers a more accurate `mediaType` or
- * `filename` (e.g. from an HTTP `Content-Type` header).
- *
- * When fields are provided, staging prefers them over the values the
- * channel populated at ingestion time.
- */
 export type { FetchFileContext, FetchFileResult };
 
 export type ChannelInstrumentationMetadata = Readonly<Record<string, unknown>>;
@@ -112,105 +70,49 @@ export type ChannelInstrumentationMetadataProjector = (
   state: Record<string, unknown> | undefined,
 ) => ChannelInstrumentationMetadata;
 
-// ---------------------------------------------------------------------------
-// Channel adapter
-// ---------------------------------------------------------------------------
-
-/**
- * Plain-object channel adapter with durable state, an optional inbound
- * delivery hook, event handlers, and optional attachment resolution.
- */
 export type ChannelAdapter<TCtx extends ChannelAdapterContext<any> = ChannelAdapterContext> = {
-  /**
-   * Stable durable identifier for serialization across step boundaries.
-   * Must be unique across all adapters visible to one runtime bundle.
-   *
-   * Defaults to {@link HTTP_ADAPTER_KIND} (`"http"`) for the canonical
-   * session channel and every behaviorless authored channel, or is derived
-   * from the route file path as `channel:<name>` once
-   * `runtime/resolve-channel.ts` rewrites authored adapters that carry
-   * behavior.
-   */
   readonly kind: string;
 
-  /**
-   * Initial state shape. Auto-serialized at step boundaries via JSON
-   * snapshot. On rehydration, the runtime restores the serialized state
-   * and re-attaches the adapter's behavior functions from the registry.
-   */
   readonly state?: Record<string, unknown>;
 
-  /**
-   * Inbound hook: fires once per delivery before the harness starts.
-   *
-   * Return a {@link StepInput} to override the input the harness sees, or
-   * return void to use the default payload projection.
-   */
   deliver?(payload: DeliverPayload, ctx: TCtx): StepInput | void | Promise<StepInput | void>;
 
-  /**
-   * Optional factory that builds the adapter context for this adapter.
-   *
-   * @internal
-   */
+  /** @internal */
   createAdapterContext?(base: ChannelAdapterContext<StateOf<TCtx>>): TCtx;
 
-  /**
-   * Fetches bytes for a URL encountered in `FilePart.data`.
-   *
-   * Called by the staging pipeline when it encounters a `URL` object
-   * on a `FilePart`. Return `null` to let the URL pass through to the
-   * model provider (e.g. public images). Return bytes or
-   * {@link FetchFileResult} to stage the file to the sandbox.
-   *
-   * Credentials should be captured in the closure at channel
-   * construction time.
-   */
   readonly fetchFile?: FetchFileFunction;
 
-  /**
-   * Framework-owned observability projection for the active channel.
-   *
-   * Channel implementations decide which state fields are safe and
-   * meaningful to expose to instrumentation callbacks. The harness reads
-   * the resulting projection through a seed context key rather than
-   * inspecting adapter state directly.
-   */
+  readonly uploadPolicy?: UploadPolicy;
+
   readonly instrumentation?: {
     readonly metadata?: ChannelInstrumentationMetadataProjector;
     readonly audience?: ChannelAudienceProjector;
+    readonly space?: ChannelSpaceProjector;
   };
 } & ChannelEventHandlers<TCtx>;
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Produces the default {@link StepInput} when no custom adapter `deliver`
- * hook is defined.
- *
- * Passes through both `message` and `inputResponses` from the delivery
- * payload so tool-approval responses (and other HITL replies) reach the
- * harness even when the channel has no bespoke deliver logic.
- */
-export function defaultDeliverResult(payload: DeliverPayload): StepInput | undefined {
+export function defaultDeliverResult(
+  payload: Pick<ChannelDelivery, "message" | "answers" | "context" | "outputSchema">,
+): StepInput | undefined {
   if (payload.message !== undefined) {
     return attachClientContext(
-      {
-        inputResponses: payload.inputResponses,
-        message: payload.message,
-        context: payload.context,
-        outputSchema: payload.outputSchema,
-      },
+      attachInputText(
+        {
+          answers: payload.answers,
+          message: payload.message,
+          context: payload.context,
+          outputSchema: payload.outputSchema,
+        },
+        readInputText(payload),
+      ),
       readClientContext(payload),
     );
   }
 
-  if (payload.inputResponses !== undefined && payload.inputResponses.length > 0) {
+  if (payload.answers !== undefined && payload.answers.length > 0) {
     return attachClientContext(
       {
-        inputResponses: payload.inputResponses,
+        answers: payload.answers,
         context: payload.context,
         outputSchema: payload.outputSchema,
       },
@@ -235,55 +137,124 @@ export function defaultDeliverResult(payload: DeliverPayload): StepInput | undef
   return undefined;
 }
 
-/**
- * Returns the durable kind for an adapter.
- */
 export function getAdapterKind(adapter: ChannelAdapter): string {
   return adapter.kind;
 }
 
-/**
- * Calls an adapter's event handler for a given event. Adapters perform side
- * effects rather than transforming events.
- *
- * Throwing handlers are logged and swallowed so a downstream delivery
- * failure does not corrupt the event stream write path.
- */
-export async function callAdapterEventHandler(
-  adapter: ChannelAdapter,
-  event: UnstampedMessageStreamEvent,
-  ctx: ChannelAdapterContext,
-): Promise<UnstampedMessageStreamEvent> {
-  const eventForHandler = withWaitingContinuationToken(event, ctx);
-  const handler = adapter[event.type] as
-    | ((data: unknown, ctx: ChannelAdapterContext) => void | Promise<void>)
-    | undefined;
-
-  if (handler !== undefined) {
-    try {
-      await handler("data" in eventForHandler ? eventForHandler.data : undefined, ctx);
-    } catch (error) {
-      log.error("adapter event handler threw — event swallowed", {
-        adapterKind: getAdapterKind(adapter),
-        eventType: event.type,
-        error,
-      });
-    }
-  }
-
-  return withWaitingContinuationToken(eventForHandler, ctx);
+export function seedChannelState(
+  seed: Record<string, unknown> | undefined,
+  state: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  return { ...structuredClone(seed), ...snapshotValue(state) };
 }
 
-function withWaitingContinuationToken(
-  event: UnstampedMessageStreamEvent,
+export async function callAdapterEventHandler(
+  adapter: ChannelAdapter,
+  event: SessionEvent | CommittedLine,
   ctx: ChannelAdapterContext,
-): UnstampedMessageStreamEvent {
-  if (event.type !== "session.waiting") return event;
-  return {
-    ...event,
-    data: {
-      ...event.data,
-      continuationToken: ctx.session.continuation?.token ?? ctx.session.id,
+): Promise<void> {
+  const type = "facts" in event ? "committed" : event.type;
+  const handler = adapter[type] as
+    | ((event: SessionEvent | CommittedLine, ctx: ChannelAdapterContext) => void | Promise<void>)
+    | undefined;
+  if (handler === undefined) return;
+  const adapterKind = getAdapterKind(adapter);
+  const delivery = {
+    adapterKind,
+    eventType: type,
+    reachesPerson: reachesPerson(event),
+    turnId: ctx.scope?.turnId,
+  };
+  await withChannelDeliverySpan(delivery, async () => {
+    try {
+      await handler(event, ctx);
+    } catch (error) {
+      const errorId = logError(log, "adapter event handler threw — event swallowed", error, {
+        adapterKind,
+        eventType: type,
+      });
+      recordChannelDeliveryFailure("channel_handler_failed", errorId);
+    }
+  });
+}
+
+function reachesPerson(event: SessionEvent | CommittedLine): boolean {
+  if ("facts" in event) return false;
+  if (event.type === "interaction.opened") return true;
+  return (
+    event.type === "content.completed" &&
+    event.data.kind === "text" &&
+    contentPhase(event.data.phase) === "reply"
+  );
+}
+
+export interface AdapterEventDispatchItem {
+  readonly event: SessionEvent;
+  readonly position: FactPosition;
+  readonly progress: boolean;
+  readonly view: SessionView;
+}
+
+export interface AdapterEventDispatcher {
+  deliver(items: readonly AdapterEventDispatchItem[]): Promise<void>;
+  settle(): Promise<boolean>;
+  close(): void;
+}
+
+export function createAdapterEventDispatcher(input: {
+  readonly adapter: ChannelAdapter;
+  readonly beforeEvent?: (event: SessionEvent) => Promise<boolean> | boolean;
+  readonly invoke: (
+    event: SessionEvent | CommittedLine,
+    meta: {
+      readonly position: FactPosition;
+      readonly scope: Scope | undefined;
+      readonly view: SessionView;
+      readonly waitUntil: (task: Promise<unknown>) => void;
     },
+  ) => Promise<void>;
+  readonly onAfterDeliver?: () => void;
+}): AdapterEventDispatcher {
+  const bg = createBackgroundWork({ adapterKind: input.adapter.kind });
+  return {
+    async deliver(items) {
+      if (items.length === 0) return;
+      let line: { facts: SessionEvent[]; position: FactPosition; view: SessionView } | undefined;
+      const flushLine = async () => {
+        if (line === undefined) return;
+        const { facts, position, view } = line;
+        line = undefined;
+        await input.invoke(
+          { facts, position: position.line },
+          {
+            position: { index: 0, line: position.line },
+            scope: undefined,
+            view,
+            waitUntil: bg.waitUntilFor("committed"),
+          },
+        );
+      };
+      for (const { event, position, progress, view } of items) {
+        if (line !== undefined && line.position.line !== position.line) await flushLine();
+        if (input.beforeEvent !== undefined && (await input.beforeEvent(event))) continue;
+        if (!progress) {
+          if (line === undefined) line = { facts: [event], position, view };
+          else {
+            line.facts.push(event);
+            line.view = view;
+          }
+        }
+        await input.invoke(event, {
+          position,
+          scope: "scope" in event ? event.scope : undefined,
+          view,
+          waitUntil: bg.waitUntilFor(event.type),
+        });
+      }
+      await flushLine();
+      input.onAfterDeliver?.();
+    },
+    settle: () => bg.settle(),
+    close: bg.close,
   };
 }

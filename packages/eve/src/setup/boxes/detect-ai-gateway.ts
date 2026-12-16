@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { AI_GATEWAY_API_KEY_ENV_FILE, AI_GATEWAY_API_KEY_ENV_VAR } from "../ai-gateway-api-key.js";
+import { readEnvValue } from "../append-env.js";
 import {
   requireProjectPath,
   type AiGatewayEnvFile,
@@ -15,17 +16,6 @@ const ENV_FILE_CANDIDATES = [
   ".env",
 ] as const satisfies readonly AiGatewayEnvFile[];
 
-function readEnvValue(line: string, key: string): string | undefined {
-  const trimmed = line.trim();
-  if (trimmed.length === 0 || trimmed.startsWith("#")) return undefined;
-  if (!trimmed.startsWith(`${key}=`)) return undefined;
-  const raw = trimmed.slice(key.length + 1);
-  if (raw.length === 0) return undefined;
-  const unquoted =
-    raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
-  return unquoted.length === 0 ? undefined : unquoted;
-}
-
 async function hasApiKeyInFile(filePath: string, key: string): Promise<boolean> {
   let contents: string;
   try {
@@ -33,18 +23,10 @@ async function hasApiKeyInFile(filePath: string, key: string): Promise<boolean> 
   } catch {
     return false;
   }
-  for (const line of contents.split("\n")) {
-    if (readEnvValue(line, key) !== undefined) return true;
-  }
-  return false;
+  const value = readEnvValue(contents, key);
+  return value !== undefined && value.length > 0;
 }
 
-/**
- * Returns the first env file (`.env.local`, then `.env`) defining a non-empty
- * value for `key`, or `undefined` when neither does. Exported for flows that
- * verify credentials landed after a `vercel env pull` (the `eve link` flow
- * checks both `VERCEL_OIDC_TOKEN` and `AI_GATEWAY_API_KEY`).
- */
 export async function findEnvFileWithKey(
   projectRoot: string,
   key: string,
@@ -67,12 +49,6 @@ export async function detectAiGatewayResolution(
   return { kind: "unresolved" };
 }
 
-/**
- * THE AI GATEWAY DETECTION BOX: reads the scaffolded project's `.env.local` and
- * `.env` for an existing `AI_GATEWAY_API_KEY` so the credential step can skip
- * work already done. Pure detection: it prompts for nothing, so the single
- * gather produces an empty input in every mode.
- */
 export function detectAiGateway(): SetupBox<SetupState, null, ResolvedAiGatewayCredentials> {
   return {
     id: "detect-ai-gateway",

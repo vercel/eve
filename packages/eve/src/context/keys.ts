@@ -1,92 +1,92 @@
-/**
- * Leaf context keys — no codec, no runtime imports. Safe to import from any
- * tier. Codec-carrying keys (`ChannelKey`, `BundleKey`) live in
- * `#runtime/sessions/runtime-context-keys.ts`.
- */
-
-import type { LanguageModel, ModelMessage, SystemModelMessage } from "ai";
+import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
+import type { TaskOutputObserver } from "#execution/core/background-tasks.js";
 
 import type {
-  ChannelDeliveryMetadata,
   ChannelInstrumentationProjection,
+  CrossChannelToFn,
+} from "#shared/channel-context.js";
+import type {
+  ChannelDeliveryMetadata,
   SessionAuthContext,
   SessionCallback,
   SessionCapabilities,
   SessionParent,
-  SessionTraceContext,
+  SessionTraceSeed,
+  SessionTraceRoot,
   SessionTurn,
-} from "#channel/types.js";
+} from "#shared/session-types.js";
 import { ContextKey } from "#context/key.js";
+import type { StubScope } from "#shared/tool-stubs.js";
 import {
   SESSION_INBOX_CONTEXT_KEY,
   type SessionInboxAddress,
-} from "#execution/session-inbox/address.js";
-import { SESSION_CALLBACK_CONTEXT_KEY_NAME } from "#context/key-names.js";
-import type { LegacyRemoteAgentCaller } from "#execution/legacy-remote-agent/protocol.js";
-import type { InstrumentationChannelDeliveryRef } from "#instrumentation/lifecycle.js";
-import type { UserModelMessage } from "#harness/messages.js";
+} from "#shared/session-inbox-address.js";
+import {
+  EARLIER_REMOTE_CALLER_CONTEXT_KEY_NAME,
+  SESSION_CALLBACK_CONTEXT_KEY_NAME,
+  STUB_CONTEXT_KEY,
+} from "#context/key-names.js";
 import type { HandleEventFn } from "#harness/types.js";
-import type { PersistedDynamicToolMetadata } from "#context/dynamic-tool-metadata.js";
-import type { DynamicSubagentAgentConfig } from "#runtime/subagents/dynamic-agent-config.js";
-import type { DynamicRemoteAgentConfig } from "#runtime/subagents/dynamic-remote-agent-config.js";
-import type { SandboxAccess } from "#sandbox/state.js";
-import type { HistoryViewProjector } from "#shared/history-view.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
-import type { MemoryScope, MemoryTurnContext } from "#public/memory/index.js";
+import type { UploadPolicy } from "#shared/upload-policy.js";
+import type { Scope } from "#protocol/session-events/envelope.js";
+import type { DataEmittedData } from "#protocol/session-events/families/data.js";
+import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
+import type { DynamicSubagentAgentConfig } from "#shared/dynamic-agent-config.js";
+import type { SandboxAccess, SandboxSessionEndReason } from "#shared/sandbox-session.js";
+import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
+import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 
-// Re-export so consumers don't need a direct channel/ import.
-export type { SessionAuthContext, SessionParent, SessionTurn } from "#channel/types.js";
-
-// ---------------------------------------------------------------------------
-// Session types (public API surface)
-// ---------------------------------------------------------------------------
+export type {
+  SessionAuthContext,
+  SessionParent,
+  SessionTraceRoot,
+  SessionTraceSeed,
+  SessionTurn,
+} from "#shared/session-types.js";
+export type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 
 /**
  * Auth metadata on the active session.
  *
  * `current` is the caller of the most recent request.
  * `initiator` is the caller who originally created the session.
+ * `steeredBy` holds the people whose messages joined the running turn.
  */
 export interface SessionAuth {
   readonly current: SessionAuthContext | null;
   readonly initiator: SessionAuthContext | null;
+  /**
+   * The people other than `current` whose messages joined the running turn since `current` last
+   * sent a message or approved a call. Set only while there is at least one; absent otherwise,
+   * including in a session with one person.
+   */
+  readonly steeredBy?: readonly SessionAuthContext[];
 }
 
-/**
- * Internal session metadata seeded into the context container under
- * {@link SessionKey}.
- *
- * This is not the shape authored code observes. Tools, hooks, and channel
- * events receive the `SessionContext.session` projection (via `ctx.session`),
- * whose session id is exposed as `id`, not `sessionId`.
- */
 export interface Session {
   readonly auth: SessionAuth;
   readonly parent?: SessionParent;
+  readonly predecessor?: SessionPredecessor;
   readonly sessionId: string;
   readonly turn: SessionTurn;
 }
 
-// ---------------------------------------------------------------------------
-// Seed keys — serializable values carried across workflow step boundaries.
-// ---------------------------------------------------------------------------
-
 export const AuthKey = new ContextKey<SessionAuthContext | null>("eve.auth");
+export const ToolStubsKey = new ContextKey<StubScope>(STUB_CONTEXT_KEY);
+
+export const TaskOutputObserverKey = new ContextKey<TaskOutputObserver>("eve.taskOutputObserver");
 export const InitiatorAuthKey = new ContextKey<SessionAuthContext | null>("eve.initiatorAuth");
+export const SteeredByKey = new ContextKey<readonly SessionAuthContext[]>("eve.steeredBy");
 export const SessionIdKey = new ContextKey<string>("eve.sessionId");
+export const LiveCacheScopeKey = new ContextKey<string>("eve.liveCacheScope");
 export const ConversationIdKey = new ContextKey<string>("eve.conversationId");
 export const SessionInboxKey = new ContextKey<SessionInboxAddress>(SESSION_INBOX_CONTEXT_KEY);
 export const ContinuationTokenKey = new ContextKey<string>("eve.continuationToken");
-/** Every channel continuation address requested for this session, in claim order. */
 export const ContinuationHookTokensKey = new ContextKey<readonly string[]>(
   "eve.continuationHookTokens",
 );
 export const ChannelRequestIdKey = new ContextKey<string>("eve.channelRequestId");
-/**
- * Dev-host-verified originating-client metadata, valid only for the current
- * host secret. It carries the inherited dev-TUI hint, not editing authority.
- */
 export interface LocalDevRequestProvenance {
   readonly address: string;
   readonly interactiveClient: boolean;
@@ -95,282 +95,84 @@ export interface LocalDevRequestProvenance {
 export const LocalDevRequestKey = new ContextKey<LocalDevRequestProvenance>(
   "eve.internal.localDevRequest",
 );
-/** Authored schedule whose dispatch created this session. */
+export const OccurrenceIdKey = new ContextKey<string>("eve.scheduleOccurrenceId");
 export const ScheduleIdKey = new ContextKey<string>("eve.scheduleId");
-/** Display title derived from the session's initial input. */
+export const ScheduleInstanceKey = new ContextKey<string>("eve.scheduleInstance");
 export const SessionTitleKey = new ContextKey<string>("eve.sessionTitle");
 export const ChannelDeliveryKey = new ContextKey<ChannelDeliveryMetadata>("eve.channelDelivery");
-/** Accepted messages whose response owns the current turn's durable stream events. */
 export const TurnDeliveryIdsKey = new ContextKey<readonly string[]>("eve.turnDeliveryIds");
-/** Last framework announcements recorded in the retained session history. */
 export interface HistoryState {
-  readonly availableSkills?: string;
-  /** Last announced value per keyed announcement (see `#harness/announcements.js`). */
   readonly announcements?: Readonly<Record<string, string>>;
+  readonly messages?: Readonly<Record<string, string>>;
 }
 export const HistoryStateKey = new ContextKey<HistoryState>("eve.historyState");
-export interface ActiveChannelDelivery {
-  readonly agentName?: string;
-  readonly channelType?: string;
-  readonly delivery: InstrumentationChannelDeliveryRef;
-  readonly policyAgentName?: string;
-  readonly rootSessionId: string;
-  readonly sequence: number;
-  readonly sessionId: string;
-  readonly turnId: string;
+export interface OfferedCatalogTools {
+  readonly connections: boolean;
+  readonly searchableSkills: boolean;
+  readonly skills: boolean;
+  readonly subscriptions: boolean;
+  readonly tools: boolean;
 }
-export const ActiveChannelDeliveriesKey = new ContextKey<readonly ActiveChannelDelivery[]>(
-  "eve.activeChannelDeliveries",
-);
 export const ChannelInstrumentationKey = new ContextKey<ChannelInstrumentationProjection>(
   "eve.channelInstrumentation",
 );
 export const ParentSessionKey = new ContextKey<SessionParent>("eve.parentSession");
-/** Separate from {@link ParentSessionKey} so it stays out of what extensions read. */
-export const ParentTraceContextKey = new ContextKey<SessionTraceContext>("eve.parentTraceContext");
+export const SessionPredecessorKey = new ContextKey<SessionPredecessor>("eve.sessionPredecessor");
+export const TraceRootKey = new ContextKey<SessionTraceRoot>("eve.traceRoot");
+export const ParentTraceContextKey = new ContextKey<SessionTraceSeed>("eve.parentTraceContext");
 
-export type SessionTraceSeed = SessionTraceContext;
 export const SessionTraceSeedKey = new ContextKey<SessionTraceSeed>("eve.sessionTraceSeed");
 export const OtelTraceEnabledKey = new ContextKey<boolean>("eve.otelTraceEnabled");
 
-/**
- * Session-level capability flags (see {@link SessionCapabilities}). Set
- * on root runs by channel routes and inherited pointwise by subagent
- * dispatch so HITL readiness flows through a conversation chain.
- */
 export const CapabilitiesKey = new ContextKey<SessionCapabilities>("eve.capabilities");
 
-/**
- * Optional framework-owned caller callback captured when the session is created.
- */
 export const SessionCallbackKey = new ContextKey<SessionCallback>(
   SESSION_CALLBACK_CONTEXT_KEY_NAME,
 );
 
-/** Present when a remote agent protocol 1 caller created the session. */
-export const LegacyRemoteAgentCallerKey = new ContextKey<LegacyRemoteAgentCaller>(
-  "eve.legacyRemoteAgentCaller",
+export const EarlierRemoteCallerKey = new ContextKey<number>(
+  EARLIER_REMOTE_CALLER_CONTEXT_KEY_NAME,
 );
-
-// ---------------------------------------------------------------------------
-// Derived keys — reconstructed by providers each step, never serialized.
-// ---------------------------------------------------------------------------
 
 export const SessionKey = new ContextKey<Session>("eve.session");
 export const SandboxKey = new ContextKey<SandboxAccess>("eve.sandbox");
+export const SandboxTerminalCleanupKey = new ContextKey<
+  (reason: SandboxSessionEndReason) => Promise<void>
+>("eve.internal.sandboxTerminalCleanup");
 export const HandleEventKey = new ContextKey<HandleEventFn>("eve.internal.handleEvent");
-
-// ---------------------------------------------------------------------------
-// Dynamic model keys
-// ---------------------------------------------------------------------------
-
-/** Static model configured for the effective turn agent, or `null` for a dynamic-only agent. */
-export const StaticModelReferenceKey = new ContextKey<RuntimeModelReference | null>(
-  "eve.staticModelReference",
-);
-
-/** Session-scoped dynamic model selection (from `session.started`). */
-export const SessionDynamicModelReferenceKey = new ContextKey<RuntimeModelReference | null>(
-  "eve.sessionDynamicModelReference",
-);
-
-/** Turn-scoped dynamic model selection (from `turn.started`). */
-export const TurnDynamicModelReferenceKey = new ContextKey<RuntimeModelReference | null>(
-  "eve.turnDynamicModelReference",
-);
-
-export interface CachedModelMetadata {
-  readonly contextWindowTokens: number;
-  readonly expiresAt: number;
-  readonly maxOutputTokens?: number;
-  readonly resolvedModelId: string;
-}
-
-/** Successful runtime catalog selections cached in durable workflow state. */
-export const RuntimeModelMetadataCacheKey = new ContextKey<
-  Readonly<Record<string, CachedModelMetadata>>
->("eve.runtimeModelMetadataCache");
+export const ToolChannelKey = new ContextKey<{
+  readonly channel: InstrumentationChannel;
+  readonly to: CrossChannelToFn;
+}>("eve.internal.toolChannel");
 
 export interface LiveDynamicModelSelection {
-  /** Live provider instance; absent for string selections, which resolve through the reference. */
-  readonly model?: LanguageModel;
+  readonly model?: RuntimeModel;
   readonly reference: RuntimeModelReference;
 }
-
-/** Virtual step-scoped dynamic model selection (from `step.started`); never serialized. */
-export const LiveStepDynamicModelSelectionKey = new ContextKey<LiveDynamicModelSelection | null>(
-  "eve.liveStepDynamicModelSelection",
-);
-
-// ---------------------------------------------------------------------------
-// Dynamic tool keys
-// ---------------------------------------------------------------------------
-
-/**
- * Session-scoped dynamic tool metadata (from `session.started`).
- * Persists for the session lifetime.
- */
-export const SessionDynamicToolMetadataKey = new ContextKey<
-  readonly PersistedDynamicToolMetadata[]
->("eve.sessionDynamicToolMetadata");
-
-/**
- * Runtime revision that last resolved session-scoped dynamic tools.
- * Used to refresh their durable metadata after a deploy or development rebuild.
- */
-export const SessionDynamicToolRuntimeRevisionKey = new ContextKey<string>(
-  "eve.sessionDynamicToolRuntimeRevision",
-);
-
-/**
- * Turn-scoped dynamic tool metadata (from `turn.started`).
- * Replaced each turn.
- */
-export const TurnDynamicToolMetadataKey = new ContextKey<readonly PersistedDynamicToolMetadata[]>(
-  "eve.turnDynamicToolMetadata",
-);
-
-export interface LockedMemorySlot {
-  readonly scope: MemoryScope;
-  readonly slot: string;
-  readonly turn: MemoryTurnContext;
-  readonly visibility: "scope" | "session";
-}
-
-export const TurnMemoryLocksKey = new ContextKey<Readonly<Record<string, LockedMemorySlot>>>(
-  "eve.memory.turnLocks",
-);
-
-export interface PreparedMemoryPreamble {
-  readonly projector?: HistoryViewProjector;
-  readonly history: readonly ModelMessage[];
-  readonly input: readonly ModelMessage[];
-  readonly state?: Readonly<Record<string, unknown>>;
-}
-
-export interface PendingMemoryCommit {
-  /** Records recalled by this operation, to append after the prepared history. */
-  readonly recalledMessages: readonly ModelMessage[];
-  readonly state: Readonly<Record<string, unknown>>;
-}
-
-export const PreparedMemoryPreambleKey = new ContextKey<PreparedMemoryPreamble>(
-  "eve.memory.preparedPreamble",
-);
-export const PendingMemoryCommitKey = new ContextKey<PendingMemoryCommit>(
-  "eve.memory.pendingCommit",
-);
-
-export interface PreparedMemoryCompaction {
-  readonly history: readonly ModelMessage[];
-  readonly state?: Readonly<Record<string, unknown>>;
-}
-
-export const PreparedMemoryCompactionKey = new ContextKey<PreparedMemoryCompaction>(
-  "eve.memory.preparedCompaction",
-);
-
-/** Step-scoped dynamic tool metadata, replaced before each model step. */
-export const StepDynamicToolMetadataKey = new ContextKey<readonly PersistedDynamicToolMetadata[]>(
-  "eve.stepDynamicToolMetadata",
-);
-
-export type DurableDynamicSubagentSelection =
-  | {
-      readonly agentConfig: DynamicSubagentAgentConfig;
-      readonly kind: "subagent";
-      readonly prepared: PreparedRuntimeDelegationTool;
-      readonly remoteAgent?: never;
-    }
-  | {
-      readonly agentConfig?: never;
-      readonly kind: "remote";
-      readonly prepared: PreparedRuntimeDelegationTool;
-      readonly remoteAgent: DynamicRemoteAgentConfig;
-    }
-  | null;
-
-export const SessionDynamicSubagentSelectionsKey = new ContextKey<
-  Readonly<Record<string, DurableDynamicSubagentSelection>>
->("eve.sessionDynamicSubagentSelections");
-
-export const TurnDynamicSubagentSelectionsKey = new ContextKey<
-  Readonly<Record<string, DurableDynamicSubagentSelection>>
->("eve.turnDynamicSubagentSelections");
-
-export const SessionDynamicSubagentRuntimeRevisionKey = new ContextKey<string>(
-  "eve.sessionDynamicSubagentRuntimeRevision",
-);
 
 export const DynamicSubagentAgentConfigKey = new ContextKey<DynamicSubagentAgentConfig>(
   "eve.dynamicSubagentAgentConfig",
 );
 
-// ---------------------------------------------------------------------------
-// Dynamic skill keys
-// ---------------------------------------------------------------------------
+export const AgentSessionRuntimeOverridesKey = new ContextKey<AgentSessionRuntimeOverrides>(
+  "eve.agentSessionRuntimeOverrides",
+);
 
-/**
- * Durable state for one session-scoped dynamic skill.
- */
 export interface DurableDynamicSkillMetadata {
   readonly name: string;
+  readonly deferred?: true;
   readonly description: string;
-  /** `SKILL.md` content as authored; `load_skill` strips any frontmatter. */
   readonly markdown: string;
-  /**
-   * Content hash of the package files. Present only for packages with
-   * supporting files, which are the only packages written to the sandbox.
-   */
   readonly revision?: string;
 }
 
-export type DynamicSkillManifest = Readonly<Record<string, readonly DurableDynamicSkillMetadata[]>>;
-
-/**
- * Durable map from resolver slug to the qualified skills it last produced.
- * Used to diff on re-resolution, serve `load_skill`, and rebuild the
- * model-visible announcement across turns without a sandbox.
- */
-export const DynamicSkillManifestKey = new ContextKey<DynamicSkillManifest>(
-  "eve.dynamicSkillManifest",
-);
-
-/**
- * Durable map from dynamic skill name to the serialized sandbox session state
- * that holds its current manifest revision. Refreshes skip writes when the
- * revision and sandbox are unchanged; deleting the sandbox clears it.
- */
 export const DynamicSkillSandboxKey = new ContextKey<Readonly<Record<string, string>>>(
   "eve.dynamicSkillSandbox",
 );
 
-// ---------------------------------------------------------------------------
-// Dynamic instruction keys
-// ---------------------------------------------------------------------------
+export const PendingDataPublicationsKey = new ContextKey<
+  { readonly data: DataEmittedData; readonly scope?: Scope }[]
+>("eve.pendingDataPublications");
 
-/**
- * Durable session-scoped instruction messages (from `session.started`
- * resolvers). Keyed by resolver slug. Persists for the session lifetime.
- */
-export const SessionDynamicInstructionsKey = new ContextKey<
-  Record<string, readonly SystemModelMessage[]>
->("eve.sessionDynamicInstructions");
-
-/**
- * Durable turn-scoped instruction messages (from `turn.started`
- * resolvers). Keyed by resolver slug. Replaced each turn.
- */
-export const TurnDynamicInstructionsKey = new ContextKey<
-  Record<string, readonly SystemModelMessage[]>
->("eve.turnDynamicInstructions");
-
-/** Existing history exposed only to instructions resolvers during a preamble. */
-export const DynamicInstructionResolveMessagesKey = new ContextKey<readonly ModelMessage[]>(
-  "eve.dynamicInstructionResolveMessages",
-);
-
-/** User-role results waiting to be committed immediately after a preamble. */
-export const PendingDynamicInstructionUserMessagesKey = new ContextKey<readonly UserModelMessage[]>(
-  "eve.pendingDynamicInstructionUserMessages",
-);
+export const ConnectionRegistryKey = new ContextKey<ConnectionRegistry>("eve.connectionRegistry");
+export const UploadPolicyKey = new ContextKey<UploadPolicy>("eve.uploadPolicy");

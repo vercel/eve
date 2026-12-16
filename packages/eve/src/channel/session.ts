@@ -1,220 +1,317 @@
+import type { RemoteChildBinding } from "#execution/child-binding.js";
+import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
+import type { Session, SessionReplyOptions, SessionRespondOptions } from "#shared/session.js";
+export type { Session, SessionReplyOptions, SessionRespondOptions };
+import { commandDelivery } from "#channel/delivery.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
+import type { JsonValue } from "#protocol/session-events/envelope.js";
+import { validateCustomDataPayload } from "#protocol/session-events/custom-data.js";
+import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { isProgressType } from "#protocol/session-events/catalog.js";
 import type { ContextAccessor } from "#context/key.js";
+import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
 import {
   createChannelDeliveryMetadata,
   type ChannelDeliverySource,
 } from "#channel/delivery-metadata.js";
-import type { MessageStreamEvent } from "#protocol/message.js";
-import type { UserContent } from "ai";
+import type { MessageContent } from "#shared/message-content.js";
 import type {
-  CancelTurnResult,
-  ClearSessionResult,
-  CompactSessionResult,
-  ResetSessionResult,
+  LineStreamOptions,
+  SessionStreamOptions,
   Runtime,
-  SessionAuthContext,
   SessionCallback,
-  SessionSendCommandResult,
   TurnPolicy,
   TurnCaller,
 } from "#channel/types.js";
-import { DEFAULT_TURN_POLICY } from "#channel/types.js";
-import { serializeUrlFilePartsInMessage } from "#channel/send-input.js";
+import { controlCommand, DEFAULT_TURN_POLICY, storedTurnPolicy } from "#channel/types.js";
+import { prepareSessionHistory, serializeFilePartsInMessage } from "#channel/send-input.js";
 import type { SessionAuth } from "#context/keys.js";
+import type { ChannelContext } from "#shared/channel-context.js";
 import {
   AuthKey,
   ContinuationHookTokensKey,
   ContinuationTokenKey,
   InitiatorAuthKey,
   SessionIdKey,
+  SteeredByKey,
 } from "#context/keys.js";
-import {
-  type InputResponse,
-  parseInputResponses,
-  type StrictInputResponses,
-} from "#shared/input.js";
+import { type Answer, parseAnswers } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
-import { toChannelLocalContinuationToken } from "#shared/continuation-token.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
+import type { SessionSendOptions } from "#shared/session-types.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
+import { toChannelLocalContinuationToken } from "#channel/continuation-token.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
 
-/** Immutable-ID handle for one exact durable session. */
-export interface Session {
-  readonly id: string;
-  /** Sends a message to this exact session ID without creating or following a replacement. */
-  send(
-    message: string | UserContent,
-    options: SessionSendOptions,
-  ): Promise<SessionSendCommandResult>;
-  /** Answers pending input requests on this exact session ID. */
-  respond<const TResponses extends readonly InputResponse[]>(
-    inputResponses: StrictInputResponses<TResponses>,
-    options: SessionRespondOptions,
-  ): Promise<SessionSendCommandResult>;
-  /** Requests cancellation of this exact session's active turn. */
-  cancel(options?: { turnId?: string }): Promise<CancelTurnResult>;
-  /** Queues compaction on this exact session ID. */
-  compact(): Promise<CompactSessionResult>;
-  /** Queues a context clear on this exact session ID. */
-  clear(): Promise<ClearSessionResult>;
-  /** Terminally retires this exact session ID. */
-  reset(options?: { reason?: string }): Promise<ResetSessionResult>;
-  getEventStream(options?: { startIndex?: number }): Promise<ReadableStream<MessageStreamEvent>>;
+export interface InternalSession extends Session {
+  getChildBinding?(childSessionId: string): Promise<RemoteChildBinding | undefined>;
+  getLineStream(options?: LineStreamOptions): Promise<ReadableStream<unknown>>;
   getStreamTailIndex(): Promise<number>;
+  getStreamTailInfo?(): Promise<SessionStreamTailInfo>;
+  getStreamVersion?(): Promise<string | undefined>;
+  hasRunnableOwner(): Promise<boolean>;
 }
 
-interface SessionDeliveryOptions {
-  readonly auth: SessionAuthContext | null;
-  /** Public callback destination for a delegated continuation turn. */
-  readonly callback?: SessionCallback;
-  readonly context?: readonly string[];
-  readonly outputSchema?: JsonObject;
+export function internalSession(session: Session): InternalSession {
+  return session as InternalSession;
 }
 
-/** Options for sending a message through a fixed session handle. */
-export type SessionSendOptions = SessionDeliveryOptions & {
-  /** Initial workflow title for a prewarmed session. */
-  readonly title?: string;
-  readonly turnPolicy?: TurnPolicy;
+export type { SessionSendOptions };
+
+const SESSION_SEND_OPTION_FIELDS: Record<keyof SessionSendOptions, true> = {
+  auth: true,
+  context: true,
+  history: true,
+  idempotencyKey: true,
+  outputSchema: true,
+  title: true,
+  turnPolicy: true,
 };
 
-/** Options for answering pending input requests through a fixed session handle. */
-export type SessionRespondOptions = SessionDeliveryOptions;
+const SESSION_SEND_OPTION_KEYS = Object.keys(
+  SESSION_SEND_OPTION_FIELDS,
+) as readonly (keyof SessionSendOptions)[];
 
-/**
- * Live handle to the current session, exposed on `ctx.session` to
- * `deliver` and event handlers. The framework hydrates the read-only
- * fields from the active context at step start. A write through
- * `continuation.alias()` selects a new current address and records it so the
- * runtime can add its hook to the session inbox at the next step boundary.
- * Previously claimed addresses remain active.
- */
-export interface SessionHandle {
-  readonly id: string;
-  readonly auth: SessionAuth;
-  readonly continuation?: {
-    readonly token: string;
-    alias(rawToken: string): void;
-  };
+export function toSessionSendOptions(options: SessionSendOptions): SessionSendOptions {
+  validateDeliveryIdempotencyKey(options.idempotencyKey);
+  const picked: Partial<Record<keyof SessionSendOptions, unknown>> = {};
+  for (const key of SESSION_SEND_OPTION_KEYS) {
+    if (options[key] !== undefined) picked[key] = options[key];
+  }
+  return picked as SessionSendOptions;
+}
+
+interface InternalSessionDeliveryOptions extends SessionRespondOptions {
+  readonly inbox?: string;
+  readonly callback?: SessionCallback;
+  readonly deliveryId?: string;
 }
 
 export function createSession(
   id: string,
   runtime: Runtime,
-  metadata: Partial<ChannelDeliverySource> & { readonly turnPolicy?: TurnPolicy } = {},
-): Session {
+  metadata: Partial<ChannelDeliverySource> & {
+    readonly turnPolicy?: TurnPolicy;
+  } = {},
+): InternalSession {
+  let observedStreamIndex = 0;
+  const observeEvent = (event: SessionStreamEvent): void => {
+    if (event.meta?.endOfLine !== true || isProgressType(event.type)) return;
+    const nextIndex = event.meta.position.line + 1;
+    if (nextIndex > observedStreamIndex) observedStreamIndex = nextIndex;
+  };
+  const deliveryOptions = (
+    canSkipPrefix: boolean,
+    extra: { readonly follow?: boolean } = {},
+  ): {
+    readonly follow?: boolean;
+    readonly onEvent: (event: SessionStreamEvent) => void;
+    readonly startIndex?: number;
+  } => ({
+    ...extra,
+    onEvent: observeEvent,
+    ...(canSkipPrefix && observedStreamIndex > 0 && { startIndex: observedStreamIndex }),
+  });
+
   return {
     id,
     async send(message, options) {
-      const delivery = createDelivery(metadata);
-      const caller = sessionCallbackToTurnCaller(options.callback);
+      validateDeliveryIdempotencyKey(options.idempotencyKey);
+      const internalOptions = options as InternalSessionDeliveryOptions;
+      const canSkipPrefix =
+        options.idempotencyKey === undefined && internalOptions.deliveryId === undefined;
+      const startOptions = deliveryOptions(canSkipPrefix);
+      const delivery = createDelivery(metadata, internalOptions.deliveryId);
+      const caller = sessionCallbackToTurnCaller(internalOptions.callback);
+      const history = prepareSessionHistory(options.history);
       const payload = attachClientContext<{
         context?: readonly string[];
-        message: string | UserContent | undefined;
+        history?: readonly SessionHistoryMessage[];
+        message: MessageContent | undefined;
         outputSchema?: JsonObject;
-      }>({ message: serializeUrlFilePartsInMessage(message) }, readClientContext(options));
+      }>({ message: serializeFilePartsInMessage(message) }, readClientContext(options));
       if (options.context !== undefined) payload.context = options.context;
+      if (history !== undefined) payload.history = history;
       if (options.outputSchema !== undefined) payload.outputSchema = options.outputSchema;
       const commandWithoutCaller = {
+        idempotencyKey: options.idempotencyKey,
         auth: options.auth,
         delivery,
         kind: "send" as const,
         payload,
         requestId: metadata.requestId,
-        turnPolicy: options.turnPolicy ?? metadata.turnPolicy ?? DEFAULT_TURN_POLICY,
+        ...storedTurnPolicy(options.turnPolicy ?? metadata.turnPolicy ?? DEFAULT_TURN_POLICY),
         title: options.title,
       };
-      return await runtime.dispatchSession({
+      const result = await runtime.dispatchSession({
         command: caller === undefined ? commandWithoutCaller : { ...commandWithoutCaller, caller },
         sessionId: id,
+        inbox: internalOptions.inbox,
       });
+      return commandDelivery(runtime, result, delivery.deliveryId, startOptions);
     },
-    async respond(inputResponses, options) {
-      if (inputResponses.length === 0) {
-        throw new Error("respond() requires at least one input response.");
+    async reply(text, options) {
+      validateDeliveryIdempotencyKey(options.idempotencyKey);
+      if (typeof text !== "string" || text.trim().length === 0) {
+        throw new Error("reply() requires nonempty text.");
       }
-      const validatedInputResponses = parseInputResponses(inputResponses);
-      const caller = sessionCallbackToTurnCaller(options.callback);
+      const startOptions = deliveryOptions(options.idempotencyKey === undefined);
       const delivery = createDelivery(metadata);
+      const result = await runtime.dispatchSession({
+        command: {
+          idempotencyKey: options.idempotencyKey,
+          auth: options.auth,
+          delivery,
+          kind: "send",
+          payload: { message: text },
+          reply: true,
+          requestId: metadata.requestId,
+          turnPolicy: "queue",
+        },
+        sessionId: id,
+      });
+      return commandDelivery(runtime, result, delivery.deliveryId, startOptions);
+    },
+    async respond(answers, options) {
+      validateDeliveryIdempotencyKey(options.idempotencyKey);
+      if (answers.length === 0) {
+        throw new Error("respond() requires at least one answer.");
+      }
+      const validatedAnswers = parseAnswers(answers);
+      const internalOptions = options as InternalSessionDeliveryOptions;
+      const canSkipPrefix =
+        options.idempotencyKey === undefined && internalOptions.deliveryId === undefined;
+      const startOptions = deliveryOptions(canSkipPrefix);
+      const caller = sessionCallbackToTurnCaller(internalOptions.callback);
+      const delivery = createDelivery(metadata, internalOptions.deliveryId);
       const payload = attachClientContext<{
         context?: readonly string[];
-        inputResponses: readonly InputResponse[];
+        answers: readonly Answer[];
         outputSchema?: JsonObject;
-      }>({ inputResponses: validatedInputResponses }, readClientContext(options));
+      }>({ answers: validatedAnswers }, readClientContext(options));
       if (options.context !== undefined) payload.context = options.context;
       if (options.outputSchema !== undefined) payload.outputSchema = options.outputSchema;
       const commandWithoutCaller = {
+        idempotencyKey: options.idempotencyKey,
         auth: options.auth,
         delivery,
         kind: "send" as const,
         payload,
         requestId: metadata.requestId,
       };
-      return await runtime.dispatchSession({
+      const result = await runtime.dispatchSession({
         command: caller === undefined ? commandWithoutCaller : { ...commandWithoutCaller, caller },
         sessionId: id,
+        inbox: internalOptions.inbox,
       });
+      return commandDelivery(runtime, result, delivery.deliveryId, startOptions);
     },
-    async cancel(options?: { turnId?: string }) {
-      const command: { kind: "cancel"; turnId?: string } = { kind: "cancel" };
-      if (options?.turnId !== undefined) command.turnId = options.turnId;
-      return await runtime.dispatchSession({ command, sessionId: id });
+    async cancel(options) {
+      const startOptions = deliveryOptions(true);
+      const command = controlCommand({ kind: "cancel" as const, turnId: options?.turnId }, options);
+      const result = await runtime.dispatchSession({ command, sessionId: id });
+      return commandDelivery(runtime, result, command.deliveryId, startOptions);
     },
-    async compact() {
-      return await runtime.dispatchSession({ command: { kind: "compact" }, sessionId: id });
-    },
-    async clear() {
-      return await runtime.dispatchSession({ command: { kind: "clear" }, sessionId: id });
-    },
-    async reset(options) {
+    async prewarm() {
       return await runtime.dispatchSession({
-        command: { kind: "reset", reason: options?.reason },
+        command: { kind: "prewarm", targetDeploymentId: metadata.acceptedDeploymentId },
         sessionId: id,
       });
     },
-    async getEventStream(options?: { startIndex?: number }) {
-      return runtime.getEventStream(id, options);
+    async compact(options) {
+      const startOptions = deliveryOptions(true);
+      const command = controlCommand({ kind: "compact" as const }, options);
+      const result = await runtime.dispatchSession({ command, sessionId: id });
+      return commandDelivery(runtime, result, command.deliveryId, startOptions);
+    },
+    async clear(options) {
+      const startOptions = deliveryOptions(true);
+      const command = controlCommand({ kind: "clear" as const }, options);
+      const result = await runtime.dispatchSession({ command, sessionId: id });
+      return commandDelivery(runtime, result, command.deliveryId, startOptions);
+    },
+    async end(options) {
+      const startOptions = deliveryOptions(true, { follow: false });
+      const command = controlCommand({ kind: "reset" as const, reason: options?.reason }, options);
+      const result = await runtime.dispatchSession({ command, sessionId: id });
+      return commandDelivery(runtime, result, command.deliveryId, startOptions);
+    },
+    emitData(kind: string, value: JsonValue, options?: Pick<EmitDataOptions, "id">) {
+      return emitSessionData(runtime, id, kind, value, options);
+    },
+    stream(options?: SessionStreamOptions) {
+      return {
+        [Symbol.asyncIterator]() {
+          let reader: Promise<ReadableStreamDefaultReader<SessionStreamEvent>> | undefined;
+          return {
+            async next() {
+              reader ??= runtime.getEventStream(id, options).then((stream) => stream.getReader());
+              const result = await (await reader).read();
+              if (result.done) return { done: true, value: undefined };
+              observeEvent(result.value);
+              return result;
+            },
+            async return() {
+              await (await reader?.catch(() => undefined))?.cancel();
+              return { done: true, value: undefined };
+            },
+          };
+        },
+      };
+    },
+    async getLineStream(options?: LineStreamOptions) {
+      return runtime.getLineStream(id, options);
     },
     async getStreamTailIndex() {
       return runtime.getStreamTailIndex(id);
     },
+    ...(runtime.getStreamTailInfo !== undefined && {
+      getStreamTailInfo: () => runtime.getStreamTailInfo!(id),
+    }),
+    async getStreamVersion() {
+      return await runtime.getStreamVersion?.(id);
+    },
+    async hasRunnableOwner() {
+      return (await runtime.hasRunnableOwner?.(id)) ?? true;
+    },
+    async getChildBinding(childSessionId: string) {
+      return await runtime.readChildBinding?.(id, childSessionId);
+    },
   };
 }
 
-/** Builds an I/O-free factory for fixed session-ID handles. */
 export function createAttachSessionFn(
   runtime: Runtime,
-  metadata: Partial<ChannelDeliverySource> & { readonly turnPolicy?: TurnPolicy } = {},
+  metadata: Partial<ChannelDeliverySource> & {
+    readonly turnPolicy?: TurnPolicy;
+  } = {},
 ): (sessionId: string) => Session {
   return (sessionId) => createSession(sessionId, runtime, metadata);
 }
 
-function createDelivery(
-  metadata: Partial<ChannelDeliverySource>,
-): ReturnType<typeof createChannelDeliveryMetadata> | undefined {
-  return metadata.channelKind !== undefined && metadata.channelName !== undefined
-    ? createChannelDeliveryMetadata(metadata as ChannelDeliverySource)
-    : undefined;
+function createDelivery(metadata: Partial<ChannelDeliverySource>, deliveryId?: string) {
+  const delivery = createChannelDeliveryMetadata({
+    channelKind: "http",
+    channelName: "http",
+    ...metadata,
+  });
+  return deliveryId === undefined ? delivery : { ...delivery, deliveryId };
 }
 
-/**
- * Builds a live {@link SessionHandle} backed by the active context
- * accessor. Read-only fields resolve through getters so they reflect
- * any updates made by other handlers within the same step (e.g. the
- * `deliver` hook seeding `AuthKey` before an event handler reads
- * `session.auth`).
- *
- * Used by {@link buildAdapterContext} to populate `ctx.session` on
- * every adapter handler invocation.
- */
-export function buildSessionHandle(accessor: ContextAccessor): SessionHandle {
+export function buildChannelContext(accessor: ContextAccessor): ChannelContext {
   return {
-    get id() {
-      return accessor.get(SessionIdKey) ?? "";
-    },
-    get auth(): SessionAuth {
-      return {
-        current: accessor.get(AuthKey) ?? null,
-        initiator: accessor.get(InitiatorAuthKey) ?? null,
-      };
+    session: {
+      get id() {
+        return accessor.get(SessionIdKey) ?? "";
+      },
+      get auth(): SessionAuth {
+        const steeredBy = accessor.get(SteeredByKey);
+        return {
+          current: accessor.get(AuthKey) ?? null,
+          initiator: accessor.get(InitiatorAuthKey) ?? null,
+          ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
+        };
+      },
     },
     get continuation() {
       const currentToken = accessor.get(ContinuationTokenKey);
@@ -247,7 +344,7 @@ function namespaceContinuationToken(currentToken: string, rawToken: string): str
   return `${currentToken.slice(0, separatorIndex + 1)}${rawToken}`;
 }
 
-/** @internal Converts validated public callback metadata into runtime turn routing. */
+/** @internal */
 export function sessionCallbackToTurnCaller(
   callback: SessionCallback | undefined,
 ): TurnCaller | undefined {
@@ -258,4 +355,21 @@ export function sessionCallbackToTurnCaller(
         replyTo: { kind: "callback", token: callback.token, url: callback.url },
         subagentName: callback.subagentName,
       };
+}
+
+export async function emitSessionData(
+  runtime: Pick<Runtime, "dispatchSession">,
+  sessionId: string,
+  kind: string,
+  value: JsonValue,
+  options?: Pick<EmitDataOptions, "id">,
+): Promise<void> {
+  const data = validateCustomDataPayload(kind, value, options);
+  const result = await runtime.dispatchSession({
+    command: { kind: "emit-data", data },
+    sessionId,
+  });
+  if (result.status !== "accepted") {
+    throw new SessionNotActiveError();
+  }
 }

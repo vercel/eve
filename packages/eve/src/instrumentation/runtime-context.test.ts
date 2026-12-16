@@ -3,53 +3,43 @@ import { describe, expect, it } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, ChannelInstrumentationKey } from "#context/keys.js";
-import type { HarnessEmissionState } from "#harness/emission.js";
+import type { TurnPosition } from "#harness/session-machine/view.js";
 import {
   buildTelemetryRuntimeContext,
   type BuildTelemetryRuntimeContextInput,
 } from "#instrumentation/runtime-context.js";
-import type { RuntimeContextResolver } from "#tracing/otel-declaration.js";
+import type { RuntimeContextResolver } from "#instrumentation/tracing/eve/otel-declaration.js";
 import type { HarnessSession } from "#harness/types.js";
-import type { InstrumentationStepStartedEventInput } from "#public/instrumentation/index.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import type { InstrumentationModelStartedInput } from "#public/instrumentation/index.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 const session: HarnessSession = {
-  agent: {
-    modelReference: { id: "test-model" },
-    system: "You are a test assistant.",
-    tools: [],
-  },
-  compaction: { recentWindowSize: 10, threshold: 100_000 },
+  compaction: {},
   continuationToken: "http:test-session",
   history: [],
   sessionId: "test-session",
 };
 
-const emissionState: HarnessEmissionState = {
+const emissionState: TurnPosition = {
   sessionStarted: true,
   sequence: 2,
   stepIndex: 1,
   turnId: "turn_2",
+  runId: "run_1",
 };
 
 const messages: readonly ModelMessage[] = [{ content: "hello", role: "user" }];
 
 const FRAMEWORK_KEYS = {
-  "eve.channel.kind": "unknown",
   "eve.environment": "test",
-  "eve.session.id": "test-session",
-  "eve.step.index": "1",
-  "eve.turn.id": "turn_2",
-  "eve.turn.sequence": "2",
-  "eve.version": "0.0.0-test",
 };
 
 function build(
   overrides: Partial<BuildTelemetryRuntimeContextInput> = {},
 ): Record<string, unknown> | undefined {
   return buildTelemetryRuntimeContext({
+    attempt: 0,
     capturesContent: false,
-    eveVersion: "0.0.0-test",
     emissionState,
     environment: "test",
     modelInput: { instructions: undefined, messages },
@@ -64,11 +54,11 @@ describe("buildTelemetryRuntimeContext", () => {
     expect(build({ providerResolvers: undefined })).toBeUndefined();
   });
 
-  it("emits framework identifiers when no resolver is configured", () => {
+  it("emits only environment context when the resolver returns no values", () => {
     expect(build()).toEqual(FRAMEWORK_KEYS);
   });
 
-  it("reflects the active channel kind and exposes channel metadata to the resolver", () => {
+  it("exposes the active channel kind and metadata to the resolver", () => {
     const ctx = new ContextContainer();
     const resolver: RuntimeContextResolver = (input) => {
       if (input.channel.kind !== "channel:support") return undefined;
@@ -90,18 +80,18 @@ describe("buildTelemetryRuntimeContext", () => {
       }),
     );
 
-    expect(runtimeContext).toMatchObject({
-      "eve.channel.kind": "channel:support",
+    expect(runtimeContext).toEqual({
+      "eve.environment": "test",
       "slack.user_id": "U999",
     });
   });
 
   it("withholds model content from hosted unknown-audience resolvers", () => {
-    let captured: InstrumentationStepStartedEventInput | undefined;
+    let captured: InstrumentationModelStartedInput | undefined;
 
     build({
       providerResolvers: [
-        (input: InstrumentationStepStartedEventInput) => {
+        (input: InstrumentationModelStartedInput) => {
           captured = input;
           return {};
         },
@@ -117,13 +107,13 @@ describe("buildTelemetryRuntimeContext", () => {
       kind: "channel:public",
       metadata: { audience: "public" },
     });
-    let captured: InstrumentationStepStartedEventInput | undefined;
+    let captured: InstrumentationModelStartedInput | undefined;
 
     contextStorage.run(ctx, () =>
       build({
         capturesContent: true,
         providerResolvers: [
-          (input: InstrumentationStepStartedEventInput) => {
+          (input: InstrumentationModelStartedInput) => {
             captured = input;
             return {};
           },
@@ -149,11 +139,11 @@ describe("buildTelemetryRuntimeContext", () => {
       principalType: "user",
     });
 
-    let captured: InstrumentationStepStartedEventInput | undefined;
+    let captured: InstrumentationModelStartedInput | undefined;
     contextStorage.run(ctx, () =>
       build({
         providerResolvers: [
-          (input: InstrumentationStepStartedEventInput) => {
+          (input: InstrumentationModelStartedInput) => {
             captured = input;
             return {};
           },
@@ -228,6 +218,69 @@ describe("buildTelemetryRuntimeContext", () => {
           message: "ignoring instrumentation projection after projector failure",
         }),
       );
+    });
+
+    it("isolates session auth and parent references across resolvers", () => {
+      const sharedContext = {
+        currentAuth: {
+          attributes: { roles: ["admin"] },
+          authenticator: "jwt",
+          principalId: "user-current",
+          principalType: "user" as const,
+        },
+        initiatorAuth: {
+          attributes: { roles: ["starter"] },
+          authenticator: "jwt",
+          principalId: "user-initiator",
+          principalType: "user" as const,
+        },
+        parent: {
+          callId: "call-1",
+          rootSessionId: "root-session",
+          sessionId: "parent-session",
+          turn: { id: "turn_0", sequence: 0 },
+        },
+      };
+
+      const seenInSecond: {
+        currentRoles?: unknown;
+        initiatorRoles?: unknown;
+        parentSessionId?: unknown;
+      } = {};
+
+      const mutating: RuntimeContextResolver = (input) => {
+        if (input.session.auth.current !== null) {
+          (input.session.auth.current.attributes.roles as string[]).push("tampered");
+        }
+        if (input.session.auth.initiator !== null) {
+          (input.session.auth.initiator.attributes.roles as string[]).push("tampered");
+        }
+        if (input.session.parent !== undefined) {
+          (input.session.parent as { sessionId: string }).sessionId = "tampered-parent";
+        }
+        return { first: true };
+      };
+      const observer: RuntimeContextResolver = (input) => {
+        seenInSecond.currentRoles = input.session.auth.current?.attributes.roles;
+        seenInSecond.initiatorRoles = input.session.auth.initiator?.attributes.roles;
+        seenInSecond.parentSessionId = input.session.parent?.sessionId;
+        return { second: true };
+      };
+
+      const runtimeContext = build({
+        context: sharedContext,
+        providerResolvers: [mutating, observer],
+      });
+
+      expect(runtimeContext).toEqual({ ...FRAMEWORK_KEYS, first: true, second: true });
+      expect(seenInSecond).toEqual({
+        currentRoles: ["admin"],
+        initiatorRoles: ["starter"],
+        parentSessionId: "parent-session",
+      });
+      expect(sharedContext.currentAuth.attributes.roles).toEqual(["admin"]);
+      expect(sharedContext.initiatorAuth.attributes.roles).toEqual(["starter"]);
+      expect(sharedContext.parent.sessionId).toBe("parent-session");
     });
 
     it("returns undefined when no resolvers are configured", () => {

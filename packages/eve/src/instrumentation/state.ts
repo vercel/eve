@@ -1,18 +1,11 @@
 import { contextStorage, loadContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { type JsonValue, parseJsonValue } from "#shared/json.js";
-import type { InstrumentationAttemptScope } from "#instrumentation/lifecycle.js";
-import { SERIALIZED_INSTRUMENTATION_STATE_KEYS } from "#shared/serialized-observability-state.js";
+import { SERIALIZED_INSTRUMENTATION_STATE_KEYS } from "#instrumentation/serialized-state.js";
+import { isDeeplyFrozenData } from "#shared/value-delta.js";
 
-export { preserveSerializedInstrumentationState } from "#shared/serialized-observability-state.js";
+export { preserveSerializedInstrumentationState } from "#instrumentation/serialized-state.js";
 
-/**
- * What every provider has staged, flattened into one durable slot.
- *
- * Flat rather than nested by provider, because every read and write is already
- * scoped to a single `(provider, operation)` pair — nesting would buy a grouping
- * nothing asks for and make releasing one operation a two-level rewrite.
- */
 interface InstrumentationStateRecord {
   abandoned?: true;
   attemptId?: string;
@@ -28,17 +21,7 @@ export interface InstrumentationStateOwner {
 }
 
 type InstrumentationStateMap = Readonly<Record<string, InstrumentationStateRecord>>;
-interface InstrumentationActionState {
-  readonly scope: InstrumentationAttemptScope;
-}
-type InstrumentationActionStateMap = Readonly<Record<string, InstrumentationActionState>>;
-type InstrumentationScopeMap = Readonly<Record<string, InstrumentationAttemptScope>>;
 
-/**
- * Provider state lives in serialized Workflow context, not in the harness, so a
- * value staged by `action.started` in one process is still there when
- * `action.completed` runs in another.
- */
 const InstrumentationStateKey = new ContextKey<InstrumentationStateMap>(
   SERIALIZED_INSTRUMENTATION_STATE_KEYS.providerState,
   {
@@ -49,45 +32,15 @@ const InstrumentationStateKey = new ContextKey<InstrumentationStateMap>(
   },
 );
 
-const InstrumentationActionStateKey = new ContextKey<InstrumentationActionStateMap>(
-  SERIALIZED_INSTRUMENTATION_STATE_KEYS.actionScopes,
-  {
-    codec: {
-      deserialize: deserializeActionStates,
-      serialize: (state) => state,
-    },
-  },
-);
-
-const InstrumentationInputScopeKey = new ContextKey<InstrumentationScopeMap>(
-  SERIALIZED_INSTRUMENTATION_STATE_KEYS.inputScopes,
-  {
-    codec: {
-      deserialize: deserializeScopes,
-      serialize: (state) => state,
-    },
-  },
-);
-
-/** One provider's view of its own state for one operation. */
 export interface InstrumentationStateSlot {
   get(): JsonValue | undefined;
-  /** Stages a value; `undefined` releases the slot. */
   set(value: JsonValue | undefined): void;
 }
 
 interface InstrumentationStateLease extends InstrumentationStateSlot {
-  /** Makes later reads empty and writes no-ops. */
   revoke(): void;
 }
 
-/**
- * Scopes state to one provider and one operation.
- *
- * Two providers handling the same event get separate slots, and the same
- * provider gets a separate slot per operation, so neither can read or clobber
- * the other's.
- */
 export function instrumentationStateSlot(
   provider: string,
   idempotencyKey: string,
@@ -96,19 +49,13 @@ export function instrumentationStateSlot(
   const key = stateKey(provider, idempotencyKey);
   let active = true;
   return {
-    get: () => {
-      if (!active) return undefined;
-      const value = contextStorage.getStore()?.get(InstrumentationStateKey)?.[key]?.value;
-      return value === undefined ? undefined : cloneAndFreezeJson(value);
-    },
+    get: () =>
+      active ? contextStorage.getStore()?.get(InstrumentationStateKey)?.[key]?.value : undefined,
     revoke: () => {
       active = false;
     },
     set: (value) => {
       if (!active) return;
-      // Reject a lossy value here rather than at the step boundary, where the
-      // throw would be attributed to serialization instead of to the handler
-      // that wrote it.
       const staged = value === undefined ? undefined : cloneAndFreezeJson(parseJsonValue(value));
       writeInstrumentationState((state) => {
         if (staged === undefined) return writeSlot(state, key, undefined);
@@ -122,7 +69,6 @@ export function instrumentationStateSlot(
   };
 }
 
-/** Persists that a provider's start handler timed out for this operation. */
 export function abandonInstrumentationState(
   provider: string,
   idempotencyKey: string,
@@ -150,13 +96,11 @@ export function isInstrumentationStateAbandoned(provider: string, idempotencyKey
   );
 }
 
-/** Releases one operation across namespaces, including providers no longer registered. */
 export function releaseAllInstrumentationState(idempotencyKey: string): void {
   const suffix = `\0${idempotencyKey}`;
   releaseMatchingInstrumentationState((key) => key.endsWith(suffix));
 }
 
-/** Releases attempt-owned children across namespaces when their terminals are omitted. */
 export function releaseAllInstrumentationAttemptState(attemptId: string): void {
   releaseMatchingInstrumentationState((_key, record) => record.attemptId === attemptId);
 }
@@ -183,104 +127,6 @@ function releaseMatchingInstrumentationState(
     for (const [key, record] of Object.entries(state)) {
       if (matches(key, record)) delete next[key];
     }
-    return next;
-  });
-}
-
-/** Remembers where a durable runtime action originated. */
-export function rememberInstrumentationActionScope(
-  idempotencyKey: string,
-  scope: InstrumentationAttemptScope,
-): void {
-  writeContextKey(InstrumentationActionStateKey, (state) => ({
-    ...state,
-    [idempotencyKey]: { scope },
-  }));
-}
-
-/** Remembers where a durable input request originated. */
-export function rememberInstrumentationInputScope(
-  idempotencyKey: string,
-  scope: InstrumentationAttemptScope,
-): void {
-  writeContextKey(InstrumentationInputScopeKey, (state) => ({
-    ...state,
-    [idempotencyKey]: scope,
-  }));
-}
-
-/** Reads and releases one durable input request's originating scope. */
-export function takeInstrumentationInputScope(
-  idempotencyKey: string,
-): InstrumentationAttemptScope | undefined {
-  const scope = contextStorage.getStore()?.get(InstrumentationInputScopeKey)?.[idempotencyKey];
-  if (scope === undefined) return undefined;
-  writeContextKey(InstrumentationInputScopeKey, (state) => {
-    const next = { ...state };
-    delete next[idempotencyKey];
-    return next;
-  });
-  return scope;
-}
-
-interface InstrumentationActionCorrelation {
-  readonly idempotencyKey: string;
-  readonly scope: InstrumentationAttemptScope;
-}
-
-export function findInstrumentationActionScopeForCall(
-  sessionId: string,
-  callId: string,
-): InstrumentationActionCorrelation | undefined {
-  const actions = contextStorage.getStore()?.get(InstrumentationActionStateKey);
-  if (actions === undefined) return undefined;
-  for (const candidate of Object.values(actions)) {
-    const idempotencyKey = `action:${sessionId}:${candidate.scope.turnId}:${callId}`;
-    const action = actions[idempotencyKey];
-    if (action !== undefined) return { idempotencyKey, scope: action.scope };
-  }
-  return undefined;
-}
-
-/** Reads and releases one durable runtime action's originating scope. */
-export function takeInstrumentationActionScopeForCall(
-  sessionId: string,
-  callId: string,
-): InstrumentationActionCorrelation | undefined {
-  const correlation = findInstrumentationActionScopeForCall(sessionId, callId);
-  if (correlation === undefined) return undefined;
-  releaseInstrumentationActionCorrelation(correlation.idempotencyKey);
-  return correlation;
-}
-
-/** Takes every still-open action owned by one session or turn. */
-export function takeInstrumentationActionScopes(
-  sessionId: string,
-  turnId?: string,
-): readonly InstrumentationActionCorrelation[] {
-  const current = contextStorage.getStore()?.get(InstrumentationActionStateKey);
-  if (current === undefined) return [];
-  const correlations = Object.entries(current)
-    .filter(
-      ([, action]) =>
-        action.scope.sessionId === sessionId &&
-        (turnId === undefined || action.scope.turnId === turnId),
-    )
-    .map(([idempotencyKey, action]) => ({ idempotencyKey, scope: action.scope }));
-  if (correlations.length === 0) return [];
-  const keys = new Set(correlations.map((correlation) => correlation.idempotencyKey));
-  writeContextKey(InstrumentationActionStateKey, (state) => {
-    const next = { ...state };
-    for (const key of keys) delete next[key];
-    return next;
-  });
-  return correlations;
-}
-
-function releaseInstrumentationActionCorrelation(idempotencyKey: string): void {
-  writeContextKey(InstrumentationActionStateKey, (state) => {
-    const next = { ...state };
-    delete next[idempotencyKey];
     return next;
   });
 }
@@ -318,7 +164,6 @@ function writeContextKey<T extends Readonly<Record<string, unknown>>>(
   loadContext().set(key, (state) => update(state ?? ({} as T)));
 }
 
-/** A provider name cannot contain NUL, so the pair cannot be ambiguous. */
 function stateKey(provider: string, idempotencyKey: string): string {
   return `${provider}\0${idempotencyKey}`;
 }
@@ -346,6 +191,7 @@ function deserializeState(data: unknown): InstrumentationStateMap {
 }
 
 function cloneAndFreezeJson(value: JsonValue): JsonValue {
+  if (isDeeplyFrozenData(value)) return value;
   if (Array.isArray(value)) {
     return Object.freeze(value.map((entry) => cloneAndFreezeJson(entry)));
   }
@@ -356,26 +202,4 @@ function cloneAndFreezeJson(value: JsonValue): JsonValue {
     copy[key] = cloneAndFreezeJson(entry);
   }
   return Object.freeze(copy);
-}
-
-function deserializeScopes(data: unknown): InstrumentationScopeMap {
-  if (typeof data !== "object" || data === null || Array.isArray(data)) return {};
-  return data as InstrumentationScopeMap;
-}
-
-function deserializeActionStates(data: unknown): InstrumentationActionStateMap {
-  if (typeof data !== "object" || data === null || Array.isArray(data)) return {};
-  const actions: Record<string, InstrumentationActionState> = {};
-  for (const [idempotencyKey, value] of Object.entries(data)) {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) continue;
-    const record = value as Record<string, unknown>;
-    const scope =
-      typeof record["scope"] === "object" &&
-      record["scope"] !== null &&
-      !Array.isArray(record["scope"])
-        ? (record["scope"] as InstrumentationAttemptScope)
-        : (value as InstrumentationAttemptScope);
-    actions[idempotencyKey] = { scope };
-  }
-  return actions;
 }

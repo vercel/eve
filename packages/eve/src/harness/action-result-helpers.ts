@@ -1,6 +1,6 @@
 import type { ModelMessage, ToolSet, TypedToolError, TypedToolResult } from "ai";
 
-import type { RuntimeToolResultActionResult } from "#shared/action-types.js";
+import type { RuntimeToolResultActionResult } from "#shared/runtime-action-types.js";
 import { toError } from "#shared/errors.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";
 import {
@@ -8,18 +8,15 @@ import {
   isAuthorizationSignal,
   isAuthorizationPendingModelOutput,
 } from "#harness/authorization.js";
-import { withToolOutputSerializationError } from "#harness/tool-output-serialization.js";
+import { withToolOutputSerializationError } from "#shared/tool-output-serialization.js";
 
 type ToolResponsePart = Extract<ModelMessage, { role: "tool" }>["content"][number];
 type ToolResultPart = Extract<ToolResponsePart, { type: "tool-result" }>;
+export type ToolCallError = Pick<TypedToolError<ToolSet>, "toolCallId" | "toolName" | "error">;
 type ToolResultOutputCandidate =
   | ToolResultPart["output"]
   | { readonly type: "error-json" | "json"; readonly value: unknown };
 
-/**
- * Coerces framework-owned sentinel values and validates the result payload as
- * JSON without attaching tool-specific context.
- */
 function toJsonValue(value: unknown): JsonValue {
   if (isAuthorizationSignal(value)) {
     return parseJsonValue(
@@ -35,32 +32,20 @@ function toJsonValue(value: unknown): JsonValue {
   return parseJsonValue(value === undefined ? null : value);
 }
 
-/**
- * Builds a `RuntimeToolResultActionResult` from a raw tool output value.
- *
- * This is the single coercion point for `action.result` projection. Both
- * native tool execution (via {@link createRuntimeToolResultFromStepResult} /
- * {@link createRuntimeToolResultFromMessagePart}) and Workflow child calls
- * funnel through here, so the raw-output-vs-`toModelOutput` decision —
- * always raw — is decided once. The output is validated as JSON here so bad
- * values never reach protocol events or persisted history.
- */
 export function createRuntimeToolResultFromValue(input: {
   readonly callId: string;
   readonly toolName: string;
   readonly output: unknown;
   readonly isError?: boolean;
 }): RuntimeToolResultActionResult {
+  const thrown = input.isError === true && input.output instanceof Error ? input.output : undefined;
   const result: RuntimeToolResultActionResult = {
     callId: input.callId,
     kind: "tool-result",
     output: toolResultOutputToJsonValue({
       output: {
         type: input.isError === true ? "error-json" : "json",
-        value:
-          input.isError === true && input.output instanceof Error
-            ? input.output.message
-            : input.output,
+        value: thrown === undefined ? input.output : thrown.message,
       },
       toolCallId: input.callId,
       toolName: input.toolName,
@@ -68,14 +53,12 @@ export function createRuntimeToolResultFromValue(input: {
     toolName: input.toolName,
   };
 
-  return input.isError === true ? { ...result, isError: true } : result;
+  if (input.isError !== true) return result;
+  return thrown === undefined
+    ? { ...result, isError: true }
+    : { ...result, errorName: thrown.name, isError: true };
 }
 
-/**
- * Builds a `RuntimeToolResultActionResult` from one AI SDK
- * {@link TypedToolResult}. Used for tool results captured on the AI SDK
- * step result and for `tool-result` parts that arrive on the stream.
- */
 export function createRuntimeToolResultFromStepResult(
   toolResult: TypedToolResult<ToolSet>,
 ): RuntimeToolResultActionResult {
@@ -86,12 +69,8 @@ export function createRuntimeToolResultFromStepResult(
   });
 }
 
-/**
- * Builds a failed `RuntimeToolResultActionResult` from one AI SDK
- * `tool-error` part.
- */
 export function createRuntimeToolResultFromToolError(
-  toolError: TypedToolError<ToolSet>,
+  toolError: ToolCallError,
 ): RuntimeToolResultActionResult {
   return createRuntimeToolResultFromValue({
     callId: toolError.toolCallId,
@@ -101,13 +80,7 @@ export function createRuntimeToolResultFromToolError(
   });
 }
 
-/**
- * Builds the inline tool-result message part that repairs model history after a
- * local tool execution error.
- */
-export function createToolResultMessagePartFromToolError(
-  toolError: TypedToolError<ToolSet>,
-): ToolResultPart {
+export function createToolResultMessagePartFromToolError(toolError: ToolCallError): ToolResultPart {
   return {
     type: "tool-result",
     toolCallId: toolError.toolCallId,
@@ -116,24 +89,18 @@ export function createToolResultMessagePartFromToolError(
   };
 }
 
-/**
- * Builds a `RuntimeToolResultActionResult` from one tool-result message
- * part as it appears on `step.response.messages`. Used as a fallback when
- * the result is missing from `step.toolResults` (some providers — notably
- * after `tool-output-denied` chunks — surface the result only on the
- * response messages array).
- */
 export function createRuntimeToolResultFromMessagePart(
   part: ToolResultPart,
+  toolName: string,
 ): RuntimeToolResultActionResult {
   return createRuntimeToolResultFromValue({
     callId: part.toolCallId,
     output: toolResultOutputToJsonValue({
       output: part.output,
       toolCallId: part.toolCallId,
-      toolName: part.toolName,
+      toolName,
     }),
-    toolName: part.toolName,
+    toolName,
     isError: isToolResultError(part.output),
   });
 }

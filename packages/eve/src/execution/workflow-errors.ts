@@ -1,12 +1,3 @@
-/**
- * Serializes and rebuilds workflow errors across hook and step
- * boundaries.
- */
-
-/**
- * Reduces an arbitrary throwable to a shape that survives the
- * serialization the workflow devkit performs on step inputs.
- */
 export function normalizeSerializableError(error: unknown): unknown {
   if (!(error instanceof Error)) {
     return error;
@@ -23,10 +14,18 @@ export function normalizeSerializableError(error: unknown): unknown {
   };
 }
 
-/**
- * Rebuilds an {@link Error} from the normalized hook payload sent by a
- * child workflow.
- */
+export function exhaustedStepError(error: unknown): unknown {
+  return isRecord(error) &&
+    error.name === "FatalError" &&
+    typeof error.message === "string" &&
+    /^Step ".+" (?:failed after \d+ retr(?:y|ies):|exceeded max retries \(\d+ retr(?:y|ies)\))/.test(
+      error.message,
+    ) &&
+    error.cause !== undefined
+    ? error.cause
+    : error;
+}
+
 export function rebuildSerializableError(error: unknown): Error {
   if (!isRecord(error)) {
     return new Error(String(error));

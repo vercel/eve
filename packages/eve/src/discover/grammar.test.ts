@@ -1,16 +1,30 @@
 import { describe, expect, it } from "vitest";
 
-import { buildMemoryAgentProject } from "../internal/testing/memory-agent-source.js";
-import { discoverNamedSourceDirectory, readSortedDirectoryEntries } from "./grammar.js";
+import {
+  EVE_NAMESPACE_NAMES,
+  EVE_NAMESPACE_RESERVATION,
+  NAMES_OUTSIDE_EVE_NAMESPACE,
+} from "../testing/catalog-fixtures.js";
+import { buildMemoryAgentProject } from "../testing/memory-agent-source.js";
+import {
+  createExtensionNameDiagnostic,
+  discoverNamedSourceDirectory,
+  readSortedDirectoryEntries,
+} from "./grammar.js";
 
-/**
- * Direct coverage for the unified discovery helper. The channels, tools,
- * hooks, lib, instructions layer, and schedule slots are exercised end-to-end
- * through `discoverAgent` in `agent.integration.test.ts`; this file pins
- * the helper's API contract for the recursive-walk shape, the
- * missing-directory shape, the markdown-or-module fork, and the slot
- * collision behavior.
- */
+describe("createExtensionNameDiagnostic", () => {
+  it.each(EVE_NAMESPACE_NAMES)("rejects an extension mounted as %s, in eve's namespace", (name) => {
+    expect(createExtensionNameDiagnostic(name, `extensions/${name}.ts`)).toMatchObject({
+      message: `Extension mount "${name}" uses the reserved name "${name}". Rename it; ${EVE_NAMESPACE_RESERVATION}.`,
+      sourcePath: `extensions/${name}.ts`,
+    });
+  });
+
+  it.each(NAMES_OUTSIDE_EVE_NAMESPACE)("accepts an extension mounted as %s", (name) => {
+    expect(createExtensionNameDiagnostic(name, `extensions/${name}.ts`)).toBeNull();
+  });
+});
+
 describe("discoverNamedSourceDirectory", () => {
   it("walks recursively and emits modules in depth-first, alphabetical order", async () => {
     const project = buildMemoryAgentProject({

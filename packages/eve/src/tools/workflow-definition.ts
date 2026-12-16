@@ -1,34 +1,78 @@
+import type { MessageContent } from "#shared/message-content.js";
 import type {
   StandardJSONSchemaV1,
   StandardSchemaV1,
 } from "#compiled/@standard-schema/spec/index.js";
 import type { Approval } from "#approval/definition.js";
-import type { MessageResult, SendTurnOptions } from "#client/types.js";
+import type { DeliveryResult, SendTurnOptions } from "#client/types.js";
+import type {
+  AgentModelOptionsDefinition,
+  AgentReasoningDefinition,
+} from "#shared/agent-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import {
   stampToolDefinition,
   type PublicToolDefinition,
   type ToolContext,
-  type ToolInputRequest,
-  type ToolInputRequestOptions,
-  type ToolInputResponse,
+  type ToolDefinition,
+  type ToolQuestion,
+  type ToolAskOptions,
+  type ToolAnswer,
 } from "#tools/definition.js";
-import type { ToolModelOutput } from "#tools/model-output.js";
+import type { ToolModelOutput, ToolModelOutputContext } from "#tools/model-output.js";
 import {
   WORKFLOW_TOOL_ENTRY_POINTS,
   type WorkflowToolEntryPoint,
-} from "#tools/workflow-entry-point.js";
+} from "#execution/core/workflow-entry-point.js";
 
 export type { WorkflowToolEntryPoint };
 
+/** What a workflow tool knows about an agent it can call through `ctx.agent`: its description. */
 export interface WorkflowAgentMetadata {
   readonly description: string;
 }
 
-/** Context capabilities available inside an authored `"use step"` helper. */
+/** A serializable model selection for a local `ctx.agent` session. */
+export type AgentSessionModelSelection =
+  | string
+  | {
+      readonly model: string;
+      readonly modelContextWindowTokens?: number;
+      readonly modelOptions?: AgentModelOptionsDefinition;
+      readonly reasoning?: AgentReasoningDefinition;
+    };
+
+/** Options that bind to a `ctx.agent` session when it opens. */
+export interface AgentSessionOptions {
+  /** Override the model for every turn in this local agent session. */
+  readonly model?: AgentSessionModelSelection;
+  /** Override the reasoning effort for every turn in this local agent session. */
+  readonly reasoning?: AgentReasoningDefinition;
+}
+
+/**
+ * Context capabilities available inside an authored `"use step"` helper.
+ *
+ * `getSandbox()` opens the sandbox of the session that made the call, the
+ * same sandbox its turns use. If the session had not recorded its sandbox
+ * when it called the tool, the step opens it with the sandbox definition of
+ * the session that owns it (the parent's, for a session that shares its
+ * parent's sandbox), so make that definition safe to run again. The step does not own the sandbox: eve lets go of the
+ * step's handle when the step ends and never stops or deletes the sandbox for
+ * it, and `stop()` and `delete()` throw. The session deletes it when the
+ * session ends. Steps can retry, so make sandbox writes safe to repeat.
+ */
 export type WorkflowStepToolContext = Pick<
   ToolContext,
-  "abortSignal" | "callId" | "session" | "toolName" | "getToken" | "requireAuth"
+  | "abortSignal"
+  | "callId"
+  | "channel"
+  | "session"
+  | "toolName"
+  | "getSandbox"
+  | "getToken"
+  | "requireAuth"
+  | "to"
 >;
 
 /** Options for one message to a `ctx.agent` session. */
@@ -40,19 +84,21 @@ export interface AgentSendOptions<TOutput = unknown> {
 }
 
 /**
- * How one agent turn ended, as the client's `MessageResult` reports it:
- * `"waiting"` when the session waits for its next message, including after a
- * cancelled turn, which carries neither `data` nor `message`; `"completed"`
- * when the session ended with the turn; and `"failed"` when the turn failed,
- * with the reason in `error`.
+ * How one delegated turn ended. Questions relay to the parent while this result waits for the
+ * final reply; session termination is separate from request completion.
  */
 export type AgentMessageResult<TOutput = unknown> = Pick<
-  MessageResult<TOutput>,
-  "data" | "message" | "status"
-> & {
-  /** Why the turn failed, present only when `status` is `"failed"`. */
-  readonly error?: { readonly message: string };
-};
+  DeliveryResult<TOutput>,
+  "data" | "reply" | "sessionEnded"
+> &
+  (
+    | { readonly status: "completed" | "cancelled"; readonly error?: never }
+    | {
+        readonly status: "failed";
+        /** Why the turn failed. */
+        readonly error: { readonly message: string };
+      }
+  );
 
 /** The response to one message sent to a `ctx.agent` session. */
 export interface AgentResponse<TOutput = unknown> {
@@ -71,21 +117,25 @@ export interface AgentSession {
    * running turn ends before the agent reads it.
    */
   send<TOutput = unknown>(
-    message: string,
+    message: MessageContent<string | URL>,
     options?: AgentSendOptions<TOutput>,
   ): Promise<AgentResponse<TOutput>>;
 }
 
-/** Members the context of every workflow tool entry point shares. */
+/**
+ * Members the context of every workflow tool entry point shares.
+ * `getSandbox`, `getToken`, `requireAuth`, and `to` work only after `ctx` is
+ * passed to a `"use step"` helper; the workflow body throws when it calls them.
+ */
 export type WorkflowSharedContext = Pick<
   ToolContext,
-  "session" | "toolName" | "getToken" | "requireAuth"
+  "channel" | "session" | "toolName" | "getSandbox" | "getToken" | "requireAuth" | "to"
 > & {
   /**
    * Returns a new session with the agent of this invocation name. Nothing
    * starts until the first `send`.
    */
-  agent(name: string): AgentSession;
+  agent(name: string, options?: AgentSessionOptions): AgentSession;
   /** Metadata for agents callable by this workflow, including hidden agents. */
   agents: Readonly<Record<string, WorkflowAgentMetadata>>;
   /**
@@ -93,7 +143,7 @@ export type WorkflowSharedContext = Pick<
    * run. The request is withdrawn, resolving as `cancelled`, when
    * `options.signal` or the call's `abortSignal` aborts.
    */
-  ask(request: ToolInputRequest, options?: ToolInputRequestOptions): PromiseLike<ToolInputResponse>;
+  ask(request: ToolQuestion, options?: ToolAskOptions): PromiseLike<ToolAnswer>;
 };
 
 /**
@@ -104,7 +154,7 @@ export type WorkflowToolContext = WorkflowSharedContext &
   Pick<ToolContext, "callId"> & {
     /**
      * Aborts when the call's work should stop: the call is cancelled, by
-     * `task_cancel`, `session.cancel()`, a failed turn, or the end of the
+     * `eve__task_cancel`, `session.cancel()`, a failed turn, or the end of the
      * session, or, for an `execute` call, a steering message arrives while the
      * turn waits on it. Stop and return what you have. After a steering
      * message the call settles with what the body returns, or with
@@ -170,7 +220,10 @@ interface WorkflowToolDefinitionBase<TInput, TOutput> extends PublicToolDefiniti
 > {
   readonly [WORKFLOW_TOOL_BRAND]: true;
   approval?: Approval<unknown extends TInput ? Record<string, unknown> : TInput>;
-  toModelOutput?: (output: TOutput) => ToolModelOutput | Promise<ToolModelOutput>;
+  toModelOutput?(
+    output: TOutput,
+    ctx?: ToolModelOutputContext,
+  ): ToolModelOutput | Promise<ToolModelOutput>;
 }
 
 /** A workflow tool whose calls are ordinary tool calls: the turn waits until each settles. */
@@ -179,6 +232,11 @@ export interface WorkflowExecuteToolDefinition<
   TOutput = unknown,
 > extends WorkflowToolDefinitionBase<TInput, TOutput> {
   execute(input: TInput, ctx: WorkflowToolContext): Promise<TOutput> | AsyncIterable<TOutput>;
+  /**
+   * Ends the turn after this call succeeds, without another model call or a reply, as
+   * `defineTool()`'s `endsTurn` does.
+   */
+  endsTurn?: ToolDefinition<unknown, TOutput>["endsTurn"];
   task?: never;
   serve?: never;
 }
@@ -218,8 +276,8 @@ export interface WorkflowServeToolDefinition<
 }
 
 /**
- * A static tool whose entry point runs as a durable workflow and must start
- * with "use workflow". It defines exactly one entry point.
+ * A tool whose entry point runs as a durable workflow and must start with
+ * "use workflow". It defines exactly one entry point.
  */
 export type WorkflowToolDefinition<TInput = unknown, TOutput = unknown> =
   | WorkflowExecuteToolDefinition<TInput, TOutput>
@@ -227,7 +285,12 @@ export type WorkflowToolDefinition<TInput = unknown, TOutput = unknown> =
   | WorkflowServeToolDefinition<TInput, TOutput>;
 
 type Unbranded<T> = T extends unknown ? Omit<T, typeof WORKFLOW_TOOL_BRAND> : never;
-type WorkflowReturn<T> = T extends AsyncIterable<infer Output> ? Output : Awaited<T>;
+type WorkflowReturn<T> =
+  T extends AsyncGenerator<infer Yield, infer Return>
+    ? Yield | Exclude<Return, null | undefined | void>
+    : T extends AsyncIterable<infer Output>
+      ? Output
+      : Awaited<T>;
 type Schema = StandardSchemaV1<unknown, unknown> | StandardJSONSchemaV1<unknown, unknown>;
 type EntryPointReturn<TOutput> = Promise<TOutput> | AsyncIterable<TOutput>;
 type InferOutput<TSchema extends StandardJSONSchemaV1<unknown, unknown>> =
@@ -238,18 +301,23 @@ type DefinitionFields<TInput, TOutput> = Omit<
   WorkflowToolDefinitionBase<TInput, TOutput>,
   typeof WORKFLOW_TOOL_BRAND
 >;
-type ExecuteDefinition<TInput, TReturn> = DefinitionFields<TInput, WorkflowReturn<TReturn>> & {
+type ExecuteDefinition<TInput, TReturn, TOutput = WorkflowReturn<TReturn>> = DefinitionFields<
+  TInput,
+  TOutput
+> & {
+  endsTurn?: ToolDefinition<unknown, TOutput>["endsTurn"];
   execute(input: TInput, ctx: WorkflowToolContext): TReturn;
   task?: never;
   serve?: never;
 };
-type TaskDefinition<TInput, TReturn> = DefinitionFields<TInput, WorkflowReturn<TReturn>> & {
+type TaskDefinition<TInput, TReturn, TOutput = WorkflowReturn<TReturn>> = DefinitionFields<
+  TInput,
+  TOutput
+> & {
   task(input: TInput, ctx: WorkflowToolContext): TReturn;
   execute?: never;
   serve?: never;
 };
-// `ctx.reply()` needs the output type before the body is checked, so a serve
-// tool's output comes from its `outputSchema`, not from what `serve` returns.
 type ServeDefinition<TInput, TOutput> = DefinitionFields<TInput, TOutput> & {
   serve(
     receive: WorkflowServeReceive<TInput>,
@@ -269,17 +337,18 @@ type WithInputSchema<TDefinition, TSchema> = Omit<TDefinition, "inputSchema"> & 
   inputSchema: TSchema;
 };
 
-// One overload per entry point and schema form. A single overload per form
-// can't tell which entry point a definition uses: TypeScript neither infers it
-// from the method a definition defines nor contextually types `toModelOutput`
-// through a union of the three shapes.
+/**
+ * Defines a tool whose entry point runs as a durable workflow and must start with
+ * `"use workflow"`. Provide exactly one of `execute`, `task`, or `serve`; see
+ * {@link WorkflowToolDefinition}.
+ */
 export function defineWorkflowTool<
   TInputSchema extends Schema,
   TOutputSchema extends StandardJSONSchemaV1<unknown, unknown>,
   TReturn extends EntryPointReturn<InferOutput<TOutputSchema>>,
 >(
   definition: WithSchemas<
-    ExecuteDefinition<InferInput<TInputSchema>, TReturn>,
+    ExecuteDefinition<InferInput<TInputSchema>, TReturn, InferOutput<TOutputSchema>>,
     TInputSchema,
     TOutputSchema
   >,
@@ -290,7 +359,7 @@ export function defineWorkflowTool<
   TReturn extends EntryPointReturn<InferOutput<TOutputSchema>>,
 >(
   definition: WithSchemas<
-    TaskDefinition<InferInput<TInputSchema>, TReturn>,
+    TaskDefinition<InferInput<TInputSchema>, TReturn, InferOutput<TOutputSchema>>,
     TInputSchema,
     TOutputSchema
   >,
@@ -357,19 +426,19 @@ export function isWorkflowToolDefinition(value: unknown): boolean {
   );
 }
 
-/** The entry points a definition defines; a workflow tool defines exactly one. */
 export function readWorkflowToolEntryPoints(definition: object): WorkflowToolEntryPoint[] {
   return WORKFLOW_TOOL_ENTRY_POINTS.filter(
     (entryPoint) => Reflect.get(definition, entryPoint) !== undefined,
   );
 }
 
-const ENTRY_POINT_LIST = new Intl.ListFormat("en", { type: "conjunction" });
-
 function assertOneEntryPoint(definition: object): void {
   const defined = readWorkflowToolEntryPoints(definition);
   if (defined.length === 1) return;
-  const found = defined.length === 0 ? "none" : ENTRY_POINT_LIST.format(defined);
+  const found =
+    defined.length === 0
+      ? "none"
+      : new Intl.ListFormat("en", { type: "conjunction" }).format(defined);
   throw new Error(
     `Define exactly one of execute(input, ctx), task(input, ctx), or serve(receive, ctx); this tool defines ${found}.`,
   );

@@ -1,9 +1,17 @@
-/** Default lifetime from creation or the latest successful ownership handoff. */
 export const DEFAULT_SESSION_TIMEOUT_MS = 30 * 24 * 60 * 60 * 1_000;
 
-export function sessionTimeoutDeadline(
-  timeoutMs: number | false,
-  startedAtMs: number,
-): Date | undefined {
-  return timeoutMs === false ? undefined : new Date(startedAtMs + timeoutMs);
+export interface SessionTimeoutControl {
+  getDeadline(): Date;
+  dispose(): Promise<void>;
+  handleTimerElapsed(): Promise<"expired" | "extended">;
+  recordActivity(): void;
+  start(): Promise<void>;
 }
+
+export interface SessionTimeoutInput {
+  readonly deadline?: Date;
+  readonly sessionId: string;
+  readonly timeoutMs: number | false;
+}
+
+export type SessionTimeouts = (input: SessionTimeoutInput) => SessionTimeoutControl | undefined;

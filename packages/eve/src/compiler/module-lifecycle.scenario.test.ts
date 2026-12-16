@@ -2,9 +2,9 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { compileAgentManifest } from "#compiler/normalize-manifest.js";
+import { buildAgentGraphFromSource } from "#compiler/build-agent-graph.js";
 import { discoverAgent } from "#discover/discover-agent.js";
-import { useScenarioApp } from "#internal/testing/scenario-app.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
 
 describe("authored module lifecycle", () => {
   const scenarioApp = useScenarioApp();
@@ -12,7 +12,7 @@ describe("authored module lifecycle", () => {
   it("classifies static, dynamic, direct-model, and remote subagent configs", async () => {
     const app = await scenarioApp({
       files: {
-        "agent/agent.mjs": 'export default { model: "openai/gpt-5.4" };\n',
+        "agent/agent.mjs": `import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n`,
         "agent/subagents/direct-model/agent.mjs": [
           "const model = {",
           '  specificationVersion: "v3",',
@@ -21,33 +21,30 @@ describe("authored module lifecycle", () => {
           "  async doGenerate() { return {}; },",
           "  async doStream() { return {}; },",
           "};",
-          "export default {",
+          'import { defineAgent } from "eve";',
+          "export default defineAgent({",
           '  description: "Uses a direct provider model.",',
           "  model,",
           "  modelContextWindowTokens: 8192,",
-          "};",
+          "});",
           "",
         ].join("\n"),
         "agent/subagents/dynamic-model/agent.mjs": [
-          "export default {",
+          'import { defineAgent, defineDynamic } from "eve";',
+          "export default defineAgent({",
           '  description: "Chooses a model at runtime.",',
-          "  model: {",
-          '    kind: "eve:dynamic",',
-          '    events: { "session.started": () => "openai/gpt-5.4" },',
-          "  },",
-          "};",
+          '  model: defineDynamic(() => "openai/gpt-5.4"),',
+          "});",
           "",
         ].join("\n"),
         "agent/subagents/dynamic/agent.mjs": [
-          "export default {",
-          '  kind: "eve:dynamic",',
-          "  events: {",
-          '    "session.started": () => ({',
-          '      description: "Dynamically available.",',
-          '      model: "openai/gpt-5.4",',
-          "    }),",
-          "  },",
-          "};",
+          'import { defineAgent, defineDynamic } from "eve";',
+          "export default defineDynamic(() =>",
+          "  defineAgent({",
+          '    description: "Dynamically available.",',
+          '    model: "openai/gpt-5.4",',
+          "  }),",
+          ");",
           "",
         ].join("\n"),
         "agent/subagents/remote.mjs": [
@@ -60,10 +57,11 @@ describe("authored module lifecycle", () => {
           "",
         ].join("\n"),
         "agent/subagents/static/agent.mjs": [
-          "export default {",
+          'import { defineAgent } from "eve";',
+          "export default defineAgent({",
           '  description: "Always available.",',
           '  model: "openai/gpt-5.4",',
-          "};",
+          "});",
           "",
         ].join("\n"),
       },
@@ -73,38 +71,44 @@ describe("authored module lifecycle", () => {
       agentRoot: join(app.appRoot, "agent"),
       appRoot: app.appRoot,
     });
-    const manifest = await compileAgentManifest(discovered.manifest);
+    const { graph, hostMetadata } = await buildAgentGraphFromSource(discovered.manifest);
+    const rootMeta = hostMetadata.nodes.__root__!;
 
-    expect(manifest.bindings[manifest.config.source.sourceId]?.usage).toEqual({
+    expect(rootMeta.bindings[graph.root.agent.config!.source!.sourceId]?.usage).toEqual({
       compile: true,
       runtimeEntry: false,
     });
 
-    const staticNode = manifest.subagents.find((node) => node.name === "static")!;
-    expect(staticNode.configResolver).toBeUndefined();
-    if (!("config" in staticNode.agent)) throw new Error("Expected a static subagent config.");
-    expect(staticNode.agent.bindings[staticNode.agent.config.source.sourceId]?.usage).toEqual({
+    const staticSub = hostMetadata.subagents.find((node) => node.name === "static")!;
+    expect(staticSub.configResolver).toBeUndefined();
+    const staticNode = graph.nodesByNodeId.get(staticSub.nodeId)!;
+    const staticMeta = hostMetadata.nodes[staticSub.nodeId]!;
+    expect(staticMeta.bindings[staticNode.agent.config!.source!.sourceId]?.usage).toEqual({
       compile: true,
       runtimeEntry: false,
     });
 
-    const dynamicNode = manifest.subagents.find((node) => node.name === "dynamic")!;
-    expect(dynamicNode.configResolver).toBeDefined();
-    expect(dynamicNode.agent.bindings[dynamicNode.configResolver!.sourceId]?.usage).toEqual({
+    const dynamicSub = hostMetadata.subagents.find((node) => node.name === "dynamic")!;
+    expect(dynamicSub.configResolver).toBeDefined();
+    const dynamicMeta = hostMetadata.nodes[dynamicSub.nodeId]!;
+    expect(dynamicMeta.bindings[dynamicSub.configResolver!.sourceId]?.usage).toEqual({
       compile: true,
       runtimeEntry: true,
     });
 
     for (const name of ["dynamic-model", "direct-model"]) {
-      const node = manifest.subagents.find((candidate) => candidate.name === name)!;
-      if (!("config" in node.agent)) throw new Error(`Expected a static config for ${name}.`);
-      expect(node.agent.bindings[node.agent.config.source.sourceId]?.usage).toEqual({
+      const sub = hostMetadata.subagents.find((candidate) => candidate.name === name)!;
+      const node = graph.nodesByNodeId.get(sub.nodeId)!;
+      const meta = hostMetadata.nodes[sub.nodeId]!;
+      expect(meta.bindings[node.agent.config!.source!.sourceId]?.usage).toEqual({
         compile: true,
         runtimeEntry: true,
       });
     }
 
-    const remote = manifest.remoteAgents.find((agent) => agent.name === "remote")!;
-    expect(remote.binding.usage).toEqual({ compile: true, runtimeEntry: true });
+    expect(rootMeta.remoteAgents[0]?.binding.usage).toEqual({
+      compile: true,
+      runtimeEntry: true,
+    });
   });
 });

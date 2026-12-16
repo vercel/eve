@@ -1,0 +1,233 @@
+---
+title: "Tools"
+description: "Define typed actions the agent can call, and gate sensitive ones on human approval."
+url: /tools
+---
+
+A tool is a typed action the agent can call, such as hitting an API, running a query, or writing a file. Each tool is a file under `agent/tools/`, and the filename is the tool name the model sees. Define a tool when you implement the action in code you control.
+
+## Define a tool
+
+```text
+agent/
+├── agent.ts
+└── tools/
+    └── get_weather.ts   # the model calls this tool `get_weather`
+```
+
+```ts title="agent/tools/get_weather.ts"
+import { defineTool } from "eve/tools";
+import { z } from "zod";
+
+export default defineTool({
+  // required: what the tool does, written for the model
+  description: "Get the current weather for a city.",
+  // required: use z.object({}) for a tool with no input
+  inputSchema: z.object({ city: z.string().min(1) }),
+  // required: may be sync, async, or an async generator
+  async execute({ city }, ctx) {
+    return { city, condition: "Sunny", temperatureF: 72 };
+  },
+});
+```
+
+- Tools run in your app runtime, not in the [sandbox](/docs/sandbox). They can read `process.env` and import shared code from `lib/`.
+- `inputSchema` is a Zod schema, any Standard Schema, or a plain JSON Schema object. Zod and Standard Schema infer the `input` type, and a plain JSON Schema types it as `Record<string, unknown>`.
+- eve validates the input before `execute` runs. Zod and Standard Schema use their own library, so any installed Zod version works.
+- eve sends a plain JSON Schema to the model without its `$schema` keyword. It validates with JSON Schema 2020-12 rules, which cover draft-07 keywords.
+- For a JSON Schema, eve fills omitted properties from their `default` values. `format` is an annotation only.
+- An unknown `type` name or an unresolvable `$ref` stops eve from checking a JSON Schema. The model still receives the schema, and `execute` gets the input unchecked.
+- Optional input fields stay optional, because eve turns off provider strict mode for function tools.
+- Tool outputs must be JSON-serializable. Convert `Date`, `Map`, `Set`, `NaN`, and cyclic values before you return them.
+- Add an `outputSchema` for structured output. With Zod or Standard Schema, it also types the `execute` return.
+- Schemas can come from helper modules and be composed with Zod.
+- Import SDK clients inside `execute`, not at the top of the file. See [Keep the bundle small](/docs/guides/deployment#keep-the-bundle-small).
+
+### The `ctx` parameter
+
+`execute` gets a `ctx` with these accessors:
+
+- `ctx.session`: session metadata, turn, auth, and parent agent.
+- `ctx.callId`: the call's id, also on its [stream events](/docs/concepts/sessions-runs-and-streaming) and approval context.
+- `ctx.toolName`: the name the model called, with any namespace prefix.
+- `ctx.messages`: the model input for the step that requested this call, as a [dynamic tool's](/docs/guides/dynamic-capabilities) `ctx.messages()` sees it.
+- `ctx.abortSignal`: aborts when the turn is cancelled. Pass it to work that supports cancellation. Sandbox sessions from `ctx.getSandbox()` already use it.
+- `ctx.getSandbox()`: the live [sandbox](/docs/sandbox) handle.
+- `ctx.conversation`: where the conversation happens: its `audience`, the channel that created it, and its [`space`](/docs/channels#spaces), such as the Slack channel a thread is in.
+- `ctx.channel`: the channel serving the session, as [hooks](/docs/guides/hooks) and [dynamic resolvers](/docs/guides/dynamic-capabilities) see it: `kind`, `continuationToken`, and `metadata`. `metadata` is what the channel's `metadata(state)` hook returns, such as a Slack thread's `channelId` and `threadTs`.
+- `ctx.to(channel, target)`: starts or continues a session on one of the agent's channels. See [Start channel sessions](#start-channel-sessions-ctxto).
+
+## Options
+
+| Field                  | Default            | What it does                                                                  |
+| ---------------------- | ------------------ | ----------------------------------------------------------------------------- |
+| `description`          | required           | Tells the model what the tool does.                                           |
+| `inputSchema`          | required           | Validates and types the model's input.                                        |
+| `execute`              | required           | Runs the tool.                                                                |
+| `outputSchema`         | none               | Describes and types the return value.                                         |
+| `approval`             | `never()`          | [Asks a person to approve calls](#gate-a-tool-on-human-approval).             |
+| `toModelOutput`        | full return        | [Changes what the model sees](#shape-what-the-model-sees-with-tomodeloutput). |
+| `label`                | readable tool name | [Sets activity text](#label-tool-activity), or `false` to hide calls.         |
+| `endsTurn`             | `false`            | [Ends the turn after success](#end-the-turn-after-a-tool-call).               |
+| `deferred`             | `false`            | [Leaves the tool out of the tool list](#keep-a-tool-out-of-the-tool-list).    |
+| `availableInSubagents` | `true`             | [Offers the tool in delegated sessions](#hide-a-tool-from-delegated-agents).  |
+
+## When a tool throws
+
+If `execute` throws, the call ends with `call.settled` `outcome: "failed"`, and the model gets the error. It can respond, try something else, or call the tool again. eve never retries a tool itself, whatever the exception type, HTTP status, or `retryable` property.
+
+Retry inside the tool when the operation is safe to repeat. Otherwise, return or throw an error that tells the model what to do. In-tool retries don't protect a write, because the model can make a fresh call with a new tool-call ID. Authored workflow steps have their own retries.
+
+Protect non-idempotent operations, such as charges or emails, with the strongest mechanism the service supports:
+
+1. Pass a stable idempotency key to the upstream API.
+2. Otherwise, record a unique application operation before writing, and check it on every attempt.
+3. Use human approval when a person must authorize each execution. Approval doesn't replace deduplication after an unclear network result.
+
+After a crash, completed steps replay their saved result, and an interrupted step runs again. A call that the step already started doesn't run again. The model reads that the call may have taken effect and decides whether to repeat it. See [Crash recovery](/docs/concepts/execution-model-and-durability#resuming-after-a-crash).
+
+For one-way provider notifications, see [Durable cross-channel notifications](/docs/patterns/durable-cross-channel-notifications).
+
+## Gate a tool on human approval
+
+A tool can require a person to approve each call before it runs. Set `approval` with the helpers from `eve/tools/approval`:
+
+```ts title="agent/tools/refund_charge.ts"
+import { defineTool } from "eve/tools";
+import { always } from "eve/tools/approval";
+import { z } from "zod";
+
+export default defineTool({
+  description: "Refund a charge.",
+  inputSchema: z.object({ chargeId: z.string(), amount: z.number() }),
+  approval: always(), // or auto() / once() / never() / a policy
+  async execute(input) {
+    return refund(input);
+  },
+});
+```
+
+See [Human-in-the-loop](/docs/human-in-the-loop) for the `auto`, `always`, `once`, and `never` helpers, input-dependent policies, and how a call waits for approval.
+
+## Shape what the model sees with `toModelOutput`
+
+Omit `toModelOutput` to give the model the full `execute` return. When a channel needs rich data but the model needs only the gist, return a smaller value:
+
+```ts
+toModelOutput(output) {
+  return { type: "text", value: `Report for ${output.domain}: score ${output.score}.` };
+},
+```
+
+`toModelOutput` receives the typed `execute` return and changes only what the model sees. Channel handlers and hooks still get the full output on `call.settled`, so a channel can render Slack Block Kit the model never sees.
+
+Return `{ type: "text", value }` for a summary or `{ type: "json", value }` for a smaller, JSON-serializable object. Return `{ type: "error-text", value }`, or `toolOutput.errorText(value)`, to show the model a failure, such as a command that exited non-zero. Providers mark it as an error result, and so does the MCP channel (`isError`). The call still completes, so channels and hooks get the full output.
+
+Do not return secrets, credentials, unnecessary personal data, or unbounded sensitive content from tools. Filter, minimize, and redact tool outputs before you return them.
+
+`toModelOutput` also receives a second argument with the `callId`, the `toolName`, `getSandbox()`, which resolves the session's sandbox or `undefined` when the agent has none, and `defaultModelOutput()`, which returns what the model would see without a `toModelOutput`. A function that takes only the output keeps working. When a test calls `toModelOutput` directly and the function reads `ctx`, pass a `ctx` too, because the type allows leaving it out and the call then throws.
+
+### Keep large results out of context with `offloadContent`
+
+A tool result goes into the conversation in full, and every later model call in the turn sends it again. A 680 KB JSON result is about 190,000 tokens. `offloadContent` from `eve/tools` builds a `toModelOutput` that writes a result over a size limit to a file in the sandbox and gives the model a short note instead:
+
+```ts title="agent/tools/fetch_issues.ts"
+import { defineTool, offloadContent } from "eve/tools";
+import { z } from "zod";
+
+export default defineTool({
+  description: "List the issues of a repository.",
+  inputSchema: z.object({ repo: z.string() }),
+  async execute({ repo }) {
+    const response = await fetch(
+      `https://api.github.com/repos/${repo}/issues?state=all&per_page=100`,
+    );
+    return await response.json();
+  },
+  toModelOutput: offloadContent(),
+});
+```
+
+`maxBytes` is the largest result, in UTF-8 bytes, that reaches the model unchanged. It defaults to 20,000 bytes, about 5,000 tokens. A result over the limit is written to `/tmp/.eve/tool-results/<tool name>-<call id>.json` (`.txt` for a string). The file holds what the model would have seen without offloading: the tool's output, or the output of the `toModelOutput` you pass. The model sees the path, the size, a short description of the shape (for text, the line count and the first 20 lines), and a hint to read parts of the file with `jq`, `read_file` or `bash`. Channels and hooks still get the full output on `call.settled`.
+
+- To shrink or redact the result first, pass `toModelOutput`. `offloadContent` applies it, checks the size of its output, and writes that output, so a field you remove never reaches the file.
+- When a result is over the limit and can't be saved, because there is no sandbox, or opening the sandbox, writing the file or listing the saved results fails, or the directory holds too many files to list, `fallback` decides what the model gets, and eve logs one warning per session. `"inline"` (the default) sends the result as the model would have seen it without offloading, so nothing is lost and the context may grow. `"summary"` sends only the size, shape and first lines, so the context stays small and the rest of the result is gone. A tool invoked through MCP without a tool-session key has no sandbox that outlives the call, so it counts as not saved.
+- A result over 10 MB is never written, whatever `maxBytes` is. It counts as not saved, so `fallback` decides what the model gets.
+- Error results and results with image or file parts are never written.
+- A sandbox keeps at most 100 saved results and 100 MB of them, and a result over 10 MB is never saved. When a new result takes the sandbox over a limit, eve removes the oldest saved results. The file also goes away when the sandbox is replaced. In both cases the model has to run the tool again.
+
+To offload a built-in tool's result, spread the exported definition and set `toModelOutput`, as in [Built-in tools](/docs/concepts/built-in-tools). Built-in tools such as `web_fetch` and `grep` cut long output inside `execute`, so `offloadContent` sees the shortened result. For a connection, set [`toolCall.toModelOutput`](/docs/connections/mcp#control-result-size).
+
+### Send images to the model with content parts
+
+To give a vision-capable model an image, such as a screenshot or chart, return a `content` output from `toModelOutput`. Build outputs with `toolOutput` and parts with `toolOutputPart`, both from `eve/tools`:
+
+```ts
+import { defineTool, toolOutput, toolOutputPart } from "eve/tools";
+
+export default defineTool({
+  description: "Capture a screenshot of the current page",
+  inputSchema: z.object({ url: z.string() }),
+  async execute(input) {
+    const png = await captureScreenshot(input.url);
+    return { path: png.path, screenshotBase64: png.base64 };
+  },
+  toModelOutput(output) {
+    return toolOutput.content([
+      toolOutputPart.text(`Screenshot of ${output.path}:`),
+      // file payloads must be base64 strings
+      toolOutputPart.file(output.screenshotBase64, { mediaType: "image/png" }),
+    ]);
+  },
+});
+```
+
+`toolOutput.text` and `toolOutput.json` build the other two shapes, and hand-written literals also work. eve warns above 3 MiB. A model without vision support fails with its provider's error.
+
+eve writes each returned file to the session sandbox and keeps a reference in session history. Every later model call sends the file again, so it stays visible on later turns. See [Inbound attachments](/docs/sandbox#inbound-attachments).
+
+When compaction drops older tool results, each file becomes a text reference such as `Attached file /workspace/.eve/attachments/<hash>/chart.png (image/png)`. The built-in `read_file` tool can open it again. It shows the model PNG, JPEG, GIF, and WebP images up to 3 MiB and PDFs up to 20 MiB.
+
+#### Send a file by URL
+
+For a large file in object storage, such as a PDF behind a presigned S3 link, return its URL with `toolOutputPart.fileUrl`:
+
+```ts
+toModelOutput(output) {
+  return toolOutput.content([
+    toolOutputPart.text(`Contract ${output.id}:`),
+    // only https: URLs are accepted
+    toolOutputPart.fileUrl(output.signedUrl, { mediaType: "application/pdf" }),
+  ]);
+},
+```
+
+eve keeps only the URL in session history and doesn't write the file to the sandbox. The provider fetches the URL when it supports that file type. Otherwise, your app runtime downloads the file before the call.
+
+Every later model call sends the URL again, so it must stay readable for the whole session. The provider counts the file's input tokens on each call, as for an inline file.
+
+When compaction drops the tool result, the file becomes `Attached file <filename> (<mediaType>)`, and the URL is gone. Also return a text part with an id or path, so the tool can fetch the file again later.
+
+## More tool options
+
+[Tool Labels, Streaming, endsTurn, Deferral, Subagent Visibility, and ctx.to](./_parts/tools/labels-streaming-deferral-ctx-to.mdx "eve:include")
+
+## Troubleshooting
+
+| What you see                                  | What to do                                                                                                |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| The build rejects `deferred` on a tool        | Remove it from provider tools such as `webSearch()`, because the provider has to see their definition.    |
+| eve rejects a file part                       | Pass the file as a base64 string. Raw bytes (`Uint8Array`, `Buffer`) can't be saved as JSON.              |
+| Later model calls fail after a `fileUrl` part | Use a URL that stays readable for the whole session. A presigned URL that expires makes later calls fail. |
+
+## When to use a connection or skill instead
+
+To give the model tools from an external MCP or OpenAPI service, use a [connection](/docs/connections). For a written procedure the model loads only when needed, use a [skill](/docs/skills).
+
+## What to read next
+
+- [Code Mode](/docs/tools/code-mode): let the model write one JavaScript program to compose tools, connections, approvals, and subagents across pauses and restarts
+- [Human-in-the-loop](/docs/human-in-the-loop): gate a tool on approval, or have the agent ask a question
+- [Built-in tools](/docs/concepts/built-in-tools): the default and opt-in framework tools and how to override or disable them
+- [Dynamic capabilities](/docs/guides/dynamic-capabilities): tools whose set is resolved per session with `defineDynamic`
+- [Authentication](/docs/guides/auth-and-route-protection): authenticate a tool to an external service

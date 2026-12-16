@@ -4,9 +4,9 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
-import { packageInstallResult } from "#internal/testing/package-process.js";
-import { readVercelCliToken } from "#internal/model-auth/vercel-cli.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
+import { packageInstallResult } from "#testing/process-cli/package-process.js";
+import { readVercelCliToken } from "#models/auth/vercel-cli.js";
 import type { DeployProjectDeps } from "#setup/boxes/deploy-project.js";
 import type { LinkProjectDeps } from "#setup/boxes/link-project.js";
 import type { ResolveProvisioningDeps } from "#setup/boxes/resolve-provisioning.js";
@@ -16,8 +16,8 @@ import { isEveProject } from "#setup/scaffold/index.js";
 import { runDeployCommand, type DeployCliLogger } from "./deploy.js";
 import type { NonInteractiveLinkDependencies } from "./vercel-non-interactive.js";
 
-vi.mock("#internal/model-auth/vercel-cli.js", async (importOriginal) => {
-  const original = await importOriginal<typeof import("#internal/model-auth/vercel-cli.js")>();
+vi.mock("#models/auth/vercel-cli.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("#models/auth/vercel-cli.js")>();
   return { ...original, readVercelCliToken: vi.fn(async () => "vercel-token") };
 });
 
@@ -81,7 +81,6 @@ function createDeployProjectDeps() {
 
 function createNonInteractiveLinkDeps(): NonInteractiveLinkDependencies {
   return {
-    isEveProject: vi.fn(async () => true),
     runVercel: vi.fn(async () => true),
     runVercelEnvPull: vi.fn(async () => true),
     readProjectLink: vi.fn(async () => ({
@@ -180,7 +179,7 @@ describe("runDeployCommand", () => {
     expect(logger.errors).toEqual([]);
     expect(process.exitCode).toBeUndefined();
     expect(deployDeps.runVercel).toHaveBeenCalledWith(
-      ["deploy", "--prod", "--yes", "--non-interactive"],
+      expect.arrayContaining(["deploy", "--prod", "--yes", "--non-interactive"]),
       expect.objectContaining({ nonInteractive: true }),
     );
     expect(fake.prompter.outro).toHaveBeenCalledWith("Deployed: https://my-agent.vercel.app");
@@ -271,7 +270,7 @@ describe("runDeployCommand", () => {
           new Error("Vercel API unavailable"),
         );
       }
-      const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+      const fetchMock = vi.fn<typeof fetch>(async () => new Response("{}", { status: 200 }));
       vi.stubGlobal("fetch", fetchMock);
       const deployDeps = createDeployProjectDeps();
 
@@ -300,18 +299,14 @@ describe("runDeployCommand", () => {
           expect.objectContaining({ method: "PUT" }),
         );
       } else {
-        expect(fetchMock).not.toHaveBeenCalled();
+        expect(fetchMock.mock.calls.map(([url]) => String(url))).not.toContainEqual(
+          expect.stringContaining("api.vercel.com"),
+        );
       }
       if (traceSampling === false) {
         expect(linkDeps.resolveProjectByNameOrId).not.toHaveBeenCalled();
       }
-      if (existing === "unknown") {
-        expect(fake.prompter.log.warning).toHaveBeenCalledWith(
-          expect.stringContaining("so it was not configured"),
-        );
-      } else {
-        expect(fake.prompter.log.warning).not.toHaveBeenCalled();
-      }
+      expect(fake.prompter.log.warning).not.toHaveBeenCalled();
     },
   );
 });

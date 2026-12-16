@@ -1,4 +1,4 @@
-import type { UnstampedMessageStreamEvent } from "#protocol/message.js";
+import type { SessionEvent } from "#protocol/session-event.js";
 
 class GenerationSteeredError extends Error {
   constructor() {
@@ -7,10 +7,10 @@ class GenerationSteeredError extends Error {
   }
 }
 
-/** Interrupts generation without cancelling the turn or replaying local effects. */
 export class GenerationSteering {
   private readonly controller = new AbortController();
   private active = false;
+  private callInputStarted = false;
   private effectsStarted = false;
   private readonly steeringSignal: AbortSignal | undefined;
   readonly signal: AbortSignal;
@@ -38,8 +38,19 @@ export class GenerationSteering {
 
   begin(): void {
     this.active = true;
+    this.callInputStarted = false;
     this.onSteering();
     this.check();
+  }
+
+  discardAttempt(): void {
+    this.callInputStarted = false;
+    this.onSteering();
+    this.check();
+  }
+
+  end(): void {
+    this.active = false;
   }
 
   protectToolExecution(): void {
@@ -47,21 +58,25 @@ export class GenerationSteering {
     this.effectsStarted = true;
   }
 
-  beforeEvent(event: UnstampedMessageStreamEvent): void {
+  beforeEvent(event: SessionEvent): void {
     if (!this.active) return;
     this.check();
-    // Published requests and terminal events must finish committing, even
-    // when the model produced no assistant text.
     if (
-      event.type === "input.requested" ||
-      event.type === "step.failed" ||
-      event.type === "turn.completed"
+      event.type === "interaction.opened" ||
+      (event.type === "model.settled" && event.data.outcome === "failed") ||
+      event.type === "turn.settled"
     )
       this.effectsStarted = true;
+    if (event.type === "call.input") this.callInputStarted = true;
     if (
-      (event.type === "message.appended" && event.data.messageDelta.length > 0) ||
-      (event.type === "message.completed" && (event.data.message?.length ?? 0) > 0) ||
-      event.type === "result.completed"
+      (event.type === "content.delta" &&
+        event.data.kind === "text" &&
+        event.data.delta.length > 0) ||
+      (event.type === "content.completed" &&
+        (event.data.kind === "result" ||
+          (event.data.kind === "text" &&
+            typeof event.data.value === "string" &&
+            event.data.value.length > 0)))
     )
       this.outputStarted = true;
   }
@@ -79,6 +94,7 @@ export class GenerationSteering {
       this.active &&
       !this.effectsStarted &&
       !this.outputStarted &&
+      !this.callInputStarted &&
       this.steeringSignal?.aborted
     ) {
       this.controller.abort(new GenerationSteeredError());

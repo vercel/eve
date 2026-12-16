@@ -1,12 +1,16 @@
 import { resolve } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createCliProgram, resolveDevUiMode, resolveTuiDisplayOptions, runCli } from "#cli/run.js";
 import { cliTelemetryCommandPaths, internalCliCommandPaths } from "#cli/telemetry/index.js";
-import { MockScreen } from "#cli/dev/tui/test/mock-terminal.js";
+import { MockScreen } from "#testing/tui/mock-terminal.js";
 import type { RunDevelopmentTuiInput } from "#cli/dev/tui/tui.js";
 import type { DevelopmentServerOptions } from "#internal/nitro/host/types.js";
+import { EVE_MESSAGE_STREAM_VERSION, EVE_STREAM_VERSION_HEADER } from "#protocol/session-http.js";
+import { encodeTestLine, testTurnFacts } from "#testing/events.js";
+import type { SessionEvent } from "#protocol/session-event.js";
 
 function resolvedProject(appRoot: string) {
   return { agentRoot: `${appRoot}/agent`, appRoot, layout: "nested" as const };
@@ -359,6 +363,7 @@ describe("bare eve command", () => {
       undefined,
       expect.any(Function),
       expect.any(Function),
+      expect.objectContaining({ trackSetupStep: expect.any(Function) }),
     );
   });
 
@@ -419,6 +424,25 @@ describe("eve init compatibility flags", () => {
     expect(help).toContain("<model>");
     expect(help).toContain("--reasoning <effort>");
     expect(help).toContain("-n, --non-interactive");
+    expect(help).not.toContain("--channel-web-nextjs");
+  });
+
+  it("still accepts the hidden --channel-web-nextjs flag", async () => {
+    const logger = { error: vi.fn(), log: vi.fn() };
+    runInitCommand.mockClear();
+
+    await runCli(["init", "my-agent", "--channel-web-nextjs"], logger);
+
+    expect(runInitCommand).toHaveBeenCalledWith(
+      logger,
+      resolve(process.cwd()),
+      "my-agent",
+      expect.objectContaining({ channelWebNextjs: true }),
+      undefined,
+      expect.any(Function),
+      expect.any(Function),
+      expect.objectContaining({ trackSetupStep: expect.any(Function) }),
+    );
   });
 
   it("does not print the boot banner because interactive onboarding owns its header", async () => {
@@ -452,6 +476,7 @@ describe("eve init compatibility flags", () => {
       undefined,
       expect.any(Function),
       expect.any(Function),
+      expect.objectContaining({ trackSetupStep: expect.any(Function) }),
     );
   });
 
@@ -475,6 +500,7 @@ describe("eve init compatibility flags", () => {
       undefined,
       expect.any(Function),
       expect.any(Function),
+      expect.objectContaining({ trackSetupStep: expect.any(Function) }),
     );
   });
 
@@ -567,12 +593,16 @@ describe("eve dev --input", () => {
       });
       const startup = {
         renderer: {},
-        finish: vi.fn(() => ({ draft: "", queuedPrompt: undefined })),
+        finish: vi.fn(() => ({ draft: "", queued: [] })),
         shutdown: vi.fn(async () => {}),
       };
       const startDevelopmentTuiStartup = vi.fn(async () => startup);
       const runDevelopmentTui = vi.fn(async () => {});
-      vi.doMock("#cli/dev/tui/tui.js", () => ({ startDevelopmentTuiStartup, runDevelopmentTui }));
+      const onboardingResult = { outcome: { message: "", summary: "Connected" } };
+      const runStartupOnboarding = vi.fn(async () => onboardingResult);
+      vi.doMock("#cli/dev/tui/startup.js", () => ({ startDevelopmentTuiStartup }));
+      vi.doMock("#cli/dev/tui/startup-onboarding.js", () => ({ runStartupOnboarding }));
+      vi.doMock("#cli/dev/tui/tui.js", () => ({ runDevelopmentTui }));
       const startHost = vi.fn(() => ({
         start: async () => {
           await ready;
@@ -593,6 +623,8 @@ describe("eve dev --input", () => {
           );
           try {
             await vi.waitFor(() => expect(startDevelopmentTuiStartup).toHaveBeenCalledOnce());
+            if (onboard)
+              await vi.waitFor(() => expect(runStartupOnboarding).toHaveBeenCalledOnce());
             expect(runDevelopmentTui).not.toHaveBeenCalled();
           } finally {
             release();
@@ -600,11 +632,309 @@ describe("eve dev --input", () => {
           }
         });
         expect(runDevelopmentTui).toHaveBeenCalledWith(expect.objectContaining({ startup }));
+        if (onboard) {
+          expect(runDevelopmentTui).toHaveBeenCalledWith(
+            expect.objectContaining({ startupOnboarding: onboardingResult }),
+          );
+        } else {
+          expect(runStartupOnboarding).not.toHaveBeenCalled();
+        }
       } finally {
+        vi.doUnmock("#cli/dev/tui/startup.js");
+        vi.doUnmock("#cli/dev/tui/startup-onboarding.js");
         vi.doUnmock("#cli/dev/tui/tui.js");
       }
     },
   );
+
+  it("stops onboarding before shutting down when the host fails to start", async () => {
+    const order: string[] = [];
+    const startup = {
+      renderer: {},
+      finish: vi.fn(() => ({ draft: "", queued: [] })),
+      shutdown: vi.fn(async () => {
+        order.push("shutdown");
+      }),
+    };
+    let fail!: (error: Error) => void;
+    const runStartupOnboarding = vi.fn(
+      async (input: { signal: AbortSignal }) =>
+        await new Promise((resolve) => {
+          input.signal.addEventListener("abort", () => {
+            order.push("onboarding stopped");
+            resolve({ outcome: { cancelled: true } });
+          });
+        }),
+    );
+    vi.doMock("#cli/dev/tui/startup.js", () => ({
+      startDevelopmentTuiStartup: vi.fn(async () => startup),
+    }));
+    vi.doMock("#cli/dev/tui/startup-onboarding.js", () => ({ runStartupOnboarding }));
+    const startHost = vi.fn(() => ({
+      start: async () =>
+        await new Promise<never>((_, reject) => {
+          fail = reject;
+        }),
+      close: async () => {},
+    }));
+    try {
+      await withInteractiveTerminal(async () => {
+        const run = runCli(["dev", "--onboard"], { error: () => {}, log: () => {} }, { startHost });
+        await vi.waitFor(() => expect(runStartupOnboarding).toHaveBeenCalledOnce());
+        fail(new Error("port in use"));
+        await expect(run).rejects.toThrow("port in use");
+      });
+      expect(order).toEqual(["onboarding stopped", "shutdown"]);
+    } finally {
+      vi.doUnmock("#cli/dev/tui/startup.js");
+      vi.doUnmock("#cli/dev/tui/startup-onboarding.js");
+    }
+  });
+
+  describe("onboarding on the startup screen", () => {
+    function startupScreen() {
+      let requestExit!: () => void;
+      const startup = {
+        renderer: {},
+        finish: vi.fn(() => ({ draft: "", queued: [] })),
+        shutdown: vi.fn(async () => {}),
+      };
+      const startDevelopmentTuiStartup = vi.fn(async (input: { onExitRequest: () => void }) => {
+        requestExit = input.onExitRequest;
+        return startup;
+      });
+      const signals: AbortSignal[] = [];
+      const settle = Promise.withResolvers<{ outcome: { message?: string; cancelled?: true } }>();
+      const runStartupOnboarding = vi.fn(
+        async (input: {
+          signal: AbortSignal;
+          onOnboardingStep?: (event: { flow: "onboarding"; step: "model_provider" }) => void;
+        }) => {
+          signals.push(input.signal);
+          input.onOnboardingStep?.({ flow: "onboarding", step: "model_provider" });
+          input.signal.addEventListener("abort", () =>
+            settle.resolve({ outcome: { cancelled: true } }),
+          );
+          return await settle.promise;
+        },
+      );
+      const runDevelopmentTui = vi.fn(async () => {});
+      vi.doMock("#cli/dev/tui/startup.js", () => ({ startDevelopmentTuiStartup }));
+      vi.doMock("#cli/dev/tui/startup-onboarding.js", () => ({ runStartupOnboarding }));
+      vi.doMock("#cli/dev/tui/tui.js", () => ({ runDevelopmentTui }));
+      return {
+        startup,
+        runDevelopmentTui,
+        onboardingSignal: () => signals[0],
+        finishOnboarding: () => settle.resolve({ outcome: { message: "" } }),
+        requestExit: () => requestExit(),
+        opened: () => vi.waitFor(() => expect(runStartupOnboarding).toHaveBeenCalledOnce()),
+      };
+    }
+
+    afterEach(() => {
+      vi.doUnmock("#cli/dev/tui/startup.js");
+      vi.doUnmock("#cli/dev/tui/startup-onboarding.js");
+      vi.doUnmock("#cli/dev/tui/tui.js");
+    });
+
+    it.each([
+      ["attaches to an existing server", "existing" as const],
+      ["starts a server that keeps running", "started" as const],
+    ])("keeps onboarding open when eve dev %s", async (_name, kind) => {
+      const screen = startupScreen();
+      const startHost = vi.fn(() => ({
+        start: async () => ({ kind, appRoot: "/canonical/app", url: "http://127.0.0.1:4321/" }),
+        wait: () => new Promise<void>(() => {}),
+        close: async () => {},
+      }));
+
+      await withInteractiveTerminal(async () => {
+        const run = runCli(["dev", "--onboard"], { error: () => {}, log: () => {} }, { startHost });
+        await screen.opened();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(screen.onboardingSignal()?.aborted).toBe(false);
+        screen.finishOnboarding();
+        await run;
+      });
+
+      expect(screen.runDevelopmentTui).toHaveBeenCalledOnce();
+    });
+
+    it("stops onboarding and reports the server's exit when it exits after starting", async () => {
+      const screen = startupScreen();
+      const exited = Promise.withResolvers<void>();
+      const startHost = vi.fn(() => ({
+        start: async () => ({
+          kind: "started" as const,
+          appRoot: "/canonical/app",
+          url: "http://127.0.0.1:4321/",
+        }),
+        wait: () => exited.promise,
+        close: async () => {},
+      }));
+
+      await withInteractiveTerminal(async () => {
+        const run = runCli(["dev", "--onboard"], { error: () => {}, log: () => {} }, { startHost });
+        await screen.opened();
+        exited.reject(new Error("server crashed"));
+        await expect(run).rejects.toThrow("server crashed");
+      });
+
+      expect(screen.onboardingSignal()?.aborted).toBe(true);
+      expect(screen.startup.shutdown).toHaveBeenCalled();
+      expect(screen.runDevelopmentTui).not.toHaveBeenCalled();
+    });
+
+    it("stops onboarding without loading the full UI when eve dev is stopped", async () => {
+      const screen = startupScreen();
+      const startHost = vi.fn(() => ({
+        start: () => new Promise<never>(() => {}),
+        close: async () => {},
+      }));
+
+      const telemetry = {
+        trackDevContext: vi.fn(),
+        trackSetupStep: vi.fn(),
+        trackSetupTerminal: vi.fn(),
+      };
+      const program = createCliProgram(
+        { error: () => {}, log: () => {} },
+        { startHost },
+        {
+          resolve: async () => {},
+          resolveAgent: async () => ({
+            appRoot: "/app",
+            environmentRoot: "/app",
+            kind: "standalone" as const,
+          }),
+          root: "/app",
+        },
+        telemetry,
+      );
+
+      const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+      try {
+        await withInteractiveTerminal(async () => {
+          const run = program.parseAsync(["dev", "--onboard"], { from: "user" });
+          await screen.opened();
+          screen.requestExit();
+          await run;
+        });
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0), { timeout: 5_000 });
+      } finally {
+        exit.mockRestore();
+      }
+
+      expect(screen.onboardingSignal()?.aborted).toBe(true);
+      expect(telemetry.trackSetupTerminal).toHaveBeenCalledExactlyOnceWith({
+        flow: "onboarding",
+        step: "model_provider",
+        result: "cancelled",
+      });
+      expect(screen.startup.shutdown).toHaveBeenCalled();
+      expect(screen.runDevelopmentTui).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([["dev"], ["remote", "connect", "--url", "https://example.com"]])(
+    "passes --show-* display flags through %s",
+    async (...command) => {
+      const startHost = vi.fn(() => ({
+        start: async () => ({
+          kind: "existing" as const,
+          appRoot: "/canonical/app",
+          url: "http://127.0.0.1:4321/",
+        }),
+        close: async () => {},
+      }));
+      const runDevelopmentTui = await runInteractiveDev(
+        [
+          ...command,
+          "--show-tools",
+          "hidden",
+          "--show-reasoning",
+          "collapsed",
+          "--show-subagents",
+          "full",
+          "--show-connection-auth",
+          "hidden",
+          "--assistant-response-stats",
+          "tokens",
+          "--context-size",
+          "200000",
+          "--logs",
+          "warn",
+        ],
+        { startHost },
+      );
+      expect(runDevelopmentTui).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tools: "hidden",
+          reasoning: "collapsed",
+          subagents: "full",
+          connectionAuth: "hidden",
+          assistantResponseStats: "tokens",
+          contextSize: 200000,
+          logs: "warn",
+        }),
+      );
+    },
+  );
+
+  it("pre-fills the prompt eve init carried over, without passing it to child processes", async () => {
+    const startHost = vi.fn(() => ({
+      start: async () => ({
+        kind: "existing" as const,
+        appRoot: "/canonical/app",
+        url: "http://127.0.0.1:4321/",
+      }),
+      close: async () => {},
+    }));
+    process.env.EVE_INIT_INPUT = "Help Alice plan her week";
+    try {
+      const runDevelopmentTui = await runInteractiveDev(["dev", "--onboarded"], { startHost });
+      expect(runDevelopmentTui).toHaveBeenCalledWith(
+        expect.objectContaining({ initialInput: "Help Alice plan her week" }),
+      );
+      expect(process.env.EVE_INIT_INPUT).toBeUndefined();
+    } finally {
+      delete process.env.EVE_INIT_INPUT;
+    }
+  });
+
+  it("keeps messages queued during eve init queued on the startup screen", async () => {
+    const startup = {
+      renderer: {},
+      finish: vi.fn(() => ({ draft: "", queued: [] })),
+      shutdown: vi.fn(async () => {}),
+    };
+    const startDevelopmentTuiStartup = vi.fn(async () => startup);
+    vi.doMock("#cli/dev/tui/startup.js", () => ({ startDevelopmentTuiStartup }));
+    vi.doMock("#cli/dev/tui/tui.js", () => ({ runDevelopmentTui: vi.fn(async () => {}) }));
+    const startHost = vi.fn(() => ({
+      start: async () => ({
+        kind: "existing" as const,
+        appRoot: "/canonical/app",
+        url: "http://127.0.0.1:4321/",
+      }),
+      close: async () => {},
+    }));
+    process.env.EVE_INIT_QUEUED_INPUT = JSON.stringify(["Help Alice", "and Bob"]);
+    try {
+      await withInteractiveTerminal(async () => {
+        await runCli(["dev", "--onboarded"], { error: () => {}, log: () => {} }, { startHost });
+      });
+      expect(startDevelopmentTuiStartup).toHaveBeenCalledWith(
+        expect.objectContaining({ queuedInput: ["Help Alice", "and Bob"] }),
+      );
+      expect(process.env.EVE_INIT_QUEUED_INPUT).toBeUndefined();
+    } finally {
+      delete process.env.EVE_INIT_QUEUED_INPUT;
+      vi.doUnmock("#cli/dev/tui/startup.js");
+      vi.doUnmock("#cli/dev/tui/tui.js");
+    }
+  });
 
   it("passes the default extension opt-out to the local server", async () => {
     const startHost = vi.fn(() => ({
@@ -621,22 +951,6 @@ describe("eve dev --input", () => {
     expect(startHost).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({ developmentExtensions: { enabled: [] } }),
-    );
-  });
-
-  it("passes explicit recovery to the local host", async () => {
-    const startHost = vi.fn(() => ({
-      start: async () => ({
-        kind: "started" as const,
-        appRoot: "/canonical/app",
-        url: "http://127.0.0.1:4321/",
-      }),
-      close: async () => {},
-    }));
-    await runInteractiveDev(["dev", "--resume"], { startHost });
-    expect(startHost).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({ resume: true }),
     );
   });
 
@@ -664,87 +978,193 @@ describe("eve dev --input", () => {
   });
 });
 
-describe("eve remote invoke", () => {
-  it("runs a fresh remote task without starting the TUI", async () => {
-    const runInvoke = vi.fn(async () => ({
-      status: "ready" as const,
-      outcome: { status: "completed" as const, message: "done" },
-      resume: {
-        session: { sessionId: "ses_1", streamIndex: 1 },
-        target: { kind: "remote" as const, serverUrl: "https://example.com/" },
-      },
-    }));
+describe("eve start schedules", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    { argv: ["start", "--no-schedules"], inherited: undefined, schedules: false, reported: true },
+    { argv: ["start"], inherited: "1", schedules: true, reported: true },
+    { argv: ["start"], inherited: undefined, schedules: true, reported: false },
+  ])(
+    "passes schedules=$schedules and reports disabled=$reported for $argv with $inherited",
+    async ({ argv, inherited, schedules, reported }) => {
+      vi.stubEnv("EVE_SCHEDULES_DISABLED", inherited);
+      const lines: string[] = [];
+      const startProductionHost = vi.fn(async () => ({
+        close: async () => {},
+        url: "http://127.0.0.1:4321/",
+        wait: async () => {},
+      }));
+
+      await runCli(
+        argv,
+        { error: () => {}, log: (line) => lines.push(line) },
+        {
+          startProductionHost,
+        },
+      );
+
+      expect(startProductionHost).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ schedules }),
+      );
+      expect(lines.some((line) => line.includes("schedules disabled"))).toBe(reported);
+    },
+  );
+});
+
+describe("eve remote connect --print", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function respondWith(events: readonly SessionEvent[]) {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        Response.json({ sessionId: "session_1", deliveryId: "delivery_1" }, { status: 202 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(events.map(encodeTestLine).join(""), {
+          headers: { [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION },
+        }),
+      );
+    return fetch;
+  }
+
+  const argv = [
+    "remote",
+    "connect",
+    "--url",
+    "https://example.com",
+    "-H",
+    "Authorization: Bearer test",
+    "--print",
+    "do foo",
+  ];
+
+  it("prints only the final assistant text without starting the TUI", async () => {
+    const fetch = respondWith(testTurnFacts(0, "done", ["delivery_1"]));
     const output: string[] = [];
+    const runDevelopmentTui = vi.fn(async () => {});
 
     await runCli(
-      ["remote", "invoke", "--url", "https://example.com", "--scope", "target-team", "do foo"],
-      { error: () => {}, log: (message) => output.push(message) },
-      { runInvoke },
+      argv,
+      { error: () => {}, log: (line) => output.push(line) },
+      { runDevelopmentTui },
     );
 
-    expect(runInvoke).toHaveBeenCalledWith({
-      operation: { kind: "send", payload: { message: "do foo" } },
-      signal: expect.any(AbortSignal),
-      target: {
-        kind: "remote",
-        serverUrl: "https://example.com/",
-        workspaceRoot: process.cwd(),
-      },
-      vercelScope: "target-team",
-    });
-    expect(JSON.parse(output.at(-1)!)).toMatchObject({
-      status: "ready",
-      outcome: { status: "completed", message: "done" },
-    });
+    expect(output).toEqual(["done"]);
+    expect(runDevelopmentTui).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(new Headers(fetch.mock.calls[0]![1]?.headers).get("authorization")).toBe("Bearer test");
   });
 
-  it("accepts an explicitly supplied URL equivalent to the stored resume target", async () => {
-    const runInvoke = vi.fn(async () => ({
-      status: "running" as const,
-      resume: {
-        session: { sessionId: "ses_1", streamIndex: 0 },
-        target: { kind: "remote" as const, serverUrl: "https://example.com/" },
+  it("fails without printing a partial answer when the agent needs input", async () => {
+    respondWith([
+      ...testTurnFacts(0, "partial", ["delivery_1"]).slice(0, 6),
+      {
+        type: "interaction.opened",
+        data: {
+          interactionId: "approval_1",
+          request: { kind: "approval", prompt: "Approve?", options: [{ id: "yes", label: "Yes" }] },
+          subject: { turnId: "turn_0" },
+        },
       },
-    }));
-    const resumeResult = JSON.stringify({
-      status: "ready",
-      outcome: { status: "completed", message: "done" },
-      resume: {
-        session: { sessionId: "ses_1", streamIndex: 0 },
-        target: { kind: "remote", serverUrl: "https://example.com/" },
+      {
+        type: "turn.paused",
+        data: { turnId: "turn_0", awaiting: [{ interactionId: "approval_1" }] },
       },
-    });
-    const stdin = vi
-      .spyOn(process.stdin, Symbol.asyncIterator)
-      .mockImplementation(async function* () {
-        yield resumeResult;
-        return undefined;
-      });
+      {
+        type: "delivery.settled",
+        data: { deliveryId: "delivery_1", turnId: "turn_0", outcome: "awaiting-input" },
+      },
+    ]);
+    const output: string[] = [];
 
-    try {
-      await runCli(
-        ["remote", "invoke", "--url", "https://example.com", "--resume", "follow up"],
-        { error: () => {}, log: () => {} },
-        { runInvoke },
-      );
-    } finally {
-      stdin.mockRestore();
-    }
-
-    expect(runInvoke).toHaveBeenCalledWith(
-      expect.objectContaining({
-        target: expect.objectContaining({ serverUrl: "https://example.com/" }),
-      }),
-    );
-  });
-
-  it("requires a prompt for a fresh invocation", async () => {
     await expect(
-      runCli(["remote", "invoke", "--url", "https://example.com"], {
-        error: () => {},
-        log: () => {},
-      }),
-    ).rejects.toThrow("requires a prompt");
+      runCli(argv, { error: () => {}, log: (line) => output.push(line) }),
+    ).rejects.toThrow(/Session session_1 is waiting for input/);
+    expect(output).toEqual([]);
+  });
+
+  it("fails without printing a partial answer when the agent needs authorization", async () => {
+    respondWith([
+      ...testTurnFacts(0, "partial", ["delivery_1"]).slice(0, 6),
+      {
+        type: "interaction.opened",
+        data: {
+          interactionId: "sign-in_1",
+          request: { kind: "sign-in", prompt: "Sign in to Linear", signIn: { name: "linear" } },
+          subject: { turnId: "turn_0" },
+        },
+      },
+      {
+        type: "turn.paused",
+        data: { turnId: "turn_0", awaiting: [{ interactionId: "sign-in_1" }] },
+      },
+      {
+        type: "delivery.settled",
+        data: { deliveryId: "delivery_1", turnId: "turn_0", outcome: "awaiting-input" },
+      },
+    ]);
+
+    await expect(runCli(argv, { error: () => {}, log: () => {} })).rejects.toThrow(
+      /Session session_1 is waiting for authorization/,
+    );
+  });
+
+  it("reports a failed turn without printing its partial answer", async () => {
+    respondWith([
+      ...testTurnFacts(0, "partial", ["delivery_1"]).slice(0, -2),
+      {
+        type: "turn.settled",
+        data: {
+          turnId: "turn_0",
+          outcome: "failed",
+          error: { code: "provider_error", message: "Model unavailable" },
+        },
+      },
+      {
+        type: "delivery.settled",
+        data: { deliveryId: "delivery_1", turnId: "turn_0", outcome: "handled" },
+      },
+    ]);
+    const output: string[] = [];
+
+    await expect(
+      runCli(argv, { error: () => {}, log: (line) => output.push(line) }),
+    ).rejects.toThrow(/Session session_1 failed: Model unavailable/);
+    expect(output).toEqual([]);
+  });
+
+  it("reports a cancelled turn without printing its partial answer", async () => {
+    respondWith([
+      ...testTurnFacts(0, "partial", ["delivery_1"]).slice(0, -2),
+      { type: "turn.settled", data: { turnId: "turn_0", outcome: "cancelled", reply: ["part_0"] } },
+      {
+        type: "delivery.settled",
+        data: { deliveryId: "delivery_1", turnId: "turn_0", outcome: "handled" },
+      },
+    ]);
+    const output: string[] = [];
+
+    await expect(
+      runCli(argv, { error: () => {}, log: (line) => output.push(line) }),
+    ).rejects.toThrow(/Turn in session session_1 was cancelled/);
+    expect(output).toEqual([]);
+  });
+
+  it("rejects prompts without --print and --input with --print", async () => {
+    const logger = { error: () => {}, log: () => {} };
+    await expect(
+      runCli(
+        argv.filter((argument) => argument !== "--print"),
+        logger,
+      ),
+    ).rejects.toThrow(/A prompt requires --print/);
+    await expect(runCli([...argv, "--input", "draft"], logger)).rejects.toThrow(
+      /--input pre-fills the terminal UI/,
+    );
+    await expect(runCli(argv.slice(0, -1), logger)).rejects.toThrow(/--print requires a prompt/);
   });
 });
 
@@ -888,19 +1308,19 @@ describe("eve remote connect", () => {
 });
 
 describe("eve dev --logs", () => {
-  it("accepts sandbox as the initial TUI log mode", async () => {
+  it("accepts warn as the initial TUI log mode", async () => {
     const runDevelopmentTui = await runInteractiveDev([
       "remote",
       "connect",
       "--url",
       "https://example.com",
       "--logs",
-      "sandbox",
+      "warn",
     ]);
 
     expect(runDevelopmentTui).toHaveBeenCalledWith(
       expect.objectContaining({
-        logs: "sandbox",
+        logs: "warn",
         target: {
           kind: "remote",
           serverUrl: "https://example.com/",
@@ -966,7 +1386,7 @@ describe("eve acp", () => {
       options: {
         auth: { vercelOidc: { token: "oidc-token" } } as const,
         headers: { "x-vercel-protection-bypass": "bypass" },
-        host: "https://agent.example.com/",
+        baseUrl: "https://agent.example.com/",
       },
       lastOidcTokenFailure: () => undefined,
     }));
@@ -1070,12 +1490,37 @@ describe("eve dev boot progress", () => {
     expect(tuiReporter).toBe(hostReporter);
     expect(writes.join("")).toContain("Starting your agent");
     expect(writes.join("")).not.toContain("compiling agent");
-    // Replaying every write through a terminal emulator: the boot progress row
-    // is erased, leaving a clean screen for the error to print onto.
     const screen = new MockScreen({ columns: 80, rows: 10 });
     screen.write(writes.join(""));
     expect(screen.snapshot()).toBe("");
     expect(close).toHaveBeenCalledOnce();
+  });
+});
+
+describe("eve dev --no-ui ready signal", () => {
+  it("prints the ready line last, after the server finished starting", async () => {
+    const logger = { error: vi.fn(), log: vi.fn() };
+    let started = false;
+    const startHost = vi.fn(() => ({
+      start: async () => {
+        expect(logger.log).not.toHaveBeenCalledWith(expect.stringContaining("ready at"));
+        started = true;
+        return {
+          kind: "started" as const,
+          appRoot: "/canonical/app",
+          url: "http://127.0.0.1:2000",
+        };
+      },
+      close: async () => {},
+      wait: async () => {},
+    }));
+
+    await runCli(["dev"], logger, { startHost });
+
+    expect(started).toBe(true);
+    const lines = logger.log.mock.calls.map(([line]) => stripVTControlCharacters(String(line)));
+    expect(lines.at(-1)).toBe("[DEV] ready at http://127.0.0.1:2000");
+    expect(lines).toContainEqual(expect.stringContaining("not a TTY"));
   });
 });
 
@@ -1234,40 +1679,113 @@ describe("resolveDevUiMode", () => {
 describe("resolveTuiDisplayOptions", () => {
   it("defaults tools and reasoning to auto-collapsed with stderr logs visible", () => {
     expect(resolveTuiDisplayOptions({})).toEqual({
-      logs: "stderr",
-      // Collapsed reasoning is the fixed thinking line; `--reasoning full`
-      // restores the streaming transcript trace.
+      logs: "error",
       reasoning: "auto-collapsed",
       tools: "auto-collapsed",
     });
   });
 
-  it("passes through every provided display dimension", () => {
-    expect(
-      resolveTuiDisplayOptions({
-        tools: "hidden",
-        reasoning: "collapsed",
-        subagents: "collapsed",
-        connectionAuth: "full",
-        assistantResponseStats: "tokens",
-        contextSize: 200_000,
-        logs: "stderr",
-      }),
-    ).toEqual({
-      tools: "hidden",
-      reasoning: "collapsed",
-      subagents: "collapsed",
-      connectionAuth: "full",
-      assistantResponseStats: "tokens",
-      contextSize: 200_000,
-      logs: "stderr",
-    });
-  });
-
   it("omits optional display dimensions that were not provided", () => {
-    const resolved = resolveTuiDisplayOptions({ tools: "full" });
+    const resolved = resolveTuiDisplayOptions({ showTools: "full" });
     expect(resolved).not.toHaveProperty("subagents");
     expect(resolved).not.toHaveProperty("contextSize");
-    expect(resolved.logs).toBe("stderr");
+    expect(resolved.logs).toBe("error");
+  });
+});
+
+describe("eve remote connect --session", () => {
+  it("forwards --session to the terminal UI and rejects blank IDs or --print", async () => {
+    const runDevelopmentTui = vi.fn(async () => {});
+    await withInteractiveTerminal(() =>
+      runCli(
+        ["remote", "connect", "--url", "http://127.0.0.1:3000", "--session", "sess_remote_1"],
+        { error: () => {}, log: () => {} },
+        { runDevelopmentTui },
+      ),
+    );
+    expect(runDevelopmentTui).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialSessionId: "sess_remote_1",
+        target: expect.objectContaining({
+          kind: "remote",
+          serverUrl: "http://127.0.0.1:3000/",
+        }),
+      }),
+    );
+
+    await expect(
+      runCli(["remote", "connect", "--url", "http://127.0.0.1:3000", "--session", "   "], {
+        error: () => {},
+        log: () => {},
+      }),
+    ).rejects.toThrow("Expected a non-empty session ID.");
+
+    await expect(
+      runCli(
+        [
+          "remote",
+          "connect",
+          "--url",
+          "http://127.0.0.1:3000",
+          "--session",
+          "sess_remote_1",
+          "--print",
+          "hi",
+        ],
+        { error: () => {}, log: () => {} },
+      ),
+    ).rejects.toThrow("--session attaches the terminal UI and cannot be used with --print.");
+  });
+});
+
+describe("CLI program exitCode contracts", () => {
+  afterEach(() => {
+    process.exitCode = undefined;
+  });
+
+  it("leaves process.exitCode unset on --help and --version", async () => {
+    const logger = { error: vi.fn(), log: vi.fn() };
+    await runCli(["--help"], logger);
+    expect(process.exitCode).toBeUndefined();
+
+    await runCli(["--version"], logger);
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it.each([
+    { returned: 0, expected: undefined },
+    { returned: 1, expected: 1 },
+    { returned: 2, expected: 2 },
+  ])(
+    "propagates eval command exitCode $returned without calling process.exit",
+    async ({ returned, expected }) => {
+      const exitSpy = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
+      try {
+        await runCli(
+          ["eval"],
+          { error: () => {}, log: () => {} },
+          { runEvalCommand: vi.fn(async () => returned) },
+        );
+        expect(process.exitCode).toBe(expected);
+        expect(exitSpy).not.toHaveBeenCalled();
+      } finally {
+        exitSpy.mockRestore();
+      }
+    },
+  );
+
+  it("propagates deploy command failures instead of resolving as success", async () => {
+    runDeployCommand.mockRejectedValueOnce(new Error("Vercel deploy failed"));
+
+    await expect(runCli(["deploy"], { error: () => {}, log: () => {} })).rejects.toThrow(
+      "Vercel deploy failed",
+    );
+  });
+
+  it("rejects unknown flags as usage errors", async () => {
+    const logger = { error: vi.fn(), log: vi.fn() };
+    await expect(runCli(["eval", "--nonexistent-flag"], logger)).rejects.toThrow(
+      "unknown option '--nonexistent-flag'",
+    );
   });
 });

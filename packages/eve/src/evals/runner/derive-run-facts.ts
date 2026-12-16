@@ -1,240 +1,167 @@
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
+import { callOutputSource } from "#protocol/session-projection/ui-selectors.js";
+import type { CallRow } from "#protocol/session-projection/tables.js";
+import { ownerOf } from "#protocol/session-projection/tree.js";
+import { interaction, type Interaction } from "#protocol/session-projection/ui-selectors.js";
+import { isJsonObjectValue } from "#shared/json.js";
 import type {
-  AgentStartedStreamEvent,
-  MessageStreamEvent,
-  TaskSettledStreamEvent,
-} from "#protocol/message.js";
-import { LOAD_SKILL_TOOL_NAME } from "#runtime/skills/fragment-context.js";
-import type { InputRequest } from "#shared/input.js";
-import type { JsonObject, JsonValue } from "#shared/json.js";
-import type { EveEvalDerivedFacts, EveEvalSubagentCall, EveEvalToolCall } from "#evals/types.js";
+  EveEvalDerivedFacts,
+  EveEvalSkillLoad,
+  EveEvalSubagentCall,
+  EveEvalToolCall,
+} from "#evals/types.js";
 
-interface MutableToolCall {
-  name: string;
-  input: JsonObject;
-  output: JsonValue | undefined;
-  status: EveEvalToolCall["status"];
-  turnIndex: number;
-  sessionId?: string;
-}
-
-/** One call to an agent task, as `task.started` reports it. */
-interface AgentCall {
-  readonly callId: string;
-  readonly name: string;
-  readonly taskId: string;
-  readonly turnIndex: number;
-}
-
-/**
- * Options for {@link deriveRunFacts}.
- */
 export interface DeriveRunFactsOptions {
-  /** Session id stamped onto every derived tool and subagent call. */
   readonly sessionId?: string;
+  readonly usageEvents?: readonly SessionStreamEvent[];
 }
 
-/**
- * Event types that only park or close out a turn. When the last meaningful
- * event before them is `input.requested`, the run ended parked on unanswered
- * HITL input.
- */
-const PARKING_EVENT_TYPES: ReadonlySet<MessageStreamEvent["type"]> = new Set([
-  "turn.waiting",
-  "turn.completed",
-  "session.waiting",
-  "session.completed",
-]);
-
-/**
- * Extracts derived execution facts from a completed run's stream events.
- *
- * Tool calls pair each `actions.requested` entry with its matching
- * `action.result` by call id. Subagent calls are the calls to agent tasks,
- * paired with their `task.settled` the same way. These facts power checks,
- * scorers, and reporters.
- */
 export function deriveRunFacts(
-  events: readonly MessageStreamEvent[],
+  events: readonly SessionStreamEvent[],
   options?: DeriveRunFactsOptions,
 ): EveEvalDerivedFacts {
   const sessionId = options?.sessionId;
-  const toolCalls: MutableToolCall[] = [];
-  const toolCallsByCallId = new Map<string, MutableToolCall>();
-  const agentCalls: AgentCall[] = [];
-  const settledTaskCalls = new Map<string, TaskSettledStreamEvent["data"]>();
-  const agentSessions: AgentStartedStreamEvent["data"][] = [];
-  const inputRequests: InputRequest[] = [];
-  let turnIndex = -1;
+  const view = emptySessionView();
+  const folded = [...(options?.usageEvents ?? events)].sort(
+    (a, b) =>
+      a.meta.position.line - b.meta.position.line || a.meta.position.index - b.meta.position.index,
+  );
+  for (const event of folded) foldReceivedEvent(view, event);
+
+  const callTurns = new Map<string, number>();
+  const agentCalls = new Map<string, number>();
+  const interactions: Interaction[] = [];
+  const turnIndexes = new Map<string, number>();
+  const models = new Set<string>();
   let messageCount = 0;
   let reasoningBlockCount = 0;
   let failureCode: string | undefined;
-
-  const ensureToolCall = (callId: string, name: string, input: JsonObject): MutableToolCall => {
-    const existing = toolCallsByCallId.get(callId);
-    if (existing !== undefined) return existing;
-
-    const call: MutableToolCall = {
-      name,
-      input,
-      output: undefined,
-      status: "pending",
-      turnIndex: Math.max(turnIndex, 0),
-      sessionId,
-    };
-    toolCalls.push(call);
-    toolCallsByCallId.set(callId, call);
-    return call;
-  };
-
+  const indexOf = (turnId: string | undefined) =>
+    Math.max(
+      (turnId === undefined ? undefined : turnIndexes.get(turnId)) ?? turnIndexes.size - 1,
+      0,
+    );
   for (const event of events) {
     switch (event.type) {
-      case "turn.started": {
-        turnIndex += 1;
+      case "turn.started":
+        if (!turnIndexes.has(event.data.turnId))
+          turnIndexes.set(event.data.turnId, turnIndexes.size);
+        break;
+      case "call.requested":
+        if (!callTurns.has(event.data.callId))
+          callTurns.set(event.data.callId, indexOf(event.scope?.turnId));
+        break;
+      case "call.settled":
+        if (!callTurns.has(event.data.callId)) callTurns.set(event.data.callId, indexOf(undefined));
+        break;
+      case "call.started": {
+        const { callId, taskId } = event.data;
+        if (taskId !== undefined && view.tasks[taskId]?.kind === "agent" && !agentCalls.has(callId))
+          agentCalls.set(callId, indexOf(event.scope?.turnId));
         break;
       }
-
-      case "actions.requested": {
-        for (const action of event.data.actions) {
-          if (action.kind === "tool-call") {
-            ensureToolCall(action.callId, action.toolName, action.input);
-          } else if (action.kind === "load-skill") {
-            ensureToolCall(action.callId, LOAD_SKILL_TOOL_NAME, action.input);
-          }
-        }
+      case "interaction.opened": {
+        const request = interaction(view, event.data.interactionId);
+        if (request !== undefined) interactions.push(request);
         break;
       }
-
-      case "action.result": {
-        const { result, status } = event.data;
-        if (result.kind === "tool-result") {
-          const call = ensureToolCall(result.callId, result.toolName, {});
-          call.output = result.output;
-          call.status = status;
-        }
+      case "content.completed":
+        if (event.data.kind === "text" && event.data.phase === "reply") messageCount += 1;
+        else if (event.data.kind === "reasoning") reasoningBlockCount += 1;
         break;
-      }
-
-      case "task.started": {
-        const { callId, kind, name, taskId } = event.data;
-        if (kind !== "agent") break;
-        agentCalls.push({ callId, name, taskId, turnIndex: Math.max(turnIndex, 0) });
+      case "model.started":
+        models.add(event.data.modelId);
         break;
-      }
-
-      case "task.settled": {
-        settledTaskCalls.set(event.data.callId, event.data);
+      case "turn.settled":
+      case "session.ended":
+        if (event.data.outcome === "failed") failureCode = event.data.error?.code;
         break;
-      }
-
-      case "agent.started": {
-        agentSessions.push(event.data);
-        break;
-      }
-
-      case "input.requested": {
-        inputRequests.push(...event.data.requests);
-        for (const request of event.data.requests) {
-          ensureToolCall(request.action.callId, request.action.toolName, request.action.input);
-        }
-        break;
-      }
-
-      case "message.completed": {
-        if (event.data.finishReason !== "tool-calls") {
-          messageCount += 1;
-        }
-        break;
-      }
-
-      case "reasoning.completed": {
-        reasoningBlockCount += 1;
-        break;
-      }
-
-      case "session.failed": {
-        failureCode = event.data.code;
-        break;
-      }
     }
   }
 
-  const subagentCalls = deriveSubagentCalls({
-    agentCalls,
-    agentSessions,
-    sessionId,
-    settledTaskCalls,
+  const settled = (row: CallRow) =>
+    row.status === "settled"
+      ? { output: callOutputSource(view, row.callId)?.output, status: row.outcome ?? "failed" }
+      : { output: undefined, status: "pending" as const };
+  const toolCalls: EveEvalToolCall[] = [];
+  const skillLoads: EveEvalSkillLoad[] = [];
+  for (const [callId, turnIndex] of callTurns) {
+    const row = view.calls[callId];
+    if (row === undefined || row.inputError !== undefined) continue;
+    if (row.capability.kind === "skill") {
+      skillLoads.push({ sessionId, skill: row.capability.name, turnIndex, ...settled(row) });
+      continue;
+    }
+    const input = isJsonObjectValue(row.input) ? row.input : {};
+    toolCalls.push({
+      callId,
+      input,
+      name: row.capability.name,
+      sessionId,
+      turnIndex,
+      ...settled(row),
+    });
+  }
+  const subagentCalls = [...agentCalls].flatMap(([callId, turnIndex]): EveEvalSubagentCall[] => {
+    const row = view.calls[callId];
+    const task = row?.taskId === undefined ? undefined : view.tasks[row.taskId];
+    if (row === undefined || task === undefined) return [];
+    const child = Object.values(view.children)
+      .filter(
+        (entry) => ownerOf(view, { family: "child", id: entry.sessionId }, "task") === task.taskId,
+      )
+      .at(-1);
+    return [
+      {
+        callId,
+        childSessionId: child?.sessionId,
+        name: task.name,
+        sessionId,
+        turnIndex,
+        ...settled(row),
+      },
+    ];
   });
+  const spent = Object.keys(view.usage.byKind).length > 0 ? view.usage.total : undefined;
   return {
-    toolCalls: toolCalls as readonly EveEvalToolCall[],
+    toolCalls,
     toolCallCount: toolCalls.length,
+    skillLoads,
     subagentCalls,
     subagentCallCount: subagentCalls.length,
-    inputRequests,
+    interactions,
     parked: endedParkedOnInput(events),
     messageCount,
     reasoningBlockCount,
+    models: [...models],
+    usage: spent,
     failureCode,
   };
 }
 
-/**
- * Every call to an agent task, with its session from the task's
- * `agent.started` once that session opened.
- */
-function deriveSubagentCalls(input: {
-  readonly agentCalls: readonly AgentCall[];
-  readonly agentSessions: readonly AgentStartedStreamEvent["data"][];
-  readonly sessionId: string | undefined;
-  readonly settledTaskCalls: ReadonlyMap<string, TaskSettledStreamEvent["data"]>;
-}): EveEvalSubagentCall[] {
-  const agentSessionsByTaskId = new Map<string, AgentStartedStreamEvent["data"]>();
-  for (const session of input.agentSessions) {
-    if (session.taskId !== undefined) agentSessionsByTaskId.set(session.taskId, session);
-  }
-  return input.agentCalls.map((call) => {
-    const session = agentSessionsByTaskId.get(call.taskId);
-    const settled = input.settledTaskCalls.get(call.callId);
-    return {
-      callId: call.callId,
-      childSessionId: session?.sessionId,
-      name: call.name,
-      output: settled?.output,
-      remoteUrl: session?.remote?.url,
-      sessionId: input.sessionId,
-      status: settled?.status ?? "working",
-      turnIndex: call.turnIndex,
-    };
-  });
-}
-
-/**
- * Returns empty derived facts, used when a case produced no events
- * (execution errors, transport failures).
- */
 export function createEmptyDerivedFacts(): EveEvalDerivedFacts {
   return {
     toolCalls: [],
     toolCallCount: 0,
+    skillLoads: [],
     subagentCalls: [],
     subagentCallCount: 0,
-    inputRequests: [],
+    interactions: [],
     parked: false,
     messageCount: 0,
     reasoningBlockCount: 0,
+    models: [],
   };
 }
 
-/**
- * A run ended parked when the last event before its parking events is
- * `input.requested`: either the turn ended on the request (`turn.completed` →
- * `session.waiting`), or a call the turn runs asked and the open turn parked
- * (`turn.waiting`).
- */
-function endedParkedOnInput(events: readonly MessageStreamEvent[]): boolean {
+function endedParkedOnInput(events: readonly SessionStreamEvent[]): boolean {
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i];
-    if (event === undefined || PARKING_EVENT_TYPES.has(event.type)) continue;
-    return event.type === "input.requested";
+    if (event?.type === "turn.paused") {
+      return event.data.awaiting.some((awaiting) => "interactionId" in awaiting);
+    }
+    if (event?.type === "turn.settled" || event?.type === "session.ended") return false;
   }
   return false;
 }

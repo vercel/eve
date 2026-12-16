@@ -5,10 +5,7 @@ import {
   ASK_QUESTION_TOOL_DESCRIPTION,
   askQuestion,
 } from "#tools/provided/ask-question.js";
-import {
-  toAskQuestionOutput,
-  toAskQuestionRequest,
-} from "#tools/provided/ask-question-workflow.js";
+import { toAskQuestionOutput, toAskQuestionRequest } from "#tools/provided/ask-question-body.js";
 import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 
 function accepts(value: unknown): boolean {
@@ -27,7 +24,7 @@ const colorQuestion = {
 
 describe("askQuestion", () => {
   it("defines a blocking workflow tool that asks through ctx.ask()", async () => {
-    const definition = askQuestion();
+    const definition = askQuestion;
     const ask = vi.fn().mockResolvedValue({ optionId: "Blue", status: "answered" });
 
     expect(isWorkflowToolDefinition(definition)).toBe(true);

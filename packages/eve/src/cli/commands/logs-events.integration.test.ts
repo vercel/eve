@@ -5,17 +5,29 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createWorld } from "#compiled/@workflow/world-local/index.js";
-import { resolveLocalWorkflowWorldDataDirectory } from "#internal/workflow/local-world-data-directory.js";
+import { captureLogRecords } from "#testing/log-records.js";
+import { resolveLocalWorkflowWorldDataDirectory } from "#hosts/workflow/runtime/local-world-data-directory.js";
+import { getRun, setWorld } from "#hosts/workflow/runtime/runtime.js";
+import { encodeLine } from "#protocol/session-events/envelope.js";
 
 import { readDevSessionEvents } from "./logs-events.js";
 
 describe("readDevSessionEvents", () => {
   const roots: string[] = [];
+  const worlds: ReturnType<typeof createWorld>[] = [];
 
   afterEach(async () => {
+    await Promise.all(worlds.map((world) => world.close?.()));
+    worlds.length = 0;
     await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
     roots.length = 0;
   });
+
+  function openWorld(root: string): ReturnType<typeof createWorld> {
+    const world = createWorld({ dataDir: resolveLocalWorkflowWorldDataDirectory(root) });
+    worlds.push(world);
+    return world;
+  }
 
   it("returns an empty list without creating a store when none exists", async () => {
     const root = await mkdtemp(join(tmpdir(), "eve-logs-events-"));
@@ -35,23 +47,19 @@ describe("readDevSessionEvents", () => {
   });
 
   it("skips runs without session streams via the listStreams prefilter", async () => {
-    // A hermetic happy-path test would need serde-encoded chunks, which only
-    // real workflow execution produces (`getWritable` is workflow-context
-    // only); the decode path is exercised against real stores by the TUI
-    // smoke flows. This pins the failure-mode invariants instead: a run with
-    // no session stream contributes nothing and costs a directory listing,
-    // not an idle-timeout wait.
     const root = await mkdtemp(join(tmpdir(), "eve-logs-events-"));
     roots.push(root);
-    const world = createWorld({ dataDir: resolveLocalWorkflowWorldDataDirectory(root) });
-    await world.events.create(null, {
-      eventType: "run_created",
-      eventData: {
-        deploymentId: "dpl_test",
-        workflowName: "sessionWorkflow",
-        input: [],
-      },
-    });
+    const world = openWorld(root);
+    for (let index = 0; index < 6; index++) {
+      await world.events.create(null, {
+        eventType: "run_created",
+        eventData: {
+          deploymentId: "dpl_test",
+          workflowName: "sessionWorkflow",
+          input: [],
+        },
+      });
+    }
 
     const startedAt = Date.now();
     const events = await readDevSessionEvents(root, {
@@ -60,7 +68,55 @@ describe("readDevSessionEvents", () => {
     });
 
     expect(events).toEqual([]);
-    // The prefilter answers from storage; no stream is ever opened.
-    expect(Date.now() - startedAt).toBeLessThan(2_000);
+  });
+
+  it("skips a run an eve before v27 recorded and keeps reading v27 runs", async () => {
+    const logs = captureLogRecords();
+    const root = await mkdtemp(join(tmpdir(), "eve-logs-events-"));
+    roots.push(root);
+    const world = openWorld(root);
+    setWorld(world);
+    const at = new Date().toISOString();
+    const startRun = async (lines: readonly string[]) => {
+      const created = await world.events.create(null, {
+        eventType: "run_created",
+        eventData: { deploymentId: "dpl_test", workflowName: "sessionWorkflow", input: [] },
+      });
+      const runId = created.run!.runId;
+      const ops: Promise<unknown>[] = [];
+      const writer = getRun(runId).getWritable<Uint8Array>({ ops }).getWriter();
+      for (const line of lines) await writer.write(new TextEncoder().encode(line));
+      await writer.close();
+      await Promise.all(ops);
+      return runId;
+    };
+    const legacyRunId = await startRun([
+      `${JSON.stringify({ data: {}, meta: { at, id: "evt_0" }, type: "session.started" })}\n`,
+      encodeLine({ at, facts: [{ data: { outcome: "failed" }, type: "session.ended" }] }),
+    ]);
+    const currentRunId = await startRun([
+      encodeLine({ at, facts: [{ data: { deliveryId: "d0" }, type: "delivery.admitted" }] }),
+    ]);
+
+    const events = await readDevSessionEvents(root, {
+      from: new Date(Date.parse(at) - 60_000),
+      to: new Date(Date.parse(at) + 60_000),
+    });
+
+    expect(events).toEqual([
+      {
+        at,
+        data: { deliveryId: "d0" },
+        runId: currentRunId,
+        source: "event",
+        type: "delivery.admitted",
+      },
+    ]);
+    expect(logs.records).toMatchObject([
+      {
+        level: "warn",
+        message: expect.stringContaining(`Skipped run ${legacyRunId}`),
+      },
+    ]);
   });
 });

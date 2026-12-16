@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ClientError } from "#client/client-error.js";
 import type { AgentInfoResult, ClientOptions } from "#client/types.js";
-import { resolveTestVercelTarget } from "#internal/testing/verified-vercel-target.js";
-import { createTestAgentInfoResult } from "#internal/testing/agent-info-fixture.js";
+import { resolveTestVercelTarget } from "#testing/auth-oidc/verified-vercel-target.js";
+import { createTestAgentInfoResult } from "#testing/channel-fixtures/agent-info-fixture.js";
 import { createHeadlessPrompter } from "#setup/headless.js";
 
 import { inspectVerifiedRemoteAgent } from "./verified-remote-agent.js";
@@ -18,7 +18,7 @@ const target = await resolveTestVercelTarget({
   projectId: "prj_example",
 });
 const clientOptions: ClientOptions = {
-  host: "https://agent.example.com",
+  baseUrl: "https://agent.example.com",
   redirect: "manual",
 };
 
@@ -110,7 +110,7 @@ describe("inspectVerifiedRemoteAgent", () => {
           resolveVerifiedRemoteDevelopmentClient: async () => ({
             deploymentResolution: { kind: "not-found" },
             lastOidcTokenFailure: () => undefined,
-            options: { host: "https://unverified.example.com", redirect: "manual" },
+            options: { baseUrl: "https://unverified.example.com", redirect: "manual" },
           }),
           runRemoteAuthFlow,
         },

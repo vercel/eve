@@ -16,14 +16,15 @@ vi.mock("node:module", async (importOriginal) => ({
 }));
 vi.mock("node:fs/promises", () => ({ readFile }));
 
+import { dynamicEvaluate } from "#dynamic/definition.js";
 import { readTerminalHeadlessEvent, runEveAdd } from "./extension/eve-add.js";
-import {
+import localRegistryAdd, {
   addLocalRegistryItem,
   handoffMessage,
-  resolveRegistryAddTool,
   unsetEnvVars,
-} from "./extension/subagents/agent/tools/registry_add.js";
-import { clearRegistryIndexCache } from "./extension/subagents/agent/tools/search_registry.js";
+} from "./extension/subagents/modify/tools/registry_add.js";
+import { clearRegistryIndexCache } from "./extension/subagents/modify/tools/search_registry.js";
+import { productionRegistryAddTool } from "./remote/subagents/modify/tools/registry_add.js";
 
 const APP_ROOT = "/workspace/agent";
 const originalEveDev = process.env.EVE_DEV;
@@ -78,7 +79,6 @@ function capability(overrides: Partial<LocalDevCapability> = {}): LocalDevCapabi
   };
 }
 
-/** A child process that emits the given output and exit code. */
 function fakeSpawn(input: { code: number; output: string }) {
   const calls: { command: string; args: readonly string[]; options: unknown }[] = [];
   const spawn = vi.fn((command: string, args: readonly string[], options: unknown) => {
@@ -125,7 +125,6 @@ beforeEach(() => {
     "fetch",
     vi.fn(async () => new Response(JSON.stringify(INDEX), { status: 200 })),
   );
-  // The eve bin is resolved from the app's own dependency graph, never PATH.
   findPackageJSON.mockReturnValue(`${APP_ROOT}/node_modules/eve/package.json`);
   readFile.mockResolvedValue(JSON.stringify({ name: "eve", bin: { eve: "./bin/eve.js" } }));
 });
@@ -137,11 +136,11 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("resolveRegistryAddTool", () => {
-  it("resolves the local lifecycle with only local arguments and outcomes", () => {
+describe("local registry_add tool", () => {
+  it("resolves the local lifecycle with only local arguments and outcomes", async () => {
     process.env.EVE_DEV = "1";
 
-    const tool = resolveRegistryAddTool({ localEnabled: true });
+    const tool = await dynamicEvaluate(localRegistryAdd)({} as never);
 
     expect(tool).toMatchObject({
       description: expect.stringContaining("configured eve registry"),
@@ -160,17 +159,12 @@ describe("resolveRegistryAddTool", () => {
   });
 
   it("resolves the deployed lifecycle with continuation arguments and outcomes", () => {
-    delete process.env.EVE_DEV;
-
-    const tool = resolveRegistryAddTool({
-      localEnabled: true,
-      deployed: {
-        authorize: () => true,
-        credentials: { kind: "pat" },
-        directory: ".",
-        repository: { owner: "acme", repo: "agent" },
-        targetBranch: "main",
-      },
+    const tool = productionRegistryAddTool({
+      authorize: () => true,
+      credentials: { kind: "pat" },
+      directory: ".",
+      repository: { owner: "acme", repo: "agent" },
+      targetBranch: "main",
     });
 
     expect(tool).toMatchObject({
@@ -239,8 +233,9 @@ describe("addLocalRegistryItem", () => {
     });
 
     expect(result.nextCommand).toBeUndefined();
-    expect(result.message).toContain("setup panel");
-    expect(result.message).toContain("do not ask the developer to run another command");
+    expect(result.message).toContain("has not been installed yet");
+    expect(result.message).toContain("opens after this reply");
+    expect(result.message).toContain("Do not ask the developer to run another command");
   });
 
   it("installs an exact item from a configured registry without restricting its address", async () => {

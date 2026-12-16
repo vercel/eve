@@ -1,4 +1,4 @@
-import type { ModelMessage, SystemModelMessage } from "ai";
+import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
 
 import type {
   ChannelInstrumentationProjection,
@@ -13,35 +13,23 @@ import {
   InitiatorAuthKey,
   ParentSessionKey,
 } from "#context/keys.js";
-import type { HarnessEmissionState } from "#harness/emission.js";
-import type { HarnessSession } from "#harness/types.js";
-import type { RuntimeContextResolver } from "#tracing/otel-declaration.js";
-import {
-  normalizeInstrumentationChannelKind,
-  resolveInstrumentationProjection,
-} from "#internal/instrumentation.js";
-import { createLogger, formatError } from "#internal/logging.js";
+import type { StepInstrumentationRuntimeContextInput } from "#harness/types.js";
+import type { RuntimeContextResolver } from "#instrumentation/tracing/eve/otel-declaration.js";
+import { resolveInstrumentationProjection } from "#internal/instrumentation.js";
+import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
+import { createLogger, formatError } from "#context/logging.js";
 import type {
-  InstrumentationChannel,
   InstrumentationRuntimeContext,
-  InstrumentationStepStartedEventInput,
-} from "#public/instrumentation/index.js";
+  InstrumentationModelStartedInput,
+} from "#instrumentation/public-types.js";
 import { parseJsonValue, type JsonObject, type JsonValue } from "#shared/json.js";
 
 const log = createLogger("harness.instrumentation-runtime-context");
 
-export interface BuildTelemetryRuntimeContextInput {
+export interface BuildTelemetryRuntimeContextInput extends StepInstrumentationRuntimeContextInput {
   readonly capturesContent: boolean;
   readonly context?: InstrumentationRuntimeContextSnapshot;
-  readonly eveVersion: string;
-  readonly emissionState: HarnessEmissionState;
-  readonly environment: string;
-  readonly modelInput: {
-    readonly instructions: string | SystemModelMessage | undefined;
-    readonly messages: readonly ModelMessage[];
-  };
   readonly providerResolvers?: readonly RuntimeContextResolver[];
-  readonly session: HarnessSession;
 }
 
 export interface InstrumentationRuntimeContextSnapshot {
@@ -70,12 +58,6 @@ export function snapshotInstrumentationRuntimeContext(
   };
 }
 
-/**
- * Builds per-model-call runtime context for AI SDK telemetry spans.
- *
- * Runtime context is parsed defensively. Invalid results, reserved `eve.*`
- * keys, and callback failures are warning-only.
- */
 export function buildTelemetryRuntimeContext(
   input: BuildTelemetryRuntimeContextInput,
 ): Record<string, unknown> | undefined {
@@ -85,25 +67,21 @@ export function buildTelemetryRuntimeContext(
     return undefined;
   }
 
+  if (input.emissionState.runId === undefined) {
+    log.warn("cannot resolve instrumentation context without a model run");
+    return undefined;
+  }
   const providerRuntimeContext = resolveProviderRuntimeContext(input);
-  const context = input.context ?? snapshotInstrumentationRuntimeContext(contextStorage.getStore());
-  const projection = context.channel;
 
   return {
     ...providerRuntimeContext,
-    "eve.channel.kind": normalizeInstrumentationChannelKind(projection?.kind),
     "eve.environment": input.environment,
-    "eve.session.id": input.session.sessionId,
-    "eve.step.index": String(input.emissionState.stepIndex),
-    "eve.turn.id": input.emissionState.turnId,
-    "eve.turn.sequence": String(input.emissionState.sequence),
-    "eve.version": input.eveVersion,
   };
 }
 
-function buildInstrumentationStepStartedInput(
-  input: Omit<BuildTelemetryRuntimeContextInput, "eveVersion" | "environment">,
-): InstrumentationStepStartedEventInput {
+function buildInstrumentationModelStartedInput(
+  input: Omit<BuildTelemetryRuntimeContextInput, "environment">,
+): InstrumentationModelStartedInput {
   const context = input.context ?? snapshotInstrumentationRuntimeContext(contextStorage.getStore());
   const projection = context.channel;
 
@@ -121,23 +99,19 @@ function buildInstrumentationStepStartedInput(
     session: {
       auth: projectSessionAuth(context),
       id: input.session.sessionId,
-      parent: context.parent,
+      parent: snapshotForInstrumentation(context.parent, "session.parent"),
     },
-    step: {
-      index: input.emissionState.stepIndex,
-    },
-    turn: {
-      id: input.emissionState.turnId,
-      sequence: input.emissionState.sequence,
-    },
+    run: { id: input.emissionState.runId!, attempt: input.attempt },
+    turn:
+      input.emissionState.turnId === undefined
+        ? undefined
+        : {
+            id: input.emissionState.turnId,
+            sequence: input.emissionState.sequence,
+          },
   };
 }
 
-/**
- * Coerces a resolved authored runtime-context record into the public
- * {@link InstrumentationRuntimeContext} shape, dropping reserved `eve.*` keys
- * (warning-only). Returns `undefined` when nothing survives the filter.
- */
 function filterAuthoredRuntimeContext(
   value: JsonObject,
   source: string,
@@ -154,12 +128,6 @@ function filterAuthoredRuntimeContext(
   return Object.keys(runtimeContext).length > 0 ? runtimeContext : undefined;
 }
 
-/**
- * Collects `runtimeContext` contributions from every provider resolver,
- * invoking each with a snapshot of the model attempt. Failures are warning-only
- * so one destination cannot break the turn. Later destinations override earlier
- * ones on key collision.
- */
 function resolveProviderRuntimeContext(
   input: BuildTelemetryRuntimeContextInput,
 ): InstrumentationRuntimeContext | undefined {
@@ -174,7 +142,7 @@ function resolveProviderRuntimeContext(
   for (const resolver of resolvers) {
     const source = "provider.runtimeContext";
     const invoke = () => {
-      const stepStartedInput = buildInstrumentationStepStartedInput(input);
+      const stepStartedInput = buildInstrumentationModelStartedInput(input);
       return resolver(stepStartedInput);
     };
     const result = resolveInstrumentationProjection({
@@ -199,21 +167,11 @@ function projectSessionAuth(context: InstrumentationRuntimeContextSnapshot): {
   readonly initiator: SessionAuthContext | null;
 } {
   return {
-    current: context.currentAuth,
-    initiator: context.initiatorAuth,
+    current: snapshotForInstrumentation(context.currentAuth, "session.auth.current") ?? null,
+    initiator: snapshotForInstrumentation(context.initiatorAuth, "session.auth.initiator") ?? null,
   };
 }
 
-/**
- * Returns a JSON-isolated deep copy of a live runtime value for handoff
- * to an authored instrumentation callback.
- *
- * The copy shares no references with runtime state, so a callback that
- * mutates it cannot reach back into the turn — isolation, not freezing,
- * is what this snapshot guarantees. Values that are not JSON-serializable
- * are dropped (warning-only) rather than thrown, keeping instrumentation
- * off the turn's critical path.
- */
 function snapshotForInstrumentation<T>(value: T, source: string): T | undefined {
   if (value === undefined) {
     return undefined;

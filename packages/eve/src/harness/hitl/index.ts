@@ -1,0 +1,63 @@
+import { saveTransition, transition } from "#harness/session-machine/commit.js";
+import { readTurnState } from "#harness/session-machine/state.js";
+import type { HarnessSessionBase, StepInput } from "#harness/types.js";
+import { isEmptyInput } from "./delivery.js";
+
+export {
+  admitAnswers,
+  approvalMemory,
+  askApprovals,
+  askRecheckedApprovals,
+  dispatch,
+  openDeferredApprovals,
+  responsePolicyRequestIds,
+  settleApprovals,
+  withdrawUnavailable,
+  type RunnableCall,
+} from "./approvals.js";
+export { clearQueuedInput, queueInput } from "./input-queue.js";
+export { openLimit, requestLimit, settleLimit } from "./limits.js";
+export { requireSignIn, withdrawSignIns } from "./sign-in-requests.js";
+export {
+  checkSessionUsageLimit,
+  DEFAULT_SESSION_USAGE_LIMIT,
+  type SessionUsageLimitCheck,
+} from "./budget.js";
+export {
+  resolveHumanIntake,
+  type HumanIntakeInput,
+  type HumanIntakeResult,
+} from "./default-intake.js";
+export {
+  compactInput,
+  isEmptyInput,
+  resolveTextInput,
+  resolveTypedApproval,
+  turnInputOnly,
+  typedResponseId,
+  withoutHistory,
+  withoutResponses,
+  withoutTurnInput,
+  type ResolvedStepInput,
+} from "./delivery.js";
+export { readHitlState } from "./requests.js";
+export { checkResponders, weighResponders, type PendingResponder } from "./responders.js";
+export { holdsHitlRequests } from "./view.js";
+
+export function takeDeferredMessage<T extends HarnessSessionBase>(
+  session: T,
+): { readonly message?: StepInput["message"]; readonly session: T } {
+  const { queued, ...turn } = readTurnState(session.state);
+  if (queued?.message === undefined) return { session };
+  const { message, ...rest } = queued;
+  return {
+    message,
+    session: saveTransition(
+      session,
+      transition({
+        events: [],
+        turn: isEmptyInput(rest) ? turn : { ...turn, queued: rest },
+      }),
+    ),
+  };
+}

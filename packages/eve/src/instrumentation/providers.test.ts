@@ -1,3 +1,4 @@
+import { instrumentationScope } from "#instrumentation/scope.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { turnIdempotencyKey } from "#instrumentation/lifecycle.js";
@@ -12,12 +13,12 @@ import {
   seedInstrumentationProviders,
   shutdownInstrumentationProviders,
 } from "#instrumentation/providers.js";
-import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/workflow/development-world-protocol.js";
+import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
 import { agentRuns, localTraces, otelIntegration } from "#public/instrumentation/otel.js";
 import {
   disableInstrumentation,
-  type ProviderSetupContext,
+  type InstrumentationSetupContext,
 } from "#public/instrumentation/provider.js";
 
 const REGISTRY_GLOBAL_KEY = Symbol.for("eve.harness-instrumentation-providers");
@@ -57,7 +58,7 @@ describe("registerInstrumentationProvider", () => {
   });
 
   it("awaits setup with the resolved provider context", async () => {
-    const contexts: ProviderSetupContext[] = [];
+    const contexts: InstrumentationSetupContext[] = [];
     await register(
       "otel",
       defineInstrumentation({
@@ -77,7 +78,7 @@ describe("registerInstrumentationProvider", () => {
 
   it("reports Vercel preview separately from production", async () => {
     vi.stubEnv("VERCEL_ENV", "preview");
-    const contexts: ProviderSetupContext[] = [];
+    const contexts: InstrumentationSetupContext[] = [];
 
     await register(
       "otel",
@@ -91,7 +92,7 @@ describe("registerInstrumentationProvider", () => {
     vi.stubEnv(EVE_EVALUATION_ENV_FLAG, "1");
     vi.stubEnv(EVE_EVALUATION_RUN_ID_ENV, "eval-run-1");
 
-    const contexts: ProviderSetupContext[] = [];
+    const contexts: InstrumentationSetupContext[] = [];
     await register(
       "otel",
       defineInstrumentation({
@@ -117,9 +118,6 @@ describe("registerInstrumentationProvider", () => {
     expect(getInstrumentationProviders()).toEqual([]);
   });
 
-  // A slot that registers nothing is telemetry that silently does nothing —
-  // the failure this surface exists to prevent — so the shape check throws
-  // rather than skipping the file.
   it.each([
     ["a bare object", { events: {} }],
     ["a function", () => {}],
@@ -233,30 +231,94 @@ describe("finalizeInstrumentationProviders", () => {
     const started = vi.fn();
     await register("rows", defineInstrumentation({ events: { "turn.started": started } }));
 
-    const runtime = finalizeInstrumentationProviders({ serviceName: "weather-agent" });
+    const runtime = await finalizeInstrumentationProviders({ serviceName: "weather-agent" });
     await runtime.hooks.forTrace!(traceContext("unknown")).publish(turnStarted);
 
     expect(started).toHaveBeenCalledOnce();
     expect(started.mock.calls[0]?.[0]).toMatchObject({ turnId: "turn-1" });
   });
 
+  it("publishes one durable tool lifecycle without duplicate SDK callbacks", async () => {
+    const started = vi.fn((_event, ctx) => ctx.state.set({ started: true }));
+    const completed = vi.fn((_event, ctx) => expect(ctx.state.get()).toEqual({ started: true }));
+    await register(
+      "audit",
+      defineInstrumentation({
+        events: {
+          "call.requested": started,
+          "call.settled": completed,
+        },
+      }),
+    );
+    const runtime = await finalizeInstrumentationProviders({ serviceName: "weather-agent" });
+    const hooks = runtime.hooks.forTrace!(traceContext("unknown"));
+    const scope = instrumentationScope(
+      {
+        runId: "attempt",
+        attempt: 0,
+        sessionId: "session-1",
+        turnId: "turn-1",
+      },
+      0,
+    );
+    await hooks.publish({
+      type: "call.requested",
+      idempotencyKey: "call",
+      callId: "call-1",
+      toolName: "weather",
+      capability: { kind: "tool", name: "weather" },
+      frameworkTool: false,
+      input: undefined,
+      scope,
+    });
+    await runtime.runInContext(
+      {
+        type: "tool.call",
+        idempotencyKey: "execution",
+        callId: "call-1",
+        toolName: "weather",
+        input: undefined,
+        scope,
+      },
+      () => Promise.resolve(),
+    );
+    await hooks.publish({
+      outcome: "completed",
+      type: "model.settled",
+      idempotencyKey: "attempt",
+      scope,
+    });
+    await hooks.publish({
+      type: "call.settled",
+      idempotencyKey: "call",
+      outcome: "completed",
+      usage: { inputTokens: 10 },
+      scope,
+    });
+    expect(started).toHaveBeenCalledOnce();
+    expect(completed).toHaveBeenCalledOnce();
+    expect(completed.mock.calls[0]?.[0]).toMatchObject({
+      outcome: "completed",
+      usage: { inputTokens: 10 },
+    });
+  });
+
   it("still runs execution when no destination was declared", async () => {
-    // A directory with no `otel()` has nothing to hang a span on, so
-    // `runInContext` degrades to running the work directly rather than
-    // going missing.
     await register("rows", defineInstrumentation({}));
 
-    const runtime = finalizeInstrumentationProviders({ serviceName: "weather-agent" });
+    const runtime = await finalizeInstrumentationProviders({ serviceName: "weather-agent" });
     const result = await runtime.runInContext(
       {
         idempotencyKey: "tool:session-1:turn-1:0:0:call-1:0",
-        scope: {
-          attemptId: "session-1:turn-1:0:0",
-          attemptIndex: 0,
-          sessionId: "session-1",
-          stepIndex: 0,
-          turnId: "turn-1",
-        },
+        scope: instrumentationScope(
+          {
+            runId: "session-1:turn-1:0:0",
+            attempt: 0,
+            sessionId: "session-1",
+            turnId: "turn-1",
+          },
+          0,
+        ),
         type: "tool.call",
       },
       () => Promise.resolve("ran"),
@@ -270,7 +332,11 @@ describe("finalizeInstrumentationProviders", () => {
     const shutdown = vi.fn();
     await register("rows", defineInstrumentation({ flush, shutdown }));
 
-    const runtime = finalizeInstrumentationProviders({ serviceName: "weather-agent" });
+    const runtime = await finalizeInstrumentationProviders({ serviceName: "weather-agent" });
+    expect(runtime.ownsAgentSpans).toBe(false);
+    expect(runtime.otelSettings).toBeUndefined();
+    expect(runtime.idGenerator?.allocateSpanId()).toMatch(/^[0-9a-f]{16}$/);
+    expect(runtime.idGenerator?.generateTraceId()).toMatch(/^[0-9a-f]{32}$/);
     await runtime.forceFlush();
     await shutdownInstrumentationProviders();
     await shutdownInstrumentationProviders();

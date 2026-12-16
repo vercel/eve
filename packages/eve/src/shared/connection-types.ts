@@ -1,13 +1,11 @@
-/**
- * Protocol-agnostic interfaces for the connection system.
- *
- * Framework tools and the context provider depend only on these
- * interfaces, not on any protocol-specific implementation such as MCP.
- */
+import type { ConnectionEventsBackend } from "#shared/connection-events.js";
 
-import type { ConnectionAuthorizationChallenge } from "#connections/errors.js";
+import type { ConnectionAuthorizationChallenge } from "#shared/connection-errors.js";
 import type { SessionContext } from "#context/session-context.js";
+import type { ApprovedCall } from "#tools/definition.js";
+import type { ChannelEventDefinition } from "#shared/channel-subscriptions.js";
 import type { JsonValue } from "#shared/json.js";
+import type { ToolModelOutput, ToolModelOutputContext } from "#tools/model-output.js";
 
 /**
  * Credential returned by a connection's `getToken` or
@@ -29,22 +27,29 @@ export interface TokenResult {
   readonly providerSubject?: string;
 }
 
-/**
- * Wire protocol a connection speaks.
- *
- * Stamped onto a connection definition by the `define*` factory that
- * produced it (`defineMcpClientConnection` → `"mcp"`,
- * `defineOpenAPIConnection` → `"openapi"`) and carried through the
- * compiled manifest so the runtime registry can pick the matching
- * client implementation. Never authored directly.
- */
 export type ConnectionProtocol = "mcp" | "openapi";
+
+/**
+ * Context passed to a connection's `headers` and `toolCall.providedArguments`
+ * callbacks.
+ */
+export interface ConnectionCallbackContext extends SessionContext {
+  /**
+   * Who approved the tool call these values are for. Present only while a
+   * connection tool call runs after a person approved it. The call still runs
+   * as the requester, `session.auth.current`, and its `auth` token is still
+   * the requester's. `approval.responder.getToken(provider)` resolves the
+   * approver's token as it does in a `defineTool` tool, so a callback can send
+   * the approver's credentials where the server should act for them.
+   */
+  readonly approval?: ApprovedCall;
+}
 
 /** A single header value, supporting static strings and per-caller resolution. */
 export type HeaderValue =
   | string
   | Promise<string>
-  | ((ctx: SessionContext) => string | Promise<string>);
+  | ((ctx: ConnectionCallbackContext) => string | Promise<string>);
 
 /**
  * Arbitrary HTTP headers sent with every request to a connection server.
@@ -52,13 +57,14 @@ export type HeaderValue =
  * Static form: key-value pairs where each value may be a string, Promise,
  * or callback. Function form: a callback returning the full headers map,
  * useful when multiple headers must be resolved together. Header callbacks
- * receive the active {@link SessionContext}, so credentials and routing
- * metadata can be selected from the current caller.
+ * receive the active {@link ConnectionCallbackContext}, so credentials and
+ * routing metadata can be selected from the current caller, or from the
+ * approver of an approved tool call.
  */
 export type HeadersDefinition =
   | Readonly<Record<string, HeaderValue>>
   | ((
-      ctx: SessionContext,
+      ctx: ConnectionCallbackContext,
     ) => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>);
 
 /**
@@ -141,7 +147,7 @@ export interface ConnectionAuthorizationContext {
  * 1. **`getToken`-only**: the runtime probes {@link getToken} per
  *    tool invocation. Throwing
  *    {@link ConnectionAuthorizationRequiredError} emits a
- *    `authorization.required` event; the workflow does
+ *    sign-in `interaction.opened` event; the workflow does
  *    not suspend on a webhook. Works for both `"app"` and `"user"`
  *    principal types.
  * 2. **Full interactive OAuth**: all three methods provided. The
@@ -164,38 +170,6 @@ export type AuthorizationDefinition<Resume extends JsonValue = JsonValue> =
   | NonInteractiveAuthorizationDefinition
   | InteractiveAuthorizationDefinition<Resume>;
 
-/** Declares whether a connection credential belongs to the agent or end user. */
-export type CredentialOwner = "app" | "user";
-
-type NonInteractiveCredentialOwner =
-  | {
-      readonly credentialOwner?: CredentialOwner;
-      readonly principalType?: never;
-    }
-  | {
-      readonly credentialOwner?: never;
-      /**
-       * @deprecated Use `credentialOwner` for connection credential ownership.
-       * Session auth continues to use `principalType`.
-       */
-      readonly principalType?: CredentialOwner;
-    };
-
-/**
- * Auth provider returned directly from or resolved by a connection's `auth`
- * field.
- *
- * Identical to {@link AuthorizationDefinition} except the
- * non-interactive form may omit `credentialOwner`; normalization
- * defaults it to `"app"`. Its legacy `principalType` remains supported
- * and deprecated for compatibility. Interactive definitions continue to
- * use `principalType: "user"`. The resolved token is sent as
- * `Authorization: Bearer <token>`.
- */
-export type ConnectionAuthProvider =
-  | (Omit<NonInteractiveAuthorizationDefinition, "principalType"> & NonInteractiveCredentialOwner)
-  | AuthorizationDefinition;
-
 /**
  * Resolves a connection auth provider from the active turn.
  *
@@ -205,14 +179,14 @@ export type ConnectionAuthProvider =
  */
 export type ConnectionAuthResolver = (
   ctx: SessionContext,
-) => ConnectionAuthProvider | Promise<ConnectionAuthProvider>;
+) => AuthorizationDefinition | Promise<AuthorizationDefinition>;
 
 /**
  * Protocol-agnostic `auth` shape accepted by every connection `define*`
  * factory. Pass a provider directly for static configuration, or a resolver
  * to select the provider from the current caller's session context.
  */
-export type ConnectionAuthDefinition = ConnectionAuthProvider | ConnectionAuthResolver;
+export type ConnectionAuthDefinition = AuthorizationDefinition | ConnectionAuthResolver;
 
 /**
  * Fields shared by every {@link AuthorizationDefinition} shape.
@@ -234,7 +208,7 @@ interface AuthorizationDefinitionBase {
    *   no authenticated user. The token cache keys on a JSON tuple of
    *   the issuer and id so concurrent users never share tokens.
    */
-  readonly principalType: "app" | "user";
+  readonly principalType?: "app" | "user";
 
   /**
    * Optional metadata marker attached by `connect()` from
@@ -255,6 +229,7 @@ interface AuthorizationDefinitionBase {
    * Connect side.
    */
   readonly vercelConnect?: {
+    readonly experimental_events?: ConnectionEventsBackend;
     readonly connector: string;
   };
 
@@ -306,7 +281,7 @@ export interface NonInteractiveAuthorizationDefinition extends AuthorizationDefi
    * tool invocation. Throw
    * {@link ConnectionAuthorizationRequiredError} to signal that the
    * user must complete authorization out of band; the runtime emits
-   * `authorization.required` and does not suspend on a
+   * sign-in `interaction.opened` and does not suspend on a
    * webhook.
    */
   getToken(opts: {
@@ -340,7 +315,7 @@ export interface InteractiveAuthorizationDefinition<
    * a {@link TokenResult} lets the tool run. Throwing
    * {@link ConnectionAuthorizationRequiredError} signals that the
    * user must complete an authorization flow; the runtime emits a
-   * `authorization.required` event and suspends the turn
+   * sign-in `interaction.opened` event and suspends the turn
    * on a framework-owned webhook while it runs
    * {@link startAuthorization}.
    */
@@ -352,7 +327,7 @@ export interface InteractiveAuthorizationDefinition<
   /**
    * Start an authorization flow. Invoked inside a durable step after the
    * runtime mints a framework-owned callback URL. Returns the user-facing
-   * `challenge` (forwarded verbatim on `authorization.required`) and an
+   * `challenge` (forwarded verbatim on sign-in `interaction.opened`) and an
    * optional serializable `resume` value (e.g. a PKCE verifier) that the
    * runtime journals and hands back to {@link completeAuthorization} when
    * the callback URL receives the provider redirect. Omit `resume` when
@@ -429,35 +404,29 @@ export function defineInteractiveAuthorization<Resume extends JsonValue = never>
   return { ...definition, principalType: "user" };
 }
 
-/**
- * Whether an authorization definition supports the framework-owned
- * interactive OAuth flow.
- */
 export function supportsInteractiveAuthorization(
   authorization: Readonly<AuthorizationDefinition> | undefined,
 ): boolean {
   return authorization?.startAuthorization !== undefined;
 }
 
-/** Metadata for a single tool exposed by a connection. */
 export interface ConnectionToolMetadata {
   readonly annotations?: Record<string, unknown>;
   readonly description: string;
   readonly inputSchema: Record<string, unknown>;
   readonly name: string;
+  readonly operationId?: string;
   readonly outputSchema?: Record<string, unknown>;
 }
 
-/** Per-call options for {@link ConnectionClient.executeTool}. */
 export interface ConnectionToolExecuteOptions {
-  /** Signal forwarded into the underlying transport. */
   readonly abortSignal?: AbortSignal;
-  /** Replay-stable id of the authored tool call. */
   readonly callId: string;
 }
 
-/** A live client for a single connection. */
 export interface ConnectionClient {
+  readonly eventActions?: ConnectionEventActionHandler;
+  readonly toolMetadataFromCache?: boolean;
   close(): Promise<void>;
   connect(): Promise<unknown>;
   executeTool(
@@ -465,5 +434,59 @@ export interface ConnectionClient {
     args: unknown,
     options: ConnectionToolExecuteOptions,
   ): Promise<unknown>;
-  getToolMetadata(): Promise<readonly ConnectionToolMetadata[]>;
+  getToolMetadata(options?: {
+    readonly refresh?: boolean;
+  }): Promise<readonly ConnectionToolMetadata[]>;
+  invalidateToolMetadata?(): Promise<void>;
+}
+
+export interface ConnectionEventActionHandler {
+  getEvents(): Promise<readonly ChannelEventDefinition[]>;
+  execute(name: string, args: unknown, options: ConnectionToolExecuteOptions): Promise<unknown>;
+}
+
+/**
+ * The OpenAPI document backing the connection: either an HTTPS URL the
+ * runtime fetches on first use, or an already-parsed OpenAPI 3.x /
+ * Swagger 2.0 object.
+ */
+export type OpenAPISpecSource = string | Record<string, unknown>;
+
+/** Context available while resolving an application-provided connection tool argument. */
+export type ProvidedArgumentContext = ConnectionCallbackContext & {
+  /** Replay-stable id of the current connection tool call. */
+  readonly callId: string;
+  /** Bare tool or operation name published by the remote connection. */
+  readonly toolName: string;
+};
+
+/** A static or per-call value for one application-provided connection tool argument. */
+export type ProvidedArgumentValue =
+  | JsonValue
+  | Promise<JsonValue>
+  | ((ctx: ProvidedArgumentContext) => JsonValue | Promise<JsonValue>);
+
+/**
+ * Connection tool argument values supplied by the application instead of the model.
+ *
+ * Configured keys are removed from remote input schemas before the schemas are
+ * exposed to the model, then resolved and added to every outgoing tool call.
+ */
+export type ProvidedArgumentsDefinition = Readonly<Record<string, ProvidedArgumentValue>>;
+
+/** Per-call behavior shared by tools exposed through a connection. */
+export interface ConnectionToolCallDefinition {
+  /** Application-owned arguments hidden from the model and added at execution time. */
+  readonly providedArguments?: ProvidedArgumentsDefinition;
+  /**
+   * Controls what the model sees as the result of a connection tool call.
+   * Receives the tool's result and returns the model-facing output. Hooks and
+   * channels still get the full result on `call.settled`. Use
+   * `offloadContent` from `eve/tools` to keep a large result in a sandbox file.
+   * Defaults to `ctx.defaultModelOutput`.
+   */
+  readonly toModelOutput?: (
+    output: unknown,
+    ctx: ToolModelOutputContext,
+  ) => ToolModelOutput | Promise<ToolModelOutput>;
 }

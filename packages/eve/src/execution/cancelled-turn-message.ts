@@ -1,27 +1,29 @@
-import { stageAttachmentsToSandbox } from "#harness/attachment-staging.js";
+import { stageAttachmentsToSandbox } from "#execution/attachments/staging.js";
+import type { ContextAccessor } from "#context/key.js";
 import {
   createFrameworkUserMessage,
   createUserMessage,
   frameworkMessageKindForStepInput,
-  normalizeUserContent,
+  normalizeMessage,
+  userContentOf,
 } from "#harness/messages.js";
-import type { HarnessSession, StepInput } from "#harness/types.js";
+import { changeHistory } from "#harness/session-machine/history.js";
+import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 
 export async function preserveCancelledTurnMessage(
   session: HarnessSession,
-  input: StepInput | undefined,
+  input: HarnessStepInput | undefined,
+  ctx: ContextAccessor,
 ): Promise<HarnessSession> {
-  const message = normalizeUserContent(input?.message);
+  const message = normalizeMessage(input?.message);
   if (message === undefined) return session;
-  const content = await stageAttachmentsToSandbox(message);
+  const content = await stageAttachmentsToSandbox(userContentOf(message), ctx);
   const frameworkMessageKind = frameworkMessageKindForStepInput(input);
-  return {
-    ...session,
-    history: [
-      ...session.history,
+  return changeHistory(session, {
+    append: [
       frameworkMessageKind === undefined
         ? createUserMessage("user", content)
         : createFrameworkUserMessage(frameworkMessageKind, content),
     ],
-  };
+  });
 }

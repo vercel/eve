@@ -1,50 +1,44 @@
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 import { RuntimeRegistry, RuntimeRegistryError } from "#internal/runtime-registry.js";
-import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
+import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import type {
-  ResolvedDynamicSubagentDefinition,
-  ResolvedRuntimeDelegationNode,
-} from "#runtime/types.js";
+  ResolvedDynamicSubagentResolver,
+  RuntimeRegisteredSubagent,
+  RuntimeSubagentRegistry,
+} from "#runtime/graph-types.js";
+import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
+import type { ResolvedRuntimeDelegationNode } from "#runtime/types.js";
 import type { JsonObject } from "#shared/json.js";
 import { serializeInputSchema } from "#tools/schema.js";
-import { SUBAGENT_TOOL_INPUT_SCHEMA } from "#tools/framework/agent-contract.js";
+import {
+  AGENT_TOOL_DESCRIPTION,
+  AGENT_TOOL_NAME,
+  SUBAGENT_TOOL_INPUT_SCHEMA,
+} from "#tools/framework/agent-contract.js";
 
-/**
- * One runtime-owned subagent tracked by the prepared registry.
- */
-interface RuntimeRegisteredSubagent {
-  readonly definition: ResolvedRuntimeDelegationNode;
-  readonly prepared?: PreparedRuntimeDelegationTool;
-}
+export type {
+  ResolvedDynamicSubagentResolver,
+  RuntimeSubagentRegistry,
+} from "#runtime/graph-types.js";
 
-export interface ResolvedDynamicSubagentResolver extends ResolvedDynamicSubagentDefinition {
-  readonly kind: "subagent";
-  readonly name: string;
-  readonly nodeId: string;
-  readonly tool?: boolean;
-}
-
-/**
- * Runtime-owned registry that keeps all resolved subagents addressable while
- * preparing only their selected model-tool projections.
- */
-export interface RuntimeSubagentRegistry {
-  readonly dynamicNodeIds: ReadonlySet<string>;
-  readonly dynamicResolvers: readonly ResolvedDynamicSubagentResolver[];
-  readonly preparedTools: readonly PreparedRuntimeDelegationTool[];
-  readonly subagentsByName: ReadonlyMap<string, RuntimeRegisteredSubagent>;
-  readonly subagentsByNodeId: ReadonlyMap<string, RuntimeRegisteredSubagent>;
-}
-
-/**
- * Stable input schema lowered onto every subagent tool. Subagents always
- * accept one free-form `message` string from the parent agent.
- */
 const SUBAGENT_TOOL_INPUT_JSON_SCHEMA = serializeInputSchema(SUBAGENT_TOOL_INPUT_SCHEMA);
 
-/**
- * Builds the runtime-owned registry for the resolved subagents owned by one
- * runtime agent node.
- */
+export function findStaticAgentTarget(
+  registry: RuntimeSubagentRegistry,
+  name: string,
+  isRoot: boolean,
+) {
+  if (isRoot && name === AGENT_TOOL_NAME) {
+    return {
+      description: AGENT_TOOL_DESCRIPTION,
+      kind: "subagent" as const,
+      name,
+      nodeId: ROOT_RUNTIME_AGENT_NODE_ID,
+    };
+  }
+  return registry.subagentsByName.get(name)?.definition;
+}
+
 export function createRuntimeSubagentRegistry(input: {
   readonly disabledToolNames?: readonly string[];
   readonly reservedToolNames?: readonly string[];
@@ -85,10 +79,18 @@ export function createRuntimeSubagentRegistry(input: {
       };
       registry.register(subagentDefinition.name, registeredSubagent, {
         location,
-        duplicateMessage: `Found multiple subagents named "${subagentDefinition.name}". Subagent names must be unique at runtime.`,
+        duplicateMessage: duplicateSubagentMessage(subagentDefinition.name),
       });
       const modelVisible =
         subagentDefinition.tool !== false && !disabledToolNames.has(subagentDefinition.name);
+      const reservation = eveNamespaceReservation(subagentDefinition.name);
+      if (reservation !== undefined) {
+        throw new RuntimeRegistryError(
+          "subagent",
+          `Subagent "${subagentDefinition.logicalPath}" uses the reserved name "${subagentDefinition.name}". Rename its path; ${reservation}.`,
+          { ...location, entryName: subagentDefinition.name },
+        );
+      }
       if (modelVisible && reservedToolNames.has(subagentDefinition.name)) {
         throw new RuntimeRegistryError(
           "subagent",
@@ -115,6 +117,7 @@ export function createRuntimeSubagentRegistry(input: {
     }
     subagentsByNodeId.set(subagentDefinition.nodeId, registeredSubagent);
   }
+  assertUniqueDynamicSubagentNames(dynamicResolvers, registry.asMap());
 
   return {
     dynamicNodeIds,
@@ -151,6 +154,7 @@ export function createPreparedRuntimeSubagentTool(
               },
       },
     },
+    deferred: definition.tool === "deferred" || undefined,
     description: definition.description,
     inputSchema,
     kind: definition.kind,
@@ -159,4 +163,25 @@ export function createPreparedRuntimeSubagentTool(
     nodeId: definition.nodeId,
     sourceId: definition.sourceId,
   };
+}
+
+function duplicateSubagentMessage(name: string): string {
+  return `Found multiple subagents named "${name}". Subagent names must be unique at runtime.`;
+}
+
+function assertUniqueDynamicSubagentNames(
+  dynamicResolvers: readonly ResolvedDynamicSubagentResolver[],
+  subagentsByName: ReadonlyMap<string, unknown>,
+): void {
+  const names = new Set(subagentsByName.keys());
+  for (const { logicalPath, name, sourceId } of dynamicResolvers) {
+    if (names.has(name)) {
+      throw new RuntimeRegistryError("subagent", duplicateSubagentMessage(name), {
+        entryName: name,
+        logicalPath,
+        sourceId,
+      });
+    }
+    names.add(name);
+  }
 }

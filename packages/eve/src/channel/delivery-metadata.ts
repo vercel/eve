@@ -1,14 +1,16 @@
-import type { ChannelDeliveryMetadata, SessionTraceContext } from "#channel/types.js";
+import type { ChannelDeliveryMetadata, SessionTraceSeed } from "#channel/types.js";
+
+export const SUBSCRIPTION_CHANNEL_KIND = "channel-subscriptions";
+export const CONNECTION_EVENT_CHANNEL_KIND = "mcp-events";
 
 export interface ChannelDeliverySource {
   readonly acceptedDeploymentId?: string;
   readonly channelKind: string;
   readonly channelName: string;
   readonly requestId?: string;
-  readonly requestTraceContext?: SessionTraceContext;
+  readonly requestTraceContext?: SessionTraceSeed;
 }
 
-/** Mints the opaque identity for one inbound channel operation. */
 export function createChannelDeliveryMetadata(
   source: ChannelDeliverySource,
 ): ChannelDeliveryMetadata {
@@ -18,7 +20,7 @@ export function createChannelDeliveryMetadata(
     channelName: string;
     deliveryId: string;
     requestId?: string;
-    requestTraceContext?: SessionTraceContext;
+    requestTraceContext?: SessionTraceSeed;
   } = {
     channelKind: source.channelKind,
     channelName: source.channelName,

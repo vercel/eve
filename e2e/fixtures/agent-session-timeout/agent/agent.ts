@@ -1,13 +1,21 @@
 import { e2eAgentConfig } from "@eve-e2e/config";
-import { defineAgent } from "eve";
+import { defineAgent, type DefinedAgent } from "eve";
 import { mockModel } from "eve/evals";
 
 const ACTIVE_TURN_DELAY_MS = 1_500;
+const agentConfig = e2eAgentConfig();
 
-export default defineAgent({
+const agent: DefinedAgent = defineAgent({
   // Harness config wires the workflow world; the model is always this
   // fixture's scripted mock.
-  ...e2eAgentConfig(),
+  ...agentConfig,
+  experimental: {
+    ...agentConfig.experimental,
+    workflow: {
+      ...agentConfig.experimental?.workflow,
+      retention: "default",
+    },
+  },
   model: mockModel(async ({ lastUserMessage }) => {
     if (lastUserMessage?.includes("SLOW-TURN") === true) {
       await new Promise((resolve) => setTimeout(resolve, ACTIVE_TURN_DELAY_MS));
@@ -20,3 +28,5 @@ export default defineAgent({
     sessionTimeoutMs: 750,
   },
 });
+
+export default agent;

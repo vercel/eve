@@ -1,300 +1,333 @@
-import type { MessageStreamEvent } from "#protocol/message.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { EVE_STREAM_TAIL_INDEX_HEADER } from "#protocol/session-http.js";
+import { createEventReader } from "#protocol/session-lines.js";
+import type { StoredLine } from "#protocol/session-events/envelope.js";
+import { isV26Line } from "#backcompat/v26/lines.js";
 import {
-  EVE_STREAM_CONTROL_VERSION,
-  EVE_STREAM_CONTROL_VERSION_QUERY,
-  EVE_STREAM_TAIL_INDEX_HEADER,
-} from "#protocol/message.js";
-import type { MessageStreamVersion } from "#protocol/message-version.js";
-import { ClientError } from "#client/client-error.js";
-import { isStreamDisconnectError, readNdjsonStream } from "#client/ndjson.js";
+  ClientError,
+  ClientSessionStrandedError,
+  createClientError,
+} from "#client/client-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
+import { throwIfAborted } from "#client/abort-signal.js";
+import { cancelUnlockedStream, isStreamDisconnectError, readNdjsonStream } from "#client/ndjson.js";
 import { readMessageStreamVersion } from "#client/stream-version.js";
-import type {
-  ClientRedirectPolicy,
-  ResolvedStreamReconnectPolicy as StreamReconnectPolicyOptions,
-  StreamReconnectPolicy,
-  StreamReconnectRetryPolicy,
-} from "#client/types.js";
+import type { ClientRedirectPolicy, ReconnectOptions } from "#client/types.js";
 import { createClientUrl } from "#client/url.js";
+import { waitWithSignal } from "#shared/wait-with-signal.js";
 
-interface RetryPolicy {
+interface ResolvedStreamReconnectPolicy {
+  readonly reconnect: boolean;
+  readonly retryableStatuses: ReadonlySet<number>;
   readonly baseDelayMs: number;
   readonly maxAttempts: number;
   readonly maxDelayMs: number;
 }
 
-interface ResolvedStreamReconnectPolicy {
-  readonly retryableErrorStatuses: ReadonlySet<number>;
-  readonly streamIdleReconnectPolicy: RetryPolicy;
-  readonly streamOpenReconnectPolicy: RetryPolicy;
-}
+const DEFAULT_STREAM_READ_IDLE_TIMEOUT_MS = 30_000;
 
-const DEFAULT_STREAM_READ_IDLE_TIMEOUT_MS = 15_000;
+export const RECONNECT_BACKOFF = { baseDelayMs: 250, maxDelayMs: 5_000 } as const;
 
-const DEFAULT_STREAM_RECONNECT_POLICY: ResolvedStreamReconnectPolicy = {
-  retryableErrorStatuses: new Set([404, 409, 425, 500, 502, 503, 504]),
-  streamIdleReconnectPolicy: { baseDelayMs: 250, maxAttempts: 5, maxDelayMs: 4_000 },
-  streamOpenReconnectPolicy: { baseDelayMs: 250, maxAttempts: 12, maxDelayMs: 5_000 },
+export const DEFAULT_STREAM_RECONNECT_POLICY: ResolvedStreamReconnectPolicy = {
+  reconnect: true,
+  retryableStatuses: new Set([404, 409, 425, 500, 502, 503, 504]),
+  baseDelayMs: 250,
+  maxAttempts: 12,
+  maxDelayMs: 5_000,
 };
 
 const NO_STREAM_RECONNECT_POLICY: ResolvedStreamReconnectPolicy = {
   ...DEFAULT_STREAM_RECONNECT_POLICY,
-  streamIdleReconnectPolicy: {
-    ...DEFAULT_STREAM_RECONNECT_POLICY.streamIdleReconnectPolicy,
-    maxAttempts: 0,
-  },
-  streamOpenReconnectPolicy: {
-    ...DEFAULT_STREAM_RECONNECT_POLICY.streamOpenReconnectPolicy,
-    maxAttempts: 1,
-  },
+  reconnect: false,
+  maxAttempts: 1,
 };
 
-function resolveRetryPolicy(
-  policy: StreamReconnectRetryPolicy | undefined,
-  defaults: RetryPolicy,
-): RetryPolicy {
-  return { ...defaults, ...policy };
+export function isRetryableStreamError(
+  error: unknown,
+  statuses: ReadonlySet<number> = DEFAULT_STREAM_RECONNECT_POLICY.retryableStatuses,
+): boolean {
+  if (error instanceof ClientSessionStrandedError) return false;
+  if (SessionNotActiveError.is(error)) return statuses.has(409);
+  if (error instanceof ClientError)
+    return error.code !== "session_version_unsupported" && statuses.has(error.status);
+  return isStreamDisconnectError(error);
 }
 
 function resolveStreamReconnectPolicy(
-  policy: StreamReconnectPolicy | undefined,
-  keepAlive = false,
+  options: false | ReconnectOptions | undefined,
 ): ResolvedStreamReconnectPolicy {
-  if (policy && "reconnect" in policy && policy.reconnect === false) {
-    return NO_STREAM_RECONNECT_POLICY;
-  }
-
-  const configured = policy as StreamReconnectPolicyOptions | undefined;
+  if (options === false) return NO_STREAM_RECONNECT_POLICY;
+  const defaults = DEFAULT_STREAM_RECONNECT_POLICY;
   return {
-    retryableErrorStatuses: configured?.retryableErrorStatuses
-      ? new Set(configured.retryableErrorStatuses)
-      : DEFAULT_STREAM_RECONNECT_POLICY.retryableErrorStatuses,
-    streamIdleReconnectPolicy: resolveRetryPolicy(configured?.streamIdleReconnectPolicy, {
-      ...DEFAULT_STREAM_RECONNECT_POLICY.streamIdleReconnectPolicy,
-      maxAttempts: keepAlive
-        ? Infinity
-        : DEFAULT_STREAM_RECONNECT_POLICY.streamIdleReconnectPolicy.maxAttempts,
-    }),
-    streamOpenReconnectPolicy: resolveRetryPolicy(
-      configured?.streamOpenReconnectPolicy,
-      DEFAULT_STREAM_RECONNECT_POLICY.streamOpenReconnectPolicy,
-    ),
+    reconnect: true,
+    retryableStatuses: options?.retryableStatuses
+      ? new Set(options.retryableStatuses)
+      : defaults.retryableStatuses,
+    baseDelayMs: options?.baseDelayMs ?? defaults.baseDelayMs,
+    maxAttempts: options?.maxAttempts ?? defaults.maxAttempts,
+    maxDelayMs: options?.maxDelayMs ?? defaults.maxDelayMs,
   };
 }
 
-/**
- * Internal configuration for following a durable event stream.
- */
 interface FollowStreamInput {
-  /** Called once after consuming the durable tail captured when the connection opens. */
+  readonly onOpen?: (headers: Headers) => void;
+  readonly onPosition?: (position: number) => void;
   readonly onCaughtUp?: () => void;
-  readonly host: string;
-  /** Keep following empty streams unless the caller configures an idle retry limit. */
-  readonly keepAlive?: boolean;
-  readonly resolveReconnectPolicy?: () => StreamReconnectPolicy | undefined;
-  readonly streamReconnectPolicy?: StreamReconnectPolicy;
-  /** @internal Test override for reconnecting an open stream that stops producing bytes. */
+  readonly baseUrl: string;
+  readonly resolveReconnectPolicy?: () => false | ReconnectOptions | undefined;
+  readonly reconnect?: false | ReconnectOptions;
+  /** @internal */
   readonly streamReadIdleTimeoutMs?: number;
   readonly resolveHeaders: () => Promise<Headers>;
   readonly redirect?: ClientRedirectPolicy;
-  /** eve stream route path, such as a session stream or a parent-origin subagent stream. */
   readonly path: string;
+  readonly searchParams?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
   readonly startIndex: number;
-  /** Follow the live stream after the durable tail (default). `false` bounds the read at the tail. */
   readonly follow?: boolean;
+  readonly opened?: PendingStream;
 }
 
-/** One connection open; `requestTailIndex` asks the server to report the durable tail index. */
 interface OpenStreamInput extends FollowStreamInput {
   readonly requestTailIndex?: boolean;
 }
 
-/**
- * Follows one durable event stream route from an absolute cursor,
- * transparently reconnecting whenever the transport ends.
- *
- * Transport endings reconnect from the advanced cursor. Progress resets the
- * idle budget; repeated empty streams eventually stop the follow. Callers own
- * boundary handling. Negative tail-relative cursors use one connection because
- * they cannot be advanced safely.
- *
- * With `follow: false`, the first connection fixes the bound: the iterator
- * yields events until the cursor passes that tail, reconnecting as needed,
- * then returns instead of following.
- */
-export async function* followStreamIterable(
-  input: FollowStreamInput,
-): AsyncGenerator<MessageStreamEvent> {
-  if (input.follow === false && input.startIndex < 0) {
-    throw new Error(
-      "stream({ follow: false }) requires a nonnegative startIndex; a tail-relative cursor cannot be bounded.",
-    );
-  }
+export interface FollowedLine {
+  readonly line: StoredLine | undefined;
+  readonly position: number;
+}
 
+export async function* followStreamLines(input: FollowStreamInput): AsyncGenerator<FollowedLine> {
   const resolvePolicy = () =>
     resolveStreamReconnectPolicy(
-      input.resolveReconnectPolicy === undefined
-        ? input.streamReconnectPolicy
-        : input.resolveReconnectPolicy(),
-      input.keepAlive,
+      input.resolveReconnectPolicy === undefined ? input.reconnect : input.resolveReconnectPolicy(),
     );
-  let retryPolicy = resolvePolicy();
-  let idleRetryPolicy = retryPolicy.streamIdleReconnectPolicy;
+  const bounded = input.follow === false || input.onCaughtUp !== undefined;
   let startIndex = input.startIndex;
-  let reconnectDelayMs = idleRetryPolicy.baseDelayMs;
-  let idleReconnects = 0;
-  let initialConnection = true;
+  let reconnectDelayMs: number = RECONNECT_BACKOFF.baseDelayMs;
+  let failures = 0;
   let tailIndex: number | undefined;
   let caughtUp = false;
 
+  const passedTail = () => tailIndex !== undefined && startIndex > tailIndex;
+  const noteProgress = () => {
+    if (!caughtUp && passedTail()) {
+      caughtUp = true;
+      input.onCaughtUp?.();
+    }
+    return input.follow === false && passedTail();
+  };
+
+  let opened = input.opened;
   while (true) {
-    retryPolicy = resolvePolicy();
-    idleRetryPolicy = retryPolicy.streamIdleReconnectPolicy;
+    const retryPolicy = resolvePolicy();
+    const requestTailIndex = (bounded || startIndex < 0) && tailIndex === undefined;
+    const early = opened;
+    opened = undefined;
     let connection: OpenedStream;
     try {
-      connection = await openStreamBody({
-        ...input,
-        retryPolicy,
-        startIndex,
-        requestTailIndex:
-          (input.follow === false || input.onCaughtUp !== undefined) && tailIndex === undefined,
-      });
+      const adopted =
+        early === undefined
+          ? undefined
+          : requestTailIndex
+            ? void early.cancel()
+            : await waitWithSignal(early.opened, input.signal).catch((error: unknown) => {
+                early.cancel();
+                throw error;
+              });
+      connection =
+        adopted ?? (await openStreamBody({ ...input, retryPolicy, startIndex, requestTailIndex }));
     } catch (error) {
-      if (input.signal?.aborted) {
-        return;
-      }
+      if (input.signal?.aborted) return;
       throw error;
     }
 
-    if ((input.follow === false || input.onCaughtUp !== undefined) && tailIndex === undefined) {
+    if ((bounded || startIndex < 0) && tailIndex === undefined) {
       tailIndex = connection.tailIndex;
       if (tailIndex === undefined) {
         connection.close();
         throw new Error(
-          `stream({ follow: false }) requires the server to report the ${EVE_STREAM_TAIL_INDEX_HEADER} header. ` +
+          `This read requires the server to report the ${EVE_STREAM_TAIL_INDEX_HEADER} header. ` +
             "The agent may be running an older eve version.",
         );
       }
+      if (startIndex < 0) startIndex = Math.max(0, tailIndex + 1 + startIndex);
     }
-
-    if (!caughtUp && tailIndex !== undefined && startIndex > tailIndex) {
-      caughtUp = true;
-      input.onCaughtUp?.();
+    try {
+      input.onOpen?.(connection.response.headers);
+    } catch (error) {
+      connection.close();
+      throw error;
     }
-    if (input.follow === false && tailIndex !== undefined && startIndex > tailIndex) {
+    if (input.signal?.aborted || noteProgress()) {
       connection.close();
       return;
     }
 
-    let deliveredEvent = false;
+    let streamEnded = false;
     let leaseEnded = false;
+    let disconnected = false;
     try {
-      for await (const event of readNdjsonStream(connection.body, {
+      for await (const record of readNdjsonStream(connection.response.body!, {
         signal: input.signal,
-        controlVersion: connection.controlVersion,
         idleTimeoutMs: input.streamReadIdleTimeoutMs ?? DEFAULT_STREAM_READ_IDLE_TIMEOUT_MS,
-        onLeaseEnded: () => {
-          leaseEnded = true;
-        },
-        streamVersion: connection.streamVersion,
       })) {
-        startIndex += 1;
-        deliveredEvent = true;
-        reconnectDelayMs = idleRetryPolicy.baseDelayMs;
-        idleReconnects = 0;
-        yield event;
-
-        if (!caughtUp && tailIndex !== undefined && startIndex > tailIndex) {
-          caughtUp = true;
-          input.onCaughtUp?.();
-        }
-        if (input.follow === false && tailIndex !== undefined && startIndex > tailIndex) {
-          return;
+        switch (record.kind) {
+          case "transport":
+            switch (record.record.$eve) {
+              case "progress":
+                failures = 0;
+                reconnectDelayMs = RECONNECT_BACKOFF.baseDelayMs;
+                yield { line: record.record, position: startIndex - 1 };
+                break;
+              case "position":
+                if (record.record.next > startIndex) startIndex = record.record.next;
+                input.onPosition?.(startIndex);
+                if (noteProgress()) return;
+                break;
+              case "stream.lease-ended":
+                leaseEnded = true;
+                break;
+              case "stream.ended":
+                streamEnded = true;
+                break;
+              case "heartbeat":
+                break;
+            }
+            continue;
+          case "unknown-transport":
+            continue;
+          case "commit":
+          case "progress":
+          case "invalid": {
+            if (record.kind === "invalid" && isV26Line(record.value)) {
+              throw new ClientError(
+                409,
+                JSON.stringify({
+                  code: "session_version_unsupported",
+                  error: "This session was started by an earlier eve version. Start a new session.",
+                }),
+              );
+            }
+            const position = startIndex;
+            startIndex += 1;
+            failures = 0;
+            reconnectDelayMs = RECONNECT_BACKOFF.baseDelayMs;
+            yield { line: record.kind === "invalid" ? undefined : record.line, position };
+            input.onPosition?.(startIndex);
+            if (noteProgress()) return;
+          }
         }
       }
     } catch (error) {
       if (!isStreamDisconnectError(error)) throw error;
+      disconnected = true;
     } finally {
       connection.close();
     }
 
-    idleRetryPolicy = resolvePolicy().streamIdleReconnectPolicy;
-    if (input.signal?.aborted || input.startIndex < 0 || idleRetryPolicy.maxAttempts === 0) {
-      return;
-    }
+    if (streamEnded || input.signal?.aborted || !resolvePolicy().reconnect) return;
+    if (leaseEnded || (!disconnected && requestTailIndex && passedTail())) continue;
 
-    if (leaseEnded) {
-      continue;
+    failures += 1;
+    if (input.follow === false && failures >= retryPolicy.maxAttempts) {
+      throw new Error("The session stream kept disconnecting before the read reached its tail.");
     }
-
-    if (
-      !deliveredEvent &&
-      !initialConnection &&
-      (idleReconnects += 1) >= idleRetryPolicy.maxAttempts
-    ) {
-      return;
-    }
-
-    initialConnection = false;
     await sleep(reconnectDelayMs, input.signal);
-    if (input.signal?.aborted) {
-      return;
-    }
-    reconnectDelayMs = Math.min(reconnectDelayMs * 2, idleRetryPolicy.maxDelayMs);
+    if (input.signal?.aborted) return;
+    reconnectDelayMs = Math.min(reconnectDelayMs * 2, RECONNECT_BACKOFF.maxDelayMs);
   }
 }
 
-/** An opened connection: the response body plus the tail index from the response header, if any. */
-interface OpenedStream {
-  readonly body: ReadableStream<Uint8Array>;
+/** One v26 event read from a line, with the position to resume from once it's handled. */
+export interface FollowedEvent {
+  readonly event: SessionStreamEvent;
+  /**
+   * The cursor after this event: past its line once the line's last event is handled, at the
+   * line before then, so a resume re-reads the rest of the line.
+   */
+  readonly cursor: number;
+}
+
+export async function* followStreamIterable(
+  input: FollowStreamInput,
+): AsyncGenerator<FollowedEvent> {
+  const events = createEventReader();
+  for await (const { line, position } of followStreamLines(input)) {
+    if (line === undefined) continue;
+    const lineEvents = events.read(line, position);
+    for (const [index, event] of lineEvents.entries()) {
+      if (input.signal?.aborted) return;
+      yield { cursor: index === lineEvents.length - 1 ? position + 1 : position, event };
+    }
+  }
+}
+
+export interface PendingStream {
+  readonly opened: Promise<OpenedStream | undefined>;
+  cancel(): void;
+}
+
+export interface OpenedStream {
+  readonly response: Response;
   close(): void;
-  readonly controlVersion: "1" | undefined;
-  readonly streamVersion: MessageStreamVersion;
   readonly tailIndex: number | undefined;
 }
 
-/**
- * Opens one stream response body, retrying transient failures with capped
- * exponential backoff (~35s total): brief network outages and the short
- * propagation window where a just-acknowledged session may not yet be
- * readable from the stream route.
- */
+export function openedStreamFromResponse(response: Response, onClose?: () => void): OpenedStream {
+  if (!response.body) {
+    throw new ClientError(response.status, "Response body is null.", response.headers);
+  }
+  try {
+    readMessageStreamVersion(response.headers);
+  } catch (error) {
+    cancelUnlockedStream(response.body);
+    onClose?.();
+    throw error;
+  }
+  let closed = false;
+  return {
+    response,
+    close: () => {
+      if (closed) return;
+      closed = true;
+      cancelUnlockedStream(response.body);
+      onClose?.();
+    },
+    tailIndex: parseTailIndexHeader(response.headers),
+  };
+}
+
 export async function openStreamBody(
   input: OpenStreamInput & { readonly retryPolicy?: ResolvedStreamReconnectPolicy },
 ): Promise<OpenedStream> {
-  const retryPolicy =
-    input.retryPolicy ?? resolveStreamReconnectPolicy(input.streamReconnectPolicy, input.keepAlive);
-  const openRetryPolicy = retryPolicy.streamOpenReconnectPolicy;
+  const retryPolicy = input.retryPolicy ?? resolveStreamReconnectPolicy(input.reconnect);
   let lastStatus: number | undefined;
   let lastBody: string | undefined;
   let lastHeaders: Headers | undefined;
-  let retryDelayMs = openRetryPolicy.baseDelayMs;
+  let retryDelayMs = retryPolicy.baseDelayMs;
 
-  const controlVersion =
-    input.startIndex >= 0 && retryPolicy.streamIdleReconnectPolicy.maxAttempts > 0
-      ? EVE_STREAM_CONTROL_VERSION
-      : undefined;
-  const searchParams: Record<string, string> = {};
-  if (controlVersion !== undefined) {
-    searchParams[EVE_STREAM_CONTROL_VERSION_QUERY] = controlVersion;
-  }
+  const searchParams: Record<string, string> = { ...input.searchParams };
   if (input.startIndex !== 0) {
     searchParams.startIndex = String(input.startIndex);
   }
   if (input.requestTailIndex === true) {
     searchParams.includeTailIndex = "1";
   }
+  if (input.follow === false) {
+    searchParams.follow = "false";
+  }
 
-  for (let attempt = 0; attempt < openRetryPolicy.maxAttempts; attempt += 1) {
-    input.signal?.throwIfAborted();
+  for (let attempt = 0; attempt < retryPolicy.maxAttempts; attempt += 1) {
+    throwIfAborted(input.signal);
     const url = createClientUrl(
-      input.host,
+      input.baseUrl,
       input.path,
       Object.keys(searchParams).length > 0 ? searchParams : undefined,
     );
 
     const headers = await input.resolveHeaders();
-    input.signal?.throwIfAborted();
+    throwIfAborted(input.signal);
     const connectionController = new AbortController();
     const signal = input.signal
       ? AbortSignal.any([input.signal, connectionController.signal])
@@ -309,51 +342,49 @@ export async function openStreamBody(
       });
     } catch (error) {
       if (
+        input.redirect === "error" &&
+        error instanceof Error &&
+        error.cause instanceof Error &&
+        error.cause.message === "unexpected redirect"
+      ) {
+        throw new Error("The session stream refused a redirect. Use the final agent URL instead.", {
+          cause: error,
+        });
+      }
+      if (
         input.signal?.aborted ||
         !isStreamDisconnectError(error) ||
-        attempt === openRetryPolicy.maxAttempts - 1
+        attempt === retryPolicy.maxAttempts - 1
       ) {
         throw error;
       }
       await sleep(retryDelayMs, input.signal);
-      retryDelayMs = Math.min(retryDelayMs * 2, openRetryPolicy.maxDelayMs);
+      retryDelayMs = Math.min(retryDelayMs * 2, retryPolicy.maxDelayMs);
       continue;
     }
 
+    if (input.signal?.aborted) {
+      cancelUnlockedStream(response.body);
+      connectionController.abort();
+      throwIfAborted(input.signal);
+    }
+
     if (response.ok) {
-      if (!response.body) {
-        throw new ClientError(response.status, "Response body is null.", response.headers);
-      }
-      let closed = false;
-      return {
-        body: response.body,
-        close: () => {
-          if (closed) return;
-          closed = true;
-          // Aborting a fetch after its response has resolved does not reliably
-          // propagate cancellation through every local HTTP transport. Cancel
-          // the body as well so its server-side Workflow stream releases its
-          // live chunk and close listeners before a reconnect opens another.
-          response.body?.cancel().catch(() => {});
-          connectionController.abort();
-        },
-        controlVersion,
-        streamVersion: readMessageStreamVersion(response.headers),
-        tailIndex: parseTailIndexHeader(response.headers),
-      };
+      return openedStreamFromResponse(response, () => connectionController.abort());
     }
 
     lastStatus = response.status;
     lastBody = await response.text();
     lastHeaders = response.headers;
 
-    if (!retryPolicy.retryableErrorStatuses.has(response.status)) {
-      throw new ClientError(response.status, lastBody, response.headers);
+    const error = createClientError(response.status, lastBody, response.headers);
+    if (!isRetryableStreamError(error, retryPolicy.retryableStatuses)) {
+      throw error;
     }
 
-    if (attempt < openRetryPolicy.maxAttempts - 1) {
+    if (attempt < retryPolicy.maxAttempts - 1) {
       await sleep(retryDelayMs, input.signal);
-      retryDelayMs = Math.min(retryDelayMs * 2, openRetryPolicy.maxDelayMs);
+      retryDelayMs = Math.min(retryDelayMs * 2, retryPolicy.maxDelayMs);
     }
   }
 

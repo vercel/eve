@@ -1,182 +1,392 @@
-import { bindDynamicConnections } from "#execution/dynamic-connections.js";
+import {
+  ownCallbacks,
+  ResumeSignInKey,
+  settleSignIns,
+  type SignInAnswer,
+  signInsAnswered,
+  signInsEnded,
+} from "#execution/hitl/sign-in-callbacks.js";
+import "#runtime/register-eve-host.js";
+import { assertDynamicSubagentConfigSelected } from "#runtime/subagents/dynamic-agent-config.js";
+import { createToolChannelTo } from "#execution/tools/channel-to.js";
+import { channelOf } from "#definitions/frame.js";
+import { bindTurnCallerContext } from "#hosts/workflow/subagents/parent-notification.js";
+import type { Commit, HandleEventFn } from "#harness/types.js";
 import { deriveSessionTitle } from "#execution/eve-workflow-attributes.js";
-import { setEveAttributes } from "#runtime/attributes/emit.js";
+import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import { defaultDeliverResult } from "#channel/adapter.js";
-import { contextStorage } from "#context/container.js";
-import { runStep } from "#context/run-step.js";
+import { type ContextContainer, contextStorage } from "#context/container.js";
+import { startSessionPrewarmers } from "#execution/session/step-scope/prewarm.js";
+import { readSessionSchedule, turnCapabilities } from "#context/session-schedule.js";
+import { runStep, withContextScope } from "#execution/session/step-scope/run-step.js";
+import { sessionProvider } from "#execution/session/step-scope/providers/session.js";
 import {
-  drainDynamicInstructionUserMessages,
-  prepareDynamicInstructionPreamble,
-} from "#context/dynamic-instruction-lifecycle.js";
-import { refreshDynamicSessionSubagentsForRuntimeRevision } from "#context/dynamic-subagent-lifecycle.js";
-import { drainMemoryCommit, prepareMemoryPreamble } from "#context/memory-lifecycle.js";
+  ConnectionRegistryKey,
+  connectionProvider,
+} from "#execution/session/step-scope/providers/connection.js";
 import {
-  rebindMissingCompiledDynamicToolCallbacks,
-  refreshDynamicSessionToolsForRuntimeRevision,
-} from "#context/dynamic-tool-lifecycle.js";
+  sandboxProvider,
+  sessionSandboxIdleTimeoutMs,
+} from "#execution/session/step-scope/providers/sandbox.js";
+import { markSandboxRunning } from "#sandbox/state.js";
 import {
   AuthKey,
+  ScheduleIdKey,
+  ScheduleInstanceKey,
+  OccurrenceIdKey,
   InitiatorAuthKey,
   SessionTitleKey,
   ParentSessionKey,
+  SandboxKey,
+  SessionPredecessorKey,
+  SessionKey,
   CapabilitiesKey,
   ChannelDeliveryKey,
+  ChannelInstrumentationKey,
   HandleEventKey,
-  SessionDynamicSubagentRuntimeRevisionKey,
-  SessionDynamicToolRuntimeRevisionKey,
-  StaticModelReferenceKey,
-  TurnDeliveryIdsKey,
+  ToolChannelKey,
+  ToolStubsKey,
+  TaskOutputObserverKey,
+  SteeredByKey,
 } from "#context/keys.js";
-import { BundleKey, ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
-import { deserializeContext, serializeContext } from "#context/serialize.js";
-import {
-  emitTurnPreamble,
-  getHarnessEmissionState,
-  isHarnessBetweenTurns,
-  setHarnessEmissionState,
-} from "#harness/emission.js";
+import { ChannelKey, requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
+import { sessionAgent } from "#definitions/agent.js";
+import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
 import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
-import { RuntimeActionSettlementTimesKey } from "#harness/runtime-action-settlement-state.js";
-import * as agentTraceState from "#tracing/agent-trace-context-store.js";
-import { matchAuthorizationCallbacks } from "#execution/authorization-callback-match.js";
-import { isTurnCancellation, throwIfTurnAborted } from "#harness/turn-cancellation.js";
-import { setChannelContext } from "#execution/channel-context.js";
-import { activeTurnId } from "#harness/active-turn-id.js";
+import { RuntimeActionSettlementTimesKey } from "#execution/runtime-action-settlement-state.js";
+import { readPendingHistory, withoutPendingHistory } from "#execution/session/pending-history.js";
+import * as agentTraceState from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import {
-  coalesceTurnInputs,
-  createTurnInputMessages,
-  validateHarnessModelMessages,
-  type UserModelMessage,
-} from "#harness/messages.js";
-import { consumeDeferredStepInput } from "#harness/pending-input-batches.js";
-import type { HarnessSession, StepInput, StepResult } from "#harness/types.js";
+  matchAuthorizationCallbacks,
+  type MatchedAuthorizationCallback,
+} from "#execution/authorization-callback-match.js";
+import {
+  isTurnCancellation,
+  throwIfTurnAborted,
+  TurnCancelledError,
+} from "#harness/turn-cancellation.js";
+import { setChannelContext } from "#execution/channel-context.js";
+import { isBetweenTurns, storedProjection, turnPosition } from "#harness/session-machine/view.js";
+import {
+  currentProjection,
+  enterSessionProjectionAt,
+  recordAppliedSession,
+  saveSessionProjection,
+} from "#harness/session-machine/current.js";
+import {
+  commitTransitions,
+  saveTransition,
+  dropClosedRecords,
+  sessionView,
+} from "#harness/session-machine/commit.js";
+import { matchSignIns } from "#harness/session-machine/host-transitions.js";
+import { receive } from "#harness/session-machine/transitions.js";
+import type { DeliverPayload, SessionAuthContext } from "#channel/types.js";
+import { coalesceTurnInputs, validateHarnessModelMessages } from "#harness/messages.js";
+import type {
+  HarnessSession,
+  HarnessStepInput,
+  SignInCompletions,
+  StepInput,
+  StepResult,
+} from "#harness/types.js";
+import { attributeAnswers } from "#execution/session/answer-caller.js";
+import { resolvePostDeliverPrincipal, resolvePreDeliverPrincipal } from "#kernel/principal.js";
+import { openRequests } from "#protocol/session-projection/reader.js";
 import type {
   DurableStepResult,
   TurnStepInput,
   TurnStepResult,
 } from "#execution/session/turn-step-types.js";
-import { resolveSessionStepResult } from "#execution/session/turn-step-result.js";
-import { withSessionStateDelta } from "#execution/session/state-delta.js";
-import { openSessionEventPublisher } from "#execution/publish-session-events.js";
+import { pausedOrParked, resolveSessionStepResult } from "#execution/session/turn-step-result.js";
+import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
+import {
+  foldOrphanedLines,
+  openSessionEventPublisher,
+  readOrphanedLines,
+  type Entered,
+} from "#execution/publish-session-events.js";
+import {
+  readInterruptedAttempt,
+  recoverInterruptedStep,
+} from "#hosts/workflow/session/interrupted-step.js";
+import {
+  appendTurnDeliveryIds,
+  replaceTurnDeliveryIds,
+  setTurnInitiatorIfUnset,
+  setTurnSteeredBy,
+} from "#context/turn-authority-host.js";
+import { createLogger, formatError } from "#context/logging.js";
+import { planAdmission, type DeliveryAdmission } from "#execution/session/delivery-facts.js";
+import { getAdapterKind } from "#channel/adapter.js";
+import { admitDeliveries } from "#harness/session-machine/deliveries.js";
+import { eventsOf } from "#harness/publication.js";
 import { createTurnEventHandler } from "#execution/session/turn-event-handler.js";
-import { derivePendingState } from "#execution/session/pending-turn-state.js";
+import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import {
-  createAuthorizationCompletedEvent,
-  createSessionStartedEvent,
-  createTurnStartedEvent,
-} from "#protocol/message.js";
-import { authorizationEventFields } from "#harness/authorization-event-fields.js";
+  forgetSessionLive,
+  installStack as installDefinitions,
+  restoreStack as restoreDefinitions,
+} from "#definitions/cached-slot.js";
+import { bindMemoryInstrumentation } from "#memory/definition.js";
+import { PendingAuthorizationResultKey } from "#harness/authorization.js";
+import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
+import { readHitlState } from "#harness/hitl/index.js";
 import {
-  CallbackBaseUrlKey,
-  clearPendingAuthorization,
-  getPendingAuthorization,
-  PendingAuthorizationResultKey,
-} from "#harness/authorization.js";
-import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
-import { countRunUsage } from "#execution/agent-sessions/usage.js";
-import { createDurableSessionState, readDurableSession } from "#execution/durable-session-store.js";
-import { buildRuntimeIdentity, createExecutionNodeStep } from "#execution/node-step.js";
-import { prepareWorkflowPreambleTrace } from "#execution/workflow-trace-context.js";
-import { resolveEffectiveAgentRuntime } from "#execution/effective-agent-config.js";
+  createDurableSessionValues,
+  readDurableSession,
+} from "#execution/durable-session-store.js";
+import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
+import { clearSession, createKernel } from "#execution/core/kernel-host.js";
+import { compactHistory } from "#execution/compaction/control.js";
+import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import {
+  buildRuntimeIdentity,
+  createNodeHarnessTools,
+  createRuntimeModelResolver,
+  type CreateRuntime,
+} from "#execution/node-step.js";
+import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
 import { reconcileSessionContinuationToken } from "#execution/reconcile-session-continuation-token.js";
-import { hydrateDurableSession, refreshSessionFromTurnAgent } from "#execution/session.js";
-import { createExecutionHistoryView } from "#execution/history-view.js";
-import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
-import { runModelCallBatch } from "#execution/model-call-batching.js";
+import { hydrateDurableSession } from "#execution/session.js";
+import { toolStubPlayback, type ToolStubHost } from "#execution/tool-stub-host.js";
+import { observeToolOutput } from "#tool-stubs/execute.js";
+import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
+import { canContinueModelCallBatch, runSlice } from "#execution/core/model-call-batching.js";
 import {
   createCancelledModelCallBatchResult,
   type CompletedModelCallCheckpoint,
 } from "#execution/cancelled-model-call-batch.js";
-
-function channelDeliveryErrorCode(error: unknown): string {
-  if (typeof error === "object" && error !== null && "code" in error) {
-    const code = (error as { readonly code?: unknown }).code;
-    if (typeof code === "string" && code.length > 0) return code;
-  }
-  return "CHANNEL_DELIVERY_FAILED";
-}
+import type { AuthorizationChallenge } from "#harness/authorization.js";
+import { signInInteractionId } from "#harness/interaction-facts.js";
+import { SIGN_IN_DECLINED } from "#harness/hitl/sign-ins.js";
+import { signInDelivery, type DurableHost } from "#execution/hosts.js";
+import type { SessionView } from "#protocol/session-projection/tables.js";
+import type { AuthorizationCallback } from "#shared/connection-types.js";
 
 export type { TurnStepInput };
 
-/** Runs a bounded batch of harness model steps inside one durable `"use step"` boundary. */
-export async function turnStep(input: TurnStepInput): Promise<TurnStepResult> {
-  "use step";
-  return await withSessionStateDelta(input, runSessionStep);
+const log = createLogger("execution.turn-step");
+
+interface PendingStepAttributes {
+  lastWritten?: Record<string, EveAttributeValue>;
+  title?: Promise<void>;
+  usage?: Record<string, EveAttributeValue>;
+  usageWrite?: Promise<void>;
 }
 
-async function runSessionStep(input: TurnStepInput): Promise<DurableStepResult> {
-  // The delivery as accepted, before authorization callbacks are matched out of it.
+interface PendingInstrumentationFlush {
+  flush?: () => Promise<void>;
+  inFlight?: Promise<void>;
+}
+
+function ensureInstrumentationFlush(
+  pending: PendingInstrumentationFlush,
+  options?: { readonly force?: boolean },
+): Promise<void> {
+  const flush = pending.flush;
+  if (flush === undefined) return Promise.resolve();
+  if (pending.inFlight !== undefined && options?.force !== true) return pending.inFlight;
+  const invoke = async (): Promise<void> => {
+    try {
+      await flush();
+    } catch (error) {
+      log.warn("instrumentation flush failed", { error: formatError(error) });
+    }
+  };
+  pending.inFlight = pending.inFlight === undefined ? invoke() : pending.inFlight.then(invoke);
+  return pending.inFlight;
+}
+
+function sameAttributes(
+  a: Record<string, EveAttributeValue>,
+  b: Record<string, EveAttributeValue> | undefined,
+): boolean {
+  if (b === undefined) return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function recordPendingUsage(
+  pending: PendingStepAttributes,
+  attributes: Record<string, EveAttributeValue>,
+): void {
+  const next: Record<string, EveAttributeValue> = { ...pending.usage };
+  for (const [key, value] of Object.entries(attributes)) {
+    if (value !== undefined) next[key] = value;
+  }
+  pending.usage = next;
+}
+
+function writePendingUsage(pending: PendingStepAttributes, host: SessionStepHost): Promise<void> {
+  const usage = pending.usage;
+  if (usage !== undefined) {
+    pending.usage = undefined;
+    const previous = pending.usageWrite;
+    pending.usageWrite = (async () => {
+      await previous;
+      if (sameAttributes(usage, pending.lastWritten)) return;
+      await host.setAttributes(usage);
+      pending.lastWritten = usage;
+    })().catch(() => {});
+  }
+  return pending.usageWrite ?? Promise.resolve();
+}
+
+export interface SessionStepHost {
+  readonly callbackBaseUrl?: string;
+  setAttributes(attributes: Record<string, EveAttributeValue>): Promise<void>;
+  readonly createRuntime: CreateRuntime;
+  readonly toolStubs?: ToolStubHost;
+  readonly deliver?: DurableHost["deliver"];
+}
+
+export function turnStepOn(
+  host: SessionStepHost,
+): (input: TurnStepInput) => Promise<TurnStepResult> {
+  return async (input) =>
+    await withSessionStateDelta(input, (state) =>
+      runSessionStep(
+        {
+          ...state,
+          serializedContext: bindTurnCallerContext(state.caller, state.serializedContext),
+        },
+        host,
+      ),
+    );
+}
+
+async function runSessionStep(
+  input: Entered<TurnStepInput>,
+  host: SessionStepHost,
+): Promise<DurableStepResult> {
+  const pendingAttributes: PendingStepAttributes = {};
+  const pendingFlush: PendingInstrumentationFlush = {};
+  let keepLive = false;
+  try {
+    const result = await runSessionStepBody(input, pendingAttributes, pendingFlush, host);
+    keepLive = result.action === "continue" || result.action === "paused";
+    return result;
+  } finally {
+    if (!keepLive) forgetSessionLive(input.sessionState.sessionId);
+    const usageWrite = writePendingUsage(pendingAttributes, host);
+    const instrumentationFlush = ensureInstrumentationFlush(pendingFlush);
+    try {
+      await pendingAttributes.title;
+    } finally {
+      await Promise.all([usageWrite, instrumentationFlush]);
+    }
+  }
+}
+
+async function runSessionStepBody(
+  input: Entered<TurnStepInput>,
+  pendingAttributes: PendingStepAttributes,
+  pendingFlush: PendingInstrumentationFlush,
+  host: SessionStepHost,
+): Promise<DurableStepResult> {
   const rawDelivery = input.input?.delivery;
   let delivery = rawDelivery;
   const runtimeResults = input.input?.runtimeResults;
 
   let durableSession = readDurableSession(input.sessionState);
-  // An `execute` run's delegated spend counts in the step that hands the model its result.
-  for (const usage of runtimeResults?.delegatedUsage ?? []) {
-    durableSession = countRunUsage(durableSession, usage);
-  }
   const ctx = await deserializeContext(input.serializedContext);
+  const checkpointProjection = storedProjection(durableSession.state);
+  const orphaned = await readOrphanedLines({
+    sessionId: durableSession.sessionId,
+    position: checkpointProjection.view.position,
+    sessionWritable: input.sessionWritable,
+    rerun: input.recover !== undefined || input.rerun,
+  });
+  const interrupted =
+    orphaned.length > 0 || input.recover !== undefined
+      ? readInterruptedAttempt(checkpointProjection.view.position, orphaned)
+      : undefined;
+  enterSessionProjectionAt(ctx, foldOrphanedLines(checkpointProjection, orphaned));
   const adapter = ctx.require(ChannelKey);
-  const bundle = ctx.require(BundleKey);
-  const effectiveAgent = resolveEffectiveAgentRuntime(bundle, ctx);
+  const agent = sessionAgent(ctx);
+  const bundle = requireCompiledBundle(ctx);
+  assertDynamicSubagentConfigSelected(
+    bundle.turnAgent.configResolver,
+    input.serializedContext["eve.dynamicSubagentAgentConfig"],
+  );
 
-  // Populate the callback base URL so getHookUrl() works during tool
-  // execution, preferring eve's active local origin over metadata fallback.
-  try {
-    const { getWorkflowMetadata } = await import("#compiled/@workflow/core/index.js");
-    const metadata = getWorkflowMetadata();
-    if (typeof metadata.url === "string") {
-      ctx.set(CallbackBaseUrlKey, resolveWorkflowCallbackBaseUrl(metadata.url));
-    }
-  } catch {
-    // Outside a workflow context (e.g. tests) — getHookUrl will return undefined.
-  }
+  if (host.callbackBaseUrl !== undefined) ctx.set(CallbackBaseUrlKey, host.callbackBaseUrl);
 
-  const pendingAuth = getPendingAuthorization(durableSession.state);
-  let completedAuths: ReturnType<typeof matchAuthorizationCallbacks>["matches"] | undefined;
-  if (pendingAuth && delivery !== undefined) {
-    const { matches, remainingPayloads } = matchAuthorizationCallbacks(
-      pendingAuth,
-      delivery.payloads,
-    );
-    delivery = { ...delivery, payloads: remainingPayloads };
-    if (matches.length > 0) {
-      const matchedAttemptIds = matches.map((match) => match.result.attemptId);
-      const authResults = matches.map((match) => match.result);
-      ctx.set(PendingAuthorizationResultKey, authResults);
-      durableSession = {
-        ...durableSession,
-        state: clearPendingAuthorization(durableSession.state, matchedAttemptIds),
-      };
-      completedAuths = matches;
-      if (remainingPayloads.length === 0) delivery = undefined;
-    }
-  }
+  const matchedSignIns = await matchStepSignIns(
+    durableSession,
+    checkpointProjection,
+    delivery,
+    ctx,
+    host,
+  );
+  durableSession = matchedSignIns.durableSession;
+  delivery = matchedSignIns.delivery;
+  const completedAuths = matchedSignIns.completedAuths;
+
+  const hasMessagePayload =
+    delivery?.payloads.some((payload) => payload.message !== undefined) === true;
+  if (hasMessagePayload && delivery !== undefined) applyScheduleContext(ctx, delivery.schedule);
 
   const previousAuth = ctx.get(AuthKey);
+  const previousSteeredBy = ctx.get(SteeredByKey);
+  const hadInitiator = ctx.has(InitiatorAuthKey);
+  const initialEmissionState = turnPosition(checkpointProjection);
+  const startedBetweenTurns = isBetweenTurns(checkpointProjection);
+  const hasOpenApproval =
+    !startedBetweenTurns &&
+    openRequests(checkpointProjection.view).some((row) => row.request.kind === "approval");
 
-  // Apply deliver-time auth ferried via `resumeHook` (initial-turn
-  // input has no auth; it was seeded by buildRunContext).
-  if (delivery?.auth !== undefined) {
-    ctx.set(AuthKey, delivery.auth ?? null);
-    if (!ctx.has(InitiatorAuthKey)) ctx.set(InitiatorAuthKey, delivery.auth ?? null);
-  }
-  const initialSession = hydrateDurableSession({
-    compactionOverrides: {
-      thresholdPercent: effectiveAgent.thresholdPercent,
-    },
-    durable: durableSession,
-    turnAgent: effectiveAgent.turnAgent,
+  const prePrincipal = resolvePreDeliverPrincipal({
+    deliveryAuth: delivery?.auth,
+    deliverySteeredBy: delivery?.steeredBy,
+    hasDelivery: delivery !== undefined,
+    hasMessagePayload,
+    hasOpenApproval,
+    principalPolicy: delivery?.principalPolicy,
+    previousAuth,
+    previousSteeredBy,
+    sessionStarted: initialEmissionState.sessionStarted,
+    startedBetweenTurns,
   });
-  const history = createExecutionHistoryView(initialSession);
+  if (prePrincipal.turnAuth !== previousAuth && prePrincipal.turnAuth !== undefined) {
+    ctx.set(AuthKey, prePrincipal.turnAuth);
+  }
+  if (prePrincipal.setInitiator !== undefined) {
+    setTurnInitiatorIfUnset(ctx, prePrincipal.setInitiator);
+  }
+  if (prePrincipal.steeredBy !== undefined) setSteeredBy(ctx, prePrincipal.steeredBy);
+
+  const requester =
+    delivery === undefined
+      ? completedAuths?.find(({ challenge }) => challenge.candidateId === undefined)?.challenge
+          .requester
+      : undefined;
+  if (requester !== undefined) ctx.set(AuthKey, requester);
+  let initialSession: HarnessSession = {
+    ...hydrateDurableSession(durableSession),
+    history: validateHarnessModelMessages(input.history),
+  };
+  const sandboxIdleTimeoutMs = (session: HarnessSession) =>
+    sessionSandboxIdleTimeoutMs({
+      agent,
+      channelState: ctx.get(ChannelKey)?.state,
+      sandboxState: session.sandboxState,
+      sessionId: durableSession.sessionId,
+    });
   const instrumentation = bindSessionInstrumentation({
-    agentName: effectiveAgent.turnAgent.id,
+    agentName: agent.id,
     ctx,
     rootSessionId: initialSession.rootSessionId ?? initialSession.sessionId,
     sessionId: initialSession.sessionId,
   });
-  const initialEmissionState = getHarnessEmissionState(initialSession.state);
+  pendingFlush.flush = instrumentation?.flush;
+  bindMemoryInstrumentation(ctx, instrumentation?.memory);
   if (
     !initialEmissionState.sessionStarted &&
     !ctx.has(SessionTitleKey) &&
@@ -186,128 +396,160 @@ async function runSessionStep(input: TurnStepInput): Promise<DurableStepResult> 
     const title = deriveSessionTitle(rawDelivery?.title ?? message);
     if (title !== undefined) {
       ctx.set(SessionTitleKey, title);
-      await setEveAttributes({ "$eve.title": title });
+      pendingAttributes.title = host.setAttributes({ "$eve.title": title });
     }
   }
 
   if (rawDelivery !== undefined) {
-    // Prepare only the session boundary here. Turn trace state is owned by the
-    // tool loop: preparing it this early would persist stale principals and a
-    // stale start time for deliveries that never start a turn (the park path).
     await contextStorage.run(ctx, () =>
       instrumentation?.preparePreamble({
         sequence: initialEmissionState.sequence,
         sessionStarted: initialEmissionState.sessionStarted,
       }),
     );
-    await contextStorage.run(ctx, () =>
-      instrumentation?.instrumentChannelDelivery({
-        agentName: bundle.turnAgent.id,
-        ctx,
-        delivery: rawDelivery,
-        rootSessionId: initialSession.rootSessionId ?? initialSession.sessionId,
-        sequence: initialEmissionState.sequence,
-        sessionId: initialSession.sessionId,
-        turnId: activeTurnId(initialEmissionState),
-      }),
-    );
+    instrumentation?.prepareDelivery(rawDelivery);
   }
 
-  const failChannelDeliveries = async (error: unknown): Promise<void> => {
-    await contextStorage.run(ctx, () =>
-      instrumentation?.instrumentChannelDelivery({
-        ctx,
-        error,
-        errorCode: channelDeliveryErrorCode(error),
-        includeTurn: false,
-        outcome: "failed",
-      }),
-    );
-    await instrumentation?.flush();
-  };
+  const hookCancellation = new AbortController();
   const publisher = openSessionEventPublisher({
+    cancelTurn:
+      input.input?.control === undefined
+        ? () => hookCancellation.abort(new TurnCancelledError())
+        : undefined,
     ctx,
     origin: "own",
     sessionWritable: input.sessionWritable,
   });
   const { adapterCtx } = publisher.dispatcher;
-  // A hook's `ctx.cancel()` aborts the same signal the harness already honors
-  // for `session.cancel()`, so both settle through one cancellation path.
-  const hookCancellation = new AbortController();
   const abortSignal =
     input.abortSignal === undefined
       ? hookCancellation.signal
       : AbortSignal.any([input.abortSignal, hookCancellation.signal]);
   try {
-    const dynamicConnections = bindDynamicConnections(ctx, bundle.resolvedAgent);
-    const effectiveNode = { ...bundle.graph.root, turnAgent: effectiveAgent.turnAgent };
-    const handleEvent = createTurnEventHandler({
+    const effectiveNode = { ...bundle.graph.root, turnAgent: bundle.turnAgent };
+    const sessionUsageLimit = agent.settings.limits?.sessionUsage;
+    let compacted = false;
+    const emitTurnEvent = createTurnEventHandler({
       abortSignal,
-      bundle,
       canCancelTurn: input.input?.control === undefined,
+      conversation: initialSession.history,
       hookCancellation,
-      ctx,
-      dynamicConnections,
-      effectiveAgent,
-      effectiveNode,
-      instrumentation,
       publisher,
     });
+    const handleEvent: HandleEventFn = async (publication, messages) => {
+      const completesCompaction = eventsOf(publication).some(
+        (event) =>
+          event.type === "context.settled" &&
+          event.data.kind === "compaction" &&
+          event.data.outcome === "completed",
+      );
+      if (completesCompaction) compacted = true;
+      await emitTurnEvent(publication, messages);
+    };
     const previousAdapterState =
-      delivery !== undefined && !isHarnessBetweenTurns(initialSession)
+      delivery !== undefined && !startedBetweenTurns
         ? structuredClone(adapterCtx.state)
         : undefined;
-    // Run the adapter's deliver hook for each queued payload and coalesce
-    // the resulting StepInput values; runtime results ride the same input.
-    let resolved: StepInput | undefined;
+    let resolved: HarnessStepInput | undefined;
+    let admission: DeliveryAdmission | undefined;
     if (delivery !== undefined) {
-      const results: StepInput[] = [];
-      try {
-        for (const payload of delivery.payloads) {
-          const result = adapter.deliver
-            ? await adapter.deliver(payload, adapterCtx)
-            : defaultDeliverResult(payload);
-
-          if (result !== undefined && result !== null) {
-            results.push(result);
-          }
+      const delivered: { payload: DeliverPayload; input: StepInput | undefined }[] = [];
+      const pendingHistory = delivery.payloads.some((payload) => payload.message !== undefined)
+        ? readPendingHistory(durableSession.state)
+        : [];
+      let accepted = 0;
+      for (const payload of delivery.payloads) {
+        const deliveredPayload =
+          delivery.auth === undefined ? payload : { ...payload, auth: delivery.auth };
+        if (delivery.reply === true) {
+          delivered.push({ input: { message: payload.message }, payload });
+          continue;
         }
-      } catch (error) {
-        await failChannelDeliveries(error);
-        throw error;
+        const result = adapter.deliver
+          ? await adapter.deliver(deliveredPayload, adapterCtx)
+          : defaultDeliverResult(deliveredPayload);
+        if (result === undefined || result === null) {
+          delivered.push({ input: undefined, payload });
+          continue;
+        }
+        const history = [...(accepted === 0 ? pendingHistory : []), ...(payload.history ?? [])];
+        accepted += 1;
+        delivered.push({
+          input: history.length === 0 ? result : { ...result, history },
+          payload,
+        });
       }
-      resolved = results.length === 0 ? undefined : results.reduce(coalesceTurnInputs);
+      admission = planAdmission({
+        channelKind: ctx.get(ChannelInstrumentationKey)?.kind ?? getAdapterKind(adapter),
+        delivery: rawDelivery ?? delivery,
+        status: (deliveryId) => currentProjection(ctx).view.deliveries[deliveryId]?.status,
+        payloads: delivered,
+      });
+      if (accepted > 0 && pendingHistory.length > 0) {
+        initialSession = { ...initialSession, state: withoutPendingHistory(initialSession.state) };
+      }
+      resolved =
+        admission.inputs.length === 0 ? undefined : admission.inputs.reduce(coalesceTurnInputs);
     }
+    const answers =
+      delivery?.auth === undefined
+        ? undefined
+        : attributeAnswers({
+            owner: startedBetweenTurns ? undefined : (previousAuth ?? null),
+            responder: delivery.auth,
+            state: durableSession.state,
+            stepInput: resolved,
+          });
+    if (answers !== undefined) resolved = answers;
     const ignoredActiveDelivery =
-      delivery !== undefined && resolved === undefined && !isHarnessBetweenTurns(initialSession);
+      delivery !== undefined && resolved === undefined && !startedBetweenTurns;
+    const postPrincipal = resolvePostDeliverPrincipal({
+      currentAuth: ctx.get(AuthKey),
+      deferCallerSteeredClear: prePrincipal.deferCallerSteeredClear,
+      deliveryAuth: delivery?.auth,
+      deliverySteeredBy: delivery?.steeredBy,
+      hadInitiator,
+      hasAnswers: answers !== undefined,
+      hasDelivery: delivery !== undefined,
+      ignoredActiveDelivery,
+      principalPolicy: delivery?.principalPolicy,
+      previousAuth,
+      previousSteeredBy,
+      resolvedHasMessage: resolved?.message !== undefined,
+      sessionStarted: initialEmissionState.sessionStarted,
+      startedBetweenTurns,
+    });
+    if (postPrincipal.clearInitiator) ctx.delete(InitiatorAuthKey);
+    if (postPrincipal.turnAuth === undefined) ctx.delete(AuthKey);
+    else ctx.set(AuthKey, postPrincipal.turnAuth);
+    if (postPrincipal.steeredBy !== undefined) setSteeredBy(ctx, postPrincipal.steeredBy);
+    const shouldDeferCallerClear = postPrincipal.shouldDeferCallerClear;
     if (ignoredActiveDelivery) {
-      // The adapter sees the incoming caller, but an ignored correction must
-      // not change the identity or reply destination of the interrupted work.
-      if (previousAuth === undefined) ctx.delete(AuthKey);
-      else ctx.set(AuthKey, previousAuth);
       adapterCtx.state = previousAdapterState!;
     } else {
       if (rawDelivery?.payloads.some((payload) => payload.message !== undefined)) {
         const ids = rawDelivery.deliveryMetadata?.map((entry) => entry.deliveryId) ?? [];
-        ctx.set(
-          TurnDeliveryIdsKey,
-          initialEmissionState.turnId
-            ? [...new Set([...(ctx.get(TurnDeliveryIdsKey) ?? []), ...ids])]
-            : ids,
-        );
+        if (initialEmissionState.turnId) {
+          appendTurnDeliveryIds(ctx, ids);
+        } else {
+          replaceTurnDeliveryIds(ctx, ids);
+        }
       } else if (
         !initialEmissionState.sessionStarted &&
         ctx.get(ChannelDeliveryKey) !== undefined
       ) {
-        ctx.set(TurnDeliveryIdsKey, [ctx.require(ChannelDeliveryKey).deliveryId]);
+        replaceTurnDeliveryIds(ctx, [ctx.require(ChannelDeliveryKey).deliveryId]);
       }
     }
-
     if (runtimeResults !== undefined) {
       if (runtimeResults.acceptedAtMsByCallId !== undefined) {
         ctx.set(RuntimeActionSettlementTimesKey, runtimeResults.acceptedAtMsByCallId);
       }
-      resolved = { ...resolved, runtimeActionResults: runtimeResults.results };
+      resolved = {
+        ...resolved,
+        delegatedUsage: runtimeResults.delegatedUsage,
+        runtimeActionResults: runtimeResults.results,
+      };
     }
 
     if (rawDelivery !== undefined) {
@@ -315,243 +557,461 @@ async function runSessionStep(input: TurnStepInput): Promise<DurableStepResult> 
       setChannelContext(ctx, updatedAdapter);
     }
 
-    if (delivery !== undefined && resolved === undefined && isHarnessBetweenTurns(initialSession)) {
-      await contextStorage.run(ctx, () =>
-        instrumentation?.instrumentChannelDelivery({
-          ctx,
-          includeTurn: false,
-          outcome: "completed",
-        }),
-      );
-      await instrumentation?.flush();
-      const aliased = reconcileSessionContinuationToken(ctx, initialSession);
-      const nextSerializedContext = serializeContext(ctx);
-      const nextState =
-        aliased === initialSession
-          ? input.sessionState
-          : createDurableSessionState({ session: aliased });
-
-      return {
-        action: "park",
-        ...derivePendingState(aliased),
-        serializedContext: nextSerializedContext,
-        sessionState: nextState,
-      };
-    }
-
-    const dynamicSubagentResolvers = bundle.subagentRegistry.dynamicResolvers ?? [];
-    const dynamicToolResolvers = bundle.resolvedAgent.dynamicToolResolvers ?? [];
-    const runtimeIdentity = buildRuntimeIdentity(effectiveNode);
-    try {
-      const deploymentId = process.env.VERCEL_DEPLOYMENT_ID?.trim();
-      const dynamicRuntimeRevision = deploymentId
-        ? `deployment:${deploymentId}`
-        : await resolveRuntimeCompiledArtifactsVersionedCacheKey(bundle.compiledArtifactsSource);
-      const sessionStarted = initialEmissionState.sessionStarted;
-
-      ctx.setVirtualContext(StaticModelReferenceKey, effectiveAgent.turnAgent.model ?? null);
-      if (!sessionStarted) {
-        ctx.set(SessionDynamicSubagentRuntimeRevisionKey, dynamicRuntimeRevision);
-        ctx.set(SessionDynamicToolRuntimeRevisionKey, dynamicRuntimeRevision);
-      } else {
-        const refreshEvent = createSessionStartedEvent({ runtime: runtimeIdentity });
-        await Promise.all([
-          refreshDynamicSessionSubagentsForRuntimeRevision({
-            ctx,
-            resolvers: dynamicSubagentResolvers,
-            event: refreshEvent,
-            messages: history.initial.messages,
-            runtimeRevision: dynamicRuntimeRevision,
-          }),
-          contextStorage.run(
-            ctx,
-            async () =>
-              await refreshDynamicSessionToolsForRuntimeRevision({
-                ctx,
-                resolvers: dynamicToolResolvers,
-                event: refreshEvent,
-                messages: history.initial.messages,
-                runtimeRevision: dynamicRuntimeRevision,
-              }),
-          ),
-        ]);
-        if (!isHarnessBetweenTurns(initialSession)) {
-          await rebindMissingCompiledDynamicToolCallbacks({
-            ctx,
-            event: createTurnStartedEvent({
-              sequence: initialEmissionState.sequence,
-              turnId: activeTurnId(initialEmissionState),
-            }),
-            messages: history.initial.messages,
-            resolvers: dynamicToolResolvers,
-          });
+    let admissionChangedSession = false;
+    const admissionFacts = (runtime: ReturnType<typeof buildRuntimeIdentity>): Commit => {
+      if (admission === undefined || admitDeliveries(admission.deliveries).length === 0)
+        return admitDeliveries([]);
+      const parent = ctx.get(ParentSessionKey);
+      return admitDeliveries(admission.deliveries, {
+        start: turnPosition(currentProjection(ctx)).sessionStarted
+          ? undefined
+          : {
+              parent:
+                parent === undefined
+                  ? undefined
+                  : { callId: parent.callId, sessionId: parent.sessionId },
+              predecessor: ctx.get(SessionPredecessorKey),
+              runtime,
+            },
+      });
+    };
+    const publishAdmission = async (runtime: ReturnType<typeof buildRuntimeIdentity>) => {
+      const facts = admissionFacts(runtime);
+      if (facts.length === 0) return;
+      const created = sessionProvider.create(ctx, initialSession);
+      ctx.setVirtualContext(SessionKey, created.value);
+      const registry = await connectionProvider.create(ctx, initialSession);
+      if (registry !== undefined) ctx.setVirtualContext(ConnectionRegistryKey, registry.value);
+      const sandbox = await sandboxProvider.create(ctx, initialSession);
+      if (sandbox !== undefined) ctx.setVirtualContext(SandboxKey, sandbox.value);
+      const publish = instrumentation?.createHandleEvent({ handleEvent }) ?? handleEvent;
+      try {
+        await contextStorage.run(ctx, () => publish(facts));
+      } finally {
+        await publisher.drain().finally(() => registry?.value.dispose());
+        if (sandbox !== undefined) {
+          const sandboxState = await sandbox.value.captureState();
+          if (
+            JSON.stringify(sandboxState) !== JSON.stringify(initialSession.sandboxState ?? null)
+          ) {
+            admissionChangedSession = true;
+            initialSession = { ...initialSession, sandboxState };
+          }
         }
       }
-    } catch (error) {
-      await failChannelDeliveries(error);
-      throw error;
+    };
+
+    const consumeCancelledInput = async (): Promise<boolean> => {
+      const projection = currentProjection(ctx);
+      const waiting = (resolved?.deliveries ?? []).filter(
+        ({ deliveryId }) => projection.view.deliveries[deliveryId]?.status === "admitted",
+      );
+      if (waiting.length === 0) return false;
+      const received = commitTransitions([
+        receive(sessionView(projection, initialSession.state), { deliveries: waiting }),
+      ]);
+      const emit = createTurnEventHandler({
+        abortSignal,
+        canCancelTurn: false,
+        conversation: initialSession.history,
+        hookCancellation: new AbortController(),
+        publisher,
+      });
+      const publish = instrumentation?.createHandleEvent({ handleEvent: emit }) ?? emit;
+      await contextStorage.run(ctx, () => publish(received));
+      return true;
+    };
+
+    if (
+      delivery !== undefined &&
+      resolved === undefined &&
+      startedBetweenTurns &&
+      isBetweenTurns(currentProjection(ctx)) &&
+      interrupted?.settledTurn === undefined &&
+      interrupted?.sessionEnded === undefined
+    ) {
+      await publishAdmission(buildRuntimeIdentity(agent)).catch(ignoreTurnCancellation);
+      void ensureInstrumentationFlush(pendingFlush);
+      const aliased = saveSessionProjection(
+        reconcileSessionContinuationToken(ctx, initialSession),
+        ctx,
+      );
+      const nextSerializedContext = serializeContext(ctx);
+      const nextValues =
+        aliased === initialSession && !admissionChangedSession
+          ? { history: input.history, sessionState: input.sessionState }
+          : createDurableSessionValues(aliased);
+
+      return pausedOrParked(aliased, {
+        serializedContext: nextSerializedContext,
+        ...nextValues,
+      });
     }
 
-    const modelCallsPerStep =
-      bundle.resolvedAgent.config?.experimental?.workflow?.modelCallsPerStep ?? 1;
-    const capabilities = ctx.get(CapabilitiesKey);
+    const runtimeIdentity = buildRuntimeIdentity(agent);
+    let restoration: Promise<void> | undefined;
+    const prepareDefinitions = (session: HarnessSession): Promise<void> => {
+      return (restoration ??= (async () => {
+        const revision = await agent.revision();
+        await contextStorage.run(ctx, () =>
+          restoreDefinitions(ctx, {
+            abortSignal,
+            conversation: session.history,
+            restoreLive: !startedBetweenTurns,
+            revision,
+          }),
+        );
+      })());
+    };
+    if (interrupted !== undefined) {
+      initialSession = markSandboxRunning(
+        initialSession,
+        await sandboxIdleTimeoutMs(initialSession),
+      );
+      const recovered = await recoverInterruptedStep({
+        admission: admissionFacts(runtimeIdentity),
+        attempt: interrupted,
+        control:
+          input.input?.control === undefined
+            ? undefined
+            : { delivery: input.input.controlDelivery, kind: input.input.control },
+        ctx,
+        failed: input.recover,
+        publish: async (events, session) => {
+          const scoped = await withContextScope(
+            ctx,
+            session,
+            async (current) => {
+              await prepareDefinitions(current);
+              const emit = createTurnEventHandler({
+                abortSignal,
+                canCancelTurn: false,
+                conversation: current.history,
+                hookCancellation: new AbortController(),
+                publisher,
+              });
+              const publish = instrumentation?.createHandleEvent({ handleEvent: emit }) ?? emit;
+              await publish(events);
+              return { result: undefined, session: current };
+            },
+            { drain: publisher.drain },
+          );
+          return scoped.session;
+        },
+        session: initialSession,
+        stepInput: resolved,
+      });
+      if ("result" in recovered) {
+        void ensureInstrumentationFlush(pendingFlush);
+        if (recovered.result.action === "done") await publisher.writer.close().catch(() => {});
+        return recovered.result;
+      }
+      initialSession = recovered.session;
+      resolved = recovered.stepInput;
+    }
+    await prepareDefinitions(initialSession);
+
+    try {
+      await publishAdmission(runtimeIdentity);
+    } catch (error) {
+      if (!isTurnCancellation(error)) throw error;
+    }
+
+    const modelCallsPerStep = agent.settings.modelCallsPerStep ?? 1;
+    const capabilities = turnCapabilities(ctx.get(CapabilitiesKey), readSessionSchedule(ctx));
+    const nodeTools = createNodeHarnessTools({ node: effectiveNode });
+    const resolveModel = createRuntimeModelResolver({
+      graph: bundle.graph,
+      nodeId: bundle.nodeId,
+    });
+    const typedAnswers = !hasDelegatedSessionContext(input.serializedContext);
+    const harness = withCompiledStaticTools(await agent.harness(), nodeTools);
 
     const runHarnessStep = async (
       lifecycleSession: HarnessSession,
-      stepInput: StepInput | undefined,
+      stepInput: HarnessStepInput | undefined,
+      signInCompletions: SignInCompletions | undefined,
+      lastCall: boolean,
+      deferCallerSteeredClear: boolean,
     ): Promise<StepResult> => {
-      const refreshedSession = refreshSessionFromTurnAgent({
-        compactionOverrides: {
-          thresholdPercent: effectiveAgent.thresholdPercent,
-        },
-        session: lifecycleSession,
-        turnAgent: effectiveAgent.turnAgent,
-      });
-      const modelSession = refreshedSession;
-
-      const step = createExecutionNodeStep({
-        steeringSignal: input.steeringSignal,
+      const step = createKernel({
         abortSignal,
         capabilities,
-        clearOnly: input.input?.control === "clear",
-        compactOnly: input.input?.control === "compact",
-        createRuntime: createWorkflowRuntime,
-        handleEvent,
-        prepareApprovalTurn: (event) => dynamicConnections.dispatch(createTurnStartedEvent(event)),
-        historyProjector: history.projector,
-        historyView: history.prepare(modelSession),
-        instrumentation,
-        modelResolutionScope: {
-          moduleMap: bundle.moduleMap,
-          nodeId: bundle.nodeId,
+        control:
+          input.input?.control === "clear"
+            ? clearSession
+            : input.input?.control === "compact"
+              ? compactHistory
+              : undefined,
+        continuations: defaultContinuationDrivers(),
+        controlDelivery: input.input?.controlDelivery,
+        ctx,
+        defaultSettings: {
+          compactionModel: agent.settings.compaction?.model,
+          reasoning: agent.settings.reasoning,
+          thresholdPercent: agent.settings.compaction?.thresholdPercent,
         },
-        node: effectiveNode,
+        deferCallerSteeredClear,
+        eagerToolExecution: agent.settings.eagerToolExecution === true,
+        environment: process.env.NODE_ENV ?? "unknown",
+        eveVersion: resolveInstalledPackageInfo().version,
+        handleEvent,
+        harness,
+        instrumentation: instrumentation?.prepareExecution(),
+        resolveModel,
+        runtimeIdentity,
+        sessionUsageLimit,
+        setAttributes: async (attributes) => {
+          recordPendingUsage(pendingAttributes, attributes);
+          if (lastCall) void writePendingUsage(pendingAttributes, host);
+        },
+        signInCompletions,
+        steeringSignal: input.steeringSignal,
+        typedAnswers,
       });
-      return step(modelSession, stepInput);
+      return await step(lifecycleSession, stepInput);
     };
 
     let completedModelCall: CompletedModelCallCheckpoint | undefined;
     let stepResult: StepResult;
     try {
-      // A signal already aborted at entry (cancellation during an in-line
-      // runtime-action wait) must settle before the park-resume stages run,
-      // or the pending batch would re-park and later re-dispatch.
+      if (input.recover?.stopped === true) throw new TurnCancelledError();
       throwIfTurnAborted(abortSignal);
-      stepResult = await runModelCallBatch({
+      const context = input.input?.context;
+      if (context !== undefined && resolved?.message !== undefined) {
+        resolved = { ...resolved, context: [...(resolved.context ?? []), ...context] };
+      }
+      const slice = await runSlice({
         steeringSignal: input.steeringSignal,
         initialInput: resolved,
         initialSession,
-        modelCallsPerStep,
-        runStep: async ({ firstCall, session, stepInput }) => {
-          const result = await runStep(ctx, session, async (enrichedSession) => {
-            ctx.setVirtualContext(HandleEventKey, handleEvent);
-            ctx.setVirtualContext(StaticModelReferenceKey, effectiveAgent.turnAgent.model ?? null);
-            let schemaSession =
-              firstCall && resolved?.outputSchema !== undefined
-                ? { ...enrichedSession, outputSchema: resolved.outputSchema }
-                : enrichedSession;
-            const connectionState = getHarnessEmissionState(schemaSession.state);
-            await dynamicConnections.rehydrate(
-              connectionState,
-              runtimeIdentity,
-              isHarnessBetweenTurns(schemaSession)
-                ? undefined
-                : { sequence: connectionState.sequence, turnId: activeTurnId(connectionState) },
-            );
-            if (firstCall && completedAuths) {
-              let emissionState = getHarnessEmissionState(schemaSession.state);
-              const startsTurn = completedAuths.some(
-                ({ challenge }) => challenge.candidateId === undefined,
+        maxSteps: modelCallsPerStep,
+        runStep: async ({ firstCall, lastCall, session, stepInput }) => {
+          const result = await runStep(
+            ctx,
+            session,
+            async (enrichedSession) => {
+              if (firstCall && input.input?.control === undefined) {
+                startSessionPrewarmers(ctx, "turn");
+              }
+              ctx.setVirtualContext(HandleEventKey, handleEvent);
+              if (host.deliver !== undefined)
+                ctx.setVirtualContext(ResumeSignInKey, signInDelivery(host.deliver));
+              const stubs = ctx.get(ToolStubsKey);
+              if (stubs !== undefined) {
+                ctx.setVirtualContext(ToolStubPlaybackKey, toolStubPlayback(host.toolStubs, stubs));
+                ctx.setVirtualContext(TaskOutputObserverKey, observeToolOutput);
+              }
+              ctx.setVirtualContext(ToolChannelKey, {
+                channel: channelOf(ctx),
+                to: createToolChannelTo({
+                  createRuntime: host.createRuntime,
+                  delegated: hasDelegatedSessionContext(input.serializedContext),
+                  loadAgent: () => agent,
+                }),
+              });
+              const schemaSession =
+                firstCall && resolved?.outputSchema !== undefined
+                  ? { ...enrichedSession, outputSchema: resolved.outputSchema }
+                  : enrichedSession;
+              await installDefinitions(ctx);
+              const completions =
+                firstCall && completedAuths !== undefined
+                  ? signInCompletionsOf(completedAuths)
+                  : undefined;
+              const harnessResult = await runHarnessStep(
+                schemaSession,
+                stepInput,
+                completions,
+                lastCall,
+                firstCall && shouldDeferCallerClear,
               );
-              if (startsTurn && isHarnessBetweenTurns(schemaSession)) {
-                const turnInput = createTurnInputMessages(
-                  consumeDeferredStepInput({ session: schemaSession, input: stepInput }).input,
-                );
-                prepareDynamicInstructionPreamble(ctx, history.messages(schemaSession));
-                prepareMemoryPreamble(ctx, {
-                  history: schemaSession.history,
-                  input: turnInput,
-                  projector: history.projector,
-                  state: schemaSession.state,
-                });
-                let instructionMessages: readonly UserModelMessage[] = [];
-                const traceContext = await prepareWorkflowPreambleTrace({
-                  emissionState,
-                  instrumentation,
-                });
-                try {
-                  emissionState = await emitTurnPreamble(
-                    handleEvent,
-                    {},
-                    emissionState,
-                    history.projector({
-                      messages: [...schemaSession.history, ...turnInput],
-                      state: schemaSession.state,
-                    }),
-                    runtimeIdentity,
-                    traceContext,
-                  );
-                } finally {
-                  instructionMessages = drainDynamicInstructionUserMessages(ctx);
-                  const memoryCommit = drainMemoryCommit(ctx);
-                  schemaSession = {
-                    ...schemaSession,
-                    history: validateHarnessModelMessages([
-                      ...schemaSession.history,
-                      ...(memoryCommit?.recalledMessages ?? []),
-                      ...instructionMessages,
-                    ]),
-                    state: memoryCommit?.state ?? schemaSession.state,
-                  };
-                }
-                schemaSession = setHarnessEmissionState(schemaSession, emissionState);
+              if (
+                !canContinueModelCallBatch({
+                  lastCall,
+                  steeringSignal: input.steeringSignal,
+                  result: harnessResult,
+                  projection: currentProjection(ctx),
+                })
+              ) {
+                void writePendingUsage(pendingAttributes, host);
+                void ensureInstrumentationFlush(pendingFlush);
               }
-              for (const { challenge } of completedAuths) {
-                await handleEvent(
-                  createAuthorizationCompletedEvent({
-                    ...authorizationEventFields(challenge),
-                    outcome: "authorized",
-                    sequence: emissionState.sequence,
-                    stepIndex: emissionState.stepIndex,
-                    turnId: emissionState.turnId,
-                  }),
-                );
-              }
-            }
-
-            return runHarnessStep(schemaSession, stepInput);
-          });
-          // The waiting boundary may reach the client before this step returns.
-          // Its settled result wins over a cancellation of that completed turn.
-          if (result.settledTurn === undefined) throwIfTurnAborted(abortSignal);
-          completedModelCall = { result, serializedContext: serializeContext(ctx) };
-          return result;
+              await publisher.finish({ announce: stoppedForPerson(harnessResult) });
+              return harnessResult;
+            },
+            { drain: publisher.drain },
+          );
+          if (result.outcome.kind !== "settled") throwIfTurnAborted(abortSignal);
+          const saved = { ...result, session: saveSessionProjection(result.session, ctx) };
+          recordAppliedSession(ctx, saved.session);
+          completedModelCall = { result: saved, serializedContext: serializeContext(ctx) };
+          return saved;
         },
       });
+      stepResult = slice;
     } catch (error) {
+      void writePendingUsage(pendingAttributes, host);
       if (!isTurnCancellation(error) && !abortSignal.aborted) {
-        await failChannelDeliveries(error);
+        void ensureInstrumentationFlush(pendingFlush, { force: true });
         throw error;
       }
+      const consumed = completedModelCall === undefined ? await consumeCancelledInput() : false;
+      void ensureInstrumentationFlush(pendingFlush, { force: consumed });
+      await publisher.drain();
       return createCancelledModelCallBatchResult({
         beforeBatchContext: input.serializedContext,
         checkpoint: completedModelCall,
         ctx,
         initialSession,
+        sandboxIdleTimeoutMs: await sandboxIdleTimeoutMs(
+          completedModelCall?.result.session ?? initialSession,
+        ),
         stepInput: resolved,
       });
     }
 
-    // Re-stamp the current address after handlers add a continuation alias.
-    const aliased = reconcileSessionContinuationToken(ctx, stepResult.session);
+    void writePendingUsage(pendingAttributes, host);
+    void ensureInstrumentationFlush(pendingFlush);
+    await publisher.drain();
+    const aliased = saveSessionProjection(
+      dropClosedRecords(
+        reconcileSessionContinuationToken(ctx, stepResult.session),
+        currentProjection(ctx),
+      ),
+      ctx,
+    );
     agentTraceState.pruneAgentTraceState(ctx, aliased.sessionId, aliased.state);
+    dropClosedSignInResults(ctx);
     const nextSerializedContext = serializeContext(ctx);
     stepResult = { ...stepResult, session: aliased };
 
     const durableResult = resolveSessionStepResult(stepResult, nextSerializedContext);
     if (durableResult.action === "done") await publisher.writer.close();
-    return durableResult;
+    return compacted ? { ...durableResult, compacted: true } : durableResult;
   } finally {
-    publisher.writer.release();
+    void ensureInstrumentationFlush(pendingFlush);
+    await publisher.release();
   }
+}
+
+function signInCompletionsOf(matches: readonly MatchedAuthorizationCallback[]): SignInCompletions {
+  return {
+    challenges: matches.map(({ challenge }) => challenge),
+    declined: new Set(
+      matches.flatMap(({ result }) =>
+        result.callback.params.error === SIGN_IN_DECLINED ? [result.attemptId] : [],
+      ),
+    ),
+  };
+}
+
+function dropClosedSignInResults(ctx: ContextContainer): void {
+  const results = ctx.get(PendingAuthorizationResultKey);
+  if (results === undefined) return;
+  const { interactions } = currentProjection(ctx).view;
+  const open = results.filter(
+    (result) => interactions[signInInteractionId(result)]?.status === "open",
+  );
+  if (open.length === results.length) return;
+  ctx.delete(PendingAuthorizationResultKey);
+  if (open.length > 0) ctx.set(PendingAuthorizationResultKey, open);
+}
+
+function stoppedForPerson(result: StepResult): boolean {
+  return (
+    result.outcome.kind === "idle" ||
+    (result.outcome.kind === "waiting" && result.outcome.hold?.kind !== "tasks")
+  );
+}
+
+function ignoreTurnCancellation(error: unknown): void {
+  if (!isTurnCancellation(error)) throw error;
+}
+
+function setSteeredBy(ctx: ContextContainer, steeredBy: readonly SessionAuthContext[]): void {
+  setTurnSteeredBy(ctx, steeredBy);
+}
+
+function ownSignInAnswer(
+  tables: SessionView,
+  challenge: AuthorizationChallenge,
+  callback: AuthorizationCallback,
+): SignInAnswer | undefined {
+  const interactionId = signInInteractionId(challenge);
+  const signIn = tables.interactions[interactionId]?.request.signIn;
+  const error = callback.params["error"];
+  if (signIn === undefined || (error !== undefined && error !== SIGN_IN_DECLINED)) return undefined;
+  return { interactionId, outcome: error === undefined ? "accepted" : "declined", signIn };
+}
+
+function applyScheduleContext(
+  ctx: ContextContainer,
+  schedule:
+    | { readonly definition: string; readonly instance?: string; readonly occurrenceId?: string }
+    | undefined,
+): void {
+  ctx.delete(ScheduleIdKey);
+  ctx.delete(ScheduleInstanceKey);
+  ctx.delete(OccurrenceIdKey);
+  if (schedule === undefined) return;
+  ctx.set(ScheduleIdKey, schedule.definition);
+  if (schedule.instance !== undefined) ctx.set(ScheduleInstanceKey, schedule.instance);
+  if (schedule.occurrenceId !== undefined) ctx.set(OccurrenceIdKey, schedule.occurrenceId);
+}
+
+async function matchStepSignIns(
+  durableSession: ReturnType<typeof readDurableSession>,
+  checkpointProjection: ReturnType<typeof storedProjection>,
+  delivery: NonNullable<TurnStepInput["input"]>["delivery"],
+  ctx: ContextContainer,
+  host: SessionStepHost,
+): Promise<{
+  readonly completedAuths: ReturnType<typeof matchAuthorizationCallbacks>["matches"] | undefined;
+  readonly delivery: NonNullable<TurnStepInput["input"]>["delivery"];
+  readonly durableSession: ReturnType<typeof readDurableSession>;
+}> {
+  const { signIns } = readHitlState(durableSession.state);
+  if (signIns.length === 0 || delivery === undefined) {
+    return { completedAuths: undefined, delivery, durableSession };
+  }
+  const { matches, remainingPayloads } = matchAuthorizationCallbacks(signIns, delivery.payloads);
+  const remaining = { ...delivery, payloads: remainingPayloads };
+  if (matches.length === 0) {
+    return { completedAuths: undefined, delivery: remaining, durableSession };
+  }
+  const baseUrl = ctx.get(CallbackBaseUrlKey);
+  if (baseUrl !== undefined && host.deliver !== undefined) {
+    const own = ownCallbacks(durableSession.sessionId, baseUrl);
+    const tables = checkpointProjection.view;
+    await settleSignIns(
+      signInDelivery(host.deliver),
+      matches.flatMap(({ challenge, result }) => {
+        const answer = ownSignInAnswer(tables, challenge, result.callback);
+        if (answer !== undefined) return signInsAnswered(tables, answer, own);
+        const error = result.callback.params["error"];
+        return error === undefined
+          ? []
+          : signInsEnded(
+              tables,
+              { interactionId: signInInteractionId(challenge), reason: error },
+              own,
+            );
+      }),
+    );
+  }
+  ctx.set(
+    PendingAuthorizationResultKey,
+    matches.map((match) => match.result),
+  );
+  const view = sessionView(checkpointProjection, durableSession.state);
+  const transition = matchSignIns(view, {
+    attemptIds: matches.map((match) => match.result.attemptId),
+  });
+  if (transition.events.length !== 0) throw new Error("matchSignIns must not emit events.");
+  return {
+    completedAuths: matches,
+    delivery: remainingPayloads.length === 0 ? undefined : remaining,
+    durableSession: saveTransition(durableSession, transition),
+  };
 }

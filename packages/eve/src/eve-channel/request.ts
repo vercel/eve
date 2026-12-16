@@ -1,49 +1,86 @@
-import type { FilePart, TextPart, UserContent } from "ai";
+import { internalSession } from "#channel/session.js";
+import { MAX_DELIVERY_IDEMPOTENCY_KEY_LENGTH } from "#channel/delivery-idempotency.js";
+import { parseToolStubs } from "#tool-stubs/rules.js";
+import {
+  MAX_MESSAGE_PARTS,
+  type MessageContent,
+  type MessageFilePart,
+  type MessageTextPart,
+} from "#shared/message-content.js";
 
 import type {
   SessionAuthContext,
   SessionCallback,
   SessionCapabilities,
-  TurnPolicy,
+  TurnMode,
 } from "#channel/types.js";
 import type { Session } from "#channel/session.js";
+import { sessionCommandErrorResponse } from "#eve-channel/support.js";
+import { isV26Line } from "#backcompat/v26/lines.js";
+import { v26LineStream } from "#backcompat/v26/history.js";
 import { parseSessionCallback } from "#channel/session-callback.js";
-import { hasInternalRefScheme } from "#internal/attachments/url-refs.js";
+import { hasInternalRefScheme } from "#attachments/url-refs.js";
+import { isRunExpired, isRunMissing } from "#shared/run-errors.js";
 import {
   EVE_MESSAGE_STREAM_CONTENT_TYPE,
   EVE_MESSAGE_STREAM_FORMAT,
   EVE_MESSAGE_STREAM_VERSION,
   EVE_SESSION_ID_HEADER,
-  EVE_STREAM_CONTROL_VERSION,
-  EVE_STREAM_CONTROL_VERSION_QUERY,
   EVE_STREAM_FORMAT_HEADER,
-  EVE_STREAM_LEASE_ENDED_CONTROL,
   EVE_STREAM_TAIL_INDEX_HEADER,
   EVE_STREAM_VERSION_HEADER,
-} from "#protocol/message.js";
+} from "#protocol/session-http.js";
+import type { ClientContextValue } from "#eve-channel/types.js";
+import {
+  HEARTBEAT_RECORD,
+  LEASE_ENDED_RECORD,
+  STREAM_ENDED_RECORD,
+} from "#protocol/session-events/envelope.js";
 import {
   REMOTE_AGENT_PROTOCOL_MISMATCH,
   REMOTE_AGENT_PROTOCOL_VERSION,
   readRemoteAgentProtocolVersion,
+  servesRemoteAgentCaller,
 } from "#protocol/remote-agent-protocol.js";
-import {
-  LEGACY_REMOTE_AGENT_PROTOCOL_VERSION,
-  splitLegacyTaskFields,
-} from "#execution/legacy-remote-agent/protocol.js";
 import {
   collectUploadPolicyViolations,
   formatUploadPolicyViolation,
   type UploadPolicy,
-} from "#public/channels/upload-policy.js";
-import { isInputResponse, type ValidatedInputResponse } from "#shared/input.js";
+} from "#channel/upload-policy.js";
+import { isAnswer, type ValidatedAnswer } from "#shared/input.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { parseTurnPolicyField } from "#eve-channel/turn-policy-request.js";
 import { type ParsedCreateBody, validateMessageFreeCreate } from "#eve-channel/create-request.js";
 
 const SESSION_STREAM_HEARTBEAT_MS = 10_000;
 const SESSION_STREAM_LEASE_MS = 60_000;
+const SESSION_VERSION_CHECK_TIMEOUT_MS = 5_000;
 
-/** Replay-stable identity for one authenticated create operation. */
+export function rejectUnknownFields(
+  payload: Record<string, unknown>,
+  fields: readonly string[],
+): Response | undefined {
+  const unknown: string[] = [];
+  for (const key in payload) {
+    if (!Object.hasOwn(payload, key) || fields.includes(key)) continue;
+    unknown.push(key.length > 128 ? `${key.slice(0, 128)}…` : key);
+    if (unknown.length === 9) break;
+  }
+  if (unknown.length === 0) return undefined;
+  const names = unknown
+    .slice(0, 8)
+    .sort()
+    .map((key) => `'${JSON.stringify(key).slice(1, -1).replaceAll("'", "\\'")}'`);
+  const omitted = unknown.length > 8 ? " (additional unknown fields omitted)" : "";
+  return Response.json(
+    {
+      ok: false,
+      error: `Unknown field${unknown.length === 1 ? "" : "s"} ${names.join(", ")}${omitted}. Accepted fields: ${fields.length === 0 ? "(none)" : fields.join(", ")}.`,
+    },
+    { status: 400 },
+  );
+}
+
 export async function deriveOperationContinuationToken(input: {
   readonly auth: SessionAuthContext;
   readonly operationId: string;
@@ -64,14 +101,24 @@ export async function deriveOperationContinuationToken(input: {
 }
 
 export function parseCreateBody(input: Record<string, unknown>): ParsedCreateBody | Response {
-  const legacy = splitLegacyTaskFields(input);
-  const { payload } = legacy;
-  if (payload.inputResponses !== undefined) {
-    return Response.json(
-      { error: "'inputResponses' is only accepted for an existing session.", ok: false },
-      { status: 400 },
-    );
-  }
+  const protocolVersion =
+    input.callback === undefined ? undefined : parseProtocolVersionField(input.protocolVersion);
+  if (protocolVersion instanceof Response) return protocolVersion;
+  const fields = [
+    "message",
+    "clientContext",
+    "outputSchema",
+    "operationId",
+    "callback",
+    "protocolVersion",
+    "capabilities",
+    "stubs",
+    "forwardedPrincipal",
+  ];
+  if (input.callback !== undefined) fields.push("activityObserver");
+  const rejection = rejectUnknownFields(input, fields);
+  if (rejection !== undefined) return rejection;
+  const payload = input;
   const message = parseMessageField(payload.message);
   if (message instanceof Response) return message;
 
@@ -80,10 +127,6 @@ export function parseCreateBody(input: Record<string, unknown>): ParsedCreateBod
 
   const callback = parseCallbackField(payload.callback);
   if (callback instanceof Response) return callback;
-  const protocolVersion =
-    callback === undefined ? undefined : parseProtocolVersionField(payload.protocolVersion);
-  if (protocolVersion instanceof Response) return protocolVersion;
-
   const capabilities = parseCapabilitiesField(payload.capabilities);
   if (capabilities instanceof Response) return capabilities;
 
@@ -113,37 +156,60 @@ export function parseCreateBody(input: Record<string, unknown>): ParsedCreateBod
     context,
     outputSchema,
   };
+  if (payload.stubs !== undefined) {
+    try {
+      result.stubs = parseToolStubs(payload.stubs);
+    } catch (error) {
+      return Response.json(
+        { ok: false, error: error instanceof Error ? error.message : "Invalid tool stubs." },
+        { status: 400 },
+      );
+    }
+  }
   if (message !== undefined) result.message = message;
   if (typeof rawOperationId === "string") result.operationId = rawOperationId;
   if (protocolVersion !== undefined) result.protocolVersion = protocolVersion;
-  if (protocolVersion === LEGACY_REMOTE_AGENT_PROTOCOL_VERSION) {
-    result.legacyRemoteAgentCaller = legacy.taskId === undefined ? {} : { taskId: legacy.taskId };
-  }
   return result;
 }
 
 interface ParsedSessionMessageBody {
+  inbox?: string;
   callback?: SessionCallback;
-  message?: string | UserContent;
-  inputResponses?: readonly ValidatedInputResponse[];
-  context?: readonly string[];
+  idempotencyKey?: string;
+  message?: MessageContent;
+  answers?: readonly ValidatedAnswer[];
+  context?: ClientContextValue;
   outputSchema?: JsonObject;
-  turnPolicy?: TurnPolicy;
+  turnPolicy?: TurnMode;
 }
 
 export function parseSessionMessageBody(
   input: Record<string, unknown>,
 ): ParsedSessionMessageBody | Response {
-  const { payload } = splitLegacyTaskFields(input);
-  const tokenRejection = rejectSessionContinuationToken(payload);
-  if (tokenRejection !== null) return tokenRejection;
+  const fields = [
+    "inbox",
+    "message",
+    "answers",
+    "clientContext",
+    "outputSchema",
+    "turnPolicy",
+    "callback",
+    "forwardedPrincipal",
+    "idempotencyKey",
+  ];
+  if (input.callback !== undefined) fields.push("activityObserver");
+  const rejection = rejectUnknownFields(input, fields);
+  if (rejection !== undefined) return rejection;
+  const payload = input;
+  const idempotencyKey = parseIdempotencyKeyField(payload.idempotencyKey);
+  if (idempotencyKey instanceof Response) return idempotencyKey;
 
   const message = parseMessageField(payload.message);
   if (message instanceof Response) return message;
   const callback = parseCallbackField(payload.callback);
   if (callback instanceof Response) return callback;
-  const inputResponses = parseInputResponses(payload.inputResponses);
-  if (inputResponses instanceof Response) return inputResponses;
+  const answers = parseAnswers(payload.answers);
+  if (answers instanceof Response) return answers;
   const context = parseClientContextField(payload.clientContext);
   if (context instanceof Response) return context;
   const outputSchema = parseOutputSchemaField(payload.outputSchema);
@@ -151,64 +217,75 @@ export function parseSessionMessageBody(
   const turnPolicy = parseTurnPolicyField(payload.turnPolicy);
   if (turnPolicy instanceof Response) return turnPolicy;
 
-  if (message === undefined && inputResponses === undefined) {
+  if (message === undefined && answers === undefined) {
     return Response.json(
       {
-        error: "Expected a non-empty 'message' or a non-empty 'inputResponses' array.",
+        error: "Expected a non-empty 'message' or a non-empty 'answers' array.",
         ok: false,
       },
       { status: 400 },
     );
   }
 
-  if (message !== undefined && inputResponses !== undefined) {
+  if (message !== undefined && answers !== undefined) {
     return Response.json(
-      { error: "'message' and 'inputResponses' are mutually exclusive.", ok: false },
+      { error: "'message' and 'answers' are mutually exclusive.", ok: false },
       { status: 400 },
     );
   }
 
   return {
+    inbox: typeof payload.inbox === "string" ? payload.inbox : undefined,
     callback,
     message,
-    inputResponses,
+    answers,
     context,
     outputSchema,
     turnPolicy,
+    ...(idempotencyKey !== undefined && { idempotencyKey }),
   };
 }
 
+function parseIdempotencyKeyField(value: unknown): string | undefined | Response {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > MAX_DELIVERY_IDEMPOTENCY_KEY_LENGTH
+  ) {
+    return Response.json(
+      {
+        error: `Expected 'idempotencyKey' to be a nonempty string of at most ${String(MAX_DELIVERY_IDEMPOTENCY_KEY_LENGTH)} characters.`,
+        ok: false,
+      },
+      { status: 400 },
+    );
+  }
+  return value;
+}
+
 interface ParsedCancelTurnBody {
-  turnId?: string;
+  turnId?: string | null;
 }
 
 export async function parseCancelTurnBody(req: Request): Promise<ParsedCancelTurnBody | Response> {
   const payload = await parseOptionalJsonRequest(req);
   if (payload instanceof Response) return payload;
-  const tokenRejection = rejectSessionContinuationToken(payload);
-  if (tokenRejection !== null) return tokenRejection;
+  const rejection = rejectUnknownFields(payload, ["turnId"]);
+  if (rejection !== undefined) return rejection;
 
   const turnId = payload.turnId;
-  if (turnId !== undefined && (typeof turnId !== "string" || turnId.length === 0)) {
+  if (
+    turnId !== undefined &&
+    turnId !== null &&
+    (typeof turnId !== "string" || turnId.length === 0)
+  ) {
     return Response.json(
-      { error: "Expected 'turnId' to be a non-empty string.", ok: false },
+      { error: "Expected 'turnId' to be a non-empty string or null.", ok: false },
       { status: 400 },
     );
   }
-  return typeof turnId === "string" ? { turnId } : {};
-}
-
-export async function parseJsonRequest(req: Request): Promise<Record<string, unknown> | Response> {
-  let payload: unknown;
-  try {
-    payload = await req.json();
-  } catch {
-    return Response.json({ error: "Invalid JSON body.", ok: false }, { status: 400 });
-  }
-  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
-    return Response.json({ error: "Expected a JSON object.", ok: false }, { status: 400 });
-  }
-  return payload as Record<string, unknown>;
+  return turnId === null || typeof turnId === "string" ? { turnId } : {};
 }
 
 export async function parseResetBody(
@@ -216,8 +293,8 @@ export async function parseResetBody(
 ): Promise<{ readonly reason?: string } | Response> {
   const payload = await parseOptionalJsonRequest(req);
   if (payload instanceof Response) return payload;
-  const tokenRejection = rejectSessionContinuationToken(payload);
-  if (tokenRejection !== null) return tokenRejection;
+  const rejection = rejectUnknownFields(payload, ["reason"]);
+  if (rejection !== undefined) return rejection;
   const reason = payload.reason;
   if (reason !== undefined && (typeof reason !== "string" || reason.length === 0)) {
     return Response.json(
@@ -233,7 +310,7 @@ export async function parseSessionControlBody(
 ): Promise<Record<string, unknown> | Response> {
   const payload = await parseOptionalJsonRequest(req);
   if (payload instanceof Response) return payload;
-  return rejectSessionContinuationToken(payload) ?? payload;
+  return rejectUnknownFields(payload, []) ?? payload;
 }
 
 export async function parseOptionalJsonRequest(
@@ -259,15 +336,6 @@ export async function parseOptionalJsonRequest(
   return payload as Record<string, unknown>;
 }
 
-export function rejectSessionContinuationToken(payload: Record<string, unknown>): Response | null {
-  return "continuationToken" in payload
-    ? Response.json(
-        { error: "Session-ID routes do not accept 'continuationToken'.", ok: false },
-        { status: 400 },
-      )
-    : null;
-}
-
 export function requireSessionId(params: Readonly<Record<string, string>>): string | Response {
   const sessionId = params.sessionId;
   return sessionId || Response.json({ error: "Missing session id.", ok: false }, { status: 400 });
@@ -279,16 +347,105 @@ export async function createSessionStreamResponse(
 ): Promise<Response> {
   const startIndex = parseStartIndex(request);
   if (startIndex instanceof Response) return startIndex;
-  const includeTailIndex = parseIncludeTailIndex(request);
+  const follow = parseFollow(request);
+  const includeTailIndex = !follow || parseIncludeTailIndex(request);
+  const needsTail = includeTailIndex || (startIndex !== undefined && startIndex < 0);
+  const canOpenEarly = startIndex === undefined || startIndex >= 0;
+  const requestedStart = canOpenEarly ? (startIndex ?? 0) : undefined;
+  const canPeekEarly = !follow && canOpenEarly && requestedStart === 0 && needsTail;
 
   try {
-    const tailIndex = includeTailIndex ? await session.getStreamTailIndex() : undefined;
-    const events = await session.getEventStream({ startIndex });
-    const controlVersion =
-      new URL(request.url).searchParams.get(EVE_STREAM_CONTROL_VERSION_QUERY) ===
-      EVE_STREAM_CONTROL_VERSION
-        ? EVE_STREAM_CONTROL_VERSION
-        : undefined;
+    const tailInfoPromise = needsTail ? readStreamTailInfo(session) : undefined;
+    const tailIndexPromise = tailInfoPromise?.then((info) => info.tailIndex);
+    const streamVersionPromise = tailInfoPromise?.then((info) => info.streamVersion);
+    tailInfoPromise?.catch(() => {});
+    tailIndexPromise?.catch(() => {});
+    streamVersionPromise?.catch(() => {});
+
+    const early = canOpenEarly
+      ? internalSession(session).getLineStream({
+          follow,
+          startIndex: requestedStart!,
+          ...(tailIndexPromise !== undefined && { tailIndex: tailIndexPromise }),
+        })
+      : undefined;
+    early?.catch(() => {});
+
+    const earlierEve = canPeekEarly
+      ? undefined
+      : startedOnEarlierEve(session, follow && (startIndex ?? 0) > 0, streamVersionPromise);
+    earlierEve?.catch(() => {});
+
+    let tailIndex: number | undefined;
+    let streamVersion: string | undefined;
+    let v26: boolean;
+    let lines: ReadableStream<unknown> | undefined;
+    try {
+      if (tailInfoPromise !== undefined) {
+        const tailInfo = await tailInfoPromise;
+        tailIndex = tailInfo.tailIndex;
+        streamVersion = tailInfo.streamVersion;
+      }
+      if (canPeekEarly) {
+        if (currentSessions.has(session.id)) {
+          v26 = false;
+        } else if (streamVersion === EVE_MESSAGE_STREAM_VERSION) {
+          rememberCurrentSession(session.id);
+          v26 = false;
+        } else if (tailIndex !== undefined && tailIndex < 0) {
+          v26 = false;
+        } else {
+          const opened = await early!;
+          const peeked = await peekFirstLine(opened, request.signal);
+          lines = prependLine(peeked, peeked.reader);
+          if (peeked.done) {
+            v26 = false;
+          } else if (isV26Line(peeked.value)) {
+            v26 = true;
+          } else {
+            rememberCurrentSession(session.id);
+            v26 = false;
+          }
+        }
+      } else {
+        v26 = await earlierEve!;
+      }
+    } catch (error) {
+      if (lines !== undefined) void lines.cancel().catch(() => {});
+      else void early?.then((opened) => opened.cancel()).catch(() => {});
+      throw error;
+    }
+
+    const from =
+      early === undefined
+        ? Math.max(0, (tailIndex ?? -1) + 1 + (startIndex ?? 0))
+        : (startIndex ?? 0);
+    let lineLimit =
+      includeTailIndex && tailIndex !== undefined ? Math.max(0, tailIndex - from + 1) : undefined;
+    if (v26) {
+      if (lines !== undefined) {
+        lines = v26LineStream(lines, from);
+      } else {
+        void early?.then((opened) => opened.cancel()).catch(() => {});
+        const live = follow && (await internalSession(session).hasRunnableOwner());
+        if (follow && !live) lineLimit = undefined;
+        lines = v26LineStream(
+          await internalSession(session).getLineStream({
+            follow: live,
+            startIndex: 0,
+            ...(tailIndexPromise !== undefined && !live && { tailIndex: tailIndexPromise }),
+          }),
+          from,
+        );
+      }
+    } else if (lines === undefined) {
+      lines = await (early ??
+        internalSession(session).getLineStream({
+          follow,
+          startIndex: from,
+          ...(tailIndexPromise !== undefined && { tailIndex: tailIndexPromise }),
+        }));
+    }
     const headers = new Headers({
       "cache-control": "no-store, no-transform",
       "content-type": EVE_MESSAGE_STREAM_CONTENT_TYPE,
@@ -297,20 +454,183 @@ export async function createSessionStreamResponse(
       [EVE_STREAM_FORMAT_HEADER]: EVE_MESSAGE_STREAM_FORMAT,
       [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
     });
-    if (tailIndex !== undefined) {
+    if (includeTailIndex && tailIndex !== undefined) {
       headers.set(EVE_STREAM_TAIL_INDEX_HEADER, String(tailIndex));
     }
-    return new Response(
-      serializeAsNdjson(
-        events,
-        request.signal,
-        streamEventLimit(startIndex, tailIndex),
-        controlVersion !== undefined,
-      ),
-      { headers },
+    return new Response(serializeLines(lines, request.signal, lineLimit), { headers });
+  } catch (error) {
+    const stranded = sessionCommandErrorResponse(error);
+    if (stranded !== undefined) return stranded;
+    if (isRunExpired(error)) {
+      return Response.json(
+        { code: "session_expired", error: "Session history is no longer available.", ok: false },
+        { headers: { "cache-control": "no-store" }, status: 410 },
+      );
+    }
+    const notFound = isRunMissing(error);
+    return Response.json(
+      { error: notFound ? "Session not found." : "Session stream unavailable.", ok: false },
+      { status: notFound ? 404 : 503 },
     );
-  } catch {
-    return Response.json({ error: "Session not found.", ok: false }, { status: 404 });
+  }
+}
+
+const currentSessions = new Set<string>();
+const CURRENT_SESSIONS_LIMIT = 10_000;
+
+export function rememberCurrentSession(sessionId: string): void {
+  if (currentSessions.has(sessionId)) return;
+  if (currentSessions.size >= CURRENT_SESSIONS_LIMIT) {
+    const oldest = currentSessions.values().next();
+    if (oldest.done !== true) currentSessions.delete(oldest.value);
+  }
+  currentSessions.add(sessionId);
+}
+
+async function readStreamTailInfo(
+  session: Session,
+): Promise<{ readonly tailIndex: number; readonly streamVersion?: string }> {
+  const internal = internalSession(session);
+  if (internal.getStreamTailInfo !== undefined) {
+    return await internal.getStreamTailInfo();
+  }
+  if (currentSessions.has(session.id) || internal.getStreamVersion === undefined) {
+    return { tailIndex: await internal.getStreamTailIndex() };
+  }
+  const [tailIndex, streamVersion] = await Promise.all([
+    internal.getStreamTailIndex(),
+    readStoredStreamVersion(session),
+  ]);
+  return { streamVersion, tailIndex };
+}
+
+async function peekFirstLine(
+  stream: ReadableStream<unknown>,
+  signal?: AbortSignal,
+): Promise<{
+  readonly done: boolean;
+  readonly value?: unknown;
+  readonly reader: ReadableStreamDefaultReader<unknown>;
+}> {
+  if (signal?.aborted) {
+    void stream.cancel().catch(() => {});
+    throw new Error("Session stream read was aborted.");
+  }
+  const reader = stream.getReader();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const read = reader.read();
+  read.catch(() => {});
+  let onAbort: (() => void) | undefined;
+  const guard = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new Error("Session stream read was aborted."));
+    signal?.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(
+      () => reject(new Error("Timed out reading the session's first line.")),
+      SESSION_VERSION_CHECK_TIMEOUT_MS,
+    );
+  });
+  try {
+    const result = await Promise.race([guard, read]);
+    return { done: result.done, reader, value: result.value };
+  } catch (error) {
+    void reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+function prependLine(
+  first: { readonly done: boolean; readonly value?: unknown },
+  reader: ReadableStreamDefaultReader<unknown>,
+): ReadableStream<unknown> {
+  let sentFirst = first.done;
+  return new ReadableStream<unknown>({
+    async pull(controller) {
+      if (!sentFirst) {
+        sentFirst = true;
+        controller.enqueue(first.value);
+        return;
+      }
+      if (first.done) {
+        controller.close();
+        return;
+      }
+      const next = await reader.read();
+      if (next.done) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(next.value);
+    },
+    async cancel(reason) {
+      await reader.cancel(reason).catch(() => {});
+    },
+  });
+}
+
+async function readStoredStreamVersion(session: Session): Promise<string | undefined> {
+  const readVersion = internalSession(session).getStreamVersion;
+  if (readVersion === undefined) return undefined;
+  try {
+    return await readVersion();
+  } catch (error) {
+    if (isRunMissing(error) || isRunExpired(error)) throw error;
+    return undefined;
+  }
+}
+
+async function startedOnEarlierEve(
+  session: Session,
+  hasFirstLine: boolean,
+  knownStreamVersion?: Promise<string | undefined>,
+): Promise<boolean> {
+  if (currentSessions.has(session.id)) return false;
+  const version =
+    knownStreamVersion !== undefined
+      ? await knownStreamVersion
+      : await readStoredStreamVersion(session);
+  if (version === EVE_MESSAGE_STREAM_VERSION) {
+    rememberCurrentSession(session.id);
+    return false;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let reader: ReadableStreamDefaultReader<unknown> | undefined;
+  let settled = false;
+  const first = (async () => {
+    const open = (follow: boolean) =>
+      internalSession(session).getLineStream({ follow, startIndex: 0 });
+    const lines = await (hasFirstLine
+      ? open(true).catch((error: unknown) => {
+          if (settled || isRunMissing(error) || isRunExpired(error)) throw error;
+          return open(false);
+        })
+      : open(false));
+    reader = lines.getReader();
+    if (settled) {
+      void reader.cancel().catch(() => {});
+      return false;
+    }
+    const { done, value } = await reader.read();
+    if (done) return false;
+    if (isV26Line(value)) return true;
+    rememberCurrentSession(session.id);
+    return false;
+  })();
+  first.catch(() => {});
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error("Timed out reading the session's first line.")),
+      SESSION_VERSION_CHECK_TIMEOUT_MS,
+    );
+  });
+  try {
+    return await Promise.race([first, timeout]);
+  } finally {
+    settled = true;
+    clearTimeout(timer);
+    void reader?.cancel().catch(() => {});
   }
 }
 
@@ -335,9 +655,7 @@ function parseCallbackField(value: unknown): SessionCallback | Response | undefi
   return Response.json({ error: parsed.message, ok: false }, { status: 400 });
 }
 
-/** Delegating callers must speak a remote agent protocol this deployment serves. */
 function parseProtocolVersionField(value: unknown): number | Response {
-  // Only an absent version means protocol 1; 0.66–0.68 callers omit the field.
   if (value !== undefined && typeof value !== "number") {
     return Response.json(
       { error: "Expected 'protocolVersion' to be a number.", ok: false },
@@ -345,12 +663,7 @@ function parseProtocolVersionField(value: unknown): number | Response {
     );
   }
   const callerVersion = readRemoteAgentProtocolVersion(value);
-  if (
-    callerVersion === REMOTE_AGENT_PROTOCOL_VERSION ||
-    callerVersion === LEGACY_REMOTE_AGENT_PROTOCOL_VERSION
-  ) {
-    return callerVersion;
-  }
+  if (servesRemoteAgentCaller(callerVersion)) return callerVersion;
   return Response.json(
     {
       code: REMOTE_AGENT_PROTOCOL_MISMATCH,
@@ -386,7 +699,7 @@ function parseCapabilitiesField(value: unknown): SessionCapabilities | Response 
   return requestInput === undefined ? {} : { requestInput };
 }
 
-function parseMessageField(value: unknown): string | UserContent | undefined | Response {
+function parseMessageField(value: unknown): MessageContent | undefined | Response {
   if (value === undefined) return undefined;
   if (typeof value === "string") return value.length > 0 ? value : undefined;
 
@@ -398,8 +711,16 @@ function parseMessageField(value: unknown): string | UserContent | undefined | R
   }
 
   if (value.length === 0) return undefined;
+  if (value.length > MAX_MESSAGE_PARTS)
+    return Response.json(
+      {
+        ok: false,
+        error: `Expected at most ${MAX_MESSAGE_PARTS} message parts. Combine text or reduce attachments.`,
+      },
+      { status: 400 },
+    );
 
-  const parts: Array<TextPart | FilePart> = [];
+  const parts: Array<MessageTextPart | MessageFilePart> = [];
   for (const raw of value) {
     const parsed = parseMessagePart(raw);
     if (parsed instanceof Response) return parsed;
@@ -408,7 +729,7 @@ function parseMessageField(value: unknown): string | UserContent | undefined | R
   return parts;
 }
 
-function parseMessagePart(raw: unknown): TextPart | FilePart | Response {
+function parseMessagePart(raw: unknown): MessageTextPart | MessageFilePart | Response {
   if (raw === null || typeof raw !== "object") {
     return Response.json(
       { error: "Expected each message part to be an object.", ok: false },
@@ -440,20 +761,16 @@ function parseMessagePart(raw: unknown): TextPart | FilePart | Response {
         { status: 400 },
       );
     }
-    // Callers must never supply framework-internal refs (`eve-url:`,
-    // `eve-sandbox:`, `eve-attachment:`): the staging pipeline trusts the
-    // scheme and would reconstitute the string into a privileged sandbox read.
     if (hasInternalRefScheme(part.data)) {
       return Response.json(
         { error: "File part 'data' must not use a framework-internal ref scheme.", ok: false },
         { status: 400 },
       );
     }
-    const filePart: FilePart = { type: "file", mediaType: part.mediaType, data: part.data };
-    if (typeof part.filename === "string" && part.filename.length > 0) {
-      filePart.filename = part.filename;
-    }
-    return filePart;
+    const filePart: MessageFilePart = { type: "file", mediaType: part.mediaType, data: part.data };
+    return typeof part.filename === "string" && part.filename.length > 0
+      ? { ...filePart, filename: part.filename }
+      : filePart;
   }
 
   return Response.json(
@@ -502,36 +819,32 @@ export function checkUploadPolicy(
   );
 }
 
-function parseInputResponses(
-  value: unknown,
-): readonly ValidatedInputResponse[] | Response | undefined {
+function parseAnswers(value: unknown): readonly ValidatedAnswer[] | Response | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.length === 0) {
     return Response.json(
-      { error: "Expected 'inputResponses' to be a non-empty array.", ok: false },
+      { error: "Expected 'answers' to be a non-empty array.", ok: false },
       { status: 400 },
     );
   }
-  const inputResponses = value.filter(isInputResponse);
-  if (inputResponses.length !== value.length) {
+  const answers = value.filter(isAnswer);
+  if (answers.length !== value.length) {
     return Response.json(
       {
-        error: "Expected every 'inputResponses' entry to match the HITL response schema.",
+        error: "Expected every 'answers' entry to match the HITL response schema.",
         ok: false,
       },
       { status: 400 },
     );
   }
-  return inputResponses;
+  return answers;
 }
 
-const CLIENT_CONTEXT_PREFIX = "Client context:\n";
-
-function parseClientContextField(value: unknown): string[] | Response | undefined {
+function parseClientContextField(value: unknown): ClientContextValue | Response | undefined {
   if (value === undefined) return undefined;
 
   if (typeof value === "string") {
-    return value.length > 0 ? [toClientContextMessage(value)] : undefined;
+    return value.length > 0 ? value : undefined;
   }
 
   if (Array.isArray(value)) {
@@ -544,7 +857,7 @@ function parseClientContextField(value: unknown): string[] | Response | undefine
       );
     }
 
-    return value.map((entry) => toClientContextMessage(entry));
+    return value;
   }
 
   if (value === null || typeof value !== "object") {
@@ -559,7 +872,7 @@ function parseClientContextField(value: unknown): string[] | Response | undefine
 
   try {
     const json = parseJsonObject(value);
-    return [toClientContextMessage(JSON.stringify(json))];
+    return json;
   } catch {
     return Response.json(
       { error: "Expected 'clientContext' to be a JSON-serializable object.", ok: false },
@@ -568,13 +881,14 @@ function parseClientContextField(value: unknown): string[] | Response | undefine
   }
 }
 
-function toClientContextMessage(content: string): string {
-  return `${CLIENT_CONTEXT_PREFIX}${content}`;
-}
-
 export function parseIncludeTailIndex(request: Request): boolean {
   const raw = new URL(request.url).searchParams.get("includeTailIndex");
   return raw === "1" || raw === "true";
+}
+
+function parseFollow(request: Request): boolean {
+  const raw = new URL(request.url).searchParams.get("follow");
+  return raw !== "0" && raw !== "false";
 }
 
 export function parseStartIndex(request: Request): number | undefined | Response {
@@ -590,28 +904,14 @@ export function parseStartIndex(request: Request): number | undefined | Response
   return parsed;
 }
 
-function streamEventLimit(
-  startIndex: number | undefined,
-  tailIndex: number | undefined,
-): number | undefined {
-  if (tailIndex === undefined) return undefined;
-  const resolvedStartIndex =
-    startIndex === undefined
-      ? 0
-      : startIndex < 0
-        ? Math.max(0, tailIndex + 1 + startIndex)
-        : startIndex;
-  return Math.max(0, tailIndex - resolvedStartIndex + 1);
-}
-
-function serializeAsNdjson(
-  events: ReadableStream<unknown>,
+function serializeLines(
+  lines: ReadableStream<unknown>,
   signal: AbortSignal,
-  eventLimit?: number,
-  leased = false,
+  lineLimit?: number,
 ): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
-  let eventCount = 0;
+  const record = (value: unknown) => encoder.encode(`${JSON.stringify(value)}\n`);
+  let lineCount = 0;
   let heartbeat: ReturnType<typeof setTimeout> | undefined;
   let lease: ReturnType<typeof setTimeout> | undefined;
 
@@ -625,50 +925,46 @@ function serializeAsNdjson(
     clearTimeout(heartbeat);
     heartbeat = setTimeout(() => {
       try {
-        controller.enqueue(encoder.encode("\n"));
+        controller.enqueue(record(HEARTBEAT_RECORD));
         scheduleHeartbeat(controller);
       } catch {
         clearTimers();
       }
     }, SESSION_STREAM_HEARTBEAT_MS);
   };
-  const startLease = (controller: TransformStreamDefaultController<Uint8Array>) => {
-    scheduleHeartbeat(controller);
-    lease = setTimeout(() => {
-      clearTimers();
-      try {
-        controller.enqueue(encoder.encode(`${JSON.stringify(EVE_STREAM_LEASE_ENDED_CONTROL)}\n`));
-        controller.terminate();
-      } catch {
-        // The response was cancelled while the lease callback was already queued.
-      }
-    }, SESSION_STREAM_LEASE_MS);
-  };
 
   const transform = new TransformStream<unknown, Uint8Array>({
     start(controller) {
-      controller.enqueue(encoder.encode("\n"));
-      if (eventLimit === 0) {
+      controller.enqueue(record(HEARTBEAT_RECORD));
+      if (lineLimit === 0) {
         controller.terminate();
-      } else if (leased) {
-        startLease(controller);
+        return;
       }
+      scheduleHeartbeat(controller);
+      lease = setTimeout(() => {
+        clearTimers();
+        try {
+          controller.enqueue(record(LEASE_ENDED_RECORD));
+          controller.terminate();
+        } catch {}
+      }, SESSION_STREAM_LEASE_MS);
     },
-    transform(event, controller) {
-      controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
-      eventCount += 1;
-      if (eventCount === eventLimit) {
+    transform(line, controller) {
+      controller.enqueue(record(line));
+      lineCount += 1;
+      if (lineCount === lineLimit) {
         clearTimers();
         controller.terminate();
-      } else if (leased) {
+      } else {
         scheduleHeartbeat(controller);
       }
     },
-    flush() {
+    flush(controller) {
       clearTimers();
+      controller.enqueue(record(STREAM_ENDED_RECORD));
     },
   });
-  void events
+  void lines
     .pipeTo(transform.writable, { signal })
     .catch(() => {})
     .finally(clearTimers);

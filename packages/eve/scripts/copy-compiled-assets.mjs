@@ -12,7 +12,7 @@ export async function copyCompiledAssets() {
     await stat(sourcePath);
   } catch {
     throw new Error(
-      `Missing compiled vendor assets at "${sourcePath}". Run "pnpm --filter eve build:compiled".`,
+      `Missing compiled vendor assets at "${sourcePath}". Run "pnpm build:compiled" from the workspace root.`,
     );
   }
 
@@ -21,7 +21,6 @@ export async function copyCompiledAssets() {
   });
   await cp(sourcePath, destinationPath, {
     recursive: true,
-    // Parallel vendor runs can release this coordination lock while we copy.
     filter: (source) => source !== join(sourcePath, ".vendor-lock"),
   });
 }

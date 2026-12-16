@@ -2,8 +2,9 @@ import { resolveModelEndpointStatus } from "#internal/resolve-model-endpoint-sta
 import { classifyModelRouting } from "#internal/classify-model-routing.js";
 import type { ConnectedModel } from "#shared/model-connection.js";
 import { DEFAULT_AGENT_MODEL_ID } from "#shared/default-agent-model.js";
+import { parseChatGptFastModelId } from "#shared/chatgpt-model.js";
 import { measureLoginStage, withLoginProgress } from "./model-login-progress.js";
-import { availableHelperModels } from "#internal/model-auth/available-models.js";
+import { availableHelperModels } from "#models/auth/available-models.js";
 import { fetchGatewayCatalog } from "../boxes/select-model.js";
 import { inspectApplication } from "#services/inspect-application.js";
 import {
@@ -11,8 +12,8 @@ import {
   readDefaultConnection,
   writeDefaultConnection,
   type ModelConnectionSelection,
-} from "#internal/model-auth/store.js";
-import { MODEL_CONNECTION_ENV } from "#internal/model-auth/transport.js";
+} from "#models/auth/store.js";
+import { MODEL_CONNECTION_ENV } from "#models/auth/transport.js";
 import { parseModelHelper, MODEL_HELPERS } from "#shared/model-helper.js";
 import {
   readProviderSelection,
@@ -21,8 +22,8 @@ import {
   resolveAvailableProviders,
   writeProviderSelection,
   providerSettingsMatch,
-  type ProviderSettings,
 } from "#setup/provider-settings.js";
+import type { ProviderSettings } from "#shared/provider-settings.js";
 import type { Prompter } from "#setup/prompter.js";
 import { WizardCancelledError } from "#setup/step.js";
 import { changeValidatedAgentModel, readAuthoredModelSelection } from "./model-source-change.js";
@@ -52,14 +53,15 @@ async function readLoginModel(agentRoot: string): Promise<LoginModel> {
   const selection = await readAuthoredModelSelection(agentRoot);
   if (selection !== undefined)
     return { selection, external: parseModelHelper(selection) !== undefined };
-  // Dynamic models still need routing inspection, but ordinary source literals
-  // and eve helpers do not need to compile the agent just to sign in.
   const inspection = await inspectApplication(agentRoot);
-  const model = inspection.compiledState?.manifest.config.model;
+  const config = inspection.compiledState?.graph.root.agent.config;
+  const model = config?.model;
   return {
     selection:
-      model?.routing.kind === "gateway" && model.source === undefined ? model.id : undefined,
-    external: model?.routing.kind === "external",
+      config?.modelRouting?.kind === "gateway" && model?.source === undefined
+        ? model?.id
+        : undefined,
+    external: config?.modelRouting?.kind === "external",
   };
 }
 
@@ -82,12 +84,9 @@ type LoginInput = {
   agentRoot?: string;
   prompter: Prompter;
   automatic?: boolean;
-  /** Connection selected by the TUI's `/login <connection>` completion. */
   selected?: ModelConnectionSelection;
-  /** TUI callers can omit the redundant picker heading beneath `/login`. */
   connectionMessage?: string;
   signal?: AbortSignal;
-  /** Applies writes under one watcher lease and waits for runtime activation. */
   withConnectionUpdate?(task: () => Promise<void>): Promise<void>;
 };
 
@@ -115,7 +114,8 @@ async function applyConnection(
           )
         : []);
     let id = defaultId;
-    if (!available.includes(id)) {
+    const catalogId = helper === "chatgpt" ? parseChatGptFastModelId(id).slug : id;
+    if (!available.includes(catalogId)) {
       if (available.length === 0)
         throw new Error(
           "No models are available for this connection. Choose another connection with /login.",
@@ -211,8 +211,6 @@ export async function runModelLogin(input: LoginInput): Promise<ModelLoginResult
   ): Promise<ModelLoginResult | undefined> => {
     const controller = new AbortController();
     const attemptSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-    // Public catalog work can overlap browser sign-in. Capture its failure so
-    // it cannot abandon an active prompt or become an unhandled rejection.
     const preparation = getModel()
       .then(async (model) => {
         const selection = modelSelection(selected, model);

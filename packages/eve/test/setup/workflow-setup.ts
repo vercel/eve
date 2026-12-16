@@ -1,55 +1,32 @@
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 
-import { createWorld } from "@workflow/world-local";
 import { afterAll } from "vitest";
 
 import { resolvePackageRoot } from "#internal/application/package.js";
-import { resolveWorkflowTestOutputDirectory } from "#internal/testing/workflow-vitest-plugin.js";
+import { openTestWorld, resetWorkflowProcessCaches } from "#testing/workflow-test-world.js";
+import { resolveWorkflowTestOutputDirectory } from "#testing/workflow-vitest-plugin.js";
 import {
+  deriveEveWorkflowQueueNamespace,
   deriveEveWorkflowQueuePrefix,
   installEveWorkflowQueueNamespace,
-} from "#internal/workflow/queue-namespace.js";
-import { resolveLocalWorkflowWorldDataDirectory } from "#internal/workflow/local-world-data-directory.js";
-import { setWorld } from "#internal/workflow/runtime.js";
+} from "#hosts/workflow/runtime/queue-namespace.js";
+import { resolveLocalWorkflowWorldDataDirectory } from "#hosts/workflow/runtime/local-world-data-directory.js";
 
 import { WORKFLOW_TEST_AGENT_NAME } from "./workflow-global-setup.js";
 
 const packageRoot = resolvePackageRoot();
-const outDir = resolveWorkflowTestOutputDirectory(packageRoot);
 const poolId = process.env.VITEST_POOL_ID ?? "0";
+const worldInstance = `vitest-${process.pid}-${poolId}`;
 installEveWorkflowQueueNamespace(WORKFLOW_TEST_AGENT_NAME);
-const world = createWorld({
-  dataDir: join(resolveLocalWorkflowWorldDataDirectory(packageRoot), `vitest-${poolId}`),
-  // Every test file in this worker shares the data directory, and the file's
-  // state is cleared below. Recovering the previous file's unfinished runs on
-  // start would only re-enqueue deliveries that fail before a handler exists.
-  recoverActiveRuns: false,
-  tag: `vitest-${poolId}`,
+resetWorkflowProcessCaches();
+const world = await openTestWorld({
+  outDir: resolveWorkflowTestOutputDirectory(packageRoot),
+  namespace: deriveEveWorkflowQueueNamespace(WORKFLOW_TEST_AGENT_NAME),
+  dataDir: join(resolveLocalWorkflowWorldDataDirectory(packageRoot), worldInstance),
+  prefix: deriveEveWorkflowQueuePrefix(WORKFLOW_TEST_AGENT_NAME),
+  tag: worldInstance,
 });
-
-await world.start?.();
-await world.clear();
-world.registerHandler(
-  deriveEveWorkflowQueuePrefix(WORKFLOW_TEST_AGENT_NAME),
-  createLazyHandler(join(outDir, "workflows.mjs")),
-);
-setWorld(world);
 
 afterAll(async () => {
-  setWorld(undefined);
-  await world.close?.();
+  await world.close();
 });
-
-function createLazyHandler(bundlePath: string): (request: Request) => Promise<Response> {
-  let handler: ((request: Request) => Promise<Response>) | undefined;
-  let loading: Promise<(request: Request) => Promise<Response>> | undefined;
-
-  return async (request: Request) => {
-    loading ??= import(/* @vite-ignore */ pathToFileURL(bundlePath).href).then(
-      (mod: { POST: (request: Request) => Promise<Response> }) => mod.POST,
-    );
-    handler ??= await loading;
-    return await handler(request);
-  };
-}

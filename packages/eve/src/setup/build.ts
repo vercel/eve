@@ -1,11 +1,3 @@
-// Build-time generator for the setup island's Web Chat template. Reads the
-// `apps/docs/registry/channel/web` source item, applies the declared scaffold transforms,
-// and writes `scaffold/create/web-template.ts`. Not part of the shipped package: it is
-// excluded from tsconfig.build.json and run on demand via the package scripts
-// `generate:web-template` (--write) and `check:web-template` (--check, drift).
-//
-// Version stamping is NOT handled here: eve's scripts/stamp-version-tokens.mjs
-// walks the whole dist and stamps the scaffold's __*_VERSION__ tokens for free.
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +9,8 @@ const SIGN_IN_WITH_VERCEL_SOURCE_ROOT = join(
   REPO_ROOT,
   "apps/docs/registry/channel/web-sign-in-with-vercel",
 );
+const TANSTACK_SOURCE_ROOT = join(REPO_ROOT, "apps/docs/registry/channel/web-tanstack");
+const TANSTACK_TEMPLATE_FILES = ["tsconfig.json", "vite.config.ts"] as const;
 const REGISTRY_PATH = join(REPO_ROOT, "apps/docs/registry.json");
 const OUTPUT_PATH = join(SETUP_ROOT, "scaffold/create/web-template.ts");
 
@@ -42,6 +36,10 @@ const FILE_TRANSFORMS: Record<string, ReadonlyArray<readonly [string, string]>> 
   ],
   "app/layout.tsx": [['  title: "eve Next.js Starter",', '  title: "__EVE_INIT_APP_NAME__",']],
   "next.config.ts": [
+    [
+      "const nextConfig: NextConfig = {};",
+      "const nextConfig: NextConfig = {\n  experimental: {\n    turbopackDetectGlobalVirtualStore: true,\n  },\n};",
+    ],
     [
       "export default withEve(nextConfig);",
       "export default withEve(nextConfig__EVE_INIT_WITH_EVE_OPTIONS__);",
@@ -174,6 +172,14 @@ async function renderGeneratedModule(): Promise<string> {
       return renderFileEntry(relativePath, source);
     }),
   );
+  const tanStackEntries = await Promise.all(
+    TANSTACK_TEMPLATE_FILES.map(async (relativePath) =>
+      renderFileEntry(
+        relativePath,
+        await readFile(join(TANSTACK_SOURCE_ROOT, relativePath), "utf8"),
+      ),
+    ),
+  );
   const packageTemplate = parsePackageTemplate(await readFile(REGISTRY_PATH, "utf8"));
   const webChannelTemplate = await readFile(join(SOURCE_ROOT, WEB_CHANNEL_SOURCE_PATH), "utf8");
   const webSignInWithVercelChannelTemplate = await readFile(
@@ -182,9 +188,6 @@ async function renderGeneratedModule(): Promise<string> {
   );
 
   return [
-    "// Generated from apps/docs/registry/channel/web by eve's setup build (src/setup/build.ts).",
-    "// Do not edit directly. Edit the app or the declared generator transforms.",
-    "",
     "export const WEB_APP_TEMPLATE_FILES = {",
     ...entries,
     "} as const;",
@@ -196,6 +199,10 @@ async function renderGeneratedModule(): Promise<string> {
     "",
     "export const WEB_APP_SIGN_IN_WITH_VERCEL_TEMPLATE_FILES = {",
     ...signInWithVercelEntries,
+    "} as const;",
+    "",
+    "export const WEB_APP_TANSTACK_TEMPLATE_FILES = {",
+    ...tanStackEntries,
     "} as const;",
     "",
     "export const WEB_APP_TEMPLATE_PACKAGE_JSON = {",

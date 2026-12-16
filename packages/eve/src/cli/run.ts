@@ -1,12 +1,17 @@
-import { Command, CommanderError } from "#compiled/commander/index.js";
+import { type Command, Option } from "#compiled/commander/index.js";
 import { registerBuildCommand, type BuildHost } from "#cli/commands/build.js";
-import { resolveApplicationRoot } from "#internal/application/paths.js";
-import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import { areSchedulesDisabled } from "#schedules/internal/disabled.js";
 import { isCodingAgentLaunch } from "#cli/agent-detection.js";
 import type { CliApplicationContext } from "#cli/application-command.js";
 import { agentCommand } from "#cli/agent-command.js";
 import { findCliApplicationRoot, resolveCliApplicationProject } from "#cli/application-root.js";
 import { eveCliBanner } from "#cli/banner.js";
+import {
+  createBaseCliProgram,
+  createCliApplicationContext,
+  resolveCliPackageVersion,
+  runParsedCliCommand,
+} from "#cli/bootstrap.js";
 import { registerIntegrationCommands } from "#cli/commands/register-integration-commands.js";
 import { registerProjectCommands } from "#cli/commands/register-project-commands.js";
 import { registerRegistryCommands } from "#cli/commands/register-registry-commands.js";
@@ -20,18 +25,14 @@ import {
 import { waitForShutdownSignal } from "#cli/shutdown.js";
 import type { ProductionCliOptions } from "#cli/dev/command-options.js";
 import type { RunDevelopmentTuiInput } from "#cli/dev/tui/tui.js";
-import type { EvalCliOptions } from "#evals/cli/eval.js";
-import {
-  registerRuntimeInvokeCommand,
-  type InvokeCliRuntimeDependencies,
-} from "#cli/invoke/command.js";
+import type { EvalCliOptions } from "#cli/commands/eval.js";
 import {
   parseAgentNamesOption,
   parsePortOption,
   parseReasoningOption,
 } from "#cli/option-parsers.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
-import { findEveProjectContext, resolveEveProjectContext } from "#internal/project-context.js";
+import { findEveProjectContext } from "#internal/project-context.js";
 import { parseDevelopmentServerUrl } from "#cli/dev/url.js";
 import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
 import { registerEveTelemetryCommands } from "#cli/telemetry/command.js";
@@ -65,13 +66,12 @@ interface CliRuntimeDependencies {
     options?: { json?: boolean },
   ): Promise<void>;
   runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<void>;
-  runInvoke: InvokeCliRuntimeDependencies["runInvoke"];
   runEvalCommand(
     evalIds: readonly string[],
     options: EvalCliOptions,
     logger: CliLogger,
     appRoot: string,
-  ): Promise<void>;
+  ): Promise<number | void>;
   startHost(appRoot: string, options?: DevelopmentServerOptions): DevelopmentServer;
   resolveApplicationProject: typeof resolveCliApplicationProject;
   startProductionHost(
@@ -79,6 +79,7 @@ interface CliRuntimeDependencies {
     options?: {
       host?: string;
       port?: number;
+      schedules?: boolean;
     },
   ): Promise<ProductionServerHandle>;
 }
@@ -90,7 +91,7 @@ async function loadPrintApplicationInfo(): Promise<CliRuntimeDependencies["print
 }
 
 async function loadRunEvalCommand(): Promise<CliRuntimeDependencies["runEvalCommand"]> {
-  return (await import("#evals/cli/eval.js")).runEvalCommand;
+  return (await import("#cli/commands/eval.js")).runEvalCommand;
 }
 
 async function loadStartProductionHost(): Promise<CliRuntimeDependencies["startProductionHost"]> {
@@ -103,16 +104,12 @@ export function createCliProgram(
   applicationContext: CliApplicationContext,
   telemetry: Pick<EveCliTelemetry, "trackDevContext" | "trackSetupStep" | "trackSetupTerminal">,
 ): Command {
-  const packageVersion = resolveInstalledPackageInfo().version;
-  const program = new Command();
+  const packageVersion = resolveCliPackageVersion();
+  const program = createBaseCliProgram(logger, packageVersion);
   const theme = createCliTheme();
 
   program
-    .name("eve")
-    .description("Build and run an eve application.")
-    .version(packageVersion)
-    .showHelpAfterError()
-    .exitOverride()
+    .description("Build and run an eve application. Start a new project with `eve init <name>`.")
     .hook("preAction", (_program, actionCommand) => {
       const { json } = actionCommand.opts<{ json?: boolean }>();
       if (
@@ -122,56 +119,14 @@ export function createCliProgram(
       ) {
         logger.log(eveCliBanner());
       }
-    })
-    .configureOutput({
-      writeErr: (message) => {
-        logger.error(message.trimEnd());
-      },
-      writeOut: (message) => {
-        logger.log(message.trimEnd());
-      },
     });
-
-  registerEveTelemetryCommands(program, logger);
-
-  registerIntegrationCommands({ program, logger, applicationContext });
-
-  const extension = program
-    .command("extension")
-    .description("Create and build reusable eve extension packages.");
-
-  extension
-    .command("init [target]")
-    .description("Create a new eve extension package.")
-    .option("-y, --yes", "Accepted for compatibility; has no effect")
-    .action(async (target: string | undefined, options: { yes?: boolean }) => {
-      if (options.yes) {
-        logger.error("warning: --yes has no effect for eve extension init.");
-      }
-
-      const { runExtensionInitCommand } = await import("#cli/commands/extension-init.js");
-      await runExtensionInitCommand(logger, applicationContext.root, target, undefined, (step) => {
-        telemetry.trackSetupStep({ flow: "extension_init", step });
-      });
-    });
-
-  extension
-    .command("build")
-    .description("Build the current package as an eve extension.")
-    .action(async () => {
-      const { loadDevelopmentEnvironmentFiles } = await import("#cli/dev/environment.js");
-      await loadDevelopmentEnvironmentFiles(applicationContext.root);
-
-      const { runExtensionBuildCommand } = await import("#cli/commands/extension-build.js");
-      await runExtensionBuildCommand(logger, applicationContext.root);
-    });
-
-  registerRegistryCommands({ program, logger, applicationContext });
 
   program
     .command("init [target]")
     .description("Create a new eve agent, or add one to an existing project directory.")
-    .option("--channel-web-nextjs", "Add the Web Chat application (Next.js)")
+    .addOption(
+      new Option("--channel-web-nextjs", "Add the Web Chat application (Next.js)").hideHelp(),
+    )
     .option(
       "--agents <names>",
       "Create an agents/ workspace with comma-separated agent names",
@@ -220,9 +175,46 @@ export function createCliProgram(
           (step, result, failureCode) => {
             telemetry.trackSetupTerminal({ flow: "init", step, result, failureCode });
           },
+          telemetry,
         );
       },
     );
+
+  registerEveTelemetryCommands(program, logger);
+
+  registerIntegrationCommands({ program, logger, applicationContext });
+
+  const extension = program
+    .command("extension")
+    .description("Create and build reusable eve extension packages.");
+
+  extension
+    .command("init [target]")
+    .description("Create a new eve extension package.")
+    .option("-y, --yes", "Accepted for compatibility; has no effect")
+    .action(async (target: string | undefined, options: { yes?: boolean }) => {
+      if (options.yes) {
+        logger.error("warning: --yes has no effect for eve extension init.");
+      }
+
+      const { runExtensionInitCommand } = await import("#cli/commands/extension-init.js");
+      await runExtensionInitCommand(logger, applicationContext.root, target, undefined, (step) => {
+        telemetry.trackSetupStep({ flow: "extension_init", step });
+      });
+    });
+
+  extension
+    .command("build")
+    .description("Build the current package as an eve extension.")
+    .action(async () => {
+      const { loadDevelopmentEnvironmentFiles } = await import("#cli/dev/environment.js");
+      await loadDevelopmentEnvironmentFiles(applicationContext.root);
+
+      const { runExtensionBuildCommand } = await import("#cli/commands/extension-build.js");
+      await runExtensionBuildCommand(logger, applicationContext.root);
+    });
+
+  registerRegistryCommands({ program, logger, applicationContext });
 
   const set = program.command("set").description("Change root agent model settings.");
   agentCommand(set.command("model [model]"), applicationContext)
@@ -253,6 +245,7 @@ export function createCliProgram(
 
   agentCommand(program.command("start"), applicationContext)
     .description("Start a built eve application.")
+    .option("--no-schedules", "Start without running authored cron schedules")
     .option("--host <host>", "Host interface to bind")
     .option("--port <port>", "Port to listen on (defaults to $PORT, then 3000)", parsePortOption)
     .action(async (options: ProductionCliOptions) => {
@@ -264,6 +257,7 @@ export function createCliProgram(
       const server = await startProductionHost(applicationContext.root, {
         host: options.host,
         port: options.port,
+        schedules: options.schedules,
       });
 
       logger.log(
@@ -274,12 +268,21 @@ export function createCliProgram(
         }),
       );
 
+      if (options.schedules === false || areSchedulesDisabled()) {
+        logger.log(
+          renderCliTaggedLine(theme, {
+            message: "schedules disabled",
+            tag: "start",
+            tone: "info",
+          }),
+        );
+      }
+
       await waitForShutdownSignal({ close: () => server.close(), wait: () => server.wait() });
     });
 
   const remote = program.command("remote").description("Connect to an existing eve agent.");
   registerRemoteCommands({ applicationContext, logger, program: remote, runtime, telemetry });
-  registerRuntimeInvokeCommand({ applicationContext, logger, program: remote, runtime });
 
   registerAcpCommand({
     applicationContext,
@@ -369,38 +372,33 @@ export function createCliProgram(
     .option("--list", "Print discovered evals without running them")
     .option("--timeout <ms>", "Per-eval timeout in milliseconds")
     .option("--max-concurrency <n>", "Max concurrent eval executions")
+    .option("--repeat <n>", "Run every eval n times to measure repeatability")
     .option("--json", "Output results as JSON")
     .option("--junit <path>", "Write JUnit XML results to a file")
     .option("--skip-report", "Skip eval-defined reporters (e.g. Braintrust)")
+    .option(
+      "--keep-state",
+      "Keep the local eval server's state, including its Workflow data, after the run",
+    )
     .option("--verbose", "Stream per-eval logs and workflow run IDs to stdout")
     .action(async (evalIds: string[], options: EvalCliOptions) => {
       const runEvalCommand = runtime.runEvalCommand ?? (await loadRunEvalCommand());
-      await runEvalCommand(evalIds, options, logger, applicationContext.root);
+      const exitCode = await runEvalCommand(evalIds, options, logger, applicationContext.root);
+      if (typeof exitCode === "number" && exitCode !== 0) {
+        process.exitCode = exitCode;
+      }
     });
 
   return program;
 }
 
-/** Runs the eve CLI entrypoint. */
 export async function runCli(
   argv: string[] = process.argv.slice(2),
   logger: CliLogger = console,
   runtime: CliRuntimeOverrides = {},
 ): Promise<void> {
-  const applicationContext: CliApplicationContext = {
-    root: resolveApplicationRoot(),
-    async resolve() {
-      const project = await (runtime.resolveApplicationProject ?? resolveCliApplicationProject)(
-        applicationContext.root,
-      );
-      applicationContext.project = project;
-      applicationContext.root = project.appRoot;
-    },
-    async resolveAgent() {
-      return resolveEveProjectContext(applicationContext.root);
-    },
-  };
-  const telemetry = createEveCliTelemetry(resolveInstalledPackageInfo().version);
+  const applicationContext = createCliApplicationContext(runtime.resolveApplicationProject);
+  const telemetry = createEveCliTelemetry(resolveCliPackageVersion());
   const program = createCliProgram(logger, runtime, applicationContext, telemetry);
   let input = argv;
   if (input.length === 0) {
@@ -418,32 +416,13 @@ export async function runCli(
   telemetry.trackCommand(command);
   if (command !== "telemetry") await telemetry.notify(logger);
 
-  try {
-    await program.parseAsync(input, {
-      from: "user",
-    });
-    telemetry.trackOutcome("success");
-  } catch (error) {
-    if (error instanceof CommanderError && error.exitCode === 0) {
-      telemetry.trackOutcome("success");
-      return;
-    }
-
-    telemetry.trackOutcome(error instanceof CommanderError ? "usage_error" : "error");
-    if (error instanceof CommanderError) {
-      // Commander can reject `eve init` before its action detects the coding agent.
+  await runParsedCliCommand(program, input, telemetry, {
+    onUsageError: async () => {
       const detectCodingAgentLaunch = runtime.isCodingAgentLaunch ?? isCodingAgentLaunch;
-      const agentLaunched = await detectCodingAgentLaunch();
-      if (input[0] === "init" && agentLaunched) {
+      if (input[0] === "init" && (await detectCodingAgentLaunch())) {
         const { initAgentInstructions } = await import("#cli/commands/agent-instructions.js");
         logger.log(initAgentInstructions());
       }
-
-      throw new Error(error.message);
-    }
-
-    throw error;
-  } finally {
-    await telemetry.flush();
-  }
+    },
+  });
 }

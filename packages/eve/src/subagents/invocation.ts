@@ -1,30 +1,22 @@
+import type { MessageContent } from "#shared/message-content.js";
 import type { StepInput } from "#harness/types.js";
-import type { SessionParent, SessionTraceContext } from "#channel/types.js";
+import type { SessionParent, SessionTraceSeed, SessionTraceRoot } from "#channel/types.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import { isJsonObjectValue, type JsonObject, type JsonValue } from "#shared/json.js";
 
 export interface SubagentParentContext {
   readonly conversationId?: string;
   readonly lineage: SessionParent;
+  readonly traceRoot?: SessionTraceRoot;
   readonly continuationToken?: string;
-  readonly traceContext?: SessionTraceContext;
+  readonly traceContext?: SessionTraceSeed;
   readonly originAudience?: ChannelAudience;
 }
 
-/**
- * Narrowed form of {@link StepInput} whose `message` is always a plain string.
- * Delegated child runs receive a synthesized text-only prompt.
- */
 interface FormattedSubagentInvocation extends StepInput {
-  readonly message: string;
+  readonly message: MessageContent<string | URL>;
 }
 
-/**
- * Reads the `outputSchema` a `ctx.agent()` call requested. An empty `{}`
- * constrains nothing, but honoring it would flip the child into
- * structured-output mode and discard its text reply, so only a non-empty
- * object counts as a requested schema.
- */
 export function normalizeRequestedOutputSchema(
   outputSchema: JsonValue | undefined,
 ): JsonObject | undefined {
@@ -34,21 +26,21 @@ export function normalizeRequestedOutputSchema(
 }
 
 type RuntimeSubagentInputFormatRequest = {
-  readonly message: string;
+  readonly message: MessageContent<string | URL>;
   readonly name: string;
   readonly type: "runtime";
 };
 
 type LocalSubagentInputFormatRequest = {
   readonly description: string;
-  readonly message: string;
+  readonly message: MessageContent<string | URL>;
   readonly name: string;
   readonly type: "local";
 };
 
 type RemoteSubagentInputFormatRequest = {
   readonly description: string;
-  readonly message: string;
+  readonly message: MessageContent<string | URL>;
   readonly name: string;
   readonly type: "remote";
 };
@@ -88,9 +80,6 @@ const formatSubagentInputByType = {
   },
 } satisfies SubagentInputFormatters;
 
-/**
- * Formats the stable delegated input handed to one child agent invocation.
- */
 export function formatSubagentInput(
   input: SubagentInputFormatRequest,
 ): FormattedSubagentInvocation {
@@ -110,19 +99,23 @@ export function formatSubagentInput(
 
 function formatSubagentPrompt(input: {
   readonly descriptionLines: readonly string[];
-  readonly message: string;
+  readonly message: MessageContent<string | URL>;
   readonly name: string;
 }): FormattedSubagentInvocation {
+  const prompt = [
+    `You are the subagent "${input.name}".`,
+    ...input.descriptionLines,
+    "",
+    "The caller delegated the following task to you. Complete it and return the result directly. The caller may send follow-up messages after you answer.",
+    "",
+    "Caller message:",
+    ...(typeof input.message === "string" ? [input.message] : []),
+  ].join("\n");
   return {
-    message: [
-      `You are the subagent "${input.name}".`,
-      ...input.descriptionLines,
-      "",
-      "The caller delegated the following task to you. Complete it and return the result directly. The caller may send follow-up messages after you answer.",
-      "",
-      "Caller message:",
-      input.message,
-    ].join("\n"),
+    message:
+      typeof input.message === "string"
+        ? prompt
+        : [{ type: "text", text: prompt }, ...input.message],
   };
 }
 

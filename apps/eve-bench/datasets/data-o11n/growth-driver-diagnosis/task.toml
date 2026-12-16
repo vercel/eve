@@ -1,0 +1,44 @@
+schema_version = "1.4"
+artifacts = [
+  { source = "/logs/calls.jsonl", destination = "fixture/calls.jsonl", service = "d0-fixture" },
+]
+
+[task]
+name = "d0/growth-driver-diagnosis"
+version = "0.3.0"
+description = "Frozen d0 analytical task with deterministic MCP fixtures and exact grading."
+authors = []
+keywords = [
+  "d0",
+  "performance-eval",
+  "mcp",
+  "code_mode_stress",
+  "anomaly_decomposition",
+  "strong_unmeasured",
+]
+
+[metadata]
+suite = "d0-golden-v0"
+case_id = "growth-driver-diagnosis"
+task_type = "anomaly_decomposition"
+code_mode_fit = "strong_unmeasured"
+lane = "code_mode_stress"
+
+[verifier]
+timeout_sec = 60.0
+
+[agent]
+timeout_sec = 1200.0
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 600.0
+cpus = 1
+memory_mb = 2048
+storage_mb = 4096
+
+[[environment.mcp_servers]]
+name = "d0-fixture"
+transport = "streamable-http"
+url = "http://d0-fixture:8000/mcp"
+args = []

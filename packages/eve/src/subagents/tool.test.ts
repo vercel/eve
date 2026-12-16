@@ -11,12 +11,7 @@ type BuildSubagentRunInput = Parameters<typeof buildSubagentRunInput>[0];
 
 function makeSession(): HarnessSession {
   return {
-    agent: {
-      modelReference: { id: "test-model" },
-      system: "",
-      tools: [],
-    },
-    compaction: { recentWindowSize: 10, threshold: 100_000 },
+    compaction: {},
     continuationToken: "parent-token",
     history: [],
     sessionId: "parent-session",
@@ -51,17 +46,14 @@ function makeParent(
   };
 }
 
-const NO_LIMITS = { maxInputTokensPerSession: false, maxOutputTokensPerSession: false } as const;
-
 function buildRuntimeSubagentRunInput(
-  input: Omit<BuildSubagentRunInput, "continuationKey" | "limits" | "selfAgent" | "source"> & {
+  input: Omit<BuildSubagentRunInput, "continuationKey" | "selfAgent" | "source"> & {
     readonly selfAgent?: boolean;
   },
 ): ReturnType<typeof buildSubagentRunInput> {
   return buildSubagentRunInput({
     ...input,
     continuationKey: `${input.session.sessionId}:${input.action.callId}`,
-    limits: NO_LIMITS,
     selfAgent: input.selfAgent ?? false,
     source: { type: "runtime" },
   });
@@ -239,20 +231,18 @@ describe("buildSubagentRunInput", () => {
     expect(runInput.input.outputSchema).toEqual(schema);
   });
 
-  it("hands the parent's trace window down to the child, and omits it when absent", () => {
+  it("hands the parent's trace window and trace root down to the child, and omits them when absent", () => {
     const traceContext = { spanId: "2".repeat(16), traceFlags: 1, traceId: "1".repeat(32) };
+    const traceRoot = { kind: "inherited", sessionId: "remote-root" } as const;
     const { runInput } = buildRuntimeSubagentRunInput({
       action: makeAction(),
       auth: null,
       initiatorAuth: null,
       session: makeSession(),
-      parent: makeParent(
-        makeSession(),
-        { id: "turn-0", sequence: 0 },
-        { traceContext: traceContext },
-      ),
+      parent: makeParent(makeSession(), { id: "turn-0", sequence: 0 }, { traceContext, traceRoot }),
     });
     expect(runInput.parentTraceContext).toEqual(traceContext);
+    expect(runInput.traceRoot).toEqual(traceRoot);
 
     const untraced = buildRuntimeSubagentRunInput({
       action: makeAction(),
@@ -262,6 +252,7 @@ describe("buildSubagentRunInput", () => {
       parent: makeParent(makeSession(), { id: "turn-0", sequence: 0 }),
     });
     expect(untraced.runInput.parentTraceContext).toBeUndefined();
+    expect(untraced.runInput.traceRoot).toBeUndefined();
   });
 
   it("passes a resolved local subagent description into the child message", () => {
@@ -273,7 +264,6 @@ describe("buildSubagentRunInput", () => {
       auth: null,
       continuationKey: "parent-session:call-1",
       initiatorAuth: null,
-      limits: NO_LIMITS,
       selfAgent: false,
       session: makeSession(),
       source: { description: "Local delegate subagent description.", type: "local" },

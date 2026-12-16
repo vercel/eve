@@ -1,9 +1,12 @@
-import type { Experimental_EvaluationModel as EvaluationModel } from "ai";
-
+import type { DecisionModel } from "#ai/decision-types.js";
 import type { ApprovalContext, ApprovalPolicy } from "#approval/definition.js";
-import { evaluate } from "#ai/evaluate.js";
-import { parseJsonValue, type JsonObject } from "#shared/json.js";
-import { stampDurableDynamicCallback } from "#tools/durable-callbacks.js";
+import type { AgentModelOptionsDefinition } from "#shared/agent-definition.js";
+import { decideFor } from "#ai/decide.js";
+import { approvalEvaluation } from "#approval/evaluation.js";
+import { isSteeredApprovalPolicy, markSteeredApprovalPolicy } from "#approval/steered-marker.js";
+import { parseJsonValue } from "#shared/json.js";
+
+export { isSteeredApprovalPolicy, markSteeredApprovalPolicy };
 
 const MAX_ACTION_BYTES = 64 * 1024;
 
@@ -11,9 +14,15 @@ const DEFAULT_INSTRUCTIONS = `Review the exact tool action for dangerous effects
 const DEFAULT_CLEAR_DESCRIPTION = "The action is routine and low impact.";
 const DEFAULT_CAUTION_DESCRIPTION = "The action is dangerous or its important effects are unclear.";
 
+/**
+ * Options for the {@link auto} approval policy: the decision model, its instructions, and the
+ * criteria that describe each approval outcome.
+ */
 export interface AutoApprovalOptions {
-  /** Evaluation model instance or ID. Defaults to TypeSafe Jev. */
-  readonly model?: EvaluationModel;
+  /** Decision model instance or ID. Defaults to TypeSafe Jev. */
+  readonly model?: DecisionModel;
+  /** Provider options for the decision call. */
+  readonly modelOptions?: Pick<AgentModelOptionsDefinition, "providerOptions">;
   /** Instructions used to classify the exact tool call. */
   readonly instructions?: string;
   /** Descriptions of the fixed approval outcomes. */
@@ -24,7 +33,7 @@ export interface AutoApprovalOptions {
 }
 
 async function autoApproval(
-  evaluationModel: EvaluationModel,
+  decisionModel: DecisionModel,
   options: AutoApprovalOptions,
   context: ApprovalContext,
 ): Promise<"approved" | "user-approval"> {
@@ -35,8 +44,8 @@ async function autoApproval(
       return "user-approval";
     }
     const abortSignal = AbortSignal.any([context.abortSignal, AbortSignal.timeout(30_000)]);
-    const result = await evaluate({
-      model: evaluationModel,
+    const result = await decideFor("tool-approval", {
+      model: decisionModel,
       state: {
         action: {
           input,
@@ -53,8 +62,9 @@ async function autoApproval(
           },
         },
       },
-      abortSignal,
+      signal: abortSignal,
       maxRetries: 0,
+      providerOptions: options.modelOptions?.providerOptions,
     });
     return result.answers.permission.choice === "clear" ? "approved" : "user-approval";
   } catch {
@@ -63,69 +73,58 @@ async function autoApproval(
   }
 }
 
-function alwaysApproval(_closure: JsonObject): "user-approval" {
-  return "user-approval";
-}
-
-function neverApproval(_closure: JsonObject): "not-applicable" {
-  return "not-applicable";
-}
-
-function onceApproval(
-  _closure: JsonObject,
-  context: ApprovalContext,
-): "not-applicable" | "user-approval" {
-  return context.approvedTools.has(context.toolName) ? "not-applicable" : "user-approval";
-}
-
 /**
- * Returns an `approval` callback that asks an AI SDK evaluation model whether
+ * Returns an `approval` callback that asks an AI SDK decision model whether
  * the exact tool call presents concrete security danger. Defaults to TypeSafe Jev.
- * Unavailable or invalid evaluations require user approval.
+ * Unavailable or invalid decisions require user approval.
  */
 export function auto<TInput = unknown>(options: AutoApprovalOptions = {}): ApprovalPolicy<TInput> {
-  const evaluationModel = options.model ?? "typesafe-ai/jev";
-  const callback = (_closure: JsonObject, context: ApprovalContext) =>
-    autoApproval(evaluationModel, options, context);
-  return stampDurableDynamicCallback(
-    (context) => autoApproval(evaluationModel, options, context as ApprovalContext),
-    { callback, closure: {} },
-  ) as ApprovalPolicy<TInput>;
+  const decisionModel = options.model ?? "typesafe-ai/jev";
+  return (context) => autoApproval(decisionModel, options, context as ApprovalContext);
 }
 
-/**
- * Returns an `approval` callback that always requires user approval before
- * the tool executes.
- */
+/** Returns an `approval` callback that always requires user approval. */
 export function always<TInput = unknown>(): ApprovalPolicy<TInput> {
-  return stampDurableDynamicCallback(() => "user-approval", {
-    callback: alwaysApproval,
-    closure: {},
-  });
+  return () => "user-approval";
 }
 
-/**
- * Returns an `approval` callback that never requires user approval before
- * the tool executes.
- */
+/** Returns an `approval` callback that never requires user approval. */
 export function never<TInput = unknown>(): ApprovalPolicy<TInput> {
-  return stampDurableDynamicCallback(() => "not-applicable", {
-    callback: neverApproval,
-    closure: {},
-  });
+  return () => "not-applicable";
 }
 
-/**
- * Returns an `approval` callback that requires approval until the user
- * approves this tool once in the current session. A tool is recorded as
- * approved only on an explicit approval; a denial (or continuing without
- * responding) leaves it unrecorded, so the next call prompts again. Keys off
- * the bare tool name, so it ignores compound approval keys.
- */
+/** Remembers a person's approval for this tool for the rest of the session. */
 export function once<TInput = unknown>(): ApprovalPolicy<TInput> {
-  return stampDurableDynamicCallback(
-    ({ approvedTools, toolName }) =>
-      approvedTools.has(toolName) ? "not-applicable" : "user-approval",
-    { callback: onceApproval, closure: {} },
-  );
+  if (arguments.length !== 0) {
+    throw new TypeError(
+      "once() does not accept options. Use a custom approval policy for input-dependent decisions.",
+    );
+  }
+  return (context) => {
+    const evaluation = approvalEvaluation(context as ApprovalContext);
+    if (evaluation === undefined) return "user-approval";
+    const { entry, pending } = evaluation.read("once");
+    return entry?.outcome === "accepted" && !pending ? "approved" : evaluation.ask({ key: "once" });
+  };
+}
+
+const STEERED_WITHOUT_CALLER =
+  "Other people's messages steered this turn, and it has no signed-in caller to approve the call.";
+
+/**
+ * Returns an `approval` callback that asks the turn's caller before a call made while other
+ * people's messages steer the turn (`session.auth.steeredBy` is non-empty). It leaves every
+ * other call to the tool's and agent's other policies.
+ */
+export function steered<TInput = unknown>(): ApprovalPolicy<TInput> {
+  const policy: ApprovalPolicy<TInput> = (context) => {
+    const { session } = context;
+    if ((session.auth.steeredBy ?? []).length === 0) return undefined;
+    if (session.auth.current?.principalType !== "user") {
+      return { type: "denied", reason: STEERED_WITHOUT_CALLER };
+    }
+    approvalEvaluation(context as ApprovalContext)?.markSteeredAsk();
+    return "user-approval";
+  };
+  return markSteeredApprovalPolicy(policy);
 }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
+import { HumanActionRequiredError } from "#setup/human-action.js";
 import { WizardCancelledError } from "#setup/step.js";
 
 import { runIntegrationConnect, runIntegrationConnectCommand } from "./integration-connect.js";
@@ -20,6 +21,7 @@ function dependencies(overrides: Record<string, unknown> = {}) {
     createPrompter: () => fake.prompter,
     ensureVercelProject: vi.fn(async () => PROJECT),
     readProjectLink: vi.fn(async () => PROJECT),
+    requireAuth: vi.fn(async () => {}),
     setupConnectionConnector: vi.fn(async () => ({
       kind: "existing" as const,
       connectorUid: "linear/real",
@@ -156,6 +158,41 @@ describe("runIntegrationConnect", () => {
     expect(process.exitCode).toBe(2);
   });
 
+  it("reports a logged-out CLI on a linked project as a vercel login prerequisite", async () => {
+    const output = {
+      errors: [] as string[],
+      log: vi.fn(),
+      error: vi.fn((message) => output.errors.push(message)),
+    };
+    const deps = dependencies({
+      requireAuth: vi.fn(async () => {
+        throw new HumanActionRequiredError({
+          kind: "vercel-login",
+          command: "vercel login",
+          reason: "The Vercel CLI is not logged in.",
+        });
+      }),
+    });
+
+    await runIntegrationConnectCommand(
+      output,
+      "/project",
+      "notion",
+      "mcp.notion.com",
+      undefined,
+      { nonInteractive: true },
+      deps,
+    );
+
+    expect(JSON.parse(output.errors[0]!)).toMatchObject({
+      type: "blocked",
+      status: "prerequisite_required",
+      prerequisite: { kind: "command", code: "vercel-login", command: "vercel login" },
+    });
+    expect(process.exitCode).toBe(2);
+    expect(deps.setupConnectionConnector).not.toHaveBeenCalled();
+  });
+
   it("does not create an interactive prompter for a non-interactive command", async () => {
     const createPrompter = vi.fn(() => createFakePrompter().prompter);
     const deps = dependencies({ createPrompter });
@@ -194,5 +231,67 @@ describe("runIntegrationConnect", () => {
     expect(deps.cleanupCreatedConnectionConnector).toHaveBeenCalledWith(
       expect.objectContaining({ connectorId: "scl_new", orgId: "team_1" }),
     );
+  });
+
+  it("emits blocked exit 2 on HeadlessPromptError and failed NDJSON exit 1 on unexpected errors", async () => {
+    const { HeadlessPromptError } = await import("#setup/headless.js");
+    const blockedOutput = {
+      errors: [] as string[],
+      log: vi.fn(),
+      error: vi.fn((message: string) => blockedOutput.errors.push(message)),
+    };
+    const blockedDeps = dependencies({
+      setupConnectionConnector: vi.fn(async () => {
+        throw new HeadlessPromptError("Pick a connector");
+      }),
+    });
+
+    await runIntegrationConnectCommand(
+      blockedOutput,
+      "/project",
+      "linear",
+      "mcp.linear.app",
+      undefined,
+      { nonInteractive: true },
+      blockedDeps,
+    );
+
+    expect(JSON.parse(blockedOutput.errors[0]!)).toMatchObject({
+      version: 1,
+      type: "blocked",
+      status: "prerequisite_required",
+      prerequisite: { code: "interactive-prompt" },
+    });
+    expect(process.exitCode).toBe(2);
+
+    process.exitCode = undefined;
+    const failedOutput = {
+      errors: [] as string[],
+      log: vi.fn(),
+      error: vi.fn((message: string) => failedOutput.errors.push(message)),
+    };
+    const failedDeps = dependencies({
+      setupConnectionConnector: vi.fn(async () => {
+        throw new Error("Connect CLI failed");
+      }),
+    });
+
+    await runIntegrationConnectCommand(
+      failedOutput,
+      "/project",
+      "linear",
+      "mcp.linear.app",
+      undefined,
+      { nonInteractive: true },
+      failedDeps,
+    );
+
+    expect(JSON.parse(failedOutput.errors[0]!)).toEqual({
+      version: 1,
+      type: "failed",
+      item: "linear",
+      message: "Connect CLI failed",
+    });
+    expect(process.exitCode).toBe(1);
   });
 });

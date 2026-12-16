@@ -1,0 +1,18 @@
+[
+  "IMESSAGE_TAPBACKS",
+  "IMessageTapback",
+  "IMessageTapbackContext",
+  "IMessageTapbackResult",
+  "IMessageTapbackToolInput",
+  "IMessageTapbackType",
+  "LinqAdapter",
+  "LinqChannel",
+  "LinqChannelConfig",
+  "LinqChannelCredentials",
+  "LinqCredentialValue",
+  "LinqInboundMessageContext",
+  "LinqInboundResult",
+  "LinqWebhookVerifier",
+  "defaultLinqAuth",
+  "linqChannel"
+]

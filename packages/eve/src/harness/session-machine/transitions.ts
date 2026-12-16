@@ -1,0 +1,827 @@
+import type { ModelMessage } from "ai";
+
+import type { AuthorizationChallenge } from "#harness/authorization.js";
+import { callSettledFrom } from "#harness/call-facts.js";
+import {
+  contextStarted,
+  controlAdmitted,
+  deliveryApplied,
+  delegatedUsageFact,
+  errorInfoOf,
+  fact,
+  runSettledFacts,
+  sessionEndedFacts,
+  turnSettled,
+} from "#harness/facts.js";
+import { closeUnder } from "#harness/session-machine/cascade.js";
+import {
+  interruptedAttemptNote,
+  interruptedCallResult,
+  type InterruptedCall,
+} from "#harness/interrupted-attempt.js";
+import { isOpen } from "#protocol/session-projection/tree.js";
+import { activeTurn, interactionOwner } from "#protocol/session-projection/selectors.js";
+import type {
+  RuntimeIdentity,
+  TraceContext,
+  SessionPredecessor,
+} from "#protocol/session-events/families/session.js";
+import {
+  interactionOpened,
+  interactionSettled,
+  responseSettled,
+  responseSubmitted,
+  signInInteractionId,
+} from "#harness/interaction-facts.js";
+import type { ImportedMessage } from "#protocol/session-events/families/delivery.js";
+import type { ControlDelivery } from "#harness/types.js";
+import {
+  inWorkPhase,
+  isWorkApproved,
+  reduceWorkPhase,
+  shouldStopBatchOnCancel,
+  shouldStopBatchOnFailure,
+} from "#kernel/work-phase.js";
+import type { SessionEvent } from "#protocol/session-event.js";
+import type { Cause, Usage, UserPart } from "#protocol/session-events/envelope.js";
+import type { TokenUsage } from "#shared/token-usage.js";
+import {
+  activeTurnIdOf,
+  nextChangeId,
+  openRunOf,
+  type SessionProjection,
+} from "#protocol/session-projection.js";
+import type { InteractionOpenedData } from "#protocol/session-events/families/interaction.js";
+import type {
+  SessionView as PublicView,
+  ResponseRow,
+} from "#protocol/session-projection/tables.js";
+import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
+import type { Commit } from "#harness/types.js";
+import { commitOf, transition, type Transition } from "./commit.js";
+import type { HistoryChange } from "./history.js";
+import { SIGN_IN_DECLINED, signInAttemptKey } from "#harness/hitl/sign-ins.js";
+import { omitClientContext } from "#shared/client-context.js";
+import type { StoppedCall } from "#harness/inline-tool-authorization.js";
+import type { SkillLoadProvenance } from "#shared/step-catalog.js";
+import type { ToolContinuation } from "#kernel/continuation.js";
+import type { ApprovedCall, Batch, StepCoordinates, TurnState, Work } from "./state.js";
+import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
+
+export interface StoppedBatchCall {
+  readonly approved?: boolean;
+  readonly call?: InterruptedCall;
+  readonly message?: string;
+}
+
+export interface ContinuationTransitionHooks {
+  readonly kind: string;
+  resumeBatch?(
+    continuation: ToolContinuation,
+    batch: Batch,
+    stoppedCallOf?: (callId: string) => StoppedBatchCall,
+  ): ToolContinuation;
+  recoverInterrupted?(
+    continuation: ToolContinuation,
+    calls: ReadonlyMap<string, InterruptedCall>,
+  ): ToolContinuation;
+}
+import { activeTurnId, turnPosition, type SessionView } from "./view.js";
+import {
+  addBatch,
+  batchApprovalAsks,
+  createBatch,
+  isBatchComplete,
+  renderBatchTranscript,
+  setWorkPhase,
+  updateBatchWork,
+  workSignIns,
+  type ToolResultPart,
+} from "./suspended-steps.js";
+
+export const unchanged = (view: SessionView, events: readonly SessionEvent[]) =>
+  transition({ events, turn: view.turn });
+
+export interface ConsumedDelivery {
+  readonly deliveryId: string;
+  readonly parts: readonly UserPart[];
+  readonly history?: readonly ImportedMessage[];
+}
+
+function followedTurn(projection: SessionProjection): string | null {
+  const selection = projection.view.selection;
+  if (selection === null) return null;
+  return selection?.turnId ?? projection.view.session.latestTurnId ?? null;
+}
+
+function waitingDeliveries(
+  projection: SessionProjection,
+  deliveries: readonly ConsumedDelivery[],
+): readonly ConsumedDelivery[] {
+  return deliveries.filter(
+    ({ deliveryId }) => projection.view?.deliveries[deliveryId]?.status === "admitted",
+  );
+}
+
+export function consumed(delivery: ConsumedDelivery, turnId: string): SessionEvent {
+  return fact("delivery.consumed", {
+    deliveryId: delivery.deliveryId,
+    history: (delivery.history?.length ?? 0) > 0 ? delivery.history : undefined,
+    parts: delivery.parts,
+    turnId,
+  });
+}
+
+export function receive(
+  view: SessionView,
+  input: {
+    readonly deliveries?: readonly ConsumedDelivery[];
+    readonly cause?: Cause;
+    readonly parent?: { readonly sessionId: string; readonly callId: string };
+    readonly predecessor?: SessionPredecessor;
+    readonly runtime?: RuntimeIdentity;
+    readonly trace?: TraceContext;
+  },
+): Transition {
+  const { projection } = view;
+  const position = turnPosition(projection);
+  const turnId = activeTurnId(position);
+  const deliveries = waitingDeliveries(projection, input.deliveries ?? []);
+  const first = deliveries[0];
+  const cause: Cause =
+    first === undefined ? (input.cause ?? { policy: "system" }) : { deliveryId: first.deliveryId };
+  const { parent, predecessor, runtime, trace } = input;
+  const events: SessionEvent[] = [];
+  if (!position.sessionStarted) {
+    events.push(fact("session.started", { parent, predecessor, runtime, trace }));
+  }
+  if (position.turnId === "") {
+    events.push(fact("turn.started", { cause, follows: followedTurn(projection), trace, turnId }));
+  }
+  events.push(...deliveries.map((delivery) => consumed(delivery, turnId)));
+  return unchanged(view, events);
+}
+
+export function join(
+  view: SessionView,
+  input: { readonly deliveries: readonly ConsumedDelivery[] },
+): Transition {
+  const { projection } = view;
+  const open = waitingDeliveries(projection, input.deliveries);
+  const turnId = activeTurnIdOf(projection);
+  return unchanged(
+    view,
+    turnId === undefined
+      ? open.map(({ deliveryId }) => deliveryApplied(deliveryId))
+      : open.map((delivery) => consumed(delivery, turnId)),
+  );
+}
+
+export function clearQueuedClientContext(view: SessionView): Transition {
+  return transition({ events: [], turn: withoutQueuedClientContext(view.turn) });
+}
+
+function withoutQueuedClientContext(turn: TurnState): TurnState {
+  if (turn.queued === undefined) return turn;
+  const rest = omitClientContext(turn.queued);
+  if (rest === turn.queued) return turn;
+  const { queued: _queued, ...withoutQueued } = turn;
+  return rest.message !== undefined ||
+    rest.outputSchema !== undefined ||
+    (rest.answers?.length ?? 0) > 0 ||
+    (rest.context?.length ?? 0) > 0 ||
+    (rest.history?.length ?? 0) > 0 ||
+    (rest.deliveries?.length ?? 0) > 0 ||
+    (rest.runtimeActionResults?.length ?? 0) > 0
+    ? { ...withoutQueued, queued: rest }
+    : withoutQueued;
+}
+
+export function complete(view: SessionView): Transition {
+  const { next: _next, ...turn } = withoutQueuedClientContext(view.turn);
+  return transition({
+    events: turnSettled(view.projection, { outcome: "completed" }),
+    turn,
+  });
+}
+
+export function setNextState(
+  view: SessionView,
+  next: NonNullable<SessionView["turn"]["next"]>,
+): Transition {
+  return transition({ events: [], turn: { ...view.turn, next } });
+}
+
+export function fail(
+  view: SessionView,
+  failure: {
+    readonly code: string;
+    readonly details?: JsonObject;
+    readonly message: string;
+    readonly terminal?: true;
+    readonly usage?: Usage;
+  },
+): Transition {
+  const stopped = view.turn.batches.filter(shouldStopBatchOnFailure);
+  const error = errorInfoOf(failure);
+  const turnId = activeTurnIdOf(view.projection);
+  const runId = turnId === undefined ? undefined : openRunOf(view.projection, turnId);
+  const events = [
+    ...(runId === undefined
+      ? []
+      : runSettledFacts({ runId, outcome: "failed", error, usage: failure.usage })),
+    ...(failure.terminal === undefined
+      ? turnSettled(view.projection, { error, outcome: "failed" })
+      : sessionEndedFacts(view.projection, {
+          cause: turnId === undefined ? undefined : { turnId },
+          error,
+          outcome: "failed",
+        })),
+  ];
+  const { next: _next, ...turn } = withoutQueuedClientContext(view.turn);
+  return transition({
+    ...commitBatches(turn, stopped, () => CANCELLED_CALL_RESULT),
+    events,
+  });
+}
+
+export interface CallReceipt {
+  readonly part: ToolResultPart;
+  readonly result?: RuntimeActionResult;
+  readonly usage?: TokenUsage;
+}
+
+function receiptOf(part: ToolResultPart): RuntimeActionResult {
+  const { output } = part;
+  return {
+    callId: part.toolCallId,
+    ...((output.type.startsWith("error") || output.type === "execution-denied") && {
+      isError: true,
+    }),
+    kind: "tool-result",
+    output: "value" in output ? (output.value as JsonValue) : (output.reason ?? null),
+    toolName: part.toolName,
+  };
+}
+
+export function settle(
+  view: SessionView,
+  input: { readonly results: readonly CallReceipt[] },
+  continuations?: readonly ContinuationTransitionHooks[],
+) {
+  const events: SessionEvent[] = [];
+  const batches = [...view.turn.batches];
+  for (const { part, result = receiptOf(part), usage } of input.results) {
+    const index = batches.findIndex((batch) => Object.hasOwn(batch.work, part.toolCallId));
+    const batch = batches[index];
+    if (batch === undefined) continue;
+    const skillLoad =
+      "skillLoad" in part
+        ? (part as { readonly skillLoad?: SkillLoadProvenance }).skillLoad
+        : undefined;
+    batches[index] = setWorkPhase(batch, part.toolCallId, (work) =>
+      reduceWorkPhase(work.phase, { result: part.output, skillLoad, type: "settle" }),
+    );
+    const recorded = view.projection.view.calls[result.callId];
+    if (recorded !== undefined && recorded.taskId === undefined && recorded.status !== "settled") {
+      events.push(callSettledFrom(result));
+      if (usage !== undefined) events.push(delegatedUsageFact(result.callId, usage));
+    }
+  }
+  const complete = batches.filter(isBatchComplete);
+  return transition({
+    ...commitBatches({ ...view.turn, batches }, complete, undefined, undefined, continuations),
+    events,
+  });
+}
+
+export function interruptStartedCalls(
+  view: SessionView,
+  continuations?: readonly ContinuationTransitionHooks[],
+): Transition | undefined {
+  const tables = view.projection.view;
+  const work = new Map(view.turn.batches.flatMap((batch) => Object.entries(batch.work)));
+  const calls = Object.values(tables.calls).filter(
+    (row) =>
+      row.status === "running" &&
+      row.taskId === undefined &&
+      !("callId" in row.owner) &&
+      !(
+        row.clearedBy !== undefined &&
+        "policy" in row.clearedBy &&
+        row.clearedBy.policy === "provider"
+      ) &&
+      !inWorkPhase(work.get(row.callId), "awaiting_sign_in", "running_driver", "running_task"),
+  );
+  if (calls.length === 0) return undefined;
+  const attemptOf = (row: (typeof calls)[number]): InterruptedCall => ({
+    input: row.input,
+    name: row.capability.name,
+    started: true,
+  });
+  const results = calls.flatMap((row) =>
+    work.has(row.callId)
+      ? [
+          {
+            part: {
+              output: { type: "error-text" as const, value: interruptedCallResult(attemptOf(row)) },
+              toolCallId: row.callId,
+              toolName: row.capability.name,
+              type: "tool-result" as const,
+            },
+          },
+        ]
+      : [],
+  );
+  const settled =
+    results.length === 0 ? unchanged(view, []) : settle(view, { results }, continuations);
+  const note = interruptedAttemptNote(
+    new Map(calls.flatMap((row) => (work.has(row.callId) ? [] : [[row.callId, attemptOf(row)]]))),
+  );
+  const appended = [
+    ...(settled.history !== undefined && "append" in settled.history ? settled.history.append : []),
+    ...(note === undefined ? [] : [note]),
+  ];
+  const runs = new Set(
+    calls.flatMap(({ owner }) =>
+      "runId" in owner && tables.runs[owner.runId]?.status !== "settled" ? [owner.runId] : [],
+    ),
+  );
+  return transition({
+    ...settled,
+    events: [
+      ...calls.map(({ callId }) =>
+        fact("call.settled", { callId, outcome: "interrupted", reason: "step-interrupted" }),
+      ),
+      ...[...runs].flatMap((runId) => runSettledFacts({ outcome: "interrupted", runId })),
+    ],
+    ...(appended.length > 0 && { history: { append: appended } }),
+  });
+}
+
+export function discardAttempt(
+  view: SessionView,
+  input: {
+    readonly runId: string;
+    readonly ending: "retried" | "steered";
+    readonly usage?: Usage;
+  },
+): Transition {
+  const tables = view.projection.view;
+  const ref = { family: "run" as const, id: input.runId };
+  const work = input.ending === "steered" ? closeUnder(tables, ref, "steered") : [];
+  if (!isOpen(tables, ref)) return unchanged(view, work);
+  const run =
+    input.ending === "retried"
+      ? { outcome: "abandoned" as const, runId: input.runId, usage: input.usage }
+      : {
+          finishReason: "other",
+          outcome: "completed" as const,
+          runId: input.runId,
+          usage: input.usage,
+        };
+  return unchanged(view, [...work, ...runSettledFacts(run)]);
+}
+
+export function saveContinuations(
+  view: SessionView,
+  continuations: readonly ToolContinuation[],
+): Transition {
+  const byCallId = new Map(continuations.map(({ callId, ...driver }) => [callId, driver]));
+  const batches = view.turn.batches.map((batch) => {
+    let next = batch;
+    for (const [callId, driver] of byCallId) {
+      if (!Object.hasOwn(next.work, callId)) continue;
+      next = setWorkPhase(next, callId, (work) =>
+        reduceWorkPhase(work.phase, { driver, type: "start_driver" }),
+      );
+    }
+    return next;
+  });
+  return transition({
+    events: [],
+    turn: { ...view.turn, batches },
+  });
+}
+
+export function endContinuation(view: SessionView, callId: string): Transition {
+  const batches = view.turn.batches
+    .filter((batch) => batch.owner !== callId)
+    .map((batch) =>
+      Object.hasOwn(batch.work, callId)
+        ? setWorkPhase(batch, callId, (work) => reduceWorkPhase(work.phase, { type: "end_driver" }))
+        : batch,
+    );
+  return transition({
+    events: [],
+    turn: { ...view.turn, batches },
+  });
+}
+
+export function suspendStep(
+  view: SessionView,
+  step: {
+    readonly endsTurn?: true;
+    readonly event: StepCoordinates;
+    readonly excludedTools?: readonly string[];
+    readonly messages: readonly ModelMessage[];
+    readonly program?: { readonly callId: string };
+    readonly tasks: readonly RuntimeWorkflowTaskRequest[];
+  },
+): Transition {
+  return transition({
+    events: [],
+    turn: addBatch(
+      view.turn,
+      createBatch({
+        endsTurn: step.endsTurn,
+        event: step.event,
+        excludedTools: step.excludedTools,
+        messages: step.messages,
+        owner: step.program?.callId,
+        tasks: step.tasks,
+      }),
+    ),
+  });
+}
+
+export function runnableCalls(view: SessionView, batch: Batch): readonly ApprovedCall[] {
+  const waiting = new Set(view.signIns.map(signInAttemptKey));
+  const calls: ApprovedCall[] = [];
+  for (const [callId, work] of Object.entries(batch.work)) {
+    if (!isWorkApproved(work)) continue;
+    const signIns = workSignIns(work);
+    if (signIns.some((challenge) => waiting.has(signInAttemptKey(challenge)))) continue;
+    const { interactionId, responder } = work.phase;
+    calls.push({
+      call: {
+        callId,
+        input: work.call.input,
+        toolName: work.call.toolName,
+        ...(work.call.version !== undefined && { version: work.call.version }),
+      },
+      ...(interactionId !== undefined && { interactionId }),
+      ...(responder !== undefined && { responder }),
+      ...(signIns.length > 0 && { signIns }),
+    });
+  }
+  return calls;
+}
+
+export function finishRun(
+  view: SessionView,
+  run: {
+    readonly reason?: string;
+    readonly taskId?: string;
+    readonly requestIds?: Iterable<string>;
+  },
+): Transition {
+  const ids = new Set(run.requestIds);
+  const tables = view.projection.view;
+  const withdrawn = Object.values(tables.interactions).filter(
+    (row) =>
+      row.status === "open" &&
+      (ids.has(row.interactionId) ||
+        (run.taskId !== undefined && interactionOwner(tables, row).taskId === run.taskId)),
+  );
+  return unchanged(
+    view,
+    withdrawn.map((row) => withdrawInteraction(row.interactionId, run.reason ?? "asker-ended")),
+  );
+}
+
+export function withdrawInteraction(
+  interactionId: string,
+  reason: string,
+  outcome: "withdrawn" | "interrupted" = "withdrawn",
+): SessionEvent {
+  return interactionSettled(interactionId, outcome, { reason });
+}
+
+export function askInteractions(view: SessionView, asks: readonly InteractionOpenedData[]) {
+  return unchanged(view, asks.map(interactionOpened));
+}
+
+export function acceptAnswers(view: SessionView, answers: readonly ResponseRow[]) {
+  return unchanged(
+    view,
+    answers.flatMap(({ interactionId, responseId, value }) => [
+      responseSettled(responseId, "applied"),
+      interactionSettled(interactionId, "accepted", { cause: { responseId }, response: value }),
+    ]),
+  );
+}
+
+export function refuseAnswers(view: SessionView, answers: readonly ResponseRow[], reason: string) {
+  const deliveryIds = new Set(answers.map((answer) => answer.deliveryId));
+  return unchanged(view, [
+    ...answers.map(({ responseId }) => responseSettled(responseId, "refused", reason)),
+    ...[...deliveryIds].map((deliveryId) =>
+      fact("delivery.settled", { deliveryId, outcome: "refused", reason }),
+    ),
+  ]);
+}
+
+export function withdrawInteractions(
+  view: SessionView,
+  interactionIds: readonly string[],
+  reason: string,
+) {
+  return unchanged(
+    view,
+    interactionIds.map((id) => withdrawInteraction(id, reason)),
+  );
+}
+
+export function callSignIns(turn: TurnState): readonly AuthorizationChallenge[] {
+  return turn.batches.flatMap((batch) => Object.values(batch.work).flatMap(workSignIns));
+}
+
+export function awaitSignIns(
+  batch: Batch,
+  input: {
+    readonly stopped: readonly StoppedCall[];
+    readonly challenges: readonly AuthorizationChallenge[];
+    readonly requester?: Batch["requester"];
+  },
+): Batch {
+  const stopped = input.stopped.filter(({ call }) => Object.hasOwn(batch.work, call.callId));
+  if (stopped.length === 0) return batch;
+  let next =
+    batch.requester === undefined && input.requester !== undefined
+      ? { ...batch, requester: input.requester }
+      : batch;
+  for (const { approval, call, connections } of stopped) {
+    next = updateBatchWork(next, call.callId, (earlier): Work => ({
+      call: {
+        input: call.input,
+        toolName: call.toolName,
+        ...(call.version !== undefined && { version: call.version }),
+      },
+      phase: reduceWorkPhase(earlier.phase, {
+        clearing: approval,
+        signIns: input.challenges.filter((challenge) => connections.includes(challenge.name)),
+        type: "require_sign_in",
+      }),
+    }));
+  }
+  return next;
+}
+
+function signInCallbackFacts(
+  tables: PublicView,
+  challenge: AuthorizationChallenge,
+  settled: {
+    readonly outcome: "accepted" | "declined" | "failed";
+    readonly reason?: string;
+    readonly retryable?: boolean;
+  },
+): SessionEvent[] {
+  const interactionId = signInInteractionId(challenge);
+  const row = tables.interactions[interactionId];
+  if (row?.status !== "open") return [];
+  const deliveryId = `callback_${interactionId}`;
+  const responseId = `response_${deliveryId}`;
+  const ended = interactionSettled(interactionId, settled.outcome, {
+    cause: { responseId },
+    ...(settled.reason !== undefined && { reason: settled.reason }),
+  });
+  return [
+    { data: { deliveryId, source: { callback: "authorization" } }, type: "delivery.admitted" },
+    responseSubmitted({ deliveryId, interactionId, responseId }),
+    responseSettled(responseId, "applied"),
+    settled.retryable === false
+      ? { ...ended, data: { ...ended.data, response: { retryable: false } } }
+      : ended,
+    deliveryApplied(deliveryId),
+  ];
+}
+
+export function callSignInsSettledCommit(
+  view: Pick<SessionView, "projection">,
+  call: ApprovedCall,
+  failure?: { readonly reason?: string; readonly retryable?: boolean },
+): Commit | undefined {
+  const tables = view.projection.view;
+  const settled =
+    failure === undefined
+      ? { outcome: "accepted" as const }
+      : {
+          ...failure,
+          outcome:
+            failure.reason === SIGN_IN_DECLINED ? ("declined" as const) : ("failed" as const),
+        };
+  const events = (call.signIns ?? []).flatMap((challenge) =>
+    signInCallbackFacts(tables, challenge, settled),
+  );
+  return events.length === 0 ? undefined : commitOf(events);
+}
+
+export function completeSignIn(
+  view: SessionView,
+  input: {
+    readonly completions: readonly AuthorizationChallenge[];
+    readonly declined: ReadonlySet<string>;
+  },
+): Transition {
+  const tables = view.projection.view;
+  const reportedByCalls = new Set(callSignIns(view.turn).map(signInAttemptKey));
+  return unchanged(
+    view,
+    input.completions.flatMap((challenge) => {
+      const declined = challenge.attemptId !== undefined && input.declined.has(challenge.attemptId);
+      if (!declined && reportedByCalls.has(signInAttemptKey(challenge))) return [];
+      return signInCallbackFacts(
+        tables,
+        challenge,
+        declined
+          ? { outcome: "declined", reason: SIGN_IN_DECLINED, retryable: false }
+          : { outcome: "accepted" },
+      );
+    }),
+  );
+}
+
+export function controlDeliveryFor(view: SessionView, given?: ControlDelivery): ControlDelivery {
+  return given ?? { deliveryId: `control_${String(view.projection.view.position)}` };
+}
+
+export function controlled(
+  delivery: ControlDelivery | undefined,
+  control: string,
+  build: (cause: Cause | undefined) => Transition,
+): Transition {
+  if (delivery === undefined) return build(undefined);
+  const transition = build({ deliveryId: delivery.deliveryId });
+  return {
+    ...transition,
+    events: [
+      controlAdmitted(delivery, control),
+      ...transition.events,
+      deliveryApplied(delivery.deliveryId),
+    ],
+  };
+}
+
+export const CANCELLED_CALL_RESULT = "The turn was cancelled before this call finished.";
+
+export function cancel(view: SessionView, input: { readonly cause?: Cause } = {}): Transition {
+  const { projection } = view;
+  const turnId = activeTurnIdOf(projection);
+  const stopped = view.turn.batches.filter((batch) =>
+    shouldStopBatchOnCancel({ turnId: batch.key.turnId, work: batch.work }, turnId),
+  );
+  const stoppedRequestIds = new Set(
+    stopped.flatMap((batch) => batchApprovalAsks(batch).map((ask) => ask.interactionId)),
+  );
+  const tables = projection.view;
+  const events: SessionEvent[] = Object.values(tables.interactions)
+    .filter(
+      (row) =>
+        row.status === "open" &&
+        (view.relayedRequestIds.has(row.interactionId) ||
+          stoppedRequestIds.has(row.interactionId) ||
+          row.request.kind === "budget"),
+    )
+    .map((row) => withdrawInteraction(row.interactionId, "Cancelled.", "interrupted"));
+  events.push(
+    ...turnSettled(
+      projection,
+      { cause: input.cause, outcome: "cancelled" },
+      activeTurn(tables)?.turnId ?? turnId,
+    ),
+    ...unreadSettled(view),
+  );
+  const { next: _next, queued: _queued, ...turn } = view.turn;
+  return transition({
+    ...commitBatches(turn, stopped, () => CANCELLED_CALL_RESULT),
+    events,
+    signIns: [],
+  });
+}
+
+function unreadSettled(view: SessionView): SessionEvent[] {
+  const tables = view.projection.view;
+  return (view.turn.queued?.deliveries ?? [])
+    .filter(({ deliveryId }) => tables.deliveries[deliveryId]?.status === "admitted")
+    .map(({ deliveryId }) => fact("delivery.settled", { deliveryId, outcome: "ignored" }));
+}
+
+export function orphanedChildBatches(
+  batches: readonly Batch[],
+  removedParents: readonly Batch[],
+): readonly Batch[] {
+  const removed = new Set(removedParents);
+  const droppedOwners = new Set(removedParents.flatMap((batch) => Object.keys(batch.work)));
+  const orphaned: Batch[] = [];
+  let grew = droppedOwners.size > 0;
+  while (grew) {
+    grew = false;
+    for (const batch of batches) {
+      if (removed.has(batch)) continue;
+      if (batch.owner !== undefined && droppedOwners.has(batch.owner)) {
+        removed.add(batch);
+        orphaned.push(batch);
+        for (const key of Object.keys(batch.work)) {
+          if (!droppedOwners.has(key)) {
+            droppedOwners.add(key);
+            grew = true;
+          }
+        }
+      }
+    }
+  }
+  return orphaned;
+}
+
+export function commitBatches(
+  turn: TurnState,
+  completed: readonly Batch[],
+  stoppedResultOf?: (callId: string) => string,
+  stoppedBatchCallOf?: (callId: string) => StoppedBatchCall,
+  continuations?: readonly ContinuationTransitionHooks[],
+): { readonly history: HistoryChange; readonly turn: TurnState } {
+  const responses = completed.filter((batch) => batch.owner === undefined);
+  const owned = completed.filter((batch) => batch.owner !== undefined);
+  const removed = new Set([...completed, ...orphanedChildBatches(turn.batches, responses)]);
+  const remaining: TurnState = {
+    ...turn,
+    batches: turn.batches.filter((batch) => !removed.has(batch)),
+  };
+  const resumed = resumeContinuationBatches(
+    remaining,
+    owned,
+    stoppedBatchCallOf ??
+      (stoppedResultOf === undefined
+        ? undefined
+        : (callId) => ({ message: stoppedResultOf(callId) })),
+    continuations,
+  );
+  return {
+    history: {
+      append: responses.flatMap((batch) => renderBatchTranscript(batch, stoppedResultOf)),
+    },
+    turn: resumed,
+  };
+}
+
+function resumeContinuationBatches(
+  turn: TurnState,
+  batches: readonly Batch[],
+  stoppedCallOf: ((callId: string) => StoppedBatchCall) | undefined,
+  hooks: readonly ContinuationTransitionHooks[] | undefined,
+): TurnState {
+  if (batches.length === 0 || hooks === undefined) return turn;
+  const byKind = new Map(hooks.map((hook) => [hook.kind, hook]));
+  let nextBatches: Batch[] | undefined;
+  for (const child of batches) {
+    const ownerId = child.owner;
+    if (ownerId === undefined) continue;
+    const current = nextBatches ?? turn.batches;
+    const index = current.findIndex((batch) => inWorkPhase(batch.work[ownerId], "running_driver"));
+    if (index < 0) continue;
+    const parent = current[index]!;
+    const owner = parent.work[ownerId];
+    if (!inWorkPhase(owner, "running_driver")) continue;
+    const { driver } = owner.phase;
+    const resumeBatch = byKind.get(driver.kind)?.resumeBatch;
+    if (resumeBatch === undefined) continue;
+    const entry: ToolContinuation = { callId: ownerId, ...driver };
+    const updated = resumeBatch(entry, child, stoppedCallOf);
+    if (updated !== entry) {
+      const { callId: _callId, ...nextDriver } = updated;
+      nextBatches ??= [...turn.batches];
+      nextBatches[index] = setWorkPhase(parent, ownerId, (work) =>
+        reduceWorkPhase(work.phase, { driver: nextDriver, type: "start_driver" }),
+      );
+    }
+  }
+  return nextBatches !== undefined ? { ...turn, batches: nextBatches } : turn;
+}
+
+export function clear(view: SessionView, input: { readonly cause?: Cause } = {}): Transition {
+  const { projection } = view;
+  const changeId = nextChangeId(projection);
+  return transition({
+    history: { rewrite: [] },
+    signIns: [],
+    events: [
+      ...clearedInteractions(view),
+      ...turnSettled(projection, { cause: input.cause, outcome: "cancelled" }),
+      ...unreadSettled(view),
+      contextStarted({ cause: input.cause, changeId, kind: "clear" }),
+      fact("context.settled", { changeId, kind: "clear", outcome: "completed", selects: null }),
+    ],
+    turn: { batches: [], remembered: view.turn.remembered } satisfies TurnState,
+  });
+}
+
+function clearedInteractions(view: SessionView): SessionEvent[] {
+  const tables = view.projection.view;
+  return Object.values(tables.interactions)
+    .filter((row) => row.status === "open" && !view.relayedRequestIds.has(row.interactionId))
+    .map((row) =>
+      withdrawInteraction(row.interactionId, "The context was cleared.", "interrupted"),
+    );
+}

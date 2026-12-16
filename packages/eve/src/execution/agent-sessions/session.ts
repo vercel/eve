@@ -1,30 +1,31 @@
-import { createHook, type Hook } from "#compiled/@workflow/core/index.js";
+import { normalizeAgentMessage } from "#execution/agent-sessions/message.js";
+import { principalOf } from "#execution/session/principal.js";
+import type { MessageContent } from "#shared/message-content.js";
+import type { RunHook } from "#execution/run-host.js";
 
 import type { RuntimeActionResultHookPayload } from "#channel/types.js";
 import {
   forwardAgentSessionRequest,
   type AgentSessionRequest,
 } from "#execution/agent-sessions/requests.js";
-import {
-  cancelAgentSessionTurnStep,
-  endAgentSessionsStep,
-  openAgentSessionStep,
-  sendAgentSessionMessageStep,
-  type AgentSessionMessage,
-  type OpenedAgentSession,
-} from "#execution/agent-sessions/steps.js";
+import type {
+  AgentSessionMessage,
+  AgentSessionReceipt,
+  OpenedAgentSession,
+} from "#execution/agent-sessions/start.js";
 import type { RunUsageTally } from "#execution/agent-sessions/usage.js";
-import { disposeHook } from "#execution/hook-ownership.js";
-import type { WorkflowToolRunContext } from "#execution/tools/workflow/ask.js";
+import type { WorkflowToolRunContext } from "#hosts/workflow/tools/ask.js";
 import type { RuntimeSubagentResult } from "#shared/action-types.js";
 import { toErrorMessage } from "#shared/errors.js";
+import { parseJsonValue } from "#shared/json.js";
 import { normalizeRequestedOutputSchema } from "#subagents/invocation.js";
-import { serializeOutputSchema } from "#tools/schema-emission.js";
+import { serializeOutputSchema } from "#shared/schema-emission.js";
 import type {
   AgentMessageResult,
   AgentResponse,
   AgentSendOptions,
   AgentSession,
+  AgentSessionOptions,
 } from "#tools/workflow-definition.js";
 
 type AgentTurnReply = AgentSessionRequest | RuntimeActionResultHookPayload;
@@ -33,95 +34,125 @@ type AgentTurnEnd =
   | { readonly kind: "ended"; readonly result: AgentMessageResult<unknown> }
   | { readonly kind: "failed"; readonly error: unknown };
 
-/**
- * Opens `ctx.agent` sessions for a workflow run. A handle's position in the
- * run names its session, so replay reaches the same one, and `close` ends
- * every session the run opened, cancelling any turn still running.
- */
 export function createAgentSessions(
   run: WorkflowToolRunContext,
   usage: RunUsageTally,
 ): {
   readonly close: () => Promise<void>;
-  readonly open: (name: string) => AgentSession;
+  readonly open: (name: string, options?: AgentSessionOptions) => AgentSession;
 } {
   const sessions: OpenedAgentSession[] = [];
+  const instances: RunAgentSession[] = [];
   let handles = 0;
   return {
-    open: (name) => {
+    open: (name, options = {}) => {
       if (typeof name !== "string" || name.trim() === "") {
         throw new TypeError("ctx.agent() requires a non-empty agent name.");
       }
-      const key = `${run.from.runId}:${String(handles)}`;
+      const key = `${run.from.runId}:${String(handles)}:${name}`;
       handles += 1;
-      return new RunAgentSession({ key, name, run, sessions, usage });
+      const instance = new RunAgentSession({ key, name, options, run, sessions, usage });
+      instances.push(instance);
+      return instance;
     },
     close: async () => {
+      await Promise.all(instances.map((instance) => instance.disposeHooks()));
       if (sessions.length === 0) return;
-      await endAgentSessionsStep({ sessions });
+      await run.host.agentSessions.end({ sessions });
     },
   };
 }
 
-/**
- * A sent message awaiting its reply. The reply, and the questions asked while
- * the agent works on the message, arrive on the message's own hook.
- */
 interface AwaitedReply {
   readonly ended: Promise<AgentTurnEnd>;
-  readonly hook: Hook<AgentTurnReply>;
+  readonly hook: RunHook<AgentTurnReply>;
+  readonly reusable: boolean;
+  readonly expectsData: boolean;
+  readonly principal: string;
   readonly settle: (end: AgentTurnEnd) => void;
+  turnCallId: string;
 }
 
 class RunAgentSession implements AgentSession {
   readonly #key: string;
   readonly #name: string;
+  readonly #options: AgentSessionOptions;
   readonly #run: WorkflowToolRunContext;
-  /** Every session the run opened, which it ends when it finishes. */
   readonly #sessions: OpenedAgentSession[];
-  /** What the run's sessions spent, which the run reports to its calling session. */
   readonly #usage: RunUsageTally;
   #opened: Promise<OpenedAgentSession> | undefined;
-  /** Oldest first. */
+  #opener: WorkflowToolRunContext["from"] | undefined;
   readonly #awaited: AwaitedReply[] = [];
+  #delivered: Promise<void> = Promise.resolve();
+  #remote = false;
+  #remoteReplyHooks: Promise<unknown> = Promise.resolve();
+  #localHook: RunHook<AgentTurnReply> | undefined;
+  #localIterator: AsyncIterator<AgentTurnReply> | undefined;
+  #replySeq = 0;
+  readonly #disposableHooks = new Set<RunHook<AgentTurnReply>>();
 
   constructor(input: {
     readonly key: string;
     readonly name: string;
+    readonly options: AgentSessionOptions;
     readonly run: WorkflowToolRunContext;
     readonly sessions: OpenedAgentSession[];
     readonly usage: RunUsageTally;
   }) {
     this.#key = input.key;
     this.#name = input.name;
+    this.#options = input.options;
     this.#run = input.run;
     this.#sessions = input.sessions;
     this.#usage = input.usage;
   }
 
   async send<TOutput = unknown>(
-    message: string,
+    message: MessageContent<string | URL>,
     options: AgentSendOptions<TOutput> = {},
   ): Promise<AgentResponse<TOutput>> {
-    if (typeof message !== "string" || message.trim() === "") {
-      throw new TypeError(`ctx.agent("${this.#name}").send() requires a non-empty message.`);
-    }
-    // The reply's shape and the child's output mode must agree on whether a
-    // schema was requested, and an empty one requests none.
+    message = normalizeAgentMessage(message);
     const outputSchema = normalizeRequestedOutputSchema(
       serializeOutputSchema(options.outputSchema),
     );
-    const reply = this.#awaitReply(outputSchema !== undefined);
+    const sender: AgentSessionSender = { context: this.#run.agentContext, from: this.#run.from };
+    const auth = this.#run.auth;
+    this.#remote ||= sender.context.remoteAgents?.includes(this.#name) ?? true;
+    const reuseLocal = !this.#remote && this.#awaited.length === 0;
+    const replyId = reuseLocal ? String(this.#replySeq++) : undefined;
+    const hook = this.#remote
+      ? await this.#openRemoteReplyHook()
+      : reuseLocal
+        ? (this.#localHook ??= this.#run.host.createHook<AgentTurnReply>())
+        : this.#run.host.createHook<AgentTurnReply>();
+    const reply = this.#awaitReply(hook, outputSchema !== undefined, replyId, {
+      callId: sender.from.callId,
+      principal: principalOf(auth.current),
+    });
+    const sending: AgentSessionMessage = {
+      auth,
+      callId: sender.from.callId,
+      message,
+      outputSchema,
+      ...(replyId !== undefined && { replyId }),
+      replyTo: hook.token,
+    };
+    const delivery = this.#delivered.then(() => this.#deliver(sending, sender, reply));
+    this.#delivered = delivery.catch(() => undefined);
     try {
-      await this.#deliver({
-        auth: this.#run.auth,
-        message,
-        outputSchema,
-        replyTo: reply.hook.token,
-      });
+      await delivery;
     } catch (error) {
-      this.#awaited.splice(this.#awaited.indexOf(reply), 1);
-      await releaseHook(reply.hook);
+      const index = this.#awaited.indexOf(reply);
+      if (index >= 0) this.#awaited.splice(index, 1);
+      if (reply.reusable) {
+        if (this.#localHook === reply.hook) {
+          this.#localHook = undefined;
+          this.#localIterator = undefined;
+        }
+        await releaseHook(reply.hook);
+      } else if (this.#disposableHooks.delete(reply.hook)) {
+        await releaseHook(reply.hook);
+      }
       throw error;
     }
     if (options.signal !== undefined) this.#cancelTurnOnAbort(reply, options.signal);
@@ -129,47 +160,141 @@ class RunAgentSession implements AgentSession {
     return response as AgentResponse<TOutput>;
   }
 
-  #awaitReply(expectsData: boolean): AwaitedReply {
-    const hook = createHook<AgentTurnReply>();
+  async disposeHooks(): Promise<void> {
+    const hooks: RunHook<AgentTurnReply>[] = [...this.#disposableHooks];
+    this.#disposableHooks.clear();
+    if (this.#localHook !== undefined) {
+      hooks.push(this.#localHook);
+      this.#localHook = undefined;
+      this.#localIterator = undefined;
+    }
+    await Promise.all(hooks.map(releaseHook));
+  }
+
+  #openRemoteReplyHook(): Promise<RunHook<AgentTurnReply>> {
+    const opening = this.#remoteReplyHooks.then(() =>
+      this.#run.host.createRemoteReplyHook<AgentTurnReply>(),
+    );
+    this.#remoteReplyHooks = opening.catch(() => undefined);
+    return opening;
+  }
+
+  #awaitReply(
+    hook: RunHook<AgentTurnReply>,
+    expectsData: boolean,
+    replyId: string | undefined,
+    owner: { readonly callId: string; readonly principal: string },
+  ): AwaitedReply {
     let settle: (end: AgentTurnEnd) => void = () => {};
     const ended = new Promise<AgentTurnEnd>((resolve) => {
       settle = resolve;
     });
-    const reply: AwaitedReply = { ended, hook, settle };
+    const reusable = replyId !== undefined;
+    const reply: AwaitedReply = {
+      ended,
+      expectsData,
+      hook,
+      principal: owner.principal,
+      reusable,
+      settle,
+      turnCallId: owner.callId,
+    };
     this.#awaited.push(reply);
-    void this.#readTurn(hook, expectsData).then((end) => this.#settleThrough(reply, end));
+    if (replyId !== undefined) {
+      this.#localIterator ??= hook[Symbol.asyncIterator]();
+      void this.#readLocalTurn(hook, this.#localIterator, expectsData, replyId).then((end) =>
+        this.#settleThrough(reply, end),
+      );
+    } else {
+      this.#disposableHooks.add(hook);
+      void this.#readTurn(hook, expectsData).then((end) => this.#settleThrough(reply, end));
+    }
     return reply;
   }
 
-  /**
-   * Forwards the turn's questions up to the session and returns its end. The
-   * turn's usage is tallied before its end settles any reply, so the reply the
-   * body sends with the turn's result carries it.
-   */
-  async #readTurn(hook: Hook<AgentTurnReply>, expectsData: boolean): Promise<AgentTurnEnd> {
+  #resetLocalHook(hook: RunHook<AgentTurnReply>): void {
+    if (this.#localHook === hook) {
+      this.#localHook = undefined;
+      this.#localIterator = undefined;
+    }
+    void releaseHook(hook);
+  }
+
+  async #readLocalTurn(
+    hook: RunHook<AgentTurnReply>,
+    iterator: AsyncIterator<AgentTurnReply>,
+    expectsData: boolean,
+    expectedReplyId: string,
+  ): Promise<AgentTurnEnd> {
+    try {
+      for (;;) {
+        const next = await iterator.next();
+        if (next.done) {
+          this.#resetLocalHook(hook);
+          return {
+            error: new Error(`Agent "${this.#name}" stopped reporting before its turn ended.`),
+            kind: "failed",
+          };
+        }
+        const reply = next.value;
+        if (reply.kind !== "runtime-action-result") {
+          await this.#forwardRequest(hook.token, reply);
+          continue;
+        }
+        const result = reply.results.find(
+          (candidate): candidate is RuntimeSubagentResult => candidate.kind === "subagent-result",
+        );
+        if (result !== undefined) {
+          if (result.origin === "child" && result.replyId !== expectedReplyId) {
+            continue;
+          }
+          if (result.origin === "child") this.#usage.record(result.outcome.usageDelta);
+          return { kind: "ended", result: toAgentMessageResult(result, expectsData) };
+        }
+      }
+    } catch (error) {
+      this.#resetLocalHook(hook);
+      return { error, kind: "failed" };
+    }
+  }
+
+  async #forwardRequest(replyTo: string, request: AgentSessionRequest): Promise<void> {
+    await forwardAgentSessionRequest({
+      from: this.#run.from,
+      owner: this.#run.owner,
+      replyTo,
+      request,
+      sessionKey: this.#key,
+      remote:
+        this.#opened === undefined
+          ? undefined
+          : await this.#opened.then(({ address }) =>
+              address.kind === "remote"
+                ? {
+                    forwardPrincipal: address.forwardPrincipal,
+                    name: address.name,
+                    resolverId: address.resolverId,
+                    url: address.url,
+                    sessionId: address.sessionId,
+                    ...(address.earlierProtocol !== undefined && {
+                      earlierProtocol: address.earlierProtocol,
+                    }),
+                    ...(address.dynamicBinding !== undefined && {
+                      dynamicBinding: parseJsonValue(
+                        JSON.parse(JSON.stringify(address.dynamicBinding)),
+                      ),
+                    }),
+                  }
+                : undefined,
+            ),
+    });
+  }
+
+  async #readTurn(hook: RunHook<AgentTurnReply>, expectsData: boolean): Promise<AgentTurnEnd> {
     try {
       for await (const reply of hook) {
         if (reply.kind !== "runtime-action-result") {
-          await forwardAgentSessionRequest({
-            from: this.#run.from,
-            owner: this.#run.owner,
-            replyTo: hook.token,
-            request: reply,
-            remote:
-              this.#opened === undefined
-                ? undefined
-                : await this.#opened.then(({ address }) =>
-                    address.kind === "remote"
-                      ? {
-                          forwardPrincipal: address.forwardPrincipal,
-                          name: address.name,
-                          resolverId: address.resolverId,
-                          url: address.url,
-                          sessionId: address.sessionId,
-                        }
-                      : undefined,
-                  ),
-          });
+          await this.#forwardRequest(hook.token, reply);
           continue;
         }
         const result = reply.results.find(
@@ -189,60 +314,102 @@ class RunAgentSession implements AgentSession {
     }
   }
 
-  /**
-   * A turn reports to the latest message it read, and the messages sent before
-   * it that still await a reply joined the same turn, so its end settles them
-   * all. A message the agent reads only after its turn ended starts the next
-   * turn and gets that turn's reply.
-   */
-  async #settleThrough(reply: AwaitedReply, end: AgentTurnEnd): Promise<void> {
+  #settleThrough(reply: AwaitedReply, end: AgentTurnEnd): void {
     const index = this.#awaited.indexOf(reply);
     if (index < 0) return;
     for (const settled of this.#awaited.splice(0, index + 1)) {
       settled.settle(end);
-      await releaseHook(settled.hook);
+      if (settled.reusable) {
+        if (settled !== reply) this.#resetLocalHook(settled.hook);
+      } else if (this.#disposableHooks.delete(settled.hook)) {
+        void releaseHook(settled.hook);
+      }
     }
   }
 
-  async #deliver(message: AgentSessionMessage): Promise<void> {
+  async #deliver(
+    message: AgentSessionMessage,
+    sender: AgentSessionSender,
+    reply: AwaitedReply,
+  ): Promise<void> {
+    const { from } = sender;
+    const index = this.#awaited.indexOf(reply);
+    const prior = index > 0 ? this.#awaited[index - 1] : undefined;
+    reply.turnCallId =
+      prior !== undefined && prior.principal === reply.principal ? prior.turnCallId : from.callId;
+    let receipt: AgentSessionReceipt;
     if (this.#opened === undefined) {
-      this.#opened = this.#open(message);
-      await this.#opened;
-      return;
+      const opening = this.#open(message, sender);
+      this.#opened = opening.then(({ opened }) => opened);
+      this.#opened.catch(() => undefined);
+      ({ receipt } = await opening);
+    } else {
+      const opened = await this.#opened;
+      receipt = await this.#run.host.agentSessions.send({
+        ...message,
+        ...opened,
+        context: { ...opened.context, schedule: sender.context.schedule },
+        callId: reply.turnCallId,
+      });
+      if (receipt.sessionId !== opened.address.sessionId) {
+        const redirected = {
+          ...opened,
+          address: { ...opened.address, sessionId: receipt.sessionId },
+        };
+        this.#sessions.push(redirected);
+        this.#opened = Promise.resolve(redirected);
+        await this.#run.owner.send({
+          context: opened.context,
+          from: this.#opener!,
+          kind: "agent-started",
+          session: redirected.address,
+        });
+      }
     }
-    const opened = await this.#opened;
-    await sendAgentSessionMessageStep({ ...message, ...opened });
+    if (receipt.deliveryId === undefined) return;
+    await this.#run.owner.send({
+      deliveryId: receipt.deliveryId,
+      from,
+      kind: "agent-sent",
+      sessionId: receipt.sessionId,
+    });
   }
 
-  /**
-   * Opens the session as a child of the call the run serves now. Its lineage
-   * and trace come from that call, and its later messages keep them even when
-   * the run serves another call by then; each message carries its own auth.
-   */
-  async #open(message: AgentSessionMessage): Promise<OpenedAgentSession> {
-    const { agentContext: context, from } = this.#run;
+  async #open(
+    message: AgentSessionMessage,
+    { context, from }: AgentSessionSender,
+  ): Promise<{ readonly opened: OpenedAgentSession; readonly receipt: AgentSessionReceipt }> {
+    this.#opener = from;
+    let opened: OpenedAgentSession | undefined;
     try {
-      const address = await openAgentSessionStep({
+      const { address, deliveryId } = await this.#run.host.agentSessions.open({
         ...message,
         context,
         key: this.#key,
+        model: this.#options.model,
         name: this.#name,
+        ...(this.#options.reasoning !== undefined && { reasoning: this.#options.reasoning }),
+        toolName: from.toolName,
       });
-      const opened = { address, context, key: this.#key };
+      opened = { address, context, key: this.#key };
       this.#sessions.push(opened);
-      await this.#run.owner.send({ from, kind: "agent-started", session: address });
-      return opened;
+      await this.#run.owner.send({ context, from, kind: "agent-started", session: address });
+      return { opened, receipt: { deliveryId, sessionId: address.sessionId } };
     } catch (error) {
       this.#opened = undefined;
+      this.#opener = undefined;
+      if (opened !== undefined)
+        await this.#run.host.agentSessions.stopLate(opened).catch(() => undefined);
       throw error;
     }
   }
 
-  /** Aborting cancels only the turn the message went to, never a later one. */
   #cancelTurnOnAbort(reply: AwaitedReply, signal: AbortSignal): void {
     const cancel = (): void => {
       if (!this.#awaited.includes(reply) || this.#opened === undefined) return;
-      void this.#opened.then((opened) => cancelAgentSessionTurnStep(opened)).catch(() => {});
+      void this.#opened
+        .then((opened) => this.#run.host.agentSessions.cancelTurn(opened))
+        .catch(() => {});
     };
     if (signal.aborted) {
       cancel();
@@ -252,12 +419,15 @@ class RunAgentSession implements AgentSession {
   }
 }
 
-async function releaseHook(hook: Hook<AgentTurnReply>): Promise<void> {
+interface AgentSessionSender {
+  readonly context: WorkflowToolRunContext["agentContext"];
+  readonly from: WorkflowToolRunContext["from"];
+}
+
+async function releaseHook(hook: RunHook<AgentTurnReply>): Promise<void> {
   try {
-    await disposeHook(hook);
-  } catch {
-    // The reply already has its outcome; releasing its hook is best effort.
-  }
+    await hook.dispose();
+  } catch {}
 }
 
 function unwrapTurnEnd(end: AgentTurnEnd): AgentMessageResult<unknown> {
@@ -265,10 +435,10 @@ function unwrapTurnEnd(end: AgentTurnEnd): AgentMessageResult<unknown> {
   return end.result;
 }
 
-const NO_REPLY = { data: undefined, message: undefined } as const;
+const NO_REPLY = { data: undefined, reply: undefined } as const;
 
-function failedTurn(error: unknown): AgentMessageResult<unknown> {
-  return { ...NO_REPLY, error: { message: toErrorMessage(error) }, status: "failed" };
+function failedTurn(error: unknown, sessionEnded = false): AgentMessageResult<unknown> {
+  return { ...NO_REPLY, sessionEnded, error: { message: toErrorMessage(error) }, status: "failed" };
 }
 
 function toAgentMessageResult(
@@ -279,14 +449,14 @@ function toAgentMessageResult(
   const { outcome } = result;
   switch (outcome.result.kind) {
     case "failed":
-      return failedTurn(outcome.result.error);
+      return failedTurn(outcome.result.error, outcome.kind === "terminal");
     case "cancelled":
-      return { ...NO_REPLY, status: "waiting" };
+      return { ...NO_REPLY, sessionEnded: outcome.kind === "terminal", status: "cancelled" };
     case "succeeded": {
       const { output } = outcome.result;
-      const status = outcome.kind === "terminal" ? "completed" : "waiting";
-      if (expectsData) return { data: output, message: undefined, status };
-      return { data: undefined, message: typeof output === "string" ? output : undefined, status };
+      const common = { status: "completed" as const, sessionEnded: outcome.kind === "terminal" };
+      if (expectsData) return { data: output, reply: undefined, ...common };
+      return { data: undefined, reply: typeof output === "string" ? output : undefined, ...common };
     }
   }
 }

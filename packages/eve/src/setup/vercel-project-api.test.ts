@@ -87,12 +87,19 @@ describe("listRecentProjects", () => {
     );
   });
 
-  it("routes a scoped SSO denial to a human action", async () => {
+  it("names the denied team and preserves the SSO diagnostic in the login action", async () => {
     mockedCaptureVercel.mockResolvedValue(failed("This team requires SAML Single Sign-On."));
 
     await expect(listRecentProjects("/repo", "team-a")).rejects.toMatchObject({
       name: "HumanActionRequiredError",
-      action: { kind: "vercel-forbidden", command: "vercel login" },
+      action: {
+        kind: "vercel-forbidden",
+        command: "vercel login",
+        reason: expect.stringContaining(
+          'Access denied to Vercel team "team-a". This team requires SAML Single Sign-On.',
+        ),
+        scope: "team-a",
+      },
     });
   });
 

@@ -1,14 +1,6 @@
-import { EVE_STREAM_LEASE_ENDED_CONTROL, type MessageStreamEvent } from "#protocol/message.js";
-import {
-  normalizeMessageStreamEvent,
-  type MessageStreamEventForVersion,
-  type MessageStreamVersion,
-} from "#protocol/message-version.js";
+import { throwIfAborted } from "#client/abort-signal.js";
+import { classifyRecord, type ReadRecord } from "#protocol/session-events/envelope.js";
 
-/**
- * Returns true when an error looks like a stream socket disconnection that
- * can be recovered via reconnection.
- */
 export function isStreamDisconnectError(error: unknown): boolean {
   if (error instanceof DOMException) {
     return error.name === "AbortError";
@@ -24,48 +16,47 @@ export function isStreamDisconnectError(error: unknown): boolean {
     error.name === "AbortError" ||
     error.message === "terminated" ||
     errorCode === "UND_ERR_SOCKET" ||
-    (error instanceof TypeError && /^(?:failed to fetch|fetch failed)$/i.test(error.message)) ||
+    (error instanceof TypeError &&
+      /^(?:failed to fetch|fetch failed|load failed|network error|networkerror when attempting to fetch resource\.)$/i.test(
+        error.message,
+      )) ||
     /abort|cancel|disconnect|premature close|socket|terminated/i.test(error.message)
   );
 }
 
-/**
- * Reads newline-delimited JSON events from a `ReadableStream<Uint8Array>`.
- *
- * Yields one parsed {@link MessageStreamEvent} per complete NDJSON line.
- * Handles partial lines across chunks via an internal buffer.
- *
- * All read errors — including socket disconnections — propagate to the caller.
- * Use {@link isStreamDisconnectError} to classify them.
- */
+export function cancelUnlockedStream(body: ReadableStream<Uint8Array> | null | undefined): void {
+  if (!body || body.locked) return;
+  void body.cancel().catch(() => {});
+}
+
 export async function* readNdjsonStream(
   body: ReadableStream<Uint8Array>,
   options: {
-    readonly controlVersion?: "1";
     readonly idleTimeoutMs?: number;
-    readonly onLeaseEnded?: () => void;
     readonly signal?: AbortSignal;
-    readonly streamVersion: MessageStreamVersion;
-  },
-): AsyncGenerator<MessageStreamEvent> {
+  } = {},
+): AsyncGenerator<ReadRecord> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
   let reachedEof = false;
-  const abort = () => {
+  let cancelled = false;
+  let released = false;
+  const cancelReader = () => {
+    if (cancelled || released || reachedEof) return;
+    cancelled = true;
     void reader.cancel().catch(() => {});
   };
-  options.signal?.addEventListener("abort", abort, { once: true });
+  options.signal?.addEventListener("abort", cancelReader, { once: true });
 
   try {
     while (true) {
-      options.signal?.throwIfAborted();
-      const result = await readWithIdleTimeout(reader, options?.idleTimeoutMs);
-      options.signal?.throwIfAborted();
+      throwIfAborted(options.signal);
+      const result = await readWithIdleTimeout(reader, options.idleTimeoutMs);
+      throwIfAborted(options.signal);
 
       if (result.done) {
         reachedEof = true;
-        // Flush any remaining bytes in the decoder.
         buffer += decoder.decode();
         break;
       }
@@ -74,60 +65,38 @@ export async function* readNdjsonStream(
         buffer += decoder.decode(result.value, { stream: true });
       }
 
-      // Yield every complete line currently in the buffer.
       let newlineIndex = buffer.indexOf("\n");
       while (newlineIndex !== -1) {
+        throwIfAborted(options.signal);
         const line = buffer.slice(0, newlineIndex).trim();
         buffer = buffer.slice(newlineIndex + 1);
-
-        if (line.length > 0) {
-          const value = JSON.parse(line) as unknown;
-          if (options.controlVersion === "1" && isLeaseEndedControl(value)) {
-            options.onLeaseEnded?.();
-          } else {
-            yield parseMessageStreamEvent(value, options.streamVersion);
-          }
-        }
-
+        if (line.length > 0) yield parseRecord(line);
         newlineIndex = buffer.indexOf("\n");
       }
     }
 
-    // Yield any trailing content without a final newline.
+    throwIfAborted(options.signal);
     const trailing = buffer.trim();
-    if (trailing.length > 0) {
-      const value = JSON.parse(trailing) as unknown;
-      if (options.controlVersion === "1" && isLeaseEndedControl(value)) {
-        options.onLeaseEnded?.();
-      } else {
-        yield parseMessageStreamEvent(value, options.streamVersion);
-      }
-    }
+    if (trailing.length > 0) yield parseRecord(trailing);
   } finally {
-    options.signal?.removeEventListener("abort", abort);
-    if (!reachedEof) {
-      // A cloned response waits for both branches to cancel. Let the caller
-      // abort the fetch instead of blocking cleanup on a tracing reader.
-      void reader.cancel().catch(() => {});
+    options.signal?.removeEventListener("abort", cancelReader);
+    try {
+      if (!reachedEof) cancelReader();
+    } finally {
+      released = true;
+      reader.releaseLock();
     }
-    reader.releaseLock();
   }
 }
 
-function isLeaseEndedControl(value: unknown): boolean {
-  if (value === null || typeof value !== "object") return false;
-  const record = value as Record<string, unknown>;
-  return (
-    record.$eve === EVE_STREAM_LEASE_ENDED_CONTROL.$eve &&
-    record.version === EVE_STREAM_LEASE_ENDED_CONTROL.version
-  );
-}
-
-function parseMessageStreamEvent<Version extends MessageStreamVersion>(
-  value: unknown,
-  version: Version,
-): MessageStreamEvent {
-  return normalizeMessageStreamEvent(version, value as MessageStreamEventForVersion<Version>);
+function parseRecord(line: string): ReadRecord {
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return { kind: "invalid", value: line };
+  }
+  return classifyRecord(value);
 }
 
 async function readWithIdleTimeout(
@@ -147,7 +116,6 @@ async function readWithIdleTimeout(
       }),
     ]);
   } catch (error) {
-    // Browsers use vendor-specific TypeError messages for response-body transport failures.
     if (error instanceof TypeError) {
       throw new Error("Session stream disconnected.", { cause: error });
     }

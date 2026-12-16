@@ -1,5 +1,7 @@
 import { InteractionRequired, InvalidAnswerError } from "./ask.js";
-import { SetupPrerequisiteRequired } from "./integrations/shared/prerequisite.js";
+import { searchActionQuery } from "./cli/select-state.js";
+import { HeadlessPromptError } from "./headless.js";
+import { setupPrerequisiteOf } from "./integrations/shared/prerequisite.js";
 import type {
   EditableSelectOptions,
   MultiSelectOptions,
@@ -12,6 +14,7 @@ import { setupQuestionToWire } from "./setup-question-wire.js";
 import { WizardCancelledError } from "./step.js";
 import {
   REGISTRY_SETUP_PROTOCOL_VERSION,
+  REGISTRY_SETUP_SEARCH_QUERY,
   type RegistrySetupChildMessage,
   type RegistrySetupCompletion,
   type RegistrySetupOutcome,
@@ -34,8 +37,9 @@ function send(process: SetupProcess, message: RegistrySetupChildMessage): void {
   process.send(message);
 }
 
-function registrySetupBlocker(
+export function registrySetupBlocker(
   error: unknown,
+  options?: { command?: string },
 ): import("./registry-setup-protocol.js").RegistrySetupBlocker | undefined {
   if (error instanceof InteractionRequired) {
     return { status: "input_required", question: setupQuestionToWire(error.question) };
@@ -47,8 +51,20 @@ function registrySetupBlocker(
       issue: { code: "invalid_answer", message: error.message },
     };
   }
-  if (error instanceof SetupPrerequisiteRequired) {
-    return { status: "prerequisite_required", prerequisite: error.prerequisite };
+  const prerequisite = setupPrerequisiteOf(error);
+  if (prerequisite !== undefined) {
+    return { status: "prerequisite_required", prerequisite };
+  }
+  if (error instanceof HeadlessPromptError) {
+    return {
+      status: "prerequisite_required",
+      prerequisite: {
+        kind: "command",
+        code: "interactive-prompt",
+        message: error.message,
+        command: options?.command ?? "eve add",
+      },
+    };
   }
   return undefined;
 }
@@ -73,7 +89,6 @@ export interface RegistrySetupClient {
   fail(error: unknown): void;
 }
 
-/** Creates a prompter whose questions and output are rendered by the parent eve process. */
 export function createRegistrySetupClient(
   input: {
     process?: SetupProcess;
@@ -145,10 +160,21 @@ export function createRegistrySetupClient(
 
   function select<T extends PrompterValue>(options: SingleSelectOptions<T>): Promise<T>;
   function select<T extends PrompterValue>(options: MultiSelectOptions<T>): Promise<T[]>;
-  function select<T extends PrompterValue>(
+  async function select<T extends PrompterValue>(
     options: SingleSelectOptions<T> | MultiSelectOptions<T>,
   ): Promise<T | T[]> {
-    return prompt<T | T[]>({ kind: "select", options });
+    if (options.multiple === true) return await prompt<T[]>({ kind: "select", options });
+    const { searchAction, ...rest } = options;
+    if (searchAction === undefined) return await prompt<T>({ kind: "select", options: rest });
+    const value = await prompt<T | string>({
+      kind: "select",
+      options: {
+        ...rest,
+        searchAction: { labelTemplate: searchAction.label(REGISTRY_SETUP_SEARCH_QUERY) },
+      },
+    });
+    const query = typeof value === "string" ? searchActionQuery(value) : undefined;
+    return query === undefined ? (value as T) : searchAction.value(query);
   }
 
   const prompter: Prompter = {

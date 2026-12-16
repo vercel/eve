@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@vercel/connect": "^2.9.3",
+    "eve": "1.11.0"
+  },
+  "engines": {
+    "node": "26.x"
+  }
+}

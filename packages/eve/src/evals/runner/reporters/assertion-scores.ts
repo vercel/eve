@@ -1,17 +1,15 @@
 import type { AssertionResult } from "#evals/types.js";
 
-/** Assertions reported under one name, scored together. */
+export function exportedAssertionName(assertion: AssertionResult): string {
+  const name = assertion.key ?? assertion.name;
+  return assertion.severity === "gate" ? `gate:${name}` : name;
+}
+
 export interface AssertionScoreGroup {
-  readonly score: number;
+  readonly score: number | undefined;
   readonly assertions: readonly AssertionResult[];
 }
 
-/**
- * Groups an eval's assertions by reported name and scores each group by its lowest member.
- *
- * Repeated assertions, such as several unlabeled judges, share a name. The minimum keeps one
- * comparable score per name, and a group passes only when every member does.
- */
 export function groupAssertionScores(
   assertions: readonly AssertionResult[],
   getName: (assertion: AssertionResult) => string,
@@ -21,14 +19,19 @@ export function groupAssertionScores(
     const name = getName(assertion);
     const group = groups.get(name);
     groups.set(name, {
-      score: Math.min(group?.score ?? assertion.score, assertion.score),
+      score: minScore(group?.score, assertion.score),
       assertions: [...(group?.assertions ?? []), assertion],
     });
   }
   return groups;
 }
 
-/** Per-assertion scores retained in row metadata once repeated assertions share one score. */
 export function composeAssertionScoreMetadata(assertions: readonly AssertionResult[]) {
-  return assertions.map(({ name, severity, score }) => ({ name, severity, score }));
+  return assertions.map(({ key, name, severity, score }) => ({ key, name, severity, score }));
+}
+
+function minScore(current: number | undefined, next: number | undefined): number | undefined {
+  if (current === undefined) return next;
+  if (next === undefined) return current;
+  return Math.min(current, next);
 }

@@ -8,10 +8,10 @@ import {
 import {
   shouldCaptureInstrumentationContent,
   type InstrumentationContentContext,
-} from "#shared/instrumentation-content.js";
-import type { InstrumentationDecision } from "#shared/instrumentation-decision.js";
+} from "#shared/trace-policy.js";
+import type { InstrumentationDecision } from "#shared/trace-policy.js";
 import { resolveTracePolicyDecision } from "#shared/trace-policy.js";
-import { boundedPrincipalId } from "#tracing/telemetry-budget.js";
+import { boundedPrincipalId } from "#compiled/@vercel/agent-runs/otel.js";
 
 export function summarizeInstrumentationPrincipal(
   principal: SessionAuthContext | null | undefined,
@@ -19,13 +19,21 @@ export function summarizeInstrumentationPrincipal(
 ): InstrumentationPrincipalSummary | undefined {
   if (principal === undefined) return undefined;
   if (principal === null) return { type: "none" };
+  return instrumentationPrincipal(
+    principal.principalType,
+    shouldCaptureInstrumentationContent(content) ? principal.principalId : undefined,
+  );
+}
+
+export function instrumentationPrincipal(
+  principalType: string,
+  principalId: string | undefined,
+): InstrumentationPrincipalSummary {
   const type =
-    isInstrumentationPrincipalType(principal.principalType) && principal.principalType !== "none"
-      ? principal.principalType
+    isInstrumentationPrincipalType(principalType) && principalType !== "none"
+      ? principalType
       : "other";
-  const id = shouldCaptureInstrumentationContent(content)
-    ? boundedPrincipalId(principal.principalId)
-    : undefined;
+  const id = boundedPrincipalId(principalId);
   return id === undefined ? { type } : { id, type };
 }
 

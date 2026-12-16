@@ -3,13 +3,31 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-/** Imports an optional engine from the application without installing it. */
 export async function importInstalledEnginePackage<T>(input: {
   readonly appRoot: string;
   readonly packageName: string;
 }): Promise<T> {
   const entrypointHref = await resolveInstalledEnginePackageEntrypointHref(input);
   return (await import(entrypointHref)) as T;
+}
+
+export async function importOptionalEnginePackage<T>(input: {
+  readonly appRoot: string;
+  readonly importModule: () => Promise<T>;
+  readonly missingMessage: string;
+  readonly packageName: string;
+}): Promise<T> {
+  try {
+    return await input.importModule();
+  } catch (importError) {
+    try {
+      return await importInstalledEnginePackage<T>(input);
+    } catch (installedImportError) {
+      throw new Error(input.missingMessage, {
+        cause: new AggregateError([importError, installedImportError]),
+      });
+    }
+  }
 }
 
 export async function resolveInstalledEnginePackageEntrypointHref(input: {
@@ -28,6 +46,17 @@ export async function resolveInstalledEnginePackageEntrypointHref(input: {
     throw new Error(`Invalid absolute entrypoint for optional package "${input.packageName}".`);
   }
   return pathToFileURL(join(packageRoot, entry)).href;
+}
+
+export async function readInstalledPackageVersion(input: {
+  readonly appRoot: string;
+  readonly packageName: string;
+}): Promise<string | undefined> {
+  const packageJsonPath = join(findInstalledPackageRoot(input), "package.json");
+  const packageJson = JSON.parse(await readFile(packageJsonPath, "utf8")) as {
+    readonly version?: unknown;
+  };
+  return typeof packageJson.version === "string" ? packageJson.version : undefined;
 }
 
 function findInstalledPackageRoot(input: {

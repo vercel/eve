@@ -1,5 +1,6 @@
 import type { RunInput, SessionAuthContext } from "#channel/types.js";
 import { resolveAudience } from "#channel/audience.js";
+import { resolveSpace } from "#channel/space.js";
 import { buildChannelInstrumentationProjection } from "#channel/instrumentation.js";
 import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
 import {
@@ -7,11 +8,21 @@ import {
   type AudienceCaller,
   type ConversationContext,
   type ConversationEnvironment,
-} from "#shared/conversation-context.js";
-import { readForwardedTraceAssertion } from "#shared/forwarded-trace-policy.js";
+} from "#context/conversation-context.js";
+import { readForwardedTraceAssertion } from "#shared/trace-policy.js";
+
+type ConversationSource =
+  | RunInput
+  | (Pick<RunInput, "adapter" | "auth"> &
+      Partial<
+        Pick<
+          RunInput,
+          "audienceAuth" | "channelName" | "inheritedConversation" | "parentTraceContext"
+        >
+      >);
 
 export function buildConversationContext(
-  run: RunInput,
+  run: ConversationSource,
   environment: ConversationEnvironment,
 ): ConversationContext {
   const hasRouteAuth = Object.hasOwn(run, "audienceAuth");
@@ -33,11 +44,12 @@ export function buildConversationContext(
     inherited?.audience ??
     resolveAudience(run.adapter, {
       state: run.adapter.state,
-      auth,
       caller: toAudienceCaller(auth),
       channel,
       environment,
     });
+
+  const space = inherited === undefined ? resolveSpace(run.adapter) : inherited.space;
 
   return {
     ...resolveConversationContext(undefined, {
@@ -48,10 +60,10 @@ export function buildConversationContext(
     }),
     audience,
     channel,
+    ...(space !== undefined && { space }),
   };
 }
 
-/** Projects route auth into the minimal identity audience classifiers need. */
 export function toAudienceCaller(auth: SessionAuthContext | null | undefined): AudienceCaller {
   if (auth === null || auth === undefined || auth.principalType === "anonymous") {
     return { type: "anonymous" };

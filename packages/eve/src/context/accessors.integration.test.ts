@@ -1,19 +1,13 @@
+// @linux-only: callback context accessors
 import { describe, expect, it } from "vitest";
 
+import { getCurrentAuth, loadContext } from "#context/container.js";
+import { AuthKey, ScheduleIdKey, ScheduleInstanceKey, OccurrenceIdKey } from "#context/keys.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
-import type { RuntimeSandboxSession, SandboxSession } from "#public/definitions/sandbox.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import type { RuntimeSandboxSession, SandboxSession } from "#definitions/authoring/sandbox.js";
 import { VercelSandbox } from "#public/sandbox/vercel.js";
-
-/**
- * Integration coverage for {@link buildCallbackContext} — the single
- * factory that builds the `ctx` object every authored callback receives.
- *
- * Each case runs in-memory through the AppHarness.
- * `runtime.runAsSession(init, fn)` binds the authored context and
- * invokes `fn`.
- */
 
 describe("buildCallbackContext – session", () => {
   it("throws when no authored runtime session is active", () => {
@@ -45,6 +39,29 @@ describe("buildCallbackContext – session", () => {
         id: "turn_public_session_001",
         sequence: 1,
       },
+    });
+  });
+
+  it("exposes framework schedule provenance without trusting auth attributes", async () => {
+    const runtime = await createTestRuntime();
+    await runtime.runAsSession(undefined, async () => {
+      const ctx = loadContext();
+      ctx.set(AuthKey, {
+        attributes: { "eve.scheduled_run": "true" },
+        authenticator: "fixture",
+        principalId: "alice",
+        principalType: "user",
+      });
+      expect(buildCallbackContext().session.schedule).toBeUndefined();
+      ctx.set(ScheduleIdKey, "tasks");
+      expect(buildCallbackContext().session.schedule).toMatchObject({ definition: "tasks" });
+      ctx.set(ScheduleInstanceKey, "daily-report--id");
+      ctx.set(OccurrenceIdKey, "exec-1");
+      expect(buildCallbackContext().session.schedule).toEqual({
+        definition: "tasks",
+        instance: "daily-report--id",
+        occurrenceId: "exec-1",
+      });
     });
   });
 
@@ -180,5 +197,24 @@ describe("buildCallbackContext – getSandbox", () => {
     });
 
     expect(deletions).toBe(1);
+  });
+});
+
+describe("getCurrentAuth", () => {
+  it("is undefined outside eve-run code and the caller's auth inside it, across async boundaries", async () => {
+    expect(getCurrentAuth()).toBeUndefined();
+    const runtime = await createTestRuntime();
+    const seen = await runtime.runAsSession(undefined, async () => {
+      loadContext().set(AuthKey, {
+        attributes: { workspace: "ws_a" },
+        authenticator: "fixture",
+        principalId: "p",
+        principalType: "service",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return getCurrentAuth();
+    });
+    expect(seen?.attributes.workspace).toBe("ws_a");
+    expect(getCurrentAuth()).toBeUndefined();
   });
 });

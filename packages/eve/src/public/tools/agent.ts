@@ -1,1 +1,2 @@
-export { agent, agent as default } from "#tools/framework/agent.js";
+export { default } from "#tools/framework/agent-entry.js";
+export * from "#tools/framework/agent-entry.js";

@@ -9,7 +9,7 @@ describe("self-modification authored runtime boundary", () => {
     "keeps runtime implementations out of the %s generation",
     async (entry) => {
       const code = await bundleAuthoredModuleForGeneration(
-        fileURLToPath(new URL(`./extension/subagents/agent/${entry}.ts`, import.meta.url)),
+        fileURLToPath(new URL(`./extension/subagents/modify/${entry}.ts`, import.meta.url)),
       );
 
       expect(code).not.toContain("node-liblzma");
@@ -17,7 +17,7 @@ describe("self-modification authored runtime boundary", () => {
       expect(code).not.toContain("createJustBashSandboxBackend");
       expect(code).not.toContain("loadJustBashModule");
       if (entry === "sandbox") {
-        expect(code).toContain('from "eve/self-modification/sandbox"');
+        expect(code).toContain('from "eve/internal/self-modification/sandbox"');
       } else {
         expect(code).toContain('from "eve"');
       }

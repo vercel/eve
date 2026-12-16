@@ -1,0 +1,9 @@
+{
+  "id": "12-auth-callback-attempt-id",
+  "invariant": "An authorization callback only matches an open sign-in challenge with the exact same attemptId.",
+  "file": "packages/eve/src/execution/authorization-callback-match.ts",
+  "find": "return typeof callback.attemptId === \"string\" && candidate.attemptId === callback.attemptId;",
+  "replace": "return true;",
+  "test": "src/execution/authorization-callback-match.test.ts",
+  "filter": "ignores an unmatched attempt"
+}

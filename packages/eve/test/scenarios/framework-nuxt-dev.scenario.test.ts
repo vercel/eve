@@ -1,0 +1,69 @@
+import { spawn } from "node:child_process";
+import { join } from "node:path";
+
+import { describe, expect, it } from "vitest";
+
+import { createNuxtEveServiceDescriptor } from "#testing/scenario-apps/nuxt-eve-service.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import {
+  fetchStatus,
+  findFreePort,
+  stopChildProcess,
+  waitForCondition,
+} from "#testing/dev-server-harness.js";
+
+const scenarioApp = useScenarioApp();
+
+const NUXT_EVE_SERVICE_DESCRIPTOR = createNuxtEveServiceDescriptor({
+  installDependencies: true,
+});
+
+describe("framework-nuxt dev", () => {
+  it("serves the auto-imported useEveAgent from Vite's pre-bundled dependencies", async () => {
+    const app = await scenarioApp(NUXT_EVE_SERVICE_DESCRIPTOR);
+    const port = await findFreePort();
+    const origin = `http://127.0.0.1:${port}`;
+
+    let output = "";
+    const child = spawn(
+      process.execPath,
+      [
+        join(app.appRoot, "node_modules", "nuxt", "bin", "nuxt.mjs"),
+        "dev",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        String(port),
+      ],
+      {
+        cwd: app.appRoot,
+        env: { ...process.env, EVE_BASE_URL: "http://127.0.0.1:9" },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
+    child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
+
+    try {
+      await waitForCondition(
+        async () => {
+          if (child.exitCode !== null || child.signalCode !== null) {
+            throw new Error(
+              `nuxt dev exited before serving the page (code ${String(child.exitCode)}, signal ${String(child.signalCode)}).\n${output}`,
+            );
+          }
+          return (await fetchStatus(`${origin}/`)) === 200;
+        },
+        () => `Timed out waiting for nuxt dev to serve the page.\n${output}`,
+        180_000,
+      );
+
+      const appModule = await (await fetch(`${origin}/_nuxt/app.vue`)).text();
+      const importSource = /import \{ useEveAgent \} from "([^"]+)"/.exec(appModule)?.[1];
+
+      expect(importSource).toContain("/.cache/vite/client/deps/");
+    } finally {
+      await stopChildProcess(child);
+    }
+  }, 300_000);
+});

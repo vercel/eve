@@ -1,8 +1,4 @@
-/**
- * Structural validation for authored connection auth definitions. Returns
- * `undefined` on success or a context-free error fragment for the caller to
- * prefix.
- */
+import { readConnectionEventsBackend } from "#shared/connection-events.js";
 
 import type {
   AuthorizationDefinition,
@@ -11,13 +7,6 @@ import type {
 } from "#shared/connection-types.js";
 import { extractVercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 
-/**
- * Validates that authored `auth` conforms to the connection auth contract.
- *
- * Returns `undefined` on success; otherwise a descriptive message
- * fragment starting with `The "<fieldName>"...` that the caller is expected
- * to prefix with its own context.
- */
 export function validateAuthorizationSpec(
   authorization: unknown,
   fieldName = "auth",
@@ -34,17 +23,15 @@ export function validateAuthorizationSpec(
 
   const hasStart = auth.startAuthorization !== undefined;
   const hasComplete = auth.completeAuthorization !== undefined;
-  const hasCredentialOwner = auth.credentialOwner !== undefined;
-  const hasPrincipalType = auth.principalType !== undefined;
-
-  if (hasCredentialOwner && hasPrincipalType) {
-    return `The "${fieldName}" field must not provide both "credentialOwner" and "principalType".`;
+  if ("credentialOwner" in auth) {
+    return `The "${fieldName}.credentialOwner" field is no longer supported. Use "principalType": "app" or "user".`;
   }
-
-  const credentialOwnerField = hasCredentialOwner ? "credentialOwner" : "principalType";
-  const credentialOwner = hasCredentialOwner ? auth.credentialOwner : auth.principalType;
-  if (credentialOwner !== undefined && credentialOwner !== "app" && credentialOwner !== "user") {
-    return `The "${fieldName}.${credentialOwnerField}" field must be "app" or "user".`;
+  if (
+    auth.principalType !== undefined &&
+    auth.principalType !== "app" &&
+    auth.principalType !== "user"
+  ) {
+    return `The "${fieldName}.principalType" field must be "app" or "user".`;
   }
 
   if (hasStart !== hasComplete) {
@@ -57,10 +44,6 @@ export function validateAuthorizationSpec(
 
   if (hasComplete && typeof auth.completeAuthorization !== "function") {
     return `The "${fieldName}.completeAuthorization" field must be a function when provided.`;
-  }
-
-  if (hasStart && hasCredentialOwner) {
-    return `The "${fieldName}.credentialOwner" field is only supported by getToken-only authorization. Interactive authorization is restricted to "principalType": "user" in v1.`;
   }
 
   if (hasStart && auth.principalType !== "user") {
@@ -77,12 +60,6 @@ export function validateAuthorizationSpec(
   return undefined;
 }
 
-/**
- * Validates and normalizes an authored auth definition into the runtime shape.
- *
- * `getToken`-only auth defaults to `principalType: "app"` so static tokens and
- * custom bearer-token fetchers do not need extra boilerplate.
- */
 export function normalizeAuthorizationSpec(
   authorization: unknown,
   prefix: string,
@@ -95,6 +72,13 @@ export function normalizeAuthorizationSpec(
 
   const auth = authorization as Record<string, unknown>;
   const vercelConnect = extractVercelConnectMetadata(auth.vercelConnect);
+  const backend = readConnectionEventsBackend(
+    (auth.vercelConnect as { experimental_events?: unknown } | undefined)?.experimental_events,
+  );
+  let runtimeConnect: AuthorizationDefinition["vercelConnect"] = vercelConnect;
+  if (backend !== undefined && vercelConnect !== undefined) {
+    runtimeConnect = { ...vercelConnect, experimental_events: backend };
+  }
   const displayName = auth.displayName as string | undefined;
   const evict =
     typeof auth.evict === "function" ? (auth.evict as AuthorizationDefinition["evict"]) : undefined;
@@ -107,7 +91,8 @@ export function normalizeAuthorizationSpec(
       startAuthorization:
         auth.startAuthorization as InteractiveAuthorizationDefinition["startAuthorization"],
     };
-    if (vercelConnect !== undefined) interactive = { ...interactive, vercelConnect };
+    if (runtimeConnect !== undefined)
+      interactive = { ...interactive, vercelConnect: runtimeConnect };
     if (displayName !== undefined) interactive = { ...interactive, displayName };
     if (evict !== undefined) interactive = { ...interactive, evict };
     return interactive;
@@ -115,12 +100,24 @@ export function normalizeAuthorizationSpec(
 
   let nonInteractive: NonInteractiveAuthorizationDefinition = {
     getToken: auth.getToken as NonInteractiveAuthorizationDefinition["getToken"],
-    principalType: (auth.credentialOwner ??
-      auth.principalType ??
+    principalType: (auth.principalType ??
       "app") as NonInteractiveAuthorizationDefinition["principalType"],
   };
-  if (vercelConnect !== undefined) nonInteractive = { ...nonInteractive, vercelConnect };
+  if (runtimeConnect !== undefined)
+    nonInteractive = { ...nonInteractive, vercelConnect: runtimeConnect };
   if (displayName !== undefined) nonInteractive = { ...nonInteractive, displayName };
   if (evict !== undefined) nonInteractive = { ...nonInteractive, evict };
   return nonInteractive;
+}
+
+export function assertAuthKey(authKey: string, label: string): string {
+  if (!/^[A-Za-z0-9_.:-]+$/u.test(authKey)) {
+    throw new Error(`${label} must contain only letters, digits, "_", "-", ".", or ":".`);
+  }
+  return authKey;
+}
+
+export function sanitizeScopeSegment(value: string): string {
+  const sanitized = value.replace(/[^A-Za-z0-9_.:-]+/gu, "_").replace(/^_+|_+$/gu, "");
+  return sanitized.length > 0 ? sanitized : "provider";
 }

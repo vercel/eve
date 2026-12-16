@@ -1,61 +1,87 @@
-import type { DeliverPayload } from "#channel/types.js";
-import { routeSelectedDelivery } from "#execution/session/route-selected-delivery.js";
+import { readDurableSession } from "#execution/durable-session-read.js";
+import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
+import { pendingContinuation, pendingSessionEnd } from "#definitions/continuation.js";
+import { controlDeliveryOf } from "#execution/session/control-delivery.js";
+import type { ControlSettlement } from "#harness/facts.js";
+import type { DataEmittedData } from "#protocol/session-events/families/data.js";
+import { storedProjection } from "#harness/session-machine/view.js";
+import { openRequests } from "#protocol/session-projection/reader.js";
+import { ingestDelivery } from "#execution/session/ingest-delivery.js";
 import type {
+  ControlOrigin,
   SessionControl,
   SessionInputQueue,
   TurnSelection,
 } from "#execution/session/input-queue.js";
-import type { SessionInboxReader } from "#execution/session-inbox/inbox.js";
+import type { SessionInboxHandle, SessionInboxReader } from "#execution/session-inbox/inbox.js";
 import { admitSessionInboxPayload } from "#execution/session/admission.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
 
 export type NextTurnInstruction =
+  | { readonly kind: "prewarm"; readonly targetDeploymentId: string }
   | { readonly kind: "workflow"; readonly message: WorkflowToolRunMessage }
-  | { readonly kind: "authorization-resume"; readonly payloads: readonly DeliverPayload[] }
-  | { readonly kind: SessionControl }
+  | { readonly kind: SessionControl; readonly origin?: ControlOrigin }
+  | { readonly kind: "end"; readonly hook: string }
   | { readonly kind: "closed" }
-  | { readonly kind: "cancel-turn" }
-  /** `session.cancel()` while no turn runs, but tasks are working. */
-  | { readonly kind: "cancel-working-tasks" }
+  | { readonly kind: "cancel-turn"; readonly origin?: ControlOrigin }
+  | { readonly kind: "cancel-working-tasks"; readonly origin?: ControlOrigin }
   | TurnSelection;
 
-/**
- * Waits for the next input the parked owner must act on. While an
- * authorization challenge is open, its callbacks collect in the queue and
- * resume the challenge once every expected attempt has reported; ordinary
- * deliveries keep starting turns in the meantime. Fully routed descendant
- * deliveries leave nothing for the parent, so the wait continues.
- */
 export async function nextTurnDelivery(input: {
-  readonly inbox: SessionInboxReader;
+  readonly inbox: SessionInboxReader &
+    Pick<SessionInboxHandle, "awaitingHandover" | "whenHandoverSettled">;
   readonly cursor: SessionStateCursor;
-  readonly expectedAttemptIds?: ReadonlySet<string>;
   readonly hasWorkingTasks: () => boolean;
   readonly queue: SessionInputQueue;
+  readonly emitData?: (data: DataEmittedData) => Promise<void>;
+  readonly ignore: (settlement: ControlSettlement) => Promise<void>;
+  readonly whileWaiting?: () => Promise<void>;
 }): Promise<NextTurnInstruction> {
   const { inbox, cursor, queue } = input;
-  // A delivery admitted while the owner was fully idle (nothing queued, nothing
-  // pumped) is the only kind that may move the session to another deployment.
   let freshSequence: number | undefined;
   while (true) {
+    const end = pendingSessionEnd(cursor.serializedContext);
+    if (end !== undefined) return { kind: "end", ...end };
+
     const selected = queue.takeNext({
-      expectedAttemptIds: input.expectedAttemptIds,
       freshSequence: inbox.hasPending() ? undefined : freshSequence,
     });
-    if (selected?.kind === "control") return { kind: selected.control };
-    if (selected?.kind === "authorization-resume") return selected;
+    if (selected?.kind === "control")
+      return selected.origin === undefined
+        ? { kind: selected.control }
+        : { kind: selected.control, origin: selected.origin };
     if (selected?.kind === "turn") {
-      const routed = await routeSelectedDelivery(selected, cursor);
-      if (routed.kind === "cancel-turn") return routed;
+      const routed = await cursor.advance((state) =>
+        ingestDelivery({ ...state, delivery: selected.delivery }),
+      );
+      const endAfterRoute = pendingSessionEnd(cursor.serializedContext);
+      if (endAfterRoute !== undefined) return { kind: "end", ...endAfterRoute };
+      if (routed.kind === "cancel-turn") return { kind: "cancel-turn" };
       if (routed.kind === "consumed") continue;
-      return routed;
+      return { ...selected, delivery: routed.delivery };
     }
 
-    // A delivery may already be in the pump queue by the time the owner exits
-    // its committed waiting step. It is still an idle arrival when no earlier
-    // input was admitted; the post-read `hasPending()` check below rejects a
-    // burst with later buffered input.
+    if (queue.pendingCount === 0 && !inbox.hasPending()) {
+      const continuation = pendingContinuation(
+        cursor.serializedContext,
+        latestTurnIdOf(storedProjection(readDurableSession(cursor.sessionState).state)),
+      );
+      if (continuation !== undefined) {
+        if (inbox.awaitingHandover) {
+          await inbox.whenHandoverSettled();
+          continue;
+        }
+        if (queue.enqueueDelivery(continuation) !== undefined) continue;
+      }
+    }
+
+    if (!inbox.hasPending()) {
+      const targetDeploymentId = queue.takePrewarmDeployment();
+      if (targetDeploymentId !== undefined) return { kind: "prewarm", targetDeploymentId };
+    }
+
+    if (!inbox.hasPending()) await input.whileWaiting?.();
     const wasIdle = queue.pendingCount === 0;
     const payload = await inbox.next();
     if (payload === undefined) return { kind: "closed" };
@@ -64,8 +90,28 @@ export async function nextTurnDelivery(input: {
     freshSequence =
       wasIdle && admitted.kind === "delivery" ? admitted.admission.sequence : undefined;
     if (admitted.kind === "workflow") return { kind: "workflow", message: admitted.message };
-    if (admitted.kind === "cancel" && input.hasWorkingTasks()) {
-      return { kind: "cancel-working-tasks" };
+    if (admitted.kind === "unsupported") {
+      await input.ignore(admitted.settlement);
+      continue;
     }
+    if (admitted.kind !== "cancel") continue;
+    const projection = storedProjection(readDurableSession(cursor.sessionState).state);
+    const view = projection.view;
+    const stale =
+      payload.kind === "cancel" &&
+      payload.turnId !== undefined &&
+      payload.turnId !== activeTurnIdOf(projection);
+    if (!stale && openRequests(view).some((row) => row.request.kind === "budget")) {
+      return { kind: "cancel-turn", origin: admitted.origin };
+    }
+    if (!stale && input.hasWorkingTasks()) {
+      return { kind: "cancel-working-tasks", origin: admitted.origin };
+    }
+    if (admitted.origin !== undefined)
+      await input.ignore({
+        control: controlDeliveryOf(admitted.origin),
+        outcome: "ignored",
+        source: "cancel",
+      });
   }
 }

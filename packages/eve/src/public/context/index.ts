@@ -1,21 +1,17 @@
-/**
- * Runtime context helpers for authored code.
- *
- * These APIs work only inside active authored runtime execution such as
- * tools and other eve-invoked callbacks.
- *
- * @example
- * ```ts
- * import { defineState } from "eve/context";
- * ```
- */
-
+export { getCurrentAuth } from "#context/container.js";
 export type {
-  Session,
   SessionAuth,
   SessionAuthContext,
   SessionParent,
+  SessionPredecessor,
   SessionTurn,
-} from "#context/accessors.js";
-export { defineState, type StateHandle } from "#public/definitions/state.js";
-export type { SessionContext } from "#public/definitions/callback-context.js";
+} from "#context/keys.js";
+export { defineState, type StateHandle } from "#definitions/authoring/state.js";
+export type { SessionContext, SessionInfo, SessionSchedule } from "#context/session-context.js";
+export type { HistoryMessage } from "#shared/history-message.js";
+export type {
+  ConversationContext,
+  ConversationSpace,
+  ConversationSpaceType,
+  ConversationSpaceVisibility,
+} from "#context/conversation-context.js";

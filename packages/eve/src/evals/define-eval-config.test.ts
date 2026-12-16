@@ -82,8 +82,42 @@ describe("defineEvalConfig", () => {
     expect(config.judge).toBeUndefined();
   });
 
-  it("allows judge settings to use the default evaluation model", () => {
+  it("allows judge settings to use the default decision model", () => {
     expect(defineEvalConfig({ judge: {} }).judge).toEqual({});
+  });
+
+  it("accepts each targetAuth scheme with a string or function token", () => {
+    const token = () => "fresh-token";
+    for (const targetAuth of [
+      { bearer: token },
+      { basic: { username: "eve", password: "secret" } },
+      { vercelOidc: { token } },
+    ]) {
+      expect(defineEvalConfig({ targetAuth }).targetAuth).toBe(targetAuth);
+    }
+  });
+
+  it("accepts a targetAuth resolver without calling it at config load", () => {
+    const targetAuth = () => {
+      throw new Error("The target is not yet known");
+    };
+    expect(defineEvalConfig({ targetAuth }).targetAuth).toBe(targetAuth);
+  });
+
+  it("rejects a targetAuth without exactly one usable scheme", () => {
+    for (const targetAuth of [
+      null,
+      {},
+      { bearer: "a", vercelOidc: { token: "b" } },
+      { bearer: "a", vercelOidc: undefined },
+      { bearer: undefined },
+      { basic: { password: "secret" } },
+      { vercelOidc: null },
+    ]) {
+      expect(() => defineInvalidConfig({ targetAuth: targetAuth as never })).toThrow(
+        "`targetAuth` must set exactly one of",
+      );
+    }
   });
 
   it("rejects a non-positive maxConcurrency", () => {
@@ -96,6 +130,12 @@ describe("defineEvalConfig", () => {
     expect(() => defineInvalidConfig({ maxConcurrency: 1.5 })).toThrow(
       "`maxConcurrency` must be a positive integer",
     );
+  });
+
+  it("rejects a non-positive or non-integer repeat", () => {
+    for (const repeat of [0, -1, 1.5]) {
+      expect(() => defineInvalidConfig({ repeat })).toThrow("`repeat` must be a positive integer");
+    }
   });
 
   it("rejects an invalid timeoutMs", () => {

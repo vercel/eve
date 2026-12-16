@@ -2,10 +2,10 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 const mocks = vi.hoisted(() => ({ secrets: new Map<string, string>(), defaults: vi.fn() }));
-vi.mock("#internal/model-auth/store.js", async (original) => ({
-  ...(await original<typeof import("#internal/model-auth/store.js")>()),
+vi.mock("#models/auth/store.js", async (original) => ({
+  ...(await original<typeof import("#models/auth/store.js")>()),
   readModelSecret: async (name: string) => mocks.secrets.get(name),
   writeModelSecret: async (name: string, key: string) => {
     mocks.secrets.set(name, key);
@@ -25,11 +25,11 @@ vi.mock("./model-source-change.js", () => ({
   readAuthoredModelSelection: async () => "openai/gpt-5.6-luna-fast",
   changeValidatedAgentModel: async () => ({ kind: "changed" }),
 }));
-vi.mock("#internal/model-auth/available-models.js", () => ({
+vi.mock("#models/auth/available-models.js", () => ({
   availableDirectModels: async () => ["gpt-5.6-luna-fast", "gpt-6-luna-fast", "claude-sonnet-5"],
   availableHelperModels: async () => ["gpt-5.6-luna-fast", "gpt-6-luna-fast", "claude-sonnet-5"],
 }));
-vi.mock("#internal/model-auth/vercel.js", () => ({
+vi.mock("#models/auth/vercel.js", () => ({
   resolveVercelSession: async () => ({
     accessToken: "account-secret",
     teamId: "team_alice",

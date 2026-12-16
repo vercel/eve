@@ -7,9 +7,9 @@
 export interface ChannelCorsOptions {
   /**
    * Allowed request origins. Omit or pass `"*"` for all origins, pass
-   * `"null"` for the literal `null` origin, or pass an array of exact origins.
+   * `"null"` for the literal `null` origin, or pass one exact origin or an array of exact origins.
    */
-  readonly origin?: "*" | "null" | readonly string[];
+  readonly origin?: string | readonly string[];
   /** Methods emitted on preflight responses. Omit or pass `"*"` for all methods. */
   readonly methods?: "*" | readonly string[];
   /**
@@ -29,6 +29,10 @@ export interface ChannelCorsOptions {
   };
 }
 
+/**
+ * CORS setting for a channel's routes: `true` enables CORS with default options, `false` disables it,
+ * and a {@link ChannelCorsOptions} object configures it explicitly.
+ */
 export type ChannelCors = boolean | ChannelCorsOptions;
 
 export interface NormalizedChannelCorsOptions {
@@ -58,6 +62,7 @@ export function normalizeChannelCors(
     throw new Error("Expected channel cors to be a boolean or a serializable CORS options object.");
   }
 
+  assertSupportedCorsKeys(cors);
   const normalized: MutableNormalizedChannelCorsOptions = {};
 
   if (cors.origin !== undefined) {
@@ -88,6 +93,34 @@ export function normalizeChannelCors(
   return normalized;
 }
 
+const SUPPORTED_CORS_KEYS: ReadonlySet<string> = new Set([
+  "origin",
+  "methods",
+  "allowHeaders",
+  "exposeHeaders",
+  "credentials",
+  "maxAge",
+  "preflight",
+] satisfies (keyof ChannelCorsOptions)[]);
+
+const RENAMED_CORS_KEYS: Readonly<Record<string, string>> = {
+  allowedHeaders: "allowHeaders",
+  exposedHeaders: "exposeHeaders",
+  preflightStatus: "preflight.statusCode",
+};
+
+function assertSupportedCorsKeys(cors: object): void {
+  for (const key of Object.keys(cors)) {
+    if (SUPPORTED_CORS_KEYS.has(key)) continue;
+    const renamed = Object.hasOwn(RENAMED_CORS_KEYS, key) ? RENAMED_CORS_KEYS[key] : undefined;
+    throw new Error(
+      renamed === undefined
+        ? `Unknown channel cors option "${key}". Supported options: ${[...SUPPORTED_CORS_KEYS].join(", ")}.`
+        : `The channel cors option "${key}" is no longer supported. Use "${renamed}".`,
+    );
+  }
+}
+
 type MutableNormalizedChannelCorsOptions = {
   -readonly [K in keyof NormalizedChannelCorsOptions]: NormalizedChannelCorsOptions[K];
 };
@@ -97,8 +130,11 @@ function normalizeOrigin(origin: ChannelCorsOptions["origin"]): "*" | "null" | r
     return origin;
   }
 
+  if (typeof origin === "string" && origin.length > 0) return [origin];
   if (!Array.isArray(origin)) {
-    throw new Error('Expected channel cors.origin to be "*", "null", or an array of origins.');
+    throw new Error(
+      "Expected channel cors.origin to be a non-empty origin string or an array of origins.",
+    );
   }
 
   return origin.map((entry) => {
@@ -165,4 +201,65 @@ function normalizePreflight(
   }
 
   return { statusCode };
+}
+
+export function buildChannelCorsHeaders(
+  request: Request,
+  cors: NormalizedChannelCorsOptions,
+): Headers {
+  const headers = new Headers();
+  const origin = request.headers.get("origin");
+  if (cors.origin === undefined || cors.origin === "*") {
+    headers.set("access-control-allow-origin", "*");
+  } else {
+    headers.append("vary", "Origin");
+    const matched =
+      cors.origin === "null" ? origin === "null" : origin !== null && cors.origin.includes(origin);
+    if (matched && origin !== null) {
+      headers.set("access-control-allow-origin", origin);
+      if (cors.origin !== "null" && cors.credentials === true) {
+        headers.set("access-control-allow-credentials", "true");
+      }
+    }
+  }
+  if (cors.exposeHeaders !== undefined) {
+    headers.set(
+      "access-control-expose-headers",
+      cors.exposeHeaders === "*" ? "*" : cors.exposeHeaders.join(", "),
+    );
+  }
+  if (request.method.toUpperCase() === "OPTIONS") {
+    headers.set(
+      "access-control-allow-methods",
+      cors.methods === undefined || cors.methods === "*" ? "*" : cors.methods.join(", "),
+    );
+    const reqHeaders = request.headers.get("access-control-request-headers");
+    const allowHeaders =
+      cors.allowHeaders === undefined
+        ? reqHeaders
+        : cors.allowHeaders === "*"
+          ? (reqHeaders ?? "*")
+          : cors.allowHeaders.join(", ");
+    if (allowHeaders !== null) headers.set("access-control-allow-headers", allowHeaders);
+    if (typeof cors.maxAge === "string") headers.set("access-control-max-age", cors.maxAge);
+  }
+  return headers;
+}
+
+export function applyChannelCors(
+  request: Request,
+  response: Response,
+  cors: NormalizedChannelCorsOptions | undefined,
+): Response {
+  if (cors === undefined) return response;
+  const merged = new Headers(response.headers);
+  buildChannelCorsHeaders(request, cors).forEach((value, key) => {
+    if (key.toLowerCase() === "vary") merged.append(key, value);
+    else merged.set(key, value);
+  });
+  return new Response(response.body, {
+    headers: merged,
+    status: response.status,
+    statusText: response.statusText,
+  });
 }

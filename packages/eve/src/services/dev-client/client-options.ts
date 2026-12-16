@@ -6,7 +6,6 @@ import type { DevelopmentCredentialGate } from "./credential-gate.js";
 
 type DevelopmentClientHeaders = Readonly<Record<string, string>>;
 
-/** Returns whether development request headers explicitly own HTTP authorization. */
 export function hasDevelopmentAuthorizationHeader(
   headers: DevelopmentClientHeaders | undefined,
 ): headers is DevelopmentClientHeaders {
@@ -43,16 +42,10 @@ async function resolveRemoteHeaders(input: {
   return headers;
 }
 
-/**
- * Builds anonymous {@link ClientOptions} for a development target. Locality is
- * not an authorization decision, so remote URLs receive no ambient Vercel
- * credentials through this default path.
- */
 export function resolveDevelopmentClientOptions(serverUrl: string): ClientOptions {
-  return { host: serverUrl };
+  return { baseUrl: serverUrl };
 }
 
-/** Builds a non-redirecting local client, using ambient bearer auth only when it owns Authorization. */
 export function resolveLocalDevelopmentClientOptions(input: {
   readonly headers?: DevelopmentClientHeaders;
   readonly interactiveClient?: boolean;
@@ -64,7 +57,7 @@ export function resolveLocalDevelopmentClientOptions(input: {
       ? { ...input.headers, [LOCAL_DEV_INTERACTIVE_CLIENT_HEADER]: "1" }
       : input.headers;
   const options = {
-    host: input.serverUrl,
+    baseUrl: input.serverUrl,
     redirect: "manual",
   } satisfies ClientOptions;
 
@@ -83,7 +76,6 @@ export function resolveLocalDevelopmentClientOptions(input: {
   return authorizedOptions;
 }
 
-/** Builds non-redirecting client options backed by one verified credential gate. */
 export function resolveRemoteDevelopmentClientOptions(input: {
   readonly credentials: DevelopmentCredentialGate;
   readonly headers?: DevelopmentClientHeaders;
@@ -103,7 +95,7 @@ export function resolveRemoteDevelopmentClientOptions(input: {
           headers: input.headers,
           includeTrustedOidcHeader: true,
         }),
-      host: input.serverUrl,
+      baseUrl: input.serverUrl,
       redirect: "manual",
     };
   }
@@ -119,7 +111,7 @@ export function resolveRemoteDevelopmentClientOptions(input: {
               headers: input.headers,
               includeTrustedOidcHeader: false,
             }),
-    host: input.serverUrl,
+    baseUrl: input.serverUrl,
     redirect: "manual",
   };
 }

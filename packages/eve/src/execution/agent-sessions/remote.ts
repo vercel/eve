@@ -1,4 +1,7 @@
-import { FatalError } from "#compiled/@workflow/core/index.js";
+import { normalizeAgentMessage } from "#execution/agent-sessions/message.js";
+import type { MessageContent } from "#shared/message-content.js";
+import { isObject } from "#shared/guards.js";
+import { NonRetryableError } from "#shared/run-errors.js";
 import { z } from "#compiled/zod/index.js";
 import { CancelTurnResponseSchema } from "#protocol/cancel-turn.js";
 import { ResetResponseSchema, type ResetResponse } from "#protocol/reset-session.js";
@@ -7,6 +10,9 @@ import {
   REMOTE_AGENT_PROTOCOL_VERSION,
   formatRemoteAgentProtocolMismatch,
   readRemoteAgentProtocolVersion,
+  callbackUrlForProtocol,
+  servesRemoteAgentCaller,
+  V26_INPUT_REMOTE_AGENT_PROTOCOL,
 } from "#protocol/remote-agent-protocol.js";
 import {
   createEveCallbackRoutePath,
@@ -18,7 +24,7 @@ import type {
   CancelTurnResult,
   SessionAuthContext,
   SessionCapabilities,
-  SessionTraceContext,
+  SessionTraceSeed,
 } from "#channel/types.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import type { ForwardedPrincipal } from "#channel/forwarded-principal.js";
@@ -30,45 +36,88 @@ import { formatSubagentInput, type SubagentParentContext } from "#subagents/invo
 import type { HarnessSession } from "#harness/types.js";
 import type { RuntimeRemoteAgentDispatchRequest } from "#shared/action-types.js";
 import type { RuntimeSubagentRegistry } from "#runtime/subagents/registry.js";
-import type { DynamicRemoteAgentConfig } from "#runtime/subagents/dynamic-remote-agent-config.js";
-import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import type {
+  DynamicRemoteAgentConfig,
+  RemoteAgentCredentials,
+} from "#runtime/subagents/dynamic-remote-agent-config.js";
+import { remoteAgentCredentials } from "#execution/agent-sessions/remote-credentials.js";
+import type { DynamicRemoteBinding } from "#definitions/remote.js";
+import type { JsonValue } from "#shared/json.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
-import type { InputResponse } from "#shared/input.js";
+import type { Answer } from "#shared/input.js";
 import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
-import { expectFunction, expectObjectRecord } from "#internal/authored-module.js";
 import type { JsonObject } from "#shared/json.js";
 import {
   writeForwardedAudienceBaggage,
   writeForwardedParentSessionBaggage,
 } from "#protocol/baggage.js";
-import { decisionToTraceContentCeiling } from "#shared/forwarded-trace-policy.js";
-import { writeConversationBaggage } from "#tracing/conversation-context.js";
+import { decisionToTraceContentCeiling } from "#shared/trace-policy.js";
+import { writeConversationBaggage } from "#instrumentation/tracing/eve/conversation-context.js";
+import { agentDelegation } from "#instrumentation/tracing/eve/delegation.js";
 
-const CreateSessionResponseSchema = z.object({
+const DeliveryReceiptResponseSchema = z.object({
   ok: z.literal(true),
-  protocolVersion: z.number().optional(),
   sessionId: z.string().min(1),
-  status: z.literal("accepted"),
+  deliveryId: z.string().min(1),
 });
+
+const AnswerReceiptResponseSchema = DeliveryReceiptResponseSchema.extend({
+  deliveryId: z.string().min(1).max(256),
+});
+
+const ProtocolRejectionSchema = z.object({
+  code: z.literal(REMOTE_AGENT_PROTOCOL_MISMATCH),
+  ok: z.unknown().optional(),
+  protocolVersion: z.unknown().optional(),
+  sessionId: z.unknown().optional(),
+});
+
+const RemoteCancelResponseSchema = z.union([
+  DeliveryReceiptResponseSchema.transform(({ sessionId }) => ({
+    sessionId,
+    status: "accepted" as const,
+  })),
+  CancelTurnResponseSchema,
+]);
+
+const RemoteResetResponseSchema = z.union([
+  DeliveryReceiptResponseSchema.transform(({ sessionId }) => ({
+    ok: true as const,
+    previousSessionId: sessionId,
+    status: "reset" as const,
+  })),
+  ResetResponseSchema,
+]);
+
+const CreateSessionResponseSchema = z
+  .object({
+    ok: z.literal(true),
+    protocolVersion: z.number().optional(),
+    sessionId: z.string().min(1),
+  })
+  .and(
+    z.union([
+      z.object({ deliveryId: z.string().min(1) }),
+      z.object({ status: z.literal("accepted") }),
+    ]),
+  );
+
+const UNKNOWN_REMOTE_OUTCOME =
+  "The request may have completed on the remote agent. Do not retry automatically; check the remote outcome before sending the request again.";
 
 type RemoteAgentSessionCoordinates = {
   readonly sessionId: string;
+  readonly deliveryId?: string;
+  readonly earlierProtocol?: number;
 };
 
 export async function startRemoteAgentSession(input: {
   readonly action: RuntimeRemoteAgentDispatchRequest;
-  /** The dispatching turn's session principal, forwarded when `remote.forwardPrincipal` is set. */
   readonly auth?: SessionAuthContext | null;
   readonly callbackBaseUrl: string | undefined;
   readonly capabilities?: SessionCapabilities;
   readonly originAudience?: ChannelAudience;
-  /** The root initiator's principal, forwarded alongside {@link auth}. */
   readonly initiatorAuth?: SessionAuthContext | null;
-  /**
-   * Replay-stable identity of this create attempt. A retried dispatch step
-   * re-sends the same value, letting the receiver return the child it already
-   * created instead of starting a second one.
-   */
   readonly operationId?: string;
   readonly parent?: Omit<SubagentParentContext, "lineage"> & {
     readonly lineage?: SubagentParentContext["lineage"];
@@ -94,7 +143,7 @@ export async function startRemoteAgentSession(input: {
       url: string;
     };
     forwardedPrincipal?: ForwardedPrincipal;
-    message: string;
+    message: MessageContent<string | URL>;
     operationId?: string;
     outputSchema?: object;
     protocolVersion: number;
@@ -104,16 +153,15 @@ export async function startRemoteAgentSession(input: {
       callId: input.action.callId,
       subagentName: input.action.remoteAgentName,
       token: callbackToken,
-      url: createWorkflowCallbackUrl(
-        input.callbackBaseUrl,
-        createEveCallbackRoutePath(callbackToken),
+      url: callbackUrlForProtocol(
+        createWorkflowCallbackUrl(input.callbackBaseUrl, createEveCallbackRoutePath(callbackToken)),
+        REMOTE_AGENT_PROTOCOL_VERSION,
       ),
     },
     message: formatRemoteAgentCallInputMessage({
       action: input.action,
       remote: input.remote,
     }),
-    // `ctx.agent` already dropped an empty schema, so what arrives is one to honor.
     outputSchema: input.action.input.outputSchema as JsonObject | undefined,
     protocolVersion: REMOTE_AGENT_PROTOCOL_VERSION,
   };
@@ -124,40 +172,61 @@ export async function startRemoteAgentSession(input: {
     requestBody.operationId = input.operationId;
   }
 
-  const headers = await resolveRemoteAgentRequestHeaders(input.remote);
-  const traceparent = formatTraceparent(input.parent?.traceContext);
-  if (traceparent !== undefined) setHeader(headers, "traceparent", traceparent);
-  setHeader(
-    headers,
-    "tracestate",
-    writeAgentDispatchTracestate(readHeader(headers, "tracestate"), input.parent?.traceContext),
-  );
-  const baggage = writeForwardedAudienceBaggage(
-    readHeader(headers, "baggage"),
-    buildForwardedTraceAssertion({
-      forwardedPrincipal,
-      originAudience: input.originAudience,
-      parentTraceContext: input.parent?.traceContext,
-      traceparent,
-    }),
-  );
-  const conversationBaggage = writeConversationBaggage(baggage, input.parent?.conversationId);
-  setHeader(
-    headers,
-    "baggage",
-    writeForwardedParentSessionBaggage(conversationBaggage, input.parent?.lineage),
-  );
-  const response = await fetch(createRemoteAgentSessionUrl(input.remote), {
-    body: JSON.stringify(requestBody),
-    headers: {
-      "content-type": "application/json",
-      ...headers,
-    },
-    method: "POST",
-  });
+  const post = async (): Promise<Response> => {
+    const headers = await resolveRemoteAgentRequestHeaders(input.remote);
+    const traceparent = formatTraceparent(input.parent?.traceContext);
+    if (traceparent !== undefined) setHeader(headers, "traceparent", traceparent);
+    setHeader(
+      headers,
+      "tracestate",
+      writeAgentDispatchTracestate(readHeader(headers, "tracestate"), input.parent?.traceContext),
+    );
+    const baggage = writeForwardedAudienceBaggage(
+      readHeader(headers, "baggage"),
+      buildForwardedTraceAssertion({
+        forwardedPrincipal,
+        originAudience: input.originAudience,
+        parentTraceContext: input.parent?.traceContext,
+        traceparent,
+      }),
+    );
+    const conversationBaggage = writeConversationBaggage(baggage, input.parent?.conversationId);
+    setHeader(
+      headers,
+      "baggage",
+      writeForwardedParentSessionBaggage(conversationBaggage, input.parent?.lineage),
+    );
+    return agentDelegation.fetch(createRemoteAgentSessionUrl(input.remote), {
+      body: JSON.stringify(requestBody),
+      headers: {
+        "content-type": "application/json",
+        ...headers,
+      },
+      method: "POST",
+    });
+  };
+  let response = await post();
+  let rejected = response.ok ? undefined : await readProtocolRejection(response);
+  if (
+    response.status === 409 &&
+    rejected?.refusedBeforeAdmission &&
+    servesRemoteAgentCaller(rejected.version) &&
+    rejected.version < REMOTE_AGENT_PROTOCOL_VERSION
+  ) {
+    requestBody.protocolVersion = rejected.version;
+    requestBody.callback.url = callbackUrlForProtocol(requestBody.callback.url, rejected.version);
+    response = await post();
+    rejected = response.ok ? undefined : await readProtocolRejection(response);
+  }
 
   if (!response.ok) {
-    await throwIfRemoteAgentProtocolMismatch(response, input.action.remoteAgentName);
+    if (rejected)
+      throw new NonRetryableError(
+        formatRemoteAgentProtocolMismatch({
+          name: input.action.remoteAgentName,
+          receiverVersion: rejected.version,
+        }),
+      );
     throw new Error(
       `Remote agent "${input.action.remoteAgentName}" create-session request failed with HTTP ${response.status}.`,
     );
@@ -167,45 +236,47 @@ export async function startRemoteAgentSession(input: {
   try {
     body = await response.json();
   } catch {
-    throw new Error(
-      `Remote agent "${input.action.remoteAgentName}" create-session response was not valid JSON.`,
+    throw new NonRetryableError(
+      `Remote agent "${input.action.remoteAgentName}" create-session response was not valid JSON. ${UNKNOWN_REMOTE_OUTCOME}`,
     );
   }
 
   const parsed = CreateSessionResponseSchema.safeParse(body);
   if (!parsed.success) {
-    throw new Error(
-      `Remote agent "${input.action.remoteAgentName}" create-session response was invalid.`,
+    throw new NonRetryableError(
+      `Remote agent "${input.action.remoteAgentName}" create-session response was invalid. ${UNKNOWN_REMOTE_OUTCOME}`,
     );
   }
   const receiverVersion = readRemoteAgentProtocolVersion(parsed.data.protocolVersion);
-  if (receiverVersion !== REMOTE_AGENT_PROTOCOL_VERSION) {
-    throw new FatalError(
-      formatRemoteAgentProtocolMismatch({ name: input.action.remoteAgentName, receiverVersion }),
+  if (!servesRemoteAgentCaller(receiverVersion)) {
+    throw new NonRetryableError(
+      `${formatRemoteAgentProtocolMismatch({ name: input.action.remoteAgentName, receiverVersion })} ${UNKNOWN_REMOTE_OUTCOME} Remote session: ${parsed.data.sessionId}.`,
     );
   }
 
-  return { sessionId: parsed.data.sessionId };
+  if (receiverVersion !== REMOTE_AGENT_PROTOCOL_VERSION)
+    return { earlierProtocol: receiverVersion, sessionId: parsed.data.sessionId };
+  return "deliveryId" in parsed.data
+    ? { deliveryId: parsed.data.deliveryId, sessionId: parsed.data.sessionId }
+    : { sessionId: parsed.data.sessionId };
 }
 
-/** A receiver that speaks another protocol version rejects the create with its own version. */
-async function throwIfRemoteAgentProtocolMismatch(response: Response, name: string): Promise<void> {
-  let body: unknown;
-  try {
-    body = await response.json();
-  } catch {
-    return;
-  }
-  if (body === null || typeof body !== "object") return;
-  if (Reflect.get(body, "code") !== REMOTE_AGENT_PROTOCOL_MISMATCH) return;
-  const receiverVersion = readRemoteAgentProtocolVersion(Reflect.get(body, "protocolVersion"));
-  throw new FatalError(formatRemoteAgentProtocolMismatch({ name, receiverVersion }));
+async function readProtocolRejection(response: Response) {
+  const parsed = ProtocolRejectionSchema.safeParse(await response.json().catch(() => undefined));
+  if (!parsed.success) return undefined;
+  return {
+    version: readRemoteAgentProtocolVersion(parsed.data.protocolVersion),
+    refusedBeforeAdmission:
+      parsed.data.ok === false &&
+      parsed.data.sessionId === undefined &&
+      typeof parsed.data.protocolVersion === "number",
+  };
 }
 
 function buildForwardedTraceAssertion(input: {
   readonly forwardedPrincipal: ForwardedPrincipal | undefined;
   readonly originAudience: ChannelAudience | undefined;
-  readonly parentTraceContext: SessionTraceContext | undefined;
+  readonly parentTraceContext: SessionTraceSeed | undefined;
   readonly traceparent: string | undefined;
 }) {
   const ceiling = decisionToTraceContentCeiling(input.parentTraceContext?.decision);
@@ -224,36 +295,62 @@ function buildForwardedTraceAssertion(input: {
   };
 }
 
+export class RemoteAgentSessionGoneError extends Error {
+  override readonly name = "RemoteAgentSessionGoneError";
+}
+
+async function isRemoteSessionGoneResponse(response: Response): Promise<boolean> {
+  if (response.status === 404 || response.status === 410) return true;
+  if (response.status !== 409) return false;
+  const body: unknown = await response.json().catch(() => undefined);
+  return isObject(body) && (body.code === "session_not_active" || body.code === "session_stranded");
+}
+
 export async function respondToRemoteAgentSession(input: {
   readonly remote: RemoteAgentBinding & { readonly sessionId: string };
   readonly headers: Record<string, string>;
   readonly auth: SessionAuthContext | null | undefined;
-  readonly responses: readonly InputResponse[];
-}): Promise<void> {
+  readonly idempotencyKey?: string;
+  readonly responses: readonly Answer[];
+}): Promise<string | undefined> {
+  const payload: Record<string, unknown> =
+    input.remote.earlierProtocol === V26_INPUT_REMOTE_AGENT_PROTOCOL
+      ? {
+          inputResponses: input.responses.map(({ interactionId, optionId, text }) => ({
+            requestId: interactionId,
+            ...(optionId !== undefined && { optionId }),
+            ...(text !== undefined && { text }),
+          })),
+        }
+      : { answers: input.responses };
+  if (input.remote.earlierProtocol === undefined && input.idempotencyKey !== undefined) {
+    payload.idempotencyKey = input.idempotencyKey;
+  }
+  if (input.remote.forwardPrincipal === true && input.auth != null) {
+    payload.forwardedPrincipal = { current: input.auth };
+  }
   const response = await fetch(
     createRemoteAgentRouteUrl(input.remote.url, createEveSessionRoutePath(input.remote.sessionId)),
     {
-      body: JSON.stringify({
-        inputResponses: input.responses,
-        ...(input.remote.forwardPrincipal === true &&
-          input.auth != null && {
-            forwardedPrincipal: { current: input.auth },
-          }),
-      }),
+      body: JSON.stringify(payload),
       headers: { "content-type": "application/json", ...input.headers },
       method: "POST",
       redirect: "error",
     },
   );
-  if (!response.ok)
-    throw new Error(
-      `Remote agent "${input.remote.name}" input answer failed with HTTP ${response.status}.`,
-    );
+  if (!response.ok) {
+    const message = `Remote agent "${input.remote.name}" input answer failed with HTTP ${response.status}.`;
+    if (await isRemoteSessionGoneResponse(response)) throw new RemoteAgentSessionGoneError(message);
+    throw new Error(message);
+  }
+  if (input.remote.earlierProtocol !== undefined) return undefined;
+  const receipt = AnswerReceiptResponseSchema.safeParse(await response.json().catch(() => null));
+  return receipt.success && receipt.data.sessionId === input.remote.sessionId
+    ? receipt.data.deliveryId
+    : undefined;
 }
 
-/** Continues one remote-agent session by its immutable session ID. */
 export async function continueRemoteAgentSession(input: {
-  /** The dispatching turn's session principal, forwarded when `remote.forwardPrincipal` is set. */
   readonly auth: SessionAuthContext | null;
   readonly callback: {
     readonly callId: string;
@@ -261,26 +358,37 @@ export async function continueRemoteAgentSession(input: {
     readonly token: string;
     readonly url: string;
   };
-  readonly message: string;
+  readonly earlierProtocol?: number;
+  readonly idempotencyKey?: string;
+  readonly message: MessageContent<string | URL>;
   readonly outputSchema?: JsonObject;
   readonly remote: ResolvedRuntimeRemoteAgentNode;
   readonly sessionId: string;
-}): Promise<void> {
+}): Promise<{ readonly sessionId: string; readonly deliveryId?: string }> {
   const forwardedPrincipal = buildForwardedPrincipalField(input);
   const requestBody: {
     callback: typeof input.callback;
     forwardedPrincipal?: ForwardedPrincipal;
-    message: string;
+    idempotencyKey?: string;
+    message: MessageContent<string | URL>;
     outputSchema?: JsonObject;
   } = {
-    callback: input.callback,
+    callback: {
+      ...input.callback,
+      url: callbackUrlForProtocol(
+        input.callback.url,
+        input.earlierProtocol ?? REMOTE_AGENT_PROTOCOL_VERSION,
+      ),
+    },
     message: input.message,
     outputSchema: input.outputSchema,
   };
+  if (input.earlierProtocol === undefined && input.idempotencyKey !== undefined) {
+    requestBody.idempotencyKey = input.idempotencyKey;
+  }
   if (forwardedPrincipal !== undefined) {
     requestBody.forwardedPrincipal = forwardedPrincipal;
   }
-
   const response = await fetch(createRemoteAgentContinueUrl(input.remote, input.sessionId), {
     body: JSON.stringify(requestBody),
     headers: {
@@ -299,6 +407,14 @@ export async function continueRemoteAgentSession(input: {
       `Remote agent "${input.remote.name}" continue-session request failed with HTTP ${response.status}.${compatibilityHint}`,
     );
   }
+  if (input.earlierProtocol !== undefined) return { sessionId: input.sessionId };
+  const receipt = DeliveryReceiptResponseSchema.safeParse(await response.json().catch(() => null));
+  if (!receipt.success) {
+    throw new Error(
+      `Remote agent "${input.remote.name}" continue-session response was not a delivery receipt. The message may have been accepted.`,
+    );
+  }
+  return { deliveryId: receipt.data.deliveryId, sessionId: receipt.data.sessionId };
 }
 
 function buildForwardedPrincipalField(input: {
@@ -309,8 +425,6 @@ function buildForwardedPrincipalField(input: {
   if (input.remote.forwardPrincipal !== true) {
     return undefined;
   }
-  // No current principal (the request was accepted with no credentials):
-  // proceed on transport trust alone.
   if (input.auth === null || input.auth === undefined) {
     return undefined;
   }
@@ -345,7 +459,7 @@ export async function cancelRemoteAgentTurn(input: {
     throw new Error(`Remote agent "${input.remote.name}" cancel-turn response was not valid JSON.`);
   }
 
-  const result = CancelTurnResponseSchema.safeParse(body);
+  const result = RemoteCancelResponseSchema.safeParse(body);
   if (
     !result.success ||
     (result.data.status === "accepted" && result.data.sessionId !== input.sessionId)
@@ -370,7 +484,6 @@ function setHeader(headers: Record<string, string>, name: string, value: string 
   if (value !== undefined) headers[name] = value;
 }
 
-/** Retires one exact remote child session through eve's authenticated reset route. */
 export async function resetRemoteAgentSession(input: {
   readonly reason: string;
   readonly remote: Pick<ResolvedRuntimeRemoteAgentNode, "auth" | "headers" | "name" | "url">;
@@ -390,7 +503,7 @@ export async function resetRemoteAgentSession(input: {
       `Remote agent "${input.remote.name}" reset-session request failed with HTTP ${response.status}.`,
     );
   }
-  const result = ResetResponseSchema.safeParse(await response.json());
+  const result = RemoteResetResponseSchema.safeParse(await response.json());
   if (
     !result.success ||
     (result.data.status === "reset" && result.data.previousSessionId !== input.sessionId)
@@ -402,6 +515,7 @@ export async function resetRemoteAgentSession(input: {
 
 export function resolveRemoteAgentForAction(input: {
   readonly dynamicRemoteAgent?: DynamicRemoteAgentConfig;
+  readonly credentials?: RemoteAgentCredentials;
   readonly nodeId: string;
   readonly registry: RuntimeSubagentRegistry["subagentsByNodeId"];
   readonly remoteAgentName: string;
@@ -410,9 +524,10 @@ export function resolveRemoteAgentForAction(input: {
   const definition = registered?.definition;
   if (input.dynamicRemoteAgent !== undefined) {
     if (definition === undefined) {
-      throw new FatalError(`Missing remote agent "${input.remoteAgentName}" in runtime registry.`);
+      throw new NonRetryableError(
+        `Missing remote agent "${input.remoteAgentName}" in runtime registry.`,
+      );
     }
-    const credentials = resolveDynamicRemoteAgentCredentials(input.dynamicRemoteAgent);
     const config = input.dynamicRemoteAgent;
     const remote: {
       auth?: ResolvedRuntimeRemoteAgentNode["auth"];
@@ -441,45 +556,52 @@ export function resolveRemoteAgentForAction(input: {
     if (config.forwardPrincipal !== undefined) {
       remote.forwardPrincipal = config.forwardPrincipal;
     }
-    if (credentials.auth !== undefined) {
-      remote.auth = credentials.auth;
-    }
-    if (credentials.headers !== undefined) {
-      remote.headers = credentials.headers;
-    }
+    if (input.credentials?.auth !== undefined) remote.auth = input.credentials.auth;
+    if (input.credentials?.headers !== undefined) remote.headers = input.credentials.headers;
     return remote;
   }
   if (definition?.kind !== "remote") {
-    throw new FatalError(`Missing remote agent "${input.remoteAgentName}" in runtime registry.`);
+    throw new NonRetryableError(
+      `Missing remote agent "${input.remoteAgentName}" in runtime registry.`,
+    );
   }
   return definition;
 }
 
-/**
- * Resolves authored outbound headers for a server-authored remote child event.
- *
- * `resolverId` is the key persisted on the `agent.started` event (see
- * `AgentStartedStreamEvent`): it identifies the authored credential
- * functions, never their resolved values. Lookup order mirrors how dispatch
- * chose the key — first as a subagent node id (static remote definition),
- * then as a `credentialsStepId` in the step registry (dynamic remote
- * definition). The matched static definition must still agree with the
- * event's `name`/`url`, so a stale or mismatched key fails closed rather
- * than minting headers for the wrong upstream.
- */
 export async function resolveRemoteAgentStreamHeaders(input: {
-  readonly bundle: CompiledRuntimeAgentBundle;
+  readonly bundle?: import("#runtime/graph.js").AgentNodeBundle;
+  readonly subagentRegistry?: RuntimeSubagentRegistry;
   readonly name: string;
   readonly resolverId?: string;
   readonly url: string;
+  readonly dynamicBinding?: JsonValue | DynamicRemoteBinding;
 }): Promise<Record<string, string>> {
   if (input.resolverId === undefined) {
     return {};
   }
 
-  const nodes = new Set([input.bundle.graph.root, ...input.bundle.graph.nodesByNodeId.values()]);
-  for (const node of nodes) {
-    const definition = node.subagentRegistry.subagentsByNodeId.get(input.resolverId)?.definition;
+  const registries =
+    input.bundle !== undefined
+      ? [...new Set([input.bundle.graph.root, ...input.bundle.graph.nodesByNodeId.values()])].map(
+          (node) => node.subagentRegistry,
+        )
+      : input.subagentRegistry !== undefined
+        ? [input.subagentRegistry]
+        : [];
+  for (const subagentRegistry of registries) {
+    const { dynamicNodeIds, dynamicResolvers } = subagentRegistry;
+    if (dynamicNodeIds.has(input.resolverId)) {
+      if (input.dynamicBinding === undefined) return {};
+      return await resolveRemoteAgentRequestHeaders(
+        await remoteAgentCredentials({
+          binding: input.dynamicBinding as DynamicRemoteBinding,
+          destination: { name: input.name, url: input.url },
+          nodeId: input.resolverId,
+          resolvers: dynamicResolvers,
+        }),
+      );
+    }
+    const definition = subagentRegistry.subagentsByNodeId.get(input.resolverId)?.definition;
     if (definition === undefined) continue;
     if (
       definition.kind !== "remote" ||
@@ -491,64 +613,7 @@ export async function resolveRemoteAgentStreamHeaders(input: {
     return await resolveRemoteAgentRequestHeaders(definition);
   }
 
-  const credentials = resolveDynamicRemoteAgentCredentials({
-    credentialsStepId: input.resolverId,
-    description: "",
-    path: "",
-    url: input.url,
-  });
-  return await resolveRemoteAgentRequestHeaders(credentials);
-}
-
-function resolveDynamicRemoteAgentCredentials(config: DynamicRemoteAgentConfig): {
-  readonly auth?: ResolvedRuntimeRemoteAgentNode["auth"];
-  readonly headers?: HeadersValue;
-} {
-  if (config.credentialsStepId === undefined) {
-    return {};
-  }
-  const factory = getStepRegistry().get(config.credentialsStepId);
-  if (factory === undefined) {
-    throw new Error(
-      `Dynamic remote subagent credentials function "${config.credentialsStepId}" is not registered.`,
-    );
-  }
-  const record = expectObjectRecord(factory(), "Dynamic remote subagent credentials are invalid.");
-  const credentials: {
-    auth?: ResolvedRuntimeRemoteAgentNode["auth"];
-    headers?: HeadersValue;
-  } = {};
-  if (record.auth !== undefined) {
-    credentials.auth = expectFunction(record.auth, "Dynamic remote subagent auth is invalid.");
-  }
-  if (record.headers !== undefined) {
-    credentials.headers = resolveDynamicRemoteAgentHeaders(record.headers);
-  }
-  return credentials;
-}
-
-function resolveDynamicRemoteAgentHeaders(value: unknown): HeadersValue {
-  if (typeof value === "function") {
-    return value as Exclude<HeadersValue, Readonly<Record<string, string>>>;
-  }
-  const record = expectObjectRecord(value, "Dynamic remote subagent headers are invalid.");
-  for (const headerValue of Object.values(record)) {
-    if (typeof headerValue !== "string") {
-      throw new Error("Dynamic remote subagent headers are invalid.");
-    }
-  }
-  return record as Readonly<Record<string, string>>;
-}
-
-function getStepRegistry(): Map<string, Function> {
-  const key = Symbol.for("@workflow/core//registeredSteps");
-  const global = globalThis as Record<symbol, Map<string, Function> | undefined>;
-  let registry = global[key];
-  if (registry === undefined) {
-    registry = new Map();
-    global[key] = registry;
-  }
-  return registry;
+  throw new Error("This remote child's stream doesn't match an authored remote agent.");
 }
 
 function createRemoteAgentSessionUrl(remote: ResolvedRuntimeRemoteAgentNode): string {
@@ -588,8 +653,8 @@ async function resolveRemoteAgentRequestHeaders(
 function formatRemoteAgentCallInputMessage(input: {
   readonly action: RuntimeRemoteAgentDispatchRequest;
   readonly remote: ResolvedRuntimeRemoteAgentNode;
-}): string {
-  const message = typeof input.action.input.message === "string" ? input.action.input.message : "";
+}): MessageContent<string | URL> {
+  const message = normalizeAgentMessage(input.action.input.message as MessageContent<string | URL>);
   return formatSubagentInput({
     description: input.remote.description,
     message,

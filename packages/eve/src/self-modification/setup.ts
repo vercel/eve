@@ -5,21 +5,38 @@ import { join, relative } from "node:path";
 import { promisify } from "node:util";
 
 import { discoverAgent } from "#discover/discover-agent.js";
-import { stripLogicalPathExtension } from "#discover/filesystem.js";
+import {
+  stripLogicalPathExtension,
+  SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS,
+} from "#discover/filesystem.js";
+import { sourcesOf } from "#discover/manifest.js";
 import {
   captureVercel,
   runVercelCaptureStdout,
   type VercelCaptureResult,
 } from "#setup/primitives/run-vercel.js";
-import type { VercelProjectReference } from "#setup/project-resolution.js";
+import type { VercelProjectLink } from "#internal/vercel/project-link.js";
 
-import { SELF_MODIFICATION_CONFIG_PATH } from "./git-workspace.js";
 import { renderLocalSelfModificationExtension } from "./scaffold.js";
+
+export const SELF_MODIFICATION_CONFIG_PATH = "agent/extensions/self/extension.ts";
+export const LEGACY_SELF_MODIFICATION_CONFIG_PATHS: readonly string[] =
+  SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS.flatMap((ext) => [
+    `agent/extensions/self-modification/extension${ext}`,
+    `agent/extensions/self-modification${ext}`,
+  ]);
+const LOCAL_SELF_MODIFICATION_CONFIG_PATHS: readonly string[] = [
+  ...SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS.flatMap((ext) => [
+    `agent/extensions/self/extension${ext}`,
+    `agent/extensions/self${ext}`,
+  ]),
+  ...LEGACY_SELF_MODIFICATION_CONFIG_PATHS,
+];
+export const DEPLOYED_SELF_MODIFICATION_CONFIG_PATH =
+  "agent/extensions/self-modification-remote/extension.ts";
 
 const runFile = promisify(execFile);
 const GENERATED_MARKER = "// eve-self-modification: generated-v1";
-const LEGACY_LOCAL_CONFIG =
-  'import { defineSelfModificationConfig } from "eve/self-modification/config";\n\nexport default defineSelfModificationConfig({});\n';
 const DEFAULT_EXTENSION = renderLocalSelfModificationExtension();
 
 export interface SelfModificationSetupValues {
@@ -28,7 +45,6 @@ export interface SelfModificationSetupValues {
   readonly connector: string;
   readonly directory: string;
   readonly repository: string;
-  readonly vercelBackend: boolean;
 }
 export interface DetectedGitRepository {
   readonly branch?: string;
@@ -38,11 +54,12 @@ export interface DetectedGitRepository {
   readonly remoteKind: "github" | "missing" | "other";
 }
 export interface SelfModificationSetupOperations {
-  attachConnector(connector: string, project: VercelProjectReference): Promise<void>;
+  attachConnector(connector: string, project: VercelProjectLink): Promise<void>;
   detectChannelNames(): Promise<readonly string[]>;
   detectGitRepository(): Promise<DetectedGitRepository>;
-  findOrCreateConnector(name: string, project: VercelProjectReference): Promise<string>;
+  findOrCreateConnector(name: string, project: VercelProjectLink): Promise<string>;
   readConfig(): Promise<string | undefined>;
+  readLocalConfig(): Promise<string | undefined>;
   writeConfig(source: string): Promise<void>;
 }
 
@@ -64,81 +81,76 @@ export function renderSelfModificationConfig(values?: SelfModificationSetupValue
   if (values === undefined) return DEFAULT_EXTENSION;
 
   const channelNames = [...new Set(values.channelNames)].filter((name) => name !== "eve").sort();
-  const channelCases = (values.vercelBackend ? channelNames : [])
+  const channelCases = channelNames
     .map(
       (name) => `      case ${JSON.stringify(`channel:${name}`)}:
         // Authorize trusted principals for this channel before returning true.
         return false;`,
     )
     .join("\n");
-  const httpCase = values.vercelBackend
-    ? `        case "http": {
-          const projectId = process.env.VERCEL_PROJECT_ID;
-          return (
-            projectId !== undefined &&
-            projectId.length > 0 &&
-            principal?.authenticator === "oidc" &&
-            (principal.issuer === "https://oidc.vercel.com" ||
-              principal.issuer?.startsWith("https://oidc.vercel.com/") === true) &&
-            principal.attributes.project_id === projectId
-          );
-        }
-`
-    : "";
+  const httpCase = `      case "channel:eve": {
+        const projectId = process.env.VERCEL_PROJECT_ID;
+        return (
+          projectId !== undefined &&
+          projectId.length > 0 &&
+          principal?.authenticator === "oidc" &&
+          (principal.issuer === "https://oidc.vercel.com" ||
+            principal.issuer?.startsWith("https://oidc.vercel.com/") === true) &&
+          principal.attributes.project_id === projectId
+        );
+      }
+`;
   const switchCases = `${httpCase}${channelCases}`;
   const credentialErrorMessage = `Self-modification could not obtain a GitHub credential from Vercel Connect for ${values.connector}. Install and attach the configured GitHub connector to this Vercel project, install the managed GitHub App for the configured repository, then retry.`;
   const body = `import { getToken } from "@vercel/connect";
-import selfModification from "eve/self-modification";
+import selfModification from "eve/extensions/self-modification/remote";
 
 export default selfModification({
-  deployed: {
-    source: {
-      git: {
-        repository: ${JSON.stringify(values.repository)},
-        directory: ${JSON.stringify(values.directory)},
-      },
+  source: {
+    git: {
+      repository: ${JSON.stringify(values.repository)},
+      directory: ${JSON.stringify(values.directory)},
     },
-    target: { branch: ${JSON.stringify(values.branch)} },
-    credentials: {
-      async resolve({ capability, repository }) {
-        try {
-          return await getToken(${JSON.stringify(values.connector)}, {
-            authorizationDetails: [
-              {
-                type: "github_app_installation",
-                repositories: [repository.owner + "/" + repository.repo],
-              },
-            ],
-            scopes:
-              capability === "checkout"
-                ? ["contents:read", "metadata:read"]
-                : ["contents:write", "pull_requests:write", "metadata:read"],
-            subject: { type: "app" },
-          });
-        } catch (error) {
-          throw new Error(${JSON.stringify(credentialErrorMessage)}, { cause: error });
-        }
-      },
-    },
-    authorize: ({ channel, principal }) => {
-      switch (channel.kind) {
-${switchCases}        default:
-          // Add another branch when you add a trusted channel.
-          return false;
+  },
+  target: { branch: ${JSON.stringify(values.branch)} },
+  credentials: {
+    async resolve({ capability, repository }) {
+      try {
+        return await getToken(${JSON.stringify(values.connector)}, {
+          authorizationDetails: [
+            {
+              type: "github_app_installation",
+              repositories: [repository.owner + "/" + repository.repo],
+            },
+          ],
+          scopes:
+            capability === "checkout"
+              ? ["contents:read", "metadata:read"]
+              : ["contents:write", "pull_requests:write", "metadata:read"],
+          subject: { type: "app" },
+        });
+      } catch (error) {
+        throw new Error(${JSON.stringify(credentialErrorMessage)}, { cause: error });
       }
     },
+  },
+  authorize: ({ channel, principal }) => {
+    switch (channel.kind) {
+${switchCases}      default:
+        // Add another branch when you add a trusted channel.
+        return false;
+    }
   },
 });
 `;
   return `${GENERATED_MARKER} digest:${createHash("sha256").update(body).digest("hex")}\n${body}`;
 }
 
-/** Distinguishes resumable generated source from authored source without evaluating it. */
 export function classifySelfModificationConfig(
   source: string | undefined,
 ): "missing" | "local" | "generated" | "authored" {
   if (source === undefined) return "missing";
-  if (source === renderSelfModificationConfig() || source === LEGACY_LOCAL_CONFIG) return "local";
+  if (source === DEFAULT_EXTENSION) return "local";
   const [marker, ...body] = source.split("\n");
   const match = /^\/\/ eve-self-modification: generated-v1 digest:([a-f0-9]{64})$/u.exec(
     marker ?? "",
@@ -164,11 +176,11 @@ export function defaultSelfModificationSetupOperations(
   deps: SelfModificationSetupDependencies = defaultDependencies,
   projectRoot: string = appRoot,
 ): SelfModificationSetupOperations {
-  const configPath = join(appRoot, SELF_MODIFICATION_CONFIG_PATH);
+  const configPath = join(appRoot, DEPLOYED_SELF_MODIFICATION_CONFIG_PATH);
   return {
     async detectChannelNames() {
       const discovered = await discoverAgent({ appRoot, agentRoot: join(appRoot, "agent") });
-      return discovered.manifest.channels.map((source) =>
+      return sourcesOf(discovered.manifest, "channel").map((source) =>
         stripLogicalPathExtension(source.logicalPath).replace(/^channels\//, ""),
       );
     },
@@ -193,13 +205,16 @@ export function defaultSelfModificationSetupOperations(
           remote === undefined ? "missing" : repository === undefined ? "other" : "github",
       };
     },
-    async readConfig() {
-      try {
-        return await readFile(configPath, "utf8");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-        throw error;
+    readConfig: () => readOptionalFile(configPath),
+    async readLocalConfig() {
+      let fallback: string | undefined;
+      for (const candidate of LOCAL_SELF_MODIFICATION_CONFIG_PATHS) {
+        const content = await readOptionalFile(join(appRoot, candidate));
+        if (content === undefined) continue;
+        if (classifySelfModificationConfig(content) === "authored") return content;
+        fallback ??= content;
       }
+      return fallback;
     },
     async writeConfig(source) {
       await mkdir(join(configPath, ".."), { recursive: true });
@@ -247,6 +262,15 @@ export function defaultSelfModificationSetupOperations(
   };
 }
 
+async function readOptionalFile(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 function parseCreatedConnector(stdout: string): string | undefined {
   try {
     const value = JSON.parse(stdout) as { uid?: unknown };
@@ -280,7 +304,7 @@ function parseConnectorListPage(
 
 async function listGitHubConnectors(
   appRoot: string,
-  project: VercelProjectReference,
+  project: VercelProjectLink,
   capture: typeof captureVercel,
 ): Promise<{ type: string; uid: string }[]> {
   const connectors: { type: string; uid: string }[] = [];

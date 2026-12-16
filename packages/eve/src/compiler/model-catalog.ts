@@ -5,271 +5,157 @@ import { z } from "#compiled/zod/index.js";
 import { AI_GATEWAY_MODELS_CATALOG_URL, vercelGatewayFetch } from "#internal/gateway.js";
 import {
   catalogModelSchema,
-  findCatalogModelByProviderModelId,
-  findCatalogModelBySlug,
-  modelCatalogLimitsFromProvider,
+  createModelMetadata,
+  lookupCatalogModelByProviderModelId,
+  lookupCatalogModelBySlug,
   modelCatalogResponseSchema,
-  normalizeCatalogModelId,
+  type ModelCatalog,
+  type ModelCatalogEntry,
+  type ModelMetadata,
 } from "#internal/model-catalog.js";
-const COMPILED_RUNTIME_MODEL_CATALOG_CACHE_KIND = "eve-model-catalog-cache";
-const COMPILED_RUNTIME_MODEL_CATALOG_CACHE_VERSION = 2;
-const COMPILED_RUNTIME_MODEL_CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
-export {
-  catalogModelProviderSchema,
-  catalogModelSchema,
-  modelCatalogResponseSchema,
-} from "#internal/model-catalog.js";
-export type { CatalogModelProvider, CatalogModel } from "#internal/model-catalog.js";
 
-/**
- * Stable runtime model limits that eve can embed in compiled artifacts without
- * resolving provider metadata at runtime.
- */
-export type CompiledRuntimeModelLimits = z.infer<typeof compiledRuntimeModelLimitsSchema>;
+const MODEL_CATALOG_CACHE_KIND = "eve-model-catalog-cache";
+const MODEL_CATALOG_CACHE_VERSION = 2;
+const MODEL_CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
+const MODEL_CATALOG_FETCH_TIMEOUT_MS = 15_000;
+const MODEL_CATALOG_RETRY_DELAYS_MS = [250, 500];
+const MODEL_CATALOG_RETRY_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
 
-const compiledRuntimeModelLimitsSchema = z
-  .object({
-    contextWindowTokens: z.number().int().positive(),
-    maxOutputTokens: z.number().int().positive().optional(),
-  })
-  .strict();
-
-const compiledRuntimeModelCatalogCacheSchema = z
+const modelCatalogCacheSchema = z
   .object({
     fetchedAt: z.string(),
-    kind: z.literal(COMPILED_RUNTIME_MODEL_CATALOG_CACHE_KIND),
+    kind: z.literal(MODEL_CATALOG_CACHE_KIND),
     models: z.array(catalogModelSchema),
     providerAliases: z.record(z.string(), z.string()),
-    version: z.literal(COMPILED_RUNTIME_MODEL_CATALOG_CACHE_VERSION),
+    version: z.literal(MODEL_CATALOG_CACHE_VERSION),
   })
   .strict();
 
-const builtInCompiledRuntimeModelLimitsById = new Map<string, CompiledRuntimeModelLimits>([
-  [
-    "anthropic/claude-opus-4.7",
-    {
-      contextWindowTokens: 200_000,
-      maxOutputTokens: 32_000,
-    },
-  ],
-  [
-    "openai/gpt-5.4",
-    {
-      contextWindowTokens: 400_000,
-      maxOutputTokens: 128_000,
-    },
-  ],
-  [
-    "openai/gpt-5.4-mini",
-    {
-      contextWindowTokens: 400_000,
-      maxOutputTokens: 128_000,
-    },
-  ],
-]);
+type ModelCatalogCache = z.infer<typeof modelCatalogCacheSchema>;
 
-/**
- * Loader that resolves compile-time model limits for one application build.
- */
 export interface CompiledRuntimeModelCatalogLoader {
-  getModelLimits(modelId: string): Promise<CompiledRuntimeModelLimits | null>;
+  getModelLimits(modelId: string): Promise<ModelCatalogEntry | null>;
   getByProviderModelId(
     provider: string,
     providerModelId: string,
-  ): Promise<{ slug: string; limits: CompiledRuntimeModelLimits } | null>;
+  ): Promise<ModelCatalogEntry | null>;
+  loadModelMetadata(): Promise<ModelMetadata>;
 }
 
-/**
- * Resolves the app-local cache path used for AI Gateway model metadata during
- * compilation.
- */
-export function resolveCompiledRuntimeModelCatalogCachePath(appRoot: string): string {
-  return join(appRoot, ".eve", "cache", "model-catalog.json");
-}
+export const resolveCompiledRuntimeModelCatalogCachePath = (appRoot: string): string =>
+  join(appRoot, ".eve", "cache", "model-catalog.json");
 
-/**
- * Creates a per-build loader that caches the AI Gateway model catalog in
- * memory and on disk, with stale-on-error fallback.
- */
 export function createCompiledRuntimeModelCatalogLoader(
   appRoot: string,
 ): CompiledRuntimeModelCatalogLoader {
-  let cachedCatalogPromise: Promise<CompiledRuntimeModelCatalogCache | null> | null = null;
-  let fetchedCatalogError: unknown = null;
-  let fetchedCatalogPromise: Promise<CompiledRuntimeModelCatalogCache> | null = null;
+  let cachedPromise: Promise<ModelCatalogCache | null> | null = null;
+  let fetchedError: unknown = null;
+  let fetchedPromise: Promise<ModelCatalogCache> | null = null;
 
-  const getCachedCatalog = async (): Promise<CompiledRuntimeModelCatalogCache | null> => {
-    cachedCatalogPromise ??= readModelCatalogCache(appRoot);
-    return await cachedCatalogPromise;
-  };
-
-  const getFetchedCatalog = async (): Promise<CompiledRuntimeModelCatalogCache> => {
-    if (fetchedCatalogError !== null) {
-      throw fetchedCatalogError;
-    }
-
-    if (fetchedCatalogPromise !== null) {
-      return await fetchedCatalogPromise;
-    }
-
-    fetchedCatalogPromise = fetchAndPersistModelCatalog(appRoot).then((catalog) => {
-      cachedCatalogPromise = Promise.resolve(catalog);
+  const getCached = () => (cachedPromise ??= readModelCatalogCache(appRoot));
+  const getFetched = async (): Promise<ModelCatalogCache> => {
+    if (fetchedError !== null) throw fetchedError;
+    if (fetchedPromise !== null) return await fetchedPromise;
+    fetchedPromise = fetchAndPersistModelCatalog(appRoot).then((catalog) => {
+      cachedPromise = Promise.resolve(catalog);
       return catalog;
     });
-
     try {
-      return await fetchedCatalogPromise;
+      return await fetchedPromise;
     } catch (error) {
-      fetchedCatalogError = error;
+      fetchedError = error;
       throw error;
     }
   };
-
-  const resolveModelsFromCacheOrFetch = async (options?: {
-    forceRefresh?: boolean;
-  }): Promise<CompiledRuntimeModelCatalogCache | null> => {
-    const cachedCatalog = await getCachedCatalog();
-
-    if (options?.forceRefresh !== true && cachedCatalog !== null && isCacheFresh(cachedCatalog)) {
-      return cachedCatalog;
-    }
-
-    try {
-      return await getFetchedCatalog();
-    } catch (error) {
-      if (cachedCatalog !== null) {
-        return cachedCatalog;
+  const resolveCatalog = async (forceRefresh = false): Promise<ModelCatalogCache> => {
+    const cached = await getCached();
+    if (!forceRefresh && cached !== null) {
+      const fetchedAt = Date.parse(cached.fetchedAt);
+      if (Number.isFinite(fetchedAt) && Date.now() - fetchedAt <= MODEL_CATALOG_CACHE_TTL_MS) {
+        return cached;
       }
+    }
+    try {
+      return await getFetched();
+    } catch (error) {
+      if (cached !== null) return cached;
       throw error;
     }
   };
+  const lookup = async (find: (catalog: ModelCatalog) => ModelCatalogEntry | null) =>
+    find(await resolveCatalog()) ?? find(await resolveCatalog(true));
 
   return {
-    async getModelLimits(modelId) {
-      const builtInLimits =
-        builtInCompiledRuntimeModelLimitsById.get(modelId) ??
-        builtInCompiledRuntimeModelLimitsById.get(normalizeCatalogModelId(modelId));
-      if (builtInLimits !== undefined) {
-        return builtInLimits;
+    getByProviderModelId: (provider, id) =>
+      lookup((c) => lookupCatalogModelByProviderModelId(c, provider, id)),
+    getModelLimits: (modelId) => lookup((c) => lookupCatalogModelBySlug(c, modelId)),
+    async loadModelMetadata() {
+      try {
+        const catalog = await resolveCatalog();
+        return createModelMetadata({ catalog, fetchedAt: catalog.fetchedAt });
+      } catch {
+        return createModelMetadata(null);
       }
-
-      let resolved = await resolveModelsFromCacheOrFetch();
-      if (resolved === null) return null;
-
-      let model = findCatalogModelBySlug(resolved.models, modelId);
-      if (model === undefined) {
-        resolved = await resolveModelsFromCacheOrFetch({ forceRefresh: true });
-        if (resolved === null) return null;
-        model = findCatalogModelBySlug(resolved.models, modelId);
-      }
-
-      if (model !== undefined) {
-        for (const provider of model.providers) {
-          const limits = modelCatalogLimitsFromProvider(provider);
-          if (limits !== null) {
-            return limits;
-          }
-        }
-      }
-
-      return null;
-    },
-
-    async getByProviderModelId(provider, providerModelId) {
-      let resolved = await resolveModelsFromCacheOrFetch();
-      if (resolved === null) return null;
-
-      let match = findCatalogModelByProviderModelId({
-        models: resolved.models,
-        provider,
-        providerAliases: resolved.providerAliases,
-        providerModelId,
-      });
-      if (match === null) {
-        resolved = await resolveModelsFromCacheOrFetch({ forceRefresh: true });
-        if (resolved === null) return null;
-        match = findCatalogModelByProviderModelId({
-          models: resolved.models,
-          provider,
-          providerAliases: resolved.providerAliases,
-          providerModelId,
-        });
-      }
-
-      if (match !== null) {
-        const limits = modelCatalogLimitsFromProvider(match.provider);
-        if (limits !== null) {
-          return { slug: match.model.slug, limits };
-        }
-      }
-
-      return null;
     },
   };
 }
 
-type CompiledRuntimeModelCatalogCache = z.infer<typeof compiledRuntimeModelCatalogCacheSchema>;
-
-async function fetchAndPersistModelCatalog(
-  appRoot: string,
-): Promise<CompiledRuntimeModelCatalogCache> {
-  const response = await vercelGatewayFetch(AI_GATEWAY_MODELS_CATALOG_URL);
-
-  if (!response.ok) {
-    throw new Error(
-      `AI Gateway model catalog request failed with HTTP ${response.status} ${response.statusText}.`,
-    );
+async function fetchModelCatalog(): Promise<unknown> {
+  const signal = AbortSignal.timeout(MODEL_CATALOG_FETCH_TIMEOUT_MS);
+  let retriedError: unknown;
+  for (let attempt = 0; ; attempt++) {
+    let retryableStatus = false;
+    try {
+      const response = await vercelGatewayFetch(AI_GATEWAY_MODELS_CATALOG_URL, { signal });
+      if (response.ok) return await response.json();
+      retryableStatus = MODEL_CATALOG_RETRY_STATUSES.has(response.status);
+      await response.body?.cancel().catch(() => {});
+      throw new Error(
+        `AI Gateway model catalog request failed with HTTP ${response.status} ${response.statusText}.`,
+      );
+    } catch (error) {
+      if (signal.aborted) throw retriedError ?? error;
+      const delayMs = MODEL_CATALOG_RETRY_DELAYS_MS[attempt];
+      const transient =
+        retryableStatus ||
+        (error instanceof TypeError &&
+          (error.message === "fetch failed" || error.message === "terminated"));
+      if (delayMs === undefined || !transient) throw error;
+      retriedError = error;
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
   }
+}
 
-  const parsed = modelCatalogResponseSchema.safeParse(await response.json());
-
+async function fetchAndPersistModelCatalog(appRoot: string): Promise<ModelCatalogCache> {
+  const parsed = modelCatalogResponseSchema.safeParse(await fetchModelCatalog());
   if (!parsed.success) {
     throw new Error("AI Gateway model catalog response did not match the expected schema.");
   }
-
-  const cacheArtifact: CompiledRuntimeModelCatalogCache = {
+  const cacheArtifact: ModelCatalogCache = {
     fetchedAt: new Date().toISOString(),
-    kind: COMPILED_RUNTIME_MODEL_CATALOG_CACHE_KIND,
+    kind: MODEL_CATALOG_CACHE_KIND,
     models: parsed.data.models,
     providerAliases: parsed.data.providerAliases,
-    version: COMPILED_RUNTIME_MODEL_CATALOG_CACHE_VERSION,
+    version: MODEL_CATALOG_CACHE_VERSION,
   };
-
   try {
-    const cachePath = resolveCompiledRuntimeModelCatalogCachePath(appRoot);
     await mkdir(join(appRoot, ".eve", "cache"), { recursive: true });
-    await writeFile(cachePath, `${JSON.stringify(cacheArtifact, null, 2)}\n`, "utf8");
-  } catch {
-    // Cache persistence is best-effort; the fetched data is still usable.
-  }
-
+    await writeFile(
+      resolveCompiledRuntimeModelCatalogCachePath(appRoot),
+      `${JSON.stringify(cacheArtifact, null, 2)}\n`,
+      "utf8",
+    );
+  } catch {}
   return cacheArtifact;
 }
 
-async function readModelCatalogCache(
-  appRoot: string,
-): Promise<CompiledRuntimeModelCatalogCache | null> {
+async function readModelCatalogCache(appRoot: string): Promise<ModelCatalogCache | null> {
   try {
-    const cacheText = await readFile(resolveCompiledRuntimeModelCatalogCachePath(appRoot), "utf8");
-    const parsed = compiledRuntimeModelCatalogCacheSchema.safeParse(JSON.parse(cacheText));
+    const raw = await readFile(resolveCompiledRuntimeModelCatalogCachePath(appRoot), "utf8");
+    const parsed = modelCatalogCacheSchema.safeParse(JSON.parse(raw));
     return parsed.success ? parsed.data : null;
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      "code" in error &&
-      typeof error.code === "string" &&
-      error.code === "ENOENT"
-    ) {
-      return null;
-    }
+  } catch {
     return null;
   }
-}
-
-function isCacheFresh(cache: CompiledRuntimeModelCatalogCache): boolean {
-  const fetchedAt = Date.parse(cache.fetchedAt);
-  if (!Number.isFinite(fetchedAt)) {
-    return false;
-  }
-  return Date.now() - fetchedAt <= COMPILED_RUNTIME_MODEL_CATALOG_CACHE_TTL_MS;
 }

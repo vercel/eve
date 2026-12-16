@@ -1,8 +1,10 @@
 import { execFile as execFileCallback } from "node:child_process";
+import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
+import { resolveCatalogReferences } from "./package-catalog.mjs";
 
 const execFile = promisify(execFileCallback);
 
@@ -294,122 +296,6 @@ function parsePackOutput(stdout, stderr, packageRoot) {
 }
 
 /*
- * Walks up from `startDirectory` to find the nearest `pnpm-workspace.yaml`,
- * parses its top-level `catalog:` block, and returns a map of dependency
- * name → version range. Returns an empty map if no workspace file is found
- * or it has no catalog. Uses a minimal line-based parser because we control
- * the file's shape and don't want to add a YAML dependency.
- */
-async function readWorkspaceCatalog(startDirectory) {
-  let currentDirectory = resolve(startDirectory);
-
-  while (true) {
-    const candidate = join(currentDirectory, "pnpm-workspace.yaml");
-
-    if (await pathExists(candidate)) {
-      const source = await readFile(candidate, "utf8");
-      const lines = source.split(/\r?\n/);
-      const catalog = new Map();
-      let inCatalogBlock = false;
-
-      for (const line of lines) {
-        if (/^catalog:\s*$/.test(line)) {
-          inCatalogBlock = true;
-          continue;
-        }
-
-        if (inCatalogBlock) {
-          if (/^\S/.test(line)) {
-            break;
-          }
-
-          const match = line.match(/^\s+"?([^":\s]+)"?:\s*"?([^"\s]+)"?\s*$/);
-
-          if (match) {
-            catalog.set(match[1], match[2]);
-          }
-        }
-      }
-
-      return catalog;
-    }
-
-    const parentDirectory = dirname(currentDirectory);
-
-    if (parentDirectory === currentDirectory) {
-      return new Map();
-    }
-
-    currentDirectory = parentDirectory;
-  }
-}
-
-/*
- * Returns a manifest with all `catalog:` references resolved to concrete
- * versions from the workspace catalog, plus a flag indicating whether any
- * rewrite was needed.
- */
-async function resolveCatalogReferences(packageRoot, manifest) {
-  const depTypes = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
-
-  let hasCatalogReference = false;
-
-  outer: for (const depType of depTypes) {
-    const block = manifest[depType];
-
-    if (!block || typeof block !== "object") {
-      continue;
-    }
-
-    for (const range of Object.values(block)) {
-      if (typeof range === "string" && range.startsWith("catalog:")) {
-        hasCatalogReference = true;
-        break outer;
-      }
-    }
-  }
-
-  if (!hasCatalogReference) {
-    return {
-      manifest,
-      rewrote: false,
-    };
-  }
-
-  const catalog = await readWorkspaceCatalog(packageRoot);
-  const rewritten = JSON.parse(JSON.stringify(manifest));
-
-  for (const depType of depTypes) {
-    const block = rewritten[depType];
-
-    if (!block || typeof block !== "object") {
-      continue;
-    }
-
-    for (const [name, range] of Object.entries(block)) {
-      if (typeof range !== "string" || !range.startsWith("catalog:")) {
-        continue;
-      }
-
-      const resolved = catalog.get(name);
-
-      if (!resolved) {
-        throw new Error(
-          `Dependency "${name}" in "${packageRoot}/package.json" uses "${range}" but is not defined in the workspace catalog.`,
-        );
-      }
-
-      block[name] = resolved;
-    }
-  }
-
-  return {
-    manifest: rewritten,
-    rewrote: true,
-  };
-}
-
-/*
  * Replaces `catalog:` references inside an already-packed npm tarball with
  * concrete versions from the workspace catalog. The tarball is extracted to
  * a temp dir, its `package/package.json` is rewritten, and the tarball is
@@ -450,16 +336,121 @@ async function rewriteCatalogReferencesInTarball(tarballPath, packageRoot) {
   }
 }
 
-export async function runPack(packageRoot, packDirectory) {
+function parsePnpmPackOutput(stdout, stderr, packageRoot) {
+  const trimmedStdout = stdout.trim();
+
+  try {
+    const parsed = JSON.parse(trimmedStdout);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed;
+    }
+  } catch {}
+
+  for (
+    let index = trimmedStdout.lastIndexOf("{");
+    index >= 0;
+    index = trimmedStdout.lastIndexOf("{", index - 1)
+  ) {
+    if (index > 0 && trimmedStdout[index - 1] !== "\n" && trimmedStdout[index - 1] !== "\r") {
+      continue;
+    }
+
+    try {
+      const parsed = JSON.parse(trimmedStdout.slice(index));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch {}
+  }
+
+  const stderrText = stderr.trim();
+  throw new Error(
+    [
+      `Failed to parse pnpm pack output for "${packageRoot}".`,
+      stderrText === "" ? null : stderrText,
+    ]
+      .filter((value) => value !== null)
+      .join("\n"),
+  );
+}
+
+export async function runPack(packageRoot, packDirectory, { skipPrepack = false } = {}) {
   const packagePath = resolve(packageRoot);
-  const { stderr, stdout } = await execFile(
-    "npm",
-    ["pack", "--json", "--pack-destination", packDirectory],
-    {
+  const manifest = await readJson(join(packagePath, "package.json"));
+  const stagingDirectory = manifest.publishConfig?.directory;
+
+  if (stagingDirectory) {
+    const stagingRoot = resolve(packagePath, stagingDirectory);
+    if (skipPrepack) {
+      const stageMarkerPath = join(stagingRoot, ".eve-package-stage");
+      if (!(await pathExists(stageMarkerPath))) {
+        throw new Error(
+          `Cannot skip prepack for "${packagePath}": missing staging marker "${stageMarkerPath}".`,
+        );
+      }
+    }
+
+    const packageName =
+      typeof manifest.name === "string" && manifest.name.length > 0
+        ? manifest.name
+        : basename(packagePath);
+    const packageVersion =
+      typeof manifest.version === "string" && manifest.version.length > 0
+        ? manifest.version
+        : "0.0.0";
+    const normalizedName = packageName.replace(/^@/, "").replaceAll("/", "-");
+    const tarballFilename = `${normalizedName}-${packageVersion}.tgz`;
+    const tarballPath = resolve(packDirectory, tarballFilename);
+    await mkdir(resolve(packDirectory), { recursive: true });
+
+    const pnpmArgs = [
+      "pack",
+      ...(skipPrepack ? ["--config.ignore-scripts=true"] : []),
+      "--out",
+      tarballPath,
+      "--json",
+    ];
+    const output = await execFile("pnpm", pnpmArgs, {
       cwd: packagePath,
       maxBuffer: 16 * 1024 * 1024,
-    },
-  );
+    });
+    const pnpmResult = parsePnpmPackOutput(output.stdout, output.stderr, packagePath);
+    const rawFiles = Array.isArray(pnpmResult.files) ? pnpmResult.files : [];
+    const files = await Promise.all(
+      rawFiles
+        .filter((file) => file && typeof file === "object" && typeof file.path === "string")
+        .map(async (file) => {
+          const fileStats = await stat(join(stagingRoot, file.path));
+          return {
+            path: file.path,
+            size: fileStats.size,
+          };
+        }),
+    );
+    const unpackedSize = files.reduce((total, file) => total + file.size, 0);
+    const bytes = await readFile(tarballPath);
+    const name = typeof pnpmResult.name === "string" ? pnpmResult.name : packageName;
+    const version = typeof pnpmResult.version === "string" ? pnpmResult.version : packageVersion;
+
+    return {
+      entryCount: files.length,
+      filename: tarballFilename,
+      files,
+      id: `${name}@${version}`,
+      integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
+      name,
+      shasum: createHash("sha1").update(bytes).digest("hex"),
+      size: bytes.length,
+      unpackedSize,
+      version,
+    };
+  }
+
+  const output = await execFile("npm", ["pack", "--json", "--pack-destination", packDirectory], {
+    cwd: packagePath,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const { stderr, stdout } = output;
   const results = parsePackOutput(stdout, stderr, packagePath);
   const packResult = Array.isArray(results) ? results[0] : null;
 
@@ -514,8 +505,10 @@ async function collectInstalledPackageSnapshot(input) {
       "install",
       "--ignore-scripts",
       "--no-audit",
+      "--no-fund",
       "--no-package-lock",
       "--no-save",
+      "--prefer-offline",
       resolve(input.tarballPath),
     ],
     {
@@ -620,7 +613,9 @@ export async function collectPublishedPackageReport(options) {
   const installDirectory = await mkdtemp(join(tmpdir(), "eve-package-install-"));
 
   try {
-    const packResult = await runPack(packageRoot, packDirectory);
+    const packResult = await runPack(packageRoot, packDirectory, {
+      skipPrepack: options.skipPrepack === true,
+    });
     const tarballFilename = typeof packResult.filename === "string" ? packResult.filename : null;
 
     if (!tarballFilename) {

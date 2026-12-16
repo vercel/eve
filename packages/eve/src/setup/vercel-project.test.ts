@@ -3,9 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPromptCommandOutput, WHIMSY_POOLS } from "#setup/cli/index.js";
 import { captureVercel, runVercel, type VercelCaptureResult } from "#setup/primitives/index.js";
 
+import { WEB_CHAT_TEAM_REQUIREMENT } from "./integrations/web/auth-options.js";
+
 import { HumanActionRequiredError } from "#setup/human-action.js";
 import type { Prompter, PrompterValue, SingleSelectOptions } from "./prompter.js";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import { readProjectLink } from "./project-resolution.js";
 import { configureTraceSampling } from "./vercel-trace-sampling.js";
 import {
@@ -17,6 +19,7 @@ import {
   pickTeam,
   requireAuth,
   resolveProjectByNameOrId,
+  resolveTeam,
   validateTeam,
 } from "./vercel-project.js";
 
@@ -44,7 +47,6 @@ const mockedRunVercel = vi.mocked(runVercel);
 const mockedConfigureTraceSampling = vi.mocked(configureTraceSampling);
 const mockedReadProjectLink = vi.mocked(readProjectLink);
 
-/** Wraps stdout as a successful capture result for the mocked `captureVercel`. */
 const captured = (value: unknown): VercelCaptureResult => ({
   ok: true,
   stdout: typeof value === "string" ? value : JSON.stringify(value),
@@ -60,7 +62,6 @@ const failedCapture = (stdout: string, stderr = ""): VercelCaptureResult => ({
   },
 });
 
-/** Minimal prompter whose spinner and one chosen select can be observed. */
 function createSpyPrompter(overrides: {
   spinner?: NonNullable<Prompter["log"]["spinner"]>;
   single?: (opts: SingleSelectOptions<PrompterValue>) => PrompterValue | Promise<PrompterValue>;
@@ -83,7 +84,7 @@ describe("getVercelAuthStatus", () => {
     mockedCaptureVercel.mockResolvedValueOnce(captured("acme\n"));
     await expect(getVercelAuthStatus("/tmp/eve-agent")).resolves.toBe("authenticated");
     expect(mockedCaptureVercel).toHaveBeenCalledWith(
-      ["whoami"],
+      ["whoami", "--format", "json"],
       expect.objectContaining({ cwd: "/tmp/eve-agent" }),
     );
   });
@@ -94,16 +95,34 @@ describe("getVercelAuthStatus", () => {
 
     await expect(getVercelAuthStatus("/tmp/eve-agent")).resolves.toBe("authenticated");
     expect(mockedCaptureVercel).toHaveBeenCalledWith(
-      ["whoami", "--scope", "team_demo"],
+      ["whoami", "--format", "json", "--scope", "team_demo"],
       expect.objectContaining({ cwd: "/tmp/eve-agent" }),
     );
   });
 
   it.each([
+    ["no saved token (CLI 62)", '{\n  "loggedIn": false\n}\n'],
+    [
+      "no saved token (agent error)",
+      JSON.stringify({ loggedIn: false, status: "action_required", reason: "login_required" }),
+    ],
+    [
+      "rejected token (agent error)",
+      JSON.stringify({ status: "error", reason: "not_authorized", userActionRequired: true }),
+    ],
+  ])("reports logged-out from whoami's structured JSON: %s", async (_case, stdout) => {
+    mockedCaptureVercel.mockResolvedValueOnce(failedCapture(stdout));
+    await expect(getVercelAuthStatus("/tmp/eve-agent")).resolves.toBe("logged-out");
+  });
+
+  it.each([
+    'Error: No existing credentials found. Please run `vercel login` or pass "--token"',
     "Error: Not authenticated",
+    "Vercel CLI 62.1.0\nError: Not authorized",
     "Error: The specified token is not valid. Use `vercel login` to generate a new token.",
+    "Error: The token provided via VERCEL_TOKEN environment variable is not valid. Please provide a valid token.",
     "Error: You do not have access to the specified account\nLearn More: https://err.sh/vercel/scope-not-accessible",
-  ])("reports logged-out for an authentication-recovery diagnostic: %s", async (stderr) => {
+  ])("falls back to the diagnostic text when whoami prints no JSON: %s", async (stderr) => {
     mockedCaptureVercel.mockResolvedValueOnce(failedCapture("", stderr));
     await expect(getVercelAuthStatus("/tmp/eve-agent")).resolves.toBe("logged-out");
   });
@@ -155,6 +174,16 @@ describe("requireAuth", () => {
   });
 });
 
+describe("resolveTeam", () => {
+  it("falls back to the whoami principal when no team is current", async () => {
+    stubVercel({
+      teams: [],
+      whoami: JSON.stringify({ username: "alice", team: null, plan: "hobby" }),
+    });
+    await expect(resolveTeam("/tmp/eve-agent", undefined)).resolves.toBe("alice");
+  });
+});
+
 describe("pickTeam", () => {
   it("shows a spinner around the team pull and stops it before selection", async () => {
     stubVercel({
@@ -168,7 +197,6 @@ describe("pickTeam", () => {
     const prompter = createSpyPrompter({ spinner, single: async () => "team-b" });
 
     await expect(pickTeam(prompter, "/tmp/eve-agent", undefined)).resolves.toBe("team-b");
-    // The copy is randomized per run; assert pool membership, not one phrasing.
     expect(WHIMSY_POOLS.teams).toContain(spinner.mock.calls[0]?.[0]);
     expect(stop).toHaveBeenCalledTimes(1);
   });
@@ -198,7 +226,6 @@ describe("pickProject", () => {
       project: { projectId: "prj_p1", projectName: "p1" },
       team: "team-a",
     });
-    // Randomized copy: the team name must still anchor the step.
     expect(spinner.mock.calls[0]?.[0]).toContain("team-a");
     expect(stop).toHaveBeenCalledTimes(1);
   });
@@ -213,7 +240,6 @@ describe("pickProject", () => {
       }),
     );
     const single = vi.fn().mockImplementationOnce((options) => {
-      // The match floats to the top, carries the marker, and holds the cursor.
       expect(options.options[0]).toEqual({
         value: "prj_mine",
         label: "my-agent",
@@ -231,7 +257,6 @@ describe("pickProject", () => {
       project: { projectId: "prj_mine", projectName: "my-agent" },
       team: "team-a",
     });
-    // The recents already held the match: no extra lookup round trip.
     expect(mockedCaptureVercel).toHaveBeenCalledTimes(1);
   });
 
@@ -498,8 +523,6 @@ describe("pickNewProjectName", () => {
     await expect(
       pickNewProjectName(prompter, "/tmp/eve-agent", "team-a", "my-agent"),
     ).resolves.toBe("my-agent-2");
-    // The collision rides the question as a notice (gone once a free name
-    // lands), not a persistent log line.
     expect(text).toHaveBeenCalledWith(
       expect.objectContaining({
         message: "New project name",
@@ -596,6 +619,7 @@ describe("linkProject", () => {
     ).resolves.toEqual({ projectId: "prj_existing", projectName: "my-agent" });
 
     expect(mockedCaptureVercel).not.toHaveBeenCalled();
+    expect(mockedConfigureTraceSampling).not.toHaveBeenCalled();
     expect(mockedRunVercel).toHaveBeenCalledWith(
       ["link", "--project", "prj_existing", "--scope", "team-a", "--yes"],
       expect.objectContaining({ cwd: "/tmp/eve-agent", nonInteractive: true }),
@@ -660,7 +684,6 @@ describe("linkProject", () => {
         "/tmp/eve-agent",
         { kind: "new", project: "my-agent", team: "team-a" },
         createPromptCommandOutput(prompter.log),
-        { traceSampling: true },
       ),
     ).resolves.toEqual({ projectId: "prj_new", projectName: "my-agent" });
     expect(mockedCaptureVercel).toHaveBeenCalledTimes(2);
@@ -686,36 +709,33 @@ describe("linkProject", () => {
     );
   });
 
-  it.each([undefined, false])(
-    "does not configure sampling without an explicit true value (%s)",
-    async (traceSampling) => {
-      mockedCaptureVercel
-        .mockResolvedValueOnce(
-          failedCapture(
-            JSON.stringify({ error: { code: "not_found", message: "Project not found" } }),
-          ),
-        )
-        .mockResolvedValueOnce(captured({ framework: "eve" }));
-      mockedReadProjectLink.mockResolvedValueOnce({
-        orgId: "team-a",
-        projectId: "prj_new",
-        projectName: "my-agent",
-      });
-      const { prompter } = createFakePrompter();
-
-      await expect(
-        linkProject(
-          prompter,
-          "/tmp/eve-agent",
-          { kind: "new", project: "my-agent", team: "team-a" },
-          createPromptCommandOutput(prompter.log),
-          { traceSampling },
+  it("does not configure sampling when explicitly disabled", async () => {
+    mockedCaptureVercel
+      .mockResolvedValueOnce(
+        failedCapture(
+          JSON.stringify({ error: { code: "not_found", message: "Project not found" } }),
         ),
-      ).resolves.toEqual({ projectId: "prj_new", projectName: "my-agent" });
+      )
+      .mockResolvedValueOnce(captured({ framework: "eve" }));
+    mockedReadProjectLink.mockResolvedValueOnce({
+      orgId: "team-a",
+      projectId: "prj_new",
+      projectName: "my-agent",
+    });
+    const { prompter } = createFakePrompter();
 
-      expect(mockedConfigureTraceSampling).not.toHaveBeenCalled();
-    },
-  );
+    await expect(
+      linkProject(
+        prompter,
+        "/tmp/eve-agent",
+        { kind: "new", project: "my-agent", team: "team-a" },
+        createPromptCommandOutput(prompter.log),
+        { traceSampling: false },
+      ),
+    ).resolves.toEqual({ projectId: "prj_new", projectName: "my-agent" });
+
+    expect(mockedConfigureTraceSampling).not.toHaveBeenCalled();
+  });
 
   it("uses the requested project name when Vercel's link metadata omits the name", async () => {
     mockedCaptureVercel
@@ -774,6 +794,7 @@ describe("linkProject", () => {
   it.each([
     { framework: "nuxtjs", importSpecifier: "eve/nuxt" },
     { framework: "sveltekit", importSpecifier: "eve/sveltekit" },
+    { framework: "tanstack-start", importSpecifier: "eve/tanstack" },
   ])("keeps a detected $framework project when $importSpecifier is present", async (testCase) => {
     mockedCaptureVercel
       .mockResolvedValueOnce(
@@ -1071,10 +1092,11 @@ describe("linkProject", () => {
   });
 });
 
-/** Stubs the `vercel` CLI lookups the provisioning prompts perform. */
 function stubVercel(responses: {
   whoami?: string;
   teams?: { name: string; slug: string; current: boolean }[];
+  permissions?: Record<string, Record<string, string[]> | null>;
+  limitedTeams?: string[];
   projects?: { name: string; id: string; updatedAt?: number }[];
 }): void {
   mockedCaptureVercel.mockImplementation(async (args): Promise<VercelCaptureResult> => {
@@ -1093,6 +1115,19 @@ function stubVercel(responses: {
         ? failed()
         : { ok: true, stdout: JSON.stringify({ teams: responses.teams }) };
     }
+    if (args[0] === "api" && args[1] === "/v2/teams?permissions=true&limit=100") {
+      return captured({
+        teams: Object.entries(responses.permissions ?? {}).map(([slug, permissions]) => ({
+          slug,
+          permissions,
+          limited: responses.limitedTeams?.includes(slug),
+        })),
+      });
+    }
+    if (args[0] === "api" && args[1] === "/v1/user/permissions") {
+      const permissions = responses.permissions?.[String(args[args.indexOf("--scope") + 1])];
+      return permissions == null ? failed() : captured({ permissions });
+    }
     if (args[0] === "project" && args[1] === "ls") {
       return responses.projects === undefined
         ? failed()
@@ -1107,10 +1142,6 @@ function stubVercel(responses: {
   });
 }
 
-/**
- * A prompter that answers from queued values and records each select message.
- * `selects` answers both plain and searchable single-selects, in call order.
- */
 function answeringPrompter(answers: { selects?: PrompterValue[]; texts?: string[] }): {
   prompter: Prompter;
   selectMessages: string[];
@@ -1139,6 +1170,72 @@ describe("pickTeam selection", () => {
     await expect(pickTeam(prompter, "/tmp/parent", undefined)).resolves.toBe("other");
     expect(selectMessages).toEqual(["Select your team"]);
   });
+
+  it("keeps ineligible teams visible and defaults to a team with Web Chat permissions", async () => {
+    const permitted = {
+      oauth2Application: ["create", "update"],
+      projectEnvVars: ["create"],
+      projectEnvVarsProduction: ["create"],
+    };
+    stubVercel({
+      teams: [
+        { name: "Member team", slug: "member", current: true },
+        { name: "Owner team", slug: "owner", current: false },
+        { name: "Unavailable team", slug: "unavailable", current: false },
+        { name: "No production env access", slug: "restricted", current: false },
+        { name: "SSO required", slug: "sso", current: false },
+      ],
+      permissions: {
+        member: { ...permitted, oauth2Application: ["read", "list"] },
+        owner: permitted,
+        unavailable: null,
+        restricted: { ...permitted, projectEnvVarsProduction: [] },
+        sso: permitted,
+      },
+      limitedTeams: ["sso"],
+    });
+    const { prompter } = createFakePrompter({
+      single: (opts) => {
+        expect(opts.initialValue).toBe("owner");
+        expect(opts.options).toMatchObject([
+          { value: "owner", disabled: false },
+          { value: "member", disabled: true, disabledReason: "needs permission" },
+          {
+            value: "unavailable",
+            disabled: true,
+            disabledReason: "couldn't verify",
+          },
+          { value: "restricted", disabled: true },
+          { value: "sso", disabled: true },
+        ]);
+        expect(opts.search).toBe(true);
+        expect(opts.helpText).toContain("ask a team owner");
+        expect(opts.helpText).toContain("vercel login");
+        return "owner";
+      },
+    });
+    await expect(
+      pickTeam(prompter, "/tmp/parent", undefined, {
+        teamRequirement: WEB_CHAT_TEAM_REQUIREMENT,
+      }),
+    ).resolves.toBe("owner");
+  });
+
+  it.each([undefined, "member"])(
+    "rejects an ineligible sole or preset team (%s)",
+    async (preset) => {
+      stubVercel({
+        teams: [{ name: "Member", slug: "member", current: true }],
+        permissions: { member: { oauth2Application: ["read"] } },
+      });
+      const { prompter } = createFakePrompter();
+      await expect(
+        pickTeam(prompter, "/tmp/parent", preset, {
+          teamRequirement: WEB_CHAT_TEAM_REQUIREMENT,
+        }),
+      ).rejects.toThrow(/owner/);
+    },
+  );
 
   it("uses a current-team-aware heading when the caller supplies one", async () => {
     stubVercel({
@@ -1208,25 +1305,22 @@ describe("pickProject selection", () => {
 describe("validateTeam", () => {
   it("throws fast when the slug is absent from a non-empty team list", async () => {
     stubVercel({ teams: [{ name: "Other", slug: "other", current: true }] });
-    const { prompter } = answeringPrompter({});
 
-    await expect(validateTeam(prompter, "/tmp/parent", "missing")).rejects.toThrow(
+    await expect(validateTeam("/tmp/parent", "missing")).rejects.toThrow(
       /Team "missing" was not found/,
     );
   });
 
   it("does not block when the readable team list is empty", async () => {
     stubVercel({ teams: [] });
-    const { prompter } = answeringPrompter({});
 
-    await expect(validateTeam(prompter, "/tmp/parent", "missing")).resolves.toBeUndefined();
+    await expect(validateTeam("/tmp/parent", "missing")).resolves.toBeUndefined();
   });
 
   it("rejects when the team list is unreadable", async () => {
     stubVercel({ teams: undefined });
-    const { prompter } = answeringPrompter({});
 
-    await expect(validateTeam(prompter, "/tmp/parent", "missing")).rejects.toThrow(
+    await expect(validateTeam("/tmp/parent", "missing")).rejects.toThrow(
       /Could not list Vercel teams/,
     );
   });

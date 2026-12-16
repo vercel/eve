@@ -6,6 +6,18 @@ import { FILE_MEMORY_FACT, FILE_MEMORY_PHRASE } from "./constants.js";
 export default defineAgent({
   ...e2eAgentConfig({
     mock: ({ lastUserMessage, messages, toolResults, tools }) => {
+      if (
+        lastUserMessage?.startsWith("Alice opens the dispatch shift") ||
+        lastUserMessage?.startsWith("Bob takes over the dispatch shift") ||
+        lastUserMessage?.startsWith("The next driver checks in")
+      ) {
+        const visible = messages.map((message) => message.text).join("\n");
+        const docks = Array.from(
+          visible.matchAll(/UNLOADING_DOCK=(NORTH|SOUTH)/g),
+          (match) => match[1],
+        );
+        return `Dispatch record versions: [${docks.join(", ")}]`;
+      }
       if (lastUserMessage?.startsWith("Reply with exactly CAPTURE-E2E-N7Q4")) {
         return "CAPTURE-E2E-N7Q4";
       }
@@ -16,15 +28,28 @@ export default defineAgent({
           : "CAPTURE-STATE-BAD";
       }
       if (lastUserMessage?.startsWith("What is the verification phrase")) {
-        const recalls = messages.filter((message) => message.text.includes(FILE_MEMORY_FACT));
+        const recalls = messages.filter(
+          (message) =>
+            message.text.startsWith('<recalled_memory slot="file">\n') &&
+            message.text.endsWith("\n</recalled_memory>") &&
+            message.text.includes(FILE_MEMORY_FACT),
+        );
         return recalls.length === 1
           ? FILE_MEMORY_PHRASE
           : recalls.length === 0
             ? "FILE_MEMORY_NOT_FOUND"
             : "FILE_MEMORY_DUPLICATED";
       }
-      if (toolResults.some((result) => result.name === "file__save_memory")) {
-        return "FILE_MEMORY_SAVED";
+      const savedMemory = toolResults.find((result) => result.name === "file__save_memory");
+      if (savedMemory !== undefined) {
+        const output = savedMemory.output as
+          | { readonly index?: unknown; readonly status?: unknown; readonly text?: unknown }
+          | undefined;
+        return (output?.status === "saved" || output?.status === "already_saved") &&
+          typeof output.index === "number" &&
+          output.text === FILE_MEMORY_FACT
+          ? "FILE_MEMORY_SAVED"
+          : `FILE_MEMORY_UNEXPECTED_RESULT:${JSON.stringify(savedMemory.output)}`;
       }
       if (
         lastUserMessage?.includes("file__save_memory") &&

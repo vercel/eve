@@ -17,10 +17,6 @@ vi.mock("node:child_process", () => ({
 
 const mockedSpawn = vi.mocked(spawn);
 
-/**
- * The fake child covers only the surface run-vercel touches: stdout/stderr
- * streams, close/error events, and a spyable `kill`.
- */
 type ChildProcessDouble = ChildProcess & {
   stdin: PassThrough;
   stdout: PassThrough;
@@ -37,7 +33,6 @@ function createChildProcess(): ChildProcessDouble {
   return child;
 }
 
-/** Wires the fake child into the mocked `spawn`. */
 function mockSpawnReturn(child: ChildProcessDouble): void {
   mockedSpawn.mockReturnValue(child as ReturnType<typeof spawn>);
 }
@@ -47,15 +42,16 @@ function expectSpawnedVercel(args: string[], spawnOptions: Record<string, unknow
   expect(call).toBeDefined();
   const [command, commandArgs, options] = call!;
   expect(options).toEqual(expect.objectContaining(spawnOptions));
+  expect(options).not.toHaveProperty("shell");
   if (process.platform === "win32") {
-    expect(options).toEqual(expect.objectContaining({ shell: true }));
-    expect(command).toMatch(/(?:^vercel$|vercel\.(?:cmd|exe)$)/i);
-    expect(commandArgs).toEqual(args);
+    expect(command).toMatch(/cmd\.exe$/i);
+    expect(commandArgs.slice(0, 3)).toEqual(["/d", "/s", "/c"]);
+    expect(options).toEqual(expect.objectContaining({ windowsVerbatimArguments: true }));
     return;
   }
   expect(command).toBe("vercel");
   expect(commandArgs).toEqual(args);
-  expect(options).toEqual(expect.objectContaining({ shell: undefined }));
+  expect(options).toEqual(expect.objectContaining({ windowsVerbatimArguments: undefined }));
 }
 
 beforeEach(() => {
@@ -63,10 +59,38 @@ beforeEach(() => {
 });
 
 describe("resolveVercelInvocation", () => {
-  test("uses shell fallback for PATH Vercel CLI shims on Windows", () => {
+  test("wraps Windows PATH Vercel CLI shims via cmd.exe without shell: true", () => {
     const invocation = resolveVercelInvocation("/tmp/eve-agent", ["whoami"], "win32");
 
-    expect(invocation).toEqual({ command: "vercel", commandArgs: ["whoami"], shell: true });
+    expect(invocation.command).toMatch(/cmd\.exe$/i);
+    expect(invocation.executable).toBe("vercel");
+    expect(invocation.windowsVerbatimArguments).toBe(true);
+    expect(invocation.commandArgs).toEqual(["/d", "/s", "/c", '"vercel ^^^"whoami^^^""']);
+    expect(invocation).not.toHaveProperty("shell");
+  });
+
+  test("escapes Windows cmd metacharacters in user-supplied arguments", () => {
+    const invocation = resolveVercelInvocation(
+      "/tmp/eve-agent",
+      ["link", "--project", "foo&calc|bar", "--name", 'a "b" %TEMP%'],
+      "win32",
+    );
+
+    expect(invocation.windowsVerbatimArguments).toBe(true);
+    const cmdLine = invocation.commandArgs[3]!;
+    expect(cmdLine).not.toMatch(/(?<!\^)[&|%]/);
+    expect(cmdLine).toContain("^^^&");
+    expect(cmdLine).toContain("^^^|");
+    expect(cmdLine).toContain("^^^%");
+  });
+
+  test("rejects newline and NUL characters in Windows arguments", () => {
+    expect(() =>
+      resolveVercelInvocation("/tmp/eve-agent", ["link", "--project", "bad\ncalc"], "win32"),
+    ).toThrow("cannot contain newline or NUL characters");
+    expect(() =>
+      resolveVercelInvocation("/tmp/eve-agent", ["link", "--project", "bad\0calc"], "win32"),
+    ).toThrow("cannot contain newline or NUL characters");
   });
 
   test.skipIf(process.platform !== "win32")(
@@ -74,16 +98,20 @@ describe("resolveVercelInvocation", () => {
     () => {
       const invocation = resolveVercelInvocation(process.cwd(), ["whoami"], "win32");
 
-      expect(invocation.command.toLowerCase()).toMatch(/vercel\.cmd$/);
-      expect(invocation.commandArgs).toEqual(["whoami"]);
-      expect(invocation.shell).toBe(true);
+      expect(invocation.executable.toLowerCase()).toMatch(/vercel\.cmd$/);
+      expect(invocation.command).toMatch(/cmd\.exe$/i);
+      expect(invocation.windowsVerbatimArguments).toBe(true);
     },
   );
 
   test("keeps Unix invocation shell-free", () => {
     const invocation = resolveVercelInvocation("/tmp/eve-agent", ["whoami"], "linux");
 
-    expect(invocation).toEqual({ command: "vercel", commandArgs: ["whoami"] });
+    expect(invocation).toEqual({
+      command: "vercel",
+      commandArgs: ["whoami"],
+      executable: "vercel",
+    });
   });
 });
 
@@ -236,7 +264,6 @@ describe("timeoutMs", () => {
         onOutput,
         timeoutMs: 1_000,
       });
-      // The child never exits: the OAuth hand-off was abandoned.
       vi.advanceTimersByTime(1_000);
 
       await expect(result).resolves.toEqual({ ok: false, stdout: "" });
@@ -246,11 +273,9 @@ describe("timeoutMs", () => {
         text: "vercel connect create slack timed out after 1s and was aborted.",
       });
 
-      // A child that ignores SIGTERM gets SIGKILL after the grace period.
       vi.advanceTimersByTime(5_000);
       expect(child.kill).toHaveBeenCalledWith("SIGKILL");
 
-      // A late kill-driven exit must not inject a second, stale diagnostic.
       child.emit("close", 1);
       expect(onOutput).not.toHaveBeenCalledWith({
         stream: "stderr",
@@ -272,7 +297,6 @@ describe("timeoutMs", () => {
         timeoutMs: 1_000,
       });
       vi.advanceTimersByTime(1_000);
-      // The signal-kill close (code null) must not flip the settled failure.
       child.emit("close", null);
 
       await expect(result).resolves.toEqual({
@@ -328,8 +352,6 @@ describe("captureVercel", () => {
     const child = createChildProcess();
     mockSpawnReturn(child);
 
-    // The project parent does not exist until scaffold; account lookups must not
-    // ENOENT on a missing cwd.
     const result = captureVercel(["whoami"], { cwd: "/tmp/eve-smoke-missing-xyz/my-agent" });
     child.stdout.emit("data", Buffer.from("rconti\n"));
     child.emit("close", 0);
@@ -359,7 +381,6 @@ describe("captureVercel", () => {
         message: "vercel whoami exited with code 1.",
       },
     });
-    // stderr is always piped so the reason survives without a live renderer.
     expectSpawnedVercel(["whoami"], { stdio: ["ignore", "pipe", "pipe"] });
   });
 
@@ -367,8 +388,6 @@ describe("captureVercel", () => {
     const child = createChildProcess();
     mockSpawnReturn(child);
 
-    // Ctrl-C reaches the whole process group: the CLI dies without a status
-    // code, so its stdout is truncated and cannot be parsed as a result.
     const result = captureVercel(["connect", "list", "-F", "json"], { cwd: "/tmp/eve-agent" });
     child.emit("close", null);
 

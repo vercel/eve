@@ -9,31 +9,22 @@ import type {
   PreparedToolHandling,
 } from "#tools/behavior.js";
 
-/**
- * One executable authored tool tracked by the runtime-owned registry.
- */
 interface RuntimeRegisteredTool {
   readonly definition: ResolvedToolDefinition;
   readonly prepared: PreparedRuntimeAuthoredTool;
 }
 
-/**
- * Runtime-owned tool registry used to expose authored tools to the harness and
- * execute them later inside framework-owned steps.
- */
 export interface RuntimeToolRegistry {
   readonly preparedTools: readonly PreparedRuntimeAuthoredTool[];
   readonly toolsByName: ReadonlyMap<string, RuntimeRegisteredTool>;
 }
 
-/**
- * Builds the runtime-owned registry for one resolved authored agent.
- */
 export async function createRuntimeToolRegistry(
   definitions: {
     readonly tools: readonly ResolvedToolDefinition[];
   },
   input: {
+    readonly deferSelfAgent?: boolean;
     readonly nodeId?: string;
     readonly reservedToolNames?: readonly string[];
   } = {},
@@ -45,7 +36,7 @@ export async function createRuntimeToolRegistry(
   );
 
   for (const toolDefinition of definitions.tools) {
-    const prepared = await createPreparedRuntimeTool(toolDefinition, input.nodeId);
+    const prepared = await createPreparedRuntimeTool(toolDefinition, input);
     registry.register(
       toolDefinition.name,
       { definition: toolDefinition, prepared },
@@ -67,9 +58,6 @@ export async function createRuntimeToolRegistry(
   };
 }
 
-/**
- * Looks up one authored tool by name from the runtime-owned registry.
- */
 export function findRegisteredRuntimeTool(
   registry: RuntimeToolRegistry,
   toolName: string,
@@ -79,14 +67,15 @@ export function findRegisteredRuntimeTool(
 
 async function createPreparedRuntimeTool(
   definition: ResolvedToolDefinition,
-  nodeId: string | undefined,
+  input: { readonly deferSelfAgent?: boolean; readonly nodeId?: string },
 ): Promise<PreparedRuntimeAuthoredTool> {
   const isSelfAgent =
     definition.behavior?.handling?.kind === "dispatch" &&
     definition.behavior.handling.action === "self-agent";
   return {
     availableInSubagents: definition.availableInSubagents,
-    behavior: prepareToolBehavior(definition.behavior, nodeId),
+    behavior: prepareToolBehavior(definition.behavior, input.nodeId),
+    deferred: definition.deferred ?? ((isSelfAgent && input.deferSelfAgent) || undefined),
     description: definition.description,
     inputSchema: serializeInputSchema(definition.inputSchema),
     kind: "authored-tool",
@@ -96,6 +85,9 @@ async function createPreparedRuntimeTool(
     outputSchema: serializeOutputSchema(definition.outputSchema),
     rootOnly: isSelfAgent || undefined,
     sourceId: definition.sourceId,
+    ...(definition.workflowProgram !== undefined && {
+      workflowProgram: definition.workflowProgram,
+    }),
   };
 }
 
@@ -130,6 +122,5 @@ function prepareToolBehavior(
   return {
     availability: behavior.availability,
     handling,
-    presentation: behavior.presentation,
   };
 }

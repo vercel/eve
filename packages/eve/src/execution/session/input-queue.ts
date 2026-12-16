@@ -1,8 +1,23 @@
-import type { DeliverHookPayload, DeliverPayload } from "#channel/types.js";
-import { coalesceDeliveries } from "#harness/messages.js";
-import { ANONYMOUS_PRINCIPAL, principalOf } from "#execution/session/principal.js";
+import type { DeliverHookPayload, DeliverPayload, SessionAuthContext } from "#channel/types.js";
+import { DELIVERY_IDEMPOTENCY_WINDOW } from "#channel/delivery-idempotency.js";
+import { coalesceDeliveries } from "#execution/session/delivery-batches.js";
+import {
+  canCoalesceFollowup,
+  isSteeringDelivery,
+  isSteeringMessage,
+  type SteeringOptions,
+  type SteeringTurn,
+} from "#kernel/admission.js";
+import { principalOf } from "#kernel/principal.js";
+
+export { isSteeringDelivery, isSteeringMessage, type SteeringOptions, type SteeringTurn };
 
 export type SessionControl = "clear" | "compact" | "expired" | "reset";
+
+export interface ControlOrigin {
+  readonly deliveryId: string;
+  readonly auth?: SessionAuthContext | null;
+}
 
 export interface DeliveryAdmission {
   readonly delivery: DeliverHookPayload;
@@ -10,6 +25,7 @@ export interface DeliveryAdmission {
 }
 
 interface QueuedDelivery extends DeliveryAdmission {
+  readonly context?: string;
   readonly kind: "delivery";
 }
 
@@ -17,6 +33,7 @@ interface QueuedControl {
   readonly control: SessionControl;
   readonly kind: "control";
   readonly sequence: number;
+  readonly origin?: ControlOrigin;
 }
 
 interface QueuedAuthorization {
@@ -29,47 +46,76 @@ interface QueuedAuthorization {
 type QueuedSessionInput = QueuedDelivery | QueuedControl | QueuedAuthorization;
 
 export interface TurnSelection {
+  readonly context?: readonly string[];
   readonly delivery: DeliverHookPayload;
-  /**
-   * True only for a lone, callerless conversational delivery that arrived
-   * while nothing else was pending. Such a delivery may move the session to
-   * the deployment that accepted it.
-   */
   readonly handoffEligible: boolean;
   readonly kind: "turn";
-  /** Sequences of every admission folded into this turn. */
   readonly sequences: readonly number[];
 }
 
 export type SessionInputSelection =
   | TurnSelection
-  | { readonly control: SessionControl; readonly kind: "control" }
-  | { readonly kind: "authorization-resume"; readonly payloads: readonly DeliverPayload[] };
+  | { readonly control: SessionControl; readonly kind: "control"; readonly origin?: ControlOrigin };
 
-/**
- * Ordered, admitted session input. Entries are private; callers receive typed
- * admission and selection values. Everything here is rebuilt deterministically
- * on replay.
- */
 export class SessionInputQueue {
   private readonly entries: QueuedSessionInput[] = [];
+  private readonly admittedKeys: Set<string>;
   private nextSequence = 0;
+  private prewarmDeploymentId: string | undefined;
+
+  prepareOnDeployment(deploymentId: string): void {
+    this.prewarmDeploymentId = deploymentId;
+  }
+  takePrewarmDeployment(): string | undefined {
+    const target = this.prewarmDeploymentId;
+    this.prewarmDeploymentId = undefined;
+    return target;
+  }
+
+  constructor(admittedDeliveryKeys: readonly string[]) {
+    this.admittedKeys = new Set(admittedDeliveryKeys);
+  }
+
+  get admittedDeliveryKeys(): readonly string[] {
+    return [...this.admittedKeys];
+  }
+
+  isDuplicate(delivery: DeliverHookPayload): boolean {
+    return delivery.idempotencyKey !== undefined && this.admittedKeys.has(delivery.idempotencyKey);
+  }
 
   get pendingCount(): number {
     return this.entries.length;
   }
 
-  enqueueDelivery(delivery: DeliverHookPayload): DeliveryAdmission {
+  get nextAdmission(): number {
+    return this.nextSequence;
+  }
+
+  enqueueDelivery(delivery: DeliverHookPayload): DeliveryAdmission | undefined {
+    if (this.isDuplicate(delivery)) return undefined;
+    if (delivery.idempotencyKey !== undefined) {
+      this.admittedKeys.add(delivery.idempotencyKey);
+      if (this.admittedKeys.size > DELIVERY_IDEMPOTENCY_WINDOW) {
+        this.admittedKeys.delete(this.admittedKeys.values().next().value!);
+      }
+    }
+    this.prewarmDeploymentId = undefined;
     const admission = { delivery, sequence: this.nextSequence++ };
     this.entries.push({ ...admission, kind: "delivery" });
     return admission;
   }
 
-  enqueueControl(control: SessionControl): void {
-    this.entries.push({ control, kind: "control", sequence: this.nextSequence++ });
+  enqueueControl(control: SessionControl, origin?: ControlOrigin): void {
+    const entry: { -readonly [K in keyof QueuedControl]: QueuedControl[K] } = {
+      control,
+      kind: "control",
+      sequence: this.nextSequence++,
+    };
+    if (origin !== undefined) entry.origin = origin;
+    this.entries.push(entry);
   }
 
-  /** Keeps one payload per authorization attempt; a repeated callback for the same attempt is dropped. */
   enqueueAuthorization(payloads: readonly DeliverPayload[]): void {
     for (const payload of payloads) {
       const attemptId = authorizationAttemptId(payload);
@@ -89,15 +135,34 @@ export class SessionInputQueue {
     }
   }
 
-  delivery(sequence: number): DeliverHookPayload | undefined {
-    const entry = this.entries.find(
-      (candidate): candidate is QueuedDelivery =>
-        candidate.kind === "delivery" && candidate.sequence === sequence,
+  takeAuthorizations(attemptIds: ReadonlySet<string>): DeliverPayload[] | undefined {
+    const taken = this.entries.filter(
+      (entry): entry is QueuedAuthorization =>
+        entry.kind === "authorization" && attemptIds.has(entry.attemptId),
     );
-    return entry?.delivery;
+    if (
+      taken.length === 0 ||
+      new Set(taken.map((entry) => entry.attemptId)).size < attemptIds.size
+    ) {
+      return undefined;
+    }
+    this.retain((entry) => !taken.includes(entry as QueuedAuthorization));
+    return taken.map((entry) => entry.payload);
   }
 
-  replaceDelivery(sequence: number, delivery: DeliverHookPayload | undefined): void {
+  delivery(sequence: number): DeliverHookPayload | undefined {
+    return this.queued(sequence)?.delivery;
+  }
+
+  context(sequence: number): string | undefined {
+    return this.queued(sequence)?.context;
+  }
+
+  replaceDelivery(
+    sequence: number,
+    delivery: DeliverHookPayload | undefined,
+    context = this.context(sequence),
+  ): void {
     const index = this.entries.findIndex(
       (entry) => entry.kind === "delivery" && entry.sequence === sequence,
     );
@@ -106,19 +171,46 @@ export class SessionInputQueue {
       this.entries.splice(index, 1);
       return;
     }
-    this.entries[index] = { delivery, kind: "delivery", sequence };
+    this.entries[index] = {
+      ...(context !== undefined && { context }),
+      delivery,
+      kind: "delivery",
+      sequence,
+    };
   }
 
-  takeSteering(admitted: ReadonlySet<number>, turn: SteeringTurn): TurnSelection | undefined {
-    const steering = this.entries.filter(
+  private queued(sequence: number): QueuedDelivery | undefined {
+    return this.entries.find(
+      (candidate): candidate is QueuedDelivery =>
+        candidate.kind === "delivery" && candidate.sequence === sequence,
+    );
+  }
+
+  takeSteering(
+    admitted: ReadonlySet<number>,
+    turn: SteeringTurn,
+    options?: SteeringOptions,
+  ): TurnSelection | undefined {
+    const eligible = this.entries.filter(
       (entry): entry is QueuedDelivery =>
         entry.kind === "delivery" &&
         admitted.has(entry.sequence) &&
-        isSteeringDelivery(entry.delivery, turn),
+        isSteeringDelivery(entry.delivery, turn, {
+          heldOnPerson:
+            (options?.heldSince !== undefined && entry.sequence >= options.heldSince) ||
+            options?.heldOnPersonSequences?.has(entry.sequence) === true,
+          paused: options?.paused,
+        }),
     );
-    if (steering.length === 0) return undefined;
+    const senderOf = ({ delivery }: QueuedDelivery) =>
+      delivery.auth === undefined ? turn.principal : principalOf(delivery.auth);
+    const first = eligible[0];
+    if (first === undefined) return undefined;
+    const end = eligible.findIndex((entry) => senderOf(entry) !== senderOf(first));
+    const steering = end === -1 ? eligible : eligible.slice(0, end);
     this.retain((entry) => entry.kind !== "delivery" || !steering.includes(entry));
     return {
+      ...contextOf(steering),
       delivery: combine(steering),
       handoffEligible: false,
       kind: "turn",
@@ -126,53 +218,24 @@ export class SessionInputQueue {
     };
   }
 
-  takeNext(options?: {
-    /**
-     * Attempt ids of the open authorization challenge. Callbacks for other
-     * attempts are stale and dropped; once every expected attempt has
-     * reported, the collected payloads resume the challenge ahead of
-     * ordinary input.
-     */
-    readonly expectedAttemptIds?: ReadonlySet<string>;
-    /** Sequence of a delivery admitted while nothing else was pending. */
-    readonly freshSequence?: number;
-  }): SessionInputSelection | undefined {
-    const expected = options?.expectedAttemptIds ?? new Set<string>();
-    this.retain((entry) => entry.kind !== "authorization" || expected.has(entry.attemptId));
-    if (expected.size > 0) {
-      const collected = new Map(
-        this.entries.flatMap((entry) =>
-          entry.kind === "authorization" ? [[entry.attemptId, entry.payload] as const] : [],
-        ),
-      );
-      if ([...expected].every((attemptId) => collected.has(attemptId))) {
-        this.retain((entry) => entry.kind !== "authorization");
-        return {
-          kind: "authorization-resume",
-          payloads: [...expected].map((attemptId) => collected.get(attemptId)!),
-        };
-      }
-    }
-    const index = this.entries.findIndex((entry) => entry.kind !== "authorization");
-    if (index < 0) return undefined;
-    return this.takeSelectionAt(index, options?.freshSequence);
-  }
+  takeNext(options?: { readonly freshSequence?: number }): SessionInputSelection | undefined {
+    this.retain((entry) => entry.kind !== "authorization");
+    const first = this.entries.shift() as QueuedDelivery | QueuedControl | undefined;
+    if (first === undefined) return undefined;
+    if (first.kind === "control")
+      return first.origin === undefined
+        ? { control: first.control, kind: "control" }
+        : { control: first.control, kind: "control", origin: first.origin };
 
-  private takeSelectionAt(index: number, freshSequence: number | undefined): SessionInputSelection {
-    const first = this.entries.splice(index, 1)[0]!;
-    if (first.kind === "control") return { control: first.control, kind: "control" };
-    if (first.kind === "authorization") {
-      return { kind: "authorization-resume", payloads: [first.payload] };
-    }
-
-    const turnEntries = [first, ...this.takeFollowingDeliveriesFrom(first, index)];
+    const turnEntries = [first, ...this.takeFollowingDeliveriesFrom(first)];
     const sequences = turnEntries.map(({ sequence }) => sequence);
     const combined = combine(turnEntries);
     return {
+      ...contextOf(turnEntries),
       delivery: combined,
       handoffEligible:
         sequences.length === 1 &&
-        sequences[0] === freshSequence &&
+        sequences[0] === options?.freshSequence &&
         combined.caller === undefined &&
         this.entries.length === 0,
       kind: "turn",
@@ -180,28 +243,18 @@ export class SessionInputQueue {
     };
   }
 
-  /**
-   * Consecutive deliveries of one authenticated principal and one delegated
-   * call share a turn, as they would steer it. Claims may change between
-   * them; the turn runs with the latest.
-   */
-  private takeFollowingDeliveriesFrom(first: QueuedDelivery, index: number): QueuedDelivery[] {
+  private takeFollowingDeliveriesFrom(first: QueuedDelivery): QueuedDelivery[] {
     const principal = principalOf(first.delivery.auth);
     const following: QueuedDelivery[] = [];
+    if (first.delivery.reply === true) return following;
     let callId = first.delivery.caller?.callId;
-    while (this.entries.length > index) {
-      const next = this.entries[index];
-      if (
-        next?.kind !== "delivery" ||
-        principal === ANONYMOUS_PRINCIPAL ||
-        principalOf(next.delivery.auth) !== principal ||
-        (callId !== undefined &&
-          next.delivery.caller !== undefined &&
-          next.delivery.caller.callId !== callId)
-      ) {
+    while (true) {
+      const next = this.entries[0];
+      if (next?.kind !== "delivery" || !canCoalesceFollowup(principal, callId, next.delivery)) {
         break;
       }
-      following.push(this.entries.splice(index, 1)[0] as QueuedDelivery);
+      following.push(next);
+      this.entries.shift();
       callId ??= next.delivery.caller?.callId;
     }
     return following;
@@ -213,34 +266,9 @@ export class SessionInputQueue {
   }
 }
 
-/** The running turn a delivery may steer. */
-export interface SteeringTurn {
-  /** The call id of the delegated caller the turn answers, if any. */
-  readonly callerCallId: string | undefined;
-  readonly principal: string;
-}
-
-/**
- * Only the turn's own principal steers it; another principal's message waits
- * for the turn to end. A delivery without auth acts as the session's current
- * identity, which is the turn's.
- */
-export function isSteeringDelivery(delivery: DeliverHookPayload, turn: SteeringTurn): boolean {
-  return (
-    (delivery.turnPolicy ?? "steer") === "steer" &&
-    (delivery.caller === undefined || delivery.caller.callId === turn.callerCallId) &&
-    (delivery.auth === undefined || principalOf(delivery.auth) === turn.principal)
-  );
-}
-
-/** A steering delivery with a message for the model, not only answers to requests. */
-export function isSteeringMessage(delivery: DeliverHookPayload, turn: SteeringTurn): boolean {
-  return (
-    isSteeringDelivery(delivery, turn) &&
-    delivery.payloads.some(
-      (payload) => payload.message !== undefined && payload.inputResponses === undefined,
-    )
-  );
+function contextOf(entries: readonly QueuedDelivery[]): Pick<TurnSelection, "context"> {
+  const context = entries.flatMap((entry) => (entry.context === undefined ? [] : [entry.context]));
+  return context.length === 0 ? {} : { context };
 }
 
 function combine(entries: readonly DeliveryAdmission[]): DeliverHookPayload {

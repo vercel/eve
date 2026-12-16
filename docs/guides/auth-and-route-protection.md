@@ -1,27 +1,46 @@
 ---
 title: "Authentication"
 description: "Secure your agent's HTTP routes with an ordered auth walk, verifier helpers, and connection OAuth via Vercel Connect."
+related:
+  - /docs/concepts/security-model
+  - /docs/connections
+  - /docs/patterns/multi-tenant-auth
+  - /docs/guides/deployment
 ---
 
 eve has two independent auth systems:
 
-- **Route auth** (inbound) decides who can reach your agent's HTTP routes. It runs at the channel layer, gating the request before any model work runs.
-- **Tool and connection auth** (outbound) is how your agent signs in to an external service it calls, like an OAuth MCP server. It happens later, when a tool or connection actually reaches out.
-
-Start with route auth.
+- **Route auth** (inbound) decides who can reach your agent's HTTP routes. It runs at the channel layer, before any model work.
+- **Tool and connection auth** (outbound) signs your agent in to an external service that a tool or connection calls, like an OAuth MCP server.
 
 ## Route auth
 
-The route-auth policy lives on the HTTP channel factory (`agent/channels/eve.ts`) and guards these route groups:
+The route-auth policy lives on `eveChannel()` in `agent/channels/eve.ts` and guards these routes:
 
-- `POST /eve/v1/session`
-- `POST /eve/v1/session/:sessionId`
-- `POST /eve/v1/session/:sessionId/{cancel,compact,clear,reset}`
+- `GET /eve/v1/info` (also requires an operator caller or `allowAgentInfo: true`)
+- `POST /eve/v1/session` (`stubs` also requires `allowToolStubs: true`; `forwardedPrincipal` requires `trustedForwarders`)
+- `POST /eve/v1/session/:sessionId` (`forwardedPrincipal` also requires `trustedForwarders`)
+- `POST /eve/v1/session/:sessionId/{cancel,compact,clear,end,reset}`
+- `GET /eve/v1/session/:sessionId/stubs` (also requires `allowToolStubs: true`)
 - `GET /eve/v1/session/:sessionId/stream`
+- `GET /eve/v1/session/:sessionId/descendants/stream`
+- `GET /eve/v1/session/:parentSessionId/subagents/:callId/:childSessionId/stream`
 
-These routes are protected by the channel's auth policy. eve fails closed by default: production traffic is rejected unless you configure an authenticator that accepts it, and anonymous access requires an explicit `none()`.
+Routes that name a session also serve only that session's members; see [Session access](../channels/eve#session-access) for who they are and how `sessionAccess` admits others.
 
-The health route created by `eveChannel()` is public and skips the walk entirely, so load balancers and uptime monitors can probe it without credentials. Replacing `agent/channels/eve.ts` with a custom `defineChannel(...)` or disabling that slot also replaces or removes the health route.
+eve fails closed: production traffic is rejected unless an authenticator accepts it, and anonymous access requires an explicit `none()`.
+
+These `eveChannel()` routes skip the `auth` walk:
+
+| Methods                                 | Path                                                   | Guard               | Purpose                                         |
+| --------------------------------------- | ------------------------------------------------------ | ------------------- | ----------------------------------------------- |
+| `GET`, `HEAD`                           | `/eve/v1/health`                                       | Public              | Liveness probe for load balancers and monitors  |
+| `GET`, `POST`                           | `/eve/v1/connections/:name/callback/:attemptId/:token` | Path token          | Connection sign-in callback                     |
+| `GET`, `POST`                           | `/eve/v1/connections/:name/callback/:token`            | None (always `410`) | Reject expired connection sign-in callback URLs |
+| `POST`                                  | `/eve/v1/callback/:token`                              | Path token          | Remote subagent reply or input-request callback |
+| `GET`, `POST`, `PUT`, `PATCH`, `DELETE` | `/.well-known/workflow/v1/webhook/:token`              | Path token          | Workflow tool webhook from `createWebhook()`    |
+
+The path-token routes validate `:token` against an active callback or webhook target and return `404` when none matches; on connection sign-in callbacks, the session ignores requests whose `:name` and `:attemptId` don't match an open sign-in attempt even while the session is active. `GET` and `POST /eve/v1/connections/:name/callback/:token` always return `410` without reading or changing session state. Replacing `agent/channels/eve.ts` with `defineChannel(...)` or `disableRoute()` replaces or removes the health, info, callback, and workflow webhook routes along with the session routes (which also disables connection sign-in callbacks, remote subagent callbacks, and workflow tool webhooks). See [HTTP channel routes](../channels/eve#routes) for the complete route list.
 
 ```ts title="agent/channels/eve.ts"
 import { eveChannel } from "eve/channels/eve";
@@ -32,17 +51,25 @@ export default eveChannel({
 });
 ```
 
-`vercelOidc()` is a convenience for Vercel-hosted agents and Vercel-to-Vercel callers, not a requirement. If your app already has users, sessions, API keys, or an identity provider, put that authenticator in the `auth` walk instead. Custom `AuthFn` entries are first-class and can fully replace Vercel OIDC.
+`vercelOidc()` is a convenience for Vercel-hosted agents and Vercel-to-Vercel callers, not a requirement. If your app already has users, sessions, API keys, or an identity provider, put a custom `AuthFn` for it in the `auth` walk instead.
 
 ## The ordered auth walk
 
-`auth` takes a single `AuthFn` or an array that eve walks in order. Each entry has three possible outcomes:
+`auth` takes a single `AuthFn` or an array that eve walks in order. Each entry has one of three outcomes:
 
-- returns a `SessionAuthContext`: accept the request and stop the walk
-- returns `null` / `undefined`: skip to the next entry
-- **throws**: reject with a specific status
+| Entry                        | Result                                 |
+| ---------------------------- | -------------------------------------- |
+| Returns `SessionAuthContext` | Accepts the request and stops the walk |
+| Returns `null` / `undefined` | Skips to the next entry                |
+| Throws an `HttpError`        | Rejects with that error's status       |
 
-If every entry skips, the request gets a `401` whose `WWW-Authenticate` header advertises the challenge scheme(s) the configured entries declare — `Basic` for `httpBasic()`, `Bearer` for the token-based helpers (`jwtHmac`, `jwtEcdsa`, `oidc`, `vercelOidc`), both when you mix them, and `Bearer` as a fallback for entries that don't declare a scheme (custom `AuthFn`s, or an empty array). See [`withAuthChallenges`](#custom-verifiers) to declare a scheme on a custom `AuthFn`.
+If every entry skips, the request gets a `401`. Its `WWW-Authenticate` header advertises the schemes the entries declare:
+
+- `Basic` for `httpBasic()`.
+- `Bearer` for `jwtHmac`, `jwtEcdsa`, `oidc`, and `vercelOidc`.
+- `Bearer` for entries that declare none, such as a custom `AuthFn` or an empty array.
+
+See [`withAuthChallenges`](#custom-verifiers) to declare a scheme on a custom `AuthFn`.
 
 ```ts
 import { type AuthFn, localDev, vercelOidc } from "eve/channels/auth";
@@ -67,25 +94,32 @@ export default eveChannel({
 });
 ```
 
-Put your own providers ahead of the catch-all helpers. `localDev()` is the final fallback: put `vercelOidc()` before it so a local Vercel OIDC bearer can resolve a user instead of being shadowed by the synthetic local principal. Any entry that doesn't recognize the caller returns `null`, and the walk moves on. On non-Vercel hosts, omit `vercelOidc()` unless you specifically want to accept Vercel-issued tokens.
+Put your own providers ahead of the catch-all helpers, and `localDev()` last. A `vercelOidc()` before `localDev()` lets a local Vercel OIDC bearer resolve a real user instead of the stand-in `local-dev` caller. On non-Vercel hosts, omit `vercelOidc()` unless you want to accept Vercel-issued tokens.
 
-To reject with a precise status instead of skipping, throw:
+To reject with a precise status instead of skipping, throw an `HttpError` or one of its subclasses:
 
 ```ts
-import { ForbiddenError, UnauthenticatedError } from "eve/channels/auth";
+import {
+  ForbiddenError,
+  HttpError,
+  TooManyRequestsError,
+  UnauthenticatedError,
+} from "eve/channels/auth";
 
 throw new UnauthenticatedError({
   code: "authentication_required",
   message: "Sign in to continue.",
 }); // 401
 throw new ForbiddenError({ message: "Not allowed on this workspace." }); // 403
+throw new TooManyRequestsError({ retryAfter: 60 }); // 429 with retry-after: 60
+throw new HttpError(402, { code: "payment_required", message: "Upgrade your plan." });
 ```
 
-Any other thrown error follows the normal channel failure path. When building a custom channel on `defineChannel`, call `routeAuth(request, auth)` from `eve/channels/auth` to reuse the same walk semantics.
+The response has `cache-control: no-store` and a `{ ok: false, code, error }` JSON body. Any other thrown error follows the normal channel failure path. When building a custom channel on `defineChannel`, call `routeAuth(request, auth)` from `eve/channels/auth` to reuse the same walk semantics.
 
 ## Verifier helpers
 
-`eve/channels/auth` ships these channel-auth helpers:
+`eve/channels/auth` ships these helpers:
 
 | Helper           | Use when                                                                                           |
 | ---------------- | -------------------------------------------------------------------------------------------------- |
@@ -97,25 +131,31 @@ Any other thrown error follows the normal channel failure path. When building a 
 | `jwtEcdsa(...)`  | You verify asymmetric JWTs minted by another system.                                               |
 | `oidc(...)`      | You want eve to verify OIDC-issued tokens from an arbitrary issuer.                                |
 
-`httpBasic(credentials, { realm })` accepts an optional `realm`, rendered on the `WWW-Authenticate: Basic` challenge (e.g. `Basic realm="agent", charset="UTF-8"`) so browsers label their native login prompt. It defaults to `"eve"`, ensuring every Basic challenge includes the required realm. Usernames and passwords are normalized to Unicode NFC before comparison, matching the advertised UTF-8 credential encoding.
+`httpBasic(credentials, { realm })` renders `realm` on the `WWW-Authenticate: Basic` challenge (e.g. `Basic realm="agent", charset="UTF-8"`) so browsers label their login prompt. Omit `realm` to use `"eve"`. Usernames and passwords are normalized to Unicode NFC before comparison. If either credential is unset or is not a string with non-whitespace content, `httpBasic()` rejects requests and logs an error once per authenticator.
 
 Exercise caution for agents that process non-public, sensitive, regulated, or production data unless you have implemented other access controls.
 
 ### `localDev()`
 
-Authenticates a synthetic `local-dev` principal, but only while the process is a local development server: `eve dev` (which sets `EVE_DEV=1`) or `vercel dev` (detected by `VERCEL=1` and `VERCEL_ENV=development` together). This is a property of the deployment, not the request, so no request header can flip it. A production deployment (`eve start`, a Vercel deployment, or any container host) sets neither flag, so `localDev()` authenticates nothing there and every request falls through to the next entry.
+Accepts the request as a stand-in `local-dev` caller, but only on a local development server: `eve dev` (which sets `EVE_DEV=1`) or `vercel dev` (`VERCEL=1` and `VERCEL_ENV=development` together). No request header can change this. A production deployment (`eve start`, a Vercel deployment, or any container host) sets neither flag, so every request falls through to the next entry.
 
-Because it never opens a production deployment, `localDev()` is safe to leave in the walk. Still put a real authenticator ahead of it so production traffic has something to match.
+On a development server, `localDev()` refuses browser requests for another website. It refuses a request when its host or `Origin` is neither a loopback host nor one of this machine's addresses. A web page the developer opens can't call the local agent, even through DNS rebinding. A frontend on any loopback host and port, such as `http://localhost:3000` calling `http://127.0.0.1:2000`, still authenticates.
+
+On `eve dev`, `localDev()` also refuses connections from another machine, so LAN callers of `eve dev --host 0.0.0.0`, or of the dev proxy of an eve framework integration, aren't accepted as `local-dev`. A tunnel or reverse proxy on the same machine, such as ngrok or a local nginx, connects locally, so its callers still get `local-dev`.
+
+`localDev()` is safe to leave in the walk. Still put a real authenticator ahead of it so production traffic has something to match.
 
 ### `vercelOidc()`
 
-Verifies a bearer JWT against the [Vercel OIDC issuer](https://vercel.com/docs/oidc). Tokens minted for the current `VERCEL_PROJECT_ID` are always accepted, which is why internal subagent and runtime callers authenticate with zero configuration. Tokens carrying an `external_sub` authenticate as user callers, but only when their `project_id` matches `VERCEL_PROJECT_ID` and their environment matches `VERCEL_TARGET_ENV` / `VERCEL_ENV`. In that case `external_sub` becomes the session subject, and the profile claims (`name`, `picture`, `email`) show up in `ctx.session.auth.current.attributes`. To admit tokens minted by other Vercel projects, pass `subjects: [...]` (AWS IAM-style `*` wildcards).
+Verifies a bearer JWT against the [Vercel OIDC issuer](https://vercel.com/docs/oidc). Tokens minted for the current `VERCEL_PROJECT_ID` are always accepted, so internal subagent and runtime callers authenticate with no configuration. To admit tokens from other Vercel projects, pass `subjects: [...]` (AWS IAM-style `*` wildcards).
 
-Auth fails closed: routes reject unauthenticated traffic by default, and the OIDC user branch verifies `external_sub` against `VERCEL_PROJECT_ID` and the deployment environment, returning `false` when either is unset. An external-subject token cannot authenticate on a deployment that hasn't pinned its project.
+Tokens carrying an `external_sub` authenticate as user callers. Their `project_id` must match `VERCEL_PROJECT_ID`, and their environment must match `VERCEL_TARGET_ENV` / `VERCEL_ENV`. If either variable is unset, these tokens fail. `external_sub` becomes the session subject, and the `name`, `picture`, and `email` claims appear in `ctx.session.auth.current.attributes`.
+
+`vercelOidc()` only authenticates. To also permit [stubbed eval sessions](../evals/tool-stubs), use `eveVercelOidc` from `eve/channels/eve` with the same options. Its subject entries can grant [tool replacement permission](#tool-replacement-permission): `{ subject: vercelSubject({ teamSlug: "acme", projectName: "eval-runner" }), allowToolStubs: true }`. Plain subject strings, and tokens accepted only because they come from the current project, grant ordinary access only.
 
 #### `subjects` patterns and `vercelSubject(...)`
 
-Each `subjects` entry is matched against the token's `sub` claim, which Vercel shapes as `owner:<team>:project:<name>:environment:<env>`. Hand-writing that string is a footgun: a typo silently rejects every caller, and an over-broad `*` wildcard silently lets unrelated ones in. Build the pattern with `vercelSubject(...)` instead. It rejects malformed input at construction time, and defaults `environment` to `"production"` when you omit it, so an unspecified environment cannot silently accept preview or development tokens:
+Each `subjects` entry is matched against the token's `sub` claim, shaped `owner:<team>:project:<name>:environment:<env>`. A hand-written typo silently rejects every caller, and an over-broad `*` silently admits unrelated ones, so build the pattern with `vercelSubject(...)`. It rejects malformed input at construction time. Omit `environment` to match only `"production"`:
 
 ```ts
 import { vercelOidc, vercelSubject } from "eve/channels/auth";
@@ -128,13 +168,36 @@ vercelOidc({
 });
 ```
 
-`teamSlug` and `projectName` are the human-readable slugs Vercel embeds in `sub` (not the stable `team_…` / `prj_…` IDs), so they can't contain `:` or `*`. `environment` is `"production" | "preview" | "development" | "*"`. Only hand-write the subject string yourself when you actually mean to match across teams with a wildcard.
+`teamSlug` and `projectName` are the human-readable slugs in `sub`, not the `team_…` / `prj_…` IDs, and can't contain `:` or `*`. `environment` is `"production" | "preview" | "development" | "*"`. Hand-write the subject string only to match across teams with a wildcard.
+
+### `oidc()`
+
+Verifies a bearer JWT against any OIDC issuer's discovery document. Pass `issuer` and `audiences`, plus optional `subjects` and `claims` matchers. `discoveryUrl` overrides the default `<issuer>/.well-known/openid-configuration`, and `clockSkewSeconds` (default 30) sets the tolerance for `exp` and `nbf`:
+
+```ts title="agent/channels/eve.ts"
+import { eveChannel } from "eve/channels/eve";
+import { localDev, oidc } from "eve/channels/auth";
+
+export default eveChannel({
+  auth: [
+    oidc({
+      issuer: "https://auth.example.com",
+      audiences: ["https://agent.example.com"],
+    }),
+    localDev(),
+  ],
+});
+```
+
+`oidc()` checks the signature, issuer, audience, `exp` when present, and configured `subjects` and `claims` matchers. Accepted tokens authenticate with `principalType: "service"` and `principalId` formatted as `<iss>:<sub>`. String and string-array claims other than `aud`, `exp`, `iat`, `iss`, `jti`, `nbf`, and `sub` are projected onto `ctx.session.auth.current.attributes`.
+
+Because user-scoped `connect("...")` connections require `principalType: "user"`, use a custom `AuthFn` calling `verifyOidc()` when you need to map verified human callers to `principalType: "user"`.
 
 ### Custom verifiers
 
-When none of the shipped helpers fit, write your own `AuthFn` (the array example above) or call the low-level verifiers directly. Each verifier is the pure function sitting behind the matching strategy helper, and returns `{ ok: true, sessionAuth }` or `{ ok: false }`:
+When no helper fits, write your own `AuthFn` (the array example above) or call the low-level verifiers directly.
 
-A custom `AuthFn` doesn't declare a `WWW-Authenticate` scheme by default, so `routeAuth` falls back to `Bearer` for it. Wrap it with `withAuthChallenges(fn, challenges)` to declare the scheme(s) it actually satisfies, so a mixed `auth` array produces an accurate 401:
+A custom `AuthFn` declares no `WWW-Authenticate` scheme, so `routeAuth` falls back to `Bearer`. Wrap it with `withAuthChallenges(fn, challenges)` to declare the schemes it satisfies, so a mixed `auth` array produces an accurate 401:
 
 ```ts
 import { withAuthChallenges, type AuthFn } from "eve/channels/auth";
@@ -145,6 +208,8 @@ const apiKeyAuth: AuthFn<Request> = withAuthChallenges(
 );
 ```
 
+Each verifier is the pure function behind a helper and returns `{ ok: true, sessionAuth }` or `{ ok: false }`:
+
 | Verifier                               | Behind         | Input                            |
 | -------------------------------------- | -------------- | -------------------------------- |
 | `verifyHttpBasic(header, credentials)` | `httpBasic()`  | raw `Authorization` header value |
@@ -153,7 +218,7 @@ const apiKeyAuth: AuthFn<Request> = withAuthChallenges(
 | `verifyOidc(token, config)`            | `oidc()`       | bearer token (OIDC, any issuer)  |
 | `verifyVercelOidc(token, opts)`        | `vercelOidc()` | bearer token (Vercel OIDC)       |
 
-Pull the token with `extractBearerToken(request.headers.get("authorization"))` before you hand it to the JWT/OIDC verifiers. The configs (`VerifyJwtHmacConfig`, `VerifyJwtEcdsaConfig`, `VerifyOidcConfig`) take `issuer`, `audiences`, the signing material (`secret` / `publicKey` / `discoveryUrl`), and optional `subjects` / `claims` matchers.
+Extract the token with `extractBearerToken(request.headers.get("authorization"))` before passing it to the JWT/OIDC verifiers. The configs (`VerifyJwtHmacConfig`, `VerifyJwtEcdsaConfig`, `VerifyOidcConfig`) take `issuer`, `audiences`, the signing material (`secret` / `publicKey` / `discoveryUrl`), and optional `subjects` / `claims` matchers.
 
 ```ts
 import { extractBearerToken, verifyJwtHmac, type AuthFn } from "eve/channels/auth";
@@ -174,7 +239,7 @@ function hmacAuth(): AuthFn<Request> {
 
 ### Failure responses in custom `defineChannel` routes
 
-If a `defineChannel` route handler runs its own checks instead of `routeAuth`, it can still emit a framework-shaped failure with `createUnauthorizedResponse(...)`. You get back a `Response` with `cache-control: no-store`, a `{ ok: false, code, error }` JSON body, and one `www-authenticate` header per challenge:
+A `defineChannel` route that runs its own checks instead of `routeAuth` can return a framework-shaped failure from `createUnauthorizedResponse(...)`. The `Response` has `cache-control: no-store`, a `{ ok: false, code, error }` JSON body, and one `www-authenticate` header per challenge:
 
 ```ts title="agent/channels/intake.ts"
 import { defineChannel, POST } from "eve/channels";
@@ -196,11 +261,11 @@ export default defineChannel({
 });
 ```
 
-`UnauthenticatedError` and `ForbiddenError` wrap this builder (status `401` / `403`). Throw those from an `AuthFn` that `routeAuth` walks. Call `createUnauthorizedResponse` directly only when you're returning a `Response` from a hand-rolled route.
+`UnauthenticatedError` (`401`) and `ForbiddenError` (`403`) build the same response; throw them from an `AuthFn` that `routeAuth` walks. Call `createUnauthorizedResponse` directly only when returning a `Response` from a hand-rolled route.
 
 ## Network policy
 
-`eve/channels/auth` exports `createIpAllowList(...)` and `isIpAllowed(...)` for cutting off requests before any model work starts. A request that fails the network policy is dropped ahead of both auth and runtime execution.
+`eve/channels/auth` exports `createIpAllowList(...)` and `isIpAllowed(...)`. A request that fails the network policy is dropped before auth and runtime execution.
 
 ## Replace `placeholderAuth` before production
 
@@ -215,226 +280,10 @@ export default eveChannel({
 });
 ```
 
-In production, `placeholderAuth()` returns a structured `401` so a generated web chat app can say "auth isn't configured yet" instead of throwing an internal error. Replace it before a browser caller submits a production request: swap in your app's `AuthFn` or one of the shipped helpers. Delete the authored channel file entirely and eve selects the default channel source with `[vercelOidc(), localDev(), placeholderAuth()]`, which also rejects production traffic.
+In production, `placeholderAuth()` returns a structured `401`, so a generated web chat app can report that auth isn't configured. Replace it with your app's `AuthFn` or a shipped helper before browser callers reach production. Without an authored channel file, eve uses the same `[vercelOidc(), localDev(), placeholderAuth()]` policy, which also rejects production traffic.
 
-You do not have to keep `vercelOidc()` in the final policy. For a self-hosted app, an app-embedded frontend, or any deployment that uses a non-Vercel identity system, use `httpBasic()`, `jwtHmac()`, `jwtEcdsa()`, generic `oidc()`, or a custom `AuthFn` that maps your verified user/session/API key into a `SessionAuthContext`.
+You don't have to keep `vercelOidc()`. For a self-hosted app, an app-embedded frontend, or a non-Vercel identity system, use `httpBasic()`, `jwtHmac()`, `jwtEcdsa()`, generic `oidc()`, or a custom `AuthFn`. A custom `AuthFn` maps your verified user, session, or API key to a `SessionAuthContext`.
 
-Keep secret values (`ROUTE_AUTH_BASIC_PASSWORD`, signing keys) in environment variables. Route-auth secrets never land in compiled artifacts. The runtime re-materializes them from the authored channel definition at boot.
+Keep secret values (`ROUTE_AUTH_BASIC_PASSWORD`, signing keys) in environment variables. Route-auth secrets are never written into build output. eve reads them from your channel file when the server starts.
 
-## Accepting forwarded identity from another deployment
-
-A `defineRemoteAgent({ forwardPrincipal: true })` caller (see [Remote agents](./remote-agents#forwarding-the-caller-identity)) asserts its end user's principal on create and continuation requests as a `forwardedPrincipal` body field. By default every such assertion is rejected with `403` — accepting someone else's word for who the user is requires naming exactly which forwarders you trust. Do that with `trustedForwarders` on `eveChannel`:
-
-```ts title="agent/channels/eve.ts"
-import { eveChannel } from "eve/channels/eve";
-import { vercelOidc, vercelSubject } from "eve/channels/auth";
-
-export default eveChannel({
-  auth: [vercelOidc()],
-  // Only the router deployment may forward eve delegation context.
-  trustedForwarders: (forwarder) =>
-    forwarder.subject === vercelSubject({ teamSlug: "acme", projectName: "router" }),
-});
-```
-
-`trustedForwarders` authorizes the verified forwarder to supply eve delegation context: principal identity, parent session lineage, and, with principal forwarding, trace-content constraints. Match it precisely: `() => true` grants this authority to every caller that passes route auth, including preview deployments accepted by `vercelOidc()`. The framework default channel rejects forwarded principals and ignores the other context.
-
-### Limiting what a forwarder may assert
-
-A forwarder accepted on its identity alone can assert any principal, including identities your tools trust directly, such as a Slack user or an app principal. When a forwarder should speak only for its own users, check what it asserts with the predicate's second argument:
-
-```ts title="agent/channels/eve.ts"
-import { eveChannel } from "eve/channels/eve";
-import { vercelOidc, vercelSubject } from "eve/channels/auth";
-import type { SessionAuthContext } from "eve/context";
-
-const router = vercelSubject({ teamSlug: "acme", projectName: "router" });
-
-/** The router forwards only users signed in through its own identity provider. */
-function isRouterUser(context: SessionAuthContext): boolean {
-  return (
-    context.authenticator === "router-sso" &&
-    context.issuer === "router" &&
-    context.principalType === "user"
-  );
-}
-
-export default eveChannel({
-  auth: [vercelOidc()],
-  trustedForwarders: (forwarder, assertion) =>
-    forwarder.subject === router &&
-    assertion.principal !== undefined &&
-    isRouterUser(assertion.principal.current) &&
-    isRouterUser(assertion.principal.initiator),
-});
-```
-
-`assertion.principal` holds the `current` and `initiator` contexts the forwarder asserts, already stamped with `eve:forwarded-by`. `initiator` equals `current` when the sender omits it. `initiator` takes effect only on session creation; on continuation the predicate still sees the asserted `initiator`, but the session keeps its original initiator, so checking it does not constrain that pinned value. Attributes are asserted too, so check any attribute your tools trust. `assertion.principal` is absent when the predicate decides parent session lineage for a request that forwards no principal; a predicate that requires it accepts that forwarder's lineage only alongside a principal it accepts. The `ForwardedAssertion` and `TrustedForwarders` types are exported from `eve/channels/eve` for named predicates.
-
-When the predicate accepts a create request, `ctx.session.auth.current` and `.initiator` carry the forwarded user exactly as if they had called your deployment directly. On continuation, only `auth.current` is replaced; `auth.initiator` remains the session creator. User-scoped connections, local subagents, and further `forwardPrincipal` hops therefore see the active turn's caller.
-
-The forwarder is recorded on accepted contexts as the `eve:forwarded-by` attribute (always overwritten by the receiver, so a forwarder cannot falsify it). Forwarded identity rejections fail loud: a forwarded body without `trustedForwarders` configured, or with a forwarder or assertion the predicate refuses, is a `403`, and a malformed payload is a `400`. Only principal metadata is ever accepted — tokens and credentials never cross the hop.
-
-Trusted parent session lineage populates `ctx.session.parent` and preserves the root session across the delegation chain. Untrusted lineage is ignored, and accepted lineage does not remove the normal root-session token cap.
-
-For requests marked as remote delegations by a callback body and valid sampled `traceparent`, the same accepted `trustedForwarders` result may admit an origin audience and directional content ceiling from one W3C Baggage member. The assertion is not an authorization grant: the receiver's trace policy independently decides against the immutable origin audience, and the two decisions are intersected. Every later hop forwards only that narrowed result. Malformed, partial, unsampled, or mixed-version assertions become metadata-only. The callback and headers are caller-supplied; the verified transport principal and `trustedForwarders` are the trust boundary. See [Preserving trace content](./remote-agents#preserving-trace-content).
-
-W3C `traceparent`, `tracestate`, and the forwarded conversation ID are correlation metadata. They do not require `trustedForwarders`, establish session lineage, or grant session access.
-
-> ⚠️ Both deployments must support continuation forwarding before you resume persistent remote sessions. A create-only receiver rejects a forwarded continuation with HTTP 400; the sender does not fall back to service authority. See [Forwarding the caller identity](./remote-agents#forwarding-the-caller-identity) for the upgrade behavior.
-
-Subagent sessions are persistent by default, but they do not preserve caller authority between turns. Every accepted follow-up replaces `auth.current`, including replacing it with no authenticated caller on internal local delivery; per-user connection lookup is then keyed from that current principal. This prevents a later caller from resolving a prior caller's OAuth grant. It does not hide the persistent session's conversation history or artifacts from a caller who is otherwise allowed to continue that session; session ownership remains an application policy.
-
-## What reaches `ctx.session.auth`
-
-Inside runtime code, `ctx.session.auth` carries the result of the channel's route auth (the walk above) forward as the caller snapshot:
-
-- `auth.current`: the caller on the active inbound turn.
-- `auth.initiator`: the caller that started the durable session.
-- A follow-up message updates `auth.current` but leaves `auth.initiator` alone. When a different caller follows up on the same session, `auth.current` tracks the new caller for that turn while `auth.initiator` stays pinned to whoever started it.
-- `auth.current` is whatever the channel passed as `auth` when it dispatched the message. Route auth either accepts the request or returns `401`, but a route handler or channel hook can still dispatch with `auth: null`, such as `source.send(message, { auth: null })` or a Slack `onMessage` hook that returns `{ auth: null }`. On a new session, both values are then `null`. On a continuation, `auth.current` is `null` while `auth.initiator` stays pinned to the session's original caller. Internal runtime paths, such as subagents, can also have no caller auth.
-
-Use the principal on `auth.current` (or `auth.initiator`) to scope tools, resolve [dynamic capabilities](./dynamic-capabilities) per principal, or enforce tenant boundaries. There's no second per-session ownership ACL stacked on top of route auth. Access is decided at the HTTP boundary, and the durable session carries the caller snapshot forward into your runtime code.
-
-Route auth does not enforce session ownership. If multiple users or tenants can reach the same route, you must implement the per-user, per-tenant, or per-session authorization your application requires.
-
-## Tool and connection auth
-
-Tool and connection auth is how your agent reaches an external service that wants an interactive sign-in, like an OAuth MCP server. Connections declare `auth` on the connection definition. Tools should resolve providers inline with `ctx.getToken(provider)` and call `ctx.requireAuth(provider)` only when a downstream service rejects a token; eve drives the sign-in, caches the token per step, and re-runs the call once the caller authorizes.
-
-The principal for user-scoped tool and connection auth comes from route auth. `connect("...")` from `@vercel/connect/eve` defaults to `principalType: "user"`, so the active session must have `ctx.session.auth.current.principalType === "user"` before the first token lookup can start OAuth. If the session is anonymous, local-dev-only, runtime-scoped, or service-scoped, eve fails fast with `reason: "principal_required"` because there is no end-user identity to bind the OAuth grant to.
-
-Use app-scoped auth when the external service should act as the agent itself:
-
-```ts
-auth: connect({ connector: "linear/myagent", principalType: "app" });
-```
-
-Use user-scoped auth when the external service should act as the signed-in person:
-
-```ts
-auth: connect("linear/myagent");
-```
-
-For user-scoped auth in a browser app, the route-auth entry for the eve channel should verify your app session and return a user principal:
-
-```ts title="agent/channels/eve.ts"
-import { eveChannel } from "eve/channels/eve";
-import { localDev, type AuthFn } from "eve/channels/auth";
-import { getSession } from "@/lib/auth";
-
-function appSession(): AuthFn<Request> {
-  return async (request) => {
-    const session = await getSession(request);
-    if (!session) return null;
-
-    return {
-      authenticator: "app",
-      principalId: session.userId,
-      principalType: "user",
-      attributes: {
-        email: session.email,
-        teamId: session.teamId,
-      },
-    };
-  };
-}
-
-export default eveChannel({
-  auth: [appSession(), localDev()],
-});
-```
-
-Keep `principalId` stable for the same person, and include an `issuer` when the same app may accept users from multiple identity providers. The connection token cache keys user credentials by issuer and principal id so two providers cannot accidentally share a grant.
-
-Built-in platform channels that identify a human sender, such as Slack, Discord, Teams, Telegram, Twilio, Linear, and GitHub, attach a user principal for that sender by default. A Slack mention, DM, or button click can therefore authorize a user-scoped connection for the Slack user who sent it without adding a separate browser-session auth function.
-
-### On a connection
-
-Set `auth` on an MCP or OpenAPI connection when the external service supplies a family of remote tools. The [connections overview](../connections) owns the shared `connect()` setup, static-token providers, app and user scope, approval interaction, and self-hosted OAuth flow.
-
-### On a single tool
-
-When one tool calls a service behind OAuth, keep the auth provider at the call site and skip the separate connection. Providers take the same shapes as connection `auth`: `connect("...")` for Vercel Connect-backed OAuth, a custom interactive definition, or a plain `{ getToken }` for static credentials.
-
-```ts title="agent/tools/list_okta_groups.ts"
-import { defineTool } from "eve/tools";
-import { connect } from "@vercel/connect/eve";
-import { z } from "zod";
-
-const oktaAuth = connect("okta/myagent");
-
-export default defineTool({
-  description: "List the caller's Okta groups.",
-  inputSchema: z.object({}),
-  async execute(_input, ctx) {
-    const { token } = await ctx.getToken(oktaAuth);
-    const res = await fetch("https://api.okta-proxy.internal/groups", {
-      headers: { authorization: `Bearer ${token}` },
-    });
-    return res.json();
-  },
-});
-```
-
-This same inline shape naturally handles tools that need more than one credential:
-
-```ts title="agent/tools/sync_ticket.ts"
-import { connect } from "@vercel/connect/eve";
-import { defineTool } from "eve/tools";
-import { z } from "zod";
-
-const githubAuth = connect("github/myagent");
-const linearAuth = connect("linear/myagent");
-
-export default defineTool({
-  description: "Sync GitHub context into Linear.",
-  inputSchema: z.object({ issueId: z.string() }),
-  async execute({ issueId }, ctx) {
-    const { token: githubToken } = await ctx.getToken(githubAuth);
-    const { token: linearToken } = await ctx.getToken(linearAuth);
-
-    const repo = await fetch("https://api.github.com/user/repos", {
-      headers: { authorization: `Bearer ${githubToken}` },
-    });
-    if (repo.status === 401) ctx.requireAuth(githubAuth);
-
-    return updateLinearIssue(issueId, linearToken, await repo.json());
-  },
-});
-```
-
-Configure provider-specific OAuth targeting on the provider itself. For Vercel Connect, pass `tokenParams` to `connect(...)` when you need explicit OAuth scopes, resource indicators, or rich authorization requests:
-
-```ts
-const githubAuth = connect({
-  connector: "github/myagent",
-  tokenParams: {
-    authorizationDetails: [
-      {
-        type: "github_app_installation",
-        org: "acme",
-        repositories: ["agent-runtime"],
-      },
-    ],
-  },
-});
-```
-
-The tool's `ctx` exposes provider-scoped auth accessors:
-
-- `ctx.getToken(provider, options?)` resolves an inline provider such as `connect("github/myagent")`. It uses the same cache, callback, and sign-in machinery as connection auth, scoped to that provider's tool-qualified auth key.
-- `ctx.requireAuth(provider, options?)` evicts the cached token for that inline provider and starts a fresh authorization challenge. Use it after a downstream `401` rejects a token returned by `ctx.getToken(provider)`.
-
-Throw `ConnectionAuthorizationRequiredError` from an inline provider's `getToken` to trigger the consent flow for that provider. If a downstream request later rejects an already-resolved token, call `ctx.requireAuth(provider)` to evict and re-authorize it.
-
-Vercel Connect providers usually supply their own display name in the authorization challenge. Set `displayName` in the inline options only when you need to override what users see, for example `ctx.getToken(customAuth, { displayName: "Salesforce" })`. It is presentation-only.
-
-Inline providers derive a stable tool-qualified auth key from Vercel Connect metadata when available. If you pass multiple custom providers that do not carry provider metadata, give each one an explicit auth key, for example `ctx.getToken(auth, { authKey: "github" })`. This `authKey` controls eve's cache and callback keys; it is not an OAuth scope.
-
-## What to read next
-
-- [Security model](../concepts/security-model): trust boundaries and the pre-production checklist
-- [Connections](../connections): connection auth shapes (`connect()` vs static token)
-- [Multi-tenant outbound auth](../patterns/multi-tenant-auth): select tenant-scoped outbound credentials from the verified inbound identity
-- [Deployment](./deployment/overview): where route-auth secrets live in production
+[Forwarded Identity, Session Auth, Tool Replacement, and Connection Auth](./_parts/auth-and-route-protection/forwarded-identity-and-tool-auth.md "eve:include")

@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import { normalizeMcpClientConnectionDefinition } from "#internal/authored-definition/connection.js";
-import type { ConnectionAuthDefinition, ConnectionAuthProvider } from "#shared/connection-types.js";
+import type {
+  ConnectionAuthDefinition,
+  AuthorizationDefinition,
+} from "#shared/connection-types.js";
 
 const MSG = "Expected the connection export to match the public eve shape.";
 
@@ -17,7 +20,7 @@ function validInput(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function authProvider(auth: ConnectionAuthDefinition | undefined): ConnectionAuthProvider {
+function authProvider(auth: ConnectionAuthDefinition | undefined): AuthorizationDefinition {
   if (auth === undefined || typeof auth === "function") {
     throw new Error("Expected a static auth provider.");
   }
@@ -38,6 +41,23 @@ describe("normalizeMcpClientConnectionDefinition", () => {
       normalizeMcpClientConnectionDefinition(validInput({ protocolVersionDiscovery: value }), MSG),
     ).toThrow('"protocolVersionDiscovery" must be a boolean.');
   });
+
+  it.each([undefined, 1, 30_000, 120_000])("preserves listingTimeoutMs %s", (value) => {
+    const result = normalizeMcpClientConnectionDefinition(
+      validInput({ listingTimeoutMs: value }),
+      MSG,
+    );
+    expect(result.listingTimeoutMs).toBe(value);
+  });
+
+  it.each([0, -1, 1.5, 120_001, Number.POSITIVE_INFINITY, Number.NaN, "30000", null])(
+    "rejects an invalid listingTimeoutMs: %j",
+    (value) => {
+      expect(() =>
+        normalizeMcpClientConnectionDefinition(validInput({ listingTimeoutMs: value }), MSG),
+      ).toThrow('"listingTimeoutMs" must be a positive integer of at most 120000.');
+    },
+  );
 
   describe("happy path", () => {
     it("accepts a valid definition with a getToken function", () => {
@@ -77,15 +97,14 @@ describe("normalizeMcpClientConnectionDefinition", () => {
       expect(result.auth).toMatchObject({ getToken, principalType: "app" });
     });
 
-    it("normalizes credentialOwner into the runtime principalType", () => {
+    it("rejects retired credentialOwner with guidance to use principalType", () => {
       const getToken = async () => ({ token: "x" });
-      const result = normalizeMcpClientConnectionDefinition(
-        validInput({ auth: { credentialOwner: "user", getToken } }),
-        MSG,
-      );
-
-      expect(result.auth).toMatchObject({ getToken, principalType: "user" });
-      expect(result.auth).not.toHaveProperty("credentialOwner");
+      expect(() =>
+        normalizeMcpClientConnectionDefinition(
+          validInput({ auth: { credentialOwner: "user", getToken } }),
+          MSG,
+        ),
+      ).toThrow(/credentialOwner.*no longer supported.*principalType/);
     });
 
     it("preserves a context-aware auth resolver without invoking it at build time", () => {
@@ -134,11 +153,6 @@ describe("normalizeMcpClientConnectionDefinition", () => {
     });
 
     it("preserves the optional vercelConnect marker on auth", () => {
-      // The `connect()` helper from `@vercel/connect/eve` attaches a
-      // `vercelConnect: { connector }` marker so downstream tooling can
-      // detect Vercel Connect-backed connections without inspecting the
-      // closure state of `getToken`. Validation must let it through and
-      // the normalized result must preserve it.
       const result = normalizeMcpClientConnectionDefinition(
         validInput({
           auth: {
@@ -158,7 +172,7 @@ describe("normalizeMcpClientConnectionDefinition", () => {
         MSG,
       );
 
-      expect((result.auth as Record<string, unknown>).vercelConnect).toEqual({
+      expect(authProvider(result.auth).vercelConnect).toEqual({
         connector: "oauth/mcp-linear-app",
         requirement: {
           reference: "connector:oauth/mcp-linear-app",
@@ -182,13 +196,27 @@ describe("normalizeMcpClientConnectionDefinition", () => {
         MSG,
       );
 
-      expect((result.auth as Record<string, unknown>).evict).toBe(evict);
+      expect(authProvider(result.auth).evict).toBe(evict);
+    });
+
+    it("preserves the optional auth displayName", () => {
+      const result = normalizeMcpClientConnectionDefinition(
+        validInput({
+          auth: {
+            completeAuthorization: async () => ({ token: "fresh" }),
+            displayName: "Example",
+            getToken: async () => ({ token: "cached" }),
+            principalType: "user",
+            startAuthorization: async () => ({ challenge: { url: "https://idp.example/auth" } }),
+          },
+        }),
+        MSG,
+      );
+
+      expect(authProvider(result.auth).displayName).toBe("Example");
     });
 
     it("drops a malformed vercelConnect marker without throwing", () => {
-      // A misbehaving auth provider could attach a malformed marker; the
-      // normalizer treats it as absent rather than failing the whole
-      // connection. This protects against auth providers we don't control.
       const result = normalizeMcpClientConnectionDefinition(
         validInput({
           auth: {
@@ -200,7 +228,7 @@ describe("normalizeMcpClientConnectionDefinition", () => {
         MSG,
       );
 
-      expect((result.auth as Record<string, unknown>).vercelConnect).toBeUndefined();
+      expect(authProvider(result.auth).vercelConnect).toBeUndefined();
     });
   });
 
@@ -316,7 +344,7 @@ describe("normalizeMcpClientConnectionDefinition", () => {
           }),
           MSG,
         ),
-      ).toThrow(/must not provide both "credentialOwner" and "principalType"/);
+      ).toThrow(/credentialOwner.*no longer supported.*principalType/);
     });
 
     it('rejects interactive auth with principalType "app"', () => {

@@ -3,7 +3,6 @@ import type { ThreadRecord } from "#eve/types/thread";
 import { resumeOptionsFromThread } from "~/composables/chat/providers/eve/thread-state";
 import { useChatNavigation, refreshThreadList } from "~/composables/chat/navigation";
 import { useAuthorizationChallenges } from "~/composables/chat/useAuthorizationChallenges";
-import { useStreamLog } from "~/composables/chat/providers/eve/stream-log";
 import { useChatSession } from "~/composables/chat/useChatSession";
 
 const route = useRoute();
@@ -45,17 +44,19 @@ const {
 } = useChatSession(chatId, () => data.value?.resume ?? {});
 
 const { consumePendingOnMount } = useChatNavigation(chatId);
-const { resetTurnEventCounts } = useStreamLog();
 const { pendingChallenges, failedChallenges, tryResumeConnectedChallenges } =
   useAuthorizationChallenges();
 
 const input = ref("");
 
-watch(status, (value) => {
-  if (value === "submitted") {
-    resetTurnEventCounts();
-  }
-});
+watch(
+  () => pendingChallenges.value.length,
+  (count, previous) => {
+    if (import.meta.client && count > (previous ?? 0)) {
+      void tryResumeConnectedChallenges({ skipIfBusy: isBusy.value });
+    }
+  },
+);
 
 onMounted(() => {
   void refreshThreadList();
@@ -125,7 +126,9 @@ function handleInputResponses(responses: Parameters<typeof sendInputResponses>[0
                 :message="message"
                 :status="status"
                 :is-last="message.id === messages.at(-1)?.id"
-                :can-respond="!isBusy"
+                :can-respond="
+                  !isBusy && !(message.metadata as { retired?: boolean } | undefined)?.retired
+                "
                 @input-responses="handleInputResponses"
               />
             </template>

@@ -1,18 +1,12 @@
-import type { SandboxSession } from "eve/sandbox";
-
-import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
-type NetworkPolicySandboxSession = SandboxSession & {
-  setNetworkPolicy(policy: SandboxNetworkPolicy): Promise<void>;
-};
+import type { NetworkPolicySandboxSession, SandboxSession } from "#shared/sandbox-session.js";
 
 import { gitHubRemoteUrl } from "#shared/git.js";
 import { shellQuote } from "#shared/shell-quote.js";
 
-import type { GitHubRepository } from "./config.js";
+import type { GitHubRepository } from "./remote/config.js";
 import { gitOutput, runGitCommand, withBrokeredGitHubCredential } from "./git.js";
 import { assertFullSha, assertGitRef } from "./identifiers.js";
 
-export const SELF_MODIFICATION_CONFIG_PATH = "agent/extensions/self-modification/extension.ts";
 const WORKSPACE_PATH = "/workspace";
 export const REPOSITORY_PATH = `${WORKSPACE_PATH}/repository`;
 const BASE_REF = "refs/eve-self-modification/base";
@@ -29,7 +23,6 @@ export interface PreparedSelfModificationWorkspace {
 
 type CheckoutSandbox = Pick<NetworkPolicySandboxSession, "run" | "setNetworkPolicy">;
 
-/** Prepares a token-free remote and immutable target-branch checkout for one child session. */
 export async function prepareSelfModificationWorkspace(input: {
   readonly directory: string;
   readonly repository: GitHubRepository;
@@ -68,7 +61,6 @@ export async function prepareSelfModificationWorkspace(input: {
   };
 }
 
-/** Reconstructs trusted workspace metadata after the session checkout preflight. */
 export async function readPreparedSelfModificationWorkspace(input: {
   readonly directory: string;
   readonly repository: GitHubRepository;

@@ -1,399 +1,182 @@
 import { describe, expect, it } from "vitest";
 
-import { upsertProxyInputRequests } from "#harness/proxy-input-requests.js";
+import type { SessionEvent } from "#protocol/session-event.js";
 import type { HarnessSession } from "#harness/types.js";
+import { sessionView } from "#harness/session-machine/commit.js";
+import { routeAnswer } from "#harness/session-machine/host-transitions.js";
+import { storedProjection } from "#harness/session-machine/view.js";
+import { withPublished, withRelays } from "#testing/session-machine.js";
+import { hasDeliverableParentContent } from "#kernel/relay.js";
 import { routeDeliverPayload } from "#subagents/hitl-proxy.js";
 
-const REQUEST_EVENT = { sequence: 0, stepIndex: 0, turnId: "turn_0" };
-
-function createSession(state?: Record<string, unknown>): HarnessSession {
+function createSession(): HarnessSession {
   return {
-    agent: {
-      modelReference: { id: "test-model" },
-      system: "",
-      tools: [],
-    },
-    compaction: { recentWindowSize: 10, threshold: 100_000 },
+    compaction: {},
     continuationToken: "parent-token",
     history: [],
     sessionId: "parent-session",
-    state,
   };
 }
 
+function opened(
+  interactionId: string,
+  request: { readonly kind: string; readonly prompt: string; readonly options?: unknown },
+  relayed = true,
+): SessionEvent {
+  return {
+    data: {
+      interactionId,
+      request,
+      subject: { turnId: "turn_0" },
+      ...(relayed && { origin: { interactionId, sessionId: "child" } }),
+    },
+    scope: { turnId: "turn_0" },
+    type: "interaction.opened",
+  } as SessionEvent;
+}
+
+const started: SessionEvent[] = [
+  { data: {}, type: "session.started" },
+  {
+    data: { cause: { deliveryId: "d0" }, follows: null, turnId: "turn_0" },
+    type: "turn.started",
+  } as SessionEvent,
+];
+
 describe("routeDeliverPayload", () => {
-  it("keeps original child inboxes separate when they share a continuation alias", () => {
-    const session = upsertProxyInputRequests({
-      entries: [
-        [
-          "req-a",
-          {
-            childContinuationToken: "child-alias",
-            childSessionInbox: { sessionId: "child-a" },
-            event: REQUEST_EVENT,
-            kind: "question",
-          },
-        ],
-        [
-          "req-b",
-          {
-            childContinuationToken: "child-alias",
-            childSessionInbox: { sessionId: "child-b" },
-            event: REQUEST_EVENT,
-            kind: "question",
-          },
-        ],
-      ],
-      forChildContinuationToken: "child-alias",
-      session: createSession(),
-    });
-
+  it("sends each answer to its asker by interaction id, and keeps the rest", () => {
+    const session = withRelays(
+      withPublished(createSession(), [
+        ...started,
+        opened("a", { kind: "question", prompt: "A?" }),
+        opened("b", { kind: "question", prompt: "B?" }),
+      ]),
+      {
+        a: { childContinuationToken: "child-a" },
+        b: { childContinuationToken: "child-b", childSessionInbox: { sessionId: "child-b" } },
+      },
+    );
     const routed = routeDeliverPayload({
       payload: {
-        inputResponses: [
-          { requestId: "req-a", text: "A" },
-          { requestId: "req-b", text: "B" },
+        answers: [
+          { interactionId: "a", text: "1" },
+          { interactionId: "b", text: "2" },
+          { interactionId: "mine", text: "3" },
         ],
       },
       state: session.state,
     });
-
     expect(routed.forChildren).toMatchObject([
+      { childContinuationToken: "child-a", payload: { answers: [{ interactionId: "a" }] } },
       {
-        childContinuationToken: "child-alias",
-        childSessionInbox: { sessionId: "child-a" },
-        payload: { inputResponses: [{ requestId: "req-a", text: "A" }] },
-      },
-      {
-        childContinuationToken: "child-alias",
+        childContinuationToken: "child-b",
         childSessionInbox: { sessionId: "child-b" },
-        payload: { inputResponses: [{ requestId: "req-b", text: "B" }] },
+        payload: { answers: [{ interactionId: "b" }] },
       },
     ]);
+    expect(routed.forSelf).toEqual({ answers: [{ interactionId: "mine", text: "3" }] });
   });
 
-  it("routes responses to matching descendants and keeps unknown ones on forSelf", () => {
-    const session = upsertProxyInputRequests({
-      entries: [
-        [
-          "req-a",
-          { childContinuationToken: "child-a", event: REQUEST_EVENT, kind: "tool-approval" },
-        ],
-      ],
-      forChildContinuationToken: "child-a",
-      session: upsertProxyInputRequests({
-        entries: [
-          [
-            "req-b",
-            { childContinuationToken: "child-b", event: REQUEST_EVENT, kind: "tool-approval" },
-          ],
-        ],
-        forChildContinuationToken: "child-b",
-        session: createSession(),
-      }),
-    });
-
+  it("answers the first open request with a typed reply only when a child asked it", () => {
+    const relayedFirst = withRelays(
+      withPublished(createSession(), [
+        ...started,
+        opened("a", { kind: "question", options: [{ id: "yes", label: "Yes" }], prompt: "A?" }),
+      ]),
+      { a: { childContinuationToken: "child-a" } },
+    );
     const routed = routeDeliverPayload({
-      payload: {
-        inputResponses: [
-          { optionId: "approve", requestId: "req-a" },
-          { optionId: "cancel", requestId: "req-b" },
-          { optionId: "ignore", requestId: "req-parent" },
-        ],
-      },
-      state: session.state,
+      payload: { message: "yes" },
+      resolveMessage: true,
+      state: relayedFirst.state,
     });
-
-    expect(routed.forChildren).toHaveLength(2);
-    const childA = routed.forChildren.find((c) => c.childContinuationToken === "child-a");
-    const childB = routed.forChildren.find((c) => c.childContinuationToken === "child-b");
-    expect(childA?.payload.inputResponses).toEqual([{ optionId: "approve", requestId: "req-a" }]);
-    expect(childB?.payload.inputResponses).toEqual([{ optionId: "cancel", requestId: "req-b" }]);
-
-    expect(routed.forSelf?.inputResponses).toEqual([
-      { optionId: "ignore", requestId: "req-parent" },
+    expect(routed.forChildren[0]?.payload.answers).toEqual([
+      { interactionId: "a", optionId: "yes" },
     ]);
-  });
-
-  it("preserves non-inputResponses fields on forSelf", () => {
-    const session = createSession();
-    const routed = routeDeliverPayload({
-      payload: {
-        message: "hello",
-        customField: { foo: 1 },
-      },
-      state: session.state,
-    });
-
-    expect(routed.forChildren).toHaveLength(0);
-    expect(routed.forSelf).toEqual({ message: "hello", customField: { foo: 1 } });
-  });
-
-  it("returns forSelf as undefined when every response routes to a descendant", () => {
-    const session = upsertProxyInputRequests({
-      entries: [
-        [
-          "req-a",
-          { childContinuationToken: "child-a", event: REQUEST_EVENT, kind: "tool-approval" },
-        ],
-      ],
-      forChildContinuationToken: "child-a",
-      session: createSession(),
-    });
-
-    const routed = routeDeliverPayload({
-      payload: {
-        inputResponses: [{ optionId: "approve", requestId: "req-a" }],
-      },
-      state: session.state,
-    });
-
-    expect(routed.forChildren).toHaveLength(1);
     expect(routed.forSelf).toBeUndefined();
+
+    const ownFirst = withRelays(
+      withPublished(createSession(), [
+        ...started,
+        opened("mine", { kind: "question", prompt: "Mine?" }, false),
+        opened("a", { kind: "question", prompt: "A?" }),
+      ]),
+      { a: { childContinuationToken: "child-a" } },
+    );
+    const kept = routeDeliverPayload({
+      payload: { message: "hello" },
+      resolveMessage: true,
+      state: ownFirst.state,
+    });
+    expect(kept.forChildren).toEqual([]);
+    expect(kept.forSelf).toEqual({ message: "hello" });
   });
 
-  it("asks the parent to cancel after routing Stop to a descendant session-limit request", () => {
-    const session = upsertProxyInputRequests({
-      entries: [
-        [
-          "req-limit",
-          { childContinuationToken: "child-a", event: REQUEST_EVENT, kind: "session-limit" },
-        ],
-      ],
-      forChildContinuationToken: "child-a",
-      session: createSession(),
-    });
-
+  it("cancels the turn for every stopped child budget prompt in a payload", () => {
+    const session = withRelays(
+      withPublished(createSession(), [
+        ...started,
+        opened("limit-1", { kind: "budget", prompt: "?" }),
+        opened("limit-2", { kind: "budget", prompt: "?" }),
+      ]),
+      {
+        "limit-1": { childContinuationToken: "child-1" },
+        "limit-2": { childContinuationToken: "child-2" },
+      },
+    );
     const routed = routeDeliverPayload({
       payload: {
-        inputResponses: [{ optionId: "stop", requestId: "req-limit" }],
+        answers: [
+          { interactionId: "limit-1", optionId: "deny" },
+          { interactionId: "limit-2", optionId: "deny" },
+        ],
       },
       state: session.state,
     });
+    expect(routed.parentActions).toMatchObject([
+      { answer: { interactionId: "limit-1", optionId: "deny" }, kind: "cancel-turn" },
+      { answer: { interactionId: "limit-2", optionId: "deny" }, kind: "cancel-turn" },
+    ]);
+  });
 
-    expect(routed.forChildren).toEqual([
-      {
-        childContinuationToken: "child-a",
-        payload: { inputResponses: [{ optionId: "stop", requestId: "req-limit" }] },
-        resolved: {
-          event: REQUEST_EVENT,
-          resolutions: [
-            {
-              kind: "session-limit",
-              outcome: "answered",
-              requestId: "req-limit",
-              response: { optionId: "stop", requestId: "req-limit" },
-            },
-          ],
+  it("refuses a stale settled budget answer even when channel state rides alongside it, settling the delivery refused", () => {
+    const session = withPublished(createSession(), [
+      ...started,
+      opened("limit-1", { kind: "budget", prompt: "Continue?" }, false),
+      { data: { interactionId: "limit-1", outcome: "accepted" }, type: "interaction.settled" },
+    ]);
+    const routed = routeDeliverPayload({
+      payload: {
+        answers: [{ interactionId: "limit-1", optionId: "approve" }],
+        state: { channelId: "C1" },
+      },
+      state: session.state,
+    });
+    expect(routed.forChildren).toEqual([]);
+    expect(routed.refused).toEqual([{ interactionId: "limit-1", optionId: "approve" }]);
+    expect(hasDeliverableParentContent(routed.forSelf)).toBe(false);
+
+    const view = sessionView(storedProjection(session.state), session.state);
+    const settled = routeAnswer(view, {
+      decided: [],
+      deliveries: [
+        {
+          deliveryId: "d-stale",
+          refused: { reason: "That continuation prompt was already answered." },
         },
-      },
-    ]);
-    expect(routed.parentAction).toEqual({ kind: "cancel-turn" });
-  });
-});
-
-describe("routeDeliverPayload source coordinates", () => {
-  it("keeps distinct input batches for one remote session separate", () => {
-    let session = createSession();
-    for (const [index, name] of ["alice", "bob"].entries()) {
-      session = upsertProxyInputRequests({
-        entries: [
-          [
-            `ask-${name}`,
-            {
-              childContinuationToken: "remote-inbox",
-              remote: {
-                name: "remote-child",
-                url: "https://remote.example",
-                sessionId: "remote-session",
-              },
-              inputSource: `workflow-${name}`,
-              event: { sequence: index, stepIndex: index + 1, turnId: `turn-${name}` },
-              kind: "question",
-            },
-          ],
-        ],
-        forChildContinuationToken: "remote-inbox",
-        inputSource: `workflow-${name}`,
-        session,
-      });
-    }
-    const routed = routeDeliverPayload({
-      payload: {
-        inputResponses: [
-          { requestId: "ask-alice", text: "lantern" },
-          { requestId: "ask-bob", text: "comet" },
-        ],
-      },
-      state: session.state,
-    });
-    expect(routed.forChildren).toHaveLength(2);
-    expect(routed.forChildren.map(({ resolved }) => resolved)).toEqual([
-      {
-        event: { sequence: 0, stepIndex: 1, turnId: "turn-alice" },
-        resolutions: [
-          {
-            kind: "question",
-            outcome: "answered",
-            requestId: "ask-alice",
-            response: { requestId: "ask-alice", text: "lantern" },
-          },
-        ],
-      },
-      {
-        event: { sequence: 1, stepIndex: 2, turnId: "turn-bob" },
-        resolutions: [
-          {
-            kind: "question",
-            outcome: "answered",
-            requestId: "ask-bob",
-            response: { requestId: "ask-bob", text: "comet" },
-          },
-        ],
-      },
-    ]);
-  });
-});
-
-describe("routeDeliverPayload message resolution", () => {
-  function askSession(
-    questions: ReadonlyArray<readonly [requestId: string, question: { allowFreeform?: boolean }]>,
-  ): HarnessSession {
-    let session = createSession();
-    for (const [requestId, question] of questions) {
-      session = upsertProxyInputRequests({
-        entries: [
-          [
-            requestId,
-            {
-              workflowAsk: {
-                question: {
-                  ...question,
-                  options: [
-                    { id: "1", label: "Staging" },
-                    { id: "2", label: "Production" },
-                  ],
-                },
-                control: `control-${requestId}`,
-              },
-              runId: `run-${requestId}`,
-              childContinuationToken: `hook-${requestId}`,
-              event: REQUEST_EVENT,
-              kind: "question",
-            },
-          ],
-        ],
-        forChildContinuationToken: `hook-${requestId}`,
-        session,
-      });
-    }
-    return session;
-  }
-
-  it("answers the only pending question with a matching option label", () => {
-    const routed = routeDeliverPayload({
-      payload: { message: "production" },
-      resolveMessage: true,
-      state: askSession([["ask-1", {}]]).state,
-    });
-
-    expect(routed.forSelf).toBeUndefined();
-    expect(routed.forChildren).toMatchObject([
-      {
-        childContinuationToken: "hook-ask-1",
-        payload: { inputResponses: [{ optionId: "2", requestId: "ask-1" }] },
-        resolved: { resolutions: [{ outcome: "answered", requestId: "ask-1" }] },
-      },
-    ]);
-  });
-
-  it("answers the only pending question with free text when it allows it", () => {
-    const routed = routeDeliverPayload({
-      payload: { message: "Use the canary pool" },
-      resolveMessage: true,
-      state: askSession([["ask-1", { allowFreeform: true }]]).state,
-    });
-
-    expect(routed.forSelf).toBeUndefined();
-    expect(routed.forChildren[0]?.payload.inputResponses).toEqual([
-      { requestId: "ask-1", text: "Use the canary pool" },
-    ]);
-  });
-
-  it("keeps a message for the turn when several questions are pending", () => {
-    const routed = routeDeliverPayload({
-      payload: { message: "Actually, check the logs first." },
-      resolveMessage: true,
-      state: askSession([
-        ["ask-1", {}],
-        ["ask-2", {}],
-      ]).state,
-    });
-
-    expect(routed.forSelf).toEqual({ message: "Actually, check the logs first." });
-    expect(routed.forChildren).toEqual([]);
-  });
-
-  it("does not answer a question while a subagent question is also pending", () => {
-    const session = upsertProxyInputRequests({
-      entries: [
-        [
-          "child-ask",
-          { childContinuationToken: "child-token", event: REQUEST_EVENT, kind: "question" },
-        ],
       ],
-      forChildContinuationToken: "child-token",
-      session: askSession([["ask-1", { allowFreeform: true }]]),
+      forwarded: [],
     });
-    const routed = routeDeliverPayload({
-      payload: { message: "Use the canary pool" },
-      resolveMessage: true,
-      state: session.state,
-    });
-
-    expect(routed.forSelf).toEqual({ message: "Use the canary pool" });
-    expect(routed.forChildren).toEqual([]);
-  });
-
-  it("leaves questions alone unless a person's message may resolve them", () => {
-    const routed = routeDeliverPayload({
-      payload: { message: "production" },
-      state: askSession([["ask-1", {}]]).state,
-    });
-
-    expect(routed.forSelf).toEqual({ message: "production" });
-    expect(routed.forChildren).toEqual([]);
-  });
-
-  it("routes only the first answer when a payload repeats a request", () => {
-    const routed = routeDeliverPayload({
-      payload: {
-        inputResponses: [
-          { optionId: "1", requestId: "ask-1" },
-          { optionId: "2", requestId: "ask-1" },
-        ],
+    expect(settled.events).toEqual([
+      { data: { deliveryId: "d-stale" }, type: "delivery.admitted" },
+      {
+        data: {
+          deliveryId: "d-stale",
+          outcome: "refused",
+          reason: "That continuation prompt was already answered.",
+        },
+        type: "delivery.settled",
       },
-      state: askSession([["ask-1", {}]]).state,
-    });
-
-    expect(routed.forChildren[0]?.payload.inputResponses).toEqual([
-      { optionId: "1", requestId: "ask-1" },
-    ]);
-  });
-
-  it("prefers explicit input responses over resolving the message", () => {
-    const routed = routeDeliverPayload({
-      payload: {
-        inputResponses: [{ optionId: "1", requestId: "ask-1" }],
-        message: "production",
-      },
-      resolveMessage: true,
-      state: askSession([["ask-1", {}]]).state,
-    });
-
-    expect(routed.forSelf).toEqual({ message: "production" });
-    expect(routed.forChildren[0]?.payload.inputResponses).toEqual([
-      { optionId: "1", requestId: "ask-1" },
     ]);
   });
 });

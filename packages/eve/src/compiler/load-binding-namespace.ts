@@ -1,10 +1,14 @@
 import {
-  type AgentModuleBinding,
-  type AgentSourceRegistry,
-  loadProgrammaticModuleNamespace,
+  isPrebuiltDevelopmentExtensionSourcePath,
+  loadPrebuiltDevelopmentExtensionModule,
+} from "#compiler/development-extensions.js";
+import {
   memoizeModuleNamespaceFactories,
+  type AgentModuleBinding,
   type ProgrammaticModuleNamespace,
 } from "#compiler/source-graph.js";
+import { loadFrameworkProgrammaticModule } from "#framework/sources/registry.js";
+import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import {
   loadAuthoredModuleNamespace,
   type AuthoredModuleLoadOptions,
@@ -16,17 +20,26 @@ export type CompiledBindingNamespaceLoader = (
 
 export interface ExtensionCompileMount {
   readonly mountId: string;
+  readonly sourceRoot?: string;
   readonly entry?: NonNullable<AuthoredModuleLoadOptions["extension"]>["entry"];
 }
 
-/** Loads one node's selected bindings with dependency ordering and per-phase caching. */
+function ancestorMountEntries(mounts: ReadonlyMap<string, ExtensionCompileMount>, mountId: string) {
+  return [...mounts.values()]
+    .filter((mount) => mount.entry !== undefined && mountId.startsWith(`${mount.mountId}/`))
+    .sort((left, right) => left.mountId.length - right.mountId.length)
+    .map((mount) => ({ ...mount.entry!, mountId: mount.mountId }));
+}
+
 export function createCompiledBindingNamespaceLoader(input: {
+  readonly appRoot: string | undefined;
   readonly bindings?: Readonly<Record<string, AgentModuleBinding>>;
-  readonly mounts?: ReadonlyMap<string, ExtensionCompileMount>;
   readonly evaluationId?: string;
+  readonly graph?: AuthoredModuleGraph;
+  readonly liveLoaders?: ReadonlyMap<string, () => Promise<ProgrammaticModuleNamespace>>;
   readonly mountSourceId?: (binding: AgentModuleBinding) => string | undefined;
+  readonly mounts?: ReadonlyMap<string, ExtensionCompileMount>;
   readonly onLoad?: (sourceId: string) => void;
-  readonly registries: readonly AgentSourceRegistry[];
   readonly resolveBinding?: (sourceId: string) => AgentModuleBinding | undefined;
 }): CompiledBindingNamespaceLoader {
   if (input.bindings === undefined && input.resolveBinding === undefined) {
@@ -54,13 +67,48 @@ export function createCompiledBindingNamespaceLoader(input: {
       if (mountSourceId !== undefined && mountSourceId !== sourceId) {
         await load(mountSourceId, nextLineage);
       }
-      return await loadCompiledBindingNamespace({
-        binding,
-        loadDependency: (dependencySourceId) => load(dependencySourceId, nextLineage),
-        registries: input.registries,
-        mounts: input.mounts,
-        evaluationId: input.evaluationId,
-      });
+      const liveLoader = input.liveLoaders?.get(sourceId);
+      if (liveLoader !== undefined) return await liveLoader();
+      if (binding.backing.kind === "filesystem") {
+        const mountId = binding.owner.kind === "extension" ? binding.owner.mountId : undefined;
+        const mount = mountId === undefined ? undefined : input.mounts?.get(mountId);
+        if (mountId !== undefined && input.mounts !== undefined && mount === undefined) {
+          throw new Error(`Missing mount "${mountId}" for extension contribution.`);
+        }
+        if (
+          binding.owner.kind === "extension" &&
+          mount !== undefined &&
+          mount.entry === undefined &&
+          isPrebuiltDevelopmentExtensionSourcePath(
+            binding.backing.sourcePath,
+            binding.owner.namespace,
+          )
+        ) {
+          return await loadPrebuiltDevelopmentExtensionModule(
+            binding.backing.sourcePath,
+            binding.owner.namespace,
+          );
+        }
+        return await loadAuthoredModuleNamespace(binding.backing.sourcePath, {
+          appRoot: binding.owner.kind === "application" ? input.appRoot : undefined,
+          extension:
+            mountId === undefined
+              ? undefined
+              : {
+                  ancestors:
+                    input.mounts === undefined
+                      ? undefined
+                      : ancestorMountEntries(input.mounts, mountId),
+                  entry: mount?.entry,
+                  evaluationId: input.evaluationId,
+                  mountId,
+                  sourceRoot: mount?.sourceRoot,
+                },
+          externalDependencies: binding.backing.externalDependencies,
+          graph: input.graph,
+        });
+      }
+      return await loadFrameworkProgrammaticModule(binding.backing);
     })().then(memoizeModuleNamespaceFactories);
     cache.set(sourceId, loading);
     return loading;
@@ -69,48 +117,6 @@ export function createCompiledBindingNamespaceLoader(input: {
   return load;
 }
 
-async function loadCompiledBindingNamespace(input: {
-  readonly binding: AgentModuleBinding;
-  readonly loadDependency: CompiledBindingNamespaceLoader;
-  readonly mounts?: ReadonlyMap<string, ExtensionCompileMount>;
-  readonly evaluationId?: string;
-  readonly registries: readonly AgentSourceRegistry[];
-}): Promise<ProgrammaticModuleNamespace> {
-  if (input.binding.backing.kind === "filesystem") {
-    const mountId =
-      input.binding.owner.kind === "extension" ? input.binding.owner.mountId : undefined;
-    const mount = mountId === undefined ? undefined : input.mounts?.get(mountId);
-    if (mountId !== undefined && input.mounts !== undefined && mount === undefined) {
-      throw new Error(`Missing mount "${mountId}" for extension contribution.`);
-    }
-    const extension: AuthoredModuleLoadOptions["extension"] =
-      mountId === undefined
-        ? undefined
-        : {
-            mountId,
-            evaluationId: input.evaluationId,
-            entry: mount?.entry,
-          };
-    return await loadAuthoredModuleNamespace(input.binding.backing.sourcePath, {
-      externalDependencies: input.binding.backing.externalDependencies,
-      extension,
-    });
-  }
-  const dependencyNamespaces = Object.fromEntries(
-    await Promise.all(
-      Object.entries(input.binding.backing.dependencies ?? {}).map(
-        async ([alias, sourceId]) => [alias, await input.loadDependency(sourceId)] as const,
-      ),
-    ),
-  );
-  return await loadProgrammaticModuleNamespace({
-    backing: input.binding.backing,
-    dependencyNamespaces,
-    registries: input.registries,
-  });
-}
-
-/** Derives the owning mount for state handles in an extension module. */
 export function resolveExtensionBindingMountId(binding: AgentModuleBinding): string | undefined {
   return binding.owner.kind === "extension" ? binding.owner.mountId : undefined;
 }

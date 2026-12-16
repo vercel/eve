@@ -2,13 +2,13 @@
   "name": "@eve/computer-use",
   "version": "0.0.0",
   "private": true,
-  "description": "Source of the eve/computer-use extension: computer use in a Linux sandbox desktop, with the driver install and start helpers.",
+  "description": "Source of the eve/extensions/computer-use extension: computer use in a Linux sandbox desktop, with the driver install and start helpers.",
   "type": "module",
   "exports": {
     "./package.json": "./package.json"
   },
   "scripts": {
-    "test:scenario": "node --test \"test/scenario/*.test.ts\"",
+    "test:scenario": "node --import ../../scripts/node-raw-loader.mjs --test \"test/scenario/*.test.ts\"",
     "typecheck": "tsc"
   },
   "dependencies": {

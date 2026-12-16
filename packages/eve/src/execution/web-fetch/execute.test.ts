@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
-import { MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES } from "#execution/sandbox/truncate-output.js";
-import { convertHtmlToMarkdown, extractTextFromHtml } from "#execution/web-fetch/html.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
+import { MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES } from "#sandbox/runtime/truncate-output.js";
+import { extractTextFromHtml } from "#execution/web-fetch/html.js";
 import { requestPublicUrl } from "#execution/web-fetch/request.js";
 import { executeWebFetchTool } from "#execution/web-fetch/execute.js";
 
@@ -10,59 +10,6 @@ vi.mock("#execution/web-fetch/request.js", () => ({
 }));
 
 const requestPublicUrlMock = vi.mocked(requestPublicUrl);
-
-describe("convertHtmlToMarkdown", () => {
-  it("converts headings to ATX-style markdown", () => {
-    const html = "<h1>Title</h1><h2>Subtitle</h2><p>Body text.</p>";
-    const markdown = convertHtmlToMarkdown(html);
-
-    expect(markdown).toContain("# Title");
-    expect(markdown).toContain("## Subtitle");
-    expect(markdown).toContain("Body text.");
-  });
-
-  it("converts links to markdown syntax", () => {
-    const html = '<a href="https://example.com">Example</a>';
-    const markdown = convertHtmlToMarkdown(html);
-
-    expect(markdown).toContain("[Example](https://example.com)");
-  });
-
-  it("removes script, style, meta, and link elements", () => {
-    const html = [
-      "<html><head>",
-      '<meta charset="utf-8">',
-      '<link rel="stylesheet" href="style.css">',
-      "<style>body { color: red; }</style>",
-      "</head><body>",
-      "<script>alert('xss')</script>",
-      "<p>Visible content.</p>",
-      "</body></html>",
-    ].join("");
-    const markdown = convertHtmlToMarkdown(html);
-
-    expect(markdown).toContain("Visible content.");
-    expect(markdown).not.toContain("alert");
-    expect(markdown).not.toContain("color: red");
-    expect(markdown).not.toContain("stylesheet");
-  });
-
-  it("converts unordered lists with dash markers", () => {
-    const html = "<ul><li>One</li><li>Two</li></ul>";
-    const markdown = convertHtmlToMarkdown(html);
-
-    expect(markdown).toMatch(/-\s+One/);
-    expect(markdown).toMatch(/-\s+Two/);
-  });
-
-  it("converts fenced code blocks", () => {
-    const html = "<pre><code>const x = 1;</code></pre>";
-    const markdown = convertHtmlToMarkdown(html);
-
-    expect(markdown).toContain("```");
-    expect(markdown).toContain("const x = 1;");
-  });
-});
 
 describe("extractTextFromHtml", () => {
   it("strips all HTML tags and returns plain text", () => {
@@ -103,6 +50,34 @@ describe("extractTextFromHtml", () => {
     const text = extractTextFromHtml(html);
 
     expect(text).toContain("Line 1\nLine 2");
+  });
+
+  it.each([
+    ["<p>Before</p><script>var x = 1;", "Before"],
+    ["<script foo>x</script bar><p>After</p>", "After"],
+    ["<p>A</p><style-guide>B</style-guide><p>C</p>", "A\nBC"],
+    ["<!-- a > <script> --><p>Visible</p>", "Visible"],
+    ["<p>Before</p><!-- unclosed <p>hidden</p>", "Before"],
+    ["<constructor>A</constructor><__proto__>B", "AB"],
+  ])("extracts the text browsers would show from %j", (html, expected) => {
+    expect(extractTextFromHtml(html)).toBe(expected);
+  });
+
+  const KIB_256 = 256 * 1024;
+  it.each([
+    ["<script x", "<script x".repeat(KIB_256 / 9)],
+    ["<", "<".repeat(KIB_256)],
+    ["< x ", "< x ".repeat(KIB_256 / 4)],
+    ["<a>", "<a>".repeat(KIB_256 / 3)],
+    ["<br>", "<br>".repeat(KIB_256 / 4)],
+    ["<script></script>", "<script></script>".repeat(KIB_256 / 17)],
+    ["<script></script ", `<script>${"</script ".repeat(KIB_256 / 9)}`],
+    ["<!-- >", "<!-- >".repeat(KIB_256 / 6)],
+  ])("processes 256 KiB of repeated %j in linear time", (_label, html) => {
+    const start = performance.now();
+    extractTextFromHtml(html);
+    // @timing-ok: linear-time guard; quadratic parsing of 256 KiB of repeated openers takes minutes
+    expect(performance.now() - start).toBeLessThan(5_000);
   });
 });
 
@@ -171,6 +146,27 @@ describe("executeWebFetchTool", () => {
     expect(result.content).toContain("Title");
     expect(result.content).toContain("Body text.");
     expect(result.content).not.toContain("evil");
+  });
+
+  it("converts HTML served without a Content-Type", async () => {
+    const script = "const ignored = 1;\n".repeat(MAX_OUTPUT_LINES + 500);
+    const html = `\n<!DOCTYPE html><html><head><script>${script}</script></head><body><h1>Visible title</h1></body></html>`;
+    requestPublicUrlMock.mockResolvedValueOnce(new Response(new TextEncoder().encode(html)));
+
+    const result = await executeWebFetchTool({ url: "https://example.com" });
+
+    expect(result).toMatchObject({ contentType: "", truncated: false });
+    expect(result.content).toContain("# Visible title");
+    expect(result.content).not.toContain("const ignored");
+  });
+
+  it("leaves headerless non-HTML content as-is", async () => {
+    const body = '<?xml version="1.0"?><feed><title>Feed</title></feed>';
+    requestPublicUrlMock.mockResolvedValueOnce(new Response(new TextEncoder().encode(body)));
+
+    const result = await executeWebFetchTool({ url: "https://example.com" });
+
+    expect(result.content).toBe(body);
   });
 
   it("returns non-HTML content as-is regardless of format", async () => {

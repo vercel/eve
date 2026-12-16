@@ -12,10 +12,15 @@ import {
   ScheduleIdKey,
   SessionTitleKey,
   SessionTraceSeedKey,
+  TraceRootKey,
 } from "#context/keys.js";
 import { setChannelContext } from "#execution/channel-context.js";
-import type { InstrumentationHooks } from "#instrumentation/lifecycle.js";
+import {
+  createInstrumentationHooks,
+  type InstrumentationHooks,
+} from "#instrumentation/lifecycle.js";
 import { instrumentMemoryOperation } from "#instrumentation/memory.js";
+import type { StepInstrumentation, StepInstrumentationAttempt } from "#harness/types.js";
 import {
   bindInstrumentationRuntime,
   bindSessionInstrumentation,
@@ -23,14 +28,13 @@ import {
   registerInstrumentationRuntime,
   type ExecutionInstrumentation,
   type InstrumentationRuntime,
-  type InstrumentationStepScope,
 } from "#instrumentation/runtime.js";
-import { AgentSpanIdGenerator } from "#tracing/agent-span-id-generator.js";
-import { ContextAgentTraceStateStore } from "#tracing/agent-trace-context-store.js";
-import type { TraceCapturePolicy } from "#tracing/otel-declaration.js";
+import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
+import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
+import type { TraceCapturePolicy } from "#instrumentation/tracing/eve/otel-declaration.js";
 import { readForwardedAudienceBaggage, writeForwardedAudienceBaggage } from "#protocol/baggage.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 const boundSession = {
   agentName: "test-agent",
@@ -38,16 +42,21 @@ const boundSession = {
   sessionId: "session-1",
 };
 
+const allowsInputs: TraceCapturePolicy = () => ({
+  emit: true,
+  recordInputs: true,
+  recordOutputs: false,
+});
+
 function createRuntime(
   hooks: InstrumentationHooks,
   tracePolicy?: TraceCapturePolicy,
 ): InstrumentationRuntime {
   return {
     forceFlush: async () => undefined,
+    idGenerator: new AgentSpanIdGenerator(),
     hooks,
     otelSettings: {
-      recordInputs: true,
-      recordOutputs: true,
       tracePolicy,
       traceChannelRequests: false,
     },
@@ -71,6 +80,15 @@ function createContext(audience: "private" | "public" | "unknown" = "public"): C
   return ctx;
 }
 
+async function emitAttemptModelStarted(attempt: StepInstrumentationAttempt) {
+  const integrations = attempt.telemetry?.integrations;
+  const bridge = Array.isArray(integrations) ? integrations[0] : integrations;
+  Reflect.apply(bridge!.onStart!, bridge, [
+    { modelId: "test-model", operationId: "ai.streamText", provider: "test" },
+  ]);
+  await Reflect.apply(bridge!.onStepStart!, bridge, [{ stepNumber: 0 }]);
+}
+
 async function readTelemetry(instrumentation: ExecutionInstrumentation | undefined) {
   return instrumentation?.prepareExecution().runStep(
     {
@@ -79,7 +97,9 @@ async function readTelemetry(instrumentation: ExecutionInstrumentation | undefin
       hasInput: false,
       session: { sessionId: "session-1" },
     },
-    async (scope) => scope.telemetry(),
+    async (scope) =>
+      scope.prepareAttempt({ runId: "run_0", attempt: 0, stepIndex: 0, turnId: "turn-1" })
+        .telemetry,
   );
 }
 
@@ -146,7 +166,7 @@ describe("initializeSessionInstrumentation", () => {
       traceId: "d".repeat(32),
     });
     expect(ctx.get(SessionTraceSeedKey)?.spanId).not.toBe("c".repeat(16));
-    expect(ctx.get(SessionTraceSeedKey)?.traceId).not.toBe("d".repeat(32));
+    expect(ctx.get(SessionTraceSeedKey)?.traceId).toBe("d".repeat(32));
     expect(ctx.get(ParentTraceContextKey)).not.toHaveProperty("forwardedTracePolicy");
     expect(ctx.get(SessionTraceSeedKey)?.forwardedTracePolicy).toEqual({
       ceiling: { recordInputs: true, recordOutputs: true },
@@ -214,6 +234,7 @@ describe("initializeSessionInstrumentation", () => {
       action: "record",
       recordInputs: true,
       recordOutputs: false,
+      explicitContentAudience: "private",
     });
     await expect(
       readTelemetry(
@@ -270,8 +291,14 @@ describe("initializeSessionInstrumentation", () => {
         },
         async (scope) =>
           scope.resolveRuntimeContext({
-            eveVersion: "0.0.0",
-            emissionState: { sessionStarted: true, sequence: 0, stepIndex: 0, turnId: "turn-1" },
+            attempt: 0,
+            emissionState: {
+              runId: "run_0",
+              sessionStarted: true,
+              sequence: 0,
+              stepIndex: 0,
+              turnId: "turn-1",
+            },
             environment: "test",
             modelInput: {
               instructions: "private",
@@ -354,6 +381,7 @@ describe("initializeSessionInstrumentation", () => {
   });
 
   it("does not widen an unsampled parent with a record decision", () => {
+    registerInstrumentationRuntime(createRuntime({ capturesContent: true, publish: vi.fn() }));
     const ctx = createContext("public");
     ctx.set(ParentTraceContextKey, {
       decision: { action: "record", recordInputs: true, recordOutputs: true },
@@ -366,11 +394,86 @@ describe("initializeSessionInstrumentation", () => {
       decision: { action: "drop" },
       traceFlags: 0,
     });
-    expect(ctx.get(SessionTraceSeedKey)?.traceId).not.toBe("d".repeat(32));
+    expect(ctx.get(SessionTraceSeedKey)?.traceId).toBe("d".repeat(32));
   });
 });
 
 describe("bindInstrumentationRuntime", () => {
+  it("carries the bound trace session through methods called under another session's context", async () => {
+    const publish = vi.fn();
+    const prepareSessionTrace = vi.fn(async (_event: unknown) => ({
+      spanId: "a".repeat(16),
+      traceId: "b".repeat(32),
+      traceFlags: 1,
+    }));
+    const prepareTurnTrace = vi.fn(async (_event: unknown) => ({
+      spanId: "a".repeat(16),
+      traceId: "b".repeat(32),
+      traceFlags: 1,
+    }));
+    const ctx = createContext();
+    ctx.set(TraceRootKey, { kind: "own" });
+    const other = createContext();
+    other.set(TraceRootKey, { kind: "inherited", sessionId: "unrelated" });
+    const bound = bindInstrumentationRuntime(
+      {
+        ...createRuntime({ capturesContent: true, publish }),
+        prepareSessionTrace,
+        prepareTurnTrace,
+        memoryOperations: true,
+      },
+      ctx,
+      boundSession,
+    )!;
+    await contextStorage.run(other, async () => {
+      await bound.preparePreamble({ sequence: 0, sessionStarted: false, turnId: "turn_0" });
+      await bound.memory!.execute(
+        {
+          idempotencyKey: "memory",
+          operationName: "search_memory",
+          phase: "turn.started",
+          slot: "notes",
+          storeId: "store",
+        },
+        async () => ({ value: undefined }),
+      );
+      await bound.prepareExecution().runStep(
+        {
+          environment: "test",
+          eveVersion: "test",
+          hasInput: true,
+          session: { sessionId: boundSession.sessionId },
+        },
+        async (step) => {
+          const attempt = step.prepareAttempt({
+            runId: "run_0",
+            attempt: 0,
+            stepIndex: 0,
+            turnId: "turn_0",
+          });
+          await emitAttemptModelStarted(attempt);
+        },
+      );
+    });
+    expect(publish).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: expect.objectContaining({ traceSessionId: boundSession.sessionId }),
+        type: "model.started",
+      }),
+    );
+    expect(prepareSessionTrace.mock.calls[0]?.[0]).toMatchObject({
+      traceSessionId: boundSession.sessionId,
+    });
+    expect(prepareTurnTrace.mock.calls[0]?.[0]).toMatchObject({
+      traceSessionId: boundSession.sessionId,
+    });
+    expect(
+      publish.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.type.startsWith("memory."))
+        .every((event) => event.traceSessionId === boundSession.sessionId),
+    ).toBe(true);
+  });
   it("initializes conversation identity without worker controls when no runtime is loaded", () => {
     const ctx = new ContextContainer();
     expect(bindInstrumentationRuntime(undefined, ctx, boundSession)).toBeUndefined();
@@ -426,13 +529,16 @@ describe("bindInstrumentationRuntime", () => {
 
     await readTelemetry(instrumentation);
 
-    expect(forTrace).toHaveBeenCalledExactlyOnceWith({
-      agentName: "Weather Display Name",
-      audience: "private",
-      channel: { kind: "channel:test", name: "test" },
-      environment: "production",
-      principalType: "anonymous",
-    });
+    expect(forTrace).toHaveBeenCalledExactlyOnceWith(
+      {
+        agentName: "Weather Display Name",
+        audience: "private",
+        channel: { kind: "channel:test", name: "test" },
+        environment: "production",
+        principalType: "anonymous",
+      },
+      { ceiling: undefined },
+    );
   });
 
   it.each([
@@ -543,9 +649,10 @@ describe("bindInstrumentationRuntime", () => {
   });
 
   it("keeps the step-entry audience for the rest of the step", async () => {
+    const publish = vi.fn();
     const ctx = createContext("private");
     const instrumentation = bindInstrumentationRuntime(
-      createRuntime({ capturesContent: true, publish: vi.fn() }),
+      createRuntime({ capturesContent: true, publish }),
       ctx,
       boundSession,
     );
@@ -562,15 +669,135 @@ describe("bindInstrumentationRuntime", () => {
           kind: "channel:test",
           metadata: { audience: "public" },
         });
-        expect(
-          scope.prepareAttempt({
-            attemptIndex: 0,
-            stepIndex: 0,
-            turnId: "turn-1",
-          })?.scope.channelAudience,
-        ).toBe("private");
-        return scope.telemetry();
+        const attempt = scope.prepareAttempt({
+          runId: "run_0",
+          attempt: 0,
+          stepIndex: 0,
+          turnId: "turn-1",
+        });
+        await emitAttemptModelStarted(attempt);
+        return attempt.telemetry;
       },
+    );
+
+    expect(publish).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: expect.objectContaining({ channelAudience: "private" }),
+        type: "model.started",
+      }),
+    );
+    expect(telemetry).toMatchObject({ recordInputs: false, recordOutputs: false });
+  });
+
+  it.each([
+    ["public", true],
+    ["private", false],
+  ] as const)(
+    "gives AI SDK integrations the %s audience's content decision without OpenTelemetry",
+    async (audience, recordsContent) => {
+      const instrumentation = bindInstrumentationRuntime(
+        {
+          ...createRuntime({ capturesContent: true, publish: vi.fn() }),
+          otelSettings: undefined,
+        },
+        createContext(audience),
+        boundSession,
+      );
+
+      const telemetry = await instrumentation?.prepareExecution().runStep(
+        {
+          environment: "test",
+          eveVersion: "0.0.0",
+          hasInput: true,
+          session: { sessionId: "session-1" },
+        },
+        async (scope) =>
+          scope.prepareAttempt({ runId: "run_0", attempt: 0, stepIndex: 0, turnId: "turn-1" })
+            .telemetry,
+      );
+
+      expect(telemetry).toMatchObject({
+        recordInputs: recordsContent,
+        recordOutputs: recordsContent,
+      });
+    },
+  );
+
+  it.each([
+    ["an authored file's", { parallel: [{ name: "sentry", tracePolicy: allowsInputs }] }],
+    ["eve's own", { serialBefore: [{ name: "internal:otel", tracePolicy: allowsInputs }] }],
+  ] as const)(
+    "does not let %s policy open AI SDK inputs on a private call",
+    async (_label, groups) => {
+      const instrumentation = bindInstrumentationRuntime(
+        {
+          ...createRuntime(createInstrumentationHooks(groups)),
+          ownsAgentSpans: true,
+        },
+        createContext("private"),
+        boundSession,
+      );
+
+      const telemetry = await instrumentation?.prepareExecution().runStep(
+        {
+          environment: "test",
+          eveVersion: "0.0.0",
+          hasInput: true,
+          session: { sessionId: "session-1" },
+        },
+        async (scope) =>
+          scope.prepareAttempt({ runId: "run_0", attempt: 0, stepIndex: 0, turnId: "turn-1" })
+            .telemetry,
+      );
+
+      expect(telemetry).toMatchObject({ recordInputs: false, recordOutputs: false });
+    },
+  );
+
+  it.each([
+    ["without OpenTelemetry", { otelSettings: undefined }],
+    [
+      "under an authored file's content policy",
+      {
+        hooks: createInstrumentationHooks({
+          parallel: [
+            {
+              name: "sentry",
+              tracePolicy: () => ({ emit: true, recordInputs: true, recordOutputs: true }),
+            },
+          ],
+        }),
+        ownsAgentSpans: true,
+      },
+    ],
+  ] as const)("keeps a forwarded no-content ceiling %s", async (_label, overrides) => {
+    const ctx = createContext("public");
+    ctx.set(SessionTraceSeedKey, {
+      decision: { action: "record", recordInputs: false, recordOutputs: false },
+      forwardedTracePolicy: {
+        ceiling: { recordInputs: false, recordOutputs: false },
+        originAudience: "public",
+      },
+      spanId: "1".repeat(16),
+      traceFlags: 1,
+      traceId: "2".repeat(32),
+    });
+    const instrumentation = bindInstrumentationRuntime(
+      { ...createRuntime({ capturesContent: true, publish: vi.fn() }), ...overrides },
+      ctx,
+      boundSession,
+    );
+
+    const telemetry = await instrumentation?.prepareExecution().runStep(
+      {
+        environment: "test",
+        eveVersion: "0.0.0",
+        hasInput: true,
+        session: { sessionId: "session-1" },
+      },
+      async (scope) =>
+        scope.prepareAttempt({ runId: "run_0", attempt: 0, stepIndex: 0, turnId: "turn-1" })
+          .telemetry,
     );
 
     expect(telemetry).toMatchObject({ recordInputs: false, recordOutputs: false });
@@ -597,7 +824,8 @@ describe("bindInstrumentationRuntime", () => {
         },
         async (scope) => ({
           integrations: scope.prepareAttempt({
-            attemptIndex: 0,
+            runId: "run_0",
+            attempt: 0,
             stepIndex: 0,
             turnId: "turn-1",
           }).telemetry?.integrations,
@@ -652,7 +880,15 @@ describe("bindInstrumentationRuntime", () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
-  it("publishes memory operations with the effective session identity", async () => {
+  it.each([
+    { name: "local subagent", traceRoot: undefined, expected: "conversation-root" },
+    { name: "remote agent", traceRoot: { kind: "own" } as const, expected: "session-1" },
+    {
+      name: "remote agent's local subagent",
+      traceRoot: { kind: "inherited", sessionId: "remote-root" } as const,
+      expected: "remote-root",
+    },
+  ])("preserves the lifecycle lineage root for a $name", async ({ traceRoot, expected }) => {
     const publish = vi.fn();
     const ctx = createContext();
     ctx.set(ParentSessionKey, {
@@ -661,6 +897,7 @@ describe("bindInstrumentationRuntime", () => {
       sessionId: "parent-session",
       turn: { id: "parent-turn", sequence: 0 },
     });
+    if (traceRoot !== undefined) ctx.set(TraceRootKey, traceRoot);
     const instrumentation = bindInstrumentationRuntime(
       {
         ...createRuntime({ capturesContent: true, publish }),
@@ -687,17 +924,21 @@ describe("bindInstrumentationRuntime", () => {
       }),
     );
 
+    expect(ctx.get(ConversationIdKey)).toBe("conversation-root");
     expect(publish.mock.calls.map(([event]) => event)).toEqual([
       expect.objectContaining({
         rootSessionId: "conversation-root",
+        traceSessionId: expected,
         sessionId: "session-1",
         type: "memory.operation.started",
       }),
       expect.objectContaining({
+        outcome: "completed",
         recordCount: 1,
         rootSessionId: "conversation-root",
+        traceSessionId: expected,
         sessionId: "session-1",
-        type: "memory.operation.completed",
+        type: "memory.operation.settled",
       }),
     ]);
   });
@@ -723,15 +964,26 @@ describe("bindInstrumentationRuntime", () => {
       hasInput: false,
       session: { sessionId: "session-1" },
     };
-    const readScopedState = (scope: InstrumentationStepScope<{ sessionId: string }>) => ({
+    const readScopedState = (scope: StepInstrumentation<{ sessionId: string }>) => ({
       messageCount: scope.resolveRuntimeContext({
-        eveVersion: "0.0.0",
-        emissionState: { sessionStarted: true, sequence: 0, stepIndex: 0, turnId: "turn-1" },
+        attempt: 0,
+        emissionState: {
+          runId: "run_0",
+          sessionStarted: true,
+          sequence: 0,
+          stepIndex: 0,
+          turnId: "turn-1",
+        },
         environment: "test",
         modelInput: { instructions: undefined, messages: [{ content: "secret", role: "user" }] },
         session: { sessionId: "session-1" } as never,
       })?.["messageCount"],
-      telemetry: scope.telemetry(),
+      telemetry: scope.prepareAttempt({
+        runId: "run_0",
+        attempt: 0,
+        stepIndex: 0,
+        turnId: "turn-1",
+      }).telemetry,
     });
 
     const first = instrumentation?.runStep(stepInput, async (scope) => {
@@ -919,10 +1171,11 @@ describe("bindSessionInstrumentation", () => {
     );
     const ctx = createContext();
     contextStorage.run(ctx, () => {
-      new ContextAgentTraceStateStore().setSession("session-1", {
+      new ContextAgentTraceStateStore().set("session", "session-1", {
         context: { spanId: "1".repeat(16), traceFlags: 1, traceId: "2".repeat(32) },
         decision: { action: "record", recordInputs: false, recordOutputs: true },
         rootSessionId: "session-1",
+        traceSessionId: "session-1",
       });
     });
 

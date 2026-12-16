@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile } from "node:child_process";
 import { access, mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,17 +8,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runCli } from "../../src/cli/run.js";
 import { resolveInstalledPackageInfo } from "../../src/internal/application/package.js";
-import { useScenarioApp } from "../../src/internal/testing/scenario-app.js";
-import { WEATHER_AGENT_DESCRIPTOR } from "../../src/internal/testing/scenario-apps/weather-agent.js";
-import { COMPOSED_TOOL_SCHEMAS_DESCRIPTOR } from "../../src/internal/testing/scenario-apps/composed-tool-schemas.js";
-import { resolveLocalWorkflowWorldDataDirectory } from "../../src/internal/workflow/local-world-data-directory.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import { WEATHER_AGENT_DESCRIPTOR } from "#testing/scenario-apps/weather-agent.js";
+import { COMPOSED_TOOL_SCHEMAS_DESCRIPTOR } from "#testing/scenario-apps/composed-tool-schemas.js";
+import { resolveLocalWorkflowWorldDataDirectory } from "../../src/hosts/workflow/runtime/local-world-data-directory.js";
 import {
   EVE_HEALTH_ROUTE_PATH,
   EVE_SESSION_ROUTE_PATH,
   EVE_SESSION_ROUTE_PATTERN,
   EVE_SESSION_STREAM_ROUTE_PATTERN,
 } from "../../src/protocol/routes.js";
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
+import { startPackagedEveStart } from "./eve-start-harness.js";
 
 const EVE_BIN_PATH = fileURLToPath(new URL("../../bin/eve.js", import.meta.url));
 const scenarioApp = useScenarioApp();
@@ -42,13 +43,6 @@ function clearCliBuildEnvironment(): void {
   }
 }
 
-interface RunningEveStart {
-  readonly url: string;
-  stderr(): string;
-  stdout(): string;
-  stop(): Promise<void>;
-}
-
 async function createMinimalAppRoot(prefix: string): Promise<string> {
   const appRoot = await createScratchDirectory(prefix);
 
@@ -70,122 +64,11 @@ async function createMinimalAppRoot(prefix: string): Promise<string> {
   );
   await writeFile(
     join(appRoot, "agent", "agent.mjs"),
-    'export default { model: "openai/gpt-5.4" };\n',
+    'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
   );
   await writeFile(join(appRoot, "agent", "instructions.md"), "You are a precise assistant.\n");
 
   return appRoot;
-}
-
-async function startPackagedEveStart(appRoot: string): Promise<RunningEveStart> {
-  const child = spawn(
-    process.execPath,
-    [EVE_BIN_PATH, "start", "--host", "127.0.0.1", "--port", "0"],
-    {
-      cwd: appRoot,
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-  let stderr = "";
-  let stdout = "";
-
-  child.stdout.setEncoding("utf8");
-  child.stderr.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => {
-    stdout += chunk;
-  });
-  child.stderr.on("data", (chunk: string) => {
-    stderr += chunk;
-  });
-
-  let url: string;
-  try {
-    url = await waitForStartUrl({
-      child,
-      getOutput: () => ({
-        stderr,
-        stdout,
-      }),
-    });
-  } catch (error) {
-    await stopChildProcess(child);
-    throw error;
-  }
-
-  return {
-    stderr: () => stderr,
-    stdout: () => stdout,
-    async stop() {
-      await stopChildProcess(child);
-    },
-    url,
-  };
-}
-
-async function waitForStartUrl(input: {
-  readonly child: ChildProcess;
-  readonly getOutput: () => {
-    readonly stderr: string;
-    readonly stdout: string;
-  };
-}): Promise<string> {
-  const startedAt = Date.now();
-
-  while (Date.now() - startedAt < 60_000) {
-    const output = input.getOutput();
-    const url = parseStartUrl(output.stdout);
-
-    if (url !== undefined) {
-      return url;
-    }
-
-    if (input.child.exitCode !== null || input.child.signalCode !== null) {
-      throw new Error(
-        [
-          `eve start exited before printing its server URL (code ${String(
-            input.child.exitCode,
-          )}, signal ${String(input.child.signalCode)}).`,
-          `stdout:\n${output.stdout}`,
-          `stderr:\n${output.stderr}`,
-        ].join("\n\n"),
-      );
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-
-  const output = input.getOutput();
-  throw new Error(
-    [
-      "Timed out waiting for eve start to print its server URL.",
-      `stdout:\n${output.stdout}`,
-      `stderr:\n${output.stderr}`,
-    ].join("\n\n"),
-  );
-}
-
-function parseStartUrl(output: string): string | undefined {
-  const match = /\[START\] server listening at (https?:\/\/[^\s]+)/.exec(output);
-  return match?.[1];
-}
-
-async function stopChildProcess(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return;
-  }
-
-  await new Promise<void>((resolve) => {
-    const timeout = setTimeout(() => {
-      child.kill("SIGKILL");
-      resolve();
-    }, 10_000);
-
-    child.once("exit", () => {
-      clearTimeout(timeout);
-      resolve();
-    });
-    child.kill("SIGTERM");
-  });
 }
 
 afterEach(() => {
@@ -296,7 +179,7 @@ describe("runCli", () => {
     expect(output).toContain(resolvedFixtureRoot);
     expect(output).toContain(join(resolvedFixtureRoot, "agent"));
     expect(output).toContain("nested");
-    expect(output).toContain(join(resolvedFixtureRoot, ".eve", "compile", "module-map.mjs"));
+    expect(output).toContain(join(resolvedFixtureRoot, ".eve", "compile", "agent-entry.mjs"));
     expect(output).toContain("instructions.md");
     expect(output).toContain("ready");
     expect(output).toContain("0 errors, 0 warnings");
@@ -304,8 +187,6 @@ describe("runCli", () => {
 
   it("writes all of a large `eve info --json` document before the bin exits", async () => {
     const appRoot = await createMinimalAppRoot("eve-cli-info-json-pipe-");
-    // Far larger than a pipe or socket buffer, so most of it is still queued
-    // when the command resolves.
     const descriptionLength = 1024 * 1024;
     await mkdir(join(appRoot, "agent", "tools"), { recursive: true });
     await writeFile(
@@ -328,8 +209,6 @@ describe("runCli", () => {
       [EVE_BIN_PATH, "info", "--json"],
       {
         cwd: appRoot,
-        // A telemetry flush yields to the event loop, which would drain stdout
-        // and hide an early exit.
         env: { ...process.env, EVE_TELEMETRY_DISABLED: "1" },
         maxBuffer: 16 * 1024 * 1024,
       },
@@ -442,6 +321,7 @@ describe("runCli", () => {
     expect(startProductionHost).toHaveBeenCalledWith(resolvedWorkspaceRoot, {
       host: "127.0.0.1",
       port: 0,
+      schedules: true,
     });
   });
 
@@ -470,13 +350,26 @@ describe("runCli", () => {
     }
   });
 
-  it("preserves imported tool schema composition in the built server", async () => {
+  it("starts an existing built app with local Workflow data under .eve and composed tool schemas", async () => {
     const { buildApplication } = await import("../../src/internal/nitro/host.js");
     const { appRoot } = await scenarioApp(COMPOSED_TOOL_SCHEMAS_DESCRIPTOR);
     await buildApplication(appRoot, { skipSandboxPrewarm: true });
     const server = await startPackagedEveStart(appRoot);
 
     try {
+      const health = await fetch(new URL(EVE_HEALTH_ROUTE_PATH, server.url));
+      const healthJson = (await health.json()) as { ok?: unknown; status?: unknown };
+
+      expect(health.status).toBe(200);
+      expect(healthJson).toMatchObject({ ok: true, status: "ready" });
+      expect(server.stdout()).toContain("[START] server listening at");
+      await expect(
+        access(join(resolveLocalWorkflowWorldDataDirectory(appRoot), "version.txt")),
+      ).resolves.toBeUndefined();
+      await expect(access(join(appRoot, ".workflow-data"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+
       const response = await fetch(new URL("/schema-composition", server.url), {
         signal: AbortSignal.timeout(10_000),
       });
@@ -490,35 +383,7 @@ describe("runCli", () => {
     } finally {
       await server.stop();
     }
-  }, 120_000);
-
-  it("starts an existing built app with local Workflow data under .eve", async () => {
-    const { buildApplication } = await import("../../src/internal/nitro/host.js");
-    const appRoot = await createMinimalAppRoot("eve-cli-start-health-");
-
-    await buildApplication(appRoot, {
-      skipSandboxPrewarm: false,
-    });
-
-    const server = await startPackagedEveStart(appRoot);
-
-    try {
-      const response = await fetch(new URL(EVE_HEALTH_ROUTE_PATH, server.url));
-      const responseJson = (await response.json()) as { ok?: unknown; status?: unknown };
-
-      expect(response.status).toBe(200);
-      expect(responseJson).toMatchObject({ ok: true, status: "ready" });
-      expect(server.stdout()).toContain("[START] server listening at");
-      await expect(
-        access(join(resolveLocalWorkflowWorldDataDirectory(appRoot), "version.txt")),
-      ).resolves.toBeUndefined();
-      await expect(access(join(appRoot, ".workflow-data"))).rejects.toMatchObject({
-        code: "ENOENT",
-      });
-    } finally {
-      await server.stop();
-    }
-  }, 120_000);
+  });
 
   it("surfaces discovery diagnostics in build failures", async () => {
     const workspaceRoot = await createScratchDirectory("eve-cli-build-diagnostics-");
@@ -538,10 +403,8 @@ describe("runCli", () => {
     );
     await writeFile(
       join(workspaceRoot, "agent", "agent.mjs"),
-      'export default { model: "openai/gpt-5.4" };\n',
+      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
     );
-    // No instructions.md or instructions.ts â discovery should fail with
-    // DISCOVER_REQUIRED_INSTRUCTIONS_MISSING.
 
     process.chdir(workspaceRoot);
 

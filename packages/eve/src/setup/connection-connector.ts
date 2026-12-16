@@ -1,12 +1,11 @@
 import { createPromptCommandOutput, type ChannelSetupLog, withPhase } from "#setup/cli/index.js";
-import type { ProcessOutputHandler } from "#setup/primitives/process-output.js";
+import { vercelErrorDetail, type ProcessOutputHandler } from "#setup/primitives/process-output.js";
 import type { Prompter } from "#setup/prompter.js";
 import { readProjectLink, type VercelProjectReference } from "#setup/project-resolution.js";
 import { captureVercel, runVercel, runVercelCaptureStdout } from "#setup/primitives/run-vercel.js";
 
 export type ConnectPrincipalType = "app" | "user";
 
-/** Controls connector selection while adding a Connect-backed connection. */
 export interface SetupConnectionConnectorOptions {
   log: ChannelSetupLog;
   prompter: Prompter;
@@ -21,7 +20,6 @@ export interface SetupConnectionConnectorOptions {
   signal?: AbortSignal;
 }
 
-/** Connector identity returned by the Vercel CLI. */
 interface ConnectConnectorRef {
   uid: string;
   id: string;
@@ -51,11 +49,7 @@ function parseJson(source: string): unknown {
 }
 
 function connectorCreationFailure(service: string, stderr: string | undefined): string {
-  const detail = stderr
-    ?.split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !line.startsWith("Vercel CLI "))
-    .at(-1);
+  const detail = vercelErrorDetail(stderr);
   return detail === undefined
     ? `Could not create the ${service} connector.`
     : `Could not create the ${service} connector. Vercel returned: ${detail}`;
@@ -70,7 +64,6 @@ function parseConnectorRef(value: unknown): ConnectConnectorRef | undefined {
   return connector;
 }
 
-/** Parses a created connector that can issue credentials for the requested principal type. */
 export function parseCreatedConnector(
   stdout: string,
   principalType: ConnectPrincipalType = "user",
@@ -200,12 +193,10 @@ function nextConnectorName(slug: string, names: ReadonlySet<string>): string {
   return `${slug}-${suffix}`;
 }
 
-/** Removes a connector created by this setup attempt. */
 export async function cleanupCreatedConnectionConnector(input: {
   log: ChannelSetupLog;
   projectRoot: string;
   connectorId: string;
-  /** The linked Vercel owner; inferred from the project link when omitted. */
   orgId?: string;
 }): Promise<void> {
   const orgId = input.orgId ?? (await readProjectLink(input.projectRoot))?.orgId;
@@ -346,7 +337,6 @@ async function resolveFallbackConnector(
   }
 }
 
-/** Attaches the canonical connector by name first, then offers explicit Find/Create fallbacks. */
 export async function setupConnectionConnector(
   options: SetupConnectionConnectorOptions,
 ): Promise<SetupConnectionConnectorResult> {

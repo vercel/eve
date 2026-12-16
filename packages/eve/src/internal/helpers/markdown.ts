@@ -1,38 +1,20 @@
-import { parseFrontmatter, hasFrontmatter } from "#internal/helpers/gray-matter.js";
+import { parseFrontmatter, hasFrontmatter } from "#internal/helpers/frontmatter.js";
 import {
   normalizeScheduleDefinition,
   normalizeSkillDefinition,
   normalizeInstructionsDefinition,
 } from "#internal/authored-definition/core.js";
 import { isObject } from "#shared/guards.js";
-import { defineSchedule, type ScheduleDefinition } from "#public/definitions/schedule.js";
-import { defineSkill, type SkillDefinition } from "#public/definitions/skill.js";
-import type { InstructionsDefinition } from "#public/definitions/instructions.js";
+import { defineSchedule, type ScheduleDefinition } from "#definitions/authoring/schedule.js";
+import { defineSkill, type SkillDefinition } from "#definitions/authoring/skill.js";
+import type { InstructionsDefinition } from "#definitions/authoring/instructions.js";
 
-const CLOSED_FRONTMATTER_PATTERN = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
-
-/**
- * Parsed markdown document with optional YAML frontmatter.
- */
 interface ParsedMarkdownDocument {
-  /**
-   * Whether the source started with a parsed frontmatter block.
-   */
   hasFrontmatter: boolean;
-  /**
-   * Parsed frontmatter object. Empty when the source does not include a
-   * frontmatter block.
-   */
   frontmatter: Record<string, unknown>;
-  /**
-   * Markdown body content after stripping the frontmatter delimiters.
-   */
   markdown: string;
 }
 
-/**
- * Parses markdown with optional YAML frontmatter.
- */
 function parseMarkdownDocument(source: string): ParsedMarkdownDocument {
   if (!hasFrontmatter(source)) {
     return {
@@ -42,19 +24,9 @@ function parseMarkdownDocument(source: string): ParsedMarkdownDocument {
     };
   }
 
-  let document: {
-    content: string;
-    data: unknown;
-  };
-
-  try {
-    document = parseFrontmatter(source);
-  } catch (error) {
-    if (startsWithFrontmatterFence(source) && !hasClosedFrontmatterFence(source)) {
-      throw new Error("Markdown frontmatter is missing a closing delimiter.");
-    }
-
-    throw error;
+  const document = parseFrontmatter(source);
+  if (document === undefined) {
+    throw new Error("Markdown frontmatter is missing a closing delimiter.");
   }
 
   if (!isObject(document.data)) {
@@ -68,11 +40,6 @@ function parseMarkdownDocument(source: string): ParsedMarkdownDocument {
   };
 }
 
-/**
- * Lowers authored instructions prompt markdown into the shared public
- * definition shape. Instructions identity is path-derived, so the lowered
- * definition never carries a `name`.
- */
 export function lowerInstructionsMarkdown(markdown: string): InstructionsDefinition {
   return normalizeInstructionsDefinition(
     { content: markdown, role: "system" },
@@ -80,29 +47,11 @@ export function lowerInstructionsMarkdown(markdown: string): InstructionsDefinit
   );
 }
 
-/**
- * Optional input for {@link lowerSkillMarkdown}.
- *
- * `slug` is the path-derived skill identifier (the directory name for a
- * skill package, or the filename for a flat skill); it is used only to
- * derive a sensible default description when the markdown body has none.
- * Skill identity itself comes from the file path — the lowered definition
- * never carries a `name`.
- */
 interface LowerSkillMarkdownInput {
   readonly description?: string;
   readonly slug?: string;
 }
 
-/**
- * Lowers an authored schedule markdown file into the shared public
- * definition shape. The frontmatter must contain `cron`. The body
- * becomes the schedule's `markdown` (the fire-and-forget prompt the
- * agent runs when the cron fires). Markdown-form schedules cannot
- * declare a `run` handler — use the `.ts` form for handler-based
- * schedules. Schedule identity is path-derived, so the lowered
- * definition never carries a `name`.
- */
 export function lowerScheduleMarkdown(source: string): ScheduleDefinition {
   const document = parseMarkdownDocument(source);
 
@@ -118,7 +67,7 @@ export function lowerScheduleMarkdown(source: string): ScheduleDefinition {
 
   const rawDefinition: Record<string, unknown> = {
     ...document.frontmatter,
-    markdown: document.markdown,
+    content: document.markdown,
   };
 
   return defineSchedule(
@@ -129,14 +78,6 @@ export function lowerScheduleMarkdown(source: string): ScheduleDefinition {
   );
 }
 
-/**
- * Lowers authored skill markdown into the shared public definition shape.
- *
- * Supports both packaged skill files (`SKILL.md` inside a skill directory;
- * description comes from frontmatter) and flat skill files (`<name>.md` next
- * to other skills; description may be derived from the markdown body).
- * Identity is path-derived, and frontmatter that eve does not use is a no-op.
- */
 export function lowerSkillMarkdown(
   source: string,
   input: LowerSkillMarkdownInput = {},
@@ -160,7 +101,7 @@ export function lowerSkillMarkdown(
 
   const rawDefinition: Record<string, unknown> = {
     description,
-    markdown: document.markdown,
+    content: document.markdown,
   };
 
   applyOptionalSkillFrontmatter(rawDefinition, frontmatter);
@@ -171,14 +112,6 @@ export function lowerSkillMarkdown(
       "Expected authored skill markdown to match the public eve shape.",
     ),
   );
-}
-
-function startsWithFrontmatterFence(source: string): boolean {
-  return source.startsWith("---\n") || source.startsWith("---\r\n");
-}
-
-function hasClosedFrontmatterFence(source: string): boolean {
-  return CLOSED_FRONTMATTER_PATTERN.test(source);
 }
 
 function normalizeFrontmatterMarkdownBody(markdown: string): string {
@@ -194,9 +127,17 @@ function applyOptionalSkillFrontmatter(
     rawDefinition.license = license;
   }
 
-  const metadata = toOptionalStringRecord(frontmatter.metadata, "metadata");
+  const metadata = toOptionalStringRecord(frontmatter.metadata);
   if (metadata !== undefined) {
     rawDefinition.metadata = metadata;
+  }
+
+  const deferred = frontmatter.deferred;
+  if (deferred !== undefined && deferred !== null) {
+    if (typeof deferred !== "boolean") {
+      throw new Error('Expected "deferred" frontmatter to be true or false.');
+    }
+    rawDefinition.deferred = deferred;
   }
 }
 
@@ -222,27 +163,17 @@ function requireStringFrontmatter(value: unknown, fieldName: string): string {
   return normalizedValue;
 }
 
-function toOptionalStringRecord(
-  value: unknown,
-  fieldName: string,
-): Record<string, string> | undefined {
-  if (value === undefined || value === null) {
+function toOptionalStringRecord(value: unknown): Record<string, string> | undefined {
+  if (!isObject(value)) {
     return undefined;
   }
 
-  if (!isObject(value)) {
-    throw new Error(`Expected "${fieldName}" frontmatter to be an object.`);
+  const entries = Object.entries(value);
+  if (entries.some(([, entryValue]) => typeof entryValue !== "string")) {
+    return undefined;
   }
 
-  const stringEntries = Object.entries(value).map(([key, entryValue]) => {
-    if (typeof entryValue !== "string") {
-      throw new Error(`Expected "${fieldName}.${key}" frontmatter to be a string.`);
-    }
-
-    return [key, entryValue] as const;
-  });
-
-  return Object.fromEntries(stringEntries);
+  return Object.fromEntries(entries) as Record<string, string>;
 }
 
 function deriveFlatSkillDescription(markdown: string, name: string): string {

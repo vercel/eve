@@ -3,10 +3,7 @@ import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 
-import {
-  type ScenarioAppDescriptor,
-  useScenarioApp,
-} from "../../src/internal/testing/scenario-app.js";
+import { type ScenarioAppDescriptor, useScenarioApp } from "#testing/scenario-app.js";
 
 const runFile = promisify(execFile);
 const scenarioApp = useScenarioApp();
@@ -22,7 +19,6 @@ const blob = vercelBlob({ token: "unused" });
 console.log(JSON.stringify({
   blob: typeof blob.read === "function" && typeof blob.write === "function",
   provider: typeof provider.recall?.["turn.started"] === "function" &&
-    typeof provider.recall?.["compaction.completed"] === "function" &&
     typeof provider.tools === "function" &&
     provider.capture === undefined,
 }));

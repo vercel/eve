@@ -1,14 +1,19 @@
+// @linux-only: session inbox hooks on Workflow
 import { describe, expect, it } from "vitest";
 
-import { sessionCommandInboxWorkflow } from "#internal/testing/session-inbox-workflow.js";
-import { sessionHookPumpWorkflow } from "#internal/testing/session-hook-pump-workflow.js";
-import { waitForHook } from "#internal/testing/workflow-test-helpers.js";
-import { getHookByToken, resumeHook, start } from "#internal/workflow/runtime.js";
-import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
+import {
+  sessionCommandInboxWorkflow,
+  sessionInboxForceClaimWorkflow,
+  sessionInboxTakeoverWorkflow,
+} from "#testing/session-inbox-workflow.js";
+import { sessionHookPumpWorkflow } from "#testing/workflow-fixtures/session-hook-pump-workflow.js";
+import { waitForHook, startSessionOwner } from "#testing/workflow-test-helpers.js";
+import { getHookByToken, resumeHook, start } from "#hosts/workflow/runtime/runtime.js";
+import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
   sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+} from "#shared/session-inbox-address.js";
 
 describe("session command inbox integration", () => {
   it("pumps a burst across aliases while the owner waits on an independent hook", async () => {
@@ -33,7 +38,7 @@ describe("session command inbox integration", () => {
 
   it("stamps the public session id onto every inbox hook", async () => {
     const channelToken = "http:session-inbox:session-id";
-    const run = await start(sessionCommandInboxWorkflow, [{ token: channelToken }]);
+    const run = await startSessionOwner(sessionCommandInboxWorkflow, [{ token: channelToken }]);
     const stableToken = sessionInboxHookToken(sessionCommandHookToken(run.runId));
 
     try {
@@ -52,4 +57,32 @@ describe("session command inbox integration", () => {
       if (status === "pending" || status === "running") await run.cancel();
     }
   });
+
+  it("keeps payloads accepted before a forced takeover and can take the address back", async () => {
+    const token = "http:session-inbox:takeover";
+    const physicalToken = sessionInboxHookToken(token);
+    const owner = await start(sessionInboxTakeoverWorkflow, [{ token }]);
+    const runs: { cancel(): Promise<unknown>; status: Promise<string> }[] = [owner];
+    try {
+      await waitForHook(owner, { token: physicalToken });
+      const before = [send("one"), send("two")];
+      for (const payload of before) await resumeHook(physicalToken, payload);
+
+      const claimer = await start(sessionInboxForceClaimWorkflow, [{ token }]);
+      runs.push(claimer);
+      await claimer.returnValue;
+      await resumeHook(physicalToken, send("three"));
+
+      await expect(owner.returnValue).resolves.toEqual({
+        afterReclaim: send("three"),
+        beforeTakeover: before,
+      });
+    } finally {
+      for (const run of runs) if ((await run.status) === "running") await run.cancel();
+    }
+  });
 });
+
+function send(message: string) {
+  return { kind: "send", payload: { message } } as const;
+}

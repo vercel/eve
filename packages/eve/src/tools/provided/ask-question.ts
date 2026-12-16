@@ -1,5 +1,5 @@
 import { defineWorkflowTool, type WorkflowExecuteToolDefinition } from "#public/tools/index.js";
-import { executeAskQuestionTool } from "#tools/provided/ask-question-workflow.js";
+import { executeAskQuestionTool } from "#hosts/workflow/tools/provided/ask-question-workflow.js";
 import {
   INTERRUPTED_OUTPUT_SCHEMA,
   toInterruptibleModelOutput,
@@ -19,11 +19,18 @@ export const ASK_QUESTION_TOOL_DESCRIPTION = [
   '- If the status is "unavailable", no one can answer in this session; continue with your best judgment and state the assumption you made.',
 ].join("\n");
 
+/**
+ * Input to the `ask_question` tool: the question and, for a decision, the options to choose from.
+ */
 export interface AskQuestionInput {
   options?: { description: string; label: string }[];
   question: string;
 }
 
+/**
+ * Result of the `ask_question` tool: the answer, an interruption when a new message arrived first,
+ * or `unavailable` when no one can answer in the session.
+ */
 export type AskQuestionOutput =
   | { answer: string; status: "answered" }
   | InterruptedOutput
@@ -69,7 +76,6 @@ export const ASK_QUESTION_INPUT_SCHEMA = defineJsonSchema<AskQuestionInput>(
     required: ["question"],
     additionalProperties: false,
   },
-  // Labels double as option ids, so duplicates would make answers ambiguous.
   (input) =>
     input.options !== undefined &&
     new Set(input.options.map((option) => option.label)).size !== input.options.length
@@ -109,19 +115,21 @@ const ASK_QUESTION_OUTPUT_SCHEMA = defineJsonSchema<AskQuestionOutput>({
  * ```ts
  * import { askQuestion } from "eve/tools/ask_question";
  *
- * export default askQuestion();
+ * export default askQuestion;
  * ```
  *
  * Each call runs as a durable workflow that asks through `ctx.ask()`, so the
  * turn waits for the answer without holding an application runtime open. A new
  * message that does not answer the question withdraws it.
  */
-export function askQuestion(): WorkflowExecuteToolDefinition<AskQuestionInput, AskQuestionOutput> {
-  return defineWorkflowTool({
-    description: ASK_QUESTION_TOOL_DESCRIPTION,
-    execute: executeAskQuestionTool,
-    inputSchema: ASK_QUESTION_INPUT_SCHEMA,
-    outputSchema: ASK_QUESTION_OUTPUT_SCHEMA,
-    toModelOutput: toInterruptibleModelOutput,
-  });
-}
+export const askQuestion: WorkflowExecuteToolDefinition<AskQuestionInput, AskQuestionOutput> =
+  frameworkTool(
+    defineWorkflowTool({
+      description: ASK_QUESTION_TOOL_DESCRIPTION,
+      execute: interactionOnly(executeAskQuestionTool),
+      inputSchema: ASK_QUESTION_INPUT_SCHEMA,
+      outputSchema: ASK_QUESTION_OUTPUT_SCHEMA,
+      toModelOutput: toInterruptibleModelOutput,
+    }),
+  );
+import { frameworkTool, interactionOnly } from "./framework-tool.js";

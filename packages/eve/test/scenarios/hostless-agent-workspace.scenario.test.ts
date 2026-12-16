@@ -3,8 +3,8 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { useScenarioApp } from "../../src/internal/testing/scenario-app.js";
-import { runPnpmCommand } from "../../src/internal/testing/run-pnpm-command.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 
 const VERCEL_VERSION = "59.5.0";
 const scenarioApp = useScenarioApp();
@@ -41,6 +41,7 @@ describe("hostless agent workspace", () => {
     await runPnpmCommand({
       args: ["exec", "vercel", "build", "--yes"],
       cwd: app.appRoot,
+      env: { ...process.env, VERCEL_TELEMETRY_DISABLED: "1" },
     });
 
     const outputRoot = join(app.appRoot, ".vercel", "output");

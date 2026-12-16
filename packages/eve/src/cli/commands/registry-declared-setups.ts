@@ -3,10 +3,38 @@ import { createPrompter, type Prompter } from "#setup/prompter.js";
 import { WizardCancelledError } from "#setup/step.js";
 import { mergeRegistrySetupCompletions } from "#setup/registry-setup-completion.js";
 import type { RegistrySetupCompletion } from "#setup/registry-setup-protocol.js";
+import {
+  SetupPrerequisiteRequired,
+  setupPrerequisiteOf,
+  type SetupPrerequisite,
+} from "#setup/integrations/shared/prerequisite.js";
 
 import type { RegistryCommandLogger, RegistrySetupDependencies } from "./registry.js";
 import type { RegistrySetupCommand } from "./registry-setup-command.js";
-import { headlessSetupContinuation, serializeHeadlessSetupEvent } from "./setup-headless.js";
+import {
+  headlessSetupContinuation,
+  serializeHeadlessSetupEvent,
+  setupFailureEvent,
+} from "./setup-headless.js";
+
+export class RegistrySetupFailedError extends Error {
+  readonly item: string;
+  readonly resumeCommand: string;
+  readonly reason: string;
+
+  constructor(input: { item: string; resumeCommand: string; cause: unknown }) {
+    const reason = input.cause instanceof Error ? input.cause.message : String(input.cause);
+    super(`${reason} Try again with \`${input.resumeCommand}\`.`, { cause: input.cause });
+    this.name = "RegistrySetupFailedError";
+    this.item = input.item;
+    this.resumeCommand = input.resumeCommand;
+    this.reason = reason;
+  }
+
+  get prerequisite(): SetupPrerequisite | undefined {
+    return setupPrerequisiteOf(this.cause);
+  }
+}
 
 interface DeclaredSetupOptions {
   yes?: boolean;
@@ -18,7 +46,6 @@ interface DeclaredSetupOptions {
   signal?: AbortSignal;
 }
 
-/** Runs and combines the setup commands declared by one registry item. */
 export async function runDeclaredSetups(input: {
   logger: RegistryCommandLogger;
   appRoot: string;
@@ -62,7 +89,12 @@ export async function runDeclaredSetups(input: {
       );
       if (result.kind === "cancelled") return false;
       if (result.kind === "blocked") {
-        if (!input.options.nonInteractive) throw new Error("Setup requires more input.");
+        if (!input.options.nonInteractive) {
+          if (result.blocker.status === "prerequisite_required") {
+            throw new SetupPrerequisiteRequired(result.blocker.prerequisite);
+          }
+          throw new Error("Setup requires more input.");
+        }
         input.logger.error(
           serializeHeadlessSetupEvent({
             version: 1,
@@ -90,25 +122,23 @@ export async function runDeclaredSetups(input: {
     return completion;
   } catch (error) {
     if (error instanceof WizardCancelledError) return false;
-    const message = error instanceof Error ? error.message : String(error);
     if (input.options.nonInteractive) {
-      input.logger.error(
-        serializeHeadlessSetupEvent({
-          version: 1,
-          type: "failed",
-          item: input.item,
-          completedItems: [],
-          message,
-          next: headlessSetupContinuation({
-            item: input.item,
-            installed: true,
-            answers: input.options.answers,
-          }),
-        }),
-      );
-      process.exitCode = 1;
+      const failure = setupFailureEvent(error, {
+        kind: "registry",
+        item: input.item,
+        installed: true,
+        completedItems: [],
+        answers: input.options.answers,
+        command: input.resumeCommand,
+      });
+      input.logger.error(serializeHeadlessSetupEvent(failure.event));
+      process.exitCode = failure.exitCode;
       return false;
     }
-    throw new Error(`${message} Try again with \`${input.resumeCommand}\`.`);
+    throw new RegistrySetupFailedError({
+      item: input.item,
+      resumeCommand: input.resumeCommand,
+      cause: error,
+    });
   }
 }

@@ -6,13 +6,16 @@ import type { EveEvalConfig, EveEvalConfigInput } from "#evals/types.js";
  *
  * Exactly one `evals.config.ts` is required. It supplies the optional default
  * `judge` model for `t.judge(...)` assertions (so individual evals need not
- * repeat it), run-level `reporters`, `maxConcurrency` and `timeoutMs` defaults,
- * and optional run-wide `setup` and `teardown`. CLI flags (`--max-concurrency`,
- * `--timeout`) and per-eval values take precedence over the config defaults.
+ * repeat it), run-level `reporters`, `maxConcurrency`, `timeoutMs`, and `repeat`
+ * defaults, optional run-wide `setup` and `teardown`, and credentials or a
+ * credential resolver in `targetAuth`. CLI flags
+ * (`--max-concurrency`, `--timeout`, `--repeat`) and per-eval values take
+ * precedence over the config defaults.
  *
- * Throws on invalid input: a non-positive or non-integer `maxConcurrency`,
- * a negative or non-finite `timeoutMs`, non-array `reporters`, or a
- * non-function `setup` or `teardown`.
+ * Throws on invalid input: a non-positive or non-integer `maxConcurrency` or `repeat`,
+ * a negative or non-finite `timeoutMs`, non-array `reporters`, a
+ * non-function `setup` or `teardown`, or a `targetAuth` that is neither a
+ * resolver nor credentials with exactly one usable auth scheme.
  */
 export function defineEvalConfig<TContext = undefined>(
   input: EveEvalConfigInput<TContext>,
@@ -45,7 +48,39 @@ function validateEvalConfigInput(input: EveEvalConfigInput): void {
     throw new Error("Eval config `timeoutMs` must be a non-negative finite number.");
   }
 
+  if (input.repeat !== undefined && (!Number.isInteger(input.repeat) || input.repeat < 1)) {
+    throw new Error("Eval config `repeat` must be a positive integer.");
+  }
+
   if (input.reporters !== undefined && !Array.isArray(input.reporters)) {
     throw new Error("Eval config `reporters` must be an array of reporters.");
   }
+
+  const { targetAuth } = input;
+  if (targetAuth !== undefined && typeof targetAuth !== "function") {
+    validateEvalTargetAuth(targetAuth, "Eval config `targetAuth`");
+  }
+}
+
+export function validateEvalTargetAuth(auth: unknown, source: string): void {
+  if (!isTargetAuth(auth)) {
+    throw new Error(
+      `${source} must set exactly one of \`bearer\`, \`basic: { username, password }\`, or \`vercelOidc: { token }\`, each token a string or a function returning one, as in \`{ bearer: () => getToken() }\`.`,
+    );
+  }
+}
+
+function isTargetAuth(auth: unknown): boolean {
+  if (typeof auth !== "object" || auth === null) return false;
+  const { bearer, basic, vercelOidc } = auth as {
+    readonly bearer?: unknown;
+    readonly basic?: { readonly username?: unknown; readonly password?: unknown } | null;
+    readonly vercelOidc?: { readonly token?: unknown } | null;
+  };
+  if (["bearer", "basic", "vercelOidc"].filter((scheme) => scheme in auth).length !== 1) {
+    return false;
+  }
+  if (basic !== undefined && typeof basic?.username !== "string") return false;
+  const token = bearer ?? basic?.password ?? vercelOidc?.token;
+  return typeof token === "string" || typeof token === "function";
 }

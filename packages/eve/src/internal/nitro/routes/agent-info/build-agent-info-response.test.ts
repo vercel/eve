@@ -1,21 +1,37 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import type { z } from "#compiled/zod/index.js";
+import type { AgentInfoResult } from "#client/agent-info-types.js";
+import { HealthResultSchema, type HealthResult } from "#client/health-schema.js";
 
-import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
+type ReadonlyDeep<T> = T extends readonly (infer Item)[]
+  ? readonly ReadonlyDeep<Item>[]
+  : T extends object
+    ? { readonly [Key in keyof T]: ReadonlyDeep<T[Key]> }
+    : T;
+
+import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { AgentInfoResultSchema } from "#client/agent-info-schema.js";
 import { buildAgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
 import { webSearch } from "#tools/provided/web-search.js";
 import { defineMemory } from "#public/memory/index.js";
 
 describe("buildAgentInfoResponse", () => {
-  it("projects v4 exclusively from the effective compiled graph", async () => {
-    const { manifest } = await compileFromMemory({
+  it("keeps the public inspection and health contracts aligned with their validators", () => {
+    type ValidatedInfo = ReadonlyDeep<z.output<typeof AgentInfoResultSchema>>;
+    type Shape<T> = T extends object ? { [K in keyof T]: Shape<T[K]> } : T;
+    expectTypeOf<Shape<AgentInfoResult>>().toEqualTypeOf<Shape<ValidatedInfo>>();
+    expectTypeOf<HealthResult>().toEqualTypeOf<z.output<typeof HealthResultSchema>>();
+  });
+
+  it("projects agent info exclusively from the effective compiled graph", async () => {
+    const { graph, hostMetadata } = await compileFromMemory({
       model: "openai/gpt-5.4",
       name: "info-agent",
       tools: [{ name: "weather" }],
     });
 
     const response = buildAgentInfoResponse(
-      { manifest, schedules: [] },
+      { graph, hostMetadata, schedules: [] },
       {
         gatewayCredentials: { apiKey: true, oidc: false },
         mode: "development",
@@ -62,27 +78,22 @@ describe("buildAgentInfoResponse", () => {
     );
   });
 
-  it("reports selected memory and provider-tool wrapper provenance", async () => {
-    const { manifest } = await compileFromMemory({
+  it("reports a memory", async () => {
+    const { graph, hostMetadata } = await compileFromMemory({
       model: "openai/gpt-5.4",
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineMemory({
-              description: "Caller profile.",
-              provider: {
-                recall: { "turn.started": async () => null },
-                tools: async () => ({}),
-              },
-              scope: "user_1",
-            }),
-          }),
-          logicalPath: "memory/profile.ts",
-        },
-      ],
+      memory: {
+        profile: defineMemory({
+          description: "Caller profile.",
+          provider: {
+            recall: { "turn.started": async () => null },
+            tools: async () => ({}),
+          },
+          scope: "user_1",
+        }),
+      },
     });
     const response = buildAgentInfoResponse(
-      { manifest, schedules: [] },
+      { graph, hostMetadata, schedules: [] },
       {
         gatewayCredentials: { apiKey: false, oidc: false },
         mode: "production",
@@ -93,18 +104,6 @@ describe("buildAgentInfoResponse", () => {
       expect.objectContaining({
         description: "Caller profile.",
         slot: "profile",
-        visibility: "scope",
-      }),
-    );
-    expect(response.tools.dynamic).toContainEqual(
-      expect.objectContaining({
-        binding: expect.objectContaining({
-          backing: expect.objectContaining({
-            dependencies: { memory: response.memories[0]?.sourceId },
-            parameters: expect.objectContaining({ slot: "profile" }),
-          }),
-        }),
-        slug: "profile",
       }),
     );
     expect(response.agent.config.binding).not.toHaveProperty("usage");
@@ -113,9 +112,9 @@ describe("buildAgentInfoResponse", () => {
   });
 
   it("derives kernel effects only from active framework-owned canonical slots", async () => {
-    const { manifest } = await compileFromMemory({ model: "openai/gpt-5.4" });
+    const { graph, hostMetadata } = await compileFromMemory({ model: "openai/gpt-5.4" });
     const response = buildAgentInfoResponse(
-      { manifest, schedules: [] },
+      { graph, hostMetadata, schedules: [] },
       {
         gatewayCredentials: { apiKey: false, oidc: false },
         mode: "production",
@@ -130,17 +129,14 @@ describe("buildAgentInfoResponse", () => {
   });
 
   it("reports an authored webSearch sentinel as a prepared provider effect", async () => {
-    const { manifest } = await compileFromMemory({
+    const { graph, hostMetadata } = await compileFromMemory({
       model: "openai/gpt-5.4",
-      modules: [
-        {
-          loadNamespace: async () => ({ default: webSearch({ provider: "parallel" }) }),
-          logicalPath: "tools/web_search.ts",
-        },
-      ],
+      tools: {
+        web_search: webSearch({ provider: "parallel" }),
+      },
     });
     const response = buildAgentInfoResponse(
-      { manifest, schedules: [] },
+      { graph, hostMetadata, schedules: [] },
       {
         gatewayCredentials: { apiKey: false, oidc: false },
         mode: "production",
@@ -156,14 +152,14 @@ describe("buildAgentInfoResponse", () => {
   });
 
   it("only exposes the priority tier from providerOptions", async () => {
-    const { manifest } = await compileFromMemory({
+    const { graph, hostMetadata } = await compileFromMemory({
       model: "openai/gpt-5.4",
       name: "info-agent",
     });
-    const model = manifest.config.model;
+    const model = graph.root.agent.config?.model as
+      | { providerOptions?: Record<string, unknown> }
+      | undefined;
     if (model === undefined) throw new Error("Expected a static compiled model.");
-    // The shipped BYOK scaffold places the owner's provider key under
-    // `gateway.byok`; a custom provider may carry other credential fields.
     model.providerOptions = {
       gateway: {
         byok: { openai: [{ apiKey: "sk-canary-byok" }] },
@@ -178,7 +174,7 @@ describe("buildAgentInfoResponse", () => {
     };
 
     const response = buildAgentInfoResponse(
-      { manifest, schedules: [] },
+      { graph, hostMetadata, schedules: [] },
       {
         gatewayCredentials: { apiKey: false, oidc: false },
         mode: "production",
@@ -190,14 +186,13 @@ describe("buildAgentInfoResponse", () => {
     expect(serialized).not.toContain("sk-canary-direct");
     expect(serialized).not.toContain("canary-header");
     expect(serialized).not.toContain("sk-canary-unrecognized");
-    // Non-secret options survive for the dev TUI (`gateway.serviceTier`).
     expect(response.agent.model.providerOptions).toEqual({
       gateway: { serviceTier: "priority" },
     });
 
     model.providerOptions = { gateway: { serviceTier: "sk-canary-tier" } };
     const customTierResponse = buildAgentInfoResponse(
-      { manifest, schedules: [] },
+      { graph, hostMetadata, schedules: [] },
       {
         gatewayCredentials: { apiKey: false, oidc: false },
         mode: "production",

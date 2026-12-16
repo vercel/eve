@@ -1,6 +1,6 @@
 # @eve/computer-use Extension Package
 
-This private package is the source of the `eve/computer-use` extension. It contributes the `computer_use` tool and the sandbox helpers that install and start the desktop and driver.
+This private package is the source of the `eve/extensions/computer-use` extension. It contributes the `computer_use` tool and the sandbox helpers that install and start the desktop and driver.
 
 Before writing code, read the installed eve package docs for extensions, tools, and sandboxes as applicable.
 
@@ -8,7 +8,7 @@ Before writing code, read the installed eve package docs for extensions, tools, 
 
 - Keep this extension free of coding tools; those belong in `@eve/code`.
 - Keep shared implementation under `extension/lib/`; filesystem paths define contribution names.
-- Keep the sandbox exports in `extension/lib/sandbox.ts`; `@eve/code` re-exports them for compatibility.
+- Keep the sandbox exports in `extension/lib/sandbox.ts`.
 
 ## Build and publish
 

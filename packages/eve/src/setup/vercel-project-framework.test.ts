@@ -3,10 +3,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPromptCommandOutput } from "#setup/cli/index.js";
 import { captureVercel, type VercelCaptureResult } from "#setup/primitives/index.js";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import { readProjectLink } from "./project-resolution.js";
 import { resolveVercelHostFrameworkPreset } from "./scaffold/index.js";
-import { syncHostFrameworkPreset } from "./vercel-project-framework.js";
+import {
+  ensureCreatedProjectFramework,
+  syncHostFrameworkPreset,
+} from "./vercel-project-framework.js";
 
 vi.mock("#setup/primitives/index.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("#setup/primitives/index.js")>();
@@ -34,7 +37,6 @@ const captured = (value: unknown): VercelCaptureResult => ({
 
 const LINK = { orgId: "team_demo", projectId: "prj_demo", projectName: "demo" };
 
-/** True when `captureVercel` received a project-framework PATCH to `framework`. */
 function patchedFrameworkTo(framework: string): boolean {
   return mockedCaptureVercel.mock.calls.some(
     ([args]) =>
@@ -50,7 +52,6 @@ const failed = (message: string): VercelCaptureResult => ({
   failure: { stdout: "", stderr: message, message },
 });
 
-/** Answer the framework GET with `current`; succeed any PATCH. */
 function stubCurrentFramework(current: string | undefined): void {
   mockedCaptureVercel.mockImplementation(async (args) => {
     if (Array.isArray(args) && args.includes("--method")) return captured("{}");
@@ -64,6 +65,30 @@ beforeEach(() => {
   mockedResolvePreset.mockReset();
   mockedReadProjectLink.mockResolvedValue(LINK);
   stubCurrentFramework("eve");
+});
+
+describe("ensureCreatedProjectFramework", () => {
+  it.each(["nextjs", "eve"])(
+    "uses authored services without a host-framework prompt when Vercel detected %s",
+    async (current) => {
+      mockedResolvePreset.mockResolvedValue("services");
+      stubCurrentFramework(current);
+      const { prompter, selectMessages } = createFakePrompter();
+
+      await ensureCreatedProjectFramework(
+        prompter,
+        "/app",
+        LINK.orgId,
+        LINK.projectId,
+        createPromptCommandOutput(prompter.log),
+        {},
+      );
+
+      expect(selectMessages).toEqual([]);
+      expect(patchedFrameworkTo("services")).toBe(true);
+      expect(patchedFrameworkTo("eve")).toBe(false);
+    },
+  );
 });
 
 describe("syncHostFrameworkPreset", () => {

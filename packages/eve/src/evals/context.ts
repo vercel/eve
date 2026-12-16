@@ -1,6 +1,7 @@
 import { EvalSessionManager } from "#evals/session-manager.js";
 import { AssertionCollector } from "#evals/assertions/collector.js";
 import { createScopedAssertions } from "#evals/assertions/scoped.js";
+import { outputOf } from "#evals/output.js";
 import { buildJudgeContext } from "#evals/judge.js";
 import { EvalRequirementFailed, EvalSkipped } from "#evals/control-flow.js";
 import type {
@@ -12,12 +13,6 @@ import type {
   EveEvalTargetHandle,
 } from "#evals/types.js";
 
-/**
- * Builds the `EveEvalContext` (`t`) for one eval run, wiring the session
- * manager (driving), the assertion collector (recording), and the judge
- * namespace. Returns the collector so the runner can {@link
- * AssertionCollector.finalize} it against the completed task result.
- */
 export function createEvalContext(deps: {
   readonly setupContext?: unknown;
   readonly manager: EvalSessionManager;
@@ -30,7 +25,7 @@ export function createEvalContext(deps: {
   const collector = deps.collector;
   const judge = buildJudgeContext({
     collector,
-    getReply: () => deps.manager.lastTurnSession()?.lastTurn?.message ?? null,
+    getReply: () => deps.manager.lastTurnSession()?.lastTurn?.reply ?? null,
     getInput: () => deps.manager.lastTurnSession()?.lastInput ?? "",
     judge: deps.judge,
     signal: deps.signal,
@@ -40,16 +35,18 @@ export function createEvalContext(deps: {
     session: (options) => deps.manager.session(options),
     send: (message, options) => deps.manager.send(message, options),
 
-    // Run context.
     context: deps.setupContext,
-    signal: deps.signal,
+    abortSignal: deps.signal,
     target: deps.target,
     log: deps.log,
     sleep: (ms) => sleep(ms, deps.signal),
-    ...createScopedAssertions(collector, { timing: "final", select: (result) => result }),
+    ...createScopedAssertions(collector, {
+      timing: "final",
+      select: (result) => ({ ...result, output: outputOf(result) }),
+    }),
 
-    // Value-level assertion over an explicit value.
     check: (value, assertion) => recordCheck(collector, value, assertion),
+    score: (evaluation) => collector.recordScore(evaluation),
     require: (value, assertion) => requireCheck(collector, value, assertion),
     skip: (reason) => {
       if (reason.trim().length === 0) throw new Error("skip() requires a non-empty reason.");

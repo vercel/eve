@@ -1,6 +1,11 @@
-import type { AssistantStepFinishReason } from "#protocol/message.js";
+export type AssistantStepFinishReason =
+  | "content-filter"
+  | "error"
+  | "length"
+  | "other"
+  | "stop"
+  | "tool-calls";
 
-/** Maps an AI SDK finish reason to the eve-owned union. */
 export function normalizeAssistantStepFinishReason(
   value: string | undefined,
 ): AssistantStepFinishReason {

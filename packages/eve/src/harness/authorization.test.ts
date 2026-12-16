@@ -1,17 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ContextContainer, contextStorage } from "#context/container.js";
+import { ContextContainer } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
+import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
+import { PendingAuthorizationResultKey } from "#harness/authorization.js";
 import {
   CallbackBaseUrlKey,
-  clearPendingAuthorization,
   consumeAuthorizationResult,
-  getPendingAuthorization,
   getHookUrl,
-  PendingAuthorizationResultKey,
+} from "#execution/hitl/authorization-attempts.js";
+import {
+  withSignIns,
+  signInAttemptKey,
   resolveActiveAuthorizationChallenges,
-  setPendingAuthorization,
-} from "#harness/authorization.js";
+  supersededChallenges,
+} from "#harness/hitl/sign-ins.js";
+
 import type { ConnectionPrincipal } from "#shared/connection-types.js";
 
 afterEach(() => {
@@ -19,14 +23,27 @@ afterEach(() => {
 });
 
 describe("authorization callback URLs", () => {
-  it("includes the Vercel automation bypass query when configured", () => {
+  it("keeps the automation bypass secret out of sign-in callback URLs", () => {
     vi.stubEnv("VERCEL_AUTOMATION_BYPASS_SECRET", "secret value");
     const ctx = new ContextContainer();
     ctx.set(CallbackBaseUrlKey, "https://agent.example.com");
     ctx.set(SessionIdKey, "session-1");
 
-    expect(contextStorage.run(ctx, () => getHookUrl("linear", "attempt-1"))).toBe(
-      "https://agent.example.com/eve/v1/connections/linear/callback/attempt-1/eve%3Ainbox%3Av1%3Aeve%3Asession%3Asession-1%3Ainbox?x-vercel-protection-bypass=secret+value",
+    expect(getHookUrl("linear", "attempt-1", ctx)).toBe(
+      "https://agent.example.com/eve/v1/connections/linear/callback/attempt-1/eve%3Ainbox%3Av1%3Aeve%3Asession%3Asession-1%3Ainbox",
+    );
+  });
+
+  it("keeps the automation bypass secret out of production sign-in callback URLs", () => {
+    vi.stubEnv("VERCEL_AUTOMATION_BYPASS_SECRET", "secret value");
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "agent.example.com");
+    const ctx = new ContextContainer();
+    ctx.set(CallbackBaseUrlKey, resolveWorkflowCallbackBaseUrl("https://agent-abc123.vercel.app"));
+    ctx.set(SessionIdKey, "session-1");
+
+    expect(getHookUrl("linear", "attempt-1", ctx)).toBe(
+      "https://agent.example.com/eve/v1/connections/linear/callback/attempt-1/eve%3Ainbox%3Av1%3Aeve%3Asession%3Asession-1%3Ainbox",
     );
   });
 });
@@ -51,18 +68,16 @@ describe("authorization callback results", () => {
       },
     ]);
 
-    contextStorage.run(ctx, () => {
-      expect(consumeAuthorizationResult("notion")).toMatchObject({
-        callback: { params: { code: "notion-code" } },
-      });
-      expect(ctx.get(PendingAuthorizationResultKey)).toMatchObject([{ name: "linear" }]);
-      expect(consumeAuthorizationResult("notion")).toBeUndefined();
-      expect(consumeAuthorizationResult("linear")).toMatchObject({
-        callback: { params: { code: "linear-code" } },
-      });
-      expect(ctx.has(PendingAuthorizationResultKey)).toBe(false);
-      expect(consumeAuthorizationResult("linear")).toBeUndefined();
+    expect(consumeAuthorizationResult("notion", undefined, ctx)).toMatchObject({
+      callback: { params: { code: "notion-code" } },
     });
+    expect(ctx.get(PendingAuthorizationResultKey)).toMatchObject([{ name: "linear" }]);
+    expect(consumeAuthorizationResult("notion", undefined, ctx)).toBeUndefined();
+    expect(consumeAuthorizationResult("linear", undefined, ctx)).toMatchObject({
+      callback: { params: { code: "linear-code" } },
+    });
+    expect(ctx.has(PendingAuthorizationResultKey)).toBe(false);
+    expect(consumeAuthorizationResult("linear", undefined, ctx)).toBeUndefined();
   });
 
   it("does not confuse same-named tool and connection callbacks", () => {
@@ -83,16 +98,14 @@ describe("authorization callback results", () => {
       },
     ]);
 
-    contextStorage.run(ctx, () => {
-      expect(() => consumeAuthorizationResult("linear", "connection:other-account")).toThrow(
-        "resolved connection changed while sign-in was pending",
-      );
-      expect(consumeAuthorizationResult("linear")).toMatchObject({
-        callback: { params: { code: "tool-code" } },
-      });
-      expect(consumeAuthorizationResult("linear", "connection:linear-account")).toMatchObject({
-        callback: { params: { code: "connection-code" } },
-      });
+    expect(() => consumeAuthorizationResult("linear", "connection:other-account", ctx)).toThrow(
+      "resolved connection changed while sign-in was pending",
+    );
+    expect(consumeAuthorizationResult("linear", undefined, ctx)).toMatchObject({
+      callback: { params: { code: "tool-code" } },
+    });
+    expect(consumeAuthorizationResult("linear", "connection:linear-account", ctx)).toMatchObject({
+      callback: { params: { code: "connection-code" } },
     });
   });
 });
@@ -108,43 +121,29 @@ function candidateChallenge(name: string, candidateId: string) {
 
 describe("pending authorization state", () => {
   it("merges concurrent candidate challenges by authorization name", () => {
-    const first = setPendingAuthorization(undefined, {
-      challenges: [candidateChallenge("candidate-1:github", "candidate-1")],
-    });
-    const second = setPendingAuthorization(first, {
-      challenges: [candidateChallenge("candidate-2:github", "candidate-2")],
-    });
+    const first = withSignIns([], [candidateChallenge("candidate-1:github", "candidate-1")]);
+    const second = withSignIns(first, [candidateChallenge("candidate-2:github", "candidate-2")]);
 
-    expect(getPendingAuthorization(second)?.challenges).toEqual([
+    expect(second).toEqual([
       expect.objectContaining({ candidateId: "candidate-1", name: "candidate-1:github" }),
       expect.objectContaining({ candidateId: "candidate-2", name: "candidate-2:github" }),
     ]);
   });
 
   it("replaces a repeated challenge without duplicating it", () => {
-    const first = setPendingAuthorization(undefined, {
-      challenges: [candidateChallenge("candidate-1:github", "candidate-1")],
-    });
-    const second = setPendingAuthorization(first, {
-      challenges: [
-        {
-          ...candidateChallenge("candidate-1:github", "candidate-1"),
-          hookUrl: "https://eve.example/refreshed",
-        },
-      ],
-    });
-
-    expect(getPendingAuthorization(second)?.challenges).toEqual([
-      expect.objectContaining({ hookUrl: "https://eve.example/refreshed" }),
+    const first = withSignIns([], [candidateChallenge("candidate-1:github", "candidate-1")]);
+    const second = withSignIns(first, [
+      {
+        ...candidateChallenge("candidate-1:github", "candidate-1"),
+        hookUrl: "https://eve.example/refreshed",
+      },
     ]);
+
+    expect(second).toEqual([expect.objectContaining({ hookUrl: "https://eve.example/refreshed" })]);
   });
 
   it("clears by candidate ID", () => {
-    const state = setPendingAuthorization(undefined, {
-      challenges: [candidateChallenge("github", "candidate-1")],
-    });
-
-    expect(clearPendingAuthorization(state, ["candidate-1"])).toBeUndefined();
+    expect(signInAttemptKey(candidateChallenge("github", "candidate-1"))).toBe("candidate-1");
   });
 });
 
@@ -164,31 +163,23 @@ describe("pending authorization attempts", () => {
   it("keeps same-name attempts owned by different principals", () => {
     const userA = { id: "user-a", issuer: "idp", type: "user" } as const;
     const userB = { id: "user-b", issuer: "idp", type: "user" } as const;
-    const first = setPendingAuthorization(undefined, {
-      challenges: [challenge("linear", "linear-a", userA)],
-    });
-    const second = setPendingAuthorization(first, {
-      challenges: [challenge("linear", "linear-b", userB)],
-    });
+    const first = withSignIns([], [challenge("linear", "linear-a", userA)]);
+    const second = withSignIns(first, [challenge("linear", "linear-b", userB)]);
 
-    expect(getPendingAuthorization(second)?.challenges).toEqual([
+    expect(second).toEqual([
       challenge("linear", "linear-a", userA),
       challenge("linear", "linear-b", userB),
     ]);
   });
 
   it("merges distinct names and replaces only the same name", () => {
-    const first = setPendingAuthorization(undefined, {
-      challenges: [challenge("linear", "linear-1"), challenge("github", "github-1")],
-    });
-    const replaced = setPendingAuthorization(first, {
-      challenges: [challenge("linear", "linear-2")],
-    });
+    const first = withSignIns(
+      [],
+      [challenge("linear", "linear-1"), challenge("github", "github-1")],
+    );
+    const replaced = withSignIns(first, [challenge("linear", "linear-2")]);
 
-    expect(getPendingAuthorization(replaced)?.challenges).toEqual([
-      challenge("github", "github-1"),
-      challenge("linear", "linear-2"),
-    ]);
+    expect(replaced).toEqual([challenge("github", "github-1"), challenge("linear", "linear-2")]);
   });
 
   it("keeps only the latest same-scope challenge from one batch", () => {
@@ -200,21 +191,37 @@ describe("pending authorization attempts", () => {
     const active = resolveActiveAuthorizationChallenges([first, otherPrincipal, latest]);
 
     expect(active).toEqual([otherPrincipal, latest]);
-    expect(
-      getPendingAuthorization(
-        setPendingAuthorization(undefined, { challenges: [first, otherPrincipal, latest] }),
-      )?.challenges,
-    ).toEqual([otherPrincipal, latest]);
+    expect(withSignIns([], [first, otherPrincipal, latest])).toEqual([otherPrincipal, latest]);
+  });
+
+  it("shows one sign-in per Vercel Connect grant across tools and connections", () => {
+    const alice = { id: "alice", issuer: "idp", type: "user" } as const;
+    const bob = { id: "bob", issuer: "idp", type: "user" } as const;
+    const grant = (name: string, attemptId: string, principal: ConnectionPrincipal = alice) => ({
+      ...challenge(name, attemptId, principal),
+      grant: "linear/myagent",
+    });
+    const pending = withSignIns([], [grant("linear", "connection")]);
+    const listTool = grant("list_issues__linear_myagent", "list-tool");
+    const createTool = grant("create_issue__linear_myagent", "create-tool");
+    const bobTool = grant("create_issue__linear_myagent", "bob-tool", bob);
+    const approval = { ...grant("candidate-1:linear", "approval"), candidateId: "candidate-1" };
+
+    expect(resolveActiveAuthorizationChallenges([listTool, createTool, bobTool, approval])).toEqual(
+      [createTool, bobTool, approval],
+    );
+    expect(supersededChallenges(pending, [createTool])).toEqual([grant("linear", "connection")]);
   });
 
   it("clears by exact attempt identity", () => {
-    const state = setPendingAuthorization(undefined, {
-      challenges: [challenge("linear", "linear-2"), challenge("github", "github-1")],
-    });
+    const state = withSignIns(
+      [],
+      [challenge("linear", "linear-2"), challenge("github", "github-1")],
+    );
 
-    expect(clearPendingAuthorization(state, ["linear-1"])).toEqual(state);
-    expect(
-      getPendingAuthorization(clearPendingAuthorization(state, ["linear-2"]))?.challenges,
-    ).toEqual([challenge("github", "github-1")]);
+    expect(state.filter((c) => signInAttemptKey(c) !== "linear-1")).toEqual(state);
+    expect(state.filter((c) => signInAttemptKey(c) !== "linear-2")).toEqual([
+      challenge("github", "github-1"),
+    ]);
   });
 });

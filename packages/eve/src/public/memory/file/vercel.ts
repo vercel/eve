@@ -1,4 +1,1 @@
-export {
-  vercelBlob,
-  type VercelBlobBackendOptions,
-} from "#public/memory/file/backends/vercel-blob.js";
+export { vercelBlob, type VercelBlobBackendOptions } from "#memory/file/backends/vercel-blob.js";

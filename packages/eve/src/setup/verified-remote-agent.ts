@@ -1,5 +1,5 @@
 import { Client, ClientError, type AgentInfoResult, type ClientOptions } from "#client/index.js";
-import { runRemoteAuthFlow, type RemoteAuthFlow } from "#cli/dev/tui/remote-auth.js";
+import { runRemoteAuthFlow, type RemoteAuthFlow } from "#setup/remote-auth/remote-auth.js";
 import type { Prompter } from "#setup/prompter.js";
 import {
   resolveVerifiedRemoteDevelopmentClient,
@@ -7,14 +7,11 @@ import {
 } from "#setup/verified-remote-client.js";
 import { WizardCancelledError } from "#setup/step.js";
 
-/** Result of inspecting an authenticated remote eve agent. */
 export interface VerifiedRemoteAgentInspection {
   readonly info: AgentInfoResult;
-  /** Verified Vercel scope to retain when reconnecting to the same deployment. */
   readonly vercelScope?: string;
 }
 
-/** @internal Dependencies for testing verified remote inspection. */
 export interface InspectVerifiedRemoteAgentDeps {
   readonly createClient: (options: ClientOptions) => Pick<Client, "info">;
   readonly resolveVerifiedRemoteDevelopmentClient: (
@@ -29,19 +26,13 @@ const defaultDeps: InspectVerifiedRemoteAgentDeps = {
   runRemoteAuthFlow,
 };
 
-/**
- * Inspects a remote eve agent using the same exact-origin credential boundary
- * as remote development clients. When a verified Vercel target needs login or
- * Trusted Sources configuration, an optional prompter completes that flow
- * before inspection is retried.
- */
 export async function inspectVerifiedRemoteAgent(input: {
   readonly headers?: Readonly<Record<string, string>>;
   readonly serverUrl: string;
   readonly workspaceRoot: string;
   readonly prompter?: Prompter;
   readonly signal?: AbortSignal;
-  /** @internal Test seam. */
+  /** @internal */
   readonly deps?: Partial<InspectVerifiedRemoteAgentDeps>;
 }): Promise<VerifiedRemoteAgentInspection> {
   const deps = { ...defaultDeps, ...input.deps };
@@ -78,7 +69,7 @@ export async function inspectVerifiedRemoteAgent(input: {
     ...verified.options,
     auth: { vercelOidc: { token: authentication.resolveToken } },
     headers: input.headers,
-    host: input.serverUrl,
+    baseUrl: input.serverUrl,
     redirect: "manual",
   };
   return inspection(

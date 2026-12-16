@@ -1,12 +1,10 @@
-/**
- * Per-tool approval helpers used inside `agent/tools/*.ts` files.
- */
-
 export type {
   Approval,
   ApprovalConfiguration,
   ApprovalContext,
   ApprovalPolicy,
+  ApprovalPrompt,
+  ApprovalPromptContext,
   ApprovalRequest,
   ApprovalResponse,
   ApprovalResponseAuth,
@@ -15,6 +13,7 @@ export type {
   ApprovalResponsePolicy,
   ApprovalResponseSession,
   ApprovalStatus,
-} from "#public/definitions/approval.js";
+  ConnectionToolAnnotations,
+} from "#definitions/authoring/approval.js";
 export type { AutoApprovalOptions } from "#tools/approval/policies.js";
-export { always, auto, never, once } from "#tools/approval/policies.js";
+export { always, auto, never, once, steered } from "#tools/approval/policies.js";

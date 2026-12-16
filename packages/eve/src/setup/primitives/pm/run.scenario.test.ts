@@ -3,16 +3,12 @@ import { dirname, join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { pathExists } from "#setup/path-exists.js";
 
 import { packageManagerInstallSucceeded, runPackageManagerInstall } from "./run.js";
 
 const createScratchDirectory = useTemporaryDirectories();
-
-// The argv-level unit tests in run-pnpm.test.ts pin which flags we pass; these
-// scenarios pin what real pnpm does with them. Both layouts stay offline:
-// `workspace:*` and `file:` specifiers never touch the registry.
 
 async function writeJson(filePath: string, value: unknown): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true });
@@ -61,8 +57,6 @@ describe("runPackageManagerInstall (real pnpm)", () => {
     ).toBe(true);
 
     await expect(pathExists(join(memberRoot, "node_modules", "scratch-lib"))).resolves.toBe(true);
-    // The workspace owns the lockfile; a standalone (`--ignore-workspace`)
-    // install would have failed on `workspace:*` or written one here.
     await expect(pathExists(join(root, "pnpm-lock.yaml"))).resolves.toBe(true);
     await expect(pathExists(join(memberRoot, "pnpm-lock.yaml"))).resolves.toBe(false);
   });
@@ -90,8 +84,6 @@ describe("runPackageManagerInstall (real pnpm)", () => {
       name: "scratch-nested-agent",
       private: true,
     });
-    // Existing projects commonly already have node_modules. Its presence must
-    // not suppress unclaimed-workspace detection.
     await mkdir(join(nestedRoot, "node_modules"), { recursive: true });
 
     const { lines, onOutput } = collectOutput();

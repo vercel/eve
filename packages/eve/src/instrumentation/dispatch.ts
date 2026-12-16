@@ -1,3 +1,5 @@
+import { attemptIdempotencyKey } from "#instrumentation/lifecycle.js";
+import { copyScopeMarks, isTurnScope } from "#instrumentation/scope.js";
 import {
   abandonInstrumentationState,
   instrumentationStateSlot,
@@ -5,30 +7,27 @@ import {
   releaseAllInstrumentationAttemptState,
   releaseAllInstrumentationState,
   releaseAllInstrumentationTurnState,
-  takeInstrumentationActionScopes,
   type InstrumentationStateOwner,
 } from "#instrumentation/state.js";
 import {
   withInstrumentationDecision,
   withoutInstrumentationContent,
-} from "#instrumentation/content.js";
-import { createLogger, formatError } from "#internal/logging.js";
+} from "#instrumentation/content-policy.js";
+import { createLogger, formatError } from "#context/logging.js";
+import { traceContentCeilingToDecision } from "#shared/trace-policy.js";
+import { intersectInstrumentationDecisions } from "#shared/trace-policy.js";
 import { resolveTracePolicy } from "#shared/trace-policy.js";
 import type { TraceCaptureContext } from "#shared/trace-policy.js";
 
 import type {
   CreateInstrumentationHooksOptions,
-  InstrumentationActionFailedEvent,
   InstrumentationDispatchGroups,
   InstrumentationEvent,
   InstrumentationEventHandler,
   InstrumentationHooks,
   InstrumentationHooksInput,
   InstrumentationProviderDefinition,
-  InstrumentationSessionFailedEvent,
-  InstrumentationSessionSettledEvent,
-  InstrumentationTurnFailedEvent,
-  InstrumentationTurnSettledEvent,
+  InstrumentationTraceBindingOptions,
 } from "#instrumentation/lifecycle.js";
 
 const log = createLogger("harness.instrumentation-dispatch");
@@ -41,22 +40,32 @@ export function createInstrumentationDispatcher(
   const handlerTimeoutMs = options.handlerTimeoutMs ?? DEFAULT_HANDLER_TIMEOUT_MS;
   const groups = normalizeDispatchGroups(input);
   const providers = [...groups.serialBefore, ...groups.parallel, ...groups.serialAfter];
+  const hasHandlers = (...types: InstrumentationEvent["type"][]) =>
+    providers.some(({ events }) => types.some((type) => events?.[type] !== undefined));
   const warnedPolicyFailures = new Set<InstrumentationProviderDefinition>();
 
-  function forTrace(trace: TraceCaptureContext): InstrumentationHooks {
+  function forTrace(
+    trace: TraceCaptureContext,
+    options?: InstrumentationTraceBindingOptions,
+  ): InstrumentationHooks {
     const snapshots = new WeakMap<object, unknown>();
+    const ceiling =
+      options?.ceiling === undefined ? undefined : traceContentCeilingToDecision(options.ceiling);
     const decisions = new Map(
-      providers.map((provider) => [
-        provider,
-        resolveTracePolicy(provider.tracePolicy, trace, (error) => {
+      providers.map((provider) => {
+        const decision = resolveTracePolicy(provider.tracePolicy, trace, (error) => {
           if (warnedPolicyFailures.has(provider)) return;
           warnedPolicyFailures.add(provider);
           log.warn("instrumentation provider trace policy failed", {
             error: formatError(error),
             provider: provider.name,
           });
-        }),
-      ]),
+        });
+        return [
+          provider,
+          ceiling === undefined ? decision : intersectInstrumentationDecisions(decision, ceiling),
+        ] as const;
+      }),
     );
     const capturesInputs = [...decisions.values()].some(
       (decision) => decision.action === "record" && decision.recordInputs,
@@ -76,30 +85,19 @@ export function createInstrumentationDispatcher(
         snapshots,
         event,
       );
-      const cleanupSession =
-        snapshot.type === "session.completed" || snapshot.type === "session.failed";
-      const cleanupTurn = snapshot.type === "turn.cancelled" || snapshot.type === "turn.failed";
-      if (cleanupSession || cleanupTurn) {
-        const pendingActions = takeInstrumentationActionScopes(
-          snapshot.sessionId,
-          cleanupTurn ? snapshot.turnId : undefined,
-        );
-        const failure = terminalActionFailure(snapshot);
-        for (const action of pendingActions) {
-          await publish({
-            ...failure,
-            idempotencyKey: action.idempotencyKey,
-            scope: action.scope,
-            type: "action.failed",
-          });
-        }
-      }
-
       const projections = new Map<string, InstrumentationEvent>();
       const visibleEvent = (provider: InstrumentationProviderDefinition): InstrumentationEvent => {
         const decision = decisions.get(provider);
         if (decision === undefined || decision.action === "drop") {
           return withoutInstrumentationContent(snapshot);
+        }
+        if (
+          decision.recordInputs &&
+          snapshot.type === "decision.started" &&
+          Array.isArray(snapshot.input?.state) &&
+          snapshot.input.state.some((part) => part?.type === "file")
+        ) {
+          return snapshotPlainValue(snapshot, new WeakMap(), true) as InstrumentationEvent;
         }
         if (decision.recordInputs && decision.recordOutputs) return snapshot;
         const key = `${String(decision.recordInputs)}:${String(decision.recordOutputs)}`;
@@ -154,11 +152,19 @@ export function createInstrumentationDispatcher(
       }
     };
 
-    return { capturesContent, capturesInputs, capturesOutputs, forTrace, publish };
+    return {
+      hasHandlers,
+      capturesContent,
+      capturesInputs,
+      capturesOutputs,
+      forTrace,
+      publish,
+    };
   }
 
   let loggedUnboundPublish = false;
   return {
+    hasHandlers,
     capturesContent: false,
     forTrace,
     async publish(event) {
@@ -180,17 +186,24 @@ function snapshotInstrumentationEvent(
   const existing = snapshots.get(source);
   if (existing !== undefined) return existing as InstrumentationEvent;
   const snapshot = snapshotPlainValue(event, snapshots) as InstrumentationEvent;
+  if ("scope" in source && "scope" in snapshot) {
+    copyScopeMarks(source.scope, snapshot.scope);
+  }
   snapshots.set(source, snapshot);
   return snapshot;
 }
 
-function snapshotPlainValue(value: unknown, seen: WeakMap<object, unknown>): unknown {
+function snapshotPlainValue(
+  value: unknown,
+  seen: WeakMap<object, unknown>,
+  copyFileData = false,
+): unknown {
   if (Array.isArray(value)) {
     const existing = seen.get(value);
     if (existing !== undefined) return existing;
     const copy: unknown[] = [];
     seen.set(value, copy);
-    for (const entry of value) copy.push(snapshotPlainValue(entry, seen));
+    for (const entry of value) copy.push(snapshotPlainValue(entry, seen, copyFileData));
     return Object.freeze(copy);
   }
 
@@ -201,14 +214,19 @@ function snapshotPlainValue(value: unknown, seen: WeakMap<object, unknown>): unk
   } catch {
     return value;
   }
-  if (prototype !== Object.prototype && prototype !== null) return value;
+  if (prototype !== Object.prototype && prototype !== null) {
+    if (!copyFileData) return value;
+    if (value instanceof Uint8Array) return new Uint8Array(value);
+    if (value instanceof ArrayBuffer) return value.slice(0);
+    if (value instanceof URL) return new URL(value.href);
+  }
 
   const existing = seen.get(value);
   if (existing !== undefined) return existing;
   const copy: Record<string, unknown> = {};
   seen.set(value, copy);
   for (const [key, entry] of Object.entries(value)) {
-    copy[key] = snapshotPlainValue(entry, seen);
+    copy[key] = snapshotPlainValue(entry, seen, copyFileData);
   }
   return Object.freeze(copy);
 }
@@ -241,7 +259,12 @@ async function dispatchToProvider(
   handlerTimeoutMs: number,
   visibleEvent: () => InstrumentationEvent,
 ): Promise<void> {
-  const startedBoundary = event.type.endsWith(".started") || event.type === "input.requested";
+  const startedBoundary =
+    event.type.endsWith(".started") ||
+    event.type === "delivery.consumed" ||
+    event.type === "call.requested" ||
+    event.type === "interaction.opened";
+  if ("scope" in event && isTurnScope(event.scope) && provider.receivesTurnScopes !== true) return;
   const owner = stateOwner(event);
   const providerName = provider.name;
   const stateNamespace = provider.stateNamespace ?? providerName;
@@ -307,69 +330,37 @@ async function withTimeout(
   }
 }
 
-/** Model and SDK tool children are scoped to an attempt; durable pairs are not. */
 function stateOwner(event: InstrumentationEvent): InstrumentationStateOwner {
   if (
-    event.type === "channel.delivery.started" ||
-    event.type === "channel.delivery.cancelled" ||
-    event.type === "channel.delivery.completed" ||
-    event.type === "channel.delivery.failed"
-  ) {
-    return { sessionId: event.sessionId, turnId: event.turnId };
-  }
-  if (
+    event.type === "delivery.consumed" ||
+    (event.type === "delivery.settled" && event.outcome === "ignored") ||
+    (event.type === "delivery.settled" && event.outcome === "handled") ||
+    (event.type === "delivery.settled" && event.outcome === "failed") ||
+    event.type === "decision.started" ||
+    event.type === "decision.settled" ||
     event.type === "memory.operation.started" ||
-    event.type === "memory.operation.completed" ||
-    event.type === "memory.operation.failed"
+    event.type === "memory.operation.settled"
   ) {
     return { sessionId: event.sessionId, turnId: event.turnId };
   }
   if (!("scope" in event)) return {};
-  if (event.type.startsWith("action.") || event.type.startsWith("input.")) {
+  if (event.type.startsWith("call.") || event.type.startsWith("interaction.")) {
     return { sessionId: event.scope.sessionId, turnId: event.scope.turnId };
   }
-  return event.type.startsWith("model.call.") ||
-    event.type.startsWith("tool.call.") ||
-    event.type.startsWith("step.attempt.")
-    ? { attemptId: event.scope.attemptId }
+  return event.type.startsWith("model.call.") || event.type.startsWith("model.")
+    ? { attemptId: attemptIdempotencyKey(event.scope) }
     : {};
 }
 
 function releaseTerminalState(event: InstrumentationEvent): void {
   if (isTerminal(event.type)) releaseAllInstrumentationState(event.idempotencyKey);
-  if (event.type === "step.attempt.completed" || event.type === "step.attempt.failed") {
-    releaseAllInstrumentationAttemptState(event.scope.attemptId);
+  if (event.type === "model.settled" || event.type === "model.retried") {
+    releaseAllInstrumentationAttemptState(attemptIdempotencyKey(event.scope));
   }
-  if (event.type === "session.completed" || event.type === "session.failed") {
-    releaseAllInstrumentationTurnState(event.sessionId);
-  }
-  if (event.type === "turn.cancelled" || event.type === "turn.failed") {
+  if (event.type === "session.ended") releaseAllInstrumentationTurnState(event.sessionId);
+  if (event.type === "turn.settled" && event.outcome !== "completed") {
     releaseAllInstrumentationTurnState(event.sessionId, event.turnId);
   }
-}
-
-function terminalActionFailure(
-  event:
-    | InstrumentationSessionFailedEvent
-    | InstrumentationSessionSettledEvent
-    | InstrumentationTurnFailedEvent
-    | InstrumentationTurnSettledEvent,
-): Pick<InstrumentationActionFailedEvent, "error" | "errorCode" | "outcome"> {
-  if (event.type === "session.failed" || event.type === "turn.failed") {
-    return { error: event.error, outcome: "failed" };
-  }
-  if (event.type === "turn.cancelled") {
-    return {
-      error: new Error("The action was cancelled with its turn."),
-      errorCode: "ACTION_CANCELLED",
-      outcome: "cancelled",
-    };
-  }
-  return {
-    error: new Error("The session completed before the action settled."),
-    errorCode: "ACTION_ABANDONED",
-    outcome: "abandoned",
-  };
 }
 
 function isTerminal(type: InstrumentationEvent["type"]): boolean {
@@ -377,6 +368,8 @@ function isTerminal(type: InstrumentationEvent["type"]): boolean {
     type.endsWith(".completed") ||
     type.endsWith(".failed") ||
     type.endsWith(".cancelled") ||
-    type === "input.resolved"
+    type.endsWith(".settled") ||
+    type === "session.ended" ||
+    type === "model.retried"
   );
 }

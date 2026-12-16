@@ -7,11 +7,8 @@ export interface TaskWaitInput {
   readonly timeoutSeconds?: number;
 }
 
-/**
- * `task_wait`, offered to agents that can start tasks. It is not a workflow tool: the
- * call defers out of the model step and the session parks the turn itself.
- */
 export const taskWaitTool: HarnessToolDefinition = {
+  frameworkTool: true,
   description: TASK_WAIT_DESCRIPTION,
   frameworkAction: "task-wait",
   inputSchema: defineJsonSchema<TaskWaitInput>({

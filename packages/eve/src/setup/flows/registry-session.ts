@@ -1,3 +1,4 @@
+import type { SetupPrerequisite } from "#setup/integrations/shared/prerequisite.js";
 import type { Prompter } from "#setup/prompter.js";
 import { detectDeployment } from "#setup/project-resolution.js";
 import type { RegistrySetupCompletion, RegistrySetupFact } from "#setup/registry-setup-protocol.js";
@@ -16,24 +17,29 @@ export type RegistrySessionOutcome =
       facts: readonly RegistrySetupFact[];
       output: readonly string[];
     }
-  /** Files were added, but the item's setup was cancelled or skipped. */
-  | { kind: "incomplete"; title: string; resumeCommand: string }
-  /** User-facing installation error, including any actionable follow-up lines. */
+  | {
+      kind: "incomplete";
+      title: string;
+      address: string;
+      resumeCommand: string;
+      reason?: string;
+      prerequisite?: SetupPrerequisite;
+    }
   | { kind: "failed"; title: string; message: string }
-  /** Stopped before anything was written. */
   | { kind: "cancelled"; title: string };
 
 export interface RegistrySessionResult {
-  /** Every item outcome in installation order. */
   outcomes: readonly RegistrySessionOutcome[];
-  /** Setup stopped outside an individual item after preserving settled results. */
   cancelled?: true;
   deployed?: "production";
 }
 
 interface RegistrySession {
   add(title: string, output: readonly string[], setup?: RegistrySetupCompletion): void;
-  addIncomplete(title: string, resumeCommand: string): void;
+  addIncomplete(
+    title: string,
+    incomplete: Omit<Extract<RegistrySessionOutcome, { kind: "incomplete" }>, "kind" | "title">,
+  ): void;
   addFailure(title: string, message: string): void;
   addCancellation(title: string): void;
   result(deployed?: "production"): RegistrySessionResult;
@@ -44,7 +50,6 @@ interface RegistrySession {
   }): Promise<RegistrySessionResult>;
 }
 
-/** Owns the accumulated output and deployment decision for one `/add` session. */
 export function createRegistrySession(deps: RegistrySessionDeps): RegistrySession {
   const outcomes: RegistrySessionOutcome[] = [];
   let deploymentRequired = false;
@@ -61,8 +66,8 @@ export function createRegistrySession(deps: RegistrySessionDeps): RegistrySessio
       deploymentRequired ||= setup.deploymentRequired === true;
     },
 
-    addIncomplete(title, resumeCommand) {
-      outcomes.push({ kind: "incomplete", title, resumeCommand });
+    addIncomplete(title, incomplete) {
+      outcomes.push({ kind: "incomplete", title, ...incomplete });
     },
 
     addFailure(title, message) {
