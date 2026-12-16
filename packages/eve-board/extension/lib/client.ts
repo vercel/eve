@@ -283,7 +283,7 @@ export interface BoardClient {
       readonly if?: Readonly<Record<string, string | null>>;
     },
   ): Promise<void>;
-  typing(id: string, status?: string): Promise<void>;
+  typing(id: string, status?: string, opts?: { readonly lease?: number }): Promise<void>;
   thread(
     id: string,
     range?: { readonly after?: string; readonly limit?: number },
@@ -315,6 +315,8 @@ export interface BoardClient {
 /** Which board the agent reads and writes, and as whom. */
 export type BoardSettings = Readonly<typeof extension.config>;
 
+const ACTORS_PAGE_LIMIT = 500;
+const MAX_ACTOR_PAGES = 10;
 export const BOARD_TEXT_LIMIT = 10_000;
 export const BOARD_TAIL_LIMIT = 1_000;
 export const BOARD_UPLOAD_LIMIT = 4 * 1024 * 1024;
@@ -613,8 +615,10 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
         ...(change.if !== undefined && { if: { ...change.if } }),
       });
     },
-    async typing(id, status) {
-      await handle.typing(id, status === undefined ? undefined : status.slice(0, 50));
+    async typing(id, status, opts) {
+      await handle.typing(id, status === undefined ? undefined : status.slice(0, 50), {
+        ...(opts?.lease !== undefined && { lease: opts.lease }),
+      });
     },
     thread: async (id, range = {}) =>
       threadOf(
@@ -633,12 +637,20 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
       return (await handle.schedules({ ...query })).map(scheduleOf);
     },
     async actors() {
-      return (await handle.actors()).map((actor) => ({
-        handle: actor.handle,
-        id: actor.id,
-        kind: actor.kind,
-        name: actor.name,
-      }));
+      const listed: BoardActorSummary[] = [];
+      let after: string | undefined;
+      for (let page = 0; page < MAX_ACTOR_PAGES; page += 1) {
+        const { actors, next } = await handle.actors({
+          limit: ACTORS_PAGE_LIMIT,
+          ...(after !== undefined && { after }),
+        });
+        for (const actor of actors) {
+          listed.push({ handle: actor.handle, id: actor.id, kind: actor.kind, name: actor.name });
+        }
+        if (next === null) break;
+        after = next;
+      }
+      return listed;
     },
     channels: async () =>
       (await handle.channels()).channels.map((channel) => ({ path: channel.path })),

@@ -16,8 +16,11 @@ import { SessionNotActiveError } from "eve/sessions";
 import { call as callOf, type Interaction, type SessionView } from "eve/events";
 import {
   createLogger,
+  LiveTurnStatus,
   postedIn,
+  startsReplyTurn,
   surfaceEvents,
+  THINKING_STATUS,
   type SignIn,
   type SignInSurface,
 } from "eve/internal/channels";
@@ -135,7 +138,7 @@ export interface BoardThreadHandle {
   read(messageId: string): Promise<BoardMessage>;
   /** The handle of the board actor with this ID, or `undefined` when the board doesn't list it. */
   handleOf(actor: string): Promise<string | undefined>;
-  typing(status?: string): Promise<void>;
+  typing(status?: string, opts?: { readonly lease?: number }): Promise<void>;
 }
 
 export interface BoardChannelContext {
@@ -234,9 +237,6 @@ export function createBoardChannel(
     restart: "thread",
     requests: { show: showCard, settle: settleCard },
     signIns: (channel) => boardSignIns(channel, options.privateChannelFor),
-    typing: async (channel) => {
-      await bestEffort("typing", () => channel.board.typing());
-    },
   });
 
   const routeBase = normalizeBoardRouteBase(settings().route);
@@ -399,15 +399,29 @@ export function createBoardChannel(
       ...surface,
       async "turn.started"(event, ctx) {
         await keepClaim(ctx.channel.state);
-        await surface["turn.started"]?.(event, ctx);
+        await liveTyping.turnStarted(ctx.channel, startsReplyTurn(event, ctx.view));
+      },
+      async "content.delta"(event, ctx) {
+        await liveTyping.delta(ctx.channel, event.data, event.scope?.runId);
+      },
+      async "content.completed"(event, ctx) {
+        await liveTyping.completed(ctx.channel, event.data);
+        await surface["content.completed"]?.(event, ctx);
       },
       async "call.requested"(event, ctx) {
         await keepClaim(ctx.channel.state);
-        const { capability } = event.data;
-        const status = capability.hidden === true ? undefined : capability.label;
-        await bestEffort("typing", () => ctx.channel.board.typing(status));
+        const { capability, owner } = event.data;
+        if ("callId" in owner) return await liveTyping.refresh(ctx.channel);
+        await liveTyping.show(ctx.channel, {
+          text: capability.hidden === true ? undefined : capability.label,
+        });
+      },
+      async "call.progress"(event, ctx) {
+        await liveTyping.progress(ctx.channel, ctx.view, event.data);
       },
       async "call.started"(event, ctx) {
+        liveTyping.callStarted(ctx.channel, event.data.callId);
+        await liveTyping.refresh(ctx.channel);
         if (event.data.taskId === undefined) {
           renewDuringCall(
             () => deploymentFor(ctx.channel.state),
@@ -419,6 +433,8 @@ export function createBoardChannel(
         }
       },
       async "call.settled"(event, ctx) {
+        liveTyping.callSettled(ctx.channel.state, event.data.callId);
+        await liveTyping.refresh(ctx.channel);
         endRenewal(ctx.channel.state, event.data.callId);
         if (ctx.channel.state.task == null) return;
         await settleAfterCall(
@@ -429,6 +445,7 @@ export function createBoardChannel(
         );
       },
       async "turn.settled"(event, ctx) {
+        await liveTyping.clear(ctx.channel);
         endRenewal(ctx.channel.state);
         await surface["turn.settled"](event, ctx);
       },
@@ -436,6 +453,150 @@ export function createBoardChannel(
   });
 
   return channel;
+}
+
+const TYPING_LEASE_SECONDS = 60;
+const TYPING_CLEAR_LEASE_SECONDS = 1;
+const TYPING_REFRESH_MS = 30_000;
+const WAKE_TYPING_LEASE_SECONDS = 8;
+const TYPING_STATUS_MAX_LENGTH = 50;
+
+interface LiveTyping {
+  readonly live: LiveTurnStatus;
+  text: string | undefined;
+  sentAtMs: number | null;
+  readonly activeCalls: Set<string>;
+  renewal: ReturnType<typeof setInterval> | undefined;
+}
+
+const typingByState = new WeakMap<BoardChannelState, LiveTyping>();
+
+function liveTypingOf(state: BoardChannelState): LiveTyping {
+  let typing = typingByState.get(state);
+  if (typing === undefined) {
+    typing = {
+      live: new LiveTurnStatus({ maxLength: TYPING_STATUS_MAX_LENGTH, now: () => Date.now() }),
+      activeCalls: new Set(),
+      renewal: undefined,
+      sentAtMs: null,
+      text: undefined,
+    };
+    typingByState.set(state, typing);
+  }
+  return typing;
+}
+
+export const liveTyping = {
+  async turnStarted(channel: BoardChannelContext, replyTurn: boolean): Promise<void> {
+    const typing = liveTypingOf(channel.state);
+    typing.live.reset();
+    typing.text = undefined;
+    typing.sentAtMs = null;
+    if (!replyTurn) await liveTyping.show(channel, { text: THINKING_STATUS });
+  },
+
+  async delta(
+    channel: BoardChannelContext,
+    data: { readonly partId: string; readonly kind?: string; readonly delta: string },
+    runId: string | undefined,
+  ): Promise<void> {
+    const typing = liveTypingOf(channel.state);
+    const live = typing.live.delta(data, runId, { alreadyShown: (piece) => piece === typing.text });
+    if (live?.status === undefined) return await liveTyping.refresh(channel);
+    await liveTyping.show(channel, { text: live.status });
+  },
+
+  async completed(
+    channel: BoardChannelContext,
+    data: { readonly kind: string; readonly runId?: string; readonly value?: unknown },
+  ): Promise<void> {
+    const typing = liveTypingOf(channel.state);
+    const status =
+      data.kind === "reasoning"
+        ? typing.live.reasoningCompleted(data.runId, data.value, {
+            alreadyShown: (piece) => piece === typing.text,
+          })
+        : undefined;
+    if (status === undefined) return await liveTyping.refresh(channel);
+    await liveTyping.show(channel, { text: status });
+  },
+
+  async show(
+    channel: BoardChannelContext,
+    update: { readonly text: string | undefined },
+  ): Promise<void> {
+    const typing = liveTypingOf(channel.state);
+    const now = Date.now();
+    if (update.text === typing.text && typing.sentAtMs !== null && !typingLapsing(typing, now)) {
+      return;
+    }
+    typing.text = update.text;
+    typing.sentAtMs = now;
+    await sendTyping(channel, typing.text, TYPING_LEASE_SECONDS);
+  },
+
+  async refresh(channel: BoardChannelContext): Promise<void> {
+    const typing = liveTypingOf(channel.state);
+    const now = Date.now();
+    if (!typingLapsing(typing, now)) return;
+    typing.sentAtMs = now;
+    await sendTyping(channel, typing.text, TYPING_LEASE_SECONDS);
+  },
+
+  async progress(
+    channel: BoardChannelContext,
+    view: SessionView,
+    progress: { readonly callId: string; readonly label?: string },
+  ): Promise<void> {
+    if (callOf(view, progress.callId)?.parentCallId !== undefined) return;
+    if (progress.label) await liveTyping.show(channel, { text: progress.label });
+    else await liveTyping.refresh(channel);
+  },
+
+  callStarted(channel: BoardChannelContext, callId: string): void {
+    const typing = liveTypingOf(channel.state);
+    typing.activeCalls.add(callId);
+    if (typing.renewal !== undefined) return;
+    typing.renewal = setInterval(() => void liveTyping.refresh(channel), TYPING_REFRESH_MS);
+    typing.renewal.unref?.();
+  },
+
+  callSettled(state: BoardChannelState, callId: string): void {
+    const typing = liveTypingOf(state);
+    typing.activeCalls.delete(callId);
+    if (typing.activeCalls.size === 0) stopRenewal(typing);
+  },
+
+  async clear(channel: BoardChannelContext): Promise<void> {
+    const typing = liveTypingOf(channel.state);
+    typing.activeCalls.clear();
+    stopRenewal(typing);
+    typing.live.reset();
+    typing.text = undefined;
+    typing.sentAtMs = null;
+    await sendTyping(channel, undefined, TYPING_CLEAR_LEASE_SECONDS);
+  },
+};
+
+function stopRenewal(typing: LiveTyping): void {
+  clearInterval(typing.renewal);
+  typing.renewal = undefined;
+}
+
+function typingLapsing(typing: LiveTyping, now: number): boolean {
+  return typing.sentAtMs !== null && now - typing.sentAtMs >= TYPING_REFRESH_MS;
+}
+
+async function sendTyping(
+  channel: BoardChannelContext,
+  status: string | undefined,
+  lease: number,
+): Promise<void> {
+  try {
+    await channel.board.typing(status, { lease });
+  } catch (error) {
+    logError("board.typing.error", error, { thread: channel.state.threadId });
+  }
 }
 
 interface Wake {
@@ -575,6 +736,13 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
       watch: record.id,
       ...(options?.task !== undefined && { task: options.task }),
     };
+    if (options?.selfSchedule !== true) {
+      await wake.model
+        .typing(boardThreadId(message), THINKING_STATUS, { lease: WAKE_TYPING_LEASE_SECONDS })
+        .catch((error) =>
+          logError("board.typing.error", error, { thread: boardThreadId(message) }),
+        );
+    }
     // A click posts an answer block. It settles the request as the clicker, under the turn's own
     // caller, whereas typed text from another person waits for the turn to end.
     const answer =
@@ -790,7 +958,7 @@ function threadHandle(
     },
     handleOf: async (actor) =>
       (await (await client()).actors()).find((entry) => entry.id === actor)?.handle,
-    typing: async (status) => await (await client()).typing(threadId, status),
+    typing: async (status, opts) => await (await client()).typing(threadId, status, opts),
   };
 }
 
