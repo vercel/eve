@@ -123,6 +123,27 @@ for (const [args, text] of [
   });
 }
 
+test("leaves attached assignee and reviewer logins alone on pr create", async () => {
+  for (const flag of ["-abob", "-rben"]) {
+    const args = ["gh", "pr", "create", "--body", "Why.", flag];
+    assert.deepEqual(await attribute(args), [
+      "gh",
+      "pr",
+      "create",
+      "--body",
+      `Why.\n\n${TRAILER}`,
+      flag,
+    ]);
+  }
+});
+
+test("treats -a and -r as switches on pr review", async () => {
+  for (const flag of ["-a", "-r"]) {
+    const args = ["gh", "pr", "review", "1", flag, "-b"];
+    assert.deepEqual(await attribute([...args, "LGTM"]), [...args, `LGTM\n\n${TRAILER}`]);
+  }
+});
+
 test("keeps relative attachment links based at the original body file", async () => {
   const text = "![after](./after.png)";
   const source = "/workspace/repo/notes/reply.md";

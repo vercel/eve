@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { parseArgs } from "node:util";
+import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import type { SandboxSession } from "eve/sandbox";
 
 /** The person a commit or pull request is created for. */
@@ -48,6 +48,11 @@ const BODY_OPTIONS = {
   milestone: stringOption("m"),
   project: stringOption("p"),
 };
+const CREATE_OPTIONS = {
+  ...BODY_OPTIONS,
+  assignee: stringOption("a"),
+  reviewer: stringOption("r"),
+};
 const API_OPTIONS = {
   field: stringOption("F"),
   "raw-field": stringOption("f"),
@@ -64,16 +69,12 @@ const API_OPTIONS = {
 function ghBody(argv: readonly string[]) {
   if (argv[0] !== "gh") return;
   const api = argv[1] === "api";
-  const {
-    positionals: [, command, action],
-    tokens,
-    values,
-  } = parseArgs({
-    args: [...argv],
-    options: api ? API_OPTIONS : BODY_OPTIONS,
-    strict: false,
-    tokens: true,
-  });
+  const parse = (options: ParseArgsOptionsConfig) =>
+    parseArgs({ args: [...argv], options, strict: false, tokens: true });
+  let parsed = parse(api ? API_OPTIONS : BODY_OPTIONS);
+  const [, command, action] = parsed.positionals;
+  if (command === "pr" && action === "create") parsed = parse(CREATE_OPTIONS);
+  const { tokens, values } = parsed;
   if (api) {
     if (!COMMENT_PATH.test(action ?? "") || values.input !== undefined) return;
     if (values.method !== undefined && !/^=?(?:POST|PATCH|PUT)$/iu.test(String(values.method)))
