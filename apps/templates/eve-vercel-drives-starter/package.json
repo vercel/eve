@@ -24,11 +24,11 @@
     "@vercel/connect": "2.9.3",
     "@vercel/sandbox": "3.5.1",
     "ai": "^7.0.173",
-    "eve": "^1.0.0",
+    "eve": "1.11.0",
     "zod": "4.5.4"
   },
   "devDependencies": {
-    "@types/node": "24.x",
+    "@types/node": "26.x",
     "eslint-plugin-jsdoc": "^65.2.4",
     "eslint-plugin-tsdoc": "^0.5.4",
     "just-bash": "^3.6.0",
@@ -42,7 +42,7 @@
     "vitest": "^5.0.3"
   },
   "engines": {
-    "node": "24.x"
+    "node": "26.x"
   },
-  "packageManager": "pnpm@12.21.0"
+  "packageManager": "pnpm@12.29.0"
 }

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { acquireRecoveryLease } from "#internal/application/output-publication-lock.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 

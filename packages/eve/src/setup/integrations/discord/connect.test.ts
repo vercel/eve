@@ -1,32 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { ChannelSetupLog } from "#setup/cli/index.js";
-import { parseCreatedDiscordConnector, provisionDiscordConnector } from "./connect.js";
-
-function log(): ChannelSetupLog {
-  return {
-    message: vi.fn(),
-    info: vi.fn(),
-    success: vi.fn(),
-    warning: vi.fn(),
-    error: vi.fn(),
-    commandOutput: vi.fn(),
-  };
-}
+import { createFakePrompter } from "#testing/fake-prompter.js";
+import { provisionDiscordConnector } from "./connect.js";
 
 describe("Discord Connect provisioning", () => {
-  it("parses an app-scoped Discord connector", () => {
-    expect(
-      parseCreatedDiscordConnector(
-        JSON.stringify({
-          id: "scl_discord",
-          uid: "discord/agent",
-          supportedSubjectTypes: ["app"],
-        }),
-      ),
-    ).toEqual({ id: "scl_discord", uid: "discord/agent" });
-  });
-
   it("creates the connector with stdin credentials and replaces its trigger", async () => {
     const runVercelCaptureStdout = vi.fn(async () => ({
       ok: true as const,
@@ -42,7 +19,7 @@ describe("Discord Connect provisioning", () => {
     await expect(
       provisionDiscordConnector({
         botToken: "bot-token",
-        log: log(),
+        log: createFakePrompter().prompter.log,
         project: { orgId: "team_123", projectId: "prj_123" },
         projectRoot: "/project",
         slug: "agent",
@@ -55,12 +32,12 @@ describe("Discord Connect provisioning", () => {
         "connect",
         "create",
         "discord",
+        "--name",
+        "agent",
         "--connector-type",
         "discord",
         "--data",
         "@-",
-        "--name",
-        "agent",
         "--triggers",
         "-F",
         "json",

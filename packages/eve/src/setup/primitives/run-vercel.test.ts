@@ -42,15 +42,16 @@ function expectSpawnedVercel(args: string[], spawnOptions: Record<string, unknow
   expect(call).toBeDefined();
   const [command, commandArgs, options] = call!;
   expect(options).toEqual(expect.objectContaining(spawnOptions));
+  expect(options).not.toHaveProperty("shell");
   if (process.platform === "win32") {
-    expect(options).toEqual(expect.objectContaining({ shell: true }));
-    expect(command).toMatch(/(?:^vercel$|vercel\.(?:cmd|exe)$)/i);
-    expect(commandArgs).toEqual(args);
+    expect(command).toMatch(/cmd\.exe$/i);
+    expect(commandArgs.slice(0, 3)).toEqual(["/d", "/s", "/c"]);
+    expect(options).toEqual(expect.objectContaining({ windowsVerbatimArguments: true }));
     return;
   }
   expect(command).toBe("vercel");
   expect(commandArgs).toEqual(args);
-  expect(options).toEqual(expect.objectContaining({ shell: undefined }));
+  expect(options).toEqual(expect.objectContaining({ windowsVerbatimArguments: undefined }));
 }
 
 beforeEach(() => {
@@ -58,10 +59,38 @@ beforeEach(() => {
 });
 
 describe("resolveVercelInvocation", () => {
-  test("uses shell fallback for PATH Vercel CLI shims on Windows", () => {
+  test("wraps Windows PATH Vercel CLI shims via cmd.exe without shell: true", () => {
     const invocation = resolveVercelInvocation("/tmp/eve-agent", ["whoami"], "win32");
 
-    expect(invocation).toEqual({ command: "vercel", commandArgs: ["whoami"], shell: true });
+    expect(invocation.command).toMatch(/cmd\.exe$/i);
+    expect(invocation.executable).toBe("vercel");
+    expect(invocation.windowsVerbatimArguments).toBe(true);
+    expect(invocation.commandArgs).toEqual(["/d", "/s", "/c", '"vercel ^^^"whoami^^^""']);
+    expect(invocation).not.toHaveProperty("shell");
+  });
+
+  test("escapes Windows cmd metacharacters in user-supplied arguments", () => {
+    const invocation = resolveVercelInvocation(
+      "/tmp/eve-agent",
+      ["link", "--project", "foo&calc|bar", "--name", 'a "b" %TEMP%'],
+      "win32",
+    );
+
+    expect(invocation.windowsVerbatimArguments).toBe(true);
+    const cmdLine = invocation.commandArgs[3]!;
+    expect(cmdLine).not.toMatch(/(?<!\^)[&|%]/);
+    expect(cmdLine).toContain("^^^&");
+    expect(cmdLine).toContain("^^^|");
+    expect(cmdLine).toContain("^^^%");
+  });
+
+  test("rejects newline and NUL characters in Windows arguments", () => {
+    expect(() =>
+      resolveVercelInvocation("/tmp/eve-agent", ["link", "--project", "bad\ncalc"], "win32"),
+    ).toThrow("cannot contain newline or NUL characters");
+    expect(() =>
+      resolveVercelInvocation("/tmp/eve-agent", ["link", "--project", "bad\0calc"], "win32"),
+    ).toThrow("cannot contain newline or NUL characters");
   });
 
   test.skipIf(process.platform !== "win32")(
@@ -69,16 +98,20 @@ describe("resolveVercelInvocation", () => {
     () => {
       const invocation = resolveVercelInvocation(process.cwd(), ["whoami"], "win32");
 
-      expect(invocation.command.toLowerCase()).toMatch(/vercel\.cmd$/);
-      expect(invocation.commandArgs).toEqual(["whoami"]);
-      expect(invocation.shell).toBe(true);
+      expect(invocation.executable.toLowerCase()).toMatch(/vercel\.cmd$/);
+      expect(invocation.command).toMatch(/cmd\.exe$/i);
+      expect(invocation.windowsVerbatimArguments).toBe(true);
     },
   );
 
   test("keeps Unix invocation shell-free", () => {
     const invocation = resolveVercelInvocation("/tmp/eve-agent", ["whoami"], "linux");
 
-    expect(invocation).toEqual({ command: "vercel", commandArgs: ["whoami"] });
+    expect(invocation).toEqual({
+      command: "vercel",
+      commandArgs: ["whoami"],
+      executable: "vercel",
+    });
   });
 });
 

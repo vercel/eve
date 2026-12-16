@@ -30,17 +30,17 @@ export type NormalizedSubagentConfig =
       readonly url?: string;
     };
 
+import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
+
+export { isRemoteAgentDefinition };
+
 export function normalizeSubagentConfig(value: unknown, message: string): NormalizedSubagentConfig {
   if (isDynamicSentinel(value)) {
     assertDynamicSentinelKeys(value, message);
     return { kind: "dynamic" };
   }
 
-  if (
-    value !== null &&
-    typeof value === "object" &&
-    (value as { readonly kind?: unknown }).kind === "remote"
-  ) {
+  if (isRemoteAgentDefinition(value)) {
     const record = expectObjectRecord(value, message);
     expectOnlyKnownKeys(
       record,

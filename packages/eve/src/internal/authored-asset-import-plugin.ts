@@ -51,6 +51,7 @@ export function createAuthoredAssetImportPlugin(input: {
         if (
           !isPotentialAuthoredAssetImport(source) ||
           importer === undefined ||
+          importer.startsWith("\0") ||
           !handles(importer)
         ) {
           return undefined;

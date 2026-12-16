@@ -11,7 +11,7 @@ export {
   type StreamEventHook,
   type StreamEventHooks,
   defineHook,
-} from "#public/definitions/hook.js";
+} from "#definitions/authoring/hook.js";
 export type {
   DynamicKey,
   DynamicTurn,

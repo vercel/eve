@@ -1,0 +1,8 @@
+{
+  "extends": "../tsconfig.extension.json",
+  "compilerOptions": {
+    "types": ["node", "eve/workflow-modules"],
+    "stripInternal": true
+  },
+  "include": ["extension/**/*.ts", "test/**/*.ts"]
+}

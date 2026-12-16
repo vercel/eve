@@ -3,7 +3,7 @@ export {
   defineInstructions,
   type DynamicInstructionsResult,
   type InstructionsDefinition,
-} from "#public/definitions/instructions.js";
+} from "#definitions/authoring/instructions.js";
 
 export type {
   DynamicContext,

@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import { buildWithRolldown } from "#internal/bundler/rolldown.js";
 import { resolvePackageRoot, resolvePackageSourceFilePath } from "#internal/application/package.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 
@@ -78,20 +78,17 @@ const STEP_ENTRY_PROBE = [
 const FRAMEWORK_NAMESPACES_PROBE = [
   "const bundleUrl = process.argv[2];",
   "const loaded = await import(bundleUrl);",
-  "const registry = loaded.default.frameworkAgentSourceRegistry;",
-  "const modules = registry.registrations.flatMap(",
-  "  (registration) => registration.source.modules,",
-  ");",
+  'const candidates = loaded.default.createFrameworkModuleCandidates({ isRoot: true, nodeId: "__root__" });',
   "const failures = [];",
-  "for (const module of modules) {",
+  "for (const candidate of candidates) {",
   "  try {",
-  "    const namespace = await module.loadNamespace();",
+  "    const namespace = await loaded.default.loadFrameworkProgrammaticModule(candidate.backing);",
   '    if (namespace?.default === undefined) failures.push("missing default export");',
   "  } catch (error) {",
   "    failures.push(error instanceof Error ? error.message : String(error));",
   "  }",
   "}",
-  "process.stdout.write(JSON.stringify({ count: modules.length, failures }));",
+  "process.stdout.write(JSON.stringify({ count: candidates.length, failures }));",
   "",
 ].join("\n");
 
@@ -102,11 +99,11 @@ describe("eve dist single-chunk module evaluation", () => {
     await mkdir(outDir, { recursive: true });
 
     const stepSources = [
-      "src/internal/workflow/builtins.ts",
-      "src/subagents/adapter.ts",
+      "src/hosts/workflow/runtime/builtins.ts",
+      "src/hosts/workflow/subagents/adapter.ts",
       "src/execution/session/turn.ts",
-      "src/execution/session/entry.ts",
-      "src/execution/workflow-host/turn-step.ts",
+      "src/hosts/workflow/session/entry.ts",
+      "src/hosts/workflow/host/turn-step.ts",
     ].map((relative) => resolvePackageSourceFilePath(relative));
 
     const entryFile = join(scratch, "entry.mjs");

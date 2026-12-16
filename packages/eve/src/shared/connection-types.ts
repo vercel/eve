@@ -1,9 +1,11 @@
 import type { ConnectionEventsBackend } from "#shared/connection-events.js";
 
-import type { ConnectionAuthorizationChallenge } from "#connections/errors.js";
+import type { ConnectionAuthorizationChallenge } from "#shared/connection-errors.js";
 import type { SessionContext } from "#context/session-context.js";
 import type { ApprovedCall } from "#tools/definition.js";
+import type { ChannelEventDefinition } from "#shared/channel-subscriptions.js";
 import type { JsonValue } from "#shared/json.js";
+import type { ToolModelOutput, ToolModelOutputContext } from "#tools/model-output.js";
 
 /**
  * Credential returned by a connection's `getToken` or
@@ -424,6 +426,7 @@ export interface ConnectionToolExecuteOptions {
 
 export interface ConnectionClient {
   readonly eventActions?: ConnectionEventActionHandler;
+  readonly toolMetadataFromCache?: boolean;
   close(): Promise<void>;
   connect(): Promise<unknown>;
   executeTool(
@@ -431,12 +434,59 @@ export interface ConnectionClient {
     args: unknown,
     options: ConnectionToolExecuteOptions,
   ): Promise<unknown>;
-  getToolMetadata(): Promise<readonly ConnectionToolMetadata[]>;
+  getToolMetadata(options?: {
+    readonly refresh?: boolean;
+  }): Promise<readonly ConnectionToolMetadata[]>;
+  invalidateToolMetadata?(): Promise<void>;
 }
 
 export interface ConnectionEventActionHandler {
-  ownsName(name: string): boolean;
-  metadata(): Promise<readonly ConnectionToolMetadata[]>;
-  recoveryMetadata(): readonly ConnectionToolMetadata[];
+  getEvents(): Promise<readonly ChannelEventDefinition[]>;
   execute(name: string, args: unknown, options: ConnectionToolExecuteOptions): Promise<unknown>;
+}
+
+/**
+ * The OpenAPI document backing the connection: either an HTTPS URL the
+ * runtime fetches on first use, or an already-parsed OpenAPI 3.x /
+ * Swagger 2.0 object.
+ */
+export type OpenAPISpecSource = string | Record<string, unknown>;
+
+/** Context available while resolving an application-provided connection tool argument. */
+export type ProvidedArgumentContext = ConnectionCallbackContext & {
+  /** Replay-stable id of the current connection tool call. */
+  readonly callId: string;
+  /** Bare tool or operation name published by the remote connection. */
+  readonly toolName: string;
+};
+
+/** A static or per-call value for one application-provided connection tool argument. */
+export type ProvidedArgumentValue =
+  | JsonValue
+  | Promise<JsonValue>
+  | ((ctx: ProvidedArgumentContext) => JsonValue | Promise<JsonValue>);
+
+/**
+ * Connection tool argument values supplied by the application instead of the model.
+ *
+ * Configured keys are removed from remote input schemas before the schemas are
+ * exposed to the model, then resolved and added to every outgoing tool call.
+ */
+export type ProvidedArgumentsDefinition = Readonly<Record<string, ProvidedArgumentValue>>;
+
+/** Per-call behavior shared by tools exposed through a connection. */
+export interface ConnectionToolCallDefinition {
+  /** Application-owned arguments hidden from the model and added at execution time. */
+  readonly providedArguments?: ProvidedArgumentsDefinition;
+  /**
+   * Controls what the model sees as the result of a connection tool call.
+   * Receives the tool's result and returns the model-facing output. Hooks and
+   * channels still get the full result on `call.settled`. Use
+   * `offloadContent` from `eve/tools` to keep a large result in a sandbox file.
+   * Defaults to `ctx.defaultModelOutput`.
+   */
+  readonly toModelOutput?: (
+    output: unknown,
+    ctx: ToolModelOutputContext,
+  ) => ToolModelOutput | Promise<ToolModelOutput>;
 }

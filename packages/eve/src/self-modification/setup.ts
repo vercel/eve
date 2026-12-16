@@ -5,18 +5,33 @@ import { join, relative } from "node:path";
 import { promisify } from "node:util";
 
 import { discoverAgent } from "#discover/discover-agent.js";
-import { stripLogicalPathExtension } from "#discover/filesystem.js";
+import {
+  stripLogicalPathExtension,
+  SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS,
+} from "#discover/filesystem.js";
 import { sourcesOf } from "#discover/manifest.js";
 import {
   captureVercel,
   runVercelCaptureStdout,
   type VercelCaptureResult,
 } from "#setup/primitives/run-vercel.js";
-import type { VercelProjectReference } from "#setup/project-resolution.js";
+import type { VercelProjectLink } from "#internal/vercel/project-link.js";
 
 import { renderLocalSelfModificationExtension } from "./scaffold.js";
 
-export const SELF_MODIFICATION_CONFIG_PATH = "agent/extensions/self-modification/extension.ts";
+export const SELF_MODIFICATION_CONFIG_PATH = "agent/extensions/self/extension.ts";
+export const LEGACY_SELF_MODIFICATION_CONFIG_PATHS: readonly string[] =
+  SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS.flatMap((ext) => [
+    `agent/extensions/self-modification/extension${ext}`,
+    `agent/extensions/self-modification${ext}`,
+  ]);
+const LOCAL_SELF_MODIFICATION_CONFIG_PATHS: readonly string[] = [
+  ...SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS.flatMap((ext) => [
+    `agent/extensions/self/extension${ext}`,
+    `agent/extensions/self${ext}`,
+  ]),
+  ...LEGACY_SELF_MODIFICATION_CONFIG_PATHS,
+];
 export const DEPLOYED_SELF_MODIFICATION_CONFIG_PATH =
   "agent/extensions/self-modification-remote/extension.ts";
 
@@ -39,10 +54,10 @@ export interface DetectedGitRepository {
   readonly remoteKind: "github" | "missing" | "other";
 }
 export interface SelfModificationSetupOperations {
-  attachConnector(connector: string, project: VercelProjectReference): Promise<void>;
+  attachConnector(connector: string, project: VercelProjectLink): Promise<void>;
   detectChannelNames(): Promise<readonly string[]>;
   detectGitRepository(): Promise<DetectedGitRepository>;
-  findOrCreateConnector(name: string, project: VercelProjectReference): Promise<string>;
+  findOrCreateConnector(name: string, project: VercelProjectLink): Promise<string>;
   readConfig(): Promise<string | undefined>;
   readLocalConfig(): Promise<string | undefined>;
   writeConfig(source: string): Promise<void>;
@@ -191,7 +206,16 @@ export function defaultSelfModificationSetupOperations(
       };
     },
     readConfig: () => readOptionalFile(configPath),
-    readLocalConfig: () => readOptionalFile(join(appRoot, SELF_MODIFICATION_CONFIG_PATH)),
+    async readLocalConfig() {
+      let fallback: string | undefined;
+      for (const candidate of LOCAL_SELF_MODIFICATION_CONFIG_PATHS) {
+        const content = await readOptionalFile(join(appRoot, candidate));
+        if (content === undefined) continue;
+        if (classifySelfModificationConfig(content) === "authored") return content;
+        fallback ??= content;
+      }
+      return fallback;
+    },
     async writeConfig(source) {
       await mkdir(join(configPath, ".."), { recursive: true });
       await writeFile(configPath, source, "utf8");
@@ -280,7 +304,7 @@ function parseConnectorListPage(
 
 async function listGitHubConnectors(
   appRoot: string,
-  project: VercelProjectReference,
+  project: VercelProjectLink,
   capture: typeof captureVercel,
 ): Promise<{ type: string; uid: string }[]> {
   const connectors: { type: string; uid: string }[] = [];

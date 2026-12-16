@@ -55,6 +55,7 @@ describe("createModulePathMatcher", () => {
 
       expect(id, target).not.toBeNull();
       expect(idFilter.test(id!), `${target} resolved to ${id}`).toBe(true);
+      expect(idFilter.test(id!.replaceAll("/", "\\")), `${target} native separators`).toBe(true);
       expect(idFilter.test(`${id!.toUpperCase()}?v=1`), target).toBe(true);
     }
   });

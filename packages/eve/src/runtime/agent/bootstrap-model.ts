@@ -1,5 +1,5 @@
 import type { LanguageModel } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 
 import {
   BOOTSTRAP_RUNTIME_MODEL_ID,
@@ -31,7 +31,7 @@ export function resolveBootstrapRuntimeModel(
     return existingModel;
   }
 
-  const model = new MockLanguageModelV3({
+  const model = new MockLanguageModelV4({
     doGenerate: async (options) => createBootstrapModelResult(options.prompt, reference.id),
     doStream: async (options) =>
       createBootstrapStreamResult(createBootstrapModelResult(options.prompt, reference.id)),

@@ -8,6 +8,15 @@ import {
   type SlackConnectorSlug,
 } from "#setup/scaffold/index.js";
 import { readSlackChannelFile } from "#setup/scaffold/update/update-slack-channel.js";
+import { WizardCancelledError } from "#setup/step.js";
+
+import { installScaffoldDependencies, reportOverwrittenFiles } from "../shared/scaffold.js";
+import {
+  defineSetupIntegration,
+  type SetupApplyContext,
+  type SetupPrepareContext,
+} from "../types.js";
+import { slackMessageDeepLink } from "./slack-connect.js";
 import {
   connectorInUseMessage,
   inspectSlackbotConnectors,
@@ -17,16 +26,7 @@ import {
   type SlackbotConnectorInspection,
   type SlackConnectorCandidate,
   type SlackConnectorSelection,
-} from "#setup/slackbot.js";
-import { slackMessageDeepLink } from "#setup/slack-connect.js";
-import { WizardCancelledError } from "#setup/step.js";
-
-import { installScaffoldDependencies, reportOverwrittenFiles } from "../shared/scaffold.js";
-import {
-  defineSetupIntegration,
-  type SetupApplyContext,
-  type SetupPrepareContext,
-} from "../types.js";
+} from "./slackbot.js";
 
 const SLACK_REQUIRES_VERCEL = "Slack setup with Vercel Connect requires a linked Vercel project.";
 const SLACK_CHANNEL_PATH = "agent/channels/slack.ts";

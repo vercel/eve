@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { start } from "#internal/workflow/runtime.js";
+import { start } from "#hosts/workflow/runtime/runtime.js";
 
-import { createTestRuntime } from "#internal/testing/app-harness.js";
+import { createTestRuntime } from "#testing/app-harness.js";
 import {
   durableSessionRetryFixtureWorkflow,
   durableSessionStoreFixtureWorkflow,
-} from "#internal/testing/durable-session-workflow.js";
+} from "#testing/workflow-fixtures/durable-session-workflow.js";
 
 describe("durableSessionStore integration", () => {
   it("each step's readDurableSession returns the immediately-preceding write", async () => {

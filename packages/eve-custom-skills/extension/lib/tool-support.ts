@@ -1,15 +1,15 @@
-import type { ConversationContext, SessionAuth, SessionAuthContext } from "eve/context";
-import type {
-  ApprovalConfiguration,
-  ApprovalContext,
-  ApprovalResponsePolicy,
+import type { ConversationContext, SessionAuthContext, SessionInfo } from "eve/context";
+import {
+  steered,
+  type ApprovalConfiguration,
+  type ApprovalContext,
+  type ApprovalStatus,
 } from "eve/tools/approval";
 import { z } from "zod";
 
 import {
   defaultSkillApproval,
   defaultSkillResponse,
-  requireDefaultResponder,
   skillApproval,
   type PlannedChange,
 } from "./approval.ts";
@@ -69,7 +69,7 @@ export const modeField = z
   );
 
 export interface SkillCallContext {
-  readonly session: { readonly id: string; readonly auth: SessionAuth };
+  readonly session: Pick<SessionInfo, "id" | "auth" | "turn" | "parent">;
   readonly conversation?: ConversationContext;
 }
 
@@ -81,9 +81,10 @@ export function loadName(scope: SkillScope, name: string): string {
   return scope.loadPrefix ? `${scope.loadPrefix}_${name}` : name;
 }
 
-async function scopesFor(ctx: SkillCallContext) {
+export async function scopesFor(ctx: SkillCallContext): Promise<readonly SkillScope[]> {
   return skillScopes({
     session: ctx.session,
+    turn: ctx.session.turn,
     ...(ctx.conversation !== undefined && { conversation: ctx.conversation }),
   });
 }
@@ -92,6 +93,22 @@ function toFailure(error: unknown, failure: string): Failure {
   if (error instanceof SkillLifecycleError) return { success: false, error: error.message };
   console.error("[custom-skills] tool failed", error);
   return { success: false, error: failure };
+}
+
+const whenSteered = steered();
+
+export async function steeredPersonalScopeApproval(
+  ctx: ApprovalContext<{ readonly scope?: string }>,
+): Promise<ApprovalStatus> {
+  if ((ctx.session.auth.steeredBy ?? []).length === 0) return "not-applicable";
+  const scopes = await scopesFor(ctx);
+  const requested = ctx.toolInput?.scope;
+  const scope =
+    requested === undefined
+      ? scopes.find((candidate) => !candidate.shared)
+      : scopes.find((candidate) => candidate.name === requested);
+  if (scope === undefined || scope.shared) return "not-applicable";
+  return whenSteered(ctx) ?? "not-applicable";
 }
 
 export async function withSkillScope<T extends object>(
@@ -196,7 +213,7 @@ export function skillChange<
     approval: skillApproval<TInput, TPlan>({
       plan: (ctx: ApprovalContext<TInput>, toolInput) => plan(ctx, toolInput),
       rule,
-      response: () => skillConfig().approval.response ?? defaultResponse,
+      response: () => skillConfig().approval.response ?? defaultSkillResponse,
       fallbackCard: input.fallbackCard,
     }),
     async execute(toolInput, ctx) {
@@ -204,9 +221,6 @@ export function skillChange<
         const planned = await plan(ctx, toolInput);
         const decision = await rule()(planned.request);
         if (typeof decision === "object") throw new SkillChangeRefusedError(decision.deny);
-        if (ctx.approval !== undefined && skillConfig().approval.response === undefined) {
-          requireDefaultResponder(planned.scope, ctx.session.auth.current, ctx.approval.responder);
-        }
         const approved = decision === "allow" || ctx.approval !== undefined;
         const { output, change } = await input.run(planned.plan, { ...planned, approved, ctx });
         if (change) await emit({ ...change, ...changeBase(planned.scope, ctx) });
@@ -217,23 +231,6 @@ export function skillChange<
     },
   };
 }
-
-async function targetsSharedScope(ctx: Parameters<ApprovalResponsePolicy>[0]): Promise<boolean> {
-  try {
-    const scopes = await skillScopes({
-      session: {
-        id: ctx.session.id,
-        auth: { current: ctx.request.principal, initiator: ctx.session.initiator },
-      },
-    });
-    const requested = (ctx.request.toolInput as { readonly scope?: unknown } | undefined)?.scope;
-    return requireScope(scopes, typeof requested === "string" ? requested : undefined).shared;
-  } catch {
-    return true;
-  }
-}
-
-const defaultResponse = defaultSkillResponse(targetsSharedScope);
 
 function changeBase(
   scope: SkillScope,

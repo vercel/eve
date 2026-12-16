@@ -2,7 +2,7 @@ import type { SessionPublication } from "#harness/types.js";
 import { eventsOf } from "#harness/publication.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { createStreamChecker, type StreamChecker } from "#protocol/session-events/checker.js";
-import { encodeLineBytes, type StoredLine } from "#protocol/session-events/envelope.js";
+import { fitLineBytes, type StoredLine } from "#protocol/session-events/envelope.js";
 import { linesOf } from "#protocol/session-lines.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { checksSessionEvents } from "#shared/dev-checks.js";
@@ -32,11 +32,16 @@ export async function createLineCommitter(): Promise<LineCommitter> {
   return {
     commit(view, publication, position, at = new Date().toISOString()) {
       if (validate !== undefined) checker ??= createStreamChecker({ seed: view, validate });
-      const lines = linesOf(cascade(view, eventsOf(publication)), at).map((line, index) => ({
-        bytes: encodeLineBytes(line),
-        line,
-        position: position + index,
-      }));
+      const lines: CommittedLine[] = [];
+      for (const raw of linesOf(cascade(view, eventsOf(publication)), at)) {
+        const fitted = fitLineBytes(raw);
+        if (fitted === undefined) continue;
+        lines.push({
+          bytes: fitted.bytes,
+          line: fitted.line,
+          position: position + lines.length,
+        });
+      }
       for (const { line, position: at } of lines) {
         const violations = checker?.check(line, at) ?? [];
         if (violations.length === 0) continue;

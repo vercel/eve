@@ -27,6 +27,7 @@ export interface ApprovalEvaluation {
     readonly pending: boolean;
   };
   readonly ask: (remember: RememberRequest) => ApprovalStatus;
+  readonly markSteeredAsk: () => void;
 }
 
 const evaluationKey = Symbol.for("eve.approval-evaluation");
@@ -44,11 +45,15 @@ export async function evaluateApproval(
   const { memory = NO_MEMORY, recheck = false } = input;
   const asked = new WeakMap<object, RememberRequest>();
   const scoped = (key: string) => JSON.stringify([context.toolName, key]);
+  const steered = { asked: false };
   const evaluation: ApprovalEvaluation = Object.freeze({
     ask: (remember: RememberRequest) => {
       const status = Object.freeze({ type: "user-approval" as const });
       asked.set(status, { ...remember, key: scoped(remember.key) });
       return status;
+    },
+    markSteeredAsk: () => {
+      steered.asked = true;
     },
     read: (key: string) => ({
       entry: memory.remembered[scoped(key)],
@@ -60,26 +65,43 @@ export async function evaluateApproval(
   const status = await policy(evaluated);
   const decision = approvalDecision(status);
   if (decision.awaitsPerson !== true) return decision;
-  if (recheck) return { denied: false };
   const remember = typeof status === "object" && status !== null ? asked.get(status) : undefined;
-  return remember === undefined ? decision : { ...decision, remember };
+  return {
+    ...decision,
+    ...(steered.asked && { callerOnly: true as const }),
+    ...(remember !== undefined && { remember }),
+  };
 }
 
-export function rememberDecision(
+export interface ApprovalDecisionRecord {
+  readonly at: number;
+  readonly outcome: RememberedApproval["outcome"];
+  readonly request: { readonly interactionId: string; readonly remember?: RememberRequest };
+}
+
+export function rememberDecisions(
   remembered: Readonly<Record<string, RememberedApproval>>,
-  request: { readonly interactionId: string; readonly remember?: RememberRequest },
-  outcome: RememberedApproval["outcome"],
+  decisions: readonly ApprovalDecisionRecord[],
 ): Readonly<Record<string, RememberedApproval>> {
-  const { remember } = request;
-  if (remember === undefined) return remembered;
-  return {
-    ...remembered,
-    [remember.key]: {
-      interactionId: request.interactionId,
-      outcome,
-      ...(remember.state !== undefined && { state: remember.state }),
-    },
-  };
+  if (decisions.length === 0) return remembered;
+  const declinedLast = (decision: ApprovalDecisionRecord) =>
+    decision.outcome === "declined" ? 1 : 0;
+  let next = remembered;
+  for (const { outcome, request } of [...decisions].sort(
+    (a, b) => a.at - b.at || declinedLast(a) - declinedLast(b),
+  )) {
+    const { remember } = request;
+    if (remember === undefined) continue;
+    next = {
+      ...next,
+      [remember.key]: {
+        interactionId: request.interactionId,
+        outcome,
+        ...(remember.state !== undefined && { state: remember.state }),
+      },
+    };
+  }
+  return next;
 }
 
 export function inheritApprovalContext<T extends ApprovalContext>(
@@ -97,6 +119,7 @@ export function scopeApprovalEvaluation<T extends ApprovalContext>(context: T, s
   const scoped = (key: string) => JSON.stringify([scope, key]);
   const narrowed: ApprovalEvaluation = Object.freeze({
     ask: (remember: RememberRequest) => evaluation.ask({ ...remember, key: scoped(remember.key) }),
+    markSteeredAsk: evaluation.markSteeredAsk,
     read: (key: string) => evaluation.read(scoped(key)),
     recheck: evaluation.recheck,
   });

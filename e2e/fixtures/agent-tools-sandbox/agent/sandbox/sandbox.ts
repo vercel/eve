@@ -41,9 +41,9 @@ export const SANDBOX_CLI_TOKEN = "eve-greet-cli-ok-R7M";
 export const SANDBOX_SESSION_MARKER_PATH = "/workspace/session-marker.txt";
 export const SANDBOX_SESSION_MARKER_TOKEN = "sandbox-onsession-ok-X5T";
 
-const FANOUT_SERVER_PORT = 43_100;
 const FANOUT_SERVER_PATH = "/workspace/eve-fanout-server.py";
 const FANOUT_SERVER_LOG_PATH = "/workspace/eve-fanout-server.log";
+const FANOUT_SERVER_PORT_PATH = "/workspace/eve-fanout-server.port";
 const FANOUT_BARRIER_SIZE = 10;
 const FANOUT_BARRIER_TIMEOUT_SECONDS = 15;
 
@@ -57,6 +57,7 @@ const CLI_SCRIPT = [
 
 const FANOUT_SERVER_SCRIPT = [
   "import json",
+  "import os",
   "from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer",
   "from threading import Condition",
   "from time import monotonic",
@@ -64,6 +65,7 @@ const FANOUT_SERVER_SCRIPT = [
   "",
   `BARRIER_SIZE = ${FANOUT_BARRIER_SIZE}`,
   `BARRIER_TIMEOUT_SECONDS = ${FANOUT_BARRIER_TIMEOUT_SECONDS}`,
+  `PORT_PATH = ${JSON.stringify(FANOUT_SERVER_PORT_PATH)}`,
   "barrier = Condition()",
   "arrived = 0",
   "released_count = None",
@@ -125,7 +127,13 @@ const FANOUT_SERVER_SCRIPT = [
   "        self.end_headers()",
   "        self.wfile.write(encoded)",
   "",
-  `ThreadingHTTPServer(('127.0.0.1', ${FANOUT_SERVER_PORT}), Handler).serve_forever()`,
+  "server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)",
+  "port = server.server_address[1]",
+  "tmp_path = f'{PORT_PATH}.tmp.{os.getpid()}'",
+  "with open(tmp_path, 'w', encoding='utf-8') as handle:",
+  "    handle.write(f'{port}\\n')",
+  "os.replace(tmp_path, PORT_PATH)",
+  "server.serve_forever()",
   "",
 ].join("\n");
 
@@ -157,11 +165,14 @@ export default defineSandbox(async () => {
   await sandbox.writeTextFile({ path: FANOUT_SERVER_PATH, content: FANOUT_SERVER_SCRIPT });
   const startServer = await sandbox.run({
     command: [
-      `if ! curl -fsS http://127.0.0.1:${FANOUT_SERVER_PORT}/health >/dev/null; then`,
+      `port="$(cat ${FANOUT_SERVER_PORT_PATH} 2>/dev/null || true)"`,
+      'if [ -z "$port" ] || ! curl -fsS "http://127.0.0.1:${port}/health" >/dev/null; then',
+      `  rm -f ${FANOUT_SERVER_PORT_PATH}`,
       `  nohup python3 ${FANOUT_SERVER_PATH} >${FANOUT_SERVER_LOG_PATH} 2>&1 &`,
       "fi",
       "for attempt in $(seq 1 50); do",
-      `  if curl -fsS http://127.0.0.1:${FANOUT_SERVER_PORT}/health >/dev/null; then exit 0; fi`,
+      `  port="$(cat ${FANOUT_SERVER_PORT_PATH} 2>/dev/null || true)"`,
+      '  if [ -n "$port" ] && curl -fsS "http://127.0.0.1:${port}/health" >/dev/null; then exit 0; fi',
       "  sleep 0.1",
       "done",
       `cat ${FANOUT_SERVER_LOG_PATH} >&2`,

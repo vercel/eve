@@ -5,19 +5,7 @@ type VercelOidcProjectResolver = () =>
   | undefined
   | Promise<CurrentVercelProject | undefined>;
 
-const VERCEL_OIDC_PROJECT_RESOLVERS = Symbol.for("eve.vercel-oidc-project-resolvers");
-
-type VercelOidcProjectResolverGlobal = typeof globalThis & {
-  [VERCEL_OIDC_PROJECT_RESOLVERS]?: WeakMap<Request, VercelOidcProjectResolver>;
-};
-
-const globalResolverRegistry = globalThis as VercelOidcProjectResolverGlobal;
-
-if (globalResolverRegistry[VERCEL_OIDC_PROJECT_RESOLVERS] === undefined) {
-  globalResolverRegistry[VERCEL_OIDC_PROJECT_RESOLVERS] = new WeakMap();
-}
-
-const projectResolvers = globalResolverRegistry[VERCEL_OIDC_PROJECT_RESOLVERS];
+const projectResolvers = new WeakMap<Request, VercelOidcProjectResolver>();
 
 export async function withVercelOidcProjectResolver<T>(
   input: {

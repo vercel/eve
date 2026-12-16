@@ -6,7 +6,7 @@ import {
   type AgentObservation,
   type ConversationState,
 } from "#client/conversation-state.js";
-import { stampTestEvent } from "#internal/testing/events.js";
+import { stampTestEvent } from "#testing/events.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
 function fold(events: readonly SessionEvent[]): ConversationState {

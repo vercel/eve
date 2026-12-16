@@ -1,4 +1,4 @@
-import type { LogLevel } from "#internal/logging.js";
+import type { LogLevel } from "#context/logging.js";
 
 export const LOG_DISPLAY_MODES = ["none", "error", "warn", "debug", "all"] as const;
 export type LogDisplayMode = (typeof LOG_DISPLAY_MODES)[number];

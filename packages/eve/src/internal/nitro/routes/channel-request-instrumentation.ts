@@ -1,4 +1,4 @@
-import { connectionEventDestination } from "#runtime/connections/events/path.js";
+import { connectionEventDestination } from "#runtime/subscriptions/path.js";
 import {
   context,
   propagation,
@@ -9,9 +9,9 @@ import {
   type Span,
   type SpanContext,
 } from "#compiled/@opentelemetry/api/index.js";
-import { getInstrumentationRuntime } from "#instrumentation/runtime.js";
+import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { withErrorContent } from "#compiled/@vercel/agent-runs/otel.js";
-import { markAgentTraceContext } from "#tracing/eve/agent-trace-context.js";
+import { markAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 
 export interface ChannelRequestTrace {
   readonly reference: SpanContext;

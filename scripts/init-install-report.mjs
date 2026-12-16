@@ -178,6 +178,9 @@ async function runInitCommand(input) {
       ...process.env,
       CODEX_CI: "1",
       EVE_INIT_PACKAGE_SPEC: input.evePackageSpec,
+      npm_config_audit: "false",
+      npm_config_fund: "false",
+      npm_config_prefer_offline: "true",
       npm_config_user_agent: `npm/? node/${process.versions.node} ${process.platform} ${process.arch}`,
     },
     maxBuffer: 32 * 1024 * 1024,
@@ -308,7 +311,9 @@ export async function collectInitInstallReport(options) {
   const packDirectory = await mkdtemp(join(tmpdir(), "eve-init-package-pack-"));
 
   try {
-    const packResult = await runPack(packageRoot, packDirectory);
+    const packResult = await runPack(packageRoot, packDirectory, {
+      skipPrepack: options.skipPrepack === true,
+    });
     const tarballFilename = typeof packResult.filename === "string" ? packResult.filename : null;
 
     if (!tarballFilename) {

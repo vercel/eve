@@ -1,0 +1,85 @@
+### Proactive sessions
+
+Start a Slack conversation from a [webhook on another channel](/docs/channels/custom#cross-channel-hand-off), a [schedule](/docs/schedules#handler-form-run), or a [tool](/docs/tools#start-channel-sessions-ctxto). To copy a conversation into a new thread or someone's DMs, see [Fork conversations into a new thread](/docs/patterns/fork-conversations-into-new-threads). Pass `{ channelId }` as the target to start a new thread whose first message is the agent's first post. Optional target fields:
+
+| Field                | Use                                                                                                                                                            |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `threadTs`           | Continue an existing thread.                                                                                                                                   |
+| `initialMessage`     | Post a thread root before the agent runs: `{ markdown }`, `{ text }`, `{ blocks, text? }`, or `{ card, fallbackText? }`. Not with `threadTs` or `codeChannel`. |
+| `installationTeamId` | Select the app installation workspace for a function-form bot token.                                                                                           |
+| `codeChannel`        | Open a [code channel](#open-a-code-channel-from-a-thread) from a message in `channelId` and start the session there. Needs `codeChannels: true`.               |
+| `audience`           | Set the destination's visibility. Defaults to `unknown`.                                                                                                       |
+
+A send with an `idempotencyKey` and no `threadTs` or `initialMessage` picks the new thread's session from the key. A retry with the same key then reaches the same session instead of starting a second thread. Two different sends that reuse a key land in the same thread, and the second is ignored. Use a key that identifies the message across every sender to this channel, not only across retries of one sender.
+
+`initialMessage` takes the same inputs as `thread.post`, including cards and optional files. eve posts the root message, then uploads files into its thread. A retried proactive send repeats the root post and its uploads, so don't use it as an exactly-once notification. For example, start a thread with a Markdown root:
+
+```ts title="agent/channels/slack.ts"
+import { slackChannel } from "eve/channels/slack";
+
+export default slackChannel({
+  async onEvent(ctx, event) {
+    if (event.type !== "team_join") return;
+    await ctx.send("Prepare a welcome message for the new teammate.", {
+      auth: null,
+      target: {
+        channelId: "C0123ABC",
+        initialMessage: { markdown: "A new teammate joined. Preparing their welcome." },
+      },
+    });
+  },
+});
+```
+
+The agent's replies appear under the root. Teammates continue the session by mentioning the app in the thread. To accept replies without a mention, [configure `onMessage` and its subscriptions](#continue-conversations-without-repeated-mentions).
+
+To post without an agent turn, use `ctx.thread.post(...)` in an inbound handler, `ctx.channel.thread.post(...)` in a renderer, or [`callSlackApi(...)`](#slack-api-calls-outside-a-handler) elsewhere.
+
+### Slack API calls outside a handler
+
+Inbound handlers call the Slack Web API with `ctx.slack.request(operation, body)`, and a [renderer](#customize-rendering)'s event handlers use `ctx.channel.slack.request(...)`. Elsewhere, such as in a schedule, call `callSlackApi`:
+
+```ts
+import { callSlackApi } from "eve/channels/slack";
+import { connectSlackCredentials } from "@vercel/connect/eve";
+
+const { botToken } = connectSlackCredentials("slack/my-agent");
+const response = await callSlackApi({
+  api: { apiBaseUrl: process.env.SLACK_API_BASE_URL },
+  botToken,
+  context: { teamId: "T0123456789" },
+  operation: "reactions.get",
+  body: { channel: "C0123456789", timestamp: "1712345678.000100", full: true },
+});
+if (!response.ok) throw new Error(String(response.error));
+```
+
+- `callSlackApi` passes `context` to a function-form token.
+- It form-encodes the body, because some methods, such as `conversations.replies`, reject JSON.
+- It takes the same [`api`](#point-the-channel-at-a-different-slack-api-host) option as the channel. An `undefined` base keeps Slack's own hosts.
+- `resolveSlackBotToken` returns the bearer token as a string.
+
+### Point the channel at a different Slack API host
+
+```ts
+slackChannel({
+  api: {
+    apiBaseUrl: "https://slack-simulator.example/api/slack",
+    fetch: (input, init) => {
+      const headers = new Headers(init?.headers);
+      headers.set("x-vercel-protection-bypass", process.env.SLACK_SIMULATOR_BYPASS_SECRET ?? "");
+      return fetch(input, { ...init, headers });
+    },
+    fileBaseUrl: "https://slack-simulator.example/files",
+  },
+  credentials: { botToken: process.env.SLACK_BOT_TOKEN },
+});
+```
+
+| Field         | Default                  | What it does                                                                                                           |
+| ------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `apiBaseUrl`  | `https://slack.com/api/` | The base that Web API method names resolve against.                                                                    |
+| `fileBaseUrl` | `apiBaseUrl`             | A host whose file downloads get the bot token, alongside `files.slack.com` and Enterprise Grid file URLs.              |
+| `fetch`       | Global `fetch`           | Carries requests to the configured bases' origins only. With no base set, it carries all Slack traffic, as for a test. |
+
+Other public `https:` file URLs download without the token. Both bases must be absolute `http:` or `https:` URLs without a query string or fragment, or `slackChannel()` throws. A missing trailing slash is added. A header that `api.fetch` adds, such as the simulator's bypass secret above, never reaches `files.slack.com` or other hosts Slack names.

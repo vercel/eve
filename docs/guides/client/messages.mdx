@@ -1,6 +1,10 @@
 ---
 title: "Messages"
 description: "Send text, full turn payloads, client context, attachments, and HITL responses with eve/client."
+related:
+  - /docs/guides/client/continuations
+  - /docs/guides/client/streaming
+  - /docs/tools
 ---
 
 A message is one turn of input to a session. Create a session with its first turn, then send follow-ups through the returned `ClientSession`, which targets that one session ID.
@@ -64,8 +68,11 @@ The typed errors `eve/client` throws (`ClientError` and its subclasses, `Session
 `HealthResponseError`, and `AgentInfoResponseError`) extend `EveError` and have a stable snake_case
 `code`: `SessionNotActiveError` uses `session_not_active` or `session_not_ready`; `ClientError` carries
 the response's code (such as `session_stranded` or `session_expired`), or `http_error` when the
-response had none. Narrow with the static `is()` of the class you expect instead of `instanceof`,
-so errors from a separately bundled copy of eve still match:
+response had none. `SessionStore` and [`useEveAgent`](../frontend/use-eve-agent#errors) report a
+turn or session that failed on the server as `TurnFailedError` (`turn_failed`, with `turnId`) or
+`SessionFailedError` (`session_failed`). Their `name` is the recorded code, and `info` holds the
+recorded `ErrorInfo`. Narrow with the static `is()` of the class you expect instead of
+`instanceof`, so errors from a separately bundled copy of eve still match:
 
 ```ts
 import { ClientError, SessionNotActiveError } from "eve/client";
@@ -104,7 +111,7 @@ await delivery.result();
 
 ## Send attachments
 
-`send()` accepts `MessageContent`, so a message can mix text and file parts. A file part's `data` is the file inline (bytes, base64, or a `data:` URL) or a URL. For a local file, send a base64 `data:` URL:
+`send()` accepts `MessageContent`, so a message can mix text and file parts, up to `MAX_MESSAGE_PARTS` (64) in total. Import the constant from `eve/client` to cap attachments in your UI; the server rejects a longer message with `400`. A file part's `data` is the file inline (bytes, base64, or a `data:` URL) or a URL. For a local file, send a base64 `data:` URL:
 
 ```ts
 import { readFile } from "node:fs/promises";
@@ -169,9 +176,3 @@ Pass `{ signal }` to `stream()` or `result()` to abort that read. An aborted or 
 consume the handle or cancel the work, so retry the same delivery instead of sending again. Use
 `session.cancel()` to cancel work. A signal passed to `send()` covers only submission, so pass it
 to the read too when a timeout must cover both.
-
-## What to read next
-
-- [Continuations](./continuations): how the session cursor advances
-- [Streaming](./streaming): handle events live instead of using `result()`
-- [Tools](../../tools): configure approvals and question prompts

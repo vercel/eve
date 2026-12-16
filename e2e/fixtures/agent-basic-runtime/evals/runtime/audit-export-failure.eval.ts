@@ -6,8 +6,8 @@ export default defineEval({
   description:
     "An audit hook that catches its failed export and queues the event leaves the turn and the conversation running.",
   async test(t) {
-    const session = await t.session();
     const auth = { authorization: "Bearer workspace-carol" };
+    const session = await t.session({ headers: auth });
 
     const first = await session.send(
       "Carol asks for a one-sentence status update. Reply without calling tools.",

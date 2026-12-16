@@ -6,7 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { resolvePackageRoot } from "../../src/internal/application/package.js";
 import { buildApplication } from "../../src/internal/nitro/host.js";
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 vi.mock("../../src/internal/nitro/host/vercel-build-prewarm.js", () => ({
   runVercelBuildPrewarm: async () => true,
@@ -236,7 +236,7 @@ describe("configured external dependencies", () => {
     );
     await symlink(EVE_PACKAGE_ROOT, join(appRoot, "node_modules", "eve"), "dir");
     outputDir = await buildApplication(appRoot, DEPLOYABLE_BUILD_OPTIONS);
-  }, 60_000);
+  });
 
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -282,7 +282,7 @@ describe("configured external dependencies", () => {
         ),
       ).resolves.toBe("fixture-external-only-dep");
     }
-  }, 60_000);
+  });
 });
 
 describe("workspace package externals", () => {
@@ -297,7 +297,7 @@ describe("workspace package externals", () => {
     await expect(build).rejects.toThrow(
       /Add "fixture-workspace-external" to the dependencies in \S*\/apps\/agent\/package\.json\./,
     );
-  }, 60_000);
+  });
 
   it("ships a workspace package's external once the app declares it", async () => {
     const appRoot = await writeWorkspaceExternalFixture({ appDeclaresExternal: true });
@@ -307,5 +307,5 @@ describe("workspace package externals", () => {
     await expect(importRelocatedExternal(outputDir, "fixture-workspace-external")).resolves.toBe(
       "workspace external",
     );
-  }, 60_000);
+  });
 });

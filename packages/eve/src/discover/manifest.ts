@@ -6,9 +6,9 @@ import type {
   SkillPackageSourceRef,
 } from "#shared/source-ref.js";
 import type { NamedSkillDefinition } from "#shared/skill-definition.js";
-import type { ScheduleDefinition } from "#public/definitions/schedule.js";
-import type { SkillDefinition } from "#public/definitions/skill.js";
-import type { InstructionsDefinition } from "#public/definitions/instructions.js";
+import type { ScheduleDefinition } from "#definitions/authoring/schedule.js";
+import type { SkillDefinition } from "#definitions/authoring/skill.js";
+import type { InstructionsDefinition } from "#definitions/authoring/instructions.js";
 import type { DiscoverDiagnostic, DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
 import { summarizeDiscoverDiagnostics } from "#discover/diagnostics.js";
 import { normalizeLogicalPath } from "#discover/filesystem.js";
@@ -16,6 +16,21 @@ import { normalizeLogicalPath } from "#discover/filesystem.js";
 export const AGENT_SOURCE_MANIFEST_KIND = "eve-agent-discovery-manifest";
 
 export const AGENT_SOURCE_MANIFEST_VERSION = 16;
+
+export function assertAgentSourceManifest(
+  manifest: Pick<AgentSourceManifest, "kind" | "version">,
+): void {
+  if (manifest.kind !== AGENT_SOURCE_MANIFEST_KIND) {
+    throw new Error(
+      `Unsupported agent source manifest kind "${String(manifest.kind)}"; expected "${AGENT_SOURCE_MANIFEST_KIND}".`,
+    );
+  }
+  if (manifest.version !== AGENT_SOURCE_MANIFEST_VERSION) {
+    throw new Error(
+      `Unsupported agent source manifest version ${String(manifest.version)}; expected ${String(AGENT_SOURCE_MANIFEST_VERSION)}.`,
+    );
+  }
+}
 
 export interface ConnectionSourceRef extends ModuleSourceRef {
   readonly connectionName: string;
@@ -104,6 +119,7 @@ export interface ResolvedExtensionMount {
     readonly importSpecifier: string;
     readonly entryPath: string;
     readonly config: JsonObject;
+    readonly inlineMount?: boolean;
   };
   readonly namespace: string;
   readonly specifier: string;

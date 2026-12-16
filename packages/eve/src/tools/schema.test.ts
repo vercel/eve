@@ -14,6 +14,7 @@ import {
   toOutputSchema,
 } from "#tools/schema.js";
 import { serializeModelInputSchema } from "#tools/schema.js";
+import { callableJsonSchema } from "#testing/callable-schema.js";
 
 const AI_SDK_SCHEMA = Symbol.for("vercel.ai.schema");
 
@@ -444,6 +445,16 @@ describe("toModelSchema", () => {
     ]);
   });
 
+  it("treats a callable Standard Schema as a live model validator, not a lazy AI SDK schema", async () => {
+    const lowered = toModelSchema(callableJsonSchema({ type: "string" }), "input");
+    const model = asSchema(lowered);
+
+    expect("~standard" in lowered).toBe(false);
+    expect(await model.jsonSchema).toEqual({ type: "string" });
+    await expect(model.validate?.("ok")).resolves.toEqual({ success: true, value: "ok" });
+    await expect(model.validate?.(1)).resolves.toMatchObject({ success: false });
+  });
+
   it("passes AI SDK-native and absent schemas through", () => {
     const native = jsonSchema({ type: "object" });
     const lazy = () => native;
@@ -451,6 +462,27 @@ describe("toModelSchema", () => {
     expect(toModelSchema(native, "input")).toBe(native);
     expect(toModelSchema(lazy, "input")).toBe(lazy);
     expect(toModelSchema(undefined, "output")).toBeUndefined();
+  });
+
+  it("reuses the lowered model schema across calls for the same source and direction", async () => {
+    const emitInput = vi.fn(() => ({ properties: { query: { type: "string" } }, type: "object" }));
+    const source = {
+      "~standard": {
+        jsonSchema: { input: emitInput, output: () => ({ type: "object" }) },
+        validate: (value: unknown) => ({ value }),
+        vendor: "test",
+        version: 1 as const,
+      },
+    };
+
+    const first = toModelSchema(source, "input");
+    const second = toModelSchema(source, "input");
+    const output = toModelSchema(source, "output");
+
+    expect(second).toBe(first);
+    expect(output).not.toBe(first);
+    expect(await asSchema(first).jsonSchema).toEqual(await asSchema(second).jsonSchema);
+    expect(emitInput).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -463,10 +495,20 @@ describe("tool schema conversion", () => {
   });
 
   it("preserves a live validated schema", () => {
-    const schema = z.object({ prompt: z.string() });
+    for (const schema of [
+      z.object({ prompt: z.string() }),
+      callableJsonSchema({ type: "string" }),
+    ]) {
+      expect(toInputSchema(schema)).toBe(schema);
+      expect(toOutputSchema(schema)).toBe(schema);
+    }
+  });
 
-    expect(toInputSchema(schema)).toBe(schema);
-    expect(toOutputSchema(schema)).toBe(schema);
+  it("serializes both directions of a callable Standard Schema", () => {
+    const schema = callableJsonSchema({ type: "string" });
+
+    expect(serializeInputSchema(schema)).toEqual({ type: "string" });
+    expect(serializeOutputSchema(schema)).toEqual({ type: "string" });
   });
 
   it("passes null and undefined through every conversion", () => {
@@ -556,6 +598,31 @@ describe("tool schema conversion", () => {
     expect(isToolSchema(UNSPECIFIED_INPUT_SCHEMA)).toBe(true);
     expect(isToolSchema({ type: "object" })).toBe(false);
     expect(isToolSchema(null)).toBe(false);
+  });
+
+  it("caches Standard Schema JSON emission per schema instance while returning fresh copies", () => {
+    let calls = 0;
+    const schema = {
+      "~standard": {
+        jsonSchema: {
+          input: () => {
+            calls += 1;
+            return { properties: { q: { type: "string" } }, type: "object" };
+          },
+          output: () => ({ type: "string" }),
+        },
+        validate: (value: unknown) => ({ value }),
+        vendor: "test",
+        version: 1 as const,
+      },
+    };
+
+    const first = serializeInputSchema(schema) as Record<string, unknown>;
+    first.type = "mutated";
+    const second = serializeInputSchema(schema);
+
+    expect(calls).toBe(1);
+    expect(second).toEqual({ properties: { q: { type: "string" } }, type: "object" });
   });
 
   it("accepts any input via UNSPECIFIED_INPUT_SCHEMA", () => {

@@ -2,14 +2,15 @@ import { fileURLToPath } from "node:url";
 
 import { describe, it } from "vitest";
 
-import { runPnpmCommand } from "../../src/internal/testing/run-pnpm-command.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../..", import.meta.url));
 
 describe("framework fixtures", () => {
-  it.each([
+  it.concurrent.each([
     "framework-next",
     "framework-nuxt",
+    "framework-solid",
     "framework-sveltekit",
     "framework-tanstack",
     "framework-vite",

@@ -4,7 +4,7 @@ import type { ChannelAdapter } from "#channel/adapter.js";
 import { HTTP_ADAPTER, HTTP_ADAPTER_KIND } from "#channel/http.js";
 import { SCHEDULE_ADAPTER, SCHEDULE_ADAPTER_KIND } from "#channel/schedule.js";
 import { SUBAGENT_ADAPTER_KIND } from "#subagents/adapter-state.js";
-import { SUBAGENT_ADAPTER } from "#subagents/adapter.js";
+import { SUBAGENT_ADAPTER } from "#hosts/workflow/subagents/adapter.js";
 import { RuntimeRegistryError } from "#internal/runtime-registry.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import {
@@ -206,5 +206,23 @@ describe("deserializeRuntimeAdapter", () => {
     const second = deserializeRuntimeAdapter(registry, { kind: "channel:test", state: {} });
 
     expect(second.state).toEqual({ items: [] });
+  });
+
+  it("gives adapters editable copies of frozen nested stored state", () => {
+    const registry = createRuntimeAdapterRegistry({
+      channels: [makeChannelDefinition({ kind: "channel:test" })],
+    });
+    const frozen = Object.freeze({
+      nested: Object.freeze({ items: Object.freeze(["a"]) }),
+    });
+
+    const rehydrated = deserializeRuntimeAdapter(registry, {
+      kind: "channel:test",
+      state: frozen as Record<string, unknown>,
+    });
+    (rehydrated.state as { nested: { items: string[] } }).nested.items.push("b");
+
+    expect(rehydrated.state).toEqual({ nested: { items: ["a", "b"] } });
+    expect(frozen).toEqual({ nested: { items: ["a"] } });
   });
 });

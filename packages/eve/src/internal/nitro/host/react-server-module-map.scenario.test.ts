@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 
-import { useScenarioApp } from "#internal/testing/scenario-app.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -77,10 +77,15 @@ describe("react-server module maps", () => {
       });
       await execFileAsync(
         process.execPath,
-        [...conditions, join(app.appRoot, "node_modules/eve/bin/eve.js"), "build"],
+        [
+          ...conditions,
+          join(app.appRoot, "node_modules/eve/bin/eve.js"),
+          "build",
+          "--skip-sandbox-prewarm",
+        ],
         {
           cwd: app.appRoot,
-          timeout: 90_000,
+          timeout: 150_000,
           maxBuffer: 10 * 1024 * 1024,
         },
       );

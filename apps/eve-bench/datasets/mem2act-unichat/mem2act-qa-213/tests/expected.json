@@ -1,0 +1,12 @@
+{
+  "tool": "Text to Speech",
+  "arguments": {
+    "text": "Collaboration is the key...success."
+  },
+  "optionalArguments": {
+    "lang": "en-us"
+  },
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["lang", "text"]
+}

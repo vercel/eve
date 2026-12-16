@@ -13,22 +13,33 @@ export const LEASE_WAIT_MS = 60_000;
 const POLL_MS = 250;
 const BUSY_EXIT_CODE = 75;
 
+export class SandboxLeaseTimeoutError extends Error {
+  constructor() {
+    super(
+      "Another GitHub command in this sandbox is still using its credentials. Try again shortly.",
+    );
+    this.name = "SandboxLeaseTimeoutError";
+  }
+}
+
 function acquireCommand(owner: string): string {
   const lock = shellQuote(LEASE_LOCK_PATH);
   const guard = shellQuote(GUARD_PATH);
   const id = shellQuote(owner);
   return [
-    `if mkdir ${lock} 2>/dev/null; then printf '%s' ${id} > ${lock}/owner; exit 0; fi`,
+    `set -C`,
+    `if { printf '%s' ${id} > ${lock}; } 2>/dev/null; then exit 0; fi`,
+    `if [ "$(cat ${lock} 2>/dev/null)" = ${id} ]; then exit 0; fi`,
     `age() { now=$(date +%s); echo $(( now - $(date -r "$1" +%s 2>/dev/null || echo "$now") )); }`,
     `[ "$(age ${lock})" -ge ${STALE_AFTER_SECONDS} ] || exit ${BUSY_EXIT_CODE}`,
-    `if ! mkdir ${guard} 2>/dev/null; then`,
-    `  [ "$(age ${guard})" -ge ${GUARD_STALE_AFTER_SECONDS} ] && rmdir ${guard} 2>/dev/null`,
+    `if ! { true > ${guard}; } 2>/dev/null; then`,
+    `  [ "$(age ${guard})" -ge ${GUARD_STALE_AFTER_SECONDS} ] && rm -rf ${guard} 2>/dev/null`,
     `  exit ${BUSY_EXIT_CODE}`,
     `fi`,
     `[ "$(age ${lock})" -ge ${STALE_AFTER_SECONDS} ] && rm -rf ${lock}`,
     `status=${BUSY_EXIT_CODE}`,
-    `if mkdir ${lock} 2>/dev/null; then printf '%s' ${id} > ${lock}/owner; status=0; fi`,
-    `rmdir ${guard}`,
+    `if { printf '%s' ${id} > ${lock}; } 2>/dev/null; then status=0; fi`,
+    `rm -rf ${guard}`,
     `exit "$status"`,
   ].join("\n");
 }
@@ -41,28 +52,34 @@ function beginReleaseCommand(owner: string): string {
   const guard = shellQuote(GUARD_PATH);
   const id = shellQuote(owner);
   return [
+    `set -C`,
     `age() { now=$(date +%s); echo $(( now - $(date -r "$1" +%s 2>/dev/null || echo "$now") )); }`,
     `guarded=0`,
     `for _ in $(seq 20); do`,
-    `  if mkdir ${guard} 2>/dev/null; then guarded=1; break; fi`,
-    `  [ "$(age ${guard})" -ge ${GUARD_STALE_AFTER_SECONDS} ] && rmdir ${guard} 2>/dev/null`,
+    `  if { true > ${guard}; } 2>/dev/null; then guarded=1; break; fi`,
+    `  [ "$(age ${guard})" -ge ${GUARD_STALE_AFTER_SECONDS} ] && rm -rf ${guard} 2>/dev/null`,
     `  sleep 0.1`,
     `done`,
     `fresh=0`,
     `[ "$(age ${lock})" -lt ${FRESH_BELOW_SECONDS} ] && fresh=1`,
     `held=0`,
-    `if [ "$(cat ${lock}/owner 2>/dev/null)" = ${id} ]; then held=1; fi`,
+    `if [ "$(cat ${lock} 2>/dev/null)" = ${id} ]; then held=1; fi`,
     `printf '%s %s %s' "$guarded" "$held" "$fresh"`,
   ].join("\n");
 }
 
-function finishReleaseCommand(owner: string, guarded: boolean): string {
+function finishReleaseCommand(
+  owner: string,
+  guarded: boolean,
+  cleanupPaths: readonly string[] = [],
+): string {
   const lock = shellQuote(LEASE_LOCK_PATH);
   const guard = shellQuote(GUARD_PATH);
   const id = shellQuote(owner);
   return [
-    `if [ "$(cat ${lock}/owner 2>/dev/null)" = ${id} ]; then rm -rf ${lock}; fi`,
-    ...(guarded ? [`rmdir ${guard}`] : []),
+    `if [ "$(cat ${lock} 2>/dev/null)" = ${id} ]; then rm -rf ${lock}; fi`,
+    ...(guarded ? [`rm -rf ${guard}`] : []),
+    ...(cleanupPaths.length > 0 ? [`rm -rf -- ${cleanupPaths.map(shellQuote).join(" ")}`] : []),
   ].join("\n");
 }
 
@@ -80,18 +97,13 @@ function waitForRetry(signal: AbortSignal | undefined): Promise<void> {
   });
 }
 
-export interface SandboxLeaseLockOptions {
-  readonly cleanup?: () => PromiseLike<void>;
-  readonly signal?: AbortSignal;
-}
-
-export async function withSandboxLeaseLock<T>(
+export async function acquireSandboxLeaseLock(
   sandbox: SandboxSession,
   owner: string,
-  run: () => PromiseLike<T>,
-  { cleanup, signal }: SandboxLeaseLockOptions = {},
-): Promise<T> {
-  const deadline = Date.now() + LEASE_WAIT_MS;
+  signal?: AbortSignal,
+  waitMs = LEASE_WAIT_MS,
+): Promise<void> {
+  const deadline = Date.now() + waitMs;
   const command = acquireCommand(owner);
   const span = trace.getTracer("eve.git").startSpan("agent.github.lease.wait");
   let attempts = 0;
@@ -114,9 +126,7 @@ export async function withSandboxLeaseLock<T>(
       }
       if (Date.now() >= deadline) {
         outcome = "timed_out";
-        throw new Error(
-          "Another GitHub command in this sandbox is still using its credentials. Try again shortly.",
-        );
+        throw new SandboxLeaseTimeoutError();
       }
       await waitForRetry(signal);
     }
@@ -133,17 +143,14 @@ export async function withSandboxLeaseLock<T>(
     }
     span.end();
   }
-  try {
-    return await run();
-  } finally {
-    await release(sandbox, owner, cleanup);
-  }
 }
 
-async function release(
+export async function releaseSandboxLeaseLock(
   sandbox: SandboxSession,
   owner: string,
   cleanup: (() => PromiseLike<void>) | undefined,
+  cleanupPaths?: readonly string[],
+  onCleanupPathsRemoved?: () => void,
 ): Promise<void> {
   let guarded = false;
   let held: boolean | undefined;
@@ -161,8 +168,13 @@ async function release(
   try {
     if (held === undefined || held) await cleanup?.();
   } finally {
-    await Promise.resolve(sandbox.run({ command: finishReleaseCommand(owner, guarded) })).catch(
-      () => undefined,
-    );
+    try {
+      const finished = await sandbox.run({
+        command: finishReleaseCommand(owner, guarded, cleanupPaths),
+      });
+      if (finished.exitCode === 0 && cleanupPaths && cleanupPaths.length > 0) {
+        onCleanupPathsRemoved?.();
+      }
+    } catch {}
   }
 }

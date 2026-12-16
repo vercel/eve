@@ -31,11 +31,11 @@ Use `DockerSandbox.dockerfile()`, which takes no `image` option, to make the san
 
 ## eve's default image
 
-eve's default image runs Ubuntu with Node.js 26, npm, Python 3, git, ripgrep, jq, and curl. Commands run as the `vercel-sandbox` user in `/workspace`, with passwordless `sudo`. Docker pulls it from `ghcr.io/vercel/eve`, and [Vercel Sandbox](/docs/sandbox/vercel) uses the same image from `vcr.vercel.com/vercel/eve/base`.
+eve's default image runs Ubuntu with Node.js 26, npm, Corepack, Python 3, git, ripgrep, jq, and curl. Commands run as the `vercel-sandbox` user in `/workspace`, with passwordless `sudo`. Docker pulls it from `ghcr.io/vercel/eve`, and [Vercel Sandbox](/docs/sandbox/vercel) uses the same image from `vcr.vercel.com/vercel/eve/base`.
 
-The default image doesn't include pnpm or pip, so install them in `prepare` when your agent needs them:
+The default image doesn't bundle pnpm or pip. Use `prepare` to set up project dependencies:
 
-- `npm install -g pnpm` installs pnpm for the `vercel-sandbox` user.
+- `corepack pnpm install --frozen-lockfile` uses the pnpm version in `packageManager`. Without that pin, `npm install -g pnpm` installs pnpm for the `vercel-sandbox` user.
 - Ubuntu's system Python refuses `pip install`, so run `sudo apt-get install -y python3-venv` and use the pip inside a virtual environment.
 
 For example, this sandbox installs matplotlib once for every session:
@@ -86,7 +86,7 @@ export default defineSandbox(() => environment.open());
 
 To add your own layers, start your `agent/sandbox/Dockerfile` from the image with `FROM ghcr.io/vercel/eve-git:latest`. Docker caches prepared templates by the Dockerfile text, so a template built from `latest` is reused after `latest` moves and never picks up the new image. Pin a tag in `FROM` to choose when the image changes.
 
-The default image doesn't include `gh`, so `installCodeTooling` from `eve/extensions/code/sandbox` installs it with `apt-get` during the first build unless you use this image. For Vercel Sandbox, see [the eve-git image on Vercel Sandbox](/docs/sandbox/vercel#the-eve-git-image).
+The default image doesn't include `gh`, so `installCodeTooling` from `eve/extensions/code/sandbox` downloads it during the first build unless you use this image. For Vercel Sandbox, see [the eve-git image on Vercel Sandbox](/docs/sandbox/vercel#the-eve-git-image).
 
 ## Environment options
 

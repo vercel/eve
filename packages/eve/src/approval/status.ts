@@ -1,5 +1,5 @@
 import type { ApprovalStatus } from "#approval/definition.js";
-import type { ClearedBy } from "#protocol/session-events/families/call.js";
+import type { ClearedBy } from "#protocol/session-events/families/call-types.js";
 import type { RememberRequest } from "#approval/evaluation.js";
 
 export type NormalizedApprovalStatus = Exclude<ApprovalStatus, boolean>;
@@ -33,6 +33,7 @@ export function normalizeApprovalStatus(value: unknown): NormalizedApprovalStatu
 }
 
 export interface ApprovalDecision {
+  readonly callerOnly?: true;
   readonly remember?: RememberRequest;
   readonly clearedBy?: ClearedBy;
   readonly denied: boolean;

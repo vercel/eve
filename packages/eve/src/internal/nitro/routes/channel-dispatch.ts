@@ -1,45 +1,90 @@
 import type { H3Event } from "nitro";
-import { getRouterParams } from "nitro/h3";
+import { getRouterParams, handleCors, type CorsOptions } from "nitro/h3";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
 import {
   context as otelContext,
   trace as otelTrace,
   type SpanContext,
 } from "#compiled/@opentelemetry/api/index.js";
-import type { RouteContext } from "#public/definitions/channel.js";
+import type { RouteContext } from "#definitions/authoring/channel.js";
+import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import { getChannelInstrumentationKind } from "#channel/compiled-channel.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
 import type { RouteHandlerArgs, WebSocketRouteHooks } from "#channel/routes.js";
+import type { InvokeToolFn } from "#channel/invoke-tool.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
-import { createAgentDescriptionRouteArgs } from "#channel/agent-description.js";
+import type { AgentDescriptionRouteArgs } from "#channel/agent-description.js";
+import type { SkillFileSource } from "#channel/skill-files.js";
 import { createChannelRouteArgs } from "#channel/route-args.js";
-import { createLogger, logError } from "#internal/logging.js";
-import { readTrustedDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
+import { HttpError } from "#channel/http-error.js";
+import { createLogger, logError } from "#context/logging.js";
+import { readTrustedDevelopmentClientAddress } from "#internal/http/dev-client-address.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
-import {
-  type NitroArtifactsConfig,
-  resolveNitroCompiledArtifactsSource,
-} from "#internal/nitro/routes/runtime-artifacts.js";
+import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { traceChannelRequest } from "#internal/nitro/routes/channel-request-instrumentation.js";
 import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
-import { createRouteInvokeTool } from "#internal/nitro/routes/route-invoke-tool.js";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
 import { withVercelOidcProjectResolver } from "#channel/auth/vercel-oidc-project.js";
 import { withLocalDevRequestScope } from "#runtime/local-dev-capability.js";
-import { getWorld } from "#internal/workflow/runtime.js";
 
 const log = createLogger("channel.dispatch");
+
+function toH3CorsOptions(cors: NormalizedChannelCorsOptions): CorsOptions {
+  return {
+    ...(cors.origin !== undefined && {
+      origin: typeof cors.origin === "string" ? cors.origin : [...cors.origin],
+    }),
+    ...(cors.allowHeaders !== undefined && {
+      allowHeaders:
+        typeof cors.allowHeaders === "string" ? cors.allowHeaders : [...cors.allowHeaders],
+    }),
+    ...(cors.exposeHeaders !== undefined && {
+      exposeHeaders:
+        typeof cors.exposeHeaders === "string" ? cors.exposeHeaders : [...cors.exposeHeaders],
+    }),
+    ...(cors.methods !== undefined && {
+      methods: typeof cors.methods === "string" ? cors.methods : [...cors.methods],
+    }),
+    ...(cors.credentials !== undefined && { credentials: cors.credentials }),
+    ...(cors.maxAge !== undefined && { maxAge: cors.maxAge }),
+    ...(cors.preflight !== undefined && { preflight: { ...cors.preflight } }),
+  };
+}
+
+function applyChannelCors(
+  event: H3Event,
+  cors: NormalizedChannelCorsOptions,
+): Response | undefined {
+  const preflight = handleCors(event, toH3CorsOptions(cors));
+  return preflight === false
+    ? undefined
+    : new Response(null, { headers: event.res.headers, status: preflight.status ?? 204 });
+}
+
+function decodeRouteParams(event: H3Event): Record<string, string> | undefined {
+  try {
+    return getRouterParams(event, { decode: true });
+  } catch (error) {
+    if (error instanceof URIError) return undefined;
+    throw error;
+  }
+}
 
 export async function dispatchChannelRequest(
   event: H3Event,
   routeKey: string,
   config: NitroArtifactsConfig,
 ): Promise<Response> {
-  const params = getRouterParams(event, { decode: true });
+  const params = decodeRouteParams(event);
+  if (params === undefined) {
+    return Response.json({ error: "Malformed request path.", ok: false }, { status: 400 });
+  }
+
   return await traceChannelRequest({ request: event.req, routeKey }, async (span) => {
     const requestTraceContext =
       span?.reference ?? otelTrace.getSpan(otelContext.active())?.spanContext();
-    const bundle = await resolveNitroChannelRuntimeBundle(config);
+    const bundle = await resolveBundleForRequest(config, event.req, routeKey);
+    if (bundle instanceof Response) return bundle;
     const matchedChannel = channelsByRouteKey(bundle.channels).get(routeKey);
 
     if (matchedChannel === undefined) {
@@ -47,6 +92,11 @@ export async function dispatchChannelRequest(
         { error: "No matching channel for this request.", ok: false },
         { status: 404 },
       );
+    }
+
+    if (matchedChannel.cors !== undefined) {
+      const preflight = applyChannelCors(event, matchedChannel.cors);
+      if (preflight !== undefined) return preflight;
     }
 
     span?.channel({ channelName: matchedChannel.name });
@@ -96,13 +146,40 @@ export async function dispatchChannelRequest(
   });
 }
 
+export async function dispatchChannelPreflightRequest(
+  event: H3Event,
+  urlPath: string,
+  config: NitroArtifactsConfig,
+): Promise<Response> {
+  const bundle = await resolveBundleForRequest(config, event.req, `OPTIONS ${urlPath}`);
+  if (bundle instanceof Response) return bundle;
+  const channel = bundle.channels.find(
+    (candidate) =>
+      candidate.method !== "WEBSOCKET" &&
+      candidate.urlPath === urlPath &&
+      candidate.cors !== undefined,
+  );
+  if (channel?.cors === undefined) {
+    return Response.json(
+      { error: "No matching channel for this request.", ok: false },
+      { status: 404 },
+    );
+  }
+  return applyChannelCors(event, channel.cors) ?? new Response(null, { status: 204 });
+}
+
 export async function dispatchChannelWebSocketRequest(
   event: H3Event,
   routeKey: string,
   config: NitroArtifactsConfig,
 ): Promise<WebSocketRouteHooks> {
-  const params = getRouterParams(event, { decode: true });
-  const bundle = await resolveNitroChannelRuntimeBundle(config);
+  const params = decodeRouteParams(event);
+  if (params === undefined) {
+    return rejectWebSocketUpgrade({ error: "Malformed request path.", ok: false }, 400);
+  }
+
+  const bundle = await resolveBundleForRequest(config, event.req, routeKey);
+  if (bundle instanceof Response) return rejectWebSocketUpgradeWith(bundle);
   const matchedChannel = channelsByRouteKey(bundle.channels).get(routeKey);
 
   if (matchedChannel === undefined || matchedChannel.websocket === undefined) {
@@ -146,7 +223,7 @@ export async function dispatchChannelWebSocketRequest(
   }
 }
 
-async function withDevelopmentVercelOidcContext<T>(
+export async function withDevelopmentVercelOidcContext<T>(
   config: NitroArtifactsConfig,
   request: Request,
   callback: () => Promise<T>,
@@ -173,8 +250,27 @@ async function withDevelopmentVercelOidcContext<T>(
   );
 }
 
+type ResolvedChannelRuntimeBundle = Awaited<ReturnType<typeof resolveNitroChannelRuntimeBundle>>;
+
+async function resolveBundleForRequest(
+  config: NitroArtifactsConfig,
+  request: Request,
+  routeKey: string,
+): Promise<ResolvedChannelRuntimeBundle | Response> {
+  try {
+    return await resolveNitroChannelRuntimeBundle(config, request);
+  } catch (error) {
+    if (HttpError.is(error)) return error.response;
+    const errorId = logError(log, "channel runtime bundle resolution failed", error, { routeKey });
+    return Response.json(
+      { error: "The agent could not be loaded for this request.", errorId, ok: false },
+      { status: 500 },
+    );
+  }
+}
+
 async function buildRouteArgs(input: {
-  readonly bundle: Awaited<ReturnType<typeof resolveNitroChannelRuntimeBundle>>;
+  readonly bundle: ResolvedChannelRuntimeBundle;
   readonly channel: ResolvedChannelDefinition;
   readonly channelKind: string;
   readonly config: NitroArtifactsConfig;
@@ -219,21 +315,80 @@ async function buildRouteArgs(input: {
     deliverySource,
   );
 
-  const agent = createAgentDescriptionRouteArgs(() => resolveNitroCompiledArtifactsSource(config));
+  const inProcessGraph =
+    config.kind === "development" && config.inProcess !== undefined ? config.inProcess : undefined;
+  const inProcessSource = inProcessGraph?.getAgent().compiled?.compiledArtifactsSource;
+  const hasPureMemorySkills =
+    inProcessSource?.kind === "memory" &&
+    inProcessSource.graph.root.agent.workspaceResourceRoot.contentHash === undefined;
+  let agentDescriptionPromise:
+    | Promise<{
+        readonly args: AgentDescriptionRouteArgs;
+        readonly skillFiles: SkillFileSource;
+      }>
+    | undefined;
+  const loadAgentDescription = () =>
+    (agentDescriptionPromise ??= import("#channel/agent-description.js")
+      .then(({ createAgentDescriptionRouteArgs, createResolvedAgentDescriptionRouteArgs }) =>
+        hasPureMemorySkills
+          ? createResolvedAgentDescriptionRouteArgs(() => {
+              const current = inProcessGraph!.getAgent();
+              if (current.compiled === undefined) {
+                throw new Error(
+                  "In-process development agent is missing a compiled runtime bundle.",
+                );
+              }
+              return {
+                agent: current.compiled.resolvedAgent,
+                fallbackName: current.name ?? current.id,
+              };
+            })
+          : createAgentDescriptionRouteArgs(() => bundle.compiledArtifactsSource),
+      )
+      .catch((error) => {
+        agentDescriptionPromise = undefined;
+        throw error;
+      }));
+  const lazySkillFiles: SkillFileSource = {
+    listDirectories: async (skill) =>
+      await (await loadAgentDescription()).skillFiles.listDirectories(skill),
+    listFiles: async (skill) => await (await loadAgentDescription()).skillFiles.listFiles(skill),
+    readFile: async (skill, path) =>
+      await (await loadAgentDescription()).skillFiles.readFile(skill, path),
+  };
+  let invokeToolPromise: Promise<InvokeToolFn> | undefined;
+  const loadInvokeTool = () =>
+    (invokeToolPromise ??= import("#internal/nitro/routes/route-invoke-tool.js")
+      .then(({ createRouteInvokeTool }) =>
+        createRouteInvokeTool({
+          agentName: bundle.agentName,
+          compiledArtifactsSource: bundle.compiledArtifactsSource,
+          config,
+          origin: { adapter, agentName: bundle.agentName, channelName },
+          requestUrl: event.req.url,
+        }),
+      )
+      .catch((error) => {
+        invokeToolPromise = undefined;
+        throw error;
+      }));
   return createChannelRouteArgs({
     adapter,
+    compiledArtifactsSource: () => bundle.compiledArtifactsSource,
     agent: {
-      ...agent.args,
-      invokeTool: createRouteInvokeTool({
-        agentName: bundle.agentName,
-        config,
-        origin: { adapter, agentName: bundle.agentName, channelName },
-        requestUrl: event.req.url,
-      }),
+      describe: async () => await (await loadAgentDescription()).args.describe(),
+      listSkillFiles: async (skill) =>
+        await (await loadAgentDescription()).args.listSkillFiles(skill),
+      readSkill: async (skill, path) =>
+        await (await loadAgentDescription()).args.readSkill(skill, path),
+      invokeTool: async (name, toolInput, options) =>
+        await (
+          await loadInvokeTool()
+        )(name, toolInput, options),
     },
     agentInfo: async () => {
       const { handleAgentInfoRequest } = await import("#internal/nitro/routes/info.js");
-      return await handleAgentInfoRequest(config);
+      return await handleAgentInfoRequest(config, bundle.compiledArtifactsSource);
     },
     agentName: bundle.agentName,
     deliverySource,
@@ -241,22 +396,24 @@ async function buildRouteArgs(input: {
     remoteAgentStreamHeaders: bundle.resolveRemoteAgentStreamHeaders,
     requestIp,
     runtime: bundle.runtime,
-    skillFiles: agent.skillFiles,
+    skillFiles: lazySkillFiles,
+    subscriptionCatalog: channel.definition?.catalog,
     to,
     turnPolicy: channel.turnPolicy,
     waitUntil,
   });
 }
 
-async function resolveAcceptedDeploymentId(
+export async function resolveAcceptedDeploymentId(
   config: NitroArtifactsConfig,
 ): Promise<string | undefined> {
   const hosted = process.env.VERCEL_DEPLOYMENT_ID?.trim();
   if (hosted !== undefined && hosted.length > 0) return validateDeploymentId(hosted);
 
-  if (config.kind === "development" && process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] === undefined) {
+  if (config.kind === "development") {
     return undefined;
   }
+  const { getWorld } = await import("#hosts/workflow/world.js");
   return validateDeploymentId(await (await getWorld()).getDeploymentId());
 }
 
@@ -267,7 +424,7 @@ function validateDeploymentId(deploymentId: string): string {
   return deploymentId;
 }
 
-function readVercelRequestId(headers: Headers): string | undefined {
+export function readVercelRequestId(headers: Headers): string | undefined {
   const requestId = headers.get("x-vercel-id")?.trim();
   return requestId === "" ? undefined : requestId;
 }
@@ -276,9 +433,13 @@ function rejectWebSocketUpgrade(
   body: Record<string, unknown>,
   status: number,
 ): WebSocketRouteHooks {
+  return rejectWebSocketUpgradeWith(Response.json(body, { status }));
+}
+
+function rejectWebSocketUpgradeWith(response: Response): WebSocketRouteHooks {
   return {
     upgrade() {
-      throw Response.json(body, { status });
+      throw response;
     },
   };
 }

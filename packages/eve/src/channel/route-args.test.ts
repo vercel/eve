@@ -9,7 +9,7 @@ import {
   readRouteChannelName,
   readRouteSessionCreator,
   readSkillFileSource,
-} from "#internal/nitro/routes/channel-route-context.js";
+} from "#channel/route-context.js";
 
 function runtimeWith(createSession: Runtime["createSession"]): Runtime {
   return new Proxy<Runtime>(Object.create(null), {
@@ -36,6 +36,7 @@ function ports(createSession: Runtime["createSession"]): ChannelRoutePorts {
     },
     agentInfo: async () => Response.json({ ok: true }),
     agentName: "weather",
+    compiledArtifactsSource: () => ({ kind: "disk", appRoot: "/virtual/route-args" }),
     deliverySource: { channelKind: "http", channelName: "eve", requestId: "req_1" },
     params: { sessionId: "s_1" },
     requestIp: null,
@@ -101,5 +102,6 @@ describe("createChannelRouteArgs", () => {
     expect(args.params).toEqual({ sessionId: "s_1" });
     expect(readSkillFileSource(args)).toBeUndefined();
     expect(readRemoteAgentStreamHeadersResolver(args)).toBeUndefined();
+    expect(Object.keys(args).filter((key) => key.startsWith("__eve"))).toEqual([]);
   });
 });

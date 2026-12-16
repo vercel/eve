@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 import { resolveInitTarget } from "./init-target.js";
 
@@ -104,11 +104,19 @@ describe("resolveInitTarget", () => {
     );
   });
 
-  it("lists arbitrary content instead of guessing how to integrate it", async () => {
+  it("lists arbitrary content with a runnable init hint and caps long entry lists", async () => {
     const projectPath = await createScratchDirectory("eve-init-target-content-");
     await writeFile(join(projectPath, "README.md"), "# Existing\n");
     await writeFile(join(projectPath, ".unknown"), "value\n");
 
-    await expect(resolveTarget(projectPath, ".")).rejects.toThrow("  - .unknown\n  - README.md");
+    await expect(resolveTarget(projectPath, ".")).rejects.toThrow(
+      /eve init my-agent[\s\S]*  - \.unknown\n  - README\.md$/u,
+    );
+
+    for (const name of ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]) {
+      await writeFile(join(projectPath, name), "x\n");
+    }
+
+    await expect(resolveTarget(projectPath, ".")).rejects.toThrow("  - and 2 more");
   });
 });

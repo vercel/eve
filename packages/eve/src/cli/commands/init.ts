@@ -14,10 +14,11 @@ import type {
 import { eveCliBanner, EVE_WORDMARK } from "#cli/banner.js";
 import { formatElapsed } from "#cli/format-elapsed.js";
 import { startCliLiveRow } from "#cli/ui/live-row.js";
-import { createLogger, isLogLevelEnabled } from "#internal/logging.js";
+import { createLogger, isLogLevelEnabled } from "#context/logging.js";
 import { resolveInitAgentSettings } from "#shared/default-agent-model.js";
 import type { NodeEngineOverride } from "#setup/node-engine.js";
 import {
+  detectDefaultPackageManager,
   detectInvokingPackageManager,
   detectPackageManager,
   type PackageManagerKind,
@@ -40,20 +41,25 @@ import {
   isPackageManagerWorkspaceMember,
   type WorkspaceRootMutation,
 } from "#setup/scaffold/workspace-root.js";
-import {
-  DEFAULT_EVE_PACKAGE_CONTRACT,
-  type EvePackageContract,
-} from "#setup/scaffold/create/project.js";
+import type { EvePackageContract } from "#setup/scaffold/create/project.js";
 
 import { initAgentDevHandoff } from "./agent-instructions.js";
 import { createInstallDiagnostics, packageManagerInstallFailureCode } from "./init-install.js";
 import {
   addAgentsToWorkspace,
   convertScaffoldToAgentWorkspace,
-  formatWorkspaceRootMutationWarning,
   type InitCliLogger,
   type InitCommandOptions,
 } from "./init-agent-workspace.js";
+import {
+  CURRENT_DIRECTORY_PROJECT_NAME,
+  EVE_INIT_PACKAGE_SPEC_ENV,
+  formatWorkspaceRootMutationWarning,
+  moveDirectoryContents,
+  resolveInitEvePackageOverride,
+  resolveScaffoldPackageManager,
+  uniqueWorkspaceRootMutations,
+} from "./init-shared.js";
 import { initAgentReadySummary } from "./agent-instructions.js";
 import { startGitInitialization, type GitInitialization } from "./init-git.js";
 import {
@@ -76,6 +82,7 @@ export type { InitCliLogger, InitCommandOptions } from "./init-agent-workspace.j
 
 export interface InitCommandDependencies {
   addAgentToProject: typeof addAgentToProject;
+  detectDefaultPackageManager?: typeof detectDefaultPackageManager;
   detectInvokingPackageManager: typeof detectInvokingPackageManager;
   detectPackageManager: typeof detectPackageManager;
   ensureChannel: typeof ensureChannel;
@@ -92,6 +99,7 @@ export interface InitCommandDependencies {
 
 const defaultDependencies: InitCommandDependencies = {
   addAgentToProject,
+  detectDefaultPackageManager,
   detectInvokingPackageManager,
   detectPackageManager,
   ensureChannel,
@@ -106,32 +114,10 @@ const defaultDependencies: InitCommandDependencies = {
   validateModelSlug,
 };
 
-const CURRENT_DIRECTORY_PROJECT_NAME = ".";
 const SHOW_CURSOR = "\x1b[?25h";
-export const EVE_INIT_PACKAGE_SPEC_ENV = "EVE_INIT_PACKAGE_SPEC";
+export { EVE_INIT_PACKAGE_SPEC_ENV };
 
 const initLog = createLogger("init");
-
-async function moveDirectoryContents(sourceRoot: string, targetRoot: string): Promise<void> {
-  for (const entry of await readdir(sourceRoot)) {
-    await rename(join(sourceRoot, entry), join(targetRoot, entry));
-  }
-}
-
-function uniqueWorkspaceRootMutations(
-  mutations: readonly WorkspaceRootMutation[],
-): WorkspaceRootMutation[] {
-  const byKey = new Map<string, WorkspaceRootMutation>();
-  for (const mutation of mutations) {
-    const key = `${mutation.kind}:${mutation.path}`;
-    const existing = byKey.get(key);
-    byKey.set(key, {
-      ...mutation,
-      nodeEngineOverride: mutation.nodeEngineOverride ?? existing?.nodeEngineOverride,
-    });
-  }
-  return [...byKey.values()];
-}
 
 async function addToExistingProject(
   targetPath: string,
@@ -157,31 +143,20 @@ async function addToExistingProject(
     if (rejection !== null) throw new Error(rejection);
   }
 
-  const manager = await dependencies.detectPackageManager(targetPath);
+  const packageManager = await resolveScaffoldPackageManager(targetPath, dependencies);
   const result = await dependencies.addAgentToProject({
     projectRoot: targetPath,
     ...resolveInitAgentSettings(options),
-    packageManager: manager.kind,
+    packageManager,
     evePackage,
   });
   return {
     configurationFilesChanged: result.configurationFilesChanged,
     dependenciesAdded: result.dependenciesAdded,
     filesWritten: result.filesWritten,
-    packageManager: manager.kind,
+    packageManager,
     nodeEngineOverride: result.nodeEngineOverride,
   };
-}
-
-async function resolveScaffoldPackageManager(
-  projectPath: string,
-  dependencies: InitCommandDependencies,
-): Promise<PackageManagerKind> {
-  const detected = await dependencies.detectPackageManager(projectPath);
-  if (detected.source !== "default") {
-    return detected.kind;
-  }
-  return dependencies.detectInvokingPackageManager() ?? "pnpm";
 }
 
 async function scaffoldProject(
@@ -739,16 +714,4 @@ export async function runInitCommand(
 
 function initProgressLine(projectPath: string): string {
   return pc.dim(`○ Creating an eve agent in ${projectPath}`);
-}
-
-function resolveInitEvePackageOverride(): EvePackageContract | undefined {
-  const spec = process.env[EVE_INIT_PACKAGE_SPEC_ENV]?.trim();
-  if (spec === undefined || spec.length === 0) {
-    return undefined;
-  }
-
-  return {
-    nodeEngine: DEFAULT_EVE_PACKAGE_CONTRACT.nodeEngine,
-    version: spec,
-  };
 }

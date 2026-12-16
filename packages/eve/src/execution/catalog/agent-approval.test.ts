@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ApprovalPolicy } from "#approval/definition.js";
 import { SessionKey } from "#context/keys.js";
-import { resolveAgentApproval } from "#execution/effective-agent-config.js";
+import { resolveAgentApproval } from "#approval/agent.js";
 import { decideApproval } from "#harness/tools.js";
 import {
   catalogContext,
@@ -11,7 +11,7 @@ import {
   inlineTool,
   subagentTool,
   workflowTool,
-} from "#internal/testing/catalog-fixtures.js";
+} from "#testing/catalog-fixtures.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
 import { always } from "#tools/approval/policies.js";

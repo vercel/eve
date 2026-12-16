@@ -1,16 +1,9 @@
-const KEY_REGISTRY_GLOBAL_KEY = Symbol.for("eve.context-key-registry");
+import { eveGlobal } from "#shared/eve-global.js";
 
-type KeyRegistryGlobal = typeof globalThis & {
-  [KEY_REGISTRY_GLOBAL_KEY]?: Map<string, ContextKey<unknown>>;
-};
-
-const globalKeyRegistryContainer = globalThis as KeyRegistryGlobal;
-
-if (globalKeyRegistryContainer[KEY_REGISTRY_GLOBAL_KEY] === undefined) {
-  globalKeyRegistryContainer[KEY_REGISTRY_GLOBAL_KEY] = new Map<string, ContextKey<unknown>>();
-}
-
-const keyRegistry = globalKeyRegistryContainer[KEY_REGISTRY_GLOBAL_KEY];
+const keyRegistry = eveGlobal(
+  "eve.context-key-registry",
+  () => new Map<string, ContextKey<unknown>>(),
+);
 
 export interface ContextReader {
   get<T>(key: ContextKey<T>): T | undefined;

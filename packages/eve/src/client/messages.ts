@@ -1,10 +1,11 @@
-import { callState } from "#protocol/session-projection/selectors.js";
-import type { Interaction } from "#protocol/session-projection/reader.js";
-import { callLabel } from "#protocol/session-projection/selectors.js";
+import { callRun } from "#protocol/session-projection/selectors.js";
+import { callState } from "#protocol/session-projection/ui-selectors.js";
+import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
+import { callLabel } from "#protocol/session-projection/ui-selectors.js";
 import type { EveMessage, EveMessagePart, EveToolPart } from "#client/message-types.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import type { ImportedMessage } from "#protocol/session-events/families/delivery.js";
-import { callOutputSource } from "#protocol/session-projection/selectors.js";
+import { callOutputSource } from "#protocol/session-projection/ui-selectors.js";
 import type {
   CallPreview,
   CallRow,
@@ -12,7 +13,12 @@ import type {
   SessionPreviews,
   SessionView,
 } from "#protocol/session-projection/tables.js";
-import { callPlace, partPlace, runPlace } from "#protocol/session-projection/reader.js";
+import {
+  callPlace,
+  partPlace,
+  runPlace,
+  turnStepAt,
+} from "#protocol/session-projection/ui-selectors.js";
 import { displayTitle } from "#protocol/session-projection/display-name.js";
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -49,27 +55,45 @@ export function assistantMessages(
     else entries.push(entry);
   };
 
+  const placeInteraction = (interaction: Interaction) => {
+    const row = view.interactions[interaction.interactionId];
+    if (row === undefined || !shows(interaction.turnId)) return;
+    place(interaction.turnId, {
+      at: row.introducedAt,
+      part: { ...interaction, type: "interaction" },
+      rank: 2,
+    });
+  };
+
   const onCall = new Map<string, Interaction>();
   for (const interaction of Object.values(interactions)) {
     const row = view.interactions[interaction.interactionId];
     const callId = row !== undefined && "callId" in row.subject ? row.subject.callId : undefined;
+    const call = callId === undefined ? undefined : view.calls[callId];
     const kind = interaction.request.kind;
     if (
       callId !== undefined &&
-      view.calls[callId] !== undefined &&
+      call !== undefined &&
       (kind === "approval" || kind === "question")
     ) {
+      const previous = onCall.get(callId);
+      if (
+        call.capability.kind === "agent" &&
+        previous !== undefined &&
+        view.interactions[previous.interactionId]?.origin !== undefined
+      )
+        placeInteraction(previous);
       onCall.set(callId, interaction);
-    } else if (row !== undefined && shows(interaction.turnId)) {
-      place(interaction.turnId, {
-        at: row.introducedAt,
-        part: { ...interaction, type: "interaction" },
-        rank: 2,
-      });
+    } else {
+      placeInteraction(interaction);
     }
   }
 
+  const abandonedRun = (runId: string | undefined) =>
+    runId !== undefined && view.runs[runId]?.outcome === "abandoned";
+
   for (const row of Object.values(view.parts)) {
+    if (abandonedRun(row.runId)) continue;
     const at = partPlace(view, row);
     if (!shows(at?.turnId)) continue;
     if (row.kind === "result") results.set(at.turnId, row.value);
@@ -82,8 +106,24 @@ export function assistantMessages(
     });
   }
 
+  for (const row of view.data ?? []) {
+    if (!shows(row.turnId)) continue;
+    if (abandonedRun(row.runId)) continue;
+    place(row.turnId, {
+      at: row.introducedAt,
+      part: {
+        ...(row.id !== undefined && { id: row.id }),
+        kind: row.kind,
+        stepIndex: turnStepAt(view, row.turnId, row.introducedAt),
+        type: "data",
+        value: row.value,
+      },
+      rank: 1,
+    });
+  }
+
   for (const row of Object.values(view.calls)) {
-    if (row.outcome === "abandoned") continue;
+    if (row.outcome === "abandoned" || abandonedRun(callRun(view, row))) continue;
     const at = callPlace(view, row.callId);
     if (!shows(at?.turnId)) continue;
     const part = toolPart(
@@ -219,6 +259,7 @@ function toolPart(
     type: "tool",
   };
   if (row.capability.hidden === true) part.hidden = true;
+  if ("callId" in row.owner) part.parentCallId = row.owner.callId;
   if (row.input !== undefined) part.input = row.input;
   const output = running
     ? preview?.output
@@ -258,21 +299,73 @@ export function importedMessages(
       message.id === undefined
         ? { imported: true, status: "complete" }
         : { historyId: message.id, imported: true, status: "complete" },
-    parts: [{ state: "done", text: message.text, type: "text" }],
+    parts: importedMessageParts(deliveryId, index, message),
     role: message.role,
   }));
 }
 
+function importedMessageParts(
+  deliveryId: string,
+  messageIndex: number,
+  message: ImportedMessage,
+): readonly EveMessagePart[] {
+  if (message.parts === undefined) {
+    return [{ state: "done", text: message.text, type: "text" }];
+  }
+  if (message.role === "user") {
+    return message.parts.flatMap((part): EveMessagePart[] => {
+      if (part.type === "text") return [{ state: "done", text: part.text, type: "text" }];
+      if (part.type === "file") return [toEveFilePart(part)];
+      return [];
+    });
+  }
+  let stepIndex = 0;
+  let sawToolInStep = false;
+  return message.parts.flatMap((part, partIndex): EveMessagePart[] => {
+    if (part.type === "text") {
+      if (sawToolInStep) {
+        stepIndex += 1;
+        sawToolInStep = false;
+      }
+      return [{ state: "done", stepIndex, text: part.text, type: "text" }];
+    }
+    if (part.type !== "tool") return [];
+    sawToolInStep = true;
+    const base = {
+      callId: `${deliveryId}:imported:${String(messageIndex)}:tool:${String(partIndex)}`,
+      input: part.input ?? {},
+      kind: "tool" as const,
+      label: displayTitle(part.name),
+      name: part.name,
+      stepIndex,
+      type: "tool" as const,
+    };
+    if (part.error === undefined) {
+      return [{ ...base, output: part.output, state: "completed" as const }];
+    }
+    return [
+      { ...base, error: { code: "tool_error", message: part.error }, state: "failed" as const },
+    ];
+  });
+}
+
 function receivedParts(parts: readonly UserPart[]): readonly EveMessagePart[] {
   return parts.map((part) =>
-    part.kind === "text"
-      ? { state: "done", text: part.text, type: "text" }
-      : {
-          filename: part.filename,
-          mediaType: part.mediaType,
-          size: part.size,
-          type: "file",
-          url: part.url,
-        },
+    part.kind === "text" ? { state: "done", text: part.text, type: "text" } : toEveFilePart(part),
   );
+}
+
+function toEveFilePart(part: {
+  readonly filename?: string;
+  readonly mediaType: string;
+  readonly size?: number;
+  readonly url?: string;
+}): EveMessagePart {
+  return {
+    filename: part.filename,
+    mediaType: part.mediaType,
+    size: part.size,
+    type: "file",
+    url: part.url,
+  };
 }

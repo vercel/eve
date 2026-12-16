@@ -9,6 +9,9 @@ const LEASE_DIRECTORY_NAME = ".leases";
 const MTIME_PRECISION_MARGIN_MS = 60_000;
 const LEASE_HEARTBEAT_MS = 60_000;
 const LEASE_EXPIRY_MS = 10 * 60_000;
+const RENAME_COLLISION_CODES = new Set<string | undefined>(["EPERM", "EACCES", "EBUSY", "EEXIST"]);
+const RENAME_COLLISION_RETRY_DELAYS_MS = [5, 10, 20, 40] as const;
+const SYNC_WAIT_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 
 interface CacheLease {
   readonly host: string;
@@ -32,16 +35,18 @@ export function writeAuthoredModuleCacheFile(
     utimesSync(filePath, now, now);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      replaceFile(filePath, code);
+      try {
+        writeFileAtomically(filePath, code);
+      } catch {}
       return filePath;
     }
     try {
-      writeFileSync(filePath, code);
+      writeFileAtomically(filePath, code);
     } catch (writeError) {
       if ((writeError as NodeJS.ErrnoException).code !== "ENOENT") throw writeError;
       leases.delete(directoryPath);
       registerLease(directoryPath);
-      writeFileSync(filePath, code);
+      writeFileAtomically(filePath, code);
     }
   }
   return filePath;
@@ -94,15 +99,41 @@ function releaseLeases(): void {
   }
 }
 
-function replaceFile(filePath: string, code: string): void {
+function writeFileAtomically(filePath: string, code: string): void {
   const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
+  const expectedBytes = Buffer.byteLength(code);
+  let renamed = false;
   try {
     writeFileSync(temporaryPath, code);
-    renameSync(temporaryPath, filePath);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        renameSync(temporaryPath, filePath);
+        renamed = true;
+        return;
+      } catch (error) {
+        if (!RENAME_COLLISION_CODES.has((error as NodeJS.ErrnoException).code)) throw error;
+        if (hasCompleteFile(filePath, expectedBytes)) return;
+        const delayMs = RENAME_COLLISION_RETRY_DELAYS_MS[attempt];
+        if (delayMs === undefined) throw error;
+        Atomics.wait(SYNC_WAIT_BUFFER, 0, 0, delayMs);
+        if (hasCompleteFile(filePath, expectedBytes)) return;
+      }
+    }
+  } finally {
+    if (!renamed) {
+      try {
+        unlinkSync(temporaryPath);
+      } catch {}
+    }
+  }
+}
+
+function hasCompleteFile(filePath: string, expectedBytes: number): boolean {
+  try {
+    const stats = statSync(filePath);
+    return stats.isFile() && stats.size === expectedBytes;
   } catch {
-    try {
-      unlinkSync(temporaryPath);
-    } catch {}
+    return false;
   }
 }
 

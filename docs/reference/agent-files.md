@@ -3,7 +3,7 @@ title: "Agent Files"
 description: "Look up agent directory slots, path-derived names, subagent files, and filesystem discovery rules."
 ---
 
-eve builds an agent from files in its agent directory, and each file's path determines how eve loads it. For recommended project layouts and when to split agents, read [Project Structure](/docs/concepts/project-structure).
+eve builds an agent from files in its agent directory, and each file's path determines how eve loads it. Start new projects with `eve init <name>` (pass `--non-interactive` in scripts or coding agents; see [Getting Started](/docs/getting-started)) rather than writing `package.json`, `tsconfig.json`, and `agent/` files by hand. For recommended project layouts and when to split agents, read [Project Structure](/docs/concepts/project-structure).
 
 ## Agent directory layout
 

@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { runTelemetry } from "./core/run-telemetry.js";
 import { otelTelemetry } from "./adapters/otel.js";
 import { aiSdkContentSerializer } from "./adapters/serialization.js";
 import { createScopes, type LiveOperation } from "./core/scopes.js";
 import { currentAgentHandoff } from "./core/delegation.js";
 import { intersectCapture } from "./core/activation.js";
-import { traceSnapshot } from "./core/snapshot.js";
+import { asTraceSnapshot } from "./core/snapshot.js";
 import {
   operationHandle,
   wrappedOperation,
@@ -192,7 +193,7 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
             await checkpointer.delete(key);
           } else {
             const revision = randomUUID();
-            await checkpointer.set(key, traceSnapshot({ ...turn.root.record(), revision }));
+            await checkpointer.set(key, asTraceSnapshot({ ...turn.root.record(), revision }));
             turn.revision = revision;
             if (turn.revisions.size < REVISIONS_PER_TURN) turn.revisions.add(revision);
           }
@@ -399,10 +400,10 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
         options: { modelId: data.modelId, provider: data.provider, purpose: data.purpose },
       },
     });
-    return operationHandle(live, live.record().data, input.onError);
+    return operationHandle(live, live.data, input.onError);
   }
 
-  return {
+  const run: AgentRun = {
     turn: wrappedOperation(turnOperation, undefined, input.onError),
     decision: wrappedOperation(decision, undefined, input.onError),
     resume,
@@ -413,4 +414,6 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
     forceFlush: () => lifecycle(() => telemetry.forceFlush()),
     shutdown: () => lifecycle(() => telemetry.shutdown()),
   };
+  runTelemetry.set(run, { telemetry, usesGlobalProvider: input.telemetry === undefined });
+  return run;
 }

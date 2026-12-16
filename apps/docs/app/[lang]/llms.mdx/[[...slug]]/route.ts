@@ -1,4 +1,5 @@
 import { createDocsMarkdownRoute } from "@vercel/geistdocs/routes/llms";
+import { connection } from "next/server";
 import {
   analyticsEvents,
   countMarkdownSuggestions,
@@ -20,6 +21,7 @@ const markdownRoute = createDocsMarkdownRoute<{ lang: string; slug?: string[] }>
 });
 
 export const GET: typeof markdownRoute.GET = async (request, context) => {
+  await connection();
   const response = await markdownRoute.GET(request, context);
 
   if (response.headers.get("x-geistdocs-not-found") === "1") {
@@ -38,7 +40,3 @@ export const GET: typeof markdownRoute.GET = async (request, context) => {
 
   return applyMarkdownRouteCanonical(response, canonicalUrl);
 };
-export const generateStaticParams: typeof markdownRoute.generateStaticParams = async (options) =>
-  (await markdownRoute.generateStaticParams(options)).map((params) =>
-    params.slug?.[0] === "docs" ? { ...params, slug: params.slug.slice(1) } : params,
-  );

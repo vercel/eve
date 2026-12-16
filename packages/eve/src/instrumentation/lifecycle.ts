@@ -1,3 +1,5 @@
+import type { DecisionPurpose } from "#ai/decide.js";
+import type { DecisionAnswer, DecisionQuestion, DecisionState } from "#ai/decision-types.js";
 import type { Cause } from "#protocol/session-events/envelope.js";
 import type { ModelOutcome } from "#protocol/session-events/families/model.js";
 import type { Capability } from "#protocol/session-events/families/call.js";
@@ -16,8 +18,8 @@ import type * as memory from "#instrumentation/memory.js";
 import type { InstrumentationStateSlot } from "#instrumentation/state.js";
 import type { TraceContext } from "#protocol/session-events/families/session.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
-import type { TraceContentCeiling } from "#shared/forwarded-trace-policy.js";
-import type { InstrumentationDecision } from "#shared/instrumentation-decision.js";
+import type { TraceContentCeiling } from "#shared/trace-policy.js";
+import type { InstrumentationDecision } from "#shared/trace-policy.js";
 import type { TraceCaptureContext, TraceCapturePolicy } from "#shared/trace-policy.js";
 
 /**
@@ -319,6 +321,8 @@ export interface InstrumentationSessionEndedEvent {
   readonly outcome: InstrumentationSessionOutcome;
   /** A failed session's error. Content: absent unless this provider records outputs. */
   readonly error?: unknown;
+  /** The eve error code, when known. Retained even when outputs are not recorded. */
+  readonly errorCode?: string;
   readonly idempotencyKey: string;
   readonly sessionId: string;
   /** The turn that failed it, when one did; otherwise the session's latest turn. */
@@ -349,6 +353,8 @@ export interface InstrumentationTurnSettledEvent {
   readonly outcome: InstrumentationTurnOutcome;
   /** A failed turn's error. Content: absent unless this provider records outputs. */
   readonly error?: unknown;
+  /** The eve error code, when known. Retained even when outputs are not recorded. */
+  readonly errorCode?: string;
   readonly idempotencyKey: string;
   readonly sessionId: string;
   readonly turnId: string;
@@ -359,6 +365,8 @@ export interface InstrumentationModelRetriedEvent {
   readonly idempotencyKey: string;
   readonly scope: InstrumentationScope;
   readonly error?: unknown;
+  /** The eve error code, when known. Retained even when outputs are not recorded. */
+  readonly errorCode?: string;
 }
 
 /**
@@ -373,11 +381,50 @@ export interface InstrumentationModelSettledEvent {
   readonly idempotencyKey: string;
   readonly scope: InstrumentationScope;
   readonly error?: unknown;
+  /** The eve error code, when known. Retained even when outputs are not recorded. */
+  readonly errorCode?: string;
 }
 
 export type InstrumentationModelTerminalEvent =
   | InstrumentationModelRetriedEvent
   | InstrumentationModelSettledEvent;
+
+/** A decision model call, optionally associated with a session and turn. */
+export interface InstrumentationDecisionCall {
+  readonly idempotencyKey: string;
+  readonly model: { readonly modelId: string; readonly provider?: string };
+  readonly purpose: DecisionPurpose;
+  readonly sessionId?: string;
+  readonly rootSessionId?: string;
+  readonly traceSessionId?: string;
+  readonly turnId?: string;
+}
+
+/** The state and questions are present only when the provider records inputs. */
+interface InstrumentationDecisionStartedEvent extends InstrumentationDecisionCall {
+  readonly type: "decision.started";
+  readonly input?: {
+    readonly state: DecisionState;
+    readonly questions: Readonly<Record<string, DecisionQuestion>>;
+  };
+}
+
+/** Decision answers and refused question IDs are present only when the provider records outputs. */
+type InstrumentationDecisionSettledEvent = InstrumentationDecisionCall & {
+  readonly type: "decision.settled";
+} & (
+    | {
+        readonly outcome: "completed";
+        readonly output?: {
+          readonly answers: Readonly<Record<string, DecisionAnswer<DecisionQuestion>>>;
+        };
+        readonly usage: InstrumentationUsage;
+        readonly responseId?: string;
+        readonly responseModelId?: string;
+      }
+    | { readonly outcome: "refused"; readonly output?: { readonly refused: readonly string[] } }
+    | { readonly outcome: "failed"; readonly errorCode: "decision_error" }
+  );
 
 export interface InstrumentationModelCallStartedEvent {
   readonly type: "model.call.started";
@@ -395,8 +442,8 @@ export interface InstrumentationModelCallCompletedEvent {
   /**
    * Provider metadata, as reported by the AI SDK. Carries Vercel AI Gateway cost and session
    * affinity routing data when the request went through the gateway; absent for other providers.
-   * When the trace policy omits outputs, only the gateway's `cost`, `generationId`, and `routing`
-   * fields remain.
+   * When the trace policy omits outputs, only the gateway's `cost`, `marketCost`, `generationId`,
+   * and `routing` fields remain.
    */
   readonly providerMetadata?: Readonly<Record<string, unknown>>;
   /** Content. Absent unless this provider's trace policy records this direction. */
@@ -412,8 +459,9 @@ export interface InstrumentationModelCallCompletedEvent {
 export interface InstrumentationModelCallFailedEvent {
   readonly type: "model.call.settled";
   readonly outcome: "failed";
-  /** Content. Absent unless this provider's trace policy records this direction. */
   readonly error?: unknown;
+  /** Recognized type when the trace policy withholds the raw error. */
+  readonly errorType?: string;
   readonly idempotencyKey: string;
   readonly scope: InstrumentationScope;
 }
@@ -433,6 +481,11 @@ export interface InstrumentationCallRequestedEvent {
   readonly startedAtMs?: number;
   readonly type: "call.requested";
   readonly callId: string;
+  /**
+   * The call this call runs inside, when another call made it, such as a workflow program call.
+   * Absent for a call the model made itself.
+   */
+  readonly ownerCallId?: string;
   readonly idempotencyKey: string;
   /** Content. Absent unless this provider's trace policy records inputs. */
   readonly input: unknown;
@@ -457,6 +510,8 @@ export interface InstrumentationCallSettledEvent {
   readonly cause?: Cause;
   readonly acceptedAtMs?: number;
   readonly completedAtMs?: number;
+  /** The task the call started or continued, when it runs as one. */
+  readonly taskId?: string;
   /** How long the tool's `execute` ran, in milliseconds, when the publisher measured it. */
   readonly durationMs?: number;
   readonly idempotencyKey: string;
@@ -505,6 +560,8 @@ export type InstrumentationHooksInput =
 
 /** Events that pair a start with its terminal under one `idempotencyKey`. */
 export type InstrumentationCorrelatedEvent =
+  | InstrumentationDecisionStartedEvent
+  | InstrumentationDecisionSettledEvent
   | InstrumentationDeliveryConsumedEvent
   | InstrumentationDeliverySettledEvent
   | InstrumentationInteractionOpenedEvent
@@ -557,11 +614,10 @@ export type InstrumentationExecutionOperation =
   | memory.InstrumentationMemoryExecutionOperation;
 
 export interface InstrumentationHooks {
+  readonly hasHandlers?: (...types: InstrumentationEvent["type"][]) => boolean;
   readonly capturesContent: boolean;
   readonly capturesInputs?: boolean;
   readonly capturesOutputs?: boolean;
-  readonly authoredCapturesInputs?: boolean;
-  readonly authoredCapturesOutputs?: boolean;
   readonly forTrace?: (
     trace: TraceCaptureContext,
     options?: InstrumentationTraceBindingOptions,

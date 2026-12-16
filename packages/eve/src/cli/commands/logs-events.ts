@@ -1,5 +1,5 @@
-import { createLogger } from "#internal/logging.js";
-import { resolveLocalWorkflowWorldDataDirectory } from "#internal/workflow/local-world-data-directory.js";
+import { createLogger } from "#context/logging.js";
+import { resolveLocalWorkflowWorldDataDirectory } from "#hosts/workflow/world-dir.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 
 const RUNS_PAGE_LIMIT = 100;
@@ -24,8 +24,8 @@ export async function readDevSessionEvents(
   appRoot: string,
   window: DevSessionEventWindow,
 ): Promise<DevSessionEventLine[]> {
-  const { createWorld } = await import("#compiled/@workflow/world-local/index.js");
-  const runtime = await import("#internal/workflow/runtime.js");
+  const { createWorld } = await import("#hosts/workflow/world-local.js");
+  const runtime = await import("#hosts/workflow/sdk-runtime.js");
   const world = createWorld({
     dataDir: resolveLocalWorkflowWorldDataDirectory(appRoot),
     queueAuthKey: "read",
@@ -60,10 +60,8 @@ interface RunSummary {
   readonly updatedAt: Date;
 }
 
-type LocalWorld = ReturnType<
-  (typeof import("#compiled/@workflow/world-local/index.js"))["createWorld"]
->;
-type WorkflowRuntime = typeof import("#internal/workflow/runtime.js");
+type LocalWorld = ReturnType<(typeof import("#hosts/workflow/world-local.js"))["createWorld"]>;
+type WorkflowRuntime = typeof import("#hosts/workflow/sdk-runtime.js");
 
 async function listRunsOverlappingWindow(
   world: LocalWorld,

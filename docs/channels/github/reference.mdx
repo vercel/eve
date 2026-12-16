@@ -2,6 +2,9 @@
 title: "GitHub Reference"
 description: "GitHub channel options, credentials, inbound hooks, CI events, delivery, PR context, sandbox checkout, and proactive sessions."
 type: reference
+related:
+  - /docs/channels
+  - /docs/guides/auth-and-route-protection
 ---
 
 This page documents every part of `githubChannel` from `eve/channels/github`. For setup and common tasks, start with [GitHub](/docs/channels/github).
@@ -68,22 +71,23 @@ The invocation token is plain text, not a GitHub mention, so GitHub may not auto
 
 `githubChannel(config)` takes these options. All are optional.
 
-| Option               | Default                                                                | Description                                                                                                                   |
-| -------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `botName`            | `credentials.appSlug`, then `GITHUB_APP_SLUG`                          | Invocation token without `@`. A string or a lazy resolver.                                                                    |
-| `credentials`        | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, and `GITHUB_WEBHOOK_SECRET` | From `connectGitHubCredentials(...)`, or `{ appId, privateKey, webhookSecret, appSlug, installationToken, webhookVerifier }`. |
-| `route`              | `/eve/v1/github`                                                       | Webhook path.                                                                                                                 |
-| `api`                | `https://api.github.com` and the global `fetch`                        | `{ apiBaseUrl, fetch }` for GitHub REST calls.                                                                                |
-| `progress`           | `{ reactions: true }`                                                  | Set `reactions: false` to skip the `eyes` reaction when a turn starts.                                                        |
-| `pullRequestContext` | Built-in skip list for generated files                                 | `{ excludedFiles }` adds glob patterns whose patches are left out of PR context.                                              |
-| `turnPolicy`         | `"steer"`                                                              | `"steer"` or `"queue"` for messages that arrive during a turn.                                                                |
-| `onComment`          | Dispatch comments that include the invocation token                    | `(ctx, comment)` hook for issue, pull request, and review comments.                                                           |
-| `onIssue`            | None                                                                   | `(ctx, issue)` hook for `issues` events.                                                                                      |
-| `onPullRequest`      | None                                                                   | `(ctx, pullRequest)` hook for `pull_request` events.                                                                          |
-| `onCheckSuite`       | None                                                                   | `(ctx, checkSuite)` hook for `check_suite` events.                                                                            |
-| `onCheckRun`         | None                                                                   | `(ctx, checkRun)` hook for `check_run` events.                                                                                |
-| `onWorkflowRun`      | None                                                                   | `(ctx, workflowRun)` hook for `workflow_run` events.                                                                          |
-| `events`             | eve's default handlers                                                 | Per-event handler overrides for replies, reactions, and checkout.                                                             |
+| Option                               | Default                                                                | Description                                                                                                                                                                                                         |
+| ------------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `botName`                            | `credentials.appSlug`, then `GITHUB_APP_SLUG`                          | Invocation token without `@`. A string or a lazy resolver.                                                                                                                                                          |
+| `credentials`                        | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, and `GITHUB_WEBHOOK_SECRET` | From `connectGitHubCredentials(...)`, or `{ appId, privateKey, webhookSecret, appSlug, installationToken, webhookVerifier }`.                                                                                       |
+| `route`                              | `/eve/v1/github`                                                       | Webhook path.                                                                                                                                                                                                       |
+| `api`                                | `https://api.github.com` and the global `fetch`                        | `{ apiBaseUrl, fetch }` for GitHub REST calls.                                                                                                                                                                      |
+| `progress`                           | `{ reactions: true }`                                                  | Set `reactions: false` to skip the `eyes` reaction when a turn starts.                                                                                                                                              |
+| `pullRequestContext`                 | Built-in skip list for generated files                                 | `{ excludedFiles }` adds glob patterns whose patches are left out of PR context.                                                                                                                                    |
+| `turnPolicy`                         | `"steer"`                                                              | `"steer"` or `"queue"` for messages that arrive during a turn. `{ mode: "steer", principal }` also decides whether another person's message joins. See [Overlapping messages](/docs/channels#overlapping-messages). |
+| `onComment`                          | Dispatch comments that include the invocation token                    | `(ctx, comment)` hook for issue, pull request, and review comments.                                                                                                                                                 |
+| `onIssue`                            | None                                                                   | `(ctx, issue)` hook for `issues` events.                                                                                                                                                                            |
+| `onPullRequest`                      | None                                                                   | `(ctx, pullRequest)` hook for `pull_request` events.                                                                                                                                                                |
+| `onCheckSuite`                       | None                                                                   | `(ctx, checkSuite)` hook for `check_suite` events.                                                                                                                                                                  |
+| `onCheckRun`                         | None                                                                   | `(ctx, checkRun)` hook for `check_run` events.                                                                                                                                                                      |
+| `onWorkflowRun`                      | None                                                                   | `(ctx, workflowRun)` hook for `workflow_run` events.                                                                                                                                                                |
+| `experimental.subscriptions.onEvent` | None                                                                   | Enables channel event subscriptions and filters or formats each matching webhook occurrence for each subscriber.                                                                                                    |
+| `events`                             | eve's default handlers                                                 | Per-event handler overrides for replies, reactions, and checkout.                                                                                                                                                   |
 
 The channel mounts `POST /eve/v1/github`.
 
@@ -118,6 +122,22 @@ export default githubChannel({
 
 The CI hooks expose normalized `action`, `status`, `conclusion`, `app.slug`, `headSha`, and `pullRequests` fields, plus `checkSuiteId`, `checkRunId`, or `workflowRunId`. For `workflow_run`, which only GitHub Actions sends, `app.slug` is `"github-actions"`. A CI turn replies on the first PR in `pullRequests`. When the array is empty, the hook still runs but must return `null`, because there is no thread to reply in.
 
+## Subscriptions
+
+Passing `experimental.subscriptions.onEvent` enables durable event subscriptions (`eve__subscribe` and `eve__subscription_stop`, with `eve__search` to find events) for the GitHub channel. The API is experimental and can change in any release.
+
+- **Event catalog.** Event names follow `<x-github-event>.<payload.action>` when `payload.action` is a string, or `<x-github-event>` otherwise (for example `push`). A `repository_dispatch` delivery is always the bare `repository_dispatch`, because its `action` is the `event_type` the sender chose. `eve__search` lists GitHub's standard webhook event names, `eve__subscribe` rejects any other name with the closest names, and `experimental.subscriptions.events` narrows both to the events you list. `onEvent` decides which deliveries reach the session. `ping` deliveries and webhooks that carry neither a repository nor an organization, or no identifiable event name, are ignored.
+- **Scopes (`input`).** Each event offers only the scope it supports, all lowercase and matching `^[^A-Z]+$`. Every event takes `owner`, the account or organization. An event whose payload carries a repository, or may carry one such as `team.added_to_repository`, also takes `repo`, and an event about an issue or pull request also takes an integer `number >= 1`, which requires `repo`. A webhook emits under `{ owner }`, then `{ owner, repo }`, then `{ owner, repo, number }` for each number in `issue`, `pull_request`, or `pull_requests` (also under `check_suite`, `check_run`, and `workflow_run`), as the event has them. Organization events such as `projects_v2.created` take `owner` only. Events that GitHub sends only to the App, such as `installation.created`, and `ping` are not offered.
+- **PR-scoped statuses.** Subscribe with `source: "github"`, `event: "status"`, and `input: { owner: "acme", repo: "web", number: 42 }` to receive statuses for a pull request only while it is open and its current head matches the status commit. Omit `number` to receive all status deliveries for the repository. If the repository has PR-scoped status subscriptions, eve looks up the commit's associated PRs once per delivery attempt (up to five pages of 100). All subscribers share that lookup. Otherwise eve skips it. On a match, `onEvent` receives `event.data.numbers: [number]`.
+- **Ending a status subscription.** Enable the `pull_request` webhook on the GitHub App to retire PR-scoped status subscriptions when eve receives a merge. Closing without merging keeps the subscription active for a possible reopen. Set a finite `ttlMs` to limit lookups if the merge event never arrives.
+- **Status lookup errors.** Grant the GitHub App `Pull requests: Read-only`. eve warns and drops a status for permission denials or missing PRs. The workflow host retries throttled reads (`403` or `429`) using GitHub's retry or reset time, or exponential backoff starting at one minute if neither is available.
+- **Registered webhooks.** After `onSubscribe` accepts the subscriber, `eve__subscribe` reads the App's webhook events from GitHub, with `GET /apps/{slug}` and `credentials.installationToken` (the slug comes from `credentials.appSlug`, then `GITHUB_APP_SLUG`, and never from `botName`, which is only the invocation name), or with `GET /app` and the App key when there is no installation token. It rejects the subscription, naming the webhook, when the App does not receive the event's webhook, and rejects it with GitHub's status and message when the read fails. The check runs on every subscribe and is not cached. GitHub lists the App's events, not each installation's.
+- **Authorization.** Any session of the agent can subscribe to any repository where the GitHub App is installed. Without `experimental.subscriptions.onSubscribe`, `onEvent` is the only check. Define `onSubscribe({ auth, sessionId, subscription })` to check `auth` against `subscription.input.owner` and `.repo` (absent for an event of the whole account) when the session subscribes. It throws to deny and returns `{ input }` to narrow the scope. Set `experimental.subscriptions.requireRepo` when `onSubscribe` denies every subscription without a `repo`, so eve skips the `{ owner }` scope for each webhook.
+- **Callback input.** `onEvent({ auth, sessionId, event, subscription })`, where `event` has `{ id, name, data }` and `event.data` has `{ delivery, owner, repository, sender, numbers, payload }`, where `repository` is absent for an organization event.
+- **Return value.** A non-empty `string` sends that message, and `describeGitHubEvent(event)` from `eve/experimental/channels/github` builds the default message with the JSON payload truncated to 8,000 characters and marked as untrusted external data. `null` drops the event. `{ retire: true }` ends that subscription without sending a message. Any other value fails the delivery. Subscriptions to events that `onEvent` drops still stay open and invoke `onEvent` on every webhook, so list the supported events in `experimental.subscriptions.events`.
+- **Bot-loop guard.** Comment and review events (`issue_comment`, `pull_request_review_comment`, `pull_request_review`) written by the channel's own App (identified by `appSlug` in `credentials`, or `GITHUB_APP_SLUG`) are skipped; when no App slug is known, comment and review events from any bot account are skipped. CI events triggered by the bot, such as `check_suite.completed`, still deliver.
+- **Interaction with inbound hooks.** Subscriptions run independently of `onComment`, `onIssue`, `onPullRequest`, `onCheckSuite`, `onCheckRun`, and `onWorkflowRun`. `onComment` still dispatches `@botName` mentions by default unless you pass `onComment: () => null`.
+
 ## Delivery
 
 When a turn starts, the channel adds an `eyes` reaction to the comment that triggered it. Set `progress: { reactions: false }` to skip it. The reply posts as a comment on the timeline or in the review thread, split across several comments when long. A failed turn posts a short error comment with an error id.
@@ -130,7 +150,7 @@ GitHub comments have no buttons or cards, so an approval or question posts as a 
 
 To start a session without a comment, call `to(github, target).send(message, { auth })` from a schedule's `run` handler. From another channel, call `ctx.to(github, target).send(message, { auth })`. The target needs `owner`, `repo`, and exactly one of `issueNumber` or `pullRequestNumber`. This sends a message to the agent, not a comment to GitHub.
 
-To post without invoking the model, use `ctx.channel.thread.post(...)` inside a GitHub event handler. To retry and deduplicate notifications across providers yourself, see [Durable cross-channel notifications](/docs/patterns/durable-cross-channel-notifications).
+To post without invoking the model, use `ctx.channel.thread.post(...)` inside a GitHub event handler, or [`callGitHubApi(...)`](#arbitrary-api-calls) elsewhere. To retry and deduplicate notifications across providers yourself, see [Durable cross-channel notifications](/docs/patterns/durable-cross-channel-notifications).
 
 ## Attachments
 
@@ -150,7 +170,21 @@ The installation token never enters the sandbox, because the sandbox firewall ad
 
 For any other GitHub API call, use `ctx.github.request({ method, path, body })`. It sends the installation token.
 
-## What to read next
+Outside a GitHub handler, such as in a tool or schedule, call `callGitHubApi` with the channel's credentials:
 
-- [Channels overview](/docs/channels): the channel contract and every built-in channel
-- [Auth & route protection](/docs/guides/auth-and-route-protection): authenticating inbound traffic
+```ts
+import { connectGitHubCredentials } from "@vercel/connect/eve";
+import { callGitHubApi } from "eve/channels/github";
+
+const { body } = await callGitHubApi<{ readonly number: number }>({
+  credentials: connectGitHubCredentials("github/my-agent"),
+  method: "POST",
+  path: "/repos/acme/web/issues",
+  body: { title: "Nightly build failed" },
+});
+```
+
+- With `credentials.installationToken`, as Connect sets, it sends that token. With your own App, pass `installationId`, and it creates and caches an installation token from `appId` and `privateKey`, which default to `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`.
+- Pass a `path` that starts with `/`, not a full URL. To configure the API server, use the same `api` option as the channel, `{ apiBaseUrl, fetch }`.
+- It sends `body` as JSON and returns `{ body, ok, status }`. The response body is parsed JSON, `null` when empty, or raw text otherwise. It is not validated against the type you pass.
+- A non-2xx response throws `GitHubApiError` with `status`, `method`, `path`, and the response `body`.

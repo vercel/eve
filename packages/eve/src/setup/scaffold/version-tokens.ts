@@ -17,13 +17,12 @@ function bareToken(name: string): string {
 
 const NODE_ENGINE_TOKEN = bareToken("NODE_ENGINE");
 
-export const DEFAULT_CONNECT_PACKAGE_VERSION = "2.7.0";
-
 const TOKEN_SOURCES: Readonly<Record<string, TokenSource>> = {
   [versionToken("EVE_PACKAGE")]: { kind: "eve-version" },
   [versionToken("EVE_PACKAGE_DEPENDENCY")]: { kind: "eve-version" },
   [NODE_ENGINE_TOKEN]: { kind: "eve-node-engine" },
   [versionToken("AI_SDK")]: { kind: "catalog", packageName: "ai" },
+  [versionToken("CONNECT")]: { kind: "catalog", packageName: "@vercel/connect" },
   [versionToken("NEXT")]: { kind: "catalog", packageName: "next" },
   [versionToken("REACT")]: { kind: "catalog", packageName: "react" },
   [versionToken("REACT_DOM")]: { kind: "catalog", packageName: "react-dom" },
@@ -124,4 +123,8 @@ export function resolveVersionToken(field: string, value: string): string {
   }
   resolvedTokens.set(value, resolved);
   return resolved;
+}
+
+export function resolveConnectPackageVersion(version?: string): string {
+  return resolveVersionToken("connectPackageVersion", version ?? "__CONNECT_VERSION__");
 }

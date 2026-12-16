@@ -20,6 +20,9 @@ describe("createLlmsIndex", () => {
     const output = createLlmsIndex();
 
     expect(output).toContain("node_modules/eve/docs/");
+    expect(output).toContain("`main` branch");
+    expect(output).toContain("unreleased changes");
+    expect(output).not.toMatch(/\blatest release\b/i);
     expect(output).toContain(
       "It is not a shared API, authorization server, MCP server, or A2A server",
     );

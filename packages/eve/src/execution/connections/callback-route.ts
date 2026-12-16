@@ -1,10 +1,10 @@
 import { isSignInCallbackToken } from "#execution/callback-hook-tokens.js";
 import { deliverToHostedHook } from "#execution/hosts.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
-import { resumeRunnableHook } from "#execution/session-inbox/owner.js";
+import { resumeRunnableHook } from "#hosts/workflow/session-inbox/owner.js";
 
-import type { RouteContext } from "#public/definitions/channel.js";
-import { buildAuthorizationCompletePage } from "#runtime/connections/authorization-complete-page.js";
+import type { RouteContext } from "#definitions/authoring/channel.js";
+import { buildAuthorizationCallbackPage } from "#connections/runtime/authorization-callback-page.js";
 import type { AuthorizationCallback } from "#shared/connection-types.js";
 
 export async function handleConnectionCallbackRequest(
@@ -41,8 +41,8 @@ export async function handleConnectionCallbackRequest(
     return callbackNotPending();
   }
 
-  return buildAuthorizationCompletePage(
-    callback.params.error === undefined ? "authorized" : "failed",
+  return buildAuthorizationCallbackPage(
+    callback.params.error === undefined ? "received" : "failed",
   );
 }
 

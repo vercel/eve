@@ -1,4 +1,4 @@
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { deployedSelfModificationConfigSchema } from "../remote/config-schema.js";
@@ -18,7 +18,7 @@ class StatefulCredentialProvider {
 
 describe("self-modification extension config", () => {
   it("accepts the same static model and reasoning values as agent configuration", () => {
-    const languageModel = new MockLanguageModelV3();
+    const languageModel = new MockLanguageModelV4();
 
     expect(
       selfModificationConfigSchema.parse({ model: "provider/model", reasoning: "high" }),

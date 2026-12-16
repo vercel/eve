@@ -22,20 +22,20 @@
     "check": "oxlint --config lint.config.ts && oxfmt --check",
     "fix": "oxlint --config lint.config.ts --fix && oxfmt --write",
     "test": "vitest run",
-    "test:smoke": "vitest run --config vitest.config.ts agent/lib/analyst/bounded-query.test.ts agent/lib/analyst/approval-card.test.ts agent/lib/integrations/slack/channel.test.ts",
+    "test:smoke": "vitest run --config vitest.config.ts agent/lib/analyst/bounded-query.test.ts agent/lib/analyst/approval-card.test.ts agent/lib/integrations/slack/channel.test.ts agent/instructions/current-time.test.ts",
     "validate": "pnpm run check && pnpm run typecheck && pnpm run test && pnpm run knip",
     "knip": "knip"
   },
   "dependencies": {
     "@vercel/connect": "2.9.3",
     "ai": "^7.0.173",
-    "eve": "^1.0.0",
+    "eve": "1.11.0",
     "just-bash": "3.6.0",
     "pg": "^8.23.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/node": "24.x",
+    "@types/node": "26.x",
     "@types/pg": "^8.23.1",
     "eslint-plugin-jsdoc": "^65.2.1",
     "eslint-plugin-tsdoc": "^0.5.4",
@@ -48,7 +48,7 @@
     "vitest": "^5.0.3"
   },
   "engines": {
-    "node": "24.x"
+    "node": "26.x"
   },
-  "packageManager": "pnpm@12.21.0"
+  "packageManager": "pnpm@12.29.0"
 }

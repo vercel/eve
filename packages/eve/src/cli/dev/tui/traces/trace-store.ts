@@ -1,11 +1,11 @@
-import type { LocalTrace, LocalTraceSpan } from "#tracing/local/trace-reader.js";
+import type { LocalTrace, LocalTraceSpan } from "#instrumentation/tracing/local/trace-reader.js";
 import {
   assembleLocalTrace,
   listLocalTraceIds,
   listLocalTraceSegments,
   readLocalTraceActivityMs,
   readLocalTraceSegment,
-} from "#tracing/local/trace-reader.js";
+} from "#instrumentation/tracing/local/trace-reader.js";
 
 export interface TraceStoreEntry {
   readonly traceId: string;

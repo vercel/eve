@@ -4,16 +4,25 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { useScenarioApp } from "../../src/internal/testing/scenario-app.js";
+import { Client } from "#client/client.js";
+import type { Delivery } from "#client/delivery.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
 import {
   readDevelopmentRevision,
   startEveDev,
   waitForCondition,
-} from "#internal/testing/dev-server-harness.js";
-import { sendDevelopmentMessage } from "../dev-client-harness/send-message.js";
-import { createDevelopmentSessionState } from "../dev-client-harness/session.js";
+} from "#testing/dev-server-harness.js";
 
 const scenarioApp = useScenarioApp();
+
+async function collectDeliveryEvents(delivery: Delivery): Promise<SessionStreamEvent[]> {
+  const events: SessionStreamEvent[] = [];
+  for await (const event of delivery.stream()) {
+    events.push(event);
+  }
+  return events;
+}
 
 describe("just-bash automatic installation", () => {
   it("defers installation until sandbox access without approving optional native codec builds", async () => {
@@ -56,18 +65,16 @@ describe("just-bash automatic installation", () => {
       expect(await readFile(join(app.appRoot, "pnpm-workspace.yaml"), "utf8")).not.toContain(
         "ignoredOptionalDependencies:",
       );
-      const sessions = [createDevelopmentSessionState(), createDevelopmentSessionState()];
+      const client = new Client({ baseUrl: server.url });
+      const created = await Promise.all([
+        client.sessions.create({ message: "Run check_shell" }),
+        client.sessions.create({ message: "Run check_shell" }),
+      ]);
       const results = await Promise.all(
-        sessions.map((session) =>
-          sendDevelopmentMessage({
-            message: "Run check_shell",
-            session,
-            serverUrl: server.url,
-          }),
-        ),
+        created.map(({ delivery }) => collectDeliveryEvents(delivery)),
       );
-      for (const result of results) {
-        expect(JSON.stringify(result.events), `${server.stdout()}\n${server.stderr()}`).toContain(
+      for (const events of results) {
+        expect(JSON.stringify(events), `${server.stdout()}\n${server.stderr()}`).toContain(
           "lazy-ready",
         );
       }
@@ -88,12 +95,9 @@ describe("just-bash automatic installation", () => {
         async () => (await readDevelopmentRevision(server.url)) !== initialRevision,
         () => `Expected authored rebuild.\n${server.stdout()}\n${server.stderr()}`,
       );
-      const resumed = await sendDevelopmentMessage({
-        message: "Run check_shell",
-        session: sessions[0]!,
-        serverUrl: server.url,
-      });
-      expect(JSON.stringify(resumed.events), `${server.stdout()}\n${server.stderr()}`).toContain(
+      const resumedDelivery = await created[0]!.session.send("Run check_shell");
+      const resumedEvents = await collectDeliveryEvents(resumedDelivery);
+      expect(JSON.stringify(resumedEvents), `${server.stdout()}\n${server.stderr()}`).toContain(
         "lazy-ready",
       );
     } finally {

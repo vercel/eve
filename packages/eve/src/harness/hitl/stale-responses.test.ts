@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { tablesOf } from "#internal/testing/session-machine.js";
+import { tablesOf } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
 import {

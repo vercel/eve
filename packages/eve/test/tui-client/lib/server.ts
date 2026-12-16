@@ -1,6 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
-import { access, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -13,9 +12,12 @@ const FORCE_KILL_GRACE_MS = 2_000;
 const TERMINATE_GRACE_MS = 5_000;
 const PROC_ROOT = "/proc";
 
-const BUILD_STATE_DIR = process.env.EVE_TUI_BUILD_STATE_DIR;
-
-export type AgentServerMode = "built" | "dev";
+const PREBUILT_APPS = new Set(
+  (process.env.EVE_TUI_PREBUILT_APPS ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => name.length > 0),
+);
 
 export interface AgentServerHandle {
   readonly baseUrl: string;
@@ -28,32 +30,31 @@ export interface PnpmCommand {
 }
 
 export interface AgentServerCommandPlan {
-  readonly build?: PnpmCommand;
+  readonly build: PnpmCommand;
   readonly start: PnpmCommand;
 }
 
 export async function startAgentServer(input: {
   readonly appName: string;
-  readonly mode?: AgentServerMode;
   readonly port?: number;
+  readonly signal?: AbortSignal;
   readonly startEnv?: NodeJS.ProcessEnv;
 }): Promise<AgentServerHandle> {
   const plan = createAgentServerCommandPlan(input);
-  const mode = input.mode ?? "built";
   const port = input.port ?? DEFAULT_PORT;
   const baseUrl = `http://localhost:${port}`;
 
-  if (plan.build !== undefined) {
-    if (await builtInThisRun(input.appName)) {
-      console.log(theme.muted(`[tui] reusing the "${input.appName}" build from this run ...`));
-    } else {
-      console.log(theme.muted(`[tui] building "${input.appName}" before smoke run ...`));
-      await runPnpmCommand({ ...plan.build, env: process.env });
-      await recordBuild(input.appName);
-    }
+  input.signal?.throwIfAborted();
+
+  if (PREBUILT_APPS.has(input.appName)) {
+    console.log(theme.muted(`[tui] reusing the "${input.appName}" build from this run ...`));
+  } else {
+    console.log(theme.muted(`[tui] building "${input.appName}" before smoke run ...`));
+    await runPnpmCommand({ ...plan.build, env: process.env });
   }
 
-  console.log(theme.muted(`[tui] starting "${input.appName}" ${mode} server on ${baseUrl} ...`));
+  input.signal?.throwIfAborted();
+  console.log(theme.muted(`[tui] starting "${input.appName}" built server on ${baseUrl} ...`));
 
   const serverEnv = { ...(input.startEnv ?? process.env), EVE_DEV: "1" };
 
@@ -91,32 +92,22 @@ export async function startAgentServer(input: {
       appName: input.appName,
       baseUrl,
       child,
+      signal: input.signal,
     });
   } catch (error) {
     await stop();
     throw error;
   }
 
-  console.log(theme.muted(`[tui] "${input.appName}" ${mode} server is ready.`));
+  console.log(theme.muted(`[tui] "${input.appName}" built server is ready.`));
   return { baseUrl, stop };
 }
 
 export function createAgentServerCommandPlan(input: {
   readonly appName: string;
-  readonly mode?: AgentServerMode;
   readonly port?: number;
 }): AgentServerCommandPlan {
-  const mode = input.mode ?? "built";
   const port = input.port ?? DEFAULT_PORT;
-
-  if (mode === "dev") {
-    return {
-      start: {
-        args: ["--filter", input.appName, "run", "dev", "--no-ui", "--port", String(port)],
-        label: `start ${input.appName}`,
-      },
-    };
-  }
 
   return {
     build: {
@@ -149,24 +140,6 @@ function spawnServerProcess(input: {
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
   });
-}
-
-async function builtInThisRun(appName: string): Promise<boolean> {
-  if (BUILD_STATE_DIR === undefined) return false;
-
-  try {
-    await access(join(BUILD_STATE_DIR, appName));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function recordBuild(appName: string): Promise<void> {
-  if (BUILD_STATE_DIR === undefined) return;
-
-  await mkdir(BUILD_STATE_DIR, { recursive: true });
-  await writeFile(join(BUILD_STATE_DIR, appName), "");
 }
 
 async function runPnpmCommand(input: {
@@ -208,23 +181,35 @@ async function waitForAgentServer(input: {
   readonly appName: string;
   readonly baseUrl: string;
   readonly child: ChildProcess;
+  readonly signal?: AbortSignal;
 }): Promise<void> {
   const deadline = Date.now() + HEALTH_TIMEOUT_MS;
 
   while (Date.now() < deadline) {
+    input.signal?.throwIfAborted();
     if (input.child.exitCode !== null) {
       throw new Error(
         `Agent server process exited (code=${input.child.exitCode}) before becoming healthy.`,
       );
     }
 
+    const requestSignal =
+      input.signal === undefined
+        ? AbortSignal.timeout(2_000)
+        : AbortSignal.any([AbortSignal.timeout(2_000), input.signal]);
     const healthResponse = await fetch(`${input.baseUrl}/eve/v1/health`, {
-      signal: AbortSignal.timeout(2_000),
+      signal: requestSignal,
     }).catch(() => undefined);
+    input.signal?.throwIfAborted();
     if (healthResponse?.ok) {
+      const infoSignal =
+        input.signal === undefined
+          ? AbortSignal.timeout(2_000)
+          : AbortSignal.any([AbortSignal.timeout(2_000), input.signal]);
       const infoResponse = await fetch(`${input.baseUrl}/eve/v1/info`, {
-        signal: AbortSignal.timeout(2_000),
+        signal: infoSignal,
       }).catch(() => undefined);
+      input.signal?.throwIfAborted();
       if (infoResponse?.ok) {
         const agentName = getAgentNameFromInfoPayload(await infoResponse.json());
         if (agentName === input.appName) return;
@@ -239,7 +224,7 @@ async function waitForAgentServer(input: {
       }
     }
 
-    await sleep(HEALTH_POLL_INTERVAL_MS);
+    await sleep(HEALTH_POLL_INTERVAL_MS, undefined, { signal: input.signal });
   }
 
   throw new Error(

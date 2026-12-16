@@ -68,7 +68,7 @@ export async function prepareWebAuthScaffold(input: {
       ...document.dependencies,
       "better-auth":
         document.dependencies?.["better-auth"] ??
-        resolveWebPackageVersions(undefined, "sign-in-with-vercel").betterAuthPackageVersion,
+        resolveWebPackageVersions(undefined).betterAuthPackageVersion,
     };
     for (const file of writes) await writeTextFile(file.path, file.source, { force: true });
     await writeTextFile(packagePath, `${JSON.stringify(document, null, 2)}\n`, { force: true });

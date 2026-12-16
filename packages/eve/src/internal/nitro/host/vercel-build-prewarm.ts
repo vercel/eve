@@ -1,7 +1,8 @@
-import { prewarmAppSandboxes } from "#execution/sandbox/prewarm.js";
+import { prewarmAppSandboxes } from "#runtime/sandbox/prewarm.js";
 
 type PrewarmAppSandboxesInput = Parameters<typeof prewarmAppSandboxes>[0];
 
+const JUST_BASH_PROVIDER_NAME = "just-bash";
 const MISSING_VERCEL_BUILD_OIDC_ERROR =
   "Cannot build deployable Vercel output because this app's sandbox templates need preparation and " +
   "VERCEL_OIDC_TOKEN is missing. Run `vercel link` and `vercel pull`, then retry " +
@@ -20,6 +21,9 @@ export async function runVercelBuildPrewarm(input: PrewarmAppSandboxesInput): Pr
   await prewarmAppSandboxes({
     ...input,
     async dispatch({ context, provider }) {
+      if (provider.providerName === JUST_BASH_PROVIDER_NAME) {
+        return await provider.implementation.prepare(context);
+      }
       if (!context.isEmpty) throw new Error(MISSING_VERCEL_BUILD_OIDC_ERROR);
       return await provider.implementation.prepare({
         ...context,
