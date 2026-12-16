@@ -543,6 +543,12 @@ export function createBoardClient(
     if (typeof refusal === "string") throw new Error(refusal);
   };
 
+  const vetThread = async (id: string, text: string): Promise<void> => {
+    if (outgoing === undefined) return;
+    const { message } = await handle.thread(id, { limit: 1 });
+    await vet(message.channel, text, message.re != null);
+  };
+
   const held = (claim: BoardClaim): BoardHeldTask => {
     const task = handle.tasks.held(claim.taskId, { epoch: claim.epoch, token: claim.token });
     return {
@@ -617,6 +623,7 @@ export function createBoardClient(
       return writtenOf(await handle.reply(id, postOf(post)));
     },
     async edit(id, text) {
+      await vetThread(id, text);
       await handle.edit(id, text);
     },
     upload: async (file) =>
@@ -676,6 +683,8 @@ export function createBoardClient(
       (await handle.channels()).channels.map((channel) => ({ path: channel.path })),
     download: async (attachmentId) => await handle.download(attachmentId),
     async schedule(target, options) {
+      if ("re" in target) await vetThread(target.re, options.text);
+      else await vet(target.channel, options.text, false);
       const schedule = await handle.schedule(
         "re" in target ? { re: target.re } : target.channel,
         toScheduleOptions(options),
@@ -710,6 +719,7 @@ export function createBoardClient(
       claimedOf(await handle.tasks.claim(taskId, lease === undefined ? {} : { lease })),
     held,
     async createTask(channel, task) {
+      await vet(channel, task.text, false);
       const created = await handle.tasks.create(channel, {
         text: task.text,
         ...(task.labels !== undefined && { labels: { ...task.labels } }),

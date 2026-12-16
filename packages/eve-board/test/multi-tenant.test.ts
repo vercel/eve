@@ -3,13 +3,19 @@ import { test } from "node:test";
 
 import { SessionNotActiveError } from "eve/sessions";
 
+import extension from "../extension/extension.ts";
+
 import type { BoardChannelState } from "../extension/lib/board-channel.ts";
 import { createBoardChannel } from "../extension/lib/board-channel.ts";
 import { createBoardClaimsHook, readSessionClaim } from "../extension/lib/claims.ts";
 import { createBoardClient, type BoardSettings } from "../extension/lib/client.ts";
 import { ensureInteractionSchemas } from "../extension/lib/hitl.ts";
 import type { BoardTarget, BoardTargetResolver } from "../extension/lib/tenancy.ts";
-import { defineBoardPostTool, defineBoardReadTool } from "../extension/lib/tools/messages.ts";
+import {
+  defineBoardBoardsTool,
+  defineBoardPostTool,
+  defineBoardReadTool,
+} from "../extension/lib/tools/messages.ts";
 import { createWatch, DEFAULT_WATCH_CHANNEL } from "../extension/lib/watches.ts";
 import { defineBoardClaimTaskTool, defineBoardCompleteTaskTool } from "../extension/lib/tools.ts";
 import {
@@ -457,6 +463,69 @@ test("a session's outgoing hook vets every post and reply it writes, in tools an
   }).board;
   await assert.rejects(inHuman.reply("answer"), /Only V can post in work\/human/u);
   assert.equal(seen.at(-1) && (seen.at(-1) as { reply: boolean }).reply, true);
+});
+
+test("outgoing also vets tasks, schedules, and edits, so no write path reaches a channel around it", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  const seen: string[] = [];
+  const client = createBoardClient(
+    { id: "brd_a1", profile: "julian-claude", team: "team_x" },
+    { "work/": "all" },
+    (post) => {
+      seen.push(`${post.channel}:${post.reply}:${post.text}`);
+      return post.channel === "work/human" ? "Only V can write in work/human." : undefined;
+    },
+  );
+  await assert.rejects(client.createTask("work/human", { text: "task" }), /Only V can write/u);
+  await assert.rejects(
+    client.schedule({ channel: "work/human" }, { in: "1h", text: "later" }),
+    /Only V can write/u,
+  );
+  const ok = await client.post("work/one", { text: "hello" });
+  await client.createTask("work/one", { text: "do it" });
+  await client.schedule({ channel: "work/one" }, { in: "1h", text: "tick" });
+  await client.edit(ok.id, "hello again");
+  assert.deepEqual(seen, [
+    "work/human:false:task",
+    "work/human:false:later",
+    "work/one:false:hello",
+    "work/one:false:do it",
+    "work/one:false:tick",
+    "work/one:false:hello again",
+  ]);
+  const calls = teams.byId.get("brd_a1")!.calls;
+  assert.equal(calls.filter((call) => call.includes("work/human")).length, 0);
+});
+
+test("multiTenant can't be combined with per-board settings, which tenant sessions would skip", () => {
+  const parses = (input: unknown) =>
+    (extension.schema as { safeParse(input: unknown): { success: boolean } }).safeParse(input)
+      .success;
+  assert.equal(parses({ multiTenant: {}, profile: "svc" }), true);
+  assert.equal(parses({ boards: { a: { can: ["read"], name: "alpha" } } }), true);
+  assert.equal(parses({ boards: { a: { can: ["read"], name: "alpha" } }, multiTenant: {} }), false);
+  assert.equal(parses({ boards: { "*": true }, multiTenant: {} }), false);
+});
+
+test("the boards tool tells a tenant session about its own board only", async () => {
+  await startTeamBoards([
+    { id: "brd_a1", name: "A", team: "team_x" },
+    { id: "brd_b1", name: "B", team: "team_x" },
+  ]);
+  const settings: BoardSettings = { can: { "work/": "all" }, multiTenant: {}, profile: "svc" };
+  const channel = compiledChannel(createBoardChannel(() => settings));
+  const state: BoardChannelState = {
+    board: "brd_a1",
+    channel: "work",
+    team: "team_x",
+    threadId: null,
+  };
+  const metadata = channel.adapter.instrumentation.metadata(state);
+  const result = await runTool(defineBoardBoardsTool(() => settings), {}, { callId: "c1", metadata });
+  assert.deepEqual(result, {
+    boards: [{ board: "brd_a1", default: true, id: "brd_a1", team: "team_x" }],
+    defaultBoardId: "brd_a1",
+  });
 });
 
 test("a resolved session keeps its tenant team on replies and typing when multiTenant.session isn't set, and refuses a profile it can't turn into grants", async () => {

@@ -494,10 +494,28 @@ export async function resolveWakeBoard(
   );
 }
 
-export async function listAccessibleBoards(settings: BoardSettings): Promise<{
+export async function listAccessibleBoards(
+  settings: BoardSettings,
+  session: BoardSessionRef = {},
+): Promise<{
   readonly boards: readonly AccessibleBoardSummary[];
   readonly defaultBoardId: string | null;
 }> {
+  if ((session.profile != null && session.profile !== "") || session.team != null) {
+    // A tenant session reaches only its own board, so it never learns that other boards exist.
+    const own = await selectSessionBoard(settings, undefined, session);
+    return {
+      boards: [
+        {
+          board: own.key,
+          default: true,
+          id: own.id,
+          ...(own.team !== undefined && { team: own.team }),
+        },
+      ],
+      defaultBoardId: own.id ?? null,
+    };
+  }
   const set = resolveBoards(settings);
   if (set.shorthand) {
     const entry = set.byKey.values().next().value!;

@@ -174,6 +174,12 @@ export default defineExtension({
       if (value.configurers !== undefined) fail(["configurers"], CONFIGURERS_REMOVED);
       checkIdConflicts(value, [], "Cannot ");
       if (value.boards === undefined) return;
+      if (value.multiTenant !== undefined) {
+        fail(
+          ["boards"],
+          "Cannot combine `boards` with `multiTenant`: tenant boards act with the top-level `profile`, `can`, and `authorize`, or what `multiTenant.session` grants, and would skip any per-board settings.",
+        );
+      }
       if (value.id !== undefined || value.name !== undefined || value.url !== undefined) {
         fail(
           ["boards"],
