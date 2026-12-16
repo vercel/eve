@@ -19,7 +19,13 @@ import {
 } from "#channels/slack/transport.js";
 import { composeInteractionCards, composeSlackRenderers } from "#channels/slack/renderers.js";
 import { renderDefaultSlackTaskCard, withTaskCards } from "#channels/slack/task-card.js";
-import { stopStatusKeepalive } from "#channels/slack/thread-status.js";
+import {
+  hasActiveStatus,
+  refreshActiveStatus,
+  STATUS_KEEPALIVE_INTERVAL_MS,
+  STATUS_SUSPENDED_MAX_REFRESHES,
+  stopStatusKeepalive,
+} from "#channels/slack/thread-status.js";
 import { createSlackConversationKindReader } from "#channels/slack/privacy.js";
 import { createSlackUserResolver } from "#channels/slack/user-info.js";
 import { receiveOnSlack } from "#channels/slack/dispatch.js";
@@ -43,6 +49,7 @@ import type {
   SlackChannelContext,
   SlackChannelCredentials,
   SlackChannelState,
+  SlackEventContext,
   SlackReceiveTarget,
   SlackInstrumentationMetadata,
 } from "#channels/slack/types.js";
@@ -269,6 +276,12 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
   if (isCompiledChannel(channel)) {
     channel.adapter.close = (state) => {
       stopStatusKeepalive(state as SlackChannelState, { close: true });
+    };
+    channel.adapter.statusKeepalive = {
+      intervalMs: STATUS_KEEPALIVE_INTERVAL_MS,
+      maxRefreshes: STATUS_SUSPENDED_MAX_REFRESHES,
+      refresh: (ctx) => refreshActiveStatus(ctx as SlackEventContext),
+      shouldRefresh: (state) => hasActiveStatus(state as SlackChannelState),
     };
   }
   return channel;

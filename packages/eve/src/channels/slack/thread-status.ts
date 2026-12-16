@@ -9,6 +9,7 @@ import type { ChannelEventContext } from "#definitions/authoring/channel.js";
 
 const STATUS_REFRESH_MS = 30_000;
 export const STATUS_KEEPALIVE_INTERVAL_MS = 75_000;
+export const STATUS_SUSPENDED_MAX_REFRESHES = 24;
 const SESSION_STATUS_REFRESH_MS = 30 * 60_000;
 const SESSION_STATUS_FAILED_BACKOFF_MS = 60_000;
 
@@ -263,6 +264,20 @@ async function writeStatus(
   if (needsTyping && options?.keepalive !== false) {
     armStatusKeepalive(channel);
   }
+}
+
+export function hasActiveStatus(state: SlackChannelState): boolean {
+  if (state.quietStatus === true || state.codeChannel === true) return false;
+  const current = state.threadStatus;
+  return current != null && current.atMs > 0 && current.text.length > 0;
+}
+
+export async function refreshActiveStatus(channel: SlackEventContext): Promise<boolean> {
+  if (isCodeChannel(channel) || !hasActiveStatus(channel.state)) return false;
+  const current = channel.state.threadStatus;
+  if (current == null || current.atMs <= 0 || current.text.length === 0) return false;
+  await writeStatus(channel, current.text, { force: true, keepalive: false });
+  return true;
 }
 
 export async function restoreStatus(channel: SlackEventContext): Promise<void> {

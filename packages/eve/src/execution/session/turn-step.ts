@@ -886,13 +886,37 @@ async function runSessionStepBody(
     const nextSerializedContext = serializeContext(ctx);
     stepResult = { ...stepResult, session: aliased };
 
-    const durableResult = resolveSessionStepResult(stepResult, nextSerializedContext);
+    const resolvedResult = resolveSessionStepResult(stepResult, nextSerializedContext);
+    const statusKeepalive = suspendedStatusKeepaliveFor(ctx, resolvedResult);
+    const durableResult =
+      resolvedResult.action === "paused" && statusKeepalive !== undefined
+        ? { ...resolvedResult, statusKeepalive }
+        : resolvedResult;
     if (durableResult.action === "done") await publisher.writer.close();
     return compacted ? { ...durableResult, compacted: true } : durableResult;
   } finally {
     void ensureInstrumentationFlush(pendingFlush);
     await publisher.release();
   }
+}
+
+function suspendedStatusKeepaliveFor(
+  ctx: ContextContainer,
+  result: DurableStepResult,
+): { readonly intervalMs: number; readonly maxRefreshes: number } | undefined {
+  if (result.action !== "paused" || (result.on !== "tasks" && result.on !== "calls")) {
+    return undefined;
+  }
+  const adapter = ctx.get(ChannelKey);
+  const keepalive = adapter?.statusKeepalive;
+  if (keepalive === undefined) return undefined;
+  if (keepalive.shouldRefresh !== undefined && !keepalive.shouldRefresh(adapter?.state ?? {})) {
+    return undefined;
+  }
+  return {
+    intervalMs: keepalive.intervalMs,
+    maxRefreshes: keepalive.maxRefreshes,
+  };
 }
 
 function signInCompletionsOf(matches: readonly MatchedAuthorizationCallback[]): SignInCompletions {
