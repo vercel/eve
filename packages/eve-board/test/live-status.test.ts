@@ -9,6 +9,7 @@ import {
   type BoardChannelState,
   type BoardEventContext,
 } from "../extension/lib/board-channel.ts";
+import { createBoardClient } from "../extension/lib/client.ts";
 import { defineBoardWatchTool } from "../extension/lib/tools.ts";
 import { compiledChannel, fakeFrom, runTool, startBoard } from "./helpers.ts";
 
@@ -90,6 +91,9 @@ async function liveThread(t: TestContext, options: { typingStatus?: number } = {
         text: capability.hidden === true ? undefined : capability.label,
       }),
     settled: () => liveTyping.clear(channel),
+    reply: async () => void (await channel.channel.board.reply({ text: "done" })),
+    startThread: async () =>
+      void (await createBoardClient(settings()).post("work", { text: "elsewhere" })),
     resumed: () => {
       const slice = eventContextFor("s-1", JSON.parse(JSON.stringify(state)) as BoardChannelState);
       return {
@@ -151,6 +155,41 @@ test("settling a turn clears the indicator within a second and the next turn sta
     { lease: 1 },
     { lease: 60, status: "Thinking..." },
   ]);
+});
+
+test("a reply the agent posts clears the status on the board, so settling sends no second clear", async (t) => {
+  const thread = await liveThread(t);
+
+  await thread.started();
+  await thread.tool({ label: "Reading the cache" });
+  await thread.reply();
+  await thread.settled();
+
+  assert.deepEqual(thread.sent, [
+    { lease: 60, status: "Thinking..." },
+    { lease: 60, status: "Reading the cache" },
+  ]);
+});
+
+test("a status written after the agent's reply is still cleared when the turn settles", async (t) => {
+  const thread = await liveThread(t);
+
+  await thread.started();
+  await thread.reply();
+  await thread.tool({ label: "Reading the cache" });
+  await thread.settled();
+
+  assert.deepEqual(thread.sent.at(-1), { lease: 1 });
+});
+
+test("a post that starts another thread leaves the clear in place", async (t) => {
+  const thread = await liveThread(t);
+
+  await thread.started();
+  await thread.startThread();
+  await thread.settled();
+
+  assert.deepEqual(thread.sent.at(-1), { lease: 1 });
 });
 
 test("a turn that answers a reply shows no Thinking... but still shows its reasoning", async (t) => {
@@ -351,7 +390,11 @@ test("a turn that ends in a different runtime slice than the one that started a 
   thread.advance(30_000);
   await tick(30_000);
 
-  assert.equal(thread.sent.length, afterClear, "the clear stopped the timer started by the first slice");
+  assert.equal(
+    thread.sent.length,
+    afterClear,
+    "the clear stopped the timer started by the first slice",
+  );
 });
 
 test("a renewal timer stops by itself after ten minutes", async (t) => {
@@ -400,7 +443,10 @@ test("two sessions on one thread keep their own labels and timers", async (t) =>
 
   thread.advance(30_000);
   await tick(30_000);
-  const renewed = thread.sent.slice(-2).map((body) => body.status).sort();
+  const renewed = thread.sent
+    .slice(-2)
+    .map((body) => body.status)
+    .sort();
   assert.deepEqual(renewed, ["Checking the logs", "Reading the cache"]);
 
   other.release("c-9");

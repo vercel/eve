@@ -37,6 +37,7 @@ import {
   boardAllows,
   boardErrorCode,
   boardPostId,
+  onBoardPost,
   type BoardCan,
   type BoardClaim,
   type BoardClient,
@@ -476,6 +477,7 @@ interface TypingSession {
   timerStartedAtMs: number;
   tail: Promise<void>;
   closed: boolean;
+  postedSinceWrite: boolean;
 }
 
 export interface TypingContext {
@@ -499,6 +501,7 @@ function typingSessionOf({ channel, session }: TypingContext): TypingSession {
       channel,
       closed: false,
       live: new LiveTurnStatus({ maxLength: TYPING_STATUS_MAX_LENGTH, now: () => Date.now() }),
+      postedSinceWrite: false,
       sentAtMs: null,
       tail: Promise.resolve(),
       text: undefined,
@@ -530,12 +533,22 @@ function writeTyping(
   lease: number,
   isClear = false,
 ): Promise<void> {
-  const next = typing.tail.then(() =>
-    typing.closed && !isClear ? undefined : sendTyping(typing.channel, status, lease),
-  );
+  const next = typing.tail.then(async () => {
+    const unneeded = isClear ? typing.postedSinceWrite : typing.closed;
+    if (unneeded) return;
+    await sendTyping(typing.channel, status, lease);
+    typing.postedSinceWrite = false;
+  });
   typing.tail = next;
   return next;
 }
+
+onBoardPost((message) => {
+  const thread = boardThreadId(message);
+  for (const typing of typingSessions.values()) {
+    if (typing.channel.state.threadId === thread) typing.postedSinceWrite = true;
+  }
+});
 
 export const liveTyping = {
   async turnStarted(ctx: TypingContext, replyTurn: boolean): Promise<void> {
@@ -573,10 +586,7 @@ export const liveTyping = {
     await liveTyping.show(ctx, { text: status });
   },
 
-  async show(
-    ctx: TypingContext,
-    update: { readonly text: string | undefined },
-  ): Promise<void> {
+  async show(ctx: TypingContext, update: { readonly text: string | undefined }): Promise<void> {
     const typing = typingSessionOf(ctx);
     const now = Date.now();
     if (update.text === typing.text && typing.sentAtMs !== null && !typingLapsing(typing, now)) {
@@ -625,7 +635,8 @@ export const liveTyping = {
 
   async clear(ctx: TypingContext): Promise<void> {
     const typing = typingSessions.get(ctx.session.id);
-    if (typing === undefined) return await sendTyping(ctx.channel, undefined, TYPING_CLEAR_LEASE_SECONDS);
+    if (typing === undefined)
+      return await sendTyping(ctx.channel, undefined, TYPING_CLEAR_LEASE_SECONDS);
     typingSessions.delete(ctx.session.id);
     closeTypingSession(typing);
     typing.live.reset();

@@ -512,6 +512,17 @@ function createBoardHandle(board: BoardRef): BoardHandle {
   }
 }
 
+const postListeners = new Set<(message: BoardMessage) => void>();
+
+export function onBoardPost(listener: (message: BoardMessage) => void): void {
+  postListeners.add(listener);
+}
+
+function announced<T extends BoardMessage>(message: T): T {
+  for (const listener of postListeners) listener(message);
+  return message;
+}
+
 export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient {
   const profile = (board.profile ?? DEFAULT_BOARD_PROFILE).toLowerCase();
   if (!BOARD_NAME_PATTERN.test(profile)) {
@@ -594,8 +605,8 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
         ...(outcome.skip === true && { skip: true }),
       });
     },
-    post: async (channel, post) => writtenOf(await handle.post(channel, postOf(post))),
-    reply: async (id, post) => writtenOf(await handle.reply(id, postOf(post))),
+    post: async (channel, post) => announced(writtenOf(await handle.post(channel, postOf(post)))),
+    reply: async (id, post) => announced(writtenOf(await handle.reply(id, postOf(post)))),
     async edit(id, text) {
       await handle.edit(id, text);
     },
