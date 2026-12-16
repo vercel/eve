@@ -11,7 +11,7 @@ export function* followRefs(root: JsonObject, schema: unknown): Generator<Record
   }
 }
 
-function resolveLocalRef(root: JsonObject, ref: unknown): unknown {
+export function resolveLocalRef(root: JsonObject, ref: unknown): unknown {
   if (typeof ref !== "string" || (ref !== "#" && !ref.startsWith("#/"))) return undefined;
   let node: unknown = root;
   for (const segment of decodeJsonPointer(ref)) {
@@ -23,7 +23,7 @@ function resolveLocalRef(root: JsonObject, ref: unknown): unknown {
   return node;
 }
 
-const SUBSCHEMA_KEYWORDS = [
+export const SUBSCHEMA_KEYWORDS = [
   "additionalItems",
   "additionalProperties",
   "contains",
@@ -35,8 +35,8 @@ const SUBSCHEMA_KEYWORDS = [
   "unevaluatedItems",
   "unevaluatedProperties",
 ] as const;
-const SUBSCHEMA_LIST_KEYWORDS = ["allOf", "anyOf", "oneOf", "prefixItems"] as const;
-const SUBSCHEMA_MAP_KEYWORDS = [
+export const SUBSCHEMA_LIST_KEYWORDS = ["allOf", "anyOf", "oneOf", "prefixItems"] as const;
+export const SUBSCHEMA_MAP_KEYWORDS = [
   "$defs",
   "definitions",
   "dependencies",

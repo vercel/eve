@@ -6,13 +6,11 @@ import type {
   StandardSchemaV1,
 } from "#compiled/@standard-schema/spec/index.js";
 import { isObject } from "#shared/guards.js";
-import { parseJsonObject, type JsonObject } from "#shared/json.js";
-import { nodeBuiltin, nodeCwd } from "#shared/node-runtime.js";
-import { createCfworkerJsonSchemaValidator } from "#tools/json-schema-validator.js";
+import type { JsonObject } from "#shared/json.js";
+import { createJsonSchemaValidator } from "#tools/json-schema-validator.js";
 import {
   emitJsonSchema,
   getStandardSchemaProperties,
-  readJsonSchemaEmitter,
   type SchemaDirection,
   type SchemaResult,
   type ToolSchemaSource,
@@ -94,7 +92,7 @@ export function defineJsonSchema<T = unknown>(
     "~standard": {
       version: 1,
       vendor: "eve",
-      validate: createCfworkerJsonSchemaValidator(
+      validate: createJsonSchemaValidator(
         schema,
         check as ((value: unknown) => string | undefined) | undefined,
       ),
@@ -125,35 +123,6 @@ export const UNSPECIFIED_INPUT_SCHEMA: ToolSchema = {
 };
 
 const AI_SDK_SCHEMA = Symbol.for("vercel.ai.schema");
-
-type AiAsSchema = typeof import("ai").asSchema;
-
-let cachedAsSchema: AiAsSchema | undefined;
-
-const LEGACY_ZOD_ERROR =
-  "Zod 3 input schemas require a Node.js runtime with the `ai` package available. Upgrade to Zod 4 or provide a plain JSON Schema object.";
-
-function loadLegacyZodAsSchema(): AiAsSchema {
-  if (cachedAsSchema !== undefined) return cachedAsSchema;
-  const nodeModule = nodeBuiltin("node:module");
-  if (nodeModule === undefined) {
-    throw new Error(LEGACY_ZOD_ERROR);
-  }
-  let ai: { readonly asSchema: AiAsSchema };
-  try {
-    ai = nodeModule.createRequire(import.meta.url)("ai") as { readonly asSchema: AiAsSchema };
-  } catch {
-    try {
-      ai = nodeModule.createRequire(`${nodeCwd()}/package.json`)("ai") as {
-        readonly asSchema: AiAsSchema;
-      };
-    } catch (cause) {
-      throw new Error(LEGACY_ZOD_ERROR, { cause });
-    }
-  }
-  cachedAsSchema = ai.asSchema;
-  return cachedAsSchema;
-}
 
 const modelSchemaCache: Record<SchemaDirection, WeakMap<object, Schema>> = {
   input: new WeakMap(),
@@ -250,20 +219,5 @@ function serializeSchema(
 }
 
 function toJsonObject(source: ToolSchemaSource, direction: SchemaDirection): JsonObject {
-  if (direction === "input" && isLegacyZodSchema(source)) {
-    const asSchema = loadLegacyZodAsSchema();
-    const schema = asSchema(source as Parameters<AiAsSchema>[0]);
-    const { $schema: _schemaVersion, ...canonical } = parseJsonObject(schema.jsonSchema);
-    return canonical;
-  }
   return emitJsonSchema(source, direction);
-}
-
-function isLegacyZodSchema(source: ToolSchemaSource): boolean {
-  const standard = getStandardSchemaProperties(source);
-  return (
-    standard !== undefined &&
-    standard.vendor === "zod" &&
-    readJsonSchemaEmitter(standard, "input") === undefined
-  );
 }

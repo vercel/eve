@@ -372,6 +372,84 @@ describe("defineJsonSchema", () => {
     expect(source).toEqual(snapshot);
     expect(Object.getOwnPropertyNames(source)).toEqual(Object.getOwnPropertyNames(snapshot));
   });
+
+  it("enforces numeric, string, array, object, and recursive $ref constraints", () => {
+    const schema = defineJsonSchema({
+      $defs: {
+        node: {
+          properties: {
+            child: { $ref: "#/$defs/node" },
+            name: { maxLength: 3, minLength: 1, pattern: "^[a-z\\p{Emoji}]+$", type: "string" },
+          },
+          required: ["name"],
+          type: "object",
+        },
+      },
+      properties: {
+        count: { exclusiveMaximum: 10, exclusiveMinimum: 0, multipleOf: 2, type: "number" },
+        meta: { maxProperties: 2, minProperties: 1, type: "object" },
+        pair: {
+          items: { type: "boolean" },
+          maxItems: 3,
+          minItems: 2,
+          prefixItems: [{ type: "string" }, { type: "integer" }],
+          type: "array",
+          uniqueItems: true,
+        },
+        step: { multipleOf: 0.1, type: "number" },
+        tree: { $ref: "#/$defs/node" },
+      },
+      type: "object",
+    });
+
+    expect(
+      validate(schema, {
+        count: 4,
+        meta: { a: 1 },
+        pair: ["x", 2, true],
+        step: 0.3,
+        tree: { child: { name: "a😀" }, name: "ab" },
+      }),
+    ).toHaveProperty("value");
+    expect(validate(schema, { count: 0 })).toHaveProperty("issues");
+    expect(validate(schema, { count: 10 })).toHaveProperty("issues");
+    expect(validate(schema, { count: 3 })).toHaveProperty("issues");
+    expect(validate(schema, { meta: {} })).toHaveProperty("issues");
+    expect(validate(schema, { meta: { a: 1, b: 2, c: 3 } })).toHaveProperty("issues");
+    expect(validate(schema, { pair: ["x"] })).toHaveProperty("issues");
+    expect(validate(schema, { pair: ["x", 2, true, false] })).toHaveProperty("issues");
+    expect(validate(schema, { pair: ["x", 2, "bad"] })).toHaveProperty("issues");
+    expect(validate(schema, { pair: ["x", "x"] })).toHaveProperty("issues");
+    expect(validate(schema, { step: 0.35 })).toHaveProperty("issues");
+    expect(validate(schema, { tree: { name: "abcd" } })).toHaveProperty("issues");
+    expect(validate(schema, { tree: { name: "ABC" } })).toHaveProperty("issues");
+    expect(validate(schema, { tree: { child: {}, name: "ok" } })).toHaveProperty("issues");
+  });
+
+  it("enforces dependentRequired, unevaluatedProperties, and unevaluatedItems across combinators", () => {
+    const schema = defineJsonSchema({
+      allOf: [
+        { properties: { a: { type: "string" } }, type: "object" },
+        { properties: { b: { type: "number" } }, type: "object" },
+      ],
+      dependentRequired: { a: ["b"] },
+      unevaluatedProperties: false,
+    });
+
+    expect(validate(schema, { a: "x", b: 1 })).toHaveProperty("value");
+    expect(validate(schema, { a: "x" })).toHaveProperty("issues");
+    expect(validate(schema, { a: "x", b: 1, extra: true })).toEqual({
+      issues: [{ message: 'Unrecognized key: "extra"' }],
+    });
+
+    const tupleSchema = defineJsonSchema({
+      prefixItems: [{ type: "string" }],
+      type: "array",
+      unevaluatedItems: { type: "integer" },
+    });
+    expect(validate(tupleSchema, ["ok", 1, 2])).toHaveProperty("value");
+    expect(validate(tupleSchema, ["ok", "bad"])).toHaveProperty("issues");
+  });
 });
 
 describe("toModelSchema", () => {
@@ -531,21 +609,10 @@ describe("tool schema conversion", () => {
     });
   });
 
-  it("serializes and validates a Zod 3 input schema", async () => {
-    const source = z3.object({ city: z3.string() });
-
-    expect(serializeInputSchema(source)).toEqual({
-      additionalProperties: false,
-      properties: { city: { type: "string" } },
-      required: ["city"],
-      type: "object",
-    });
-
-    const modelSchema = asSchema(toModelSchema(toInputSchema(source), "input"));
-    await expect(modelSchema.validate?.({ city: "San Francisco" })).resolves.toMatchObject({
-      success: true,
-    });
-    await expect(modelSchema.validate?.({ city: 42 })).resolves.toMatchObject({ success: false });
+  it("rejects a Zod 3 input schema with an actionable error", () => {
+    expect(() => serializeInputSchema(z3.object({ city: z3.string() }))).toThrow(
+      "Zod 3 does not support Standard JSON Schema conversion. Upgrade to Zod 4 or provide a plain JSON Schema object.",
+    );
   });
 
   it("rejects a Zod 3 output schema with an actionable error", () => {

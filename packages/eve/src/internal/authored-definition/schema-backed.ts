@@ -1,13 +1,15 @@
+import { asSchema } from "ai";
+import { randomUUID } from "node:crypto";
 import {
   isWorkflowToolDefinition,
   readWorkflowToolEntryPoints,
   type WorkflowToolEntryPoint,
 } from "#tools/workflow-definition.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
-import { randomUUID } from "node:crypto";
 import { isInProcessCompile } from "#internal/in-process-compile-scope.js";
 import { withTaskIdSchema } from "#execution/tasks/task-id-input.js";
-import type { JsonObject } from "#shared/json.js";
+import { parseJsonObject, type JsonObject } from "#shared/json.js";
+import { getStandardSchemaProperties, readJsonSchemaEmitter } from "#shared/schema-emission.js";
 import { isDisabledToolSentinel } from "#tools/definition.js";
 import { isWebSearchToolDefinition } from "#tools/provided/web-search.js";
 import {
@@ -136,10 +138,12 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
     ],
     message,
   );
-  const inputSchema =
+  const normalizedInputSource =
     record.inputSchema === undefined
-      ? null
-      : serializeInputSchema(record.inputSchema as ToolSchemaSource);
+      ? undefined
+      : normalizeLegacyZodInputSchema(record.inputSchema as ToolSchemaSource);
+  const inputSchema =
+    normalizedInputSource === undefined ? null : serializeInputSchema(normalizedInputSource);
   if (workflow?.entryPoint === "serve") assertNoOwnTaskIdInput(inputSchema, message);
   const outputSchema = serializeOutputSchema(record.outputSchema as ToolSchemaSource | undefined);
   const behavior = readToolBehavior(value);
@@ -166,7 +170,7 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
     hasModelOutputProjection: record.toModelOutput !== undefined,
     inputSchema,
     modelInputSchema: modelInputSchemaOf(
-      record.inputSchema,
+      normalizedInputSource,
       workflow?.entryPoint === "serve" || behavior?.handling?.kind === "dispatch",
     ),
   };
@@ -228,6 +232,20 @@ function readCompiledWorkflowEntry(
     );
   }
   return { entryPoint, workflowId };
+}
+
+function normalizeLegacyZodInputSchema(source: ToolSchemaSource): ToolSchemaSource {
+  const standard = getStandardSchemaProperties(source);
+  if (
+    standard === undefined ||
+    standard.vendor !== "zod" ||
+    readJsonSchemaEmitter(standard, "input") !== undefined
+  ) {
+    return source;
+  }
+  const schema = asSchema(source as Parameters<typeof asSchema>[0]);
+  const { $schema: _schemaVersion, ...canonical } = parseJsonObject(schema.jsonSchema);
+  return canonical;
 }
 
 function modelInputSchemaOf(source: unknown, serve: boolean): JsonObject {
