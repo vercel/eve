@@ -13,7 +13,7 @@ import {
   withErrorContent,
 } from "#compiled/@vercel/agent-runs/otel.js";
 import { contextStorage, type AlsContext } from "#context/container.js";
-import { SessionIdKey } from "#context/keys.js";
+import { AgentIdentityKey, SessionIdKey } from "#context/keys.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
 import { createLogger, logError } from "#context/logging.js";
@@ -209,7 +209,7 @@ export function sideSpanHost(
     saved?.decision ??
     resolveTracePolicy(settings.tracePolicy, {
       ...session.conversation,
-      agentName: ctx.get(SessionAgentKey)?.name ?? "eve",
+      agentName: ctx.get(AgentIdentityKey)?.name ?? ctx.get(SessionAgentKey)?.name ?? "eve",
     });
   const active = activeTraceOperation();
   const reference = requestTraceContext ?? active?.reference ?? saved?.context;

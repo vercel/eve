@@ -34,8 +34,7 @@ import type { HookContext } from "#definitions/authoring/hook.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineMemory } from "#public/memory/index.js";
-import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
-import { agentContentsOf, fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { toPublicTools } from "#definitions/harness/context.js";
 import { toolResultFrom } from "#tools/result.js";
 import {
@@ -48,10 +47,11 @@ import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { runApprovedCalls } from "#execution/hitl/approved-calls.js";
 import { takeTurnFailure } from "#compiler/stack/intents.js";
 import {
-  announcedNext,
+  announcedNext as announcedWithHarness,
   beforeModelCall,
+  definitionHarnessOf,
   definitionSession,
-  dynamicTools,
+  dynamicTools as dynamicToolsWithHarness,
 } from "#testing/definition-session.js";
 import {
   MEMOS_CAP,
@@ -133,7 +133,22 @@ async function commit(ctx: ContextContainer, input: Parameters<typeof runEffects
 }
 
 async function beforeCall(ctx: ContextContainer, conversation: readonly ModelMessage[] = []) {
-  return await contextStorage.run(ctx, async () => await evaluateValues(ctx, { conversation }));
+  const harness = await sessionHarness(ctx);
+  return await contextStorage.run(
+    ctx,
+    async () => await evaluateValues(ctx, { conversation }, harness),
+  );
+}
+
+async function announcedNext(ctx: ContextContainer) {
+  return await announcedWithHarness(ctx, definitionHarnessOf(ctx) ?? (await sessionHarness(ctx)));
+}
+
+async function dynamicTools(ctx: ContextContainer) {
+  return await dynamicToolsWithHarness(
+    ctx,
+    definitionHarnessOf(ctx) ?? (await sessionHarness(ctx)),
+  );
 }
 
 const countTool = (count: unknown) =>
@@ -1217,11 +1232,14 @@ describe("concurrent dynamic evaluation and live caching", () => {
         },
       ],
     });
-    const contents = await agentContentsOf(compiledBundleOf(overridden.ctx)!);
-    const harness = buildAgentStack({
-      ...contents,
-      harness: stackOf([{ harness: defineHarness({ tools: () => ({}) }), label: "override" }]),
-    });
+    const override = stackOf([
+      { harness: defineHarness({ tools: () => ({}) }), label: "override" },
+    ]);
+    const harness: HarnessStack = {
+      ...overridden.harness,
+      activeStages: (overridden.harness.activeStages ?? 0) | (override.activeStages ?? 0),
+      layers: [...override.layers, ...overridden.harness.layers],
+    };
     await contextStorage.run(overridden.ctx, () =>
       evaluateStepValues(
         {
@@ -1326,7 +1344,7 @@ describe("concurrent dynamic evaluation and live caching", () => {
     const backgroundRun = Object.assign(async () => ({ ok: true }), {
       workflowId: "workflow//./tools/deploy//task",
     });
-    const { ctx } = definitionSession({
+    const { ctx, harness } = definitionSession({
       connections: [
         {
           evaluate: () => {
@@ -1367,7 +1385,6 @@ describe("concurrent dynamic evaluation and live caching", () => {
     expect([toolRuns, connRuns]).toEqual([1, 1]);
 
     forgetSessionLive(ctx.get(SessionIdKey)!);
-    const harness = await sessionHarness(ctx);
     const draft = await contextStorage.run(ctx, () =>
       stepDraft(
         {
