@@ -313,7 +313,13 @@ export function interruptStartedCalls(
         "policy" in row.clearedBy &&
         row.clearedBy.policy === "provider"
       ) &&
-      !inWorkPhase(work.get(row.callId), "awaiting_sign_in", "running_driver", "running_task"),
+      !inWorkPhase(
+        work.get(row.callId),
+        "awaiting_approval",
+        "awaiting_sign_in",
+        "running_driver",
+        "running_task",
+      ),
   );
   const ownedCalls = Object.values(tables.calls).filter(
     (row) =>

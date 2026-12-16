@@ -5,16 +5,23 @@ import { z } from "#compiled/zod/index.js";
 import type { Approval } from "#approval/definition.js";
 import { conversationOf } from "#client/conversation.js";
 import type { EveToolPart } from "#client/message-types.js";
+import type { HostPorts } from "#context/core-host.js";
+import { SandboxKey } from "#context/keys.js";
 import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.js";
 import {
   createCoreSession,
   type CoreSessionHandle,
   type CoreSessionOptions,
 } from "#embed/core-session.js";
+import type { AuthorizationCallbackInput, HarnessStepInput } from "#harness/types.js";
+import type { ActorDeliverResult, FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
+import { parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { viewOfEvents } from "#protocol/session-projection/fold-events.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
+import { createEveAuthPorts, type EveAuthPortsOptions } from "#runtime/auth-ports.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
+import { mockSandbox, type MockSandbox } from "#testing/mocks/mock-sandbox.js";
 import {
   createScriptedModel,
   type ScriptedModelHandle,
@@ -164,10 +171,64 @@ export interface CoreTestSessionOptions extends Omit<CoreSessionOptions, "agent"
 export interface CoreTestSession extends CoreSessionHandle {
   readonly calls: readonly LanguageModelV4CallOptions[];
   readonly scripted?: ScriptedModelHandle;
+  deliver(
+    input: HarnessStepInput,
+    options?: Parameters<FencedActorRuntime["deliver"]>[2],
+  ): Promise<ActorDeliverResult>;
   readEvents(reader?: Pick<CoreSessionHandle, "stream">): Promise<SessionStreamEvent[]>;
   waitForIdle(): Promise<void>;
   waitInteractions(minCount?: number): Promise<readonly InteractionRow[]>;
   waitPending(minCount?: number): Promise<void>;
+}
+
+export function withAuthPorts(options: EveAuthPortsOptions = {}, extra?: HostPorts): HostPorts {
+  return {
+    ...createEveAuthPorts({ callbackBaseUrl: "https://app.example", ...options }),
+    ...extra,
+  };
+}
+
+export function withMockSandbox(
+  input?: Parameters<typeof mockSandbox>[0],
+  extra?: HostPorts,
+): { readonly hostPorts: HostPorts; readonly sandbox: MockSandbox } {
+  const sandbox = mockSandbox(input);
+  const existingSeed = extra?.stepLifecycle?.seedContext;
+  return {
+    hostPorts: {
+      ...extra,
+      stepLifecycle: {
+        ...extra?.stepLifecycle,
+        seedContext: (ctx) => {
+          ctx.setVirtualContext(SandboxKey, sandbox.access);
+          existingSeed?.(ctx);
+        },
+      },
+    },
+    sandbox,
+  };
+}
+
+export function signInCallback(
+  signIn: InteractionRow,
+  overrideParams?: Readonly<Record<string, string>>,
+): AuthorizationCallbackInput {
+  const info = signIn.request.signIn;
+  const rawUrl = info?.callbackUrl ?? info?.url;
+  const parsed =
+    rawUrl !== undefined && URL.canParse(rawUrl)
+      ? parseEveConnectionCallbackRoutePath(new URL(rawUrl).pathname)
+      : undefined;
+  const params =
+    overrideParams ??
+    (info?.url !== undefined && URL.canParse(info.url)
+      ? Object.fromEntries(new URL(info.url).searchParams.entries())
+      : { code: "oauth-code" });
+  return {
+    attemptId: parsed?.attemptId ?? signIn.interactionId,
+    callback: { method: "GET", params },
+    connectionName: parsed?.name ?? info?.name ?? "",
+  };
 }
 
 function withDefaultContextWindow(agent: CoreAgentInput): CoreAgentInput {
@@ -202,6 +263,8 @@ export function coreTestSession(options: CoreTestSessionOptions = {}): CoreTestS
     ...session,
     calls: scripted?.calls ?? [],
     ...(scripted !== undefined && { scripted }),
+    deliver: (input, deliverOptions) =>
+      session.runtime.deliver(session.sessionId, input, deliverOptions),
     async readEvents(reader) {
       const events: SessionStreamEvent[] = [];
       for await (const event of (reader ?? session).stream({ follow: false })) {
