@@ -1,6 +1,10 @@
 ## Update and control schedules
 
-`get` and `list` return identity, timing, state, and timestamps, not payload or creator data. New schedules are always active. Use `disable` to pause future runs.
+`get` and `list` return identity, timing, state, and timestamps by default. New schedules are always active. Use `disable` to pause future runs.
+
+To allow reads of editable inputs, define `readPayload(stored)` to return the input shape, omitting private preparation data. Then call `client.get(name, { includePayload: true })`, or set `includePayload` on the collection’s `get` tool. The projection is visible to anyone authorized to get the schedule, including in shared scopes. The creator reference and eve’s envelope are not returned. `list` never reads payloads.
+
+The Vercel provider fetches the payload only when requested and uses a separate API call. Metadata and payload are not an atomic snapshot, and a later replacement is not a conditional write. Coordinate edits when several callers might update the same schedule.
 
 `client.update(name, patch)` changes timing, replaces the whole payload, or both. Timing-only updates keep the stored payload and creator and skip `preparePayload`. Payload replacement isn't a merge. It validates the complete new input, reruns preparation, and makes the updating caller the new creator. In a shared `scope`, permission to replace the payload is also permission to change who the schedule runs as.
 

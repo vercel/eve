@@ -72,6 +72,34 @@ describe("dynamic schedules client", () => {
     });
   });
 
+  it("reads only the opted-in editable projection and uses it for a complete replacement", async () => {
+    const { definition, client: metadataOnly, provider } = setup();
+    const client = createScheduleCollectionClient(
+      defineDynamicSchedules({
+        provider,
+        inputSchema: definition.inputSchema,
+        preparePayload: (editable) => ({ editable, privateDestination: "captured-channel" }),
+        readPayload: (prepared) => prepared.editable,
+        auth: () => null,
+        run: () => {},
+      }),
+      callContext,
+    );
+    const created = await client.create(input);
+    await expect(client.get(created.name)).resolves.not.toHaveProperty("payload");
+    await expect(client.list()).resolves.toEqual({ cursor: null, data: [created] });
+    await expect(metadataOnly.get(created.name, { includePayload: true })).rejects.toThrow(
+      "does not expose payloads",
+    );
+
+    const projected = await client.get(created.name, { includePayload: true });
+    expect(projected).toEqual({ ...created, payload });
+    await client.update(created.name, { payload: { ...projected!.payload!, task: "Be concise." } });
+    await expect(client.get(created.name, { includePayload: true })).resolves.toMatchObject({
+      payload: { ...payload, task: "Be concise." },
+    });
+  });
+
   it("asks the provider to validate timing before it prepares a create or a timing update", async () => {
     const { definition, provider, create } = setup();
     const prepare = vi.fn(

@@ -28,11 +28,11 @@ const PROVIDER_KEYS = [
   "disable",
   "invoke",
   "delete",
+  "getPayload",
   "validateExpression",
 ] as const satisfies readonly (keyof ScheduleProvider)[];
 const PROVIDER_METHODS = PROVIDER_KEYS.filter(
-  (key): key is Exclude<(typeof PROVIDER_KEYS)[number], "kind" | "validateExpression"> =>
-    key !== "kind" && key !== "validateExpression",
+  (key) => key !== "kind" && key !== "getPayload" && key !== "validateExpression",
 );
 const DEFINITION_KEYS = [
   "id",
@@ -41,6 +41,7 @@ const DEFINITION_KEYS = [
   "scope",
   "inputSchema",
   "preparePayload",
+  "readPayload",
   "run",
   "auth",
   "events",
@@ -79,6 +80,8 @@ export function normalizeScheduleCollectionDefinition(
     throw new Error(`${message} "inputSchema" must supply a Standard Schema validate function.`);
   if (record.preparePayload !== undefined && typeof record.preparePayload !== "function")
     throw new Error(`${message} "preparePayload" must be a function when provided.`);
+  if (record.readPayload !== undefined && typeof record.readPayload !== "function")
+    throw new Error(`${message} "readPayload" must be a function when provided.`);
   if (typeof record.run !== "function")
     throw new Error(`${message} "run" is required and must be a function.`);
   if (record.scope !== undefined && typeof record.scope !== "function")
@@ -105,11 +108,9 @@ export function normalizeScheduleCollectionDefinition(
   for (const method of PROVIDER_METHODS)
     if (typeof provider[method] !== "function")
       throw new Error(`${message} provider.${method} must be a function.`);
-  if (
-    provider.validateExpression !== undefined &&
-    typeof provider.validateExpression !== "function"
-  )
-    throw new Error(`${message} provider.validateExpression must be a function when provided.`);
+  for (const method of ["getPayload", "validateExpression"] as const)
+    if (provider[method] !== undefined && typeof provider[method] !== "function")
+      throw new Error(`${message} provider.${method} must be a function when provided.`);
   if (record.tool !== undefined) expectAgentToolExposure(record.tool, message);
   if (record.scopes !== undefined) {
     if (record.scope !== undefined)

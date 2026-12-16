@@ -31,6 +31,7 @@ import type { ScheduleProviderContext } from "#schedules/provider-types.js";
 import {
   createScheduleCollectionPayload,
   validateSchedulePayload,
+  parseSchedulePayload,
   type ScheduleCollectionPayload,
 } from "#schedules/runtime/payload.js";
 import {
@@ -288,11 +289,23 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
       const { provider } = await resolveNamespace("enable", normalized);
       return projectScheduleRecord(await definition.provider.enable(provider, normalized));
     },
-    async get(name) {
+    async get(name, options) {
       const normalized = validateScheduleName(name);
-      const { provider } = await resolveNamespace("get", normalized);
+      const { scope, provider } = await resolveNamespace("get", normalized);
       const record = await definition.provider.get(provider, normalized);
-      return record === null ? null : projectScheduleRecord(record);
+      if (record === null) return null;
+      const metadata = projectScheduleRecord(record);
+      if (!options?.includePayload) return metadata;
+      if (definition.readPayload === undefined)
+        throw new Error("This schedule collection does not expose payloads.");
+      if (definition.provider.getPayload === undefined)
+        throw new Error("This schedule provider does not support reading payloads.");
+      const stored = await definition.provider.getPayload(provider, normalized);
+      if (stored === null) throw new Error("The stored schedule payload was not found.");
+      const { envelope } = parseSchedulePayload<TPrepared>(stored, callContext);
+      if (!isDeepStrictEqual(scope, envelope.scope))
+        throw new Error("The stored schedule payload does not match the authorized scope.");
+      return { ...metadata, payload: await definition.readPayload(envelope.payload) };
     },
     async invoke(name) {
       const normalized = validateScheduleName(name);

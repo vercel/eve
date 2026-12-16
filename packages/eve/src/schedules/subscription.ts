@@ -180,6 +180,8 @@ export interface ScheduleProvider {
   ): Promise<ScheduleRecord>;
   list(context: ScheduleProviderContext, query: ScheduleList): Promise<SchedulePage>;
   get(context: ScheduleProviderContext, name: string): Promise<ScheduleRecord | null>;
+  /** Reads the stored provider payload separately; returns null when unavailable for this name. */
+  getPayload?(context: ScheduleProviderContext, name: string): Promise<unknown>;
   /** Patch supplied fields; preserve identity, state, target, and omitted fields. */
   update<TPayload>(
     context: ScheduleProviderContext,
@@ -216,7 +218,11 @@ export interface ScheduleClient<TPayload> {
   delete(name: string): Promise<boolean>;
   disable(name: string): Promise<ScheduleRecord>;
   enable(name: string): Promise<ScheduleRecord>;
-  get(name: string): Promise<ScheduleRecord | null>;
+  /** Set `includePayload` to read the editable projection from collections that enable it. */
+  get(
+    name: string,
+    options?: { readonly includePayload?: boolean },
+  ): Promise<(ScheduleRecord & { readonly payload?: TPayload }) | null>;
   invoke(name: string): Promise<void>;
   list(input?: ScheduleList): Promise<SchedulePage>;
   /** Timing-only updates keep the stored payload and creator; payload replacement captures the updating caller as creator. */
@@ -391,6 +397,12 @@ export interface DynamicSchedulesDefinition<
     payload: TPayload,
     context: SchedulePreparePayloadContext,
   ) => TPrepared | Promise<TPrepared>;
+  /**
+   * Enables opt-in payload reads on `get`. Return the editable input shape, not private data
+   * added during preparation. Anyone authorized to get the schedule can request this projection
+   * (including the model when tools are exposed). Omit to keep all reads metadata-only.
+   */
+  readonly readPayload?: (payload: NoInfer<TPrepared>) => TPayload | Promise<TPayload>;
   /** Authorizes every management operation. Defaults to `byPrincipal`. */
   readonly scope?: ScheduleScopeResolver;
   /**

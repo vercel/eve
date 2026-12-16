@@ -785,7 +785,7 @@
     "@vercel/otel": "catalog:",
     "@vercel/queue": "0.11.1",
     "@vercel/sandbox": "catalog:",
-    "@vercel/schedules": "0.0.3",
+    "@vercel/schedules": "0.1.0",
     "@vercel/sdk": "1.28.63",
     "@workflow/core": "5.12.0",
     "@workflow/errors": "5.3.1",

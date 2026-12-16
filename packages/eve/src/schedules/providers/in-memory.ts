@@ -85,6 +85,10 @@ export function inMemoryScheduleProvider(
       return record === undefined ? null : publicRecord(record);
     },
 
+    async getPayload(context, name) {
+      return schedules.get(scheduleKey(context, name))?.payload ?? null;
+    },
+
     async update<TPayload>(
       context: ScheduleProviderContext,
       name: string,
