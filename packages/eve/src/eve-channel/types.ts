@@ -115,7 +115,7 @@ export function defaultEveAuth(ctx: EveMessageContext): SessionAuthContext | nul
   return ctx.eve.caller;
 }
 
-/** The channel address a session was started under, as recorded when the session was created. */
+/** The channel address a session was created with. */
 export interface EveSessionChannelAddress {
   /** The name of the channel that owns the address, such as `slack` or `board`. */
   readonly channel: string;
@@ -128,10 +128,17 @@ export interface EveSessionAccessContext {
   /** The session the request names. */
   readonly sessionId: string;
   /**
-   * The channel address the session was started under, so a rule can check that the caller owns
-   * what the session is attached to. Absent for sessions started through the eve routes with no
-   * address, and for sessions created before eve recorded it. An address too long to record
-   * makes the session unavailable to non-members, and the rule is not called.
+   * The channel address the session was created with, so a rule can check that the caller owns
+   * what the session is attached to. eve records it once, when the session is created, and never
+   * updates it. A channel that later moves the session to another address with
+   * `continuation.alias()` (Slack, Discord, Teams and Telegram do) is not reflected here. A
+   * session started from a scheduled send carries a placeholder address, such as
+   * `eve-scheduled-send:<hash>`, instead of a thread. A rule must deny any address it does not
+   * recognise.
+   *
+   * Absent for a session created without an address, one created before eve recorded addresses,
+   * and one whose recorded address is not in the form `<channel>:<address>`. An address longer
+   * than 256 bytes cannot be recorded; eve then refuses non-members and does not call the rule.
    */
   readonly channelAddress?: EveSessionChannelAddress;
   readonly request: Request;

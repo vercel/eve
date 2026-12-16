@@ -2,6 +2,6 @@
 "eve": minor
 ---
 
-Pass the channel address a session was started under to `sessionAccess` as `channelAddress`.
+Pass the channel address a session was created with to `sessionAccess` as `channelAddress`.
 
-A session that a channel started from an address, such as a Slack thread or a board thread, now records that address. A custom `sessionAccess` rule can compare it with what the caller may read, so a leaked session ID admits no one. Sessions started before this change, and sessions started without an address, have no `channelAddress`.
+eve records the address a channel creates a session with, once, and never updates it. It does not follow a later `continuation.alias()`, and a scheduled send carries a placeholder address, so a rule must deny any address it does not recognise. Sessions created before this change, sessions created without an address, and sessions whose address is not in the form `<channel>:<address>` have no `channelAddress`.

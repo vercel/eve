@@ -102,7 +102,7 @@ export default eveChannel({
 
 Admit callers who answer approvals or share sessions across teammates this way: a pending approval's response policy runs only after the request reaches the session. A trusted forwarder may still speak for a principal that is already a member.
 
-A session that a channel started from an address, such as a Slack thread or a board thread, records that address. `sessionAccess` receives it as `channelAddress`, with the channel's name and the channel's own address, so a rule can check that the caller owns what the session is attached to. A session started through the eve routes without an address has no `channelAddress`.
+A session that a channel creates from an address, such as a board thread, records that address. `sessionAccess` receives it as `channelAddress`, with the channel's name and the channel's own address, so a rule can check what the session was created for.
 
 ```ts title="agent/channels/eve.ts"
 import { eveChannel } from "eve/channels/eve";
@@ -119,7 +119,14 @@ export default eveChannel({
 });
 ```
 
-A leaked session ID then admits no one: each request must also pass the rule for the address its session belongs to. Sessions started before eve recorded addresses have no `channelAddress`, and so does a session whose address is longer than 256 bytes. For the long address, eve refuses non-members without calling `sessionAccess`.
+eve records the address once, when the session is created, and never changes it. Treat it as the creation address, not the session's current location:
+
+- A channel that later moves a session to another address with `continuation.alias()`, as Slack, Discord, Teams and Telegram do, is not reflected. `channelAddress` keeps the address the session was created with.
+- A session started from a scheduled send has a placeholder address, such as `eve-scheduled-send:<hash>` on the Slack channel, instead of a thread.
+- A session created without an address, one created before eve recorded addresses, and one whose recorded address is not in the form `<channel>:<address>` has no `channelAddress`.
+- An address longer than 256 bytes cannot be recorded. eve refuses non-members of that session and does not call `sessionAccess`.
+
+A rule must therefore deny every address it does not recognise, including a missing `channelAddress`. The example denies everything except addresses from the `board` channel that the caller can read.
 
 Sessions created before eve recorded members stay open to every caller the channel's `auth` admits until they age out; eve doesn't call `sessionAccess` for them, because it can't tell their creators from other callers.
 
