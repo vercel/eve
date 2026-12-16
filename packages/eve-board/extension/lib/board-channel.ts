@@ -139,13 +139,13 @@ export interface BoardThreadHandle {
   post(channel: string, input: BoardPostOptions): Promise<BoardMessage>;
   edit(messageId: string, text: string): Promise<void>;
   read(messageId: string): Promise<BoardMessage>;
-  /** The handle of the board actor with this ID, or `undefined` when the board doesn't list it. */
   handleOf(actor: string): Promise<string | undefined>;
   typing(status?: string, opts?: { readonly lease?: number }): Promise<void>;
 }
 
 export interface BoardChannelContext {
   readonly board: BoardThreadHandle;
+  readonly session: { readonly id: string };
   state: BoardChannelState;
 }
 
@@ -305,8 +305,9 @@ export function createBoardChannel(
     turnPolicy: options.turnPolicy,
     state: { channel: null, task: null, threadId: null },
 
-    context(state) {
+    context(state, channel) {
       return {
+        session: channel.session,
         board: threadHandle(
           async () =>
             boardClients(await selectBoardAsync(settings(), undefined, state.board)).model,
@@ -437,7 +438,7 @@ export function createBoardChannel(
         }
       },
       async "call.settled"(event, ctx) {
-        liveTyping.callSettled(ctx.channel.state, event.data.callId);
+        liveTyping.callSettled(ctx.channel, event.data.callId);
         await liveTyping.refresh(ctx.channel);
         endRenewal(ctx.channel.state, event.data.callId);
         if (ctx.channel.state.task == null) return;
@@ -462,37 +463,81 @@ export function createBoardChannel(
 const TYPING_LEASE_SECONDS = 60;
 const TYPING_CLEAR_LEASE_SECONDS = 1;
 const TYPING_REFRESH_MS = 30_000;
+const TYPING_RENEWAL_MAX_MS = 10 * 60_000;
 const WAKE_TYPING_LEASE_SECONDS = 8;
 const TYPING_STATUS_MAX_LENGTH = 50;
 
-interface LiveTyping {
+interface TypingSession {
   readonly live: LiveTurnStatus;
+  readonly calls: Set<string>;
   text: string | undefined;
   sentAtMs: number | null;
-  readonly activeCalls: Set<string>;
-  renewal: ReturnType<typeof setInterval> | undefined;
+  touchedAtMs: number;
+  channel: BoardChannelContext;
+  timer: ReturnType<typeof setInterval> | undefined;
+  timerStartedAtMs: number;
+  tail: Promise<void>;
+  closed: boolean;
 }
 
-const typingByState = new WeakMap<BoardChannelState, LiveTyping>();
+const typingSessions = new Map<string, TypingSession>();
 
-function liveTypingOf(state: BoardChannelState): LiveTyping {
-  let typing = typingByState.get(state);
+function typingSessionOf(channel: BoardChannelContext): TypingSession {
+  const now = Date.now();
+  let typing = typingSessions.get(channel.session.id);
   if (typing === undefined) {
+    for (const [id, old] of typingSessions) {
+      if (now - old.touchedAtMs < TYPING_RENEWAL_MAX_MS * 2) continue;
+      closeTypingSession(old);
+      typingSessions.delete(id);
+    }
     typing = {
+      calls: new Set(),
+      channel,
+      closed: false,
       live: new LiveTurnStatus({ maxLength: TYPING_STATUS_MAX_LENGTH, now: () => Date.now() }),
-      activeCalls: new Set(),
-      renewal: undefined,
       sentAtMs: null,
+      tail: Promise.resolve(),
       text: undefined,
+      timer: undefined,
+      timerStartedAtMs: now,
+      touchedAtMs: now,
     };
-    typingByState.set(state, typing);
+    typingSessions.set(channel.session.id, typing);
   }
+  typing.channel = channel;
+  typing.touchedAtMs = now;
   return typing;
+}
+
+function stopRenewal(typing: TypingSession): void {
+  if (typing.timer !== undefined) clearInterval(typing.timer);
+  typing.timer = undefined;
+  typing.calls.clear();
+}
+
+function closeTypingSession(typing: TypingSession): void {
+  stopRenewal(typing);
+  typing.closed = true;
+}
+
+function writeTyping(
+  typing: TypingSession,
+  status: string | undefined,
+  lease: number,
+  isClear = false,
+): Promise<void> {
+  const next = typing.tail.then(() =>
+    typing.closed && !isClear ? undefined : sendTyping(typing.channel, status, lease),
+  );
+  typing.tail = next;
+  return next;
 }
 
 export const liveTyping = {
   async turnStarted(channel: BoardChannelContext, replyTurn: boolean): Promise<void> {
-    const typing = liveTypingOf(channel.state);
+    const typing = typingSessionOf(channel);
+    stopRenewal(typing);
     typing.live.reset();
     typing.text = undefined;
     typing.sentAtMs = null;
@@ -504,7 +549,7 @@ export const liveTyping = {
     data: { readonly partId: string; readonly kind?: string; readonly delta: string },
     runId: string | undefined,
   ): Promise<void> {
-    const typing = liveTypingOf(channel.state);
+    const typing = typingSessionOf(channel);
     const live = typing.live.delta(data, runId, { alreadyShown: (piece) => piece === typing.text });
     if (live?.status === undefined) return await liveTyping.refresh(channel);
     await liveTyping.show(channel, { text: live.status });
@@ -514,7 +559,7 @@ export const liveTyping = {
     channel: BoardChannelContext,
     data: { readonly kind: string; readonly runId?: string; readonly value?: unknown },
   ): Promise<void> {
-    const typing = liveTypingOf(channel.state);
+    const typing = typingSessionOf(channel);
     const status =
       data.kind === "reasoning"
         ? typing.live.reasoningCompleted(data.runId, data.value, {
@@ -529,22 +574,24 @@ export const liveTyping = {
     channel: BoardChannelContext,
     update: { readonly text: string | undefined },
   ): Promise<void> {
-    const typing = liveTypingOf(channel.state);
+    const typing = typingSessionOf(channel);
     const now = Date.now();
     if (update.text === typing.text && typing.sentAtMs !== null && !typingLapsing(typing, now)) {
       return;
     }
     typing.text = update.text;
     typing.sentAtMs = now;
-    await sendTyping(channel, typing.text, TYPING_LEASE_SECONDS);
+    await writeTyping(typing, typing.text, TYPING_LEASE_SECONDS);
   },
 
   async refresh(channel: BoardChannelContext): Promise<void> {
-    const typing = liveTypingOf(channel.state);
+    const typing = typingSessions.get(channel.session.id);
+    if (typing === undefined) return;
+    typing.channel = channel;
     const now = Date.now();
     if (!typingLapsing(typing, now)) return;
     typing.sentAtMs = now;
-    await sendTyping(channel, typing.text, TYPING_LEASE_SECONDS);
+    await writeTyping(typing, typing.text, TYPING_LEASE_SECONDS);
   },
 
   async progress(
@@ -558,36 +605,43 @@ export const liveTyping = {
   },
 
   callStarted(channel: BoardChannelContext, callId: string): void {
-    const typing = liveTypingOf(channel.state);
-    typing.activeCalls.add(callId);
-    if (typing.renewal !== undefined) return;
-    typing.renewal = setInterval(() => void liveTyping.refresh(channel), TYPING_REFRESH_MS);
-    typing.renewal.unref?.();
+    const typing = typingSessionOf(channel);
+    typing.calls.add(callId);
+    if (typing.timer !== undefined) return;
+    typing.timerStartedAtMs = Date.now();
+    typing.timer = setInterval(() => void renewTyping(typing), TYPING_REFRESH_MS);
+    typing.timer.unref?.();
   },
 
-  callSettled(state: BoardChannelState, callId: string): void {
-    const typing = liveTypingOf(state);
-    typing.activeCalls.delete(callId);
-    if (typing.activeCalls.size === 0) stopRenewal(typing);
+  callSettled(channel: BoardChannelContext, callId: string): void {
+    const typing = typingSessions.get(channel.session.id);
+    if (typing === undefined) return;
+    typing.calls.delete(callId);
+    if (typing.calls.size === 0) stopRenewal(typing);
   },
 
   async clear(channel: BoardChannelContext): Promise<void> {
-    const typing = liveTypingOf(channel.state);
-    typing.activeCalls.clear();
-    stopRenewal(typing);
+    const typing = typingSessions.get(channel.session.id);
+    if (typing === undefined) return await sendTyping(channel, undefined, TYPING_CLEAR_LEASE_SECONDS);
+    typingSessions.delete(channel.session.id);
+    closeTypingSession(typing);
     typing.live.reset();
     typing.text = undefined;
     typing.sentAtMs = null;
-    await sendTyping(channel, undefined, TYPING_CLEAR_LEASE_SECONDS);
+    typing.channel = channel;
+    await writeTyping(typing, undefined, TYPING_CLEAR_LEASE_SECONDS, true);
   },
 };
 
-function stopRenewal(typing: LiveTyping): void {
-  clearInterval(typing.renewal);
-  typing.renewal = undefined;
+async function renewTyping(typing: TypingSession): Promise<void> {
+  if (typing.closed) return;
+  const now = Date.now();
+  if (now - typing.timerStartedAtMs >= TYPING_RENEWAL_MAX_MS) return stopRenewal(typing);
+  typing.sentAtMs = now;
+  await writeTyping(typing, typing.text, TYPING_LEASE_SECONDS);
 }
 
-function typingLapsing(typing: LiveTyping, now: number): boolean {
+function typingLapsing(typing: TypingSession, now: number): boolean {
   return typing.sentAtMs !== null && now - typing.sentAtMs >= TYPING_REFRESH_MS;
 }
 
@@ -720,7 +774,6 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
     options?: {
       readonly selfSchedule?: boolean;
       readonly task?: BoardClaim;
-      /** A person's reply, whose text can answer a pending question or approval. */
       readonly reply?: boolean;
     },
   ) => {
@@ -732,6 +785,13 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
       shorthand: wake.shorthand,
       watch: record.id,
     });
+    if (options?.selfSchedule !== true) {
+      await wake.model
+        .typing(boardThreadId(message), THINKING_STATUS, { lease: WAKE_TYPING_LEASE_SECONDS })
+        .catch((error) =>
+          logError("board.typing.error", error, { thread: boardThreadId(message) }),
+        );
+    }
     const state = {
       ...(boardKey !== undefined && { board: boardKey }),
       channel: message.channel,
@@ -740,15 +800,6 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
       watch: record.id,
       ...(options?.task !== undefined && { task: options.task }),
     };
-    if (options?.selfSchedule !== true) {
-      await wake.model
-        .typing(boardThreadId(message), THINKING_STATUS, { lease: WAKE_TYPING_LEASE_SECONDS })
-        .catch((error) =>
-          logError("board.typing.error", error, { thread: boardThreadId(message) }),
-        );
-    }
-    // A click posts an answer block. It settles the request as the clicker, under the turn's own
-    // caller, whereas typed text from another person waits for the turn to end.
     const answer =
       options?.reply === true && options.selfSchedule !== true
         ? parseInteractionAnswer(message.text)
@@ -871,8 +922,6 @@ async function respondToPrompt(
     else await source.respond([{ interactionId, text: text ?? "" }], options);
     return "delivered";
   } catch (error) {
-    // `respond` never starts a session, so a prompt whose session ended or was stranded by an
-    // eve upgrade cannot be answered; the click is reported instead of retried.
     if (!SessionStrandedError.is(error) && !SessionNotActiveError.is(error)) throw error;
     log.warn("board prompt answered after its session ended", { error });
     return "inactive";
@@ -987,10 +1036,6 @@ const SIGN_IN_UNDELIVERED_NEXT =
   "I couldn't send the sign-in link privately. Continue in a direct message with this agent.";
 const STALE_PROMPT_NOTICE = "That prompt is no longer open. Send a new message to start again.";
 
-/**
- * The challenge (link, code, instructions) belongs only on the `private` card. A card in a shared
- * thread names the provider and says where the link went, or what to do when it went nowhere.
- */
 function signInCard(
   signIn: SignIn,
   where:
@@ -1026,13 +1071,6 @@ function signInCard(
   };
 }
 
-/**
- * Posts a card with its typed block. A prompt that can't be shown in full as a card goes as plain
- * text, in chunks, so no one approves from a cut-off prompt. So does a prompt on a board that
- * hasn't registered the schemas (it refuses the card with `schema_not_found`), so the agent never
- * waits on a prompt nobody saw. Returns the card's message ID, or `undefined` for the plain text,
- * which isn't edited later.
- */
 async function postCard(
   send: (text: string) => Promise<BoardMessage>,
   card: InteractionCard,
@@ -1053,7 +1091,6 @@ async function postCard(
   }
 }
 
-/** Posts a request's card. Returns `false` when the board took only plain text, which no click can answer. */
 export async function showCard(channel: BoardEventContext, request: Interaction): Promise<boolean> {
   const noSync = channel.state.noSync === true;
   const id = await postCard((text) => channel.board.reply({ noSync, text }), cardOf(request));
@@ -1061,12 +1098,6 @@ export async function showCard(channel: BoardEventContext, request: Interaction)
   return id !== undefined;
 }
 
-/**
- * Shows a request as a card. A prompt a click can't answer (the board has no schemas, or the card
- * can't show it in full) is answered by a typed reply, and a typed reply answers the first open
- * request. So when any request of the batch is such a prompt, only the first is shown and
- * `showNextPrompt` shows the next once it settles. Otherwise every request is shown.
- */
 export async function showRequest(
   channel: BoardEventContext,
   request: Interaction,
@@ -1079,7 +1110,6 @@ export async function showRequest(
   }
 }
 
-/** While a plain-text prompt is the one a typed reply answers, shows the next open request after it settles. */
 export async function showNextPrompt(
   _line: unknown,
   { channel, view }: { readonly channel: BoardEventContext; readonly view: SessionView },
@@ -1121,7 +1151,6 @@ export async function settleCard(
     const message = await channel.board.read(id);
     const card = parseInteractionCard(message.text);
     if (card === undefined) return;
-    // A Board-only answer must not be copied into a card that synced platforms can read.
     const redacted = !message.noSync && channel.state.noSync === true;
     const answer = redacted ? undefined : settlement.answer;
     const label = card.options?.find((option) => option.id === answer?.optionId)?.label;
@@ -1142,11 +1171,6 @@ export async function settleCard(
   });
 }
 
-/**
- * Sign-in links never go into a shared thread or to Slack. The link goes to the person's private
- * channel; the thread gets the same card without it. A thread that is already that private channel
- * carries the link itself.
- */
 export function boardSignIns(
   channel: BoardEventContext,
   privateChannelFor: BoardChannelConfig["privateChannelFor"],
@@ -1168,7 +1192,6 @@ export function boardSignIns(
       }),
     );
   return {
-    // A completion is a card too, so a board without the schema gets its plain-text form.
     post: async (text) => {
       const card = parseInteractionCard(text);
       return card === undefined

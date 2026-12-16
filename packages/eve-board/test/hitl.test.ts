@@ -11,7 +11,6 @@ import {
   settleCard,
   showCard,
   type BoardChannelState,
-  type BoardEventContext,
 } from "../extension/lib/board-channel.ts";
 import { createBoardClient } from "../extension/lib/client.ts";
 import {
@@ -24,7 +23,7 @@ import {
   type InteractionCard,
 } from "../extension/lib/hitl.ts";
 import { createWatch, DEFAULT_WATCH_CHANNEL } from "../extension/lib/watches.ts";
-import { recorder, startBoard } from "./helpers.ts";
+import { compiledChannel, recorder, startBoard } from "./helpers.ts";
 
 const at = () => new Date().toISOString();
 const settings = () => ({ profile: "helper" });
@@ -47,23 +46,18 @@ async function registerSchemas(as: (p: string, path: string, body?: unknown) => 
 }
 
 const contextOf = (state: BoardChannelState) =>
-  (
-    createBoardChannel(settings) as unknown as {
-      adapter: {
-        createAdapterContext(base: {
-          state: BoardChannelState;
-          session: unknown;
-        }): BoardEventContext;
-      };
-    }
-  ).adapter.createAdapterContext({ session: { id: "s-1" }, state });
+  compiledChannel(createBoardChannel(settings)).adapter.createAdapterContext({
+    session: { id: "s-1" },
+    state,
+  });
 
-const request = (interactionId: string, body: Partial<Interaction["request"]>) =>
-  ({
-    interactionId,
-    request: { kind: "approval", prompt: "Run the migration?", ...body },
-    status: "open",
-  }) as unknown as Interaction;
+const request = (interactionId: string, body: Partial<Interaction["request"]>): Interaction => ({
+  interactionId,
+  turnId: "turn-1",
+  stepIndex: 0,
+  request: { kind: "approval", prompt: "Run the migration?", ...body },
+  status: "open",
+});
 
 async function thread(as: (p: string, path: string, body?: unknown) => Promise<any>, name: string) {
   const root = (await as("alice", "/messages", { channel: name, text: "Deploy." })).message;
@@ -265,8 +259,6 @@ test("on a board without the schemas, a sign-in is announced and completed as pl
   } as never;
 
   const delivered = await signIns.deliverPrivately!(signIn);
-  // A prompt posted as plain text has no message to edit, so `settleSignInPrompt` records it as
-  // `""` and posts the ending through `post` with `formatEnded`'s text.
   assert.equal(await signIns.postStatus!(signIn, delivered), undefined);
   await signIns.post(
     signIns.formatEnded!(signIn, { interactionId: "int-5", outcome: "accepted" } as never),
