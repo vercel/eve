@@ -416,6 +416,13 @@ export function createBoardChannel(
         ctx.state.releaseOnIdle = payload.state.releaseOnIdle;
       }
       if (payload.state?.noSync !== undefined) ctx.state.noSync = payload.state.noSync;
+      const answering = ctx.state.shownPromptId;
+      if (payload.answerText !== undefined && answering !== undefined) {
+        ctx.state.answeredNoSync = {
+          ...ctx.state.answeredNoSync,
+          [answering]: ctx.state.noSync === true,
+        };
+      }
       if (payload.state?.answeredNoSync !== undefined) {
         ctx.state.answeredNoSync = { ...ctx.state.answeredNoSync, ...payload.state.answeredNoSync };
       }

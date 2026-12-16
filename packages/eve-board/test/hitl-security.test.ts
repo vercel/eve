@@ -297,3 +297,45 @@ test("a title or description at the card limit is a card, and one character more
   assert.equal(parseInteractionCard(overDescription[0]!), undefined);
   assert.ok(overDescription.join("\n").includes("d".repeat(4_001)));
 });
+
+interface DeliverAdapter {
+  createAdapterContext(base: { state: BoardChannelState; session: unknown }): unknown;
+  deliver(payload: unknown, ctx: unknown): Promise<unknown>;
+}
+
+const deliverAdapter = (adapter: unknown) => adapter as DeliverAdapter;
+
+async function typedAnswerSettles(replyNoSync: boolean) {
+  const { as } = await startBoard();
+  await ensureInteractionSchemas({ createSchema: (input) => as("alice", "/schemas", input) });
+  const { root, state } = await thread(as, "dev");
+  const channel = contextOf(state);
+  await showRequest(channel, questionOf("q-1"));
+
+  const adapter = deliverAdapter(compiledChannel(createBoardChannel(settings)).adapter);
+  await adapter.deliver(
+    {
+      answerText: "the password is hunter2",
+      message: "reply",
+      state: { noSync: replyNoSync },
+    },
+    adapter.createAdapterContext({ session: { id: "s-1" }, state }),
+  );
+  await settleCard(channel, {
+    interactionId: "q-1",
+    outcome: "accepted",
+    answer: { text: "the password is hunter2" },
+    responder: { id: "bob" },
+  });
+  return parseInteractionCard((await textsIn(root))[0]!)?.settlement;
+}
+
+test("a public typed reply to a public question shows its answer and responder on the settled card", async () => {
+  const settlement = await typedAnswerSettles(false);
+  assert.deepEqual([settlement?.text, settlement?.answeredBy], ["the password is hunter2", "bob"]);
+});
+
+test("a Board-only typed reply to a public question stays off the settled card", async () => {
+  const settlement = await typedAnswerSettles(true);
+  assert.deepEqual([settlement?.text, settlement?.answeredBy], [undefined, undefined]);
+});
