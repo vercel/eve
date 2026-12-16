@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { emptySessionView } from "eve/events";
 import { SessionNotActiveError } from "eve/sessions";
 
 import extension from "../extension/extension.ts";
@@ -32,6 +33,7 @@ import {
   compiledChannel,
   EVE_PRINCIPAL,
   fakeFrom,
+  inEveContext,
   recorder,
   runTool,
   startBoard,
@@ -1494,6 +1496,76 @@ test("an idle release that cannot get its client keeps the claim and rejects, so
   await releaseIdleClaim(async () => julian, state);
   assert.equal(state.task, null);
   assert.equal((await julian.thread(id)).message.task?.state, "ready");
+});
+
+test("the channel's turn.settled hook hands an idle claim back to the board, and a held one stays", async () => {
+  for (const [releaseOnIdle, expected] of [
+    [undefined, "ready"],
+    [false, "claimed"],
+  ] as const) {
+    const held = await heldTaskState(idleSettings(releaseOnIdle), "Finish the turn.");
+    const julian = createBoardClient({ id: "brd_a1", profile: "julian-claude", team: "team_x" });
+    const channel = compiledChannel(createBoardChannel(() => idleSettings(releaseOnIdle)));
+    const adapter = channel.adapter.createAdapterContext({
+      session: { id: `s-${String(releaseOnIdle)}` },
+      state: held.state,
+    });
+    assert.equal((await julian.thread(held.id)).message.task?.state, "claimed");
+
+    await inEveContext(`s-${String(releaseOnIdle)}`, () =>
+      channel.adapter["turn.settled"](
+        {
+          data: { outcome: "completed", turnId: "turn_0" },
+          scope: { turnId: "turn_0" },
+          type: "turn.settled",
+        },
+        { ...adapter, continuation: undefined, view: emptySessionView() },
+      ),
+    );
+
+    assert.equal((await julian.thread(held.id)).message.task?.state, expected);
+    assert.equal(adapter.state.task === null, expected === "ready");
+  }
+});
+
+test("when the idle release cannot look up its board, turn.settled keeps the claim and still posts the failure notice", async () => {
+  const held = await heldTaskState(idleSettings(), "Fail the turn.");
+  const julian = createBoardClient({ id: "brd_a1", profile: "julian-claude", team: "team_x" });
+  const base = idleSettings();
+  const RELEASE_LOOKUP = 2;
+  let lookups = 0;
+  const settings: BoardSettings = {
+    ...base,
+    multiTenant: {
+      ...base.multiTenant,
+      session: (scope) => {
+        lookups += 1;
+        if (lookups === RELEASE_LOOKUP) throw new Error("This session may no longer act on this board.");
+        return base.multiTenant!.session!(scope);
+      },
+    },
+  };
+  const channel = compiledChannel(createBoardChannel(() => settings));
+  const adapter = channel.adapter.createAdapterContext({
+    session: { id: "s-lookup" },
+    state: held.state,
+  });
+
+  await inEveContext("s-lookup", () =>
+    channel.adapter["turn.settled"](
+      {
+        data: { outcome: "failed", turnId: "turn_0" },
+        scope: { turnId: "turn_0" },
+        type: "turn.settled",
+      },
+      { ...adapter, continuation: undefined, view: emptySessionView() },
+    ),
+  );
+
+  assert.notEqual(adapter.state.task, null);
+  const { message, replies } = await julian.thread(held.id);
+  assert.equal(message.task?.state, "claimed");
+  assert.ok(replies.some((reply) => /I hit an error/u.test(reply.text)));
 });
 
 test("a blocked task stays blocked when the turn ends", async () => {
