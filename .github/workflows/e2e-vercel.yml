@@ -37,7 +37,7 @@ jobs:
       stress_shards: ${{ steps.discover.outputs.world_shards_stress_vercel }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -67,7 +67,7 @@ jobs:
 
       - name: Resolve eve sandbox image
         if: steps.filter.outputs.relevant == 'true'
-        uses: ./.github/actions/sandbox-image
+        uses: $/.github/actions/sandbox-image
 
       - name: Export sandbox image tag
         id: sandbox_image
@@ -107,23 +107,23 @@ jobs:
     steps:
       - name: Checkout code
         if: needs.changes.outputs.relevant == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Setup pnpm
         if: needs.changes.outputs.relevant == 'true'
-        uses: ./.github/actions/setup-pnpm
+        uses: $/.github/actions/setup-pnpm
 
       - name: Setup Node.js
         if: needs.changes.outputs.relevant == 'true'
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
 
       - name: Install Vercel CLI
         if: needs.changes.outputs.relevant == 'true'
-        uses: ./.github/actions/setup-vercel-cli
+        uses: $/.github/actions/setup-vercel-cli
 
       # The workspace packages a fixture's build and evals read: eve, the
       # shared fixtures, and the workspace packages they depend on (the e2e
@@ -132,7 +132,7 @@ jobs:
       # ci.yml's e2e-store job saves from main for the same package set.
       - name: Install dependencies
         if: needs.changes.outputs.relevant == 'true'
-        uses: ./.github/actions/pnpm-install
+        uses: $/.github/actions/pnpm-install
         with:
           cache-key: e2e
           filters: |
@@ -142,7 +142,7 @@ jobs:
 
       - name: Restore compiled eve cache
         if: needs.changes.outputs.relevant == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@v6
         with:
           path: |
             packages/eve/.generated/compiled
@@ -278,7 +278,7 @@ jobs:
 
       - name: Upload Workflow stress performance
         if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: workflow-stress-performance
           path: |
@@ -291,7 +291,7 @@ jobs:
 
       - name: Upload eval artifacts
         if: (failure()) && needs.changes.outputs.relevant == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: eval-artifacts-vercel-${{ matrix.shard_id }}
           path: |
@@ -324,23 +324,23 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: ./.github/actions/setup-pnpm
+        uses: $/.github/actions/setup-pnpm
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
 
       - name: Install Vercel CLI
-        uses: ./.github/actions/setup-vercel-cli
+        uses: $/.github/actions/setup-vercel-cli
 
       - name: Install dependencies
-        uses: ./.github/actions/pnpm-install
+        uses: $/.github/actions/pnpm-install
         with:
           cache-key: e2e
           filters: |
@@ -349,7 +349,7 @@ jobs:
             {./e2e/fixtures/*}...
 
       - name: Restore compiled eve cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@v6
         with:
           path: |
             packages/eve/.generated/compiled
@@ -386,7 +386,7 @@ jobs:
 
       - name: Upload Workflow stress performance
         if: success()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: workflow-stress-performance
           path: |
@@ -399,7 +399,7 @@ jobs:
 
       - name: Upload eval artifacts
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: eval-artifacts-vercel-fixture-agent-workflow-stress
           path: |

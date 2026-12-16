@@ -8,7 +8,7 @@ import { runCallStage, stackOf } from "#definitions/harness/stack.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
 import type { HarnessCallContext, HarnessCallOverrides } from "#shared/harness-definition.js";
 import { sleep } from "#shared/wait-with-signal.js";
-import { EmptyModelResponseError } from "./errors.js";
+import { EmptyModelResponseError, toModelCallError } from "./errors.js";
 
 vi.mock("#shared/wait-with-signal.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#shared/wait-with-signal.js")>()),
@@ -69,6 +69,82 @@ describe("default retry call layer", () => {
 
     await expect(inContext(() => runCallStage(stack, session, call))).rejects.toThrow("busy");
     expect(call).toHaveBeenCalledTimes(5);
+  });
+
+  it("exhausts the transient retry budget without disabling a tool rejected by an AI Gateway fallback", async () => {
+    const providerAttempts = [
+      { provider: "anthropic", statusCode: 503 },
+      {
+        error: "tool type 'web_search_20250305' is not supported",
+        provider: "bedrock",
+        statusCode: 400,
+      },
+    ];
+    const error = toModelCallError(
+      Object.assign(new Error("Bad Request"), {
+        data: {
+          providerMetadata: { gateway: { routing: { modelAttempts: [{ providerAttempts }] } } },
+        },
+        name: "AI_APICallError",
+        statusCode: 400,
+      }),
+    );
+    const tools = {
+      web_search: { deferred: false, description: "Search the web.", name: "web_search" },
+    };
+    const ctx = { ...session, request: { ...session.request, tools } };
+    const menus: HarnessCallOverrides["tools"][] = [];
+
+    await expect(
+      inContext(() =>
+        runCallStage(stack, ctx, async (request) => {
+          menus.push(request.tools);
+          throw error;
+        }),
+      ),
+    ).rejects.toBe(error);
+    expect(menus).toEqual([tools, tools, tools, tools, tools]);
+  });
+
+  it("logs only allowlisted retry diagnostics without retaining private request payloads", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const providerAttempts = [
+      { provider: "anthropic", statusCode: 503 },
+      {
+        error: "Invalid encrypted_content in search_result block",
+        provider: "vertexAnthropic",
+        statusCode: 400,
+      },
+    ];
+    const secret = "PRIVATE_USER_PROMPT_SECRET_98765";
+    const upstream = Object.assign(new Error("Bad Request with secret context"), {
+      data: {
+        providerMetadata: { gateway: { routing: { modelAttempts: [{ providerAttempts }] } } },
+      },
+      name: "AI_APICallError",
+      requestBodyValues: { messages: [{ content: secret, role: "user" }] },
+      statusCode: 400,
+    });
+    const error = toModelCallError(new Error("Gateway fallback rejected", { cause: upstream }));
+
+    try {
+      await expect(
+        inContext(() =>
+          runCallStage(stack, session, async () => {
+            throw error;
+          }),
+        ),
+      ).rejects.toBe(error);
+
+      expect(warn).toHaveBeenCalled();
+      const serialized = warn.mock.calls.map((args) => args.map(String).join(" ")).join("\n");
+      expect(serialized).toContain("model call failed transiently");
+      expect(serialized).not.toContain(secret);
+      expect(serialized).not.toContain("requestBodyValues");
+      expect(serialized).not.toContain("Invalid encrypted_content");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("keeps an empty-response nudge when the nudged attempt gets a transient 503", async () => {

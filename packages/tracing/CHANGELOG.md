@@ -1,5 +1,13 @@
 # @vercel/agent-runs
 
+## 1.1.3
+
+Released 2026-12-15 · [Compare with 1.1.2](https://github.com/vercel/eve/compare/%40vercel%2Fagent-runs%401.1.2...%40vercel%2Fagent-runs%401.1.3)
+
+### Features
+
+- Eliminate redundant recursive trace snapshot serialization and cache sanitized scope records to reduce multi-step tool turn overhead on built servers. ([#7705](https://github.com/vercel/eve/pull/7705))
+
 ## 1.1.2
 
 Released 2026-12-07 · [Compare with 1.1.1](https://github.com/vercel/eve/compare/%40vercel%2Fagent-runs%401.1.1...%40vercel%2Fagent-runs%401.1.2)

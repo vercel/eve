@@ -114,7 +114,13 @@ export default selfImprovement({
   );
   await writeFile(
     path.join(directory, "public-api.ts"),
-    `import type { Report, SelfImprovementOptions } from "@eve/self-improvement/core";
+    `import type { FrictionOptions, FrictionReport, Report, SelfImprovementOptions } from "@eve/self-improvement/core";
+export const friction: FrictionOptions = {
+  include: caller => caller.attributes.optIn === "yes",
+  authorize: caller => caller.attributes.reviewer === "yes",
+  classify: ({ reply }) => reply === "Repeat" ? { pattern: "repeat_request:handoff" } : undefined,
+};
+export const frictionTop = (report: FrictionReport) => report.status === "ready" ? report.top : [];
 export const reportStatus = (report: Report) => report.status;
 export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verification"]>["publisher"]> = async ({ sha, deployment }) => ({ name: "publisher identity", status: sha === deployment.sha ? "passed" : "failed", reason: "Compared the actual published source" });
 `,

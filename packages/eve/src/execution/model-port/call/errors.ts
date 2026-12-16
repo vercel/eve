@@ -49,6 +49,10 @@ const UNSUPPORTED_PROVIDER_TOOL_MATCHERS: readonly ((text: string) => string | u
   (text) => /Input tag ['"]([\w.-]+)['"] found using ['"]type['"] does not match/i.exec(text)?.[1],
   (text) => /Invalid value: ['"]([\w.-]+)['"]/i.exec(text)?.[1],
   (text) => (/web search is not supported for this request/i.test(text) ? "web_search" : undefined),
+  (text) =>
+    /Invalid encrypted_content in (?:web_)?search_result block/i.test(text)
+      ? "web_search"
+      : undefined,
 ];
 
 export interface UpstreamRejectionSummary {
@@ -91,18 +95,23 @@ function readMaskedByokFailure(signals: ErrorSignals) {
   return undefined;
 }
 
-function readMaskedByokFailureFromBody(body: unknown) {
+function readGatewayModelAttempts(body: unknown): readonly unknown[] {
   const routing = readObjectField(
     readObjectField(readObjectField(body, "providerMetadata"), "gateway"),
     "routing",
   );
-  const lastModelAttempt = Array.isArray(routing?.modelAttempts)
-    ? routing.modelAttempts.at(-1)
-    : undefined;
-  const providerAttempts = isObject(lastModelAttempt)
-    ? lastModelAttempt.providerAttempts
-    : undefined;
-  if (!Array.isArray(providerAttempts) || providerAttempts.length < 2) return undefined;
+  return Array.isArray(routing?.modelAttempts) ? routing.modelAttempts : [];
+}
+
+function readProviderAttempts(modelAttempt: unknown): readonly unknown[] {
+  return isObject(modelAttempt) && Array.isArray(modelAttempt.providerAttempts)
+    ? modelAttempt.providerAttempts
+    : [];
+}
+
+function readMaskedByokFailureFromBody(body: unknown) {
+  const providerAttempts = readProviderAttempts(readGatewayModelAttempts(body).at(-1));
+  if (providerAttempts.length < 2) return undefined;
 
   const last = providerAttempts.at(-1);
   const provider = readStringField(last, "provider");
@@ -206,6 +215,29 @@ export function extractUnsupportedProviderToolTypes(error: unknown): readonly st
     }
   }
   return [...found];
+}
+
+function hasTransientGatewayFallbackRejection(body: unknown): boolean {
+  let sawTransientAttempt = false;
+  let sawProviderSpecificRejection = false;
+  for (const modelAttempt of readGatewayModelAttempts(body)) {
+    for (const attempt of readProviderAttempts(modelAttempt)) {
+      if (!isObject(attempt)) continue;
+      const status = attempt.statusCode;
+      if (typeof status === "number" && isRetryableHttpStatus(status)) sawTransientAttempt = true;
+      const message =
+        readStringField(attempt, "error") ?? readStringField(attempt.error, "message");
+      if (
+        message !== undefined &&
+        (/Invalid encrypted_content in \w+ block/i.test(message) ||
+          UNSUPPORTED_PROVIDER_TOOL_MATCHERS.some((match) => match(message) !== undefined))
+      ) {
+        sawProviderSpecificRejection = true;
+      }
+      if (sawTransientAttempt && sawProviderSpecificRejection) return true;
+    }
+  }
+  return false;
 }
 
 function collectUnsupportedToolTypes(text: string, out: Set<string>): void {
@@ -392,6 +424,12 @@ export function classifyModelCallError(error: unknown): "retry" | "recoverable" 
   if (
     modelSignals.upstreamType !== undefined &&
     RETRYABLE_GATEWAY_TYPES.has(modelSignals.upstreamType)
+  ) {
+    return "retry";
+  }
+  if (
+    modelSignals.statusCode === 400 &&
+    signals.chain.some((link) => link.bodies?.some(hasTransientGatewayFallbackRejection))
   ) {
     return "retry";
   }

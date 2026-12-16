@@ -42,18 +42,19 @@ export function eveStateFsDeny(configured: readonly string[] | undefined): strin
   return [...(configured === undefined ? VITE_DEFAULT_FS_DENY : []), "**/.eve/**"];
 }
 
-export function readEveBaseUrlOrigin(): string | undefined {
-  const configuredEveBaseUrl = process.env[EVE_BASE_URL_ENV]?.trim();
-  if (configuredEveBaseUrl === undefined || configuredEveBaseUrl.length === 0) {
-    return undefined;
-  }
-  const url = URL.parse(configuredEveBaseUrl);
+export function normalizeHttpOrigin(value: string, setting: string): string {
+  const url = URL.parse(value);
   if (url === null || (url.protocol !== "http:" && url.protocol !== "https:")) {
-    throw new Error(
-      `${EVE_BASE_URL_ENV} must be an absolute http(s) URL such as http://127.0.0.1:2000, received "${configuredEveBaseUrl}".`,
-    );
+    throw new Error(`${setting} must be an absolute http(s) URL such as http://127.0.0.1:2000.`);
   }
   return url.origin;
+}
+
+export function readEveBaseUrlOrigin(): string | undefined {
+  const configuredEveBaseUrl = process.env[EVE_BASE_URL_ENV]?.trim();
+  return configuredEveBaseUrl
+    ? normalizeHttpOrigin(configuredEveBaseUrl, EVE_BASE_URL_ENV)
+    : undefined;
 }
 
 export type EveFrameworkAgent = Omit<EveVercelAgentTarget, "buildCommand" | "devCommand">;

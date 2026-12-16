@@ -237,8 +237,8 @@ catalogs:
       specifier: 4.0.0
       version: 4.0.0
     '@workflow/world-postgres':
-      specifier: 5.6.3
-      version: 5.6.3
+      specifier: 5.8.0
+      version: 5.8.0
     ai:
       specifier: ^7.1.4
       version: 7.1.4
@@ -443,7 +443,7 @@ importers:
         version: link:../../packages/eve-self-improvement
       '@github-tools/eve-extension':
         specifier: ^0.15.0
-        version: 0.15.0(1bf229c8c7ed14f1f4a8ba632daad2c5)
+        version: 0.15.0(0fcd40b3473adc273db8abcc5449ad97)
       '@jetty/eve':
         specifier: ^0.4.0
         version: 0.4.0(eve@packages+eve)
@@ -464,7 +464,7 @@ importers:
         version: 0.2.0(eve@packages+eve)
       '@onkernel/eve-extension':
         specifier: ^0.1.4
-        version: 0.1.4(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
+        version: 0.1.4(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
       '@opentelemetry/api':
         specifier: 1.9.1
         version: 1.9.1
@@ -518,7 +518,7 @@ importers:
         version: 0.3.1(eve@packages+eve)
       '@vercel/connect':
         specifier: 'catalog:'
-        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
+        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
       '@vercel/otel':
         specifier: 'catalog:'
         version: 2.3.0(@opentelemetry/api-logs@0.223.2)(@opentelemetry/api@1.9.1)(@opentelemetry/instrumentation@0.219.0(@opentelemetry/api@1.9.1)(supports-color@10.2.2))(@opentelemetry/resources@2.12.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-logs@0.223.2(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-metrics@2.12.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))
@@ -526,8 +526,8 @@ importers:
         specifier: 3.44.0
         version: 3.44.0(@types/react@19.3.0)(supports-color@10.2.2)(zod@4.6.7)
       chat:
-        specifier: 4.45.0
-        version: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        specifier: 4.47.0
+        version: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       claude-mem:
         specifier: 17.1.1
         version: 17.1.1(6602f840c7c4d7612fb22c6e8898fa09)
@@ -563,64 +563,64 @@ importers:
     devDependencies:
       '@agentphone/chat-sdk-adapter':
         specifier: 0.1.0
-        version: 0.1.0(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        version: 0.1.0(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@beeper/chat-adapter-matrix':
         specifier: 0.2.0
         version: 0.2.0(@opentelemetry/api@1.9.1)(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@chat-adapter/gchat':
-        specifier: 4.45.0
-        version: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        specifier: 4.47.0
+        version: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@chat-adapter/gmail':
-        specifier: 4.45.0
-        version: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)
+        specifier: 4.47.0
+        version: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)
       '@chat-adapter/messenger':
-        specifier: 4.45.0
-        version: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        specifier: 4.47.0
+        version: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@chat-adapter/state-memory':
-        specifier: 4.45.0
-        version: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        specifier: 4.47.0
+        version: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@chat-adapter/state-redis':
-        specifier: 4.45.0
-        version: 4.45.0(@opentelemetry/api@1.9.1)(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        specifier: 4.47.0
+        version: 4.47.0(@opentelemetry/api@1.9.1)(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@chat-adapter/whatsapp':
-        specifier: 4.45.0
-        version: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        specifier: 4.47.0
+        version: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@chat-adapter/x':
-        specifier: 4.45.0
-        version: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        specifier: 4.47.0
+        version: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@getdial/chat-sdk-adapter':
         specifier: 0.2.0
-        version: 0.2.0(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(react-native@0.87.1(@babel/core@7.29.7(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.1)(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
+        version: 0.2.0(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(react-native@0.87.1(@babel/core@7.29.7(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.1)(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
       '@inkbox/chat-sdk-adapter':
         specifier: 0.7.42
-        version: 0.7.42(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        version: 0.7.42(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@kapso/chat-adapter':
         specifier: 0.1.1
-        version: 0.1.1(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        version: 0.1.1(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@larksuite/vercel-chat-adapter':
         specifier: 0.3.0
-        version: 0.3.0(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
+        version: 0.3.0(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
       '@liveblocks/chat-sdk-adapter':
         specifier: 3.25.2
-        version: 3.25.2(@types/json-schema@7.0.15)(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))
+        version: 3.25.2(@types/json-schema@7.0.15)(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))
       '@novu/chat-sdk-adapter':
         specifier: 0.3.0
-        version: 0.3.0(@types/react@19.3.0)(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(react@19.3.1)(supports-color@10.2.2)(zod@4.6.7)
+        version: 0.3.0(@types/react@19.3.0)(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(react@19.3.1)(supports-color@10.2.2)(zod@4.6.7)
       '@resend/chat-sdk-adapter':
         specifier: 0.6.1
-        version: 0.6.1(@chat-adapter/shared@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(@react-email/render@2.1.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
+        version: 0.6.1(@chat-adapter/shared@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(@react-email/render@2.1.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
       '@veltdev/chat-sdk-adapter':
         specifier: 0.2.4
-        version: 0.2.4(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        version: 0.2.4(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@zernio/chat-sdk-adapter':
         specifier: 0.5.1
-        version: 0.5.1(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        version: 0.5.1(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       chat:
-        specifier: 4.45.0
-        version: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        specifier: 4.47.0
+        version: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       chat-adapter-sendblue:
         specifier: 0.2.0
-        version: 0.2.0(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))
+        version: 0.2.0(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -682,7 +682,7 @@ importers:
         version: link:../../../e2e/fixtures/e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       dd-trace:
         specifier: 6.24.0
         version: 6.24.0
@@ -706,7 +706,7 @@ importers:
         version: 0.41.3
       '@vercel/connect':
         specifier: 'catalog:'
-        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
+        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
       ai:
         specifier: 'catalog:'
         version: 7.1.4(zod@4.6.7)
@@ -984,7 +984,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1003,7 +1003,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1025,7 +1025,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1050,7 +1050,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1069,7 +1069,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1091,7 +1091,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1113,7 +1113,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1135,7 +1135,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1157,7 +1157,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1179,7 +1179,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1198,7 +1198,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1217,7 +1217,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1236,7 +1236,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1258,7 +1258,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1280,7 +1280,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1305,10 +1305,10 @@ importers:
         version: link:../../../packages/eve-agent-browser
       '@vercel/connect':
         specifier: 2.9.2
-        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve)
+        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve)
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1349,7 +1349,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1371,7 +1371,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1390,7 +1390,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1412,7 +1412,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1434,7 +1434,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1453,7 +1453,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1475,7 +1475,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1497,7 +1497,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1522,7 +1522,7 @@ importers:
         version: file:e2e/fixtures/agent-tools/fixtures/dynamic-import-dependency
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1544,7 +1544,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1566,7 +1566,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1588,7 +1588,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1610,7 +1610,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1629,7 +1629,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1681,7 +1681,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1779,7 +1779,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1801,7 +1801,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1832,7 +1832,7 @@ importers:
     dependencies:
       '@json-render/chat':
         specifier: 0.22.0
-        version: 0.22.0(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(zod@4.6.7)
+        version: 0.22.0(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(zod@4.6.7)
       '@json-render/core':
         specifier: 0.22.0
         version: 0.22.0(zod@4.6.7)
@@ -1850,8 +1850,8 @@ importers:
         specifier: 26.6.6
         version: 26.6.6
       chat:
-        specifier: 4.45.0
-        version: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        specifier: 4.47.0
+        version: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -1921,14 +1921,14 @@ importers:
         specifier: 4.1.6
         version: 4.1.6
       '@chat-adapter/slack':
-        specifier: 4.45.0
-        version: 4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
+        specifier: 4.47.0
+        version: 4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
       '@chat-adapter/state-memory':
-        specifier: 4.45.0
-        version: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        specifier: 4.47.0
+        version: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@chat-adapter/twilio':
-        specifier: 4.45.0
-        version: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        specifier: 4.47.0
+        version: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@clack/core':
         specifier: 1.6.0
         version: 1.6.0
@@ -1940,7 +1940,7 @@ importers:
         version: link:../eve-catalog
       '@linqapp/chat-sdk-adapter':
         specifier: ^0.5.1
-        version: 0.5.1(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))
+        version: 0.5.1(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))
       '@modelcontextprotocol/server':
         specifier: 2.4.0
         version: 2.4.0
@@ -1967,7 +1967,7 @@ importers:
         version: 2.12.1(@opentelemetry/api@1.9.1)
       '@photon-ai/chat-adapter-imessage':
         specifier: 3.2.0
-        version: 3.2.0(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(typescript@7.0.2)(zod@4.6.7)
+        version: 3.2.0(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(typescript@7.0.2)(zod@4.6.7)
       '@shadcn/registry':
         specifier: 0.2.1
         version: 0.2.1(supports-color@10.2.2)
@@ -2000,7 +2000,7 @@ importers:
         version: 2.9.0
       '@vercel/connect':
         specifier: 'catalog:'
-        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))
+        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))
       '@vercel/detect-agent':
         specifier: 1.2.7
         version: 1.2.7
@@ -2023,32 +2023,32 @@ importers:
         specifier: 1.28.63
         version: 1.28.63
       '@workflow/core':
-        specifier: 5.10.1
-        version: 5.10.1(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)(ws@8.23.1)
+        specifier: 5.12.0
+        version: 5.12.0(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)(ws@8.23.1)
       '@workflow/errors':
-        specifier: 5.2.5
-        version: 5.2.5
+        specifier: 5.3.1
+        version: 5.3.1
       '@workflow/serde':
         specifier: 5.0.1
         version: 5.0.1
       '@workflow/world':
-        specifier: 5.4.5
-        version: 5.4.5
+        specifier: 5.5.1
+        version: 5.5.1
       '@workflow/world-local':
-        specifier: 5.6.6
-        version: 5.6.6(@opentelemetry/api@1.9.1)
+        specifier: 5.7.1
+        version: 5.7.1(@opentelemetry/api@1.9.1)
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
+        version: 5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       '@workflow/world-vercel':
-        specifier: 5.10.1
-        version: 5.10.1(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)
+        specifier: 5.12.0
+        version: 5.12.0(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)
       ai:
         specifier: 'catalog:'
         version: 7.1.4(zod@4.6.7)
       chat:
-        specifier: 4.45.0
-        version: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        specifier: 4.47.0
+        version: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       chokidar:
         specifier: 6.0.0
         version: 6.0.0
@@ -2175,7 +2175,7 @@ importers:
     dependencies:
       '@vercel/board':
         specifier: 0.59.0
-        version: 0.59.0(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@2.9.0)(@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve))(@vercel/queue@0.11.1(@opentelemetry/api@1.9.1))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))
+        version: 0.59.0(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@2.9.0)(@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve))(@vercel/queue@0.11.1(@opentelemetry/api@1.9.1))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -2200,7 +2200,7 @@ importers:
     dependencies:
       '@vercel/connect':
         specifier: 'catalog:'
-        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve)
+        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve)
       eve:
         specifier: workspace:*
         version: link:../eve
@@ -2273,7 +2273,7 @@ importers:
         version: 1.9.1
       '@vercel/connect':
         specifier: 'catalog:'
-        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve)
+        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve)
       eve:
         specifier: workspace:*
         version: link:../eve
@@ -3122,52 +3122,52 @@ packages:
     resolution: {integrity: sha512-q/ThtP9gcnEP6xlv7LrY26C2mHqdGBti/MmOVngt/M/oIGYkssmQGxPK9WzBNt2juVcH/vml2WQ+ra8LXYOTaA==}
     engines: {node: ^22.11 || ^24 || >=26}
 
-  '@chat-adapter/catalog@4.45.0':
-    resolution: {integrity: sha512-oP8ySvXTYRVRIusTehLTvpwynMLkEcaFZBASZRDDfNFZzSO02xQX1kVgMAz4VbtiMTMU6k01tjZE4KEDbrmonA==}
+  '@chat-adapter/catalog@4.47.0':
+    resolution: {integrity: sha512-9Pm8JQX2IYJZWkDNpLla0l32KZEFPRFHlQJbLKqNvIDn4PyhOuvyNAymBHf37WHAx7BSgApAlxZ0C1k8Uo54RQ==}
     engines: {node: '>=20'}
 
-  '@chat-adapter/gchat@4.45.0':
-    resolution: {integrity: sha512-oW1XVP0XWp3+it0EI7EaG4KrAUytdaIydDUmtdB5gOB0ih0IUgmJzAfTbSuH/604ZBt6E7LTsvZqflchWbeIgg==}
+  '@chat-adapter/gchat@4.47.0':
+    resolution: {integrity: sha512-4w0SpAIZQ153uW62R1OKZJa0PpkAi5u7rhmLykQwl0cpZ5itQ4ROo3obGoXlhYs6vWcqOYWYK79Odoep7i1Glg==}
     engines: {node: '>=20'}
 
-  '@chat-adapter/gmail@4.45.0':
-    resolution: {integrity: sha512-hp63EfwIRRyqrVYbNJWTe7tYktNDc/3QVW618vNPHoTug4wxQBFl+QxaImOYav21vtJykysFJ0sEkP+lqvEqCQ==}
+  '@chat-adapter/gmail@4.47.0':
+    resolution: {integrity: sha512-3PEN8I7PT1tRiu4YDqi9zjBIKZ2U/9aE9cdY6EBwqwTajLWESYharJDvNAE4MRBF2sKXqlgn+xpeMeaSbf5yYw==}
     engines: {node: '>=20'}
 
-  '@chat-adapter/messenger@4.45.0':
-    resolution: {integrity: sha512-mWk7iAENhFBVyNC1qPwfWIiIyvuTphJSpbNHDHAcOinve9QYGyJu9a3ABRIY022TZOWKw1g2M24MkWpZu5Ccag==}
+  '@chat-adapter/messenger@4.47.0':
+    resolution: {integrity: sha512-DY7z4uldmtI99Ly3c/fzRwgKcajFKagxhnV2RMSYs0UwEB4F+WRIaG+Uceqma95yT+APZWQ9KqTfUWdtvNlJjw==}
     engines: {node: '>=20'}
 
   '@chat-adapter/shared@4.40.0':
     resolution: {integrity: sha512-uTDl9p+PVkGtAw9dgvRdkydifvYVp98R26vGHhU4V5HuS7DBTedTdb1COUOh6vfP0SrC+xSozp4O/IyfbXZSKw==}
     engines: {node: '>=20'}
 
-  '@chat-adapter/shared@4.45.0':
-    resolution: {integrity: sha512-q2V7uNMqIcT1OE6E0ckz9QLtHj2rCyn/XA9apNz0u0XP5Iex7KQBqnXytUyCLEncHD4R9tNTES6AWfjpRESrKQ==}
+  '@chat-adapter/shared@4.47.0':
+    resolution: {integrity: sha512-5KXLVnkLODw0VM4rOD4cfHqYMXGiNPvshBHLNtmNxQnUOuptznOxyOI+NabuZqjfLa5dg8GtjPay7J2ZkuJpHg==}
     engines: {node: '>=20'}
 
-  '@chat-adapter/slack@4.45.0':
-    resolution: {integrity: sha512-SJZ/XOclZjXFd4iUXL9uvkLZdb8IfQ4E4WmR52j5B2hdFrBV8j3DzkdorvupKgNTYUhD73vBIFVaSZKwqkuexA==}
+  '@chat-adapter/slack@4.47.0':
+    resolution: {integrity: sha512-Cw8PbMpVGLdrFKtKqNQs3SVM69ns5OoefXv3nleY9lW3aZr482ULznb3bzA6tMn6gnCteEEeQFcPsn55XFVc2Q==}
     engines: {node: '>=20'}
 
-  '@chat-adapter/state-memory@4.45.0':
-    resolution: {integrity: sha512-50wq0veX52i5ayyz01coPJI/XRNt/DlncGUFB0MEFqtJVg4qSRLM/W7lCKDj9TCvJeUvyLgkF4yLmmaNEuUB/w==}
+  '@chat-adapter/state-memory@4.47.0':
+    resolution: {integrity: sha512-iTaV3ZCOGgZhEaYlIScSjlVhtReLcaxQNk3R4XWytbRQiEU9xL4Eh/mH7URIwS1+r4Wyoh6Yy4NBvUwfy5lt2Q==}
     engines: {node: '>=20'}
 
-  '@chat-adapter/state-redis@4.45.0':
-    resolution: {integrity: sha512-s3Ne+UpJ6mUEAGS+IRcyjKHXjs+Wlo0H5mv97OUh8dm6/MJu0i3jSNbz7LNlPpNHHmzXWhZJkSRQeVkEVEOknw==}
+  '@chat-adapter/state-redis@4.47.0':
+    resolution: {integrity: sha512-eZFcqSwHobCsb07jxkAjk1ssIPmDo1BfStpa+mvD4XKC2v4q1PkEUtX7Cz1rrz+QqMhOA/ak174NB3ooEWUGPA==}
     engines: {node: '>=20'}
 
-  '@chat-adapter/twilio@4.45.0':
-    resolution: {integrity: sha512-Hnq9C0lsr5jeQQpgx90mOYpm+A1zFP6cUwOFbRrTZgIPmLL0E+5PkUeUmkfJ1+ypAH0FwVctD/wsP6M7BjxduA==}
+  '@chat-adapter/twilio@4.47.0':
+    resolution: {integrity: sha512-1W4Zfm7ZZRasZzY8UUJZZObhdwcsHULF9KvQiVEE1tjF4CE8g50JkLIItxV4xb9TVgcFRSRvqPc/gchxi68Y1w==}
     engines: {node: '>=20'}
 
-  '@chat-adapter/whatsapp@4.45.0':
-    resolution: {integrity: sha512-LUO31Rjgssf0pE03GUx4zmk9keeRlV6AcXzEwvIoUmDlpqnwjvJiKfhVXaQRi1ma4CxD/o5lIJCBIcPOXB2DAw==}
+  '@chat-adapter/whatsapp@4.47.0':
+    resolution: {integrity: sha512-fKx47eDyjMwSSITl29wwMKMGPYk+VgDKppyHOM7gjACrhs44BZpXcUUJoESkHrjl/0+rXOB/VJ6Ye0Y1Hn1irA==}
     engines: {node: '>=20'}
 
-  '@chat-adapter/x@4.45.0':
-    resolution: {integrity: sha512-J8/LB8di6XOxtwfQqDLuTf+PLs+smA4KJYOs+QOqL7DAeWfh4y0I2KXObd3qXg0PJNIdjvwRNR9n4TDpAhLE1w==}
+  '@chat-adapter/x@4.47.0':
+    resolution: {integrity: sha512-zrbHltGj2t/fiUG7uktF+Y2PVCXmQGfPtWN2JhsLclcIHQX64n/wjYdP68lSQqKkiUPnsdTMmcv2u9opeQclqQ==}
     engines: {node: '>=20'}
     peerDependencies:
       '@types/juicebox-sdk': '*'
@@ -10058,8 +10058,8 @@ packages:
   '@vue/shared@3.5.45':
     resolution: {integrity: sha512-ue9fgHmVNPlP7iW3+cxoBX/Cnlw53dHlVSw0JKGY6z1lObg8pHoj928M2nzG4/yVsMZ3NaRZ2s2z61uC16NDwQ==}
 
-  '@workflow/core@5.10.1':
-    resolution: {integrity: sha512-zfDKRGJc3vOjQ/4+C9WrJw///2SPhppxsJrJa5GH5Gs4knmkbC7g0m7Tdk5SKkj2u+uNadNv0auD7frbV/NKsw==}
+  '@workflow/core@5.12.0':
+    resolution: {integrity: sha512-rpmBDvhgQcQleEnRV0xMF/4p6rg9QpyLvygOHF2U1Da0rPlZkd2zRudic7O0ItMY4pRvSNaN3rXZcVr15KpXwQ==}
     peerDependencies:
       '@opentelemetry/api': '1'
       '@types/opentelemetry__api': '*'
@@ -10069,8 +10069,8 @@ packages:
       '@types/opentelemetry__api':
         optional: true
 
-  '@workflow/errors@5.2.5':
-    resolution: {integrity: sha512-ur26BRI4Yg3WZdU4KslhXvv8rh6HlBmQwctV9rfva4mGn+WTrobUM1R31fZVzFrMZcFdSCNJ897X9p2a6JiQ9A==}
+  '@workflow/errors@5.3.1':
+    resolution: {integrity: sha512-hBFMNTS+CSX9M+Gl3q1mF5E+1ktTYH+W2xBzxp+WWUt9hi/ymoFpCXtckfkBZajMaBi1q6vlEbD0jOu+6VH9IA==}
 
   '@workflow/serde@4.1.0':
     resolution: {integrity: sha512-pav4F2BoirECWR7Nf1TKt+2eETcBj7jj4cBefQ8VXQCA6NPkaKeLfj/zMgi+3zYV5ZIBT4GuUiphsj0/b9hPQQ==}
@@ -10084,8 +10084,8 @@ packages:
   '@workflow/utils@5.2.1':
     resolution: {integrity: sha512-XGNgQ0jhNZOU7v7ncUjgVIkw12gwIu6XaKvJe4dOmhHu2Lyu1+Q7Wne/kKyVB6qogpaQENwZb8JB1Tc3QyMaRw==}
 
-  '@workflow/world-local@5.6.6':
-    resolution: {integrity: sha512-R6/gp+L0xsmkxM/iasdnrjrllm44+alUfJqAMc8fkLIoSEbBma87nC8lVa4cxX+YnANtF2E3DcsQu0xWTflCPg==}
+  '@workflow/world-local@5.7.1':
+    resolution: {integrity: sha512-dZFT0poPB+g5E/O7Kl9dg9S/4ZRfNI0oohGBTyLZsL6Hy95ccVduy1x6epIMaMukNQIWkfH98O4Xqm4EhJIPcg==}
     engines: {node: '>=22.13.0'}
     peerDependencies:
       '@opentelemetry/api': '1'
@@ -10096,12 +10096,12 @@ packages:
       '@types/opentelemetry__api':
         optional: true
 
-  '@workflow/world-postgres@5.6.3':
-    resolution: {integrity: sha512-fpOv2rGaQl5EquaOpHfohrr8NlrzL7WSLsrGCSfOzy3sO3QdXJlpS8NVatfs6BxchF12+ZX/UJNi+bUEAClMzA==}
+  '@workflow/world-postgres@5.8.0':
+    resolution: {integrity: sha512-ZfUs/IVcOsIpJrxATnL+iLhzz+V1qwv8C3MGxr/WN62BBKwOWLTi0qEVh6th7H8pbkWR+dYjRyRgzBuW4nk4ZQ==}
     hasBin: true
 
-  '@workflow/world-vercel@5.10.1':
-    resolution: {integrity: sha512-w98U75gX17wgeIs+AVHNV3N5HJGB4Byd/4ZPq4Hn7qBLwvpizLx4Ub5reH1R3DbTQWFx32ovP4Ml179QHBTiQw==}
+  '@workflow/world-vercel@5.12.0':
+    resolution: {integrity: sha512-Ltl81EJXkjpXN7l9nCJs17DhL9+oxMWdRVUZ/U6F9iaCui2qWcg7LZ8qd/Ru+FrmNWtwrQ3q9oJavXIJWC3KaA==}
     peerDependencies:
       '@opentelemetry/api': '1'
       '@types/opentelemetry__api': '*'
@@ -10111,8 +10111,8 @@ packages:
       '@types/opentelemetry__api':
         optional: true
 
-  '@workflow/world@5.4.5':
-    resolution: {integrity: sha512-xaPxsHicOmTKJjW5r+kX+zHHXm/yEniGCvCratMrmO24XIBIXgC0V4xZWwcDVt2A0jqVAokv60dH9fIlozKHvA==}
+  '@workflow/world@5.5.1':
+    resolution: {integrity: sha512-K+PQAvdDmfaqG5GFxykXLK1W2/j40Smjl7+s3iX2p+hlXifSvcT5y0Amx56cRigTzFG4XQpEo1o1LZFibqJxMQ==}
 
   '@zernio/chat-sdk-adapter@0.5.1':
     resolution: {integrity: sha512-2HlNkl+6RUmN7l/nUYrtHY1Vk9FGXzu5b8mQ+npiwfpEBmXA2HyxIWoz+VLGxXGMgiyxUCIve8afHeST8tuYog==}
@@ -10928,8 +10928,8 @@ packages:
       zod:
         optional: true
 
-  chat@4.45.0:
-    resolution: {integrity: sha512-7p1fkEupHEqYhXmSxLnHcK4hWEg93182/F2YxHSwqc7xtF4mekmG9EuJjRYX3aNEJJa2Rvu48A1f3ulOxxHIrA==}
+  chat@4.47.0:
+    resolution: {integrity: sha512-cjLPQh+T4Eck6T8lJxxpXM4ZiGYS1N2/DbNguNhb8SN++JI5EAHzZOuBDA21MeUJ3g9Q6Yw4+ulD4K/2Ewe+OA==}
     engines: {node: '>=20'}
     peerDependencies:
       '@types/ai': '*'
@@ -15550,8 +15550,9 @@ packages:
   queue-microtask@1.2.3:
     resolution: {integrity: sha512-NuaNSa6flKT5JaSYQzJok04JzTL1CA6aGhv5rfLW3PgqA+M2ChpZQnAC8h8i4ZFkBS8X5RqkDBHA7r4hej3K9A==}
 
-  quickjs-wasi@3.7.1:
-    resolution: {integrity: sha512-AvvDOUb3vKb58DvoR3CdzbstkgKyJEnIbGWSACDfN/2KoSGIGnqEVC2/7XNF4erCPs3i6sHtJO9xFWzIMb8R/Q==}
+  quickjs-wasi@3.10.0:
+    resolution: {integrity: sha512-+qCDxjbYcxIuIeIv0M/LTL7tePYFwvEhmuhZzhAzjLUtWQLkNE+UVOC+rBQXUXiK0hl4E8gAYk9UjWYSWk8Vqw==}
+    engines: {node: '>=20'}
 
   radix-ui@1.6.4:
     resolution: {integrity: sha512-Kpgb9sx08toOydBK42//0N3MqIPlqjHcY39CYuGG8+7DrF6+NTfAnc3o+f1kvoKzG6cI56ri7Z45XEBQqG1QqQ==}
@@ -18148,10 +18149,10 @@ snapshots:
     optionalDependencies:
       '@modelcontextprotocol/server': 2.4.0
 
-  '@agentphone/chat-sdk-adapter@0.1.0(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@agentphone/chat-sdk-adapter@0.1.0(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - '@types/ai'
       - '@types/workflow'
@@ -18530,9 +18531,9 @@ snapshots:
 
   '@beeper/chat-adapter-matrix@0.2.0(@opentelemetry/api@1.9.1)(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/state-memory': 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      '@chat-adapter/state-redis': 4.45.0(@opentelemetry/api@1.9.1)(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/state-memory': 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/state-redis': 4.47.0(@opentelemetry/api@1.9.1)(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       marked: 15.0.12
       matrix-js-sdk: 41.9.0
       node-html-parser: 7.1.0
@@ -18799,14 +18800,14 @@ snapshots:
       '@changesets/types': 7.0.0
       human-id: 4.2.1
 
-  '@chat-adapter/catalog@4.45.0': {}
+  '@chat-adapter/catalog@4.47.0': {}
 
-  '@chat-adapter/gchat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@chat-adapter/gchat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@googleapis/chat': 44.7.0(supports-color@10.2.2)
       '@googleapis/workspaceevents': 9.2.0(supports-color@10.2.2)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - '@types/ai'
       - '@types/workflow'
@@ -18816,10 +18817,10 @@ snapshots:
       - workflow
       - zod
 
-  '@chat-adapter/gmail@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)':
+  '@chat-adapter/gmail@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)':
     dependencies:
-      '@chat-adapter/shared': 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       html-to-text: 9.0.5
       jose: 6.2.17
       mimetext: 3.0.28
@@ -18833,10 +18834,10 @@ snapshots:
       - supports-color
       - workflow
 
-  '@chat-adapter/messenger@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@chat-adapter/messenger@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - '@types/ai'
       - '@types/workflow'
@@ -18858,9 +18859,9 @@ snapshots:
       - workflow
       - zod
 
-  '@chat-adapter/shared@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@chat-adapter/shared@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - '@types/ai'
       - '@types/workflow'
@@ -18870,12 +18871,12 @@ snapshots:
       - workflow
       - zod
 
-  '@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)':
+  '@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@slack/socket-mode': 2.0.7(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
       '@slack/web-api': 7.19.0(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - '@types/ai'
       - '@types/bufferutil'
@@ -18890,9 +18891,9 @@ snapshots:
       - workflow
       - zod
 
-  '@chat-adapter/state-memory@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@chat-adapter/state-memory@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - '@types/ai'
       - '@types/workflow'
@@ -18902,9 +18903,9 @@ snapshots:
       - workflow
       - zod
 
-  '@chat-adapter/state-redis@4.45.0(@opentelemetry/api@1.9.1)(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@chat-adapter/state-redis@4.47.0(@opentelemetry/api@1.9.1)(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       redis: 5.12.1(@opentelemetry/api@1.9.1)
     transitivePeerDependencies:
       - '@node-rs/xxhash'
@@ -18920,10 +18921,10 @@ snapshots:
       - workflow
       - zod
 
-  '@chat-adapter/twilio@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@chat-adapter/twilio@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - '@types/ai'
       - '@types/workflow'
@@ -18933,10 +18934,10 @@ snapshots:
       - workflow
       - zod
 
-  '@chat-adapter/whatsapp@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@chat-adapter/whatsapp@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - '@types/ai'
       - '@types/workflow'
@@ -18946,10 +18947,10 @@ snapshots:
       - workflow
       - zod
 
-  '@chat-adapter/x@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@chat-adapter/x@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - '@types/ai'
       - '@types/workflow'
@@ -19464,11 +19465,11 @@ snapshots:
     dependencies:
       tslib: 2.8.1
 
-  '@getdial/chat-sdk-adapter@0.2.0(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(react-native@0.87.1(@babel/core@7.29.7(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.1)(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)':
+  '@getdial/chat-sdk-adapter@0.2.0(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(react-native@0.87.1(@babel/core@7.29.7(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.1)(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@getdial/sdk': 0.19.1(react-native@0.87.1(@babel/core@7.29.7(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.1)(supports-color@10.2.2))(supports-color@10.2.2)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - '@types/ai'
       - '@types/encoding'
@@ -19493,13 +19494,13 @@ snapshots:
       - react-native
       - supports-color
 
-  '@github-tools/eve-extension@0.15.0(1bf229c8c7ed14f1f4a8ba632daad2c5)':
+  '@github-tools/eve-extension@0.15.0(0fcd40b3473adc273db8abcc5449ad97)':
     dependencies:
-      '@github-tools/sdk': 1.24.0(11f92bf411c11d30177faf62a830bbfd)
+      '@github-tools/sdk': 1.24.0(73fdce74094190bc8a19addca3dcde3d)
       eve: link:packages/eve
       zod: 4.6.7
     optionalDependencies:
-      '@vercel/connect': 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
+      '@vercel/connect': 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
     transitivePeerDependencies:
       - '@ai-sdk/workflow'
       - '@nestjs/common'
@@ -19550,14 +19551,14 @@ snapshots:
       - vite
       - workflow
 
-  '@github-tools/sdk@1.24.0(11f92bf411c11d30177faf62a830bbfd)':
+  '@github-tools/sdk@1.24.0(73fdce74094190bc8a19addca3dcde3d)':
     dependencies:
       ai: 7.1.4(zod@4.6.7)
       evlog: 2.35.1(35facd5c0eafefa543f1b09ed4db6194)
       octokit: 5.0.5
       zod: 4.6.7
     optionalDependencies:
-      '@vercel/connect': 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
+      '@vercel/connect': 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
       eve: link:packages/eve
     transitivePeerDependencies:
       - '@nestjs/common'
@@ -19864,11 +19865,11 @@ snapshots:
   '@img/sharp-win32-x64@0.35.6':
     optional: true
 
-  '@inkbox/chat-sdk-adapter@0.7.42(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@inkbox/chat-sdk-adapter@0.7.42(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@inkbox/sdk': 0.7.43
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       html-to-text: 9.0.5
     transitivePeerDependencies:
       - '@types/ai'
@@ -19955,21 +19956,21 @@ snapshots:
 
   '@js-sdsl/ordered-map@4.4.2': {}
 
-  '@json-render/chat@0.22.0(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(zod@4.6.7)':
+  '@json-render/chat@0.22.0(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(zod@4.6.7)':
     dependencies:
       '@json-render/core': 0.22.0(zod@4.6.7)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       zod: 4.6.7
 
   '@json-render/core@0.22.0(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
 
-  '@kapso/chat-adapter@0.1.1(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@kapso/chat-adapter@0.1.1(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@kapso/whatsapp-cloud-api': 0.2.3
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - '@types/ai'
       - '@types/workflow'
@@ -20010,11 +20011,11 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@larksuite/vercel-chat-adapter@0.3.0(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)':
+  '@larksuite/vercel-chat-adapter@0.3.0(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@larksuite/channel': 0.7.1(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - '@types/ai'
       - '@types/bufferutil'
@@ -20048,21 +20049,21 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@linqapp/chat-sdk-adapter@0.5.1(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))':
+  '@linqapp/chat-sdk-adapter@0.5.1(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))':
     dependencies:
       '@linqapp/sdk': 0.47.1
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       standardwebhooks: 1.1.1
 
   '@linqapp/sdk@0.47.1':
     dependencies:
       standardwebhooks: 1.1.1
 
-  '@liveblocks/chat-sdk-adapter@3.25.2(@types/json-schema@7.0.15)(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))':
+  '@liveblocks/chat-sdk-adapter@3.25.2(@types/json-schema@7.0.15)(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))':
     dependencies:
       '@liveblocks/core': 3.25.2(@types/json-schema@7.0.15)
       '@liveblocks/node': 3.25.2(@types/json-schema@7.0.15)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - '@types/encoding'
       - '@types/json-schema'
@@ -20394,10 +20395,10 @@ snapshots:
 
   '@nolyfill/is-core-module@1.0.39': {}
 
-  '@novu/chat-sdk-adapter@0.3.0(@types/react@19.3.0)(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(react@19.3.1)(supports-color@10.2.2)(zod@4.6.7)':
+  '@novu/chat-sdk-adapter@0.3.0(@types/react@19.3.0)(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(react@19.3.1)(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
       '@chat-adapter/shared': 4.40.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     optionalDependencies:
       '@types/react': 19.3.0
       react: 19.3.1
@@ -21151,9 +21152,9 @@ snapshots:
       '@octokit/request-error': 7.1.2
       '@octokit/webhooks-methods': 6.0.0
 
-  '@onkernel/eve-extension@0.1.4(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)':
+  '@onkernel/eve-extension@0.1.4(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)':
     dependencies:
-      '@vercel/connect': 0.4.3(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
+      '@vercel/connect': 0.4.3(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
       eve: link:packages/eve
       zod: 4.6.7
     transitivePeerDependencies:
@@ -21707,12 +21708,12 @@ snapshots:
       nice-grpc: 2.1.17
       nice-grpc-common: 2.0.4
 
-  '@photon-ai/chat-adapter-imessage@3.2.0(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(typescript@7.0.2)(zod@4.6.7)':
+  '@photon-ai/chat-adapter-imessage@3.2.0(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(typescript@7.0.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@spectrum-ts/core': 10.0.0(supports-color@10.2.2)(typescript@7.0.2)
       '@spectrum-ts/imessage': 10.0.0(@spectrum-ts/core@10.0.0(supports-color@10.2.2)(typescript@7.0.2))(supports-color@10.2.2)(typescript@7.0.2)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       mime-types: 3.0.2
     transitivePeerDependencies:
       - '@types/ai'
@@ -23042,10 +23043,10 @@ snapshots:
 
   '@repeaterjs/repeater@3.1.0': {}
 
-  '@resend/chat-sdk-adapter@0.6.1(@chat-adapter/shared@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(@react-email/render@2.1.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)':
+  '@resend/chat-sdk-adapter@0.6.1(@chat-adapter/shared@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(@react-email/render@2.1.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)':
     dependencies:
-      '@chat-adapter/shared': 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       hast-util-to-html: 9.0.6
       mdast-util-to-hast: 13.2.1
       react-email: 6.9.5(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
@@ -25057,10 +25058,10 @@ snapshots:
     dependencies:
       eve: link:packages/eve
 
-  '@veltdev/chat-sdk-adapter@0.2.4(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@veltdev/chat-sdk-adapter@0.2.4(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       hast-util-from-html: 2.0.3
       hast-util-to-html: 9.0.6
       hast-util-to-mdast: 10.1.2
@@ -25101,18 +25102,18 @@ snapshots:
       throttleit: 2.1.0
       undici: 6.28.1
 
-  '@vercel/board@0.59.0(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@2.9.0)(@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve))(@vercel/queue@0.11.1(@opentelemetry/api@1.9.1))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))':
+  '@vercel/board@0.59.0(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@2.9.0)(@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve))(@vercel/queue@0.11.1(@opentelemetry/api@1.9.1))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))':
     dependencies:
       '@vercel/oidc': 3.8.10
       jose: 6.2.17
       zod: 4.6.7
     optionalDependencies:
-      '@chat-adapter/slack': 4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/slack': 4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
       '@types/pg': 8.23.1
       '@vercel/blob': 2.9.0
-      '@vercel/connect': 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve)
+      '@vercel/connect': 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve)
       '@vercel/queue': 0.11.1(@opentelemetry/api@1.9.1)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       pg: 8.23.1(@types/pg@8.23.1)
 
   '@vercel/cli-config@0.2.1':
@@ -25147,44 +25148,44 @@ snapshots:
     dependencies:
       execa: 5.1.1
 
-  '@vercel/connect@0.4.3(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)':
+  '@vercel/connect@0.4.3(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)':
     dependencies:
       '@vercel/oidc': 3.8.1
     optionalDependencies:
       '@ai-sdk/mcp': 2.0.114(zod@4.6.7)
       '@auth/core': 0.41.3
-      '@chat-adapter/slack': 4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/slack': 4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
       ai: 7.1.4(zod@4.6.7)
       better-auth: 1.7.19(c54246fe6c21a0db0a981bc83321b651)
       eve: link:packages/eve
 
-  '@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))':
+  '@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))':
     dependencies:
       '@vercel/oidc': 4.0.9
     optionalDependencies:
       '@ai-sdk/mcp': 2.0.114(zod@4.6.7)
       '@auth/core': 0.41.3
-      '@chat-adapter/slack': 4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/slack': 4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
       ai: 7.1.4(zod@4.6.7)
 
-  '@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve)':
+  '@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve)':
     dependencies:
       '@vercel/oidc': 4.0.9
     optionalDependencies:
       '@ai-sdk/mcp': 2.0.114(zod@4.6.7)
       '@auth/core': 0.41.3
-      '@chat-adapter/slack': 4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/slack': 4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
       ai: 7.1.4(zod@4.6.7)
       better-auth: 1.7.19(b22f4992a3c54e728a424d9a753125ee)
       eve: link:packages/eve
 
-  '@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)':
+  '@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)':
     dependencies:
       '@vercel/oidc': 4.0.9
     optionalDependencies:
       '@ai-sdk/mcp': 2.0.114(zod@4.6.7)
       '@auth/core': 0.41.3
-      '@chat-adapter/slack': 4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/slack': 4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
       ai: 7.1.4(zod@4.6.7)
       better-auth: 1.7.19(c54246fe6c21a0db0a981bc83321b651)
       eve: link:packages/eve
@@ -25629,22 +25630,22 @@ snapshots:
 
   '@vue/shared@3.5.45': {}
 
-  '@workflow/core@5.10.1(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)(ws@8.23.1)':
+  '@workflow/core@5.12.0(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)(ws@8.23.1)':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@standard-schema/spec': 1.1.0
       '@types/ms': 2.1.0
       '@vercel/functions': 3.13.0(@types/ws@8.18.1)(ws@8.23.1)
-      '@workflow/errors': 5.2.5
+      '@workflow/errors': 5.3.1
       '@workflow/serde': 5.0.1
       '@workflow/utils': 5.2.1
-      '@workflow/world': 5.4.5
-      '@workflow/world-local': 5.6.6(@opentelemetry/api@1.9.1)
-      '@workflow/world-vercel': 5.10.1(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)
+      '@workflow/world': 5.5.1
+      '@workflow/world-local': 5.7.1(@opentelemetry/api@1.9.1)
+      '@workflow/world-vercel': 5.12.0(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)
       acorn: 8.19.0
       devalue: 6.0.4
       ms: 2.1.3
-      quickjs-wasi: 3.7.1
+      quickjs-wasi: 3.10.0
       seedrandom: 3.0.5
       semver: 7.8.6
       ulid: 3.0.2
@@ -25661,10 +25662,10 @@ snapshots:
       - utf-8-validate
       - ws
 
-  '@workflow/errors@5.2.5':
+  '@workflow/errors@5.3.1':
     dependencies:
       '@workflow/utils': 5.2.1
-      '@workflow/world': 5.4.5
+      '@workflow/world': 5.5.1
       ms: 2.1.3
 
   '@workflow/serde@4.1.0': {}
@@ -25677,11 +25678,11 @@ snapshots:
     dependencies:
       ms: 2.1.3
 
-  '@workflow/world-local@5.6.6(@opentelemetry/api@1.9.1)':
+  '@workflow/world-local@5.7.1(@opentelemetry/api@1.9.1)':
     dependencies:
-      '@workflow/errors': 5.2.5
+      '@workflow/errors': 5.3.1
       '@workflow/utils': 5.2.1
-      '@workflow/world': 5.4.5
+      '@workflow/world': 5.5.1
       async-sema: 3.1.1
       ulid: 3.0.2
       undici: 7.30.5
@@ -25689,12 +25690,12 @@ snapshots:
     optionalDependencies:
       '@opentelemetry/api': 1.9.1
 
-  '@workflow/world-postgres@5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)':
+  '@workflow/world-postgres@5.8.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)':
     dependencies:
-      '@workflow/errors': 5.2.5
+      '@workflow/errors': 5.3.1
       '@workflow/utils': 5.2.1
-      '@workflow/world': 5.4.5
-      '@workflow/world-local': 5.6.6(@opentelemetry/api@1.9.1)
+      '@workflow/world': 5.5.1
+      '@workflow/world-local': 5.7.1(@opentelemetry/api@1.9.1)
       cbor-x: 1.6.9
       dotenv: 17.4.2
       drizzle-orm: 0.45.4(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(pg@8.23.1(@types/pg@8.23.1))(sql.js@1.14.2)
@@ -25761,14 +25762,14 @@ snapshots:
       - supports-color
       - typescript
 
-  '@workflow/world-vercel@5.10.1(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)':
+  '@workflow/world-vercel@5.12.0(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)':
     dependencies:
       '@vercel/functions': 3.13.0(@types/ws@8.18.1)(ws@8.23.1)
       '@vercel/oidc': 5.0.2
       '@vercel/queue': 0.11.1(@opentelemetry/api@1.9.1)
-      '@workflow/errors': 5.2.5
+      '@workflow/errors': 5.3.1
       '@workflow/utils': 5.2.1
-      '@workflow/world': 5.4.5
+      '@workflow/world': 5.5.1
       cbor-x: 1.6.9
       ulid: 3.0.2
       undici: 7.30.5
@@ -25785,16 +25786,16 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@workflow/world@5.4.5':
+  '@workflow/world@5.5.1':
     dependencies:
       '@workflow/utils': 5.2.1
       ulid: 3.0.2
       zod: 4.6.7
 
-  '@zernio/chat-sdk-adapter@0.5.1(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@zernio/chat-sdk-adapter@0.5.1(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - '@types/ai'
       - '@types/workflow'
@@ -26617,9 +26618,9 @@ snapshots:
 
   chardet@2.2.0: {}
 
-  chat-adapter-sendblue@0.2.0(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)):
+  chat-adapter-sendblue@0.2.0(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)):
     dependencies:
-      chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       sendblue: 3.16.1
 
   chat@4.40.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7):
@@ -26638,9 +26639,9 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7):
+  chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7):
     dependencies:
-      '@chat-adapter/catalog': 4.45.0
+      '@chat-adapter/catalog': 4.47.0
       '@types/mdast': 4.0.4
       '@workflow/serde': 4.1.0-beta.2
       mdast-util-to-string: 4.0.0
@@ -32148,7 +32149,7 @@ snapshots:
 
   queue-microtask@1.2.3: {}
 
-  quickjs-wasi@3.7.1: {}
+  quickjs-wasi@3.10.0: {}
 
   radix-ui@1.6.4(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1):
     dependencies:

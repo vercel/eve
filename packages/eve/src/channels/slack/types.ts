@@ -282,13 +282,10 @@ export interface SlackChannelState extends UndeliveredReplyState {
    * sign-in `interaction.opened` and approval events.
    */
   slackUsersByPrincipal?: Record<string, string>;
-  /**
-   * Whether eve has posted in this thread. Once it has, deleting the root
-   * leaves a tombstone that keeps the thread, so the final reply skips the
-   * deleted-root check.
-   * @internal
-   */
+  /** @internal Once a reply exists, deleting the root leaves a tombstone that keeps the thread. */
   postedInThread?: boolean;
+  /** @internal A root Slack confirmed was missing before the first reply. */
+  deletedThreadTs?: string;
 }
 
 /**

@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { context } from "@opentelemetry/api";
+import { setImmediate } from "node:timers/promises";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { context, createContextKey, SpanStatusCode } from "@opentelemetry/api";
 import { createAgentDelegationTransport } from "@vercel/agent-runs/delegation";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
@@ -11,8 +12,10 @@ import {
   AgentSpanIdGenerator,
   createAgentRun,
   otelTelemetry,
+  type AgentRunOptions,
   type TraceCheckpointer,
 } from "@vercel/agent-runs";
+import { aiSdkContentSerializer } from "./adapters/serialization.js";
 
 const identity = { conversationId: "conversation", runId: "run", turnId: "turn" };
 
@@ -29,7 +32,11 @@ function memoryCheckpointer() {
   return { checkpointer, entries };
 }
 
-function worker(checkpointer: TraceCheckpointer, exporter: InMemorySpanExporter) {
+function worker(
+  checkpointer: TraceCheckpointer,
+  exporter: InMemorySpanExporter,
+  options: Pick<AgentRunOptions, "serializer" | "onError"> = {},
+) {
   const idGenerator = new AgentSpanIdGenerator();
   const provider = new BasicTracerProvider({
     idGenerator,
@@ -38,6 +45,7 @@ function worker(checkpointer: TraceCheckpointer, exporter: InMemorySpanExporter)
   return createAgentRun({
     telemetry: otelTelemetry({ provider, idGenerator }),
     checkpointer,
+    ...options,
   });
 }
 
@@ -156,6 +164,54 @@ describe("durable agent tracing", () => {
     expect(approval!.attributes["agent.step.index"]).toBeUndefined();
     expect(entries.size).toBe(0);
   });
+
+  it("resumes a failure recorded by onError during checkpoint serialization", async () => {
+    const { checkpointer } = memoryCheckpointer();
+    const exporter = new InMemorySpanExporter();
+    const json = vi.fn(aiSdkContentSerializer.json);
+    const first = worker(checkpointer, exporter, {
+      serializer: { ...aiSdkContentSerializer, json },
+      onError(error, { phase }) {
+        if (phase === "serialize") turn.recordError(error);
+      },
+    });
+    const turn = await first.turn({ identity, sequence: 0 });
+    json.mockImplementationOnce(() => {
+      throw new Error("serialization failed");
+    });
+    turn.attributes({ phase: "active" });
+    await setImmediate();
+
+    const resumed = (await worker(checkpointer, exporter).resume({ identity }))!;
+    await resumed.complete();
+    expect(exporter.getFinishedSpans()[0]!.status.code).toBe(SpanStatusCode.ERROR);
+  });
+
+  it.each(["live", "resumed"])(
+    "captures array attributes at assignment for a %s turn",
+    async (state) => {
+      const { checkpointer } = memoryCheckpointer();
+      const exporter = new InMemorySpanExporter();
+      const tags = ["first"];
+      const turn = await worker(checkpointer, exporter).turn({
+        identity,
+        sequence: 0,
+        attributes: { initial: tags },
+      });
+      tags.push("second");
+      turn.attributes({ updated: tags });
+      await setImmediate();
+      tags.push("late");
+
+      const target =
+        state === "live" ? turn : (await worker(checkpointer, exporter).resume({ identity }))!;
+      await target.complete();
+      expect(exporter.getFinishedSpans()[0]!.attributes).toMatchObject({
+        initial: ["first"],
+        updated: ["first", "second"],
+      });
+    },
+  );
 
   it("keeps one tree when a resume reads a checkpoint this process wrote earlier", async () => {
     const { checkpointer, entries } = memoryCheckpointer();
@@ -642,5 +698,59 @@ describe("turn content", () => {
     expect(invocation.attributes["agent.trace.content.input"]).toBe(true);
     expect(invocation.attributes["agent.trace.content.output"]).toBe(true);
     expect(invocation.attributes["gen_ai.input.messages"]).toContain("Alice's long email thread.");
+  });
+
+  it("runs concurrent checkpoint writes in each caller's AsyncLocalStorage context", async () => {
+    const manager = new AsyncLocalStorageContextManager();
+    context.setGlobalContextManager(manager.enable());
+    const storeKey = createContextKey("test-checkpoint-store");
+    const currentStore = () =>
+      context.active().getValue(storeKey) as Map<string, string> | undefined;
+    const ctxA = new Map<string, string>();
+    const ctxB = new Map<string, string>();
+    const checkpointer: TraceCheckpointer = {
+      get: (key) => {
+        const value = currentStore()?.get(key);
+        return value === undefined ? undefined : JSON.parse(value);
+      },
+      set: (key, value) => void currentStore()?.set(key, JSON.stringify(value)),
+      delete: (key) => void currentStore()?.delete(key),
+    };
+    const exporter = new InMemorySpanExporter();
+    const first = worker(checkpointer, exporter);
+
+    try {
+      const { attempt, turn } = await context.with(
+        context.active().setValue(storeKey, ctxA),
+        async () => {
+          const createdTurn = await first.turn({ agentName: "support", identity, sequence: 0 });
+          const createdAttempt = await createdTurn.attempt({ stepIndex: 0, attempt: 0 });
+          return { attempt: createdAttempt, turn: createdTurn };
+        },
+      );
+
+      const [toolA, toolB] = await Promise.all([
+        context.with(context.active().setValue(storeKey, ctxA), () =>
+          attempt.tool({ callId: "call-a", name: "lookup" }),
+        ),
+        context.with(context.active().setValue(storeKey, ctxB), () =>
+          attempt.tool({ callId: "call-b", name: "lookup" }),
+        ),
+      ]);
+
+      expect(ctxA.size).toBe(1);
+      expect(ctxB.size).toBe(1);
+      expect([...ctxB.values()][0]).toContain("call-b");
+
+      await context.with(context.active().setValue(storeKey, ctxB), async () => {
+        await toolA.complete({ outcome: "completed", output: "a" });
+        await toolB.complete({ outcome: "completed", output: "b" });
+        await attempt.complete();
+        await turn.complete();
+      });
+      expect(ctxB.size).toBe(0);
+    } finally {
+      context.disable();
+    }
   });
 });

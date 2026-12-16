@@ -18,6 +18,20 @@ import {
 } from "#hosts/workflow/subscriptions/owner.js";
 import { cancelRun, getRun, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
 
+export async function readReadableWorkflowRun(sessionId: string) {
+  const world = await getWorld();
+  const run = await world.runs.get(sessionId, { resolveData: "none" });
+  if (run.expiredAt !== undefined && run.expiredAt.getTime() <= Date.now()) {
+    throw new RunExpiredError(
+      "Session history is no longer available.",
+      sessionId,
+      run.status,
+      run.expiredAt,
+    );
+  }
+  return run;
+}
+
 const workflowLineStore: SessionLineStore = {
   readable: (sessionId, startIndex) => getRun(sessionId).getReadable({ startIndex }),
   async tail(sessionId) {
@@ -36,29 +50,10 @@ const workflowLineStore: SessionLineStore = {
     }
   },
   async assertReadable(sessionId) {
-    const world = await getWorld();
-    const run = await world.runs.get(sessionId, { resolveData: "none" });
-    if (run.expiredAt !== undefined && run.expiredAt.getTime() <= Date.now()) {
-      throw new RunExpiredError(
-        "Session history is no longer available.",
-        sessionId,
-        run.status,
-        run.expiredAt,
-      );
-    }
+    await readReadableWorkflowRun(sessionId);
   },
   async streamVersion(sessionId) {
-    const world = await getWorld();
-    const run = await world.runs.get(sessionId, { resolveData: "none" });
-    if (run.expiredAt !== undefined && run.expiredAt.getTime() <= Date.now()) {
-      throw new RunExpiredError(
-        "Session history is no longer available.",
-        sessionId,
-        run.status,
-        run.expiredAt,
-      );
-    }
-    return resolveSessionStreamVersion(run.attributes);
+    return resolveSessionStreamVersion((await readReadableWorkflowRun(sessionId)).attributes);
   },
 };
 

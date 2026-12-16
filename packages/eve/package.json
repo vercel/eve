@@ -1,6 +1,6 @@
 {
   "name": "eve",
-  "version": "1.15.0",
+  "version": "1.16.0",
   "private": false,
   "description": "Filesystem-first framework for durable backend AI agents. Run `eve init <name> --non-interactive` first to create a new project (scaffolds config, AGENTS.md, and bundled docs).",
   "keywords": [
@@ -62,10 +62,6 @@
     "#framework/adapters/next/with-eve-loader.js": {
       "eve-source": "./src/framework/adapters/next/with-eve-loader.ts",
       "default": "./dist/src/framework/adapters/next/with-eve-loader.dist.js"
-    },
-    "#sandbox/runtime/bindings/just-bash-loader.js": {
-      "eve-source": "./src/sandbox/runtime/bindings/just-bash-loader.ts",
-      "default": "./dist/src/sandbox/runtime/bindings/just-bash-loader.dist.js"
     },
     "#compiled/*": {
       "eve-source": "./.generated/compiled/*",
@@ -757,9 +753,9 @@
     "@ai-sdk/provider": "catalog:",
     "@ai-sdk/provider-utils": "catalog:",
     "@cfworker/json-schema": "4.1.6",
-    "@chat-adapter/slack": "4.45.0",
-    "@chat-adapter/state-memory": "4.45.0",
-    "@chat-adapter/twilio": "4.45.0",
+    "@chat-adapter/slack": "4.47.0",
+    "@chat-adapter/state-memory": "4.47.0",
+    "@chat-adapter/twilio": "4.47.0",
     "@clack/core": "1.6.0",
     "@electric-sql/pglite": "0.5.16",
     "@eve/catalog": "workspace:*",
@@ -791,15 +787,15 @@
     "@vercel/sandbox": "catalog:",
     "@vercel/schedules": "0.0.3",
     "@vercel/sdk": "1.28.63",
-    "@workflow/core": "5.10.1",
-    "@workflow/errors": "5.2.5",
+    "@workflow/core": "5.12.0",
+    "@workflow/errors": "5.3.1",
     "@workflow/serde": "5.0.1",
-    "@workflow/world": "5.4.5",
-    "@workflow/world-local": "5.6.6",
+    "@workflow/world": "5.5.1",
+    "@workflow/world-local": "5.7.1",
     "@workflow/world-postgres": "catalog:",
-    "@workflow/world-vercel": "5.10.1",
+    "@workflow/world-vercel": "5.12.0",
     "ai": "catalog:",
-    "chat": "4.45.0",
+    "chat": "4.47.0",
     "chokidar": "6.0.0",
     "commander": "15.1.0",
     "croner": "11.0.0",
@@ -835,6 +831,7 @@
     "@nuxt/kit": "^4.0.0",
     "@nuxt/schema": "^4.0.0",
     "@opentelemetry/api": "^1.0.0",
+    "@workflow/world-postgres": ">=5.5.0 <5.9.0",
     "ai": "catalog:",
     "braintrust": "^3.0.0",
     "chat": "^4.42.0",
@@ -888,6 +885,9 @@
       "optional": true
     },
     "@linqapp/sdk": {
+      "optional": true
+    },
+    "@workflow/world-postgres": {
       "optional": true
     }
   },

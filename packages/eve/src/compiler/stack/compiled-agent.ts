@@ -141,19 +141,17 @@ function createSessionAgentFromBundle(
       return await resolveRuntimeCompiledArtifactsVersionedCacheKey(bundle.compiledArtifactsSource);
     },
     roster: (dynamicSelections) => compiledAgentRoster(bundle, dynamicSelections),
-    sandbox: async () => {
-      await graph?.prepareSandboxes?.();
-      return {
-        registry: (bundle.node ?? bundle.graph.root).sandboxRegistry,
-        template: {
-          ...(graph !== undefined && { appRoot: graph.appRoot }),
-          compiledArtifactsSource: bundle.compiledArtifactsSource,
-          ...(graph?.sandboxPreparedArtifacts !== undefined && {
-            preparedArtifacts: graph.sandboxPreparedArtifacts,
-          }),
-        },
-      };
-    },
+    sandbox: async () => ({
+      registry: (bundle.node ?? bundle.graph.root).sandboxRegistry,
+      template: {
+        ...(graph !== undefined && { appRoot: graph.appRoot }),
+        compiledArtifactsSource: bundle.compiledArtifactsSource,
+        ...(graph?.prepareSandboxes !== undefined && { prepareSandboxes: graph.prepareSandboxes }),
+        ...(graph?.sandboxPreparedArtifacts !== undefined && {
+          preparedArtifacts: graph.sandboxPreparedArtifacts,
+        }),
+      },
+    }),
     settings: () => compiledSettings(bundle),
   });
 }

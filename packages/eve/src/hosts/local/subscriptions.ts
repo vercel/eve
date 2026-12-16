@@ -7,6 +7,7 @@ import { createActorTimers } from "#hosts/local/actor.js";
 import { SessionAgentKey, type CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { openIdempotencyKey } from "#runtime/subscriptions/keys.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
+import { resolveChannelScopes } from "#runtime/subscriptions/resolve.js";
 import { subscriptionSource } from "#runtime/subscriptions/sources/index.js";
 import {
   sourceRef,
@@ -23,6 +24,12 @@ interface ActiveEntry {
 }
 
 const channelKey = (channelName: string, key: string) => `${channelName}\0${key}`;
+
+function channelKeys(entry: ActiveEntry): readonly string[] {
+  const { source } = entry.binding;
+  if (source.kind !== "channel") return [];
+  return source.resolutionKey ? [entry.opened.key, source.resolutionKey] : [entry.opened.key];
+}
 
 function makeContext(binding: SubscriptionBinding, bundle: CompiledBundle): ContextContainer {
   const ctx = new ContextContainer();
@@ -45,10 +52,12 @@ export function createInProcessSubscriptionOwners(): {
     entries.delete(bindingId);
     entry.cancelTimer?.();
     if (entry.binding.source.kind === "channel") {
-      const idx = channelKey(entry.binding.source.name, entry.opened.key);
-      const ids = byChannelKey.get(idx);
-      ids?.delete(bindingId);
-      if (ids?.size === 0) byChannelKey.delete(idx);
+      for (const key of channelKeys(entry)) {
+        const idx = channelKey(entry.binding.source.name, key);
+        const ids = byChannelKey.get(idx);
+        ids?.delete(bindingId);
+        if (ids?.size === 0) byChannelKey.delete(idx);
+      }
     }
     return entry;
   };
@@ -81,6 +90,14 @@ export function createInProcessSubscriptionOwners(): {
       return true;
     },
     async emit(channelName, keys, occurrence, source) {
+      if (occurrence.resolveEvent !== undefined) {
+        const key = keys[0];
+        if (!key) return false;
+        const id = byChannelKey.get(channelKey(channelName, key))?.values().next().value;
+        const entry = id && entries.get(id);
+        if (!entry) return false;
+        return resolveChannelScopes(owners, entry.bundle, channelName, occurrence, source);
+      }
       const ids = new Set(
         keys.flatMap((key) => [...(byChannelKey.get(channelKey(channelName, key)) ?? [])]),
       );
@@ -128,8 +145,8 @@ export function createInProcessSubscriptionOwners(): {
           void owners.retire(binding.id);
         });
       }
-      if (binding.source.kind === "channel") {
-        const idx = channelKey(binding.source.name, outcome.opened.key);
+      for (const key of channelKeys(entry)) {
+        const idx = channelKey(binding.source.name, key);
         let ids = byChannelKey.get(idx);
         if (ids === undefined) byChannelKey.set(idx, (ids = new Set()));
         ids.add(binding.id);

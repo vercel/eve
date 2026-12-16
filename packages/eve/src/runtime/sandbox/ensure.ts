@@ -25,10 +25,8 @@ import { emitSandboxLifecycle } from "#sandbox/runtime/lifecycle.js";
 import { isToolSessionId } from "#execution/tool-session/id.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { snapshotValue } from "#shared/value-delta.js";
-import {
-  getRuntimeCompiledArtifactsSandboxAppRoot,
-  type RuntimeCompiledArtifactsSource,
-} from "#runtime/compiled-artifacts-source.js";
+import { getRuntimeCompiledArtifactsSandboxAppRoot } from "#runtime/compiled-artifacts-source.js";
+import type { AgentSandboxTemplate } from "#runtime/sessions/session-agent.js";
 import { loadSandboxPreparedArtifact } from "#runtime/sandbox/prepared-artifacts.js";
 import { owningSandboxDefinition, type RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import type {
@@ -56,15 +54,10 @@ import { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";
 import { SandboxTemplateNotProvisionedError } from "#shared/sandbox-template-error.js";
 import { ToolSessionSandboxUnsupportedError } from "#shared/sandbox-tool-session-error.js";
 
-import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
-
-interface EnsureSandboxAccessInput {
-  readonly appRoot?: string;
-  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
+interface EnsureSandboxAccessInput extends AgentSandboxTemplate {
   readonly nodeId: string;
   readonly ownsSandbox?: boolean;
   readonly pool?: SandboxConnectionPoolScope;
-  readonly preparedArtifacts?: () => SandboxPreparedArtifactsManifest | null;
   readonly registry: RuntimeSandboxRegistry;
   readonly sessionId: string;
   readonly state: SandboxState | null;
@@ -345,7 +338,9 @@ export async function ensureSandboxAccess(
     if (context.kind === "tool-session" && provider.implementation.toolSessions !== true) {
       throw new ToolSessionSandboxUnsupportedError(provider.providerName);
     }
-    if (isEveDevEnvironment() && input.compiledArtifactsSource?.kind === "disk") {
+    if (input.prepareSandboxes !== undefined) {
+      await input.prepareSandboxes();
+    } else if (isEveDevEnvironment() && input.compiledArtifactsSource?.kind === "disk") {
       await ensureDevelopmentSandboxesPrepared({
         compiledArtifactsSource: input.compiledArtifactsSource,
         nodeId: ownerNodeId,
