@@ -406,7 +406,9 @@ export async function getGitHubAppWebhookEvents(input: {
   if (!Array.isArray(events) || !events.every((event) => typeof event === "string")) {
     throw new Error("githubChannel: GitHub's App response did not list its webhook events.");
   }
-  return events;
+  const permissions = isObject(response.body) ? response.body.permissions : undefined;
+  if (!isObject(permissions) || permissions.checks !== "write") return events;
+  return [...new Set([...events, "check_run", "check_suite"])];
 }
 
 function normalizeCommentBody(body: string | GitHubCommentBody): GitHubJsonObject {
