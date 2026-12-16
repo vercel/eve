@@ -57,6 +57,7 @@ import {
   showStatus,
   showStatusBehindTurn,
   statusWritesSettled,
+  stopStatusKeepalive,
 } from "#channels/slack/thread-status.js";
 import { reasoningStatus } from "#channel/reasoning-status.js";
 import { startsReplyTurn } from "#channel/reply-turn.js";
@@ -600,6 +601,7 @@ export const defaultEvents: SlackChannelInternalEvents = {
     if (prefetched !== undefined && stream !== undefined) stream.rootGone = undefined;
     const rootGone = prefetched ?? checkThreadRootGone(channel);
     await statusWritesSettled(channel, { dropPending: true });
+    stopStatusKeepalive(channel.state);
     channel.state.threadStatus = null;
     await deliverCompletedSlackReply(channel, text, { rootGone, turnId: ctx.session.turn.id });
   },

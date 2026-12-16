@@ -8,6 +8,7 @@ import type { SlackChannelState, SlackEventContext } from "#channels/slack/types
 import type { ChannelEventContext } from "#definitions/authoring/channel.js";
 
 const STATUS_REFRESH_MS = 30_000;
+export const STATUS_KEEPALIVE_INTERVAL_MS = 75_000;
 const SESSION_STATUS_REFRESH_MS = 30 * 60_000;
 const SESSION_STATUS_FAILED_BACKOFF_MS = 60_000;
 
@@ -29,7 +30,9 @@ interface PendingStatus {
 }
 
 interface StatusQueue {
+  closed: boolean;
   inFlight: Promise<void> | undefined;
+  keepaliveTimer: ReturnType<typeof setTimeout> | undefined;
   lastActivityAtMs: number | undefined;
   pending: PendingStatus | undefined;
 }
@@ -39,10 +42,55 @@ const statusQueues = new WeakMap<SlackChannelState, StatusQueue>();
 function statusQueueFor(state: SlackChannelState): StatusQueue {
   let queue = statusQueues.get(state);
   if (queue === undefined) {
-    queue = { inFlight: undefined, lastActivityAtMs: undefined, pending: undefined };
+    queue = {
+      closed: false,
+      inFlight: undefined,
+      keepaliveTimer: undefined,
+      lastActivityAtMs: undefined,
+      pending: undefined,
+    };
     statusQueues.set(state, queue);
   }
   return queue;
+}
+
+export function stopStatusKeepalive(
+  state: SlackChannelState,
+  options?: { readonly close?: boolean },
+): void {
+  const queue = statusQueues.get(state);
+  if (queue === undefined) return;
+  if (queue.keepaliveTimer !== undefined) {
+    clearTimeout(queue.keepaliveTimer);
+    queue.keepaliveTimer = undefined;
+  }
+  if (options?.close === true) {
+    queue.closed = true;
+  }
+}
+
+function armStatusKeepalive(channel: SlackEventContext): void {
+  if (isCodeChannel(channel) || channel.state.quietStatus === true) return;
+  const current = channel.state.threadStatus;
+  if (current == null || current.atMs <= 0 || current.text.length === 0) return;
+  const queue = statusQueueFor(channel.state);
+  if (queue.closed) return;
+  if (queue.keepaliveTimer !== undefined) {
+    clearTimeout(queue.keepaliveTimer);
+  }
+  const timer = setTimeout(() => {
+    if (queue.keepaliveTimer === timer) queue.keepaliveTimer = undefined;
+    if (queue.closed || channel.state.quietStatus === true || queue.inFlight !== undefined) return;
+    const active = channel.state.threadStatus;
+    if (active == null || active.atMs <= 0 || active.text.length === 0) return;
+    startPump(channel, queue, {
+      next: () => ({ force: true, text: active.text }),
+      reject: () => undefined,
+      resolve: () => undefined,
+    });
+  }, STATUS_KEEPALIVE_INTERVAL_MS);
+  timer.unref?.();
+  queue.keepaliveTimer = timer;
 }
 
 export function lastStatusActivityAtMs(channel: SlackEventContext): number | undefined {
@@ -180,7 +228,7 @@ async function updateSessionStatus(
 async function writeStatus(
   channel: SlackEventContext,
   text: string,
-  options?: { readonly force?: boolean },
+  options?: { readonly force?: boolean; readonly keepalive?: boolean },
 ): Promise<void> {
   if (channel.state.quietStatus === true) return;
   const status = truncateTypingStatus(text);
@@ -211,6 +259,9 @@ async function writeStatus(
     );
   }
   await Promise.all(tasks);
+  if (needsTyping && options?.keepalive !== false) {
+    armStatusKeepalive(channel);
+  }
 }
 
 export async function restoreStatus(channel: SlackEventContext): Promise<void> {
@@ -221,6 +272,7 @@ export async function restoreStatus(channel: SlackEventContext): Promise<void> {
 
 export async function hideStatus(channel: SlackEventContext): Promise<void> {
   await statusWritesSettled(channel, { dropPending: true });
+  stopStatusKeepalive(channel.state);
   const queue = statusQueues.get(channel.state);
   if (queue !== undefined) queue.lastActivityAtMs = undefined;
   const current = channel.state.threadStatus;
@@ -240,6 +292,7 @@ export async function clearStatus(
   options?: { readonly clearTyping?: boolean },
 ): Promise<void> {
   await statusWritesSettled(channel, { dropPending: true });
+  stopStatusKeepalive(channel.state);
   const queue = statusQueues.get(channel.state);
   if (queue !== undefined) queue.lastActivityAtMs = undefined;
   channel.state.threadStatus = null;
