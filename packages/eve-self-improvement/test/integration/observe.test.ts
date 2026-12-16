@@ -1021,6 +1021,7 @@ test("transcript review limits model input to the selected request and reply and
     sender = current.principalId,
     request = "PRIVATE question",
     abortSignal = new AbortController().signal,
+    sessionId = "session",
   ) {
     const events = [
       facts[0],
@@ -1078,7 +1079,7 @@ test("transcript review limits model input to the selected request and reply and
       {
         view: snapshot,
         now: new Date(),
-        session: { id: "session", auth: { current } },
+        session: { id: sessionId, auth: { current } },
         occurrence: { idempotencyKey: "turn", abortSignal },
       } as never,
     );
@@ -1137,6 +1138,17 @@ test("transcript review limits model input to the selected request and reply and
     );
     assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
     assert.ok(samples.every((s) => s.kind === "turn" && s.outcome === "completed"));
+    samples.length = 0;
+    choice = "none";
+    activeConfig = config({
+      telemetry: { transcripts: { model: "fixture/reviewer", sampleRate: 0.5 } },
+    });
+    for (let i = 0; i < 20; i++) await settle(undefined, undefined, undefined, `session-${i}`);
+    const sampled = samples.filter((s) => s.transcript === "none").length;
+    assert.ok(
+      sampled > 0 && sampled < 20,
+      `expected session-scoped sampling for shared turnId, got ${sampled}/20`,
+    );
   } finally {
     activeConfig = c;
     choice = "ignored_constraint";

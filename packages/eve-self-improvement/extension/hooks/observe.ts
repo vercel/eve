@@ -11,6 +11,7 @@ import {
   feedbackScope,
   fingerprint,
   observeBatch,
+  pseudonym,
   pseudonymizeObservation,
   type ObserveBatchResult,
 } from "../lib/observe.js";
@@ -259,7 +260,12 @@ export default defineHook({
           review &&
           event.data.outcome === "completed" &&
           !ctx.session.schedule &&
-          Number.parseInt(sample.turn.slice(0, 8), 16) / 2 ** 32 < review.sampleRate
+          Number.parseInt(
+            pseudonym(extension.config, `${ctx.session.id}:${event.data.turnId}`).slice(0, 8),
+            16,
+          ) /
+            2 ** 32 <
+            review.sampleRate
         ) {
           try {
             const signal = AbortSignal.any([ctx.occurrence.abortSignal, AbortSignal.timeout(2500)]);

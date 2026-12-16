@@ -102,7 +102,7 @@ for eligibility, retention, and coverage limits.
 
 ## Learn from completed conversations
 
-Set `telemetry.transcripts` on the host to review new exchanges as turns finish. This is independent of `telemetry.traces`: it works with `privateTelemetry` and never fetches saved chats or changes trace capture. It is off by default.
+Set `telemetry.transcripts` on the host to review new exchanges as turns finish. This is independent of `telemetry.traces` and `telemetry.friction`: it works with `privateTelemetry`, never fetches saved chats or changes trace capture, and does not inherit `friction.include` or `friction.shareWithCycles`. It is off by default.
 
 ```ts
 telemetry: {
