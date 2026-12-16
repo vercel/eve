@@ -485,6 +485,7 @@ test("outgoing also vets tasks, schedules, and edits, so no write path reaches a
   await client.createTask("work/one", { text: "do it" });
   await client.schedule({ channel: "work/one" }, { in: "1h", text: "tick" });
   await client.edit(ok.id, "hello again");
+  await client.schedule({ re: ok.id }, { in: "1h", text: "remind" });
   assert.deepEqual(seen, [
     "work/human:false:task",
     "work/human:false:later",
@@ -492,6 +493,7 @@ test("outgoing also vets tasks, schedules, and edits, so no write path reaches a
     "work/one:false:do it",
     "work/one:false:tick",
     "work/one:false:hello again",
+    "work/one:true:remind",
   ]);
   const calls = teams.byId.get("brd_a1")!.calls;
   assert.equal(calls.filter((call) => call.includes("work/human")).length, 0);

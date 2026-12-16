@@ -543,10 +543,11 @@ export function createBoardClient(
     if (typeof refusal === "string") throw new Error(refusal);
   };
 
-  const vetThread = async (id: string, text: string): Promise<void> => {
+  /** Vets a write that targets an existing message: an edit keeps that message's kind, a scheduled reply is a reply whatever the thread's root is. */
+  const vetThread = async (id: string, text: string, reply?: boolean): Promise<void> => {
     if (outgoing === undefined) return;
     const { message } = await handle.thread(id, { limit: 1 });
-    await vet(message.channel, text, message.re != null);
+    await vet(message.channel, text, reply ?? message.re != null);
   };
 
   const held = (claim: BoardClaim): BoardHeldTask => {
@@ -683,7 +684,7 @@ export function createBoardClient(
       (await handle.channels()).channels.map((channel) => ({ path: channel.path })),
     download: async (attachmentId) => await handle.download(attachmentId),
     async schedule(target, options) {
-      if ("re" in target) await vetThread(target.re, options.text);
+      if ("re" in target) await vetThread(target.re, options.text, true);
       else await vet(target.channel, options.text, false);
       const schedule = await handle.schedule(
         "re" in target ? { re: target.re } : target.channel,
