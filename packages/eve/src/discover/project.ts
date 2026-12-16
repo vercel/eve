@@ -6,31 +6,22 @@ import {
   type DiscoverDiagnostic,
 } from "#discover/diagnostics.js";
 import {
-  classifyAgentRootEntry,
   type DirectoryEntryType,
   getDirectoryEntryType,
+  isDiscoverableAgentRootEntry,
   isProjectMarkerEntry,
 } from "#discover/filesystem.js";
 import { createDiskProjectSource, type ProjectSource } from "#discover/project-source.js";
+import { findEveProjectContext } from "#internal/project-context.js";
 
-/**
- * Supported project layouts for filesystem-based agents.
- */
 export type DiscoveryProjectLayout = "flat" | "nested";
 
-/**
- * Resolved discovery roots for the current application.
- */
 export interface ResolvedDiscoveryProject {
   agentRoot: string;
   appRoot: string;
   layout: DiscoveryProjectLayout;
 }
 
-/**
- * Error raised when discovery cannot resolve an eve agent root from a
- * {@link ProjectSource}.
- */
 export class DiscoveryProjectResolutionError extends Error {
   readonly diagnostic: DiscoverDiagnostic;
 
@@ -41,20 +32,13 @@ export class DiscoveryProjectResolutionError extends Error {
   }
 }
 
-/**
- * Resolves the nearest eve app root and agent root from an arbitrary
- * starting path.
- *
- * By default the resolver walks the real filesystem. Callers that want to
- * run discovery against an in-memory tree can pass a {@link ProjectSource}
- * created via `createMemoryProjectSource(...)`.
- */
 export async function resolveDiscoveryProject(
   startPath: string = process.cwd(),
   options: { source?: ProjectSource } = {},
 ): Promise<ResolvedDiscoveryProject> {
   const source = options.source ?? createDiskProjectSource();
   const startDirectory = await resolveSearchDirectory(source, startPath);
+
   let currentDirectory = startDirectory;
 
   while (true) {
@@ -117,13 +101,13 @@ async function tryResolveNestedProjectFromAgentDirectory(
   source: ProjectSource,
   directoryPath: string,
 ): Promise<ResolvedDiscoveryProject | null> {
-  if (basename(directoryPath) !== "agent") {
+  if (basename(directoryPath) !== "agent" || (await hasProjectMarkers(source, directoryPath))) {
     return null;
   }
 
   const parentDirectory = dirname(directoryPath);
 
-  if (!(await hasProjectMarkers(source, parentDirectory))) {
+  if (!(await isNestedProjectRoot(source, parentDirectory))) {
     return null;
   }
 
@@ -138,7 +122,7 @@ async function tryResolveNestedProjectFromAppRoot(
   source: ProjectSource,
   directoryPath: string,
 ): Promise<ResolvedDiscoveryProject | null> {
-  if (!(await hasProjectMarkers(source, directoryPath))) {
+  if (!(await isNestedProjectRoot(source, directoryPath))) {
     return null;
   }
 
@@ -155,15 +139,18 @@ async function tryResolveNestedProjectFromAppRoot(
   };
 }
 
+async function isNestedProjectRoot(source: ProjectSource, directoryPath: string): Promise<boolean> {
+  if (await hasProjectMarkers(source, directoryPath)) return true;
+  const context = await findEveProjectContext(directoryPath, { source });
+  return context?.kind === "workspace-member" && context.member.appRoot === directoryPath;
+}
+
 async function isFlatAgentRoot(source: ProjectSource, directoryPath: string): Promise<boolean> {
   const entries = await readDirectoryEntryTypes(source, directoryPath);
 
-  return Array.from(entries.entries()).some(([name, entryType]) => {
-    const entryKind = classifyAgentRootEntry(name, entryType);
-    return (
-      entryKind !== "unknown" && entryKind !== "ignored-directory" && entryKind !== "lib-directory"
-    );
-  });
+  return Array.from(entries.entries()).some(([name, entryType]) =>
+    isDiscoverableAgentRootEntry(name, entryType),
+  );
 }
 
 async function hasProjectMarkers(source: ProjectSource, directoryPath: string): Promise<boolean> {

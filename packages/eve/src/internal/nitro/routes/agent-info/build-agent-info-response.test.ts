@@ -1,125 +1,204 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import type { z } from "#compiled/zod/index.js";
+import type { AgentInfoResult } from "#client/agent-info-types.js";
+import { HealthResultSchema, type HealthResult } from "#client/health-schema.js";
 
-import { createCompiledAgentManifest } from "#compiler/manifest.js";
-import {
-  buildAgentInfoResponse,
-  buildFrameworkToolInfo,
-} from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
-import { resolveAgent } from "#runtime/resolve-agent.js";
+type ReadonlyDeep<T> = T extends readonly (infer Item)[]
+  ? readonly ReadonlyDeep<Item>[]
+  : T extends object
+    ? { readonly [Key in keyof T]: ReadonlyDeep<T[Key]> }
+    : T;
 
-describe("buildFrameworkToolInfo", () => {
-  it("reports opt-in tools as inactive and unavailable by default", () => {
-    const info = buildFrameworkToolInfo({
-      authoredToolNames: new Set(),
-      delegationToolNames: new Set(),
-      disabledFrameworkToolNames: new Set(),
-    });
-
-    expect(info.available.map((tool) => tool.name)).not.toContain("glob");
-    expect(info.available.map((tool) => tool.name)).not.toContain("grep");
-    expect(info.framework.find((tool) => tool.name === "glob")).toMatchObject({
-      status: "opt-in",
-    });
-    expect(info.framework.find((tool) => tool.name === "grep")).toMatchObject({
-      status: "opt-in",
-    });
-  });
-
-  it("reports an authored opt-in tool as replacing the framework definition", () => {
-    const info = buildFrameworkToolInfo({
-      authoredToolNames: new Set(["grep"]),
-      delegationToolNames: new Set(),
-      disabledFrameworkToolNames: new Set(),
-    });
-
-    expect(info.framework.find((tool) => tool.name === "grep")).toMatchObject({
-      replacedByAuthoredTool: true,
-      status: "replaced",
-    });
-  });
-
-  it("reports the built-in agent action as active and available by default", () => {
-    const info = buildFrameworkToolInfo({
-      authoredToolNames: new Set(),
-      delegationToolNames: new Set(),
-      disabledFrameworkToolNames: new Set(),
-    });
-
-    expect(info.available.map((tool) => tool.name)).toContain("agent");
-    expect(info.framework.find((tool) => tool.name === "agent")).toMatchObject({
-      status: "active",
-    });
-  });
-
-  it("reports the built-in agent action as disabled and unavailable", () => {
-    const info = buildFrameworkToolInfo({
-      authoredToolNames: new Set(),
-      delegationToolNames: new Set(),
-      disabledFrameworkToolNames: new Set(["agent"]),
-    });
-
-    expect(info.available.map((tool) => tool.name)).not.toContain("agent");
-    expect(info.framework.find((tool) => tool.name === "agent")).toMatchObject({
-      disabledByAuthor: true,
-      status: "disabled",
-    });
-  });
-
-  it("reports a declared agent delegation tool as replacing the recursive action", () => {
-    const info = buildFrameworkToolInfo({
-      authoredToolNames: new Set(),
-      delegationToolNames: new Set(["agent"]),
-      disabledFrameworkToolNames: new Set(),
-    });
-
-    expect(info.available.map((tool) => tool.name)).not.toContain("agent");
-    expect(info.framework.find((tool) => tool.name === "agent")).toMatchObject({
-      replacedByAuthoredTool: false,
-      status: "replaced",
-    });
-  });
-
-  it("reports an authored agent tool as replacing the recursive action", () => {
-    const info = buildFrameworkToolInfo({
-      authoredToolNames: new Set(["agent"]),
-      delegationToolNames: new Set(),
-      disabledFrameworkToolNames: new Set(),
-    });
-
-    expect(info.framework.find((tool) => tool.name === "agent")).toMatchObject({
-      replacedByAuthoredTool: true,
-      status: "replaced",
-    });
-  });
-});
+import { compileFromMemory } from "#testing/compile-from-memory.js";
+import { AgentInfoResultSchema } from "#client/agent-info-schema.js";
+import { buildAgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
+import { webSearch } from "#tools/provided/web-search.js";
+import { defineMemory } from "#public/memory/index.js";
 
 describe("buildAgentInfoResponse", () => {
-  it("preserves direct-provider routing from the compiled manifest", async () => {
-    const manifest = createCompiledAgentManifest({
-      agentRoot: "/app/agent",
-      appRoot: "/app",
-      config: {
-        compaction: {},
-        model: {
-          id: "openai/gpt-5",
-          routing: { kind: "external", provider: "openai" },
-        },
-        name: "direct-model-agent",
-      },
-    });
-    const agent = await resolveAgent({
-      manifest,
-      moduleMap: { nodes: { __root__: { modules: {} } } },
+  it("keeps the public inspection and health contracts aligned with their validators", () => {
+    type ValidatedInfo = ReadonlyDeep<z.output<typeof AgentInfoResultSchema>>;
+    type Shape<T> = T extends object ? { [K in keyof T]: Shape<T[K]> } : T;
+    expectTypeOf<Shape<AgentInfoResult>>().toEqualTypeOf<Shape<ValidatedInfo>>();
+    expectTypeOf<HealthResult>().toEqualTypeOf<z.output<typeof HealthResultSchema>>();
+  });
+
+  it("projects agent info exclusively from the effective compiled graph", async () => {
+    const { graph, hostMetadata } = await compileFromMemory({
+      model: "openai/gpt-5.4",
+      name: "info-agent",
+      tools: [{ name: "weather" }],
     });
 
     const response = buildAgentInfoResponse(
-      { agent, manifest, schedules: [] },
-      { mode: "development" },
+      { graph, hostMetadata, schedules: [] },
+      {
+        gatewayCredentials: { apiKey: true, oidc: false },
+        mode: "development",
+      },
     );
 
-    expect(response.agent.model).toMatchObject({
-      id: "openai/gpt-5",
-      routing: { kind: "external", provider: "openai" },
+    expect(response).toMatchObject({
+      agent: {
+        model: {
+          endpoint: { connected: true, credential: "api-key", kind: "gateway" },
+          id: "openai/gpt-5.4",
+          routing: { kind: "gateway", target: "openai" },
+        },
+        name: "info-agent",
+        nodeId: "__root__",
+      },
+      capabilities: { devRoutes: true },
+      kind: "eve-agent-info",
+      version: 5,
     });
+    expect(response.tools.static).toContainEqual(
+      expect.objectContaining({
+        name: "weather",
+        owner: { kind: "application" },
+        sourceKind: "module",
+      }),
+    );
+    expect(response.channels.routes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ method: "GET", urlPath: "/eve/v1/health" }),
+        expect.objectContaining({ method: "GET", urlPath: "/eve/v1/info" }),
+      ]),
+    );
+    expect(response.sandbox).toMatchObject({
+      logicalPath: "sandbox.ts",
+      owner: { feature: "eve:defaults", kind: "framework" },
+    });
+    expect(response.composition.shadowed).toContainEqual(
+      expect.objectContaining({
+        logicalPath: "agent.ts",
+        owner: { feature: "eve:defaults", kind: "framework" },
+        winnerSourceId: "memory:info-agent:agent.ts",
+      }),
+    );
+  });
+
+  it("reports a memory", async () => {
+    const { graph, hostMetadata } = await compileFromMemory({
+      model: "openai/gpt-5.4",
+      memory: {
+        profile: defineMemory({
+          description: "Caller profile.",
+          provider: {
+            recall: { "turn.started": async () => null },
+            tools: async () => ({}),
+          },
+          scope: "user_1",
+        }),
+      },
+    });
+    const response = buildAgentInfoResponse(
+      { graph, hostMetadata, schedules: [] },
+      {
+        gatewayCredentials: { apiKey: false, oidc: false },
+        mode: "production",
+      },
+    );
+
+    expect(response.memories).toContainEqual(
+      expect.objectContaining({
+        description: "Caller profile.",
+        slot: "profile",
+      }),
+    );
+    expect(response.agent.config.binding).not.toHaveProperty("usage");
+    expect(response.memories[0]?.binding).not.toHaveProperty("usage");
+    expect(() => AgentInfoResultSchema.parse(response)).not.toThrow();
+  });
+
+  it("derives kernel effects only from active framework-owned canonical slots", async () => {
+    const { graph, hostMetadata } = await compileFromMemory({ model: "openai/gpt-5.4" });
+    const response = buildAgentInfoResponse(
+      { graph, hostMetadata, schedules: [] },
+      {
+        gatewayCredentials: { apiKey: false, oidc: false },
+        mode: "production",
+      },
+    );
+
+    expect(response.kernelEffects).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ action: "subagent-call", kind: "dispatch" }),
+      ]),
+    );
+  });
+
+  it("reports an authored webSearch sentinel as a prepared provider effect", async () => {
+    const { graph, hostMetadata } = await compileFromMemory({
+      model: "openai/gpt-5.4",
+      tools: {
+        web_search: webSearch({ provider: "parallel" }),
+      },
+    });
+    const response = buildAgentInfoResponse(
+      { graph, hostMetadata, schedules: [] },
+      {
+        gatewayCredentials: { apiKey: false, oidc: false },
+        mode: "production",
+      },
+    );
+
+    expect(response.kernelEffects).toContainEqual(
+      expect.objectContaining({
+        kind: "provider-tool",
+        sourceId: expect.stringContaining("tools/web_search.ts"),
+      }),
+    );
+  });
+
+  it("only exposes the priority tier from providerOptions", async () => {
+    const { graph, hostMetadata } = await compileFromMemory({
+      model: "openai/gpt-5.4",
+      name: "info-agent",
+    });
+    const model = graph.root.agent.config?.model as
+      | { providerOptions?: Record<string, unknown> }
+      | undefined;
+    if (model === undefined) throw new Error("Expected a static compiled model.");
+    model.providerOptions = {
+      gateway: {
+        byok: { openai: [{ apiKey: "sk-canary-byok" }] },
+        serviceTier: "priority",
+      },
+      openai: {
+        apiKey: "sk-canary-direct",
+        headers: { authorization: "Bearer canary-header" },
+        reasoningEffort: "high",
+        metadata: { workspace: "sk-canary-unrecognized" },
+      },
+    };
+
+    const response = buildAgentInfoResponse(
+      { graph, hostMetadata, schedules: [] },
+      {
+        gatewayCredentials: { apiKey: false, oidc: false },
+        mode: "production",
+      },
+    );
+
+    const serialized = JSON.stringify(response);
+    expect(serialized).not.toContain("sk-canary-byok");
+    expect(serialized).not.toContain("sk-canary-direct");
+    expect(serialized).not.toContain("canary-header");
+    expect(serialized).not.toContain("sk-canary-unrecognized");
+    expect(response.agent.model.providerOptions).toEqual({
+      gateway: { serviceTier: "priority" },
+    });
+
+    model.providerOptions = { gateway: { serviceTier: "sk-canary-tier" } };
+    const customTierResponse = buildAgentInfoResponse(
+      { graph, hostMetadata, schedules: [] },
+      {
+        gatewayCredentials: { apiKey: false, oidc: false },
+        mode: "production",
+      },
+    );
+    expect(customTierResponse.agent.model.providerOptions).toBeUndefined();
+    expect(JSON.stringify(customTierResponse)).not.toContain("sk-canary-tier");
   });
 });

@@ -9,9 +9,15 @@ export type SkillFileContent = string | Uint8Array;
  * resolvers.
  */
 export interface SkillPackageDefinition {
+  /**
+   * Keeps this skill out of the system prompt and the dynamic skill
+   * announcement. The model finds it with `eve__search` and loads it with
+   * `eve__skill({ name })`. Defaults to `false`.
+   */
+  readonly deferred?: boolean;
   readonly description: string;
   readonly license?: string;
-  readonly markdown: string;
+  readonly content: string;
   readonly metadata?: Record<string, string>;
   readonly files?: Readonly<Record<string, SkillFileContent>>;
 }
@@ -23,4 +29,14 @@ export interface SkillPackageDefinition {
  */
 export interface NamedSkillDefinition extends SkillPackageDefinition {
   readonly name: string;
+}
+
+export const SKILL_BRAND = Symbol.for("eve:skill-brand");
+
+export function isBrandedSkillEntry(value: unknown): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as Record<symbol, unknown>)[SKILL_BRAND] === true
+  );
 }

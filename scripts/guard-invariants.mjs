@@ -16,11 +16,7 @@
  *   rule 13 — No spread-ternary object composition
  *             (`...(c ? {} : { k: v })`). (Rationale: hard to read, easy
  *             to mistype; declare the object then assign optional keys.)
- *   rule 15 — No `@workflow/*` imports inside `src/channel/**`,
- *             `src/harness/**`, or `src/tracing/**`. Channels, harnesses,
- *             and tracing must stay workflow-agnostic — only
- *             runtime/execution code touches workflow primitives.
- *   rule 19 — No `new AsyncLocalStorage()` outside the two allowlisted
+ *   rule 19 — No `new AsyncLocalStorage()` outside the allowlisted
  *             files. All ambient runtime state flows through a single
  *             `EveContext`.
  *   rule 21 — No authored `name:` (or `id:`) field on
@@ -46,15 +42,16 @@
  *   rule 26 — No `loadContext() as ContextContainer` casts. Thread a
  *             `ContextContainer` parameter through instead.
  *   rule 27 — No `state:` field on hook lifecycle result types in
- *             `packages/eve/src/public/definitions/hook.ts`. Hook
+ *             `packages/eve/src/definitions/authoring/hook.ts`. Hook
  *             return shapes must carry only what the harness consumes;
  *             durable state belongs on `ctx.eve`.
  *   rule 28 — Imports under `packages/eve/src/setup/scaffold/**` stay within
- *             their layer: node:* builtins, relative siblings, and the shared
- *             `@eve/catalog` data package. The scaffold stays free of
+ *             their layer: node:* builtins, relative siblings, and eve's
+ *             vendored integration catalog. The scaffold stays free of
  *             framework runtime, compiler, terminal UI, and provider SDK
  *             dependencies.
- *   rule 29 — Changeset package keys must match workspace package names.
+ *   rule 29 — Changeset package keys must match workspace package names and
+ *             summaries must start with one complete sentence.
  *             Release metadata is consumed before `pnpm release`, so bad
  *             changeset package names must fail in PR CI rather than in the
  *             post-merge release workflow.
@@ -78,53 +75,311 @@
  *             plans attached to tracked GitHub work, not an unowned parallel
  *             backlog.
  *   rule 33 — Workflow runtime imports and queue-namespace environment writes
- *             must go through the `src/internal/workflow/runtime.ts` facade and
+ *             must go through the `src/hosts/workflow/runtime/runtime.ts` facade and
  *             `queue-namespace.ts`. The generated agent bootstrap installs the
  *             agent-scoped namespace before queue-producing APIs can run.
- *   rule 34 — `phase` stays a runtime-only dependency. No file under the Eve\n *             logo renderer's GPU/runtime boundary (render/, shaders/, or the\n *             offline render harness) may import the `phase` package. This keeps\n *             the mechanical separation between the lifecycle layer and the GPU\n *             renderer enforceable.
- *   rule 35 — No direct `#compiled/gray-matter` imports outside the
- *             `internal/helpers/gray-matter.ts` wrapper. gray-matter's default
- *             engines `eval()` a `---js` frontmatter fence, so every call must
- *             route through `parseFrontmatter`, which is safe by default. A
- *             direct import lets untrusted input reach an evaluating engine.
- *   rule 36 — Extension capability epochs have immutable hashed API metadata
- *             and explicit support history. The current hash must match the
- *             authoring roots, every historical epoch must be supported or
- *             dropped, every retained epoch needs a compiling fixture, and
- *             every public authoring value must belong to a capability.
- *   rule 37 — The instrumentation lifecycle contract stays provider-neutral.
- *             `harness/instrumentation/lifecycle.ts` must not import from
- *             `ai`: its event payloads are eve's published shape, so deriving
- *             them from the model SDK's callback types would make an SDK
- *             upgrade a breaking change for every provider. Map at the bridge.
+ *   rule 37 — Instrumentation ownership stays provider-neutral and outside the
+ *             harness. The lifecycle contract must not import from `ai`, harness
+ *             code may import only runtime facade types, and execution may use
+ *             only runtime entrypoints and cancellation-state preservation.
  *   rule 38 — Workspace build scripts must not launch a nested
  *             `pnpm --filter eve build`. Turbo owns workspace dependency
  *             ordering; nested builds race on eve's clean-and-publish dist
  *             directory and let consumers observe a partial package.
- *   rule 40 — Every shipped wire-version module
- *             (`src/execution/wire/*-wire.vN.ts`) must carry a colocated
- *             `*-wire.vN.test.ts`. The session-inbox registry must also be
- *             contiguous, name every module, and identify its highest version
- *             as current. Version modules are append-only protocol history;
- *             the paired test pins that version's schema/encoder or
- *             migration/fixtures so a version cannot exist as untested code.
+ *   rule 43 — Reusable session plumbing stays independent of the subagent
+ *             executor. The generic inbox and state cursor must not
+ *             import subagent modules; session/turn composition roots may
+ *             compose built-in executors directly.
+ *   rule 44 — Sandbox providers are built on the public provider contract.
+ *             Files under `src/sandbox/runtime/bindings/` and
+ *             `src/sandbox/providers/` reach the contract only through
+ *             `#public/sandbox/*` and never import core sandbox modules
+ *             (session construction, ensure, prewarm, sandbox state, the
+ *             shutdown registry, tool sessions, the runtime sandbox
+ *             registry, or the shared provider and session internals).
+ *             `sandbox/providers/default.ts` may import `#sandbox/state.js`
+ *             for `DefaultSandbox`'s two internal state hooks. Engine
+ *             helpers such as other binding modules,
+ *             stream utilities, and the optional-package loader stay
+ *             allowed. Every concrete built-in under `src/sandbox/providers/`
+ *             is defined through `defineSandboxProvider()`.
+ *   rule 45 — Provided tools under `packages/eve/src/tools/provided/**` and
+ *             the body of every agent tool import only public eve entry
+ *             points (the `#` specifiers of the package's `exports`), the
+ *             vendored Workflow SDK that authored bodies import as
+ *             `workflow`, and each other. eve is built on eve: a provided
+ *             tool that needs a private hook means authors cannot build the
+ *             same tool. Files that predate the rule are baselined and may
+ *             only leave the baseline.
+ *   rule 46 — Running work owns its record, and tasks their words. Only
+ *             `execution/core/running-work.ts` names the session's one record of
+ *             running work, and only its two owners read or write it:
+ *             `execution/tasks/table*.ts` for tasks and
+ *             `execution/core/workflow-tool-runs.ts` for the runs a turn waits on.
+ *             `backcompat/checkpoints/checkpoint-migrations.ts` may also name it:
+ *             its upgrades pin the shapes released builds wrote.
+ *             The model-facing task markers appear only in
+ *             `execution/tasks/render.ts`, which holds all of the tasks'
+ *             model text.
+ *   rule 47 — A caller hears from its session only at a turn's real end.
+ *             Only `execution/session/program.ts` sends the caller's reply,
+ *             after the turn loop returns, and `execution/session/finalization.ts`
+ *             when the session ends. A held turn is still open, so nothing
+ *             inside the turn loop or the harness may reply.
+ *   rule 48 — Retired: remote agent protocol 1 and its directory were removed.
+ *   rule 49 — Provided tool definitions carry a framework tool flag,
+ *             so telemetry ownership survives renamed and namespaced tools.
+ *   rule 50 — The human-in-the-loop lifecycle in `harness/hitl/` is
+ *             reached only through its `index.ts`, its request vocabulary
+ *             (`approval-prompt`, `budget-request`, `relays`, `sign-ins`) and
+ *             read surface via index.ts or the Workflow-safe view.ts.
+ *             Only commit.ts and checkpoint-migrations.ts import requests.ts
+ *             for saving and legacy upgrades.
+ *   rule 51 — Only the kernel (`harness/session-machine/`, `harness/hitl/`)
+ *             builds session facts and reads the machine's private state. A
+ *             file builds a fact when it imports a builder from
+ *             `harness/{facts,call-facts,interaction-facts}.ts`, calls
+ *             `fact("…")`, or writes a catalog fact type in value position.
+ *             The baseline counts the places that still do, per file; it is
+ *             computed from this rule's output and must match it exactly, so
+ *             it only shrinks. Relay payloads use `relayEvent`; translators of
+ *             earlier stream versions and code outside the session that names
+ *             its own events after facts are exempt.
+ *   rule 52 — The tracing library in `packages/tracing/src/` imports only
+ *             itself and external packages. eve reaches it only through the
+ *             vendored root, delegation, otel, and ai-sdk entrypoints under
+ *             `#compiled/@vercel/agent-runs/`, never the workspace package itself.
+ *   rule 53 — The session event contract (`protocol/session-events/`) and
+ *             the shared fold (`protocol/session-projection/`) stand alone:
+ *             they import only each other, plus the vendored Zod in the
+ *             schema files, so a runtime refactor can't change the wire.
+ *             Legacy snapshots stay at ingress so current execution consumes
+ *             only normalized session state.
+ *   rule 54 — Zod stays out of readers. The modules readers load (the
+ *             contract's catalog, envelope, guards, and index; the fold;
+ *             `eve/events`; the client) never import a schema module by
+ *             value: schemas serve tests and development only.
+ *
+ *   rule 55 — Public named exports match checker-generated per-entry lists,
+ *             and no entry exports a name `stripInternal` drops (`@internal`).
+ *   rule 56 — Retired: dangling references to stripped declarations are caught
+ *             by `packages/eve/test/scenarios/packed-public-types.scenario.test.ts`.
+ *   rule 57 — No `rollup:before` hooks under `packages/eve/src`. eve's build
+ *             plugins are one ordered list passed as `buildPlugins`;
+ *             hooks that splice plugins into Nitro's bundler config reorder
+ *             them behind the host's back.
+ *   rule 58 — No writes to `nitro.options` (assignment, `.push(`, `.unshift(`)
+ *             under `packages/eve/src` outside an explicit allowlist. eve's
+ *             host is configured entirely by the config it passes to
+ *             `createNitro`; options written afterward bypass the host spec.
+ *   rule 59 — No `#nitro/` string literals under `packages/eve/src`. Every
+ *             eve-owned Nitro id uses `#eve/`, and nothing pins Nitro's
+ *             private virtual ids. Files that predate the rule are baselined
+ *             and may only leave the baseline.
+ *   rule 60 — Session history changes through `changeHistory`
+ *             (`harness/session-machine/history.ts`) or a transition's `history`.
+ *             Writing `{ ...session, history }` elsewhere, or `history: …` after a
+ *             session spread with other properties between, skips the checks and the
+ *             resets a rewrite needs. A spread under another name isn't caught.
+ *   rule 61 — No file in the kernel (`harness/`) imports the Workflow runtime
+ *             directly: no `#compiled/@workflow/*`, `#hosts/workflow/*`, `workflow`,
+ *             or `@workflow/*` imports. The wrapper in `hosts/workflow/` reads
+ *             Workflow metadata and passes what the kernel
+ *             needs (its callback URL, attribute sink) in. The rule checks
+ *             direct imports only: `harness/` still reaches Workflow code
+ *             through `execution/` and `runtime/`.
+ *   rule 62 — Only the gate mints a `Clearance`: `mintClearance` is called
+ *             only in `harness/clearance.ts` and `harness/tools.ts`
+ *             (`decideApproval`), and nothing casts `as Clearance`. The
+ *             harness's `invokeTool` requires one before it runs a call. Two
+ *             paths run `execute` without taking one: `execution/invoke-tool.ts`
+ *             decides approval itself, and a catalog route's `runEntryCall` runs
+ *             only inside `invokeTool`.
+ *   rule 63 — `definitions/` reaches the kernel only through the modules it
+ *             offers definitions: announcements, messages, the session's
+ *             current view, provider tool history, the usage sink, the
+ *             pending-approvals note, and the harness's types. A definition
+ *             that needs more of the kernel asks for it here first.
+ *   rule 64 — eve never resolves a package from Nitro's directory: no
+ *             `nitro/package.json` lookups in `packages/eve/src` outside test
+ *             helpers. eve declares what it builds with, such as `rolldown`,
+ *             and hands it to Nitro through `deps.paths`.
+ *   rule 65 — Entries that browser bundles import (`eve/client`, `eve/react`,
+ *             `eve/vue`, `eve/svelte`, `eve/solid`, `eve/events`,
+ *             `eve/internal/legacy-events`) never reach a Node builtin through
+ *             their value imports. One import of a server module from a shared
+ *             one breaks every client bundle that loads the entry.
+ *   rule 66 — The host-neutral core doesn't import Workflow: the session
+ *             loop (`execution/session/{program,turn,active-turn,state-cursor,
+ *             input-queue,next-input}.ts`), the turn step, owner boot,
+ *             checkpoint and step entry (`execution/session/{turn-step,
+ *             owner-boot,checkpoint,step-state-delta}.ts`), the inbox
+ *             (`execution/session-inbox/inbox.ts`), the host registry and tool
+ *             stub port (`execution/{hosts,tool-stub-host}.ts`), and the in-process
+ *             test host (`hosts/local/`) import none of
+ *             rule 61's specifiers, nor `#hosts/workflow/runtime/workflow-runtime.js`, nor
+ *             Workflow's side of a port (`#hosts/workflow/session/workflow-host.js`,
+ *             `#hosts/workflow/session-inbox/workflow-transport.js`). Relative
+ *             specifiers are resolved to their `#` alias first, and lazy
+ *             `import()`s count, including ones split across lines. Workflow
+ *             reaches these modules through their host ports and the host
+ *             registry. Only direct imports are checked.
+ *   rule 67 — Source under `packages/` carries comments only as JSDoc on
+ *             declarations users can see: what a published package entry
+ *             exports, plus the types those declarations refer to. Tool
+ *             directives (`@ts-expect-error`, `oxlint-disable`,
+ *             `/// <reference>`, `@__PURE__`) and license notices (`/*!`,
+ *             `@license`, `SPDX-License-Identifier`) are allowed anywhere. Anything
+ *             else drifts from the code it describes; an invariant belongs in
+ *             code that throws when it breaks (a named assert, a type, or a
+ *             guard rule). See `scripts/comment-policy.mjs`.
+ *   rule 68 — Every export of a published package entry has JSDoc. Users
+ *             read these docs in their editor and in the generated API
+ *             reference.
+ *   rule 69 — No workspace package resolves from the npm registry in
+ *             `pnpm-lock.yaml`. A third-party peer dependency that falls back
+ *             to a published workspace version passes on `main` (where that
+ *             version exists on npm) but breaks release PRs when `pnpm update`
+ *             tries to fetch the bumped, unpublished version from npm.
+ *   rule 70 — `packages/eve/src/kernel/` imports are allowlist-only: resolved via
+ *             AST and `aliasOfSpecifier`, every static import, export-from, and
+ *             dynamic `import()` must stay inside `#kernel/*`, `#protocol/*`,
+ *             or the explicit pure `#shared/` allowlist (`#shared/dev-checks.js`,
+ *             `#shared/json.js`).
+ *   rule 71 — `packages/eve/src/kernel/` stays synchronous: AST check bans
+ *             `async` modifiers, `await` expressions, `Promise`, and
+ *             `PromiseLike` references in all kernel production files.
+ *   rule 72 — `server/` routes session operations through the active
+ *             host runtime, not direct imports of Workflow session modules.
+ *   rule 73 — `kernel/`, `harness/`, `definitions/`, and `embed/` cannot
+ *             import quarantined `backcompat/` code or `eve/internal/legacy-events`.
+ *   rule 74 — `protocol/` cannot import `channel/`, `internal/`, or `execution/`.
+ *   rule 75 — `client/` cannot import `channel/`, `internal/`, `execution/`, or `cli/`.
+ *   rule 76 — `shared/` cannot import `public/`, and its value imports stay
+ *             within `shared/`, `protocol/`, `#compiled/`, and external packages.
+ *   rule 77 — Only `cli/` and test support may import `cli/`.
+ *   rule 78 — Keep `computer-use/`, `extensions/`, `evals/`, and `self-modification/`
+ *             as leaves. Only their own domains, the exact internal git mount,
+ *             `cli/` (evals), and `setup/` (self-modification) may import them.
+ *   rule 79 — Production files outside `testing/` cannot import test support.
+ *   rule 80 — Workflow directives and SDK imports stay in the Workflow host
+ *             (or test support and v26 migrations). Other callers may use only
+ *             exact, named Workflow entry points. Remove unused exceptions and
+ *             import each deep target at most once per caller.
+ *   rule 81 — Keep `channels/` as a leaf: only `channels/`, `public/channels/`,
+ *             `public/experimental/channels/`, and test support may import built-in
+ *             channel adapters.
+ *   rule 82 — All `public/**` and UI framework entries only re-export from their
+ *             owning domain, and internal production code outside the Rule 44/45
+ *             public-contract domains does not import `#public/*`.
+ *   rule 83 — `harness/` stays below the runtime/host layers: its value imports
+ *             cannot reach `execution/`, `internal/`, `runtime/`, or `hosts/`.
+ *   rule 84 — Peer host isolation: `hosts/workflow/` cannot import `hosts/local/`
+ *             or `hosts/fenced/`, and `hosts/fenced/` cannot import
+ *             `hosts/workflow/`, `hosts/local/`, or `embed/`.
+ *   rule 85 — Every publishable package under `packages/` must be declared as a
+ *             `"workspace:*"` `devDependency` of `apps/package-artifacts/package.json`
+ *             so Vercel affected-project builds trigger `eve-pkg` deployments.
+ *   rule 86 — `context/` core purity: value imports leaving `packages/eve/src/context/`
+ *             stay within core-safe domains (`context/`, `shared/`, `protocol/`,
+ *             `approval/`, `kernel/`, `harness/`, `definitions/`, `execution/core/`,
+ *             `#compiled/`, and external packages).
+ *   rule 87 — Extended leaf isolation: `acp/`, `source-change/`, `setup/`,
+ *             `memory/`, and `framework/` are leaf domains reachable only from
+ *             their declared callers and exact allowlisted integration edges.
+ *   rule 88 — `discover -> runtime -> compiler` DAG: production code in
+ *             `discover/` and `runtime/` cannot import `#compiler/` (except the
+ *             single lazy `compiled-session-agent.ts` bridge).
+ *   rule 89 — `execution/core/` directional guard: value imports inside
+ *             `execution/core/` cannot reach `hosts/workflow/`, `internal/`,
+ *             `cli/`, `setup/`, `channels/`, `sandbox/`, or `execution/session/`.
+ *   rule 90 — Shrink-only ratchets on `#internal/*` inbound file counts per
+ *             domain and `cli/dev/tui/**` outbound `#setup/flows/*` / `#internal/*`
+ *             imports.
+ *   rule 92 — `client/` allowlist: production files under `packages/eve/src/client/`
+ *             may only import `#client/`, `#protocol/`, `#shared/`, `#compiled/`,
+ *             `#backcompat/`, and external packages.
+ *   rule 93 — Packaging and CI integrity: every non-test `.ts` file under
+ *             `packages/eve/src/public/**` is reachable from `package.json#exports`,
+ *             `testing/` and `*.fixtures.ts` stay excluded from `tsconfig.build.json`
+ *             and `build-rolldown.mjs`, and every sibling built-in extension package
+ *             appears in `.github/workflows/{bundle-analysis,ci}.yml` without stale
+ *             `src/extensions/computer-use/extension` paths.
+ *   rule 94 — Shrink-only ratchet on ambient ALS context access (`loadContext()`,
+ *             `contextStorage.getStore()`, `withContextScopeValue()`,
+ *             `contextScopeValue()`) in production `packages/eve/src/` files.
+ *             Thread explicit `ctx` / `ContextReader` parameters instead of
+ *             reading ambient ALS. Permanent allowlist covers only the ALS
+ *             boundary (`context/container.ts`, `definitions/authoring/state.ts`,
+ *             `context/workflow-step.ts`).
+ *   rule 95 — Test files never assert an upper bound on wall-clock elapsed time
+ *             (`expect(performance.now() - start).toBeLessThan(200)`,
+ *             `expect(elapsed).toBeLessThan(1_000)`,
+ *             `assert.ok(Date.now() - sentAt < 1_000)`). Such an assertion
+ *             measures the CI machine, not the product: it passes on an idle
+ *             laptop and fails whenever the runner is oversubscribed. Assert the
+ *             observable state change, await the event that proves completion, or
+ *             compare two runs of the same code. A genuine algorithmic-complexity
+ *             guard states its reason inline: `// @timing-ok: <reason>`.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
  * may only shrink (as offenders are removed) — they may never grow.
+ * Rules 67 and 68 have no baseline.
  */
-import { glob, readFile, readdir, lstat } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { glob, readFile, readdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import matter from "gray-matter";
-import { checkExtensionCapabilityContracts } from "./extension-capability-contracts.mjs";
+import { promisify } from "node:util";
+import { Worker } from "node:worker_threads";
+import { load as loadYaml } from "js-yaml";
+import { publishablePackages } from "../apps/package-artifacts/lib/package.mjs";
+import { parseSummary } from "./changeset-format.mjs";
+import { builtInExtensions, syncExtensions } from "../packages/eve/scripts/sync-extensions.mjs";
+import { createSourceFileCache } from "./guard-ast.mjs";
+import { runSyntaxRules } from "./guard-syntax-rules.mjs";
+
+const execFileAsync = promisify(execFile);
+const WORKER_URL = new URL("./guard-worker.mjs", import.meta.url);
+
+/** @param {"public-exports" | "comment-policy"} task */
+function runGuardWorker(task) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const worker = new Worker(WORKER_URL, { workerData: { task } });
+    worker.once("message", resolvePromise);
+    worker.once("error", rejectPromise);
+    worker.once("exit", (code) => {
+      if (code !== 0) rejectPromise(new Error(`guard worker (${task}) exited with code ${code}`));
+    });
+  });
+}
 
 const require = createRequire(import.meta.url);
-const extractorRequire = createRequire(require.resolve("@microsoft/api-extractor/package.json"));
-const ts = extractorRequire("typescript");
 const REPO_ROOT = resolve(fileURLToPath(import.meta.url), "../..");
 const BASELINE_PATH = join(REPO_ROOT, "scripts/guard-invariants-baseline.json");
+
+const FRONTMATTER_RE = /^\uFEFF?---\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/m;
+
+/**
+ * Parses a Markdown document's YAML frontmatter. Returns `undefined` when the
+ * document has no complete leading `---` block.
+ *
+ * @param {string} content
+ * @returns {unknown}
+ */
+function readFrontmatter(content) {
+  const match = FRONTMATTER_RE.exec(content);
+  if (match === null || match.index !== 0) return undefined;
+  return loadYaml(match[1] ?? "") ?? {};
+}
+
+/** @param {string} content */
+function startsWithFrontmatter(content) {
+  return /^\uFEFF?---/.test(content);
+}
 
 const SKIP_DIRS = new Set([
   "node_modules",
@@ -142,616 +397,265 @@ const SKIP_DIRS = new Set([
 
 /** @typedef {{ rule: number; file: string; line?: number; message: string }} Violation */
 
-/**
- * Recursively walk the workspace, yielding regular files.
- * Skips well-known build/dependency directories.
- *
- * @param {string} root
- * @returns {AsyncGenerator<{ absPath: string; relPath: string; stat: import("node:fs").Stats }>}
- */
-async function* walkFiles(root) {
-  const entries = await readdir(root, { withFileTypes: true });
-  for (const entry of entries) {
-    if (SKIP_DIRS.has(entry.name)) continue;
-    const absPath = join(root, entry.name);
-    if (entry.isSymbolicLink()) {
-      const stat = await lstat(absPath);
-      yield { absPath, relPath: relative(REPO_ROOT, absPath), stat };
-      continue;
-    }
-    if (entry.isDirectory()) {
-      yield* walkFiles(absPath);
-    } else if (entry.isFile()) {
-      const stat = await lstat(absPath);
-      yield { absPath, relPath: relative(REPO_ROOT, absPath), stat };
-    }
-  }
-}
-
-/**
- * Normalize a relative path to forward slashes so baselines stay
- * portable across Windows and POSIX.
- *
- * @param {string} relPath
- */
+/** @param {string} relPath */
 function toPosix(relPath) {
   return sep === "/" ? relPath : relPath.split(sep).join("/");
 }
 
-/**
- * @param {string} relPath
- */
+/** @param {string} relPath */
 function isTsLike(relPath) {
   return /\.(ts|tsx|mts|cts)$/.test(relPath) && !relPath.endsWith(".d.ts");
 }
 
-/**
- * Walks the working copy once and feeds each TypeScript file through the
- * per-file rule checks. Rule 9 (symlinks) and rule 23 (file-count baseline)
- * also run during the walk.
- *
- * @param {{
- *   rule13: { baseline: Record<string, number>; current: Map<string, number> };
- *   rule15: Violation[];
- *   rule19: { allowlist: Set<string>; current: Set<string>; lines: Map<string, number> };
- *   rule21: { allowlist: Set<string>; violations: Violation[] };
- *   rule23: { baseline: Record<string, number>; current: Map<string, number> };
- *   rule25: { allowlist: Set<string>; new: Map<string, number> };
- *   rule26: Violation[];
- *   rule27: Violation[];
- *   rule28: Violation[];
- *   rule33: Violation[];
- *   rule35: Violation[];
- *   rule37: Violation[];
- *   symlinks: string[];
- * }} state
- */
-async function scanRepo(state) {
-  for await (const { absPath, relPath, stat } of walkFiles(REPO_ROOT)) {
-    const posix = toPosix(relPath);
+const ACTIVE_CLI_REFERENCE_EXTENSIONS = /\.(?:[cm]?[jt]sx?|mdx?|json|ya?ml)$/;
+const ACTIVE_CLI_REFERENCE_ROOTS = [
+  "apps/",
+  "docs/",
+  "e2e/",
+  "packages/eve/src/",
+  "packages/eve/test/",
+];
+const ACTIVE_CLI_REFERENCE_ROOT_FILES = new Set(["AGENTS.md", "CONTRIBUTING.md", "README.md"]);
+const REMOVED_CLI_REFERENCES = [
+  {
+    pattern: /\b(?:npm|pnpm|yarn)\s+create\s+eve(?:@[^\s`"'<>]+)?\b/i,
+    replacement: "`eve init <name>`",
+  },
+  { pattern: /\bcreate-eve\b/i, replacement: "`eve init`" },
+  { pattern: /\beve\s+setup\b/i, replacement: "the dedicated current eve command" },
+];
 
-    if (stat.isSymbolicLink()) {
-      state.symlinks.push(posix);
-      continue;
-    }
-
-    if (!isTsLike(posix)) continue;
-
-    const content = await readFile(absPath, "utf8");
-    const lines = content.split(/\r?\n/);
-
-    checkRule13(posix, lines, state.rule13);
-    checkRule15(posix, lines, state.rule15);
-    checkRule19(posix, lines, state.rule19);
-    checkRule21(posix, lines, state.rule21.allowlist, state.rule21.violations);
-    checkRule23(posix, lines, state.rule23);
-    checkRule25(posix, lines, state.rule25);
-    checkRule26(posix, lines, state.rule26);
-    checkRule27(posix, lines, state.rule27);
-    checkRule28(posix, lines, state.rule28);
-    checkRule33(posix, lines, state.rule33);
-    checkRule35(posix, lines, state.rule35);
-    checkRule37(posix, content, state.rule37);
-  }
-}
-
-// ---------- Rule 13: spread-ternary object composition ----------
-
-/** Matches `...(<expr> ? {} : { ... })` or the mirrored form. */
-const SPREAD_TERNARY_RE = /\.\.\.\([^()\n]*\?[^()\n]*:\s*\{/;
-
-/**
- * @param {string} posix
- * @param {string[]} lines
- * @param {{ baseline: Record<string, number>; current: Map<string, number> }} state
- */
-function checkRule13(posix, lines, state) {
-  let count = 0;
-  for (const line of lines) {
-    if (SPREAD_TERNARY_RE.test(line)) count++;
-  }
-  if (count > 0) state.current.set(posix, count);
-}
-
-// ---------- Rule 15: workflow primitives outside runtime/execution ----------
-
-const WORKFLOW_IMPORT_RE = /from ["']@workflow\b/;
-
-/**
- * @param {string} posix
- */
-function isChannelOrHarness(posix) {
+/** @param {string} posix */
+function isActiveCliReferenceFile(posix) {
+  if (!ACTIVE_CLI_REFERENCE_EXTENSIONS.test(posix)) return false;
   return (
-    posix.startsWith("packages/eve/src/channel/") ||
-    posix.startsWith("packages/eve/src/harness/") ||
-    posix.startsWith("packages/eve/src/tracing/")
+    ACTIVE_CLI_REFERENCE_ROOT_FILES.has(posix) ||
+    ACTIVE_CLI_REFERENCE_ROOTS.some((prefix) => posix.startsWith(prefix))
   );
 }
 
 /**
- * @param {string} posix
- * @param {string[]} lines
- * @param {Violation[]} violations
+ * Single recursive walk of the workspace using `withFileTypes` (no `lstat` calls).
+ *
+ * @param {string} root
+ * @returns {Promise<{
+ *   symlinks: string[];
+ *   tsFiles: { absPath: string; posix: string }[];
+ *   extraCliRefFiles: { absPath: string; posix: string }[];
+ * }>}
  */
-function checkRule15(posix, lines, violations) {
-  if (!isChannelOrHarness(posix)) return;
-  lines.forEach((line, idx) => {
-    if (WORKFLOW_IMPORT_RE.test(line)) {
-      violations.push({
-        rule: 15,
-        file: posix,
-        line: idx + 1,
-        message: `imports from "@workflow/*". Channel, harness, and tracing code must stay workflow-agnostic. Move the workflow primitive call into src/runtime/ or src/execution/ and have the caller use a thin runtime helper instead.`,
-      });
+async function collectRepoFiles(root) {
+  /** @type {string[]} */
+  const symlinks = [];
+  /** @type {{ absPath: string; posix: string }[]} */
+  const tsFiles = [];
+  /** @type {{ absPath: string; posix: string }[]} */
+  const extraCliRefFiles = [];
+
+  /** @param {string} dir */
+  const walk = async (dir) => {
+    const entries = await readdir(dir, { withFileTypes: true });
+    const subdirs = [];
+    for (const entry of entries) {
+      if (SKIP_DIRS.has(entry.name)) continue;
+      const absPath = join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        symlinks.push(toPosix(relative(REPO_ROOT, absPath)));
+        continue;
+      }
+      if (entry.isDirectory()) {
+        subdirs.push(absPath);
+      } else if (entry.isFile()) {
+        const posix = toPosix(relative(REPO_ROOT, absPath));
+        if (isTsLike(posix) || /^packages\/eve\/src\/.*\.[cm]?jsx?$/.test(posix)) {
+          tsFiles.push({ absPath, posix });
+        } else if (isActiveCliReferenceFile(posix)) {
+          extraCliRefFiles.push({ absPath, posix });
+        }
+      }
     }
-  });
-}
-
-// ---------- Rule 33: namespaced Workflow runtime boundary ----------
-
-const RAW_WORKFLOW_RUNTIME_SPECIFIER_RE =
-  /["'](?:#compiled\/@workflow\/core\/runtime(?:\.js|\/[^"']+\.js)|@workflow\/core\/runtime(?:\/[^"']+)?|workflow\/(?:api|runtime))["']/;
-const WORKFLOW_QUEUE_NAMESPACE_WRITE_RE =
-  /process\.env(?:\.WORKFLOW_QUEUE_NAMESPACE|\[\s*(?:WORKFLOW_QUEUE_NAMESPACE_ENV|["']WORKFLOW_QUEUE_NAMESPACE["'])\s*\])\s*=/;
-const WORKFLOW_RUNTIME_FACADES = new Set(["packages/eve/src/internal/workflow/runtime.ts"]);
-const WORKFLOW_QUEUE_NAMESPACE_MODULE = "packages/eve/src/internal/workflow/queue-namespace.ts";
-
-/**
- * @param {string} posix
- * @param {string[]} lines
- * @param {Violation[]} violations
- */
-function checkRule33(posix, lines, violations) {
-  lines.forEach((line, idx) => {
-    const isTypeOnlyImport = /^\s*(?:import|export)\s+type\b/.test(line);
-    const isRuntimeImport =
-      /^(?:import|export)\b|^}\s*from\b|\b(?:import|require)\s*\(/.test(line.trimStart()) &&
-      RAW_WORKFLOW_RUNTIME_SPECIFIER_RE.test(line);
-    if (!WORKFLOW_RUNTIME_FACADES.has(posix) && !isTypeOnlyImport && isRuntimeImport) {
-      violations.push({
-        rule: 33,
-        file: posix,
-        line: idx + 1,
-        message: `imports the raw Workflow runtime. Import from "#internal/workflow/runtime.js" to preserve eve's single Workflow runtime package identity.`,
-      });
-    }
-
-    if (posix !== WORKFLOW_QUEUE_NAMESPACE_MODULE && WORKFLOW_QUEUE_NAMESPACE_WRITE_RE.test(line)) {
-      violations.push({
-        rule: 33,
-        file: posix,
-        line: idx + 1,
-        message: `writes WORKFLOW_QUEUE_NAMESPACE outside the canonical namespace module. Use installEveWorkflowQueueNamespace() so every queue surface derives the same agent-scoped value.`,
-      });
-    }
-  });
-}
-
-// ---------- Rule 35: direct gray-matter imports ----------
-
-const GRAY_MATTER_SPECIFIER_RE = /["']#compiled\/gray-matter(?:\/[^"']+)?["']/;
-const GRAY_MATTER_FACADE = "packages/eve/src/internal/helpers/gray-matter.ts";
-
-/**
- * @param {string} posix
- * @param {string[]} lines
- * @param {Violation[]} violations
- */
-function checkRule35(posix, lines, violations) {
-  if (posix === GRAY_MATTER_FACADE) return;
-  lines.forEach((line, idx) => {
-    const isImport =
-      /^(?:import|export)\b|^}\s*from\b|\b(?:import|require)\s*\(/.test(line.trimStart()) &&
-      GRAY_MATTER_SPECIFIER_RE.test(line);
-    if (isImport) {
-      violations.push({
-        rule: 35,
-        file: posix,
-        line: idx + 1,
-        message: `imports "#compiled/gray-matter" directly. gray-matter's default engines eval() a \`---js\` frontmatter fence, so parse through parseFrontmatter() from "#internal/helpers/gray-matter.js" instead — it is safe by default and takes an explicit { allowCodeEngines: true } opt-in for trusted input.`,
-      });
-    }
-  });
-}
-
-// ---------- Rule 37: instrumentation lifecycle provider boundary ----------
-
-const INSTRUMENTATION_LIFECYCLE_CONTRACT = "packages/eve/src/harness/instrumentation/lifecycle.ts";
-
-/**
- * @param {string} posix
- * @param {string} source
- * @param {Violation[]} violations
- */
-function checkRule37(posix, source, violations) {
-  if (posix !== INSTRUMENTATION_LIFECYCLE_CONTRACT) return;
-
-  const sourceFile = ts.createSourceFile(
-    posix,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
-  );
-  const visit = (node) => {
-    const specifier = importSpecifier(node);
-    if (specifier !== undefined && (specifier.text === "ai" || specifier.text.startsWith("ai/"))) {
-      violations.push({
-        rule: 37,
-        file: posix,
-        line: sourceFile.getLineAndCharacterOfPosition(specifier.getStart(sourceFile)).line + 1,
-        message: `imports from "ai". Lifecycle event payloads are eve's own shape, so an AI SDK type reaching them makes an SDK upgrade a breaking change for every provider. Add an eve type here and map to it in ai-sdk-hook-bridge.ts.`,
-      });
-    }
-    ts.forEachChild(node, visit);
+    if (subdirs.length > 0) await Promise.all(subdirs.map(walk));
   };
-  visit(sourceFile);
+
+  await walk(root);
+  return { symlinks, tsFiles, extraCliRefFiles };
 }
 
-function importSpecifier(node) {
-  if (
-    (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
-    node.moduleSpecifier !== undefined &&
-    ts.isStringLiteralLike(node.moduleSpecifier)
-  ) {
-    return node.moduleSpecifier;
+/**
+ * Recursively collects regular files under a subdirectory.
+ *
+ * @param {string} dir
+ * @returns {Promise<{ absPath: string; posix: string }[]>}
+ */
+async function collectFilesUnder(dir) {
+  /** @type {{ absPath: string; posix: string }[]} */
+  const files = [];
+  const walk = async (current) => {
+    const entries = await readdir(current, { withFileTypes: true });
+    for (const entry of entries) {
+      if (SKIP_DIRS.has(entry.name)) continue;
+      const absPath = join(current, entry.name);
+      if (entry.isDirectory()) await walk(absPath);
+      else if (entry.isFile())
+        files.push({ absPath, posix: toPosix(relative(REPO_ROOT, absPath)) });
+    }
+  };
+  await walk(dir);
+  return files;
+}
+
+const FACT_CATALOG_PATH = "packages/eve/src/protocol/session-events/catalog.ts";
+
+/** Loads the set of catalog fact types for Rule 51. */
+async function loadInlineFactTypes() {
+  const catalog = await readFile(join(REPO_ROOT, FACT_CATALOG_PATH), "utf8");
+  const body = catalog.slice(catalog.indexOf("export const FACT_CATALOG"));
+  const types = new Set(
+    [...body.slice(0, body.indexOf("\n};")).matchAll(/^\s+"([a-z]+\.[a-z]+)":/gm)].map(
+      (match) => match[1],
+    ),
+  );
+  if (types.size === 0) throw new Error(`rule 51: no fact types found in ${FACT_CATALOG_PATH}`);
+  return types;
+}
+
+/**
+ * Checks Rule 31 (removed CLI references) on already-loaded file content.
+ *
+ * @param {string} posix
+ * @param {string} content
+ * @param {Violation[]} violations
+ */
+function checkRule31Content(posix, content, violations) {
+  if (!/create-eve|create\s+eve|eve\s+setup/i.test(content)) return;
+  const lines = content.split(/\r?\n/);
+  lines.forEach((line, index) => {
+    const removed = REMOVED_CLI_REFERENCES.find(({ pattern }) => pattern.test(line));
+    if (removed === undefined) return;
+    violations.push({
+      rule: 31,
+      file: posix,
+      line: index + 1,
+      message: `references a removed eve CLI entry point. Replace it with ${removed.replacement}. Historical mentions belong only in changelogs or changesets.`,
+    });
+  });
+}
+
+/**
+ * Walks the working copy once, batch-reads TypeScript and CLI-reference files,
+ * and runs all AST-backed syntax rules using the shared `sourceFileCache`.
+ *
+ * @param {any} state
+ * @param {ReturnType<typeof createSourceFileCache>} sourceFileCache
+ * @param {Set<string>} inlineFactTypes
+ */
+async function scanRepo(state, sourceFileCache, inlineFactTypes) {
+  const { symlinks, tsFiles, extraCliRefFiles } = await collectRepoFiles(REPO_ROOT);
+  state.symlinks.push(...symlinks);
+
+  const READ_BATCH = 64;
+  for (let i = 0; i < tsFiles.length; i += READ_BATCH) {
+    const batch = tsFiles.slice(i, i + READ_BATCH);
+    const contents = await Promise.all(
+      batch.map(({ absPath }) => {
+        const cached = sourceFileCache.get(absPath);
+        return cached !== undefined ? cached.text : readFile(absPath, "utf8");
+      }),
+    );
+
+    for (let j = 0; j < batch.length; j++) {
+      const { absPath, posix } = batch[j];
+      const content = contents[j];
+
+      if (isActiveCliReferenceFile(posix)) {
+        checkRule31Content(posix, content, state.violations);
+      }
+
+      runSyntaxRules(sourceFileCache.createFile(posix, absPath, content), state, inlineFactTypes);
+    }
   }
-  if (
-    ts.isImportEqualsDeclaration(node) &&
-    ts.isExternalModuleReference(node.moduleReference) &&
-    node.moduleReference.expression !== undefined &&
-    ts.isStringLiteralLike(node.moduleReference.expression)
-  ) {
-    return node.moduleReference.expression;
+
+  for (let i = 0; i < extraCliRefFiles.length; i += READ_BATCH) {
+    const batch = extraCliRefFiles.slice(i, i + READ_BATCH);
+    const contents = await Promise.all(batch.map(({ absPath }) => readFile(absPath, "utf8")));
+    for (let j = 0; j < batch.length; j++) {
+      checkRule31Content(batch[j].posix, contents[j], state.violations);
+    }
   }
-  if (
-    ts.isImportTypeNode(node) &&
-    ts.isLiteralTypeNode(node.argument) &&
-    ts.isStringLiteralLike(node.argument.literal)
-  ) {
-    return node.argument.literal;
-  }
-  if (
-    ts.isCallExpression(node) &&
-    (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-      (ts.isIdentifier(node.expression) && node.expression.text === "require")) &&
-    node.arguments[0] !== undefined &&
-    ts.isStringLiteralLike(node.arguments[0])
-  ) {
-    return node.arguments[0];
-  }
+}
+
+// ---------- Rule 65: browser entries reach no Node builtin ----------
+
+const BROWSER_ENTRIES = [
+  "packages/eve/src/client/index.ts",
+  "packages/eve/src/public/react/index.ts",
+  "packages/eve/src/public/vue/index.ts",
+  "packages/eve/src/public/svelte/index.ts",
+  "packages/eve/src/public/solid/index.ts",
+  "packages/eve/src/public/events/index.ts",
+  "packages/eve/src/backcompat/v26/legacy-events.ts",
+];
+const NODE_BUILTINS = new Set(require("node:module").builtinModules);
+
+/**
+ * @param {string} specifier
+ * @param {string} from
+ */
+function resolveEveSource(specifier, from) {
+  if (specifier.startsWith("#compiled/")) return undefined;
+  if (specifier.startsWith("#"))
+    return `packages/eve/src/${specifier.slice(1).replace(/\.js$/, ".ts")}`;
+  if (specifier.startsWith("."))
+    return toPosix(join(dirname(from), specifier)).replace(/\.js$/, ".ts");
   return undefined;
 }
 
-// ---------- Rule 40: wire versions carry colocated contract tests ----------
-
-const WIRE_FAMILY_DIR = "packages/eve/src/execution/wire";
-const SESSION_INBOX_WIRE_CONTRACT = `${WIRE_FAMILY_DIR}/session-inbox-contract.ts`;
-
-async function checkRule40WireContracts() {
+/** @param {ReturnType<typeof createSourceFileCache>} sourceFileCache */
+async function checkRule65(sourceFileCache) {
   /** @type {Violation[]} */
   const violations = [];
-  let entries;
-  try {
-    entries = await readdir(join(REPO_ROOT, WIRE_FAMILY_DIR));
-  } catch {
-    return violations;
-  }
-
-  for (const name of entries) {
-    const match = name.match(/^([a-z0-9-]+)-wire\.v(\d+)\.ts$/);
-    if (match === null) continue;
-    const [, family, version] = match;
-
-    const testName = `${family}-wire.v${version}.test.ts`;
-    if (!entries.includes(testName)) {
-      violations.push({
-        rule: 40,
-        file: `${WIRE_FAMILY_DIR}/${name}`,
-        line: 1,
-        message: `wire family "${family}" version ${version} has no colocated contract test (${testName}). Pin this version's schema/encoder or migration/fixtures before shipping it.`,
-      });
+  /** @type {Map<string, string | undefined>} */
+  const parents = new Map(BROWSER_ENTRIES.map((entry) => [entry, undefined]));
+  const queue = [...BROWSER_ENTRIES];
+  while (queue.length > 0) {
+    const file = /** @type {string} */ (queue.shift());
+    const absPath = join(REPO_ROOT, file);
+    let source = sourceFileCache.get(absPath);
+    if (source === undefined) {
+      const content = await readFile(absPath, "utf8");
+      source = sourceFileCache.getOrParse(absPath, content);
+    }
+    for (const imp of sourceFileCache.getImports(source).imports) {
+      if (imp.isTypeOnly) continue;
+      const specifier = imp.specifier;
+      if (NODE_BUILTINS.has(specifier) || specifier.startsWith("node:")) {
+        const chain = [file];
+        for (let at = parents.get(file); at !== undefined; at = parents.get(at)) chain.push(at);
+        violations.push({
+          rule: 65,
+          file,
+          message: `imports "${specifier}", which browser bundles of ${chain.at(-1)} can't load. Import chain: ${chain.reverse().join(" -> ")}. Keep server-only modules out of what browser entries import.`,
+        });
+        continue;
+      }
+      const next = resolveEveSource(specifier, file);
+      if (next === undefined || parents.has(next)) continue;
+      parents.set(next, file);
+      queue.push(next);
     }
   }
-
-  const contractSource = await readFile(join(REPO_ROOT, SESSION_INBOX_WIRE_CONTRACT), "utf8");
-  const registryMatch = contractSource.match(
-    /SESSION_INBOX_WIRE_VERSIONS\s*=\s*\[([^\]]*)\]\s*as const/,
-  );
-  const tokens = registryMatch?.[1]
-    .split(",")
-    .map((token) => token.trim())
-    .filter(Boolean);
-  if (tokens === undefined || tokens.length === 0 || tokens.some((token) => !/^\d+$/.test(token))) {
-    violations.push({
-      rule: 40,
-      file: SESSION_INBOX_WIRE_CONTRACT,
-      line: 1,
-      message:
-        "SESSION_INBOX_WIRE_VERSIONS must be an explicit numeric tuple so CI can compare the declared protocol history with shipped version modules.",
-    });
-    return violations;
-  }
-
-  const line = contractSource.slice(0, registryMatch.index).split("\n").length;
-  const versions = tokens.map(Number);
-  const expectedVersions = versions.map((_, index) => index + 1);
-  if (JSON.stringify(versions) !== JSON.stringify(expectedVersions)) {
-    violations.push({
-      rule: 40,
-      file: SESSION_INBOX_WIRE_CONTRACT,
-      line,
-      message: `SESSION_INBOX_WIRE_VERSIONS must be contiguous and ascending from 1; found [${versions.join(", ")}]. Add new versions without renumbering or removing protocol history.`,
-    });
-  }
-
-  const shippedVersions = entries
-    .flatMap((name) => {
-      const match = name.match(/^session-inbox-wire\.v(\d+)\.ts$/);
-      return match === null ? [] : [Number(match[1])];
-    })
-    .sort((left, right) => left - right);
-  const registeredModules = [0, ...versions];
-  if (JSON.stringify(shippedVersions) !== JSON.stringify(registeredModules)) {
-    violations.push({
-      rule: 40,
-      file: SESSION_INBOX_WIRE_CONTRACT,
-      line,
-      message: `session-inbox wire modules [${shippedVersions.join(", ")}] must exactly match legacy v0 plus registered versions [${registeredModules.join(", ")}].`,
-    });
-  }
-
   return violations;
 }
 
-// ---------- Rule 19: AsyncLocalStorage instances ----------
-
-const NEW_ALS_RE = /new\s+AsyncLocalStorage\s*[<(]/;
-
-/**
- * @param {string} posix
- * @param {string[]} lines
- * @param {{ allowlist: Set<string>; current: Set<string>; lines: Map<string, number> }} state
- */
-function checkRule19(posix, lines, state) {
-  lines.forEach((line, idx) => {
-    if (NEW_ALS_RE.test(line)) {
-      state.current.add(posix);
-      if (!state.lines.has(posix)) state.lines.set(posix, idx + 1);
-    }
-  });
-}
-
-// ---------- Rule 21: authored `name:` (or `id:`) on define* calls ----------
-
-const DEFINE_FNS = [
-  "defineAgent",
-  "defineEval",
-  "defineMcpClientConnection",
-  "defineSandbox",
-  "defineSchedule",
-  "defineSkill",
-  "defineTool",
-];
-/**
- * `defineEval` rejects both `name:` and `id:`. Every other
- * primitive only forbids `name:`.
- */
-const FORBIDDEN_KEYS_BY_FN = {
-  defineEval: ["name", "id"],
-};
-const DEFAULT_FORBIDDEN_KEYS = ["name"];
-const AUTHORED_PATH_RE = /(^|\/)(apps\/(?:[^/]+\/)?[^/]+\/(agent|evals)|agent|evals)\//;
-
-/**
- * @param {string} posix
- * @param {string[]} lines
- * @param {Set<string>} allowlist
- * @param {Violation[]} violations
- */
-function checkRule21(posix, lines, allowlist, violations) {
-  if (!AUTHORED_PATH_RE.test(posix)) return;
-  if (allowlist.has(posix)) return;
-
-  // Find each `defineXxx(` call and inspect the next ~80 lines for a
-  // top-level `name:` (or `id:`, for `defineEval`) property. We bail
-  // out at the first balanced `)` to avoid crossing into unrelated calls.
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const fn = DEFINE_FNS.find((candidate) => line.includes(`${candidate}(`));
-    if (fn === undefined) continue;
-    const forbiddenKeys = FORBIDDEN_KEYS_BY_FN[fn] ?? DEFAULT_FORBIDDEN_KEYS;
-    const forbiddenKeyRe = new RegExp(`^\\s*(?:${forbiddenKeys.join("|")})\\s*:`);
-    let depth = 0;
-    let started = false;
-    for (let j = i; j < Math.min(lines.length, i + 80); j++) {
-      const inner = lines[j];
-      for (const ch of inner) {
-        if (ch === "(" || ch === "{") {
-          depth++;
-          started = true;
-        } else if (ch === ")" || ch === "}") {
-          depth--;
-        }
-      }
-      // The forbidden key is only authored identity at the TOP level of the
-      // call's object literal — exactly depth 2 (the call paren plus the
-      // outer `{`). Deeper occurrences are legitimate nested data.
-      if (depth === 2 && forbiddenKeyRe.test(inner)) {
-        const matchedKey = forbiddenKeys.find((key) => new RegExp(`^\\s*${key}\\s*:`).test(inner));
-        violations.push({
-          rule: 21,
-          file: posix,
-          line: j + 1,
-          message: `authored ${fn}({ ${matchedKey ?? forbiddenKeys[0]}: ... }) — derive the identifier from the file path instead. Adding an authored \`${matchedKey ?? forbiddenKeys[0]}\` creates a redundant source of truth that can drift from the path. Remove the field; the framework derives "${
-            posix
-              .split("/")
-              .pop()
-              ?.replace(/\.[^.]+$/, "") ?? "<filename>"
-          }" automatically.`,
-        });
-        break;
-      }
-      if (started && depth <= 0) break;
-    }
-  }
-}
-
-// ---------- Rule 23: `as unknown as T` double casts ----------
-
-const UNKNOWN_CAST_RE = /\bas\s+unknown\s+as\b/;
-
-/**
- * @param {string} posix
- * @param {string[]} lines
- * @param {{ baseline: Record<string, number>; current: Map<string, number> }} state
- */
-function checkRule23(posix, lines, state) {
-  let count = 0;
-  for (const line of lines) {
-    if (UNKNOWN_CAST_RE.test(line)) count++;
-  }
-  if (count > 0) state.current.set(posix, count);
-}
-
-// ---------- Rule 25: install/reset/clear runtime session in test bodies ----------
-
-const RUNTIME_SESSION_FN_RE =
-  /\b(installBundledCompiledArtifacts|resetBundledCompiledArtifacts|clearProcessDefaultRuntimeSession)\b/;
-
-/**
- * @param {string} posix
- * @param {string[]} lines
- * @param {{ allowlist: Set<string>; new: Map<string, number> }} state
- */
-function checkRule25(posix, lines, state) {
-  let count = 0;
-  for (const line of lines) {
-    if (RUNTIME_SESSION_FN_RE.test(line)) count++;
-  }
-  if (count === 0) return;
-  if (state.allowlist.has(posix)) return;
-  state.new.set(posix, count);
-}
-
-// ---------- Rule 26: `loadContext() as ContextContainer` ----------
-
-const LOAD_CONTEXT_CAST_RE = /loadContext\s*\(\s*\)\s*as\s+ContextContainer\b/;
-
-/**
- * @param {string} posix
- * @param {string[]} lines
- * @param {Violation[]} violations
- */
-function checkRule26(posix, lines, violations) {
-  lines.forEach((line, idx) => {
-    if (LOAD_CONTEXT_CAST_RE.test(line)) {
-      violations.push({
-        rule: 26,
-        file: posix,
-        line: idx + 1,
-        message: `\`loadContext() as ContextContainer\` cast detected. Pass \`ctx: ContextContainer\` as an explicit parameter instead — the cast hides the runtime invariant behind a TypeScript assertion and creates an implicit AsyncLocalStorage dependency.`,
-      });
-    }
-  });
-}
-
-// ---------- Rule 27: hook return shapes have no `state` field ----------
-
-const HOOK_DEFINITIONS_PATH = "packages/eve/src/public/definitions/hook.ts";
-/** Matches a `state:` (or `readonly state:`, `state?:`) struct member declaration. */
-const HOOK_STATE_FIELD_RE = /^\s*(readonly\s+)?state\??\s*:/;
-
-/**
- * @param {string} posix
- * @param {string[]} lines
- * @param {Violation[]} violations
- */
-function checkRule27(posix, lines, violations) {
-  if (posix !== HOOK_DEFINITIONS_PATH) return;
-  lines.forEach((line, idx) => {
-    if (HOOK_STATE_FIELD_RE.test(line)) {
-      violations.push({
-        rule: 27,
-        file: posix,
-        line: idx + 1,
-        message: `\`state:\` field detected on a hook type definition. Hook return shapes must not carry a parallel state-patch channel — durable state goes through \`ctx.eve\`. Remove the \`state\` field; if the hook truly needs to persist something across turns, write it to a context key via \`ctx.eve.set(...)\` instead.`,
-      });
-    }
-  });
-}
-
-// ---------- Rule 28: scaffold layer dependency whitelist ----------
-
-const SCAFFOLD_PREFIX = "packages/eve/src/setup/scaffold/";
-
-// The curated connection and channel catalogs (and any future surface
-// overlays) read canonical identity from `@eve/catalog`, a
-// dependency-free data package shared across the scaffolder and docs. It
-// carries no runtime, compiler, or provider-SDK weight, so the entire scaffold
-// layer may import it. The terminal UI adapters (which carry @clack/core and
-// picocolors) live outside the scaffold, in `packages/eve/src/setup/cli/`.
-const SCAFFOLD_ALLOWED_PACKAGES = new Set(["@eve/catalog"]);
-
-const SCAFFOLD_ALLOWED_INTERNAL_IMPORTS = new Set([]);
-
-// Only match top-of-line `import` statements, not strings nested inside
-// template literals (e.g. the channel templates embed `from "react"` as
-// generated source for the scaffolded project).
-const SCAFFOLD_IMPORT_RE = /^\s*import\b[^"']*\sfrom\s+["']([^"']+)["']/;
-
-/**
- * @param {string} posix
- * @param {string[]} lines
- * @param {Violation[]} violations
- */
-function checkRule28(posix, lines, violations) {
-  if (!posix.startsWith(SCAFFOLD_PREFIX)) return;
-  // Test files never ship in the eve tarball, so the bundle-size rationale
-  // doesn't apply to them. Allow vitest and other test-only dependencies.
-  if (/\.(test|integration\.test|scenario\.test)\.ts$/.test(posix)) return;
-  // Channel templates embed full source files inside backtick literals
-  // (`from "react"`, etc.). Track template literal depth so we ignore
-  // import-like lines that live inside an open backtick block.
-  let insideTemplate = false;
-  for (let idx = 0; idx < lines.length; idx++) {
-    const line = lines[idx];
-    if (!line) continue;
-    if (!insideTemplate) {
-      const match = line.match(SCAFFOLD_IMPORT_RE);
-      if (match) {
-        const spec = match[1];
-        if (
-          spec &&
-          !spec.startsWith("node:") &&
-          !spec.startsWith(".") &&
-          !SCAFFOLD_ALLOWED_PACKAGES.has(spec) &&
-          !SCAFFOLD_ALLOWED_INTERNAL_IMPORTS.has(spec)
-        ) {
-          violations.push({
-            rule: 28,
-            file: posix,
-            line: idx + 1,
-            message: `import from "${spec}" not allowed in the packages/eve/src/setup/scaffold source layer. Scaffold modules allow only node:* builtins, relative files, and @eve/catalog. Keep runtime, compiler, terminal UI, and provider SDK dependencies in their owning package.`,
-          });
-        }
-      }
-    }
-    // Toggle template state on each unescaped backtick on this line.
-    const backticks = (line.match(/(^|[^\\])`/g) ?? []).length;
-    if (backticks % 2 === 1) insideTemplate = !insideTemplate;
-  }
-}
-
-// ---------- Rule 29: changeset package names exist in the workspace ----------
+// ---------- Rule 29: changeset package names and summaries ----------
 
 const CHANGESET_DIR = ".changeset";
 
 /**
+ * @param {Set<string>} workspacePackageNames
  * @returns {Promise<Violation[]>}
  */
-async function checkRule29ChangesetPackageNames() {
-  const workspacePackageNames = await readWorkspacePackageNames();
+async function checkRule29ChangesetPackageNames(workspacePackageNames) {
   const changesetPath = join(REPO_ROOT, CHANGESET_DIR);
   /** @type {Violation[]} */
   const violations = [];
@@ -772,7 +676,7 @@ async function checkRule29ChangesetPackageNames() {
     const relPath = `${CHANGESET_DIR}/${entry.name}`;
     const content = await readFile(join(REPO_ROOT, relPath), "utf8");
 
-    if (!matter.test(content)) {
+    if (!startsWithFrontmatter(content)) {
       violations.push({
         rule: 29,
         file: relPath,
@@ -784,7 +688,7 @@ async function checkRule29ChangesetPackageNames() {
 
     let data;
     try {
-      data = matter(content).data;
+      data = readFrontmatter(content);
     } catch (error) {
       violations.push({
         rule: 29,
@@ -823,6 +727,16 @@ async function checkRule29ChangesetPackageNames() {
         message: `changeset references package "${packageName}", but no workspace package has that name. Use the exact package.json "name" from the target workspace package; for packages/eve that is "eve".`,
       });
     }
+    try {
+      const frontmatter = FRONTMATTER_RE.exec(content);
+      parseSummary(content.slice(frontmatter[0].length), entry.name);
+    } catch (error) {
+      violations.push({
+        rule: 29,
+        file: relPath,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   return violations;
@@ -831,103 +745,26 @@ async function checkRule29ChangesetPackageNames() {
 // ---------- Rule 30: vendored compiled output has no per-package package.json ----------
 
 const VENDOR_COMPILED_DIR = "packages/eve/scripts/vendor-compiled";
-
-// Matches a write/copy whose path argument is a `join(...)` ending in the
-// `package.json` literal — i.e. emitting a package.json into the vendored
-// output. Reads in `findPackageJson` use `readFile`, so keying on
-// `writeFile`/`copyFile` distinguishes a write from a lookup. `[^)]*` keeps
-// the match inside the single `join(...)` argument so an unrelated write
-// (e.g. a stub `.d.ts`) followed later by a `package.json` read literal
-// can't trigger a false positive.
 const COMPILED_PACKAGE_JSON_WRITE_RE =
   /(?:writeFile|copyFile)\s*\(\s*join\([^)]*["']package\.json["']/;
 
-/**
- * Rule 30. Scans the compiled-vendor scripts for any code that writes a
- * `package.json` into a vendored output directory. Such a file shadows eve's
- * `#compiled/*` imports map and silently turns cross-package vendored types
- * into `any` (see the rule 30 note in the header). Scanning the scripts (not
- * the generated artifact) keeps the guard meaningful in the `lint` CI job,
- * which runs before any `build:compiled`.
- *
- * @returns {Promise<Violation[]>}
- */
+/** @returns {Promise<Violation[]>} */
 async function checkRule30VendoredCompiledPackageJson() {
   /** @type {Violation[]} */
   const violations = [];
-  const scriptsRoot = join(REPO_ROOT, VENDOR_COMPILED_DIR);
-
-  for await (const { absPath, relPath } of walkFiles(scriptsRoot)) {
+  const files = await collectFilesUnder(join(REPO_ROOT, VENDOR_COMPILED_DIR));
+  for (const { absPath, posix } of files) {
     if (!absPath.endsWith(".mjs")) continue;
     const content = await readFile(absPath, "utf8");
     if (COMPILED_PACKAGE_JSON_WRITE_RE.test(content)) {
       violations.push({
         rule: 30,
-        file: toPosix(relPath),
+        file: posix,
         message:
           'vendored-compile pipeline writes a package.json into the compiled output. Remove it: a per-package package.json creates a scope that shadows eve\'s `#compiled/*` imports map, so cross-package vendored type references (e.g. @workflow/core -> @workflow/world -> zod) silently resolve to `any` under skipLibCheck. The bundled ESM inherits `"type": "module"` from eve\'s root package.json, so no per-package file is needed.',
       });
     }
   }
-
-  return violations;
-}
-
-// ---------- Rule 31: removed CLI entry points stay removed ----------
-
-const ACTIVE_CLI_REFERENCE_EXTENSIONS = /\.(?:[cm]?[jt]sx?|mdx?|json|ya?ml)$/;
-const ACTIVE_CLI_REFERENCE_ROOTS = [
-  "apps/",
-  "docs/",
-  "e2e/",
-  "packages/eve/src/",
-  "packages/eve/test/",
-];
-const ACTIVE_CLI_REFERENCE_ROOT_FILES = new Set(["AGENTS.md", "CONTRIBUTING.md", "README.md"]);
-const REMOVED_CLI_REFERENCES = [
-  {
-    pattern: /\b(?:npm|pnpm|yarn)\s+create\s+eve(?:@[^\s`"'<>]+)?\b/i,
-    replacement: "`eve init <name>`",
-  },
-  { pattern: /\bcreate-eve\b/i, replacement: "`eve init`" },
-  { pattern: /\beve\s+setup\b/i, replacement: "the dedicated current eve command" },
-];
-
-/**
- * @param {string} posix
- */
-function isActiveCliReferenceFile(posix) {
-  if (!ACTIVE_CLI_REFERENCE_EXTENSIONS.test(posix)) return false;
-  return (
-    ACTIVE_CLI_REFERENCE_ROOT_FILES.has(posix) ||
-    ACTIVE_CLI_REFERENCE_ROOTS.some((prefix) => posix.startsWith(prefix))
-  );
-}
-
-/**
- * @returns {Promise<Violation[]>}
- */
-async function checkRule31RemovedCliReferences() {
-  /** @type {Violation[]} */
-  const violations = [];
-
-  for await (const { absPath, relPath } of walkFiles(REPO_ROOT)) {
-    const posix = toPosix(relPath);
-    if (!isActiveCliReferenceFile(posix)) continue;
-    const lines = (await readFile(absPath, "utf8")).split(/\r?\n/);
-
-    lines.forEach((line, index) => {
-      const removed = REMOVED_CLI_REFERENCES.find(({ pattern }) => pattern.test(line));
-      if (removed === undefined) return;
-      violations.push({
-        rule: 31,
-        file: posix,
-        line: index + 1,
-        message: `references a removed eve CLI entry point. Replace it with ${removed.replacement}. Historical mentions belong only in changelogs or changesets.`,
-      });
-    });
-  }
-
   return violations;
 }
 
@@ -936,9 +773,7 @@ async function checkRule31RemovedCliReferences() {
 const RESEARCH_DIR = "research";
 const RESEARCH_LAST_UPDATED_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-/**
- * @returns {Promise<Violation[]>}
- */
+/** @returns {Promise<Violation[]>} */
 async function checkRule32ResearchFrontmatter() {
   /** @type {Violation[]} */
   const violations = [];
@@ -953,12 +788,11 @@ async function checkRule32ResearchFrontmatter() {
     throw error;
   }
 
-  for await (const { absPath, relPath } of walkFiles(researchRoot)) {
-    const posix = toPosix(relPath);
+  for (const { absPath, posix } of await collectFilesUnder(researchRoot)) {
     if (!posix.endsWith(".md")) continue;
 
     const content = await readFile(absPath, "utf8");
-    if (!matter.test(content)) {
+    if (!startsWithFrontmatter(content)) {
       violations.push({
         rule: 32,
         file: posix,
@@ -970,7 +804,7 @@ async function checkRule32ResearchFrontmatter() {
 
     let data;
     try {
-      data = matter(content).data;
+      data = readFrontmatter(content);
     } catch (error) {
       violations.push({
         rule: 32,
@@ -1013,65 +847,19 @@ async function checkRule32ResearchFrontmatter() {
   return violations;
 }
 
-// ---------- Rule 34: no `phase` imports under GPU/shader boundaries ----------
-
-const PHASE_BOUNDARY_DIRS = [
-  "apps/docs/app/[lang]/(home)/components/eve-logo-shader/render",
-  "apps/docs/app/[lang]/(home)/components/eve-logo-shader/shaders",
-  "apps/docs/scripts/eve-render",
-];
-const PHASE_IMPORT_RE =
-  /(from\s+|import\s+)(?:type\s+)?['"]phase(?:\/[^'"]*)?['"]|require\(\s*['"]phase(?:\/[^'")]*)?['"]\s*\)|import\(\s*['"]phase(?:\/[^'")]*)?['"]\s*\)/;
-
-/**
- * @returns {Promise<Violation[]>}
- */
-async function checkRule34PhaseBoundary() {
-  /** @type {Violation[]} */
-  const violations = [];
-  for (const relDir of PHASE_BOUNDARY_DIRS) {
-    const absDir = join(REPO_ROOT, relDir);
-    let stats;
-    try {
-      stats = await lstat(absDir);
-    } catch (error) {
-      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
-        continue;
-      }
-      throw error;
-    }
-    if (!stats.isDirectory()) continue;
-    for await (const entry of walkFiles(absDir)) {
-      if (!entry.stat.isFile()) continue;
-      const content = await readFile(entry.absPath, "utf8");
-      const match = content.match(PHASE_IMPORT_RE);
-      if (!match) continue;
-      const before = content.slice(0, match.index ?? 0);
-      const line = before.split(/\r?\n/).length;
-      violations.push({
-        rule: 34,
-        file: entry.relPath,
-        line,
-        message:
-          "imports the `phase` package inside the GPU/shader boundary. Phase must stay in the lifecycle/runtime layer — add lifecycle hooks above render/ and keep render/, shaders/, and scripts/eve-render/ free of `phase` imports.",
-      });
-    }
-  }
-  return violations;
-}
-
 // ---------- Rule 38: one owner for the eve package build ----------
 
 const NESTED_EVE_BUILD_RE = /\bpnpm\s+(?:--filter(?:=|\s+)eve|-F\s+eve)\s+(?:run\s+)?build\b/;
 
 /**
+ * @param {string[]} workspacePackageDirs
  * @returns {Promise<Violation[]>}
  */
-async function checkRule38NoNestedEveBuild() {
+async function checkRule38NoNestedEveBuild(workspacePackageDirs) {
   /** @type {Violation[]} */
   const violations = [];
 
-  for (const dir of await readPnpmWorkspacePackageDirs()) {
+  for (const dir of workspacePackageDirs) {
     if (dir === "packages/eve") continue;
     const packageJson = await readJsonIfExists(join(REPO_ROOT, dir, "package.json"));
     for (const [scriptName, command] of Object.entries(packageJson?.scripts ?? {})) {
@@ -1087,82 +875,123 @@ async function checkRule38NoNestedEveBuild() {
   return violations;
 }
 
-/**
- * @returns {Promise<Set<string>>}
- */
-async function readWorkspacePackageNames() {
-  const packageDirs = await readPnpmWorkspacePackageDirs();
-  const packageNames = new Set();
+// ---------- Rule 69: no workspace package resolved from npm in pnpm-lock.yaml ----------
 
-  for (const dir of packageDirs) {
-    const packageJson = await readJsonIfExists(join(REPO_ROOT, dir, "package.json"));
-    if (packageJson?.name) packageNames.add(packageJson.name);
+/**
+ * @param {Set<string>} workspacePackageNames
+ * @returns {Promise<Violation[]>}
+ */
+async function checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames) {
+  const content = await readFile(join(REPO_ROOT, "pnpm-lock.yaml"), "utf8");
+  /** @type {Violation[]} */
+  const violations = [];
+  const lines = content.split(/\r?\n/);
+  let inPackages = false;
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    if (line === "packages:") {
+      inPackages = true;
+      continue;
+    }
+    if (inPackages && line.length > 0 && !line.startsWith(" ")) {
+      inPackages = false;
+      continue;
+    }
+    if (!inPackages || !line.startsWith("  ") || line.startsWith("   ")) continue;
+
+    const rest = line.slice(2);
+    const keyPart = rest.replace(/:\s*(?:\{\})?\s*$/, "");
+    if (keyPart === rest) continue;
+
+    const rawKey = keyPart.replace(/^['"]|['"]$/g, "");
+    const atIdx = rawKey.indexOf("@", 1);
+    if (atIdx <= 0) continue;
+
+    const name = rawKey.slice(0, atIdx);
+    const ref = rawKey.slice(atIdx + 1);
+    if (!workspacePackageNames.has(name) || ref.startsWith("file:")) continue;
+
+    violations.push({
+      rule: 69,
+      file: "pnpm-lock.yaml",
+      line: idx + 1,
+      message: `workspace package "${name}" resolved from npm as "${rawKey}". Third-party peer dependencies that resolve to a published workspace version pass on main but break release PRs when \`pnpm update\` tries to fetch the unpublished next version. Map "${name}" to \`workspace:*\` under \`overrides\` in pnpm-workspace.yaml and regenerate pnpm-lock.yaml.`,
+    });
   }
 
-  return packageNames;
+  return violations;
+}
+
+// ---------- Rule 85: apps/package-artifacts declares all publishable packages ----------
+
+/** @returns {Promise<Violation[]>} */
+async function checkRule85PackageArtifactsDependencies() {
+  const packagesRoot = join(REPO_ROOT, "packages");
+  const entries = await readdir(packagesRoot, { withFileTypes: true });
+  const packageJsons = (
+    await Promise.all(
+      entries
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => readJsonIfExists(join(packagesRoot, entry.name, "package.json"))),
+    )
+  ).filter(Boolean);
+
+  const artifactsManifest = await readJsonIfExists(
+    join(REPO_ROOT, "apps/package-artifacts/package.json"),
+  );
+  const devDependencies = artifactsManifest?.devDependencies ?? {};
+  /** @type {Violation[]} */
+  const violations = [];
+
+  for (const { name } of publishablePackages(packageJsons)) {
+    if (devDependencies[name] === "workspace:*") continue;
+    violations.push({
+      rule: 86,
+      file: "apps/package-artifacts/package.json",
+      message: `missing \`"${name}": "workspace:*"\` in \`devDependencies\`. \`eve-pkg\` uses Vercel affected-project deployments, so every publishable package under \`packages/\` must be declared here or changes to it will skip \`pkg.eve.dev\` builds.`,
+    });
+  }
+
+  return violations;
 }
 
 /**
- * @returns {Promise<string[]>}
+ * @param {string[]} packageDirs
+ * @returns {Promise<Set<string>>}
  */
+async function readWorkspacePackageNames(packageDirs) {
+  const manifests = await Promise.all(
+    packageDirs.map((dir) => readJsonIfExists(join(REPO_ROOT, dir, "package.json"))),
+  );
+  const packageNames = new Set();
+  for (const manifest of manifests) {
+    if (manifest?.name) packageNames.add(manifest.name);
+  }
+  return packageNames;
+}
+
+/** @returns {Promise<string[]>} */
 async function readPnpmWorkspacePackageDirs() {
-  const workspaceYaml = await readFile(join(REPO_ROOT, "pnpm-workspace.yaml"), "utf8");
+  const workspace = /** @type {{ packages?: string[] }} */ (
+    loadYaml(await readFile(join(REPO_ROOT, "pnpm-workspace.yaml"), "utf8"))
+  );
   const includeDirs = new Set();
   const excludeDirs = new Set();
 
-  for (const rawPattern of readPnpmWorkspacePackagePatterns(workspaceYaml)) {
+  for (const rawPattern of workspace?.packages ?? []) {
     const excluded = rawPattern.startsWith("!");
     const pattern = excluded ? rawPattern.slice(1) : rawPattern;
     const dirs = await expandWorkspacePackagePattern(pattern);
-
     if (!excluded && dirs.length === 0) {
       throw new Error(`Workspace package pattern "${rawPattern}" matched no package.json files.`);
     }
-
     const target = excluded ? excludeDirs : includeDirs;
-
     dirs.forEach((dir) => target.add(dir));
   }
 
   excludeDirs.forEach((dir) => includeDirs.delete(dir));
   return [...includeDirs].sort();
-}
-
-/**
- * @param {string} workspaceYaml
- */
-function readPnpmWorkspacePackagePatterns(workspaceYaml) {
-  const patterns = [];
-  let inPackages = false;
-
-  for (const line of workspaceYaml.split(/\r?\n/)) {
-    if (/^\S/.test(line)) {
-      inPackages = /^packages:\s*$/.test(line);
-      continue;
-    }
-
-    if (!inPackages) continue;
-    const match = line.match(/^\s*-\s+(.+?)\s*$/);
-    if (!match) continue;
-
-    patterns.push(stripYamlString(match[1]));
-  }
-
-  return patterns;
-}
-
-/**
- * @param {string} value
- */
-function stripYamlString(value) {
-  const trimmed = value.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
 }
 
 /**
@@ -1199,9 +1028,7 @@ async function readJsonIfExists(path) {
 
 // ---------- Reporting helpers ----------
 
-/**
- * @param {Violation[]} violations
- */
+/** @param {Violation[]} violations */
 function printViolations(violations) {
   for (const v of violations) {
     const where = v.line ? `${v.file}:${v.line}` : v.file;
@@ -1209,11 +1036,228 @@ function printViolations(violations) {
   }
 }
 
+function collectPackageExportTargets(value, out) {
+  if (typeof value === "string") {
+    const distMatch = /^\.\/dist\/src\/(.+)\.(?:d\.ts|js)$/.exec(value);
+    if (distMatch !== null) out.add(`${distMatch[1]}.ts`);
+    const srcMatch = /^\.\/src\/(.+\.ts)$/.exec(value);
+    if (srcMatch !== null) out.add(srcMatch[1]);
+    return;
+  }
+  if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value)) {
+      collectPackageExportTargets(child, out);
+    }
+  }
+}
+
 /**
- * Compares per-file counts against a baseline and returns the offending
- * entries. Files whose count exceeds the baseline (or are absent from it)
- * are reported as additions; baselines never increase.
+ * Rule 93 — Packaging & CI integrity checks.
  *
+ * @param {Set<string>} unexportedPublicAllowlist
+ * @param {string} [repoRoot]
+ * @returns {Promise<Violation[]>}
+ */
+export async function checkRule93PackagingAndCiIntegrity(
+  unexportedPublicAllowlist = new Set(),
+  repoRoot = REPO_ROOT,
+) {
+  /** @type {Violation[]} */
+  const violations = [];
+  const eveDir = join(repoRoot, "packages/eve");
+  const eveSrcDir = join(eveDir, "src");
+  const [pkgRaw, tsconfigRaw, rolldownRaw, bundleAnalysisRaw, ciRaw] = await Promise.all([
+    readFile(join(eveDir, "package.json"), "utf8"),
+    readFile(join(eveDir, "tsconfig.build.json"), "utf8"),
+    readFile(join(eveDir, "scripts/build-rolldown.mjs"), "utf8"),
+    readFile(join(repoRoot, ".github/workflows/bundle-analysis.yml"), "utf8"),
+    readFile(join(repoRoot, ".github/workflows/ci.yml"), "utf8"),
+  ]);
+
+  const pkg = JSON.parse(pkgRaw);
+  /** @type {Set<string>} */
+  const exportedTargets = new Set();
+  collectPackageExportTargets(pkg.exports ?? {}, exportedTargets);
+
+  // Follow direct re-exports from exported entries inside `src/index.ts` and `src/public/**`
+  // so barrel sub-modules re-exported by a public entry count as reachable from `exports`.
+  const reexportRe = /from\s+["'](#public\/[^"']+\.js|\.\/[^"']+\.js)["']/g;
+  const queue = [...exportedTargets].filter(
+    (rel) => rel === "index.ts" || rel.startsWith("public/"),
+  );
+  const visited = new Set(queue);
+  while (queue.length > 0) {
+    const rel = queue.pop();
+    if (rel === undefined) continue;
+    let content;
+    try {
+      content = await readFile(join(eveSrcDir, rel), "utf8");
+    } catch {
+      continue;
+    }
+    for (const match of content.matchAll(reexportRe)) {
+      const spec = match[1];
+      const resolved = spec.startsWith("#")
+        ? spec.slice(1).replace(/\.js$/, ".ts")
+        : toPosix(join(dirname(rel), spec)).replace(/\.js$/, ".ts");
+      exportedTargets.add(resolved);
+      if (!visited.has(resolved) && resolved.startsWith("public/")) {
+        visited.add(resolved);
+        queue.push(resolved);
+      }
+    }
+  }
+
+  for await (const entry of glob("**/*.ts", { cwd: join(eveSrcDir, "public") })) {
+    const posixRel = `public/${toPosix(entry)}`;
+    if (posixRel.endsWith(".test.ts") || posixRel.endsWith(".d.ts")) continue;
+    const repoRel = `packages/eve/src/${posixRel}`;
+    if (!exportedTargets.has(posixRel) && !unexportedPublicAllowlist.has(repoRel)) {
+      violations.push({
+        rule: 93,
+        file: repoRel,
+        message:
+          "public entry file is not referenced by any target in `packages/eve/package.json#exports`. Export it in `package.json#exports`, re-export it from an exported `public/` barrel, or remove the orphan file.",
+      });
+    }
+  }
+
+  const tsconfig = JSON.parse(tsconfigRaw);
+  const excludes = Array.isArray(tsconfig.exclude) ? tsconfig.exclude : [];
+  for (const requiredExclude of ["src/testing/**/*.ts", "src/**/*.fixtures.ts"]) {
+    if (!excludes.includes(requiredExclude)) {
+      violations.push({
+        rule: 93,
+        file: "packages/eve/tsconfig.build.json",
+        message: `missing required build exclude "${requiredExclude}" in packages/eve/tsconfig.build.json.`,
+      });
+    }
+  }
+  if (!/EXCLUDED_DIRECTORIES\s*=\s*new Set\(\[[^\]]*["']testing["']/.test(rolldownRaw)) {
+    violations.push({
+      rule: 93,
+      file: "packages/eve/scripts/build-rolldown.mjs",
+      message: 'must keep "testing" in EXCLUDED_DIRECTORIES so test helpers never ship in dist.',
+    });
+  }
+  if (!rolldownRaw.includes("/\\.fixtures\\.ts$/")) {
+    violations.push({
+      rule: 93,
+      file: "packages/eve/scripts/build-rolldown.mjs",
+      message: "must keep /\\.fixtures\\.ts$/ excluded so fixture files never ship in dist.",
+    });
+  }
+
+  const extEntries =
+    repoRoot === REPO_ROOT
+      ? builtInExtensions
+      : Object.entries(pkg.eve?.builtInExtensions ?? {})
+          .filter(([, { dist }]) => !dist.startsWith("./dist/src/self-modification/"))
+          .map(([subpath, { dist }]) => {
+            const name = subpath.split("/").at(-1);
+            return {
+              name,
+              source: join(repoRoot, "packages", `eve-${name}`, "extension"),
+              target: join(eveDir, dist.replace(/^\.\/dist\//u, "")),
+            };
+          });
+
+  const bundleAnalysisYaml = /** @type {Record<string, any> | null} */ (
+    loadYaml(bundleAnalysisRaw)
+  );
+  const ciYaml = /** @type {Record<string, any> | null} */ (loadYaml(ciRaw));
+  const bundlePathGroups = [
+    ["on.push.paths", bundleAnalysisYaml?.on?.push?.paths],
+    ["on.pull_request.paths", bundleAnalysisYaml?.on?.pull_request?.paths],
+  ];
+  /** @type {{ label: string; key: string; paths: Set<string> }[]} */
+  const ciCompiledCacheSteps = [];
+  for (const [jobName, job] of Object.entries(ciYaml?.jobs ?? {})) {
+    for (const step of job?.steps ?? []) {
+      const uses = typeof step?.uses === "string" ? step.uses : "";
+      const rawPath = typeof step?.with?.path === "string" ? step.with.path : "";
+      if (!uses.startsWith("actions/cache") || !rawPath.includes(".generated/compiled")) continue;
+      const label = `${jobName} / ${step?.name ?? uses}`;
+      const paths = new Set(
+        rawPath
+          .split(/\r?\n/u)
+          .map((line) => line.trim())
+          .filter(Boolean),
+      );
+      ciCompiledCacheSteps.push({
+        label,
+        key: typeof step?.with?.key === "string" ? step.with.key : "",
+        paths,
+      });
+    }
+  }
+  const ciHashCacheSteps = ciCompiledCacheSteps.filter((step) => step.key.includes("hashFiles("));
+
+  if (extEntries.length > 0 && ciCompiledCacheSteps.length === 0) {
+    violations.push({
+      rule: 93,
+      file: ".github/workflows/ci.yml",
+      message: "missing compiled eve assets cache step covering built-in extensions.",
+    });
+  }
+  if (extEntries.length > 0 && ciHashCacheSteps.length === 0) {
+    violations.push({
+      rule: 93,
+      file: ".github/workflows/ci.yml",
+      message: "missing compiled eve assets cache key hashing built-in extension sources.",
+    });
+  }
+
+  for (const ext of extEntries) {
+    const pkgGlob = `packages/eve-${ext.name}/extension/**`;
+    const targetRel = toPosix(relative(repoRoot, ext.target));
+    for (const [groupLabel, paths] of bundlePathGroups) {
+      if (!Array.isArray(paths) || !paths.includes(pkgGlob)) {
+        violations.push({
+          rule: 93,
+          file: ".github/workflows/bundle-analysis.yml",
+          message: `missing built-in extension path "${pkgGlob}" in ${groupLabel} derived from packages/eve/package.json#eve.builtInExtensions.`,
+        });
+      }
+    }
+    for (const step of ciHashCacheSteps) {
+      if (!step.key.includes(pkgGlob)) {
+        violations.push({
+          rule: 93,
+          file: ".github/workflows/ci.yml",
+          message: `cache step "${step.label}" is missing built-in extension hash input "${pkgGlob}" derived from packages/eve/package.json#eve.builtInExtensions.`,
+        });
+      }
+    }
+    for (const step of ciCompiledCacheSteps) {
+      if (!step.paths.has(targetRel)) {
+        violations.push({
+          rule: 93,
+          file: ".github/workflows/ci.yml",
+          message: `cache step "${step.label}" is missing built-in extension cache path "${targetRel}" derived from packages/eve/package.json#eve.builtInExtensions.`,
+        });
+      }
+    }
+  }
+
+  for (const [wfFile, wfContent] of [
+    [".github/workflows/ci.yml", ciRaw],
+    [".github/workflows/bundle-analysis.yml", bundleAnalysisRaw],
+  ]) {
+    if (wfContent.includes("src/extensions/computer-use/extension")) {
+      violations.push({
+        rule: 93,
+        file: wfFile,
+        message:
+          'references nonexistent cache path "src/extensions/computer-use/extension"; computer-use syncs to "packages/eve/src/computer-use/extension".',
+      });
+    }
+  }
+
+  return violations;
+}
+
+/**
  * @param {Map<string, number>} current
  * @param {Record<string, number>} baseline
  */
@@ -1230,38 +1274,61 @@ function diffCounts(current, baseline) {
 // ---------- Entry point ----------
 
 async function main() {
-  const baselineRaw = await readFile(BASELINE_PATH, "utf8");
+  const sourceFileCache = createSourceFileCache();
+  const eveDir = join(REPO_ROOT, "packages/eve");
+  const [inlineFactTypes, baselineRaw, workspacePackageDirs] = await Promise.all([
+    loadInlineFactTypes(),
+    readFile(BASELINE_PATH, "utf8"),
+    readPnpmWorkspacePackageDirs(),
+    syncExtensions(),
+    execFileAsync(process.execPath, [join(eveDir, "scripts/vendor-compiled.mjs")], {
+      cwd: eveDir,
+    }),
+  ]);
   const baseline = JSON.parse(baselineRaw);
 
+  // Run the two isolated `ts.Program` checker passes in parallel worker threads
+  // while the main thread scans the workspace and runs metadata rules.
+  const publicExportsPromise = runGuardWorker("public-exports");
+  const commentsPromise = runGuardWorker("comment-policy");
+
+  /** @type {Violation[]} */
+  const violations = [];
   const state = {
+    violations,
     rule13: { baseline: baseline.rule13_spreadTernaryByFile, current: new Map() },
-    rule15: /** @type {Violation[]} */ ([]),
     rule19: {
       allowlist: new Set(baseline.rule19_asyncLocalStorageAllowlist),
       current: new Set(),
       lines: new Map(),
     },
-    rule21: {
-      allowlist: new Set(baseline.rule21_authoredNameAllowlist ?? []),
-      violations: /** @type {Violation[]} */ ([]),
-    },
+    rule21Allowlist: new Set(baseline.rule21_authoredNameAllowlist ?? []),
     rule23: { baseline: baseline.rule23_unknownCastByFile, current: new Map() },
     rule25: {
       allowlist: new Set(baseline.rule25_installRuntimeArtifactsAllowlist),
       new: new Map(),
     },
-    rule26: /** @type {Violation[]} */ ([]),
-    rule27: /** @type {Violation[]} */ ([]),
-    rule28: /** @type {Violation[]} */ ([]),
-    rule33: /** @type {Violation[]} */ ([]),
-    rule35: /** @type {Violation[]} */ ([]),
-    rule37: /** @type {Violation[]} */ ([]),
+    rule45Allowlist: new Set(baseline.rule45_providedToolPrivateImportAllowlist),
+    rule51: { current: /** @type {Map<string, number>} */ (new Map()), violations },
+    rule59Allowlist: new Set(baseline.rule59_nitroVirtualIdAllowlist),
+    rule66: {
+      baseline: baseline.rule66_workflowStepImportsByFile ?? {},
+      current: /** @type {Map<string, number>} */ (new Map()),
+    },
+    rule90: {
+      internalBaseline: baseline.rule90_internalInboundByDomain ?? {},
+      internalInboundByDomain: /** @type {Map<string, number>} */ (new Map()),
+      tuiBaseline: baseline.rule90_tuiOutboundByFile ?? {},
+      tuiOutboundByFile: /** @type {Map<string, number>} */ (new Map()),
+    },
+    rule94: {
+      baseline: baseline.rule94_ambientContextByFile ?? {},
+      ambientContextByFile: /** @type {Map<string, number>} */ (new Map()),
+    },
     symlinks: /** @type {string[]} */ ([]),
   };
 
-  await scanRepo(state);
-
-  const violations = /** @type {Violation[]} */ ([]);
+  await scanRepo(state, sourceFileCache, inlineFactTypes);
 
   // Rule 9
   for (const file of state.symlinks) {
@@ -1281,23 +1348,16 @@ async function main() {
     });
   }
 
-  // Rule 15
-  violations.push(...state.rule15);
-
   // Rule 19
   for (const file of state.rule19.current) {
     if (state.rule19.allowlist.has(file)) continue;
-    const line = state.rule19.lines.get(file);
     violations.push({
       rule: 19,
       file,
-      line,
+      line: state.rule19.lines.get(file),
       message: `\`new AsyncLocalStorage()\` outside the allowlist. All ambient runtime state must flow through the unified EveContext (one AsyncLocalStorage). If you genuinely need a new ALS, justify it in code review and add this file to scripts/guard-invariants-baseline.json under "rule19_asyncLocalStorageAllowlist".`,
     });
   }
-
-  // Rule 21
-  violations.push(...state.rule21.violations);
 
   // Rule 23
   for (const { file, was, now } of diffCounts(state.rule23.current, state.rule23.baseline)) {
@@ -1317,49 +1377,105 @@ async function main() {
     });
   }
 
-  // Rule 26
-  violations.push(...state.rule26);
-
-  // Rule 27
-  violations.push(...state.rule27);
-
-  // Rule 28
-  violations.push(...state.rule28);
-
-  // Rule 29
-  violations.push(...(await checkRule29ChangesetPackageNames()));
-
-  // Rule 30
-  violations.push(...(await checkRule30VendoredCompiledPackageJson()));
-
-  // Rule 31
-  violations.push(...(await checkRule31RemovedCliReferences()));
-
-  // Rule 32
-  violations.push(...(await checkRule32ResearchFrontmatter()));
-
-  // Rule 33
-  violations.push(...state.rule33);
-
-  // Rule 34
-  violations.push(...(await checkRule34PhaseBoundary()));
-
-  // Rule 35
-  violations.push(...state.rule35);
-
-  // Rule 36
-  for (const issue of await checkExtensionCapabilityContracts()) {
-    violations.push({ rule: 36, ...issue });
+  // Rule 51 baseline ratchet
+  const rule51Baseline = baseline.rule51_factBuildersByFile ?? {};
+  for (const file of new Set([...state.rule51.current.keys(), ...Object.keys(rule51Baseline)])) {
+    const now = state.rule51.current.get(file) ?? 0;
+    const was = rule51Baseline[file] ?? 0;
+    if (now === was) continue;
+    violations.push({
+      rule: 51,
+      file,
+      message:
+        now > was
+          ? `builds session facts in ${now} place${now === 1 ? "" : "s"} (baseline: ${was}). Only the kernel (\`harness/session-machine/\`, \`harness/hitl/\`) builds facts: return them from a transition and commit what it returns. A relay payload uses \`relayEvent\`.`
+          : `builds session facts in ${now} place${now === 1 ? "" : "s"}, fewer than its baseline (${was}). Lower \`rule51_factBuildersByFile\` in scripts/guard-invariants-baseline.json.`,
+    });
   }
 
-  // Rule 37
-  violations.push(...state.rule37);
+  // Rule 66 step-body baseline ratchet
+  for (const { file, was, now } of diffCounts(state.rule66.current, state.rule66.baseline)) {
+    violations.push({
+      rule: 66,
+      file,
+      message: `has ${now} \`#hosts/workflow/*\` import${now === 1 ? "" : "s"} in a host-neutral/local file (baseline: ${was}). Route Workflow access through host ports rather than adding new \`#hosts/workflow/*\` imports.`,
+    });
+  }
 
-  // Rule 38
-  violations.push(...(await checkRule38NoNestedEveBuild()));
+  // Rule 90 shrink-only ratchets (#internal/* inbound by domain & cli/dev/tui outbound)
+  for (const { file, was, now } of diffCounts(
+    state.rule90.internalInboundByDomain,
+    state.rule90.internalBaseline,
+  )) {
+    violations.push({
+      rule: 90,
+      file,
+      message: `domain has ${now} production file${now === 1 ? "" : "s"} importing \`#internal/*\` (baseline: ${was}). Avoid adding new dependencies on \`packages/eve/src/internal/\`; move shared contracts to their owning domain.`,
+    });
+  }
+  for (const { file, was, now } of diffCounts(
+    state.rule90.tuiOutboundByFile,
+    state.rule90.tuiBaseline,
+  )) {
+    violations.push({
+      rule: 90,
+      file,
+      message: `TUI module has ${now} \`#setup/flows/*\` / \`#internal/*\` import${now === 1 ? "" : "s"} (baseline: ${was}). Keep \`cli/dev/tui/\` isolated behind CLI/controller seams.`,
+    });
+  }
 
-  // Rule 40
-  violations.push(...(await checkRule40WireContracts()));
+  // Rule 94 shrink-only ratchet (ambient ALS context reads/scopes)
+  for (const { file, was, now } of diffCounts(
+    state.rule94.ambientContextByFile,
+    state.rule94.baseline,
+  )) {
+    violations.push({
+      rule: 94,
+      file,
+      message: `has ${now} ambient ALS context call${now === 1 ? "" : "s"} (\`loadContext\`, \`contextStorage.getStore\`, \`withContextScopeValue\`, \`contextScopeValue\`) (baseline: ${was}). Thread an explicit \`ctx\` / \`ContextReader\` parameter instead.`,
+    });
+  }
+
+  const workspacePackageNames = await readWorkspacePackageNames(workspacePackageDirs);
+  const [
+    rule29,
+    rule30,
+    rule32,
+    rule38,
+    rule65,
+    rule69,
+    rule85,
+    rule93,
+    publicExportIssues,
+    commentIssues,
+  ] = await Promise.all([
+    checkRule29ChangesetPackageNames(workspacePackageNames),
+    checkRule30VendoredCompiledPackageJson(),
+    checkRule32ResearchFrontmatter(),
+    checkRule38NoNestedEveBuild(workspacePackageDirs),
+    checkRule65(sourceFileCache),
+    checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames),
+    checkRule85PackageArtifactsDependencies(),
+    checkRule93PackagingAndCiIntegrity(new Set(baseline.rule93_unexportedPublicFiles ?? [])),
+    publicExportsPromise,
+    commentsPromise,
+  ]);
+
+  violations.push(
+    ...rule29,
+    ...rule30,
+    ...rule32,
+    ...rule38,
+    ...rule65,
+    ...rule69,
+    ...rule85,
+    ...rule93,
+    ...commentIssues,
+  );
+
+  for (const issue of publicExportIssues) {
+    violations.push({ rule: 55, ...issue });
+  }
 
   if (violations.length === 0) {
     process.stdout.write("[eve:guard:invariants] ok — all mechanical lints passed.\n");
@@ -1376,4 +1492,16 @@ async function main() {
   process.exit(1);
 }
 
-await main();
+function isDirectMainEntry() {
+  if (process.argv[1] === undefined) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  try {
+    return realpathSync(resolve(process.argv[1])) === realpathSync(selfPath);
+  } catch {
+    return resolve(process.argv[1]) === selfPath;
+  }
+}
+
+if (isDirectMainEntry()) {
+  await main();
+}

@@ -5,10 +5,13 @@
     "types": ["node"]
   },
   "include": [
+    "channel/web/agent/channels/eve.ts",
     "channels/**/*.ts",
+    "schedules/**/*.ts",
     "connections/**/*.ts",
     "extensions/**/*.ts",
-    "instrumentation/**/*.ts"
+    "instrumentation/**/*.ts",
+    "memory/**/*.ts"
   ],
   "exclude": ["node_modules"]
 }

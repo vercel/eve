@@ -2,11 +2,15 @@
 
 import { spawn } from "node:child_process";
 import { access, readdir, realpath, stat } from "node:fs/promises";
-import { createRequire } from "node:module";
+import * as nodeModule from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const require = createRequire(import.meta.url);
+if (nodeModule.enableCompileCache?.() !== undefined) {
+  setTimeout(() => nodeModule.flushCompileCache?.(), 1000).unref();
+}
+
+const require = nodeModule.createRequire(import.meta.url);
 const packageJson = require("../package.json");
 const packageNodeEngine = packageJson.engines?.node;
 const bootstrapPackageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -102,6 +106,7 @@ async function canBuildWorkspaceCli({ exists, packageRoot, postBuildScriptPaths 
       packageRoot,
     }),
     resolve(packageRoot, "src"),
+    vendorCompiledScriptPath({ packageRoot }),
     ...postBuildScriptPaths,
   ]) {
     if (!(await exists(requiredPath))) {
@@ -179,11 +184,21 @@ async function assertSupportedNodeVersion(
   requiredRange = packageNodeEngine,
   options = createBootstrapOptions(),
   dependencies = {},
+  bunVersion = process.versions.bun,
 ) {
   const semver = await loadVendoredSemver(options, dependencies);
 
   if (semver.validRange(requiredRange) === null) {
     throw new Error(`eve declares an invalid Node.js engine range: "${requiredRange}".`);
+  }
+  if (bunVersion !== undefined) {
+    throw new Error(
+      [
+        `eve requires Node.js ${requiredRange}.`,
+        `You are running Bun ${bunVersion}.`,
+        "Run the app without `--bun`, or make sure `node` on PATH is Node.js.",
+      ].join(" "),
+    );
   }
   if (semver.satisfies(version, requiredRange)) {
     return;
@@ -203,10 +218,6 @@ function resolveTscCliPath({ tscCliPath }) {
     return tscCliPath;
   }
 
-  // The `typescript` package only exports `./package.json` in its `exports`
-  // map, so `require.resolve("typescript/bin/tsc")`
-  // fails with ERR_PACKAGE_PATH_NOT_EXPORTED. Resolve the package.json
-  // (which is exported) and join to the binary path manually.
   const packageJsonPath = require.resolve("typescript/package.json");
   return resolve(dirname(packageJsonPath), "bin", "tsc");
 }
@@ -235,9 +246,6 @@ async function runCommand(command, args, options) {
   });
 }
 
-/**
- * Ensures the compiled CLI entrypoint exists before the workspace bin is executed.
- */
 export async function ensureBuiltCli(overrides = {}, dependencies = {}) {
   const options = createBootstrapOptions(overrides);
   const exists = dependencies.exists ?? fileExists;
@@ -274,6 +282,9 @@ export async function ensureBuiltCli(overrides = {}, dependencies = {}) {
     );
   }
 
+  await executeCommand(process.execPath, [vendorCompiledScriptPath(options)], {
+    cwd: options.packageRoot,
+  });
   await executeCommand(
     process.execPath,
     [resolveTscCliPath({ tscCliPath: options.tscCliPath }), "-p", "tsconfig.json"],
@@ -294,9 +305,6 @@ export async function ensureBuiltCli(overrides = {}, dependencies = {}) {
   throw new Error(`Building eve did not produce ${options.cliEntrypointPath}.`);
 }
 
-/**
- * Runs the compiled eve CLI, building the workspace package on demand when needed.
- */
 export async function runEveCli(argv = process.argv.slice(2), overrides = {}, dependencies = {}) {
   const options = createBootstrapOptions(overrides);
   await assertSupportedNodeVersion(
@@ -304,17 +312,47 @@ export async function runEveCli(argv = process.argv.slice(2), overrides = {}, de
     dependencies.nodeEngineRequirement,
     options,
     dependencies,
+    dependencies.bunVersion,
   );
 
   const cliEntrypointPath = await ensureBuiltCli(options, dependencies);
   const importModule = dependencies.importModule ?? ((specifier) => import(specifier));
-  const cliModule = await importModule(pathToFileURL(cliEntrypointPath).href);
+  const packageImportsHookPath = resolve(
+    dirname(cliEntrypointPath),
+    "..",
+    "internal",
+    "package-imports-hook.js",
+  );
+  if (await (dependencies.exists ?? fileExists)(packageImportsHookPath)) {
+    await importModule(pathToFileURL(packageImportsHookPath).href);
+  }
+  const isDevFastPath =
+    overrides.cliEntrypointPath === undefined &&
+    argv[0] === "dev" &&
+    !argv.includes("--help") &&
+    !argv.includes("-h");
+  const devEntryPath = isDevFastPath
+    ? resolve(dirname(cliEntrypointPath), "dev-entry.js")
+    : undefined;
+  const targetEntryPath =
+    devEntryPath !== undefined && (await (dependencies.exists ?? fileExists)(devEntryPath))
+      ? devEntryPath
+      : cliEntrypointPath;
+  const cliModule = await importModule(pathToFileURL(targetEntryPath).href);
 
   if (typeof cliModule.runCli !== "function") {
-    throw new Error(`The eve CLI module at ${cliEntrypointPath} does not export runCli().`);
+    throw new Error(`The eve CLI module at ${targetEntryPath} does not export runCli().`);
   }
 
   await cliModule.runCli(argv);
+}
+
+async function flushWritable(stream) {
+  if (stream.destroyed || stream.writableEnded) {
+    return;
+  }
+
+  await new Promise((resolveFlush) => stream.write("", () => resolveFlush()));
 }
 
 async function isDirectExecution() {
@@ -340,9 +378,6 @@ if (await isDirectExecution()) {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(message);
-    // Walk the `cause` chain so wrapped errors (sandbox prewarm wraps the
-    // underlying Vercel SDK failure with remediation hints, etc.) still
-    // surface the original SDK message a user can search for.
     let cause = error instanceof Error ? error.cause : undefined;
     while (cause instanceof Error) {
       console.error(`  Caused by: ${cause.message}`);
@@ -350,10 +385,7 @@ if (await isDirectExecution()) {
     }
     process.exitCode = 1;
   } finally {
-    // The CLI bootstraps build/dev toolchains that can leave native service
-    // handles alive after the command has completed. Once the top-level
-    // command resolves, terminate the bin process explicitly so commands like
-    // `eve dev` + `/exit` do not hang on leaked implementation details.
+    await Promise.all([flushWritable(process.stdout), flushWritable(process.stderr)]);
     process.exit(process.exitCode ?? 0);
   }
 }

@@ -1,27 +1,21 @@
-import {
-  headlessAsker,
-  InteractionRequired,
-  interactiveAsker,
-  InvalidAnswerError,
-  withAnswers,
-  withPolicy,
-} from "#setup/ask.js";
+import { headlessAsker, interactiveAsker, withAnswers, withPolicy } from "#setup/ask.js";
+import { WEB_CHAT_TEAM_REQUIREMENT } from "#setup/integrations/web/auth-options.js";
 import { ensureVercelProject } from "#setup/flows/ensure-vercel-project.js";
+import { resolveEveProjectContext } from "#internal/project-context.js";
 import { createHeadlessPrompter } from "#setup/headless.js";
-import { SetupPrerequisiteRequired } from "#setup/integrations/shared/prerequisite.js";
 import { createPrompter, type Prompter } from "#setup/prompter.js";
 import { createRegistrySetupClient, type SetupProcess } from "#setup/registry-setup-client.js";
 import {
   runIntegrationSetup,
   type IntegrationSetupRunnerDeps,
 } from "#setup/integrations/runner.js";
-import { setupQuestionToWire } from "#setup/setup-question-wire.js";
 
 import type { RegistryCommandLogger } from "./registry.js";
-import { serializeHeadlessSetupEvent } from "./setup-headless.js";
+import { serializeHeadlessSetupEvent, setupFailureEvent } from "./setup-headless.js";
 
 export interface IntegrationSetupOptions {
   yes?: boolean;
+  force?: boolean;
   nonInteractive?: boolean;
   answers?: Record<string, unknown>;
   signal?: AbortSignal;
@@ -35,7 +29,6 @@ export interface IntegrationSetupDependencies {
 
 const defaultIntegrationSetupDependencies: IntegrationSetupDependencies = {};
 
-/** Runs built-in integration setup after its registry payload is installed. */
 export async function runIntegrationSetupCommand(
   logger: RegistryCommandLogger,
   appRoot: string,
@@ -49,6 +42,7 @@ export async function runIntegrationSetupCommand(
   });
   try {
     const nonInteractive = options.nonInteractive === true;
+    const projectRoot = (await resolveEveProjectContext(appRoot)).environmentRoot;
     const prompter =
       client?.prompter ??
       dependencies.createPrompter?.() ??
@@ -60,13 +54,16 @@ export async function runIntegrationSetupCommand(
       kind,
       {
         appRoot,
+        projectRoot,
         prompter,
         asker,
+        force: options.force,
         resolveVercelProject: nonInteractive
           ? undefined
           : () =>
               ensureVercelProject({
-                appRoot,
+                appRoot: projectRoot,
+                teamRequirement: kind === "web" ? WEB_CHAT_TEAM_REQUIREMENT : undefined,
                 prompter,
                 signal: client?.signal ?? options.signal,
               }),
@@ -114,40 +111,17 @@ export async function runIntegrationSetupCommand(
   } catch (error) {
     client?.fail(error);
     if (client !== undefined) return;
-    if (options.nonInteractive && error instanceof InteractionRequired) {
-      logger.error(
-        serializeHeadlessSetupEvent({
-          version: 1,
-          type: "blocked",
-          status: "input_required",
-          question: setupQuestionToWire(error.question),
-        }),
-      );
-      process.exitCode = 2;
-    } else if (options.nonInteractive && error instanceof InvalidAnswerError) {
-      logger.error(
-        serializeHeadlessSetupEvent({
-          version: 1,
-          type: "blocked",
-          status: "input_required",
-          question: setupQuestionToWire(error.question),
-          issue: { code: "invalid_answer", message: error.message },
-        }),
-      );
-      process.exitCode = 2;
-    } else if (options.nonInteractive && error instanceof SetupPrerequisiteRequired) {
-      logger.error(
-        serializeHeadlessSetupEvent({
-          version: 1,
-          type: "blocked",
-          status: "prerequisite_required",
-          prerequisite: error.prerequisite,
-        }),
-      );
-      process.exitCode = 2;
-    } else {
-      logger.error(error instanceof Error ? error.message : String(error));
-      process.exitCode = 1;
+    if (options.nonInteractive) {
+      const failure = setupFailureEvent(error, {
+        kind: "integration",
+        item: kind,
+        command: `eve integration setup ${kind}`,
+      });
+      logger.error(serializeHeadlessSetupEvent(failure.event));
+      process.exitCode = failure.exitCode;
+      return;
     }
+    logger.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
   }
 }

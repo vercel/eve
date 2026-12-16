@@ -1,0 +1,6 @@
+FROM node:22-alpine
+COPY gateway/server.mjs gateway/mcp.mjs /gateway/
+COPY certs/gateway.pem certs/gateway-key.pem /gateway/
+ENV TLS_CERT=/gateway/gateway.pem TLS_KEY=/gateway/gateway-key.pem REQUEST_LOG=/logs/requests.jsonl
+RUN mkdir -p /logs
+CMD ["node", "/gateway/server.mjs"]

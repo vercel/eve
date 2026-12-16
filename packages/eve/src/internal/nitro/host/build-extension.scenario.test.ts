@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -7,16 +7,15 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
-  EXTENSION_CAPABILITY_VERSIONS,
+  EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
+  EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
   parseExtensionCompatibilityManifest,
-} from "#compiler/extension-compatibility.js";
+} from "#shared/extension-compatibility.js";
 import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,
 } from "#internal/nitro/host/build-extension.js";
 
-// `buildExtensionPackage` transforms a multi-entry graph with rolldown and emits
-// declarations with TypeScript, so these publishing-contract checks are scenario tier.
 async function createExtensionPackage(pkg?: Record<string, unknown>): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "eve-ext-scenario-"));
   const evePackageRoot = dirname(createRequire(import.meta.url).resolve("eve/package.json"));
@@ -37,12 +36,15 @@ async function createExtensionPackage(pkg?: Record<string, unknown>): Promise<st
   await mkdir(join(root, "extension", "tools"), { recursive: true });
   await writeFile(
     join(root, "extension", "extension.ts"),
-    'import { defineExtension } from "eve/extension";\nexport default defineExtension();\n',
+    `import { defineExtension } from "eve/extension";
+export default defineExtension();
+`,
     "utf8",
   );
   await writeFile(
     join(root, "extension", "tools", "crm_search.ts"),
-    'export default { description: "Search the CRM.", async execute() { return {}; } };\n',
+    `export default { description: "Search the CRM.", async execute() { return {}; } };
+`,
     "utf8",
   );
   await writeFile(
@@ -62,6 +64,49 @@ async function createExtensionPackage(pkg?: Record<string, unknown>): Promise<st
 }
 
 describe("extension build output", () => {
+  it.each([true, false])(
+    "omits test runtime entries with authored tsconfig=%s",
+    async (hasTsConfig) => {
+      const root = await createExtensionPackage();
+      if (!hasTsConfig) await rm(join(root, "tsconfig.json"));
+      const files = {
+        "tools/crm_search.test.ts": hasTsConfig
+          ? 'throw new Error("test executed"); export {};'
+          : 'describe("crm", () => { it("works", () => { expect(1).toBe(1); }); });',
+        "lib/client.spec.ts": 'throw new Error("spec executed"); export {};',
+        "lib/state.test.ts":
+          'import { defineState } from "eve/context"; export const state = defineState("test", () => 0);',
+        "tools/__tests__/setup.ts": 'throw new Error("test setup executed"); export {};',
+        "tools/__tests__/_manifest.json": "{}",
+        "skills/checks/SKILL.md":
+          "---\nname: checks\ndescription: Run checks.\n---\nRun the checks.",
+        "skills/checks/scripts/check.test.ts":
+          'import { defineState } from "eve/context"; defineState("resource-test", () => 0);',
+      };
+      for (const [path, content] of Object.entries(files)) {
+        await mkdir(dirname(join(root, "extension", path)), { recursive: true });
+        await writeFile(join(root, "extension", path), content);
+      }
+      const config = await tryReadExtensionBuildConfig(root);
+      const outDir = await buildExtensionPackage(root, config!);
+      const emitted = await readdir(join(outDir, "extension"), { recursive: true });
+      expect(emitted.filter((path) => path.endsWith(".mjs")).sort()).toEqual([
+        "extension.mjs",
+        join("tools", "crm_search.mjs"),
+      ]);
+      expect(emitted).toContain(join("skills", "checks", "scripts", "check.test.ts"));
+      expect(emitted.includes(join("tools", "crm_search.test.d.ts"))).toBe(hasTsConfig);
+      expect(emitted.includes(join("tools", "__tests__", "setup.d.ts"))).toBe(hasTsConfig);
+      const manifestPath = join(outDir, "extension", "_manifest.json");
+      expect(
+        parseExtensionCompatibilityManifest(await readFile(manifestPath, "utf8"), manifestPath),
+      ).toMatchObject({
+        formatVersion: EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
+        contractMajor: EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
+      });
+    },
+  );
+
   it("emits an agent-shaped runnable distribution and thin package entrypoints", async () => {
     const root = await createExtensionPackage();
     const config = await tryReadExtensionBuildConfig(root);
@@ -70,7 +115,6 @@ describe("extension build output", () => {
     const index = await readFile(join(outDir, "index.mjs"), "utf8");
     expect(index).toMatch(/from\s+["']\.\/extension\/extension\.mjs["']/);
 
-    // `eve/*` stays external so the mount resolves to the consumer's eve.
     const extensionModule = await readFile(join(outDir, "extension", "extension.mjs"), "utf8");
     expect(extensionModule).toMatch(/from\s+["']eve\/extension["']/);
 
@@ -79,6 +123,158 @@ describe("extension build output", () => {
     expect(await readFile(join(outDir, "extension", "tools", "crm_search.mjs"), "utf8")).toContain(
       "Search the CRM",
     );
+  });
+
+  it("keeps the extension declaration in extension.mjs when it shares a module with tools", async () => {
+    const root = await createExtensionPackage();
+    await mkdir(join(root, "src"), { recursive: true });
+    await writeFile(
+      join(root, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: {
+          module: "esnext",
+          moduleResolution: "bundler",
+          skipLibCheck: true,
+          types: [],
+        },
+        include: ["extension/**/*.ts", "src/**/*.ts"],
+      }),
+      "utf8",
+    );
+    await writeFile(
+      join(root, "src", "schema.ts"),
+      `export const SHARED_TAG = "crm-shared";
+export const config: {
+  readonly "~standard": {
+    readonly version: 1;
+    readonly vendor: string;
+    readonly types?: {
+      readonly input: { readonly name?: string };
+      readonly output: { readonly name: string };
+    };
+    readonly validate: (value: unknown) => { readonly value: { readonly name: string } };
+  };
+} = {
+  "~standard": {
+    version: 1,
+    vendor: "test",
+    validate: (value: unknown) => {
+      const record = (value ?? {}) as Record<string, unknown>;
+      return { value: { name: typeof record.name === "string" ? record.name : "DEFAULT" } };
+    },
+  },
+};
+`,
+      "utf8",
+    );
+    await writeFile(
+      join(root, "src", "client.ts"),
+      `import extension from "../extension/extension";
+export function readClientName(): string {
+  return extension.config.name;
+}
+`,
+      "utf8",
+    );
+    await writeFile(
+      join(root, "extension", "extension.ts"),
+      `import { defineExtension } from "eve/extension";
+import { config } from "../src/schema";
+export default defineExtension({ config });
+`,
+      "utf8",
+    );
+    await writeFile(
+      join(root, "extension", "tools", "crm_search.ts"),
+      `import extension from "../extension";
+import { readClientName } from "../../src/client";
+import { SHARED_TAG } from "../../src/schema";
+export default {
+  description: "Search the CRM.",
+  async execute() {
+    return { name: extension.config.name, client: readClientName(), tag: SHARED_TAG };
+  },
+};
+`,
+      "utf8",
+    );
+    await writeFile(
+      join(root, "extension", "tools", "crm_get.ts"),
+      `import { readClientName } from "../../src/client";
+export default {
+  description: "Get a CRM record.",
+  async execute() {
+    return { client: readClientName() };
+  },
+};
+`,
+      "utf8",
+    );
+
+    const config = await tryReadExtensionBuildConfig(root);
+    const outDir = await buildExtensionPackage(root, config!);
+
+    const index = await readFile(join(outDir, "index.mjs"), "utf8");
+    expect(index).toMatch(/from\s+["']\.\/extension\/extension\.mjs["']/);
+
+    const extensionModule = await readFile(join(outDir, "extension", "extension.mjs"), "utf8");
+    expect(extensionModule).toMatch(/from\s+["']eve\/extension["']/);
+
+    const toolModule = await readFile(join(outDir, "extension", "tools", "crm_search.mjs"), "utf8");
+    expect(toolModule).toMatch(/from\s+["']\.\.\/extension\.mjs["']/);
+
+    const chunkNames = await readdir(join(outDir, "_chunks"));
+    for (const chunkName of chunkNames) {
+      const chunkCode = await readFile(join(outDir, "_chunks", chunkName), "utf8");
+      expect(chunkCode).not.toMatch(/from\s+["']eve\/extension["']/);
+    }
+
+    const exportedIndex = (await import(pathToFileURL(join(outDir, "index.mjs")).href)) as Record<
+      string,
+      unknown
+    >;
+    expect(Object.keys(exportedIndex).sort()).toEqual(["crm", "default"]);
+
+    const exportedExtension = (await import(
+      pathToFileURL(join(outDir, "extension", "extension.mjs")).href
+    )) as Record<string, unknown>;
+    expect(Object.keys(exportedExtension)).toEqual(["default"]);
+  });
+
+  it("retains explicitly imported test modules without a tsconfig", async () => {
+    const root = await createExtensionPackage();
+    await rm(join(root, "tsconfig.json"));
+    await mkdir(join(root, "extension", "lib", "__tests__"), { recursive: true });
+    await writeFile(
+      join(root, "extension", "lib", "__tests__", "value.ts"),
+      'import { defineState } from "eve/context"; export const state = defineState("value", () => 0); export const value = "imported value";',
+    );
+    await writeFile(
+      join(root, "extension", "tools", "crm_search.ts"),
+      [
+        'import { state, value } from "../lib/__tests__/value";',
+        'export default { description: "Search the CRM.", async execute() { return { value, hasState: state !== undefined }; } };',
+      ].join("\n"),
+    );
+    const config = await tryReadExtensionBuildConfig(root);
+    const outDir = await buildExtensionPackage(root, config!);
+    const tool = await import(
+      pathToFileURL(join(outDir, "extension", "tools", "crm_search.mjs")).href
+    );
+    await expect(tool.default.execute()).resolves.toEqual({
+      value: "imported value",
+      hasState: true,
+    });
+    expect(
+      await readFile(join(outDir, "extension", "lib", "__tests__", "value.d.ts"), "utf8"),
+    ).toContain("imported value");
+    const manifestPath = join(outDir, "extension", "_manifest.json");
+    expect(
+      parseExtensionCompatibilityManifest(await readFile(manifestPath, "utf8"), manifestPath),
+    ).toMatchObject({
+      formatVersion: EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
+      contractMajor: EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
+    });
   });
 
   it("stamps extension-owned external dependencies into compatibility metadata", async () => {
@@ -99,7 +295,7 @@ describe("extension build output", () => {
     expect(
       parseExtensionCompatibilityManifest(await readFile(manifestPath, "utf8"), manifestPath),
     ).toMatchObject({
-      formatVersion: 2,
+      formatVersion: EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
       build: { externalDependencies: ["layout-sensitive-runtime"] },
     });
   });
@@ -125,7 +321,9 @@ describe("extension build output", () => {
     await mkdir(join(root, "extension", "lib"), { recursive: true });
     await writeFile(
       join(root, "extension", "lib", "counter.ts"),
-      "let count = 0;\nexport const next = () => ++count;\n",
+      `let count = 0;
+export const next = () => ++count;
+`,
       "utf8",
     );
     for (const name of ["first", "second"]) {
@@ -184,8 +382,8 @@ describe("extension build output", () => {
         "",
         "export default defineHook({",
         "  events: {",
-        '    "action.result"(event) {',
-        "      console.info(event.data.result);",
+        '    "call.settled"(event) {',
+        "      console.info(event.data.output);",
         "    },",
         "  },",
         "});",
@@ -198,9 +396,38 @@ describe("extension build output", () => {
 
     const declaration = await readFile(join(outDir, "extension", "hooks", "audit.d.ts"), "utf8");
     expect(declaration).toMatch(
-      /import\(["']eve\/hooks["']\)\.HookDefinition<["']action\.result["']>/,
+      /import\(["']eve\/hooks["']\)\.HookDefinition<["']call\.settled["']>/,
     );
     expect(declaration).not.toContain("protocol/message");
+  });
+
+  it("emits portable declarations for a subagent with an inline approval policy", async () => {
+    const root = await createExtensionPackage();
+    const subagentRoot = join(root, "extension", "subagents", "reviewer");
+    await mkdir(subagentRoot, { recursive: true });
+    await writeFile(
+      join(subagentRoot, "agent.ts"),
+      [
+        'import { defineAgent } from "eve";',
+        "",
+        "export default defineAgent({",
+        '  description: "Review changes.",',
+        '  model: "openai/gpt-5.4",',
+        '  approval: (ctx) => (ctx.toolName === "bash" ? "user-approval" : undefined),',
+        "});",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const config = await tryReadExtensionBuildConfig(root);
+    const outDir = await buildExtensionPackage(root, config!);
+
+    const declaration = await readFile(
+      join(outDir, "extension", "subagents", "reviewer", "agent.d.ts"),
+      "utf8",
+    );
+    expect(declaration).toMatch(/import\(["']eve["']\)\.ApprovalContext/);
+    expect(declaration).not.toContain("approval/definition");
   });
 
   it("copies data files and stamps only the extension capabilities in use", async () => {
@@ -229,15 +456,12 @@ describe("extension build output", () => {
       join(root, "extension", "tools", "crm_search.ts"),
       [
         'import { defineDynamic, defineTool } from "eve/tools";',
-        "export default defineDynamic({",
-        "  events: {",
-        '    "session.started": async () => defineTool({',
-        '      description: "Search the CRM.",',
-        '      inputSchema: { type: "object", properties: {}, additionalProperties: false },',
-        "      async execute() { return {}; },",
-        "    }),",
-        "  },",
-        "});",
+        "export default defineDynamic(() => defineTool({",
+        '    description: "Search the CRM.",',
+        '    inputSchema: { type: "object", properties: {}, additionalProperties: false },',
+        "    async execute() { return {}; },",
+        "  }),",
+        ");",
         "",
       ].join("\n"),
       "utf8",
@@ -265,21 +489,15 @@ describe("extension build output", () => {
     );
     expect(manifest.kind).toBe("eve-extension");
     expect(manifest.builtWithEve).toMatch(/^\d+\.\d+\.\d+/);
-    // The set of stamped capabilities is the assertion; the versions track
-    // the current contract table so epoch bumps do not break this test.
-    expect(manifest.requires).toEqual({
-      extension: EXTENSION_CAPABILITY_VERSIONS.extension,
-      tool: EXTENSION_CAPABILITY_VERSIONS.tool,
-      dynamicTool: EXTENSION_CAPABILITY_VERSIONS.dynamicTool,
-      skill: EXTENSION_CAPABILITY_VERSIONS.skill,
-      config: EXTENSION_CAPABILITY_VERSIONS.config,
-      state: EXTENSION_CAPABILITY_VERSIONS.state,
+    expect(manifest).toMatchObject({
+      formatVersion: EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
+      contractMajor: EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
     });
     const dynamicToolDeclaration = await readFile(
       join(outDir, "extension", "tools", "crm_search.d.ts"),
       "utf8",
     );
-    expect(dynamicToolDeclaration).toContain('import("eve/tools").DynamicSentinel');
+    expect(dynamicToolDeclaration).toMatch(/import\("eve(?:\/tools)?"\)\.DynamicSentinel/u);
     expect(dynamicToolDeclaration).not.toContain("node_modules");
     expect(
       await readFile(
@@ -299,7 +517,8 @@ describe("extension build output", () => {
       "---\ndescription: Triage a request.\n---\n\nRun scripts/check.js.\n",
       "utf8",
     );
-    const script = 'export const token = "skill-script-resource";\n';
+    const script = `export const token = "skill-script-resource";
+`;
     await writeFile(
       join(root, "extension", "skills", "triage", "scripts", "check.js"),
       script,
@@ -316,11 +535,36 @@ describe("extension build output", () => {
     ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("preserves test files inside subagent sandbox workspaces", async () => {
+    const root = await createExtensionPackage();
+    const subagentRoot = join(root, "extension", "subagents", "researcher");
+    const workspaceFiles = {
+      "check.test.js": 'describe("workspace", () => {});',
+      "__tests__/fixture.json": '{"value":"workspace fixture"}',
+    };
+    for (const [path, content] of Object.entries(workspaceFiles)) {
+      const filePath = join(subagentRoot, "sandbox", "workspace", path);
+      await mkdir(dirname(filePath), { recursive: true });
+      await writeFile(filePath, content);
+    }
+    await writeFile(
+      join(subagentRoot, "agent.ts"),
+      'import { defineAgent } from "eve";\nexport default defineAgent({ description: "Research.", model: "openai/gpt-5.4" });',
+    );
+    const config = await tryReadExtensionBuildConfig(root);
+    const outDir = await buildExtensionPackage(root, config!);
+    const workspace = join(outDir, "extension", "subagents", "researcher", "sandbox", "workspace");
+    for (const [path, content] of Object.entries(workspaceFiles)) {
+      await expect(readFile(join(workspace, path), "utf8")).resolves.toBe(content);
+    }
+  });
+
   it("sanitizes kebab-case tool names into valid export bindings", async () => {
     const root = await createExtensionPackage();
     await writeFile(
       join(root, "extension", "tools", "get-weather.ts"),
-      'export default { description: "Get the weather.", async execute() { return {}; } };\n',
+      `export default { description: "Get the weather.", async execute() { return {}; } };
+`,
       "utf8",
     );
     const config = await tryReadExtensionBuildConfig(root);
@@ -352,7 +596,9 @@ describe("extension build output", () => {
     await writeFile(join(outDir, "last-success.txt"), "keep\n", "utf8");
     await writeFile(
       join(root, "extension", "tools", "crm_search.ts"),
-      'const invalid: "expected" = "actual";\nexport default { description: invalid, async execute() { return {}; } };\n',
+      `const invalid: "expected" = "actual";
+export default { description: invalid, async execute() { return {}; } };
+`,
       "utf8",
     );
 
@@ -363,7 +609,12 @@ describe("extension build output", () => {
   it("explains a tsconfig whose include misses the extension source", async () => {
     const root = await createExtensionPackage();
     await mkdir(join(root, "scripts"), { recursive: true });
-    await writeFile(join(root, "scripts", "release.ts"), "export const release = true;\n", "utf8");
+    await writeFile(
+      join(root, "scripts", "release.ts"),
+      `export const release = true;
+`,
+      "utf8",
+    );
     await writeFile(
       join(root, "tsconfig.json"),
       JSON.stringify({
@@ -388,7 +639,8 @@ describe("extension build output", () => {
     const root = await createExtensionPackage();
     await writeFile(
       join(root, "extension", "tools", "excluded.mts"),
-      'export default { description: "Excluded declaration.", async execute() { return {}; } };\n',
+      `export default { description: "Excluded declaration.", async execute() { return {}; } };
+`,
       "utf8",
     );
     const config = await tryReadExtensionBuildConfig(root);
@@ -407,5 +659,73 @@ describe("extension build output", () => {
       exports?: Record<string, unknown>;
     };
     expect(pkg.exports?.["."]).toEqual({ types: "./dist/index.d.ts", default: "./dist/index.mjs" });
+  });
+
+  it("preserves workflow and step directives in dist output and enforces eve/workflow imports", async () => {
+    const root = await createExtensionPackage();
+    await mkdir(join(root, "extension", "lib"), { recursive: true });
+    await writeFile(
+      join(root, "extension", "lib", "jobs.ts"),
+      `export async function pollJob(id: string): Promise<{ id: string; done: true }> {
+  "use step";
+  return { id, done: true };
+}
+`,
+      "utf8",
+    );
+    await writeFile(
+      join(root, "extension", "tools", "generate.ts"),
+      `import { defineWorkflowTool } from "eve/tools";
+import { sleep } from "eve/workflow";
+import { pollJob } from "../lib/jobs";
+
+export default defineWorkflowTool({
+  description: "Generate a video.",
+  inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+  async task({ id }: { id: string }) {
+    "use workflow";
+    await sleep("1ms");
+    return await pollJob(id);
+  },
+});
+`,
+      "utf8",
+    );
+    const config = await tryReadExtensionBuildConfig(root);
+    const outDir = await buildExtensionPackage(root, config!);
+
+    const generateOutput = await readFile(
+      join(outDir, "extension", "tools", "generate.mjs"),
+      "utf8",
+    );
+    const jobsOutput = await readFile(join(outDir, "extension", "lib", "jobs.mjs"), "utf8");
+    expect(generateOutput).toContain('"use workflow"');
+    expect(generateOutput).toContain('from "eve/workflow"');
+    expect(generateOutput).toMatch(/async function task\(/);
+    expect(jobsOutput).toContain('"use step"');
+    expect(await readFile(join(outDir, "extension", "tools", "generate.d.ts"), "utf8")).toContain(
+      "export default",
+    );
+
+    await writeFile(
+      join(root, "extension", "tools", "generate.ts"),
+      `import { defineWorkflowTool } from "eve/tools";
+import { sleep } from "workflow";
+
+export default defineWorkflowTool({
+  description: "Generate a video.",
+  inputSchema: { type: "object", properties: {} },
+  async task() {
+    "use workflow";
+    await sleep("1ms");
+    return { done: true };
+  },
+});
+`,
+      "utf8",
+    );
+    await expect(buildExtensionPackage(root, config!)).rejects.toThrow(
+      /Import from `eve\/workflow` \(or `eve\/workflow\/api`\)/,
+    );
   });
 });

@@ -8,8 +8,9 @@ on:
       - reopened
       - synchronize
     paths:
-      - Dockerfile
-      - .dockerignore
+      - packages/eve/Dockerfile
+      - packages/eve/Dockerfile.git
+      - packages/eve/.dockerignore
       - .github/workflows/docker-image-size-analysis.yml
       - scripts/docker-image-size-budget.mjs
       - scripts/docker-image-size-report.mjs
@@ -17,6 +18,9 @@ on:
 concurrency:
   group: docker-image-size-analysis-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   analyze:
@@ -57,12 +61,23 @@ jobs:
         id: baseline_image
         working-directory: ${{ steps.baseline.outputs.root }}
         run: |
+          if [[ -f packages/eve/Dockerfile ]]; then
+            dockerfile=packages/eve/Dockerfile
+            context=packages/eve
+          else
+            # The fallback lets the relocation PR compare against the previous
+            # root-level image definition. Future baselines use the package path.
+            dockerfile=Dockerfile
+            context=.
+          fi
+
           docker buildx build \
             --cache-from type=gha,scope=eve-docker-image-size \
+            --file "$dockerfile" \
             --load \
             --platform linux/amd64 \
             --tag eve-docker-size:baseline \
-            .
+            "$context"
 
           size_bytes="$(docker image inspect eve-docker-size:baseline --format '{{.Size}}')"
           echo "size_bytes=$size_bytes" >> "$GITHUB_OUTPUT"
@@ -73,10 +88,11 @@ jobs:
           docker buildx build \
             --cache-from type=gha,scope=eve-docker-image-size \
             --cache-to type=gha,mode=max,scope=eve-docker-image-size \
+            --file packages/eve/Dockerfile \
             --load \
             --platform linux/amd64 \
             --tag eve-docker-size:current \
-            .
+            packages/eve
 
           size_bytes="$(docker image inspect eve-docker-size:current --format '{{.Size}}')"
           echo "size_bytes=$size_bytes" >> "$GITHUB_OUTPUT"
@@ -87,10 +103,48 @@ jobs:
             set -euo pipefail
             test "$(id -un)" = vercel-sandbox
             test "$(stat -c %U /workspace)" = vercel-sandbox
+            test "$(stat -c %U /usr/local/bin/node)" = root
+            test "$(npm prefix -g)" = "$HOME/.local"
+            test -d "$HOME/.local/bin"
+            node -e "require(\"node:crypto\").randomUUID()"
             git init --quiet /workspace
             git -C /workspace remote add origin https://github.com/vercel/eve.git
             sudo -n true
+            # Backends run authored commands through a non-interactive `bash -lc`
+            # login shell. Exiting it must be silent and preserve the exit status.
+            test ! -e "$HOME/.bash_logout"
+            test -z "$(bash -lc "exit 0" 2>&1)"
+            bash -lc "set -euo pipefail; exit 0"
+            bash -lc "exit 3" || test "$?" = 3
           '
+
+      # The eve-git image builds on the default image above. `--builder default`
+      # is the Docker daemon's builder, which can use the image loaded there.
+      - name: Build and verify the eve-git image
+        run: |
+          docker buildx build \
+            --builder default \
+            --build-arg EVE_IMAGE=eve-docker-size:current \
+            --file packages/eve/Dockerfile.git \
+            --load \
+            --tag eve-docker-size:git \
+            packages/eve
+
+          docker run --rm eve-docker-size:git bash -lc '
+            set -euo pipefail
+            test "$(id -un)" = vercel-sandbox
+            gh --version | head -1
+            git --version
+            node --version
+          '
+
+          default_bytes="$(docker image inspect eve-docker-size:current --format '{{.Size}}')"
+          git_bytes="$(docker image inspect eve-docker-size:git --format '{{.Size}}')"
+          {
+            echo "### eve-git image"
+            echo
+            echo "Default image: $default_bytes bytes. eve-git image: $git_bytes bytes (+$((git_bytes - default_bytes)))."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Generate Docker image size report
         env:
@@ -106,7 +160,7 @@ jobs:
             --baseline-size-bytes "$BASELINE_SIZE_BYTES" \
             --current-label "pull request (${HEAD_SHA:0:7})" \
             --current-size-bytes "$CURRENT_SIZE_BYTES" \
-            --image-label Dockerfile \
+            --image-label packages/eve/Dockerfile \
             --output-json "$REPORT_JSON" \
             --output-markdown "$REPORT_MARKDOWN"
 

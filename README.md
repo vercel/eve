@@ -30,6 +30,11 @@ my-agent/
     │   └── get_weather.ts
     ├── skills/             # Optional: procedures loaded on demand
     │   └── plan_a_trip.md
+    ├── connections/        # Optional: MCP and OpenAPI integrations
+    │   └── linear.ts
+    ├── subagents/          # Optional: declared child agents
+    │   └── researcher/
+    │       └── agent.ts
     ├── channels/           # Optional: message channels (HTTP, Slack, Discord)
     │   └── slack.ts
     └── schedules/          # Optional: recurring cron jobs
@@ -45,13 +50,15 @@ npx eve@latest init my-agent
 ```
 
 This creates a new `my-agent` directory, installs its dependencies, initializes Git, and starts
-the interactive terminal UI.
+the interactive terminal UI. The generated agent uses `openai/gpt-6-luna-fast` with high reasoning.
 
 To start with another AI Gateway model, pass its model ID:
 
 ```bash
 npx eve@latest init my-agent --model openai/gpt-5.6-terra
 ```
+
+Passing `--model` without `--reasoning` uses the provider's default reasoning. Pass `--reasoning` to set it explicitly.
 
 To add eve to an existing project, pass a path:
 
@@ -93,7 +100,8 @@ Choose the model in `agent/agent.ts`:
 import { defineAgent } from "eve";
 
 export default defineAgent({
-  model: "zai/glm-5.2",
+  model: "openai/gpt-6-luna-fast",
+  reasoning: "high",
 });
 ```
 
@@ -104,8 +112,20 @@ npm run dev
 ```
 
 That's a working agent. Add human-in-the-loop prompts, subagents, and schedules as needed.
-Follow the [first-agent tutorial](https://eve.dev/docs/tutorial/first-agent) for a complete
-walkthrough.
+
+### Add Web Chat
+
+From your agent's directory, link a Vercel project and add Web Chat:
+
+```bash
+npx eve link
+npx eve add channel/web
+```
+
+Choose **Next.js**, then **Sign in with Vercel** to provision authentication for members of the project's team.
+You can also select **Web Chat** from the terminal UI's `/add` channel picker.
+Run `npx eve deploy` when ready to publish. Local development works without browser sign-in.
+See the [Web Chat setup guide](https://eve.dev/docs/channels/eve#web-chat-with-sign-in-with-vercel) for permissions and recovery.
 
 ## Community
 
@@ -125,8 +145,3 @@ participating, you agree to our [Code of Conduct](CODE_OF_CONDUCT.md).
 Please do not open public issues for security vulnerabilities. Instead, follow
 [SECURITY.md](SECURITY.md) and report responsibly to
 [responsible.disclosure@vercel.com](mailto:responsible.disclosure@vercel.com).
-
-## Beta terms
-
-eve is currently in beta and subject to the [Vercel beta terms](https://vercel.com/docs/release-phases/public-beta-agreement);
-the framework, APIs, documentation, and behavior may change before general availability.

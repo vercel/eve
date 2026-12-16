@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import type { Asker } from "#setup/ask.js";
 import { WizardCancelledError } from "../step.js";
 import { setupIntegration } from "./registry.js";
@@ -31,6 +31,21 @@ describe("setup integrations", () => {
   });
   it("registers GitHub", () => {
     expect(setupIntegration("github")).toMatchObject({ kind: "github", label: "GitHub" });
+    expect(setupIntegration("file-memory")).toMatchObject({
+      kind: "file-memory",
+      label: "File memory",
+    });
+  });
+  it("registers Shopify and self-modification setup variants", () => {
+    expect(setupIntegration("shopify")).toMatchObject({ kind: "shopify", label: "Shopify" });
+    expect(setupIntegration("self-modification")).toMatchObject({
+      kind: "self-modification",
+      label: "Self-modification",
+    });
+    expect(setupIntegration("self-modification-production")).toMatchObject({
+      kind: "self-modification-production",
+      label: "Self-modification production",
+    });
   });
   it("rejects unknown integrations", () => {
     expect(() => setupIntegration("unknown")).toThrow(

@@ -1,7 +1,5 @@
-import { e2eJudgeModel } from "@eve-e2e/config";
 import { defineEvalConfig } from "eve/evals";
 
-/** Judge is unused here; assertions are numeric. Kept for config parity. */
-export default defineEvalConfig({
-  judge: { model: e2eJudgeModel() },
-});
+// Each eval holds its own sessions and checks cache reuse only within them, so
+// the three evals run together.
+export default defineEvalConfig({ maxConcurrency: 3, timeoutMs: 240_000 });

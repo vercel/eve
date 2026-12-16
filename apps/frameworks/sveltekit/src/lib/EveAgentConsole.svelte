@@ -1,17 +1,21 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import { activeTurn } from "eve/events";
   import { useEveAgent, type EveMessagePart } from "eve/svelte";
 
-  import ReasoningBlock from "$lib/ReasoningBlock.svelte";
-  import StatusDot from "$lib/StatusDot.svelte";
-  import ToolBlock from "$lib/ToolBlock.svelte";
+  import ReasoningBlock from "#lib/ReasoningBlock.svelte";
+  import StatusDot from "#lib/StatusDot.svelte";
+  import ToolBlock from "#lib/ToolBlock.svelte";
 
   const agent = useEveAgent();
 
   type EveFilePart = Extract<EveMessagePart, { type: "file" }>;
 
-  let isBusy = $derived(agent.status === "submitted" || agent.status === "streaming");
-  let isEmpty = $derived(agent.data.messages.length === 0);
+  let isBusy = $derived(agent.status === "busy");
+  let turnOpen = $derived(activeTurn(agent.view) !== undefined);
+  let isResuming = $derived(agent.status === "resuming");
+  let isInputDisabled = $derived(isBusy || isResuming);
+  let isEmpty = $derived(agent.messages.length === 0);
   let cancellationError = $state<string>();
   let errorMessage = $derived(cancellationError ?? agent.error?.message);
 
@@ -26,7 +30,7 @@
   }
 
   $effect(() => {
-    const messageCount = agent.data.messages.length;
+    const messageCount = agent.messages.length;
 
     if (!isNearBottom || messageCount === 0) return;
 
@@ -42,10 +46,21 @@
   });
 
   let messageText = $state("");
+  let prewarmRequested = false;
+
+  $effect(() => {
+    if (messageText.trim().length === 0) {
+      prewarmRequested = false;
+      return;
+    }
+    if (prewarmRequested) return;
+    prewarmRequested = true;
+    void agent.prewarm().catch(() => {});
+  });
 
   function submitMessage() {
     const text = messageText.trim();
-    if (!text || isBusy) return;
+    if (!text || isInputDisabled) return;
     cancellationError = undefined;
     messageText = "";
     void agent.send(text);
@@ -68,10 +83,10 @@
     }
   }
 
-  function handleInputResponses(
+  function handleAnswers(
     responses: readonly {
       readonly optionId?: string;
-      readonly requestId: string;
+      readonly interactionId: string;
       readonly text?: string;
     }[],
   ) {
@@ -80,8 +95,14 @@
   }
 
   function partKey(part: EveMessagePart, index: number): string {
-    if (part.type === "dynamic-tool") return part.toolCallId;
+    if (part.type === "tool") return part.callId;
     return `${part.type}:${index}`;
+  }
+
+  /** A call made inside another call shows under that call, not as a row of its own. */
+  function isNestedCall(part: EveMessagePart, parts: readonly EveMessagePart[]): boolean {
+    if (part.type !== "tool") return false;
+    return parts.some((other) => other.type === "tool" && other.callId === part.parentCallId);
   }
 
   function fileLabel(part: EveFilePart): string {
@@ -112,7 +133,7 @@
         <span class="text-muted-foreground">/</span>
         <span class="text-muted-foreground">agent</span>
       </div>
-      <StatusDot status={agent.status} />
+      <StatusDot status={agent.status} error={!!errorMessage} />
     </div>
   </header>
 
@@ -144,7 +165,7 @@
         onscroll={onMessagesScroll}
       >
         <div class="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6 sm:px-6">
-          {#each agent.data.messages as message (message.id)}
+          {#each agent.messages as message (message.id)}
             <div
               class="flex w-full gap-2 {message.role === 'user'
                 ? 'ml-auto justify-end'
@@ -232,11 +253,12 @@
                         </span>
                       </div>
                     {/if}
-                  {:else if part.type === "dynamic-tool"}
+                  {:else if part.type === "tool" && !isNestedCall(part, message.parts)}
                     <ToolBlock
                       {part}
-                      canRespond={!isBusy}
-                      onInputResponses={handleInputResponses}
+                      parts={message.parts}
+                      canRespond={!isInputDisabled}
+                      onAnswers={handleAnswers}
                     />
                   {/if}
                 {/each}
@@ -257,13 +279,13 @@
       >
         <textarea
           bind:value={messageText}
-          disabled={isBusy}
+          disabled={isInputDisabled}
           placeholder="Send a message..."
           rows="1"
           class="min-h-20 flex-1 resize-none border-0 bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
           onkeydown={onKeydown}
         ></textarea>
-        {#if isBusy}
+        {#if turnOpen}
           <button
             type="button"
             aria-label="Stop response"
@@ -278,7 +300,7 @@
           <button
             type="submit"
             aria-label="Send message"
-            disabled={!messageText.trim()}
+            disabled={isInputDisabled || !messageText.trim()}
             class="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
           >
             <svg

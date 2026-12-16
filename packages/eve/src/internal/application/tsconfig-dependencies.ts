@@ -1,14 +1,9 @@
-import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { type ParseError, parse as parseJsonc } from "#compiled/jsonc-parser/index.js";
 
-/**
- * Resolves every local tsconfig/jsconfig file that can affect bundling from
- * one package root: root configs plus their extends chain.
- */
 export async function resolveTsConfigDependencyPaths(appRoot: string): Promise<string[]> {
   const rootConfigPaths = await resolveRootTsConfigPaths(appRoot);
   const resolvedConfigPaths = new Set<string>();
@@ -25,7 +20,7 @@ export async function resolveTsConfigDependencyPaths(appRoot: string): Promise<s
   return [...resolvedConfigPaths].sort((left, right) => left.localeCompare(right));
 }
 
-export async function resolveRootTsConfigPaths(appRoot: string): Promise<string[]> {
+async function resolveRootTsConfigPaths(appRoot: string): Promise<string[]> {
   const paths = new Set<string>([join(appRoot, "tsconfig.json"), join(appRoot, "jsconfig.json")]);
 
   try {
@@ -44,14 +39,12 @@ export async function resolveRootTsConfigPaths(appRoot: string): Promise<string[
 
       paths.add(join(appRoot, entry.name));
     }
-  } catch {
-    // Best-effort dependency resolution: skip directory reads when unavailable.
-  }
+  } catch {}
 
   return [...paths];
 }
 
-export async function collectTsConfigDependencyPaths(input: {
+async function collectTsConfigDependencyPaths(input: {
   readonly configPath: string;
   readonly resolvedConfigPaths: Set<string>;
   readonly visitingConfigPaths: Set<string>;
@@ -94,7 +87,7 @@ export async function collectTsConfigDependencyPaths(input: {
   }
 }
 
-export async function readTextFileIfExists(path: string): Promise<string | undefined> {
+async function readTextFileIfExists(path: string): Promise<string | undefined> {
   try {
     return await readFile(path, "utf8");
   } catch {
@@ -102,7 +95,7 @@ export async function readTextFileIfExists(path: string): Promise<string | undef
   }
 }
 
-export function parseTsConfigObject(source: string): Record<string, unknown> | undefined {
+function parseTsConfigObject(source: string): Record<string, unknown> | undefined {
   const parseErrors: ParseError[] = [];
   const parsedConfig = parseJsonc(source, parseErrors, {
     allowTrailingComma: true,
@@ -120,7 +113,7 @@ export function parseTsConfigObject(source: string): Record<string, unknown> | u
   return parsedConfig as Record<string, unknown>;
 }
 
-export function extractTsConfigExtendsSpecifiers(source: string): string[] {
+function extractTsConfigExtendsSpecifiers(source: string): string[] {
   const parsedConfig = parseTsConfigObject(source);
 
   if (parsedConfig === undefined) {
@@ -142,7 +135,7 @@ export function extractTsConfigExtendsSpecifiers(source: string): string[] {
   );
 }
 
-export function resolveTsConfigExtendsTargetPaths(input: {
+function resolveTsConfigExtendsTargetPaths(input: {
   readonly configPath: string;
   readonly extendsSpecifier: string;
 }): string[] {
@@ -165,19 +158,6 @@ export function resolveTsConfigExtendsTargetPaths(input: {
   }
 
   return [...uniquePaths];
-}
-
-export function resolveFirstExistingTsConfigExtendsTarget(input: {
-  readonly configPath: string;
-  readonly extendsSpecifier: string;
-}): string | undefined {
-  for (const candidate of resolveTsConfigExtendsTargetPaths(input)) {
-    if (existsSync(candidate)) {
-      return candidate;
-    }
-  }
-
-  return undefined;
 }
 
 function resolveFileExtendsCandidates(input: {
@@ -214,16 +194,13 @@ function resolvePackageExtendsCandidates(input: {
   for (const candidate of candidates) {
     try {
       resolvedPaths.add(resolver.resolve(candidate));
-    } catch {
-      // Best-effort dependency resolution: unresolved package tsconfig targets
-      // are ignored so callers can decide whether to validate more strictly.
-    }
+    } catch {}
   }
 
   return [...resolvedPaths];
 }
 
-export function isTsConfigFilePath(specifier: string): boolean {
+function isTsConfigFilePath(specifier: string): boolean {
   if (specifier.startsWith(".")) {
     return true;
   }

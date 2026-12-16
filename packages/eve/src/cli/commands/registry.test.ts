@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import type { EveProjectContext } from "#internal/project-context.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
+import { FRAMEWORK_HOSTED_CONFIGS } from "#setup/integrations/web/hosted-config.js";
 import { WizardCancelledError } from "#setup/step.js";
 import {
   browseRegistryCatalog,
@@ -13,6 +15,7 @@ import {
   runRegistryViewCommand,
   type RegistryCommandLogger,
 } from "./registry.js";
+import { preserveHostedWebConfig } from "./registry-project.js";
 import type {
   RegistrySetupCommand,
   RegistrySetupCommandOptions,
@@ -23,18 +26,30 @@ const {
   applyPackageManagerWorkspaceConfiguration,
   getRegistryItems,
   isEveProject,
+  prepareDeclaredPnpmBuildPolicy,
   readFile,
+  resolveEveProjectContext,
   resolveInstalledPackageInfo,
+  unlink,
   searchRegistries,
+  stat,
   writeFile,
 } = vi.hoisted(() => ({
   addRegistryItems: vi.fn(),
   applyPackageManagerWorkspaceConfiguration: vi.fn(),
   getRegistryItems: vi.fn(),
   isEveProject: vi.fn(),
+  prepareDeclaredPnpmBuildPolicy: vi.fn(async () => true),
   readFile: vi.fn(),
+  resolveEveProjectContext: vi.fn(async (appRoot: string): Promise<EveProjectContext> => ({
+    appRoot,
+    environmentRoot: appRoot,
+    kind: "standalone",
+  })),
   resolveInstalledPackageInfo: vi.fn(() => ({ name: "eve", version: "0.27.8" })),
+  unlink: vi.fn(),
   searchRegistries: vi.fn(),
+  stat: vi.fn(),
   writeFile: vi.fn(),
 }));
 
@@ -45,9 +60,11 @@ vi.mock("#compiled/shadcn-registry/index.js", () => ({
 }));
 
 vi.mock("#setup/scaffold/index.js", () => ({ isEveProject }));
+vi.mock("#internal/project-context.js", () => ({ resolveEveProjectContext }));
+vi.mock("./registry-pnpm-build-policy-flow.js", () => ({ prepareDeclaredPnpmBuildPolicy }));
 vi.mock("#setup/scaffold/workspace-root.js", () => ({ applyPackageManagerWorkspaceConfiguration }));
 vi.mock("#internal/application/package.js", () => ({ resolveInstalledPackageInfo }));
-vi.mock("node:fs/promises", () => ({ readFile, writeFile }));
+vi.mock("node:fs/promises", () => ({ readFile, stat, unlink, writeFile }));
 
 function createLogger(): RegistryCommandLogger & { errors: string[]; logs: string[] } {
   const errors: string[] = [];
@@ -69,7 +86,13 @@ describe("registry commands", () => {
       vi.fn(async () => new Response(JSON.stringify({ items: [] }))),
     );
     isEveProject.mockResolvedValue(true);
+    resolveEveProjectContext.mockImplementation(async (appRoot: string) => ({
+      appRoot,
+      environmentRoot: appRoot,
+      kind: "standalone",
+    }));
     getRegistryItems.mockResolvedValue([]);
+    stat.mockRejectedValue(Object.assign(new Error("missing"), { code: "ENOENT" }));
     readFile.mockResolvedValue(
       JSON.stringify({
         name: "project",
@@ -128,6 +151,118 @@ describe("registry commands", () => {
     expect(logger.errors).toEqual([]);
   });
 
+  it("reads registry configuration from a workspace package while targeting its agent", async () => {
+    const logger = createLogger();
+    const appRoot = "/project/agents/support";
+    resolveEveProjectContext.mockResolvedValue({
+      environmentRoot: "/project",
+      kind: "workspace-member",
+      member: { appRoot, name: "support" },
+      workspace: {
+        root: "/project",
+        members: [{ appRoot, name: "support" }],
+      },
+    });
+    const runSetupCommand = vi.fn(async () => ({ kind: "completed" as const, facts: [] }));
+    getRegistryItems.mockResolvedValue([
+      {
+        name: "channel/teams",
+        type: "registry:item",
+        meta: {
+          eve: {
+            setup: [{ package: "eve", bin: "eve", args: ["integration", "setup", "teams"] }],
+          },
+        },
+      },
+    ]);
+
+    await runAddCommand(
+      logger,
+      appRoot,
+      "channel/teams",
+      { yes: true },
+      { loadSetupCommandRunner: async () => runSetupCommand },
+    );
+
+    expect(readFile).toHaveBeenCalledWith("/project/package.json", "utf8");
+    expect(addRegistryItems).toHaveBeenCalledWith(["https://eve.dev/r/channel/teams.json"], {
+      config: expect.any(Object),
+      cwd: appRoot,
+      overwrite: undefined,
+      silent: undefined,
+    });
+    expect(runSetupCommand).toHaveBeenCalledWith(
+      appRoot,
+      expect.any(Object),
+      "channel/teams",
+      expect.objectContaining({ prompter: expect.any(Object) }),
+    );
+  });
+
+  it("prepares declared pnpm build policy before installing", async () => {
+    const logger = createLogger();
+    const buildScripts = [
+      {
+        packages: ["node-liblzma", "@mongodb-js/zstd"],
+        optional: true,
+        recommendedAction: "ignore-optional",
+        reason: "Optional accelerators are not required.",
+      },
+    ];
+    getRegistryItems.mockResolvedValue([
+      {
+        name: "experimental/tool",
+        type: "registry:item",
+        meta: { eve: { install: { pnpm: { buildScripts } } } },
+      },
+    ]);
+
+    await runAddCommand(logger, "/project", "experimental/tool", {});
+
+    expect(prepareDeclaredPnpmBuildPolicy).toHaveBeenCalledWith({
+      logger,
+      appRoot: "/project",
+      item: "experimental/tool",
+      policies: buildScripts,
+      options: {},
+    });
+    expect(prepareDeclaredPnpmBuildPolicy.mock.invocationCallOrder[0]).toBeLessThan(
+      addRegistryItems.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("propagates an interactive build-policy abort without reporting an install", async () => {
+    const { prompter } = createFakePrompter();
+    getRegistryItems.mockResolvedValue([
+      {
+        name: "experimental/tool",
+        type: "registry:item",
+        meta: {
+          eve: {
+            install: {
+              pnpm: {
+                buildScripts: [
+                  {
+                    packages: ["optional-package"],
+                    optional: true,
+                    recommendedAction: "ignore-optional",
+                    reason: "Optional package is not required.",
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    ]);
+    prepareDeclaredPnpmBuildPolicy.mockResolvedValueOnce(false);
+
+    await expect(
+      installRegistryItem("/project", "experimental/tool", { prompter }),
+    ).rejects.toBeInstanceOf(WizardCancelledError);
+    expect(addRegistryItems).not.toHaveBeenCalled();
+  });
+
   it("reports completion after installing an item without setup headlessly", async () => {
     const logger = createLogger();
     getRegistryItems.mockResolvedValue([{ name: "extension/browser", type: "registry:item" }]);
@@ -140,6 +275,104 @@ describe("registry commands", () => {
       item: "extension/browser",
       completedItems: ["extension/browser"],
     });
+  });
+
+  it("rolls back project files and reports a sanitized headless install failure", async () => {
+    const logger = createLogger();
+    getRegistryItems.mockResolvedValue([
+      {
+        name: "extension/browser",
+        type: "registry:item",
+        files: [{ target: "agent/extensions/browser.ts" }],
+      },
+    ]);
+    addRegistryItems.mockRejectedValueOnce(
+      new Error("ERR_PNPM_IGNORED_BUILDS token=secret-child-output"),
+    );
+
+    await runAddCommand(logger, "/project", "extension/browser", { nonInteractive: true });
+
+    expect(JSON.parse(logger.logs[0]!)).toEqual({
+      version: 1,
+      type: "failed",
+      item: "extension/browser",
+      completedItems: [],
+      message:
+        "Dependency installation stopped because pnpm requires build-script decisions. Run `pnpm approve-builds`, then retry the eve add command.",
+      failureCode: "pnpm_build_policy",
+      rolledBack: true,
+    });
+    expect(logger.logs.join("\n")).not.toContain("secret-child-output");
+    expect(writeFile).toHaveBeenCalledWith("/project/package.json", expect.any(String));
+    expect(logger.errors).toEqual([
+      "Dependency installation stopped because pnpm requires build-script decisions. Run `pnpm approve-builds`, then retry the eve add command.",
+    ]);
+  });
+
+  it("does not expose installer credentials in dependency failures", async () => {
+    const logger = createLogger();
+    getRegistryItems.mockResolvedValue([
+      { name: "channel/photon-imessage", type: "registry:item" },
+    ]);
+    addRegistryItems.mockRejectedValueOnce(
+      Object.assign(
+        new Error(
+          "Command failed: pnpm add https://token@example.com\nERR_PNPM_FETCH_404 token=secret",
+        ),
+        {
+          exitCode: 1,
+          stderr: "ERR_PNPM_FETCH_404 token=secret",
+        },
+      ),
+    );
+
+    await runAddCommand(logger, "/project", "channel/photon-imessage", {
+      silent: true,
+    });
+
+    expect(logger.errors).toEqual([
+      "Dependency installation failed. Retry the eve add command in a terminal for details.",
+    ]);
+    expect(logger.errors.join("\n")).not.toContain("secret");
+    expect(logger.errors.join("\n")).not.toContain("example.com");
+  });
+
+  it("does not echo arbitrary installer output", async () => {
+    const logger = createLogger();
+    getRegistryItems.mockResolvedValue([
+      { name: "channel/photon-imessage", type: "registry:item" },
+    ]);
+    addRegistryItems.mockRejectedValueOnce(new Error("arbitrary secret stderr"));
+
+    await runAddCommand(logger, "/project", "channel/photon-imessage", {
+      silent: true,
+    });
+
+    expect(logger.errors).toEqual([
+      "Dependency installation failed. Retry the eve add command in a terminal for details.",
+    ]);
+  });
+
+  it("reports only paths that rollback could not restore", async () => {
+    const logger = createLogger();
+    getRegistryItems.mockResolvedValue([{ name: "extension/browser", type: "registry:item" }]);
+    addRegistryItems.mockRejectedValueOnce(new Error("arbitrary secret stderr"));
+    writeFile.mockRejectedValueOnce(new Error("disk full"));
+
+    await runAddCommand(logger, "/project", "extension/browser", { nonInteractive: true });
+
+    expect(JSON.parse(logger.logs[0]!)).toEqual({
+      version: 1,
+      type: "failed",
+      item: "extension/browser",
+      completedItems: [],
+      message:
+        "Dependency installation failed. Retry the eve add command in a terminal for details.",
+      failureCode: "dependency_install",
+      rolledBack: false,
+      changed: ["package.json"],
+    });
+    expect(logger.logs.join("\n")).not.toContain("arbitrary secret stderr");
   });
 
   it("suggests matching registry items when an item is not found", async () => {
@@ -202,7 +435,7 @@ describe("registry commands", () => {
     expect(process.exitCode).toBe(1);
   });
 
-  it.each(["web", "slack"] as const)(
+  it.each(["web", "slack", "photon"] as const)(
     "installs the official %s item before running its declared setup",
     async (kind) => {
       const logger = createLogger();
@@ -233,6 +466,7 @@ describe("registry commands", () => {
 
       expect(prepareWebRegistryProject).toHaveBeenCalledTimes(kind === "web" ? 1 : 0);
       if (kind === "web") {
+        expect(prepareWebRegistryProject).toHaveBeenCalledWith("/project", "next");
         expect(prepareWebRegistryProject.mock.invocationCallOrder[0]).toBeLessThan(
           addRegistryItems.mock.invocationCallOrder[0]!,
         );
@@ -246,7 +480,7 @@ describe("registry commands", () => {
         {
           package: "eve",
           bin: "eve",
-          args: ["integration", "setup", kind, "--yes"],
+          args: ["integration", "setup", kind, "--yes", "--force"],
         },
         `channel/${kind}`,
         expect.objectContaining({ prompter: expect.any(Object) }),
@@ -254,16 +488,85 @@ describe("registry commands", () => {
     },
   );
 
-  it("returns a structured component question before installing a package headlessly", async () => {
+  it("rejects Web Chat at an unselected workspace root before mutation", async () => {
     const logger = createLogger();
-    getRegistryItems.mockResolvedValueOnce([
+    resolveEveProjectContext.mockResolvedValue({
+      environmentRoot: "/project",
+      kind: "workspace",
+      workspace: {
+        root: "/project",
+        members: [{ appRoot: "/project/agents/support", name: "support" }],
+      },
+    });
+
+    await runAddCommand(logger, "/project", "channel/web", {});
+
+    expect(logger.errors).toEqual(["Web Chat setup requires a selected workspace agent."]);
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(getRegistryItems).not.toHaveBeenCalled();
+    expect(addRegistryItems).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("installs Web Chat at the workspace root and sets up the selected member", async () => {
+    const logger = createLogger();
+    const appRoot = "/project/agents/support";
+    resolveEveProjectContext.mockResolvedValue({
+      environmentRoot: "/project",
+      kind: "workspace-member",
+      member: { appRoot, name: "support" },
+      workspace: {
+        root: "/project",
+        members: [{ appRoot, name: "support" }],
+      },
+    });
+    const runSetupCommand = vi.fn(async () => ({ kind: "completed" as const, facts: [] }));
+    getRegistryItems.mockResolvedValue([
       {
+        name: "channel/web",
+        type: "registry:item",
         meta: {
           eve: {
-            components: [
-              { item: "channel/linear-agent", label: "Linear Channel", default: true },
-              { item: "connection/linear", label: "Linear MCP", default: true },
-            ],
+            setup: [{ package: "eve", bin: "eve", args: ["integration", "setup", "web"] }],
+          },
+        },
+      },
+    ]);
+
+    await runAddCommand(
+      logger,
+      appRoot,
+      "channel/web",
+      { yes: true },
+      { loadSetupCommandRunner: async () => runSetupCommand },
+    );
+
+    expect(addRegistryItems).toHaveBeenCalledWith(["https://eve.dev/r/channel/web.json"], {
+      config: expect.any(Object),
+      cwd: "/project",
+      overwrite: undefined,
+      silent: undefined,
+    });
+    expect(runSetupCommand).toHaveBeenCalledWith(
+      appRoot,
+      expect.any(Object),
+      "channel/web",
+      expect.objectContaining({ prompter: expect.any(Object) }),
+    );
+    expect(logger.errors).toEqual([]);
+  });
+
+  it("installs the TanStack Start files when Web Chat is answered with TanStack Start", async () => {
+    const logger = createLogger();
+    const prepareWebRegistryProject = vi.fn(async () => {});
+    const runSetupCommand = vi.fn(async () => ({ kind: "completed" as const, facts: [] }));
+    getRegistryItems.mockResolvedValue([
+      {
+        name: "channel/web-tanstack",
+        type: "registry:item",
+        meta: {
+          eve: {
+            setup: [{ package: "eve", bin: "eve", args: ["integration", "setup", "web"] }],
           },
         },
       },
@@ -272,23 +575,162 @@ describe("registry commands", () => {
     await runAddCommand(
       logger,
       "/project",
-      "linear",
-      { nonInteractive: true },
-      { loadSetupCommandRunner: vi.fn() },
+      "channel/web",
+      { nonInteractive: true, answers: { "web-framework": "tanstack" } },
+      { loadSetupCommandRunner: async () => runSetupCommand, prepareWebRegistryProject },
     );
 
-    expect(addRegistryItems).not.toHaveBeenCalled();
-    expect(JSON.parse(logger.errors[0]!)).toMatchObject({
-      status: "input_required",
-      item: "linear",
-      installed: false,
-      question: { key: "components" },
-      next: {
-        command: "eve",
-        args: ["add", "linear", "--non-interactive", "--answer", "components=<JSON value>"],
+    expect(writeFile).toHaveBeenCalledWith(
+      "/project/package.json",
+      expect.stringContaining('"dev:web": "vite dev apps/web"'),
+      "utf8",
+    );
+    expect(prepareWebRegistryProject).toHaveBeenCalledWith("/project", "tanstack");
+    expect(getRegistryItems).toHaveBeenCalledWith(
+      ["https://eve.dev/r/channel/web-tanstack.json"],
+      expect.any(Object),
+    );
+    expect(addRegistryItems).toHaveBeenCalledWith(
+      ["https://eve.dev/r/channel/web-tanstack.json"],
+      expect.objectContaining({ cwd: "/project" }),
+    );
+    expect(runSetupCommand).toHaveBeenCalledWith(
+      "/project",
+      expect.objectContaining({ args: expect.arrayContaining(["integration", "setup", "web"]) }),
+      "channel/web",
+      expect.any(Object),
+    );
+    expect(logger.errors).toEqual([]);
+  });
+
+  it("installs the Next.js files when a headless install leaves the framework unanswered", async () => {
+    const logger = createLogger();
+    const prepareWebRegistryProject = vi.fn(async () => {});
+    getRegistryItems.mockResolvedValue([{ name: "channel/web", type: "registry:item" }]);
+
+    await runAddCommand(
+      logger,
+      "/project",
+      "channel/web",
+      { nonInteractive: true, skipSetup: true },
+      {
+        loadSetupCommandRunner: async () =>
+          vi.fn(async () => ({ kind: "completed" as const, facts: [] })),
+        prepareWebRegistryProject,
       },
+    );
+
+    expect(prepareWebRegistryProject).toHaveBeenCalledWith("/project", "next");
+    expect(addRegistryItems).toHaveBeenCalledWith(
+      ["https://eve.dev/r/channel/web.json"],
+      expect.objectContaining({ cwd: "/project" }),
+    );
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it("restores a framework-hosted Web Chat config after the install overwrites it", async () => {
+    const logger = createLogger();
+    const restore = vi.fn(async () => {});
+    const preserve = vi.fn(async () => restore);
+    const runSetupCommand = vi.fn(async () => ({ kind: "completed" as const, facts: [] }));
+    getRegistryItems.mockResolvedValue([
+      {
+        name: "channel/web",
+        type: "registry:item",
+        meta: {
+          eve: { setup: [{ package: "eve", bin: "eve", args: ["integration", "setup", "web"] }] },
+        },
+      },
+    ]);
+
+    await runAddCommand(
+      logger,
+      "/project",
+      "channel/web",
+      { overwrite: true, yes: true },
+      {
+        loadSetupCommandRunner: async () => runSetupCommand,
+        prepareWebRegistryProject: vi.fn(async () => {}),
+        preserveHostedWebConfig: preserve,
+      },
+    );
+
+    expect(preserve).toHaveBeenCalledWith("/project", "next");
+    expect(preserve.mock.invocationCallOrder[0]).toBeLessThan(
+      addRegistryItems.mock.invocationCallOrder[0]!,
+    );
+    expect(restore).toHaveBeenCalledOnce();
+    expect(addRegistryItems.mock.invocationCallOrder[0]).toBeLessThan(
+      restore.mock.invocationCallOrder[0]!,
+    );
+    expect(restore.mock.invocationCallOrder[0]).toBeLessThan(
+      runSetupCommand.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it.each(["next", "tanstack"] as const)(
+    "writes back the %s framework-hosted config only when it was there before the install",
+    async (framework) => {
+      const { file, sources } = FRAMEWORK_HOSTED_CONFIGS[framework];
+      const path = `/project/apps/web/${file}`;
+
+      for (const source of sources) {
+        writeFile.mockClear();
+        const crlfSource = source.replaceAll("\n", "\r\n");
+        readFile.mockResolvedValueOnce(crlfSource).mockResolvedValueOnce("overwritten\n");
+        const restoreHosted = await preserveHostedWebConfig("/project", framework);
+        await restoreHosted();
+        expect(writeFile).toHaveBeenCalledWith(path, crlfSource, "utf8");
+      }
+
+      writeFile.mockClear();
+      readFile.mockResolvedValueOnce("// edited\n");
+      const restoreEdited = await preserveHostedWebConfig("/project", framework);
+      await restoreEdited();
+      expect(writeFile).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reports an invalid headless framework answer before writing anything", async () => {
+    const logger = createLogger();
+
+    await runAddCommand(logger, "/project", "channel/web", {
+      nonInteractive: true,
+      answers: { "web-framework": "nuxt" },
     });
+
+    expect(logger.errors.map((line) => JSON.parse(line))).toEqual([
+      expect.objectContaining({
+        type: "blocked",
+        item: "channel/web",
+        installed: false,
+        status: "input_required",
+        question: expect.objectContaining({ key: "web-framework" }),
+        issue: expect.objectContaining({ code: "invalid_answer" }),
+      }),
+    ]);
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(addRegistryItems).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(2);
+  });
+
+  it("refuses to install a second Web Chat framework over an existing app", async () => {
+    const logger = createLogger();
+    stat.mockImplementation(async (path: string) => {
+      if (path === "/project/apps/web/next.config.ts") return {};
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    });
+
+    await runAddCommand(logger, "/project", "channel/web", {
+      nonInteractive: true,
+      answers: { "web-framework": "tanstack" },
+    });
+
+    expect(logger.errors).toEqual([
+      'apps/web already contains a Next.js app. Remove apps/web to switch Web Chat to TanStack Start, or answer web-framework="next".',
+    ]);
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(addRegistryItems).not.toHaveBeenCalled();
   });
 
   it("surfaces required deployment in non-interactive completion", async () => {
@@ -354,226 +796,6 @@ describe("registry commands", () => {
       item: "channel/web",
       completedItems: ["channel/web"],
     });
-  });
-
-  it("uses an answered component selection headlessly", async () => {
-    const logger = createLogger();
-    getRegistryItems
-      .mockResolvedValueOnce([
-        {
-          meta: {
-            eve: {
-              components: [
-                { item: "channel/linear-agent", label: "Linear Channel", default: true },
-                { item: "connection/linear", label: "Linear MCP", default: true },
-              ],
-            },
-          },
-        },
-      ])
-      .mockResolvedValueOnce([{ meta: { eve: {} } }]);
-
-    await runAddCommand(
-      logger,
-      "/project",
-      "linear",
-      { nonInteractive: true, answers: { components: ["channel/linear-agent"] } },
-      { loadSetupCommandRunner: vi.fn() },
-    );
-
-    expect(addRegistryItems).toHaveBeenCalledWith(
-      ["https://eve.dev/r/channel/linear-agent.json"],
-      expect.objectContaining({ cwd: "/project" }),
-    );
-  });
-
-  it("lets interactive users select components from an official registry package", async () => {
-    const logger = createLogger();
-    const runSetupCommand = vi.fn(async () => ({ kind: "completed" as const, facts: [] }));
-    const fake = createFakePrompter({
-      multiple: (options) => {
-        expect(options).toMatchObject({
-          message: "Add linear",
-          initialValues: ["channel/linear-agent", "connection/linear"],
-        });
-        return ["connection/linear"];
-      },
-    });
-    getRegistryItems
-      .mockResolvedValueOnce([
-        {
-          meta: {
-            eve: {
-              components: [
-                {
-                  item: "channel/linear-agent",
-                  label: "Linear Channel",
-                  description: "Interact with your eve agent natively in Linear",
-                  default: true,
-                },
-                {
-                  item: "connection/linear",
-                  label: "Linear MCP",
-                  description: "Use the Linear MCP",
-                  default: true,
-                },
-              ],
-            },
-          },
-        },
-      ])
-      .mockResolvedValueOnce([
-        {
-          meta: {
-            eve: {
-              setup: [
-                {
-                  package: "eve",
-                  bin: "eve",
-                  args: ["integration", "connect", "linear", "mcp.linear.app", "linear"],
-                },
-              ],
-            },
-          },
-        },
-      ]);
-
-    await runAddCommand(
-      logger,
-      "/project",
-      "linear",
-      { prompter: fake.prompter },
-      { hasInteractiveTerminal: () => true, loadSetupCommandRunner: async () => runSetupCommand },
-    );
-
-    expect(addRegistryItems).toHaveBeenCalledWith(
-      ["https://eve.dev/r/connection/linear.json"],
-      expect.objectContaining({ cwd: "/project" }),
-    );
-    expect(runSetupCommand).toHaveBeenCalledWith(
-      "/project",
-      expect.objectContaining({
-        args: ["integration", "connect", "linear", "mcp.linear.app", "linear"],
-      }),
-      "linear",
-      expect.objectContaining({ prompter: fake.prompter }),
-    );
-  });
-
-  it("cancels registry package component selection without reporting an error", async () => {
-    const logger = createLogger();
-    const fake = createFakePrompter({
-      multiple: () => {
-        throw new WizardCancelledError();
-      },
-    });
-    getRegistryItems.mockResolvedValueOnce([
-      {
-        meta: {
-          eve: {
-            components: [
-              { item: "channel/linear-agent", label: "Linear Channel", default: true },
-              { item: "connection/linear", label: "Linear MCP", default: true },
-            ],
-          },
-        },
-      },
-    ]);
-
-    await runAddCommand(
-      logger,
-      "/project",
-      "linear",
-      { prompter: fake.prompter },
-      { hasInteractiveTerminal: () => true, loadSetupCommandRunner: vi.fn() },
-    );
-
-    expect(logger.errors).toEqual([]);
-    expect(addRegistryItems).not.toHaveBeenCalled();
-    expect(process.exitCode).toBeUndefined();
-  });
-
-  it("keeps registry package setup interactive when called from the TUI", async () => {
-    const fake = createFakePrompter({
-      multiple: () => ["channel/linear-agent", "connection/linear"],
-      single: () => "yes",
-    });
-    const runSetupCommand = vi.fn(
-      async (
-        _appRoot: string,
-        _setup: RegistrySetupCommand,
-        _item: string,
-        _options?: RegistrySetupCommandOptions,
-      ) => ({ kind: "completed" as const, facts: [] }),
-    );
-    getRegistryItems
-      .mockResolvedValueOnce([
-        {
-          meta: {
-            eve: {
-              components: [
-                { item: "channel/linear-agent", label: "Linear Channel", default: true },
-                { item: "connection/linear", label: "Linear MCP", default: true },
-              ],
-            },
-          },
-        },
-      ])
-      .mockResolvedValueOnce([
-        { meta: { eve: { setup: [{ package: "eve", bin: "eve", args: ["channel-setup"] }] } } },
-        { meta: { eve: { setup: [{ package: "eve", bin: "eve", args: ["connection-setup"] }] } } },
-      ]);
-
-    await installRegistryItem(
-      "/project",
-      "linear",
-      { prompter: fake.prompter },
-      { loadSetupCommandRunner: async () => runSetupCommand },
-    );
-
-    expect(fake.selectMessages).toEqual(["Add linear"]);
-    expect(runSetupCommand).toHaveBeenCalledTimes(2);
-    expect(runSetupCommand.mock.calls[0]?.[1]).toEqual({
-      package: "eve",
-      bin: "eve",
-      args: ["channel-setup"],
-    });
-  });
-
-  it("installs a registry package's default components with --yes", async () => {
-    const logger = createLogger();
-    const runSetupCommand = vi.fn(async () => ({ kind: "completed" as const, facts: [] }));
-    getRegistryItems
-      .mockResolvedValueOnce([
-        {
-          meta: {
-            eve: {
-              components: [
-                { item: "channel/linear-agent", label: "Linear Channel", default: true },
-                { item: "connection/linear", label: "Linear MCP", default: true },
-              ],
-            },
-          },
-        },
-      ])
-      .mockResolvedValueOnce([
-        { meta: { eve: { setup: [{ package: "eve", bin: "eve", args: ["channel-setup"] }] } } },
-        { meta: { eve: { setup: [{ package: "eve", bin: "eve", args: ["connection-setup"] }] } } },
-      ]);
-
-    await runAddCommand(
-      logger,
-      "/project",
-      "linear",
-      { yes: true },
-      { loadSetupCommandRunner: async () => runSetupCommand },
-    );
-
-    expect(addRegistryItems).toHaveBeenCalledWith(
-      ["https://eve.dev/r/channel/linear-agent.json", "https://eve.dev/r/connection/linear.json"],
-      expect.objectContaining({ cwd: "/project" }),
-    );
-    expect(runSetupCommand).toHaveBeenCalledTimes(2);
   });
 
   it("accepts a legacy singular setup command", async () => {
@@ -816,6 +1038,115 @@ describe("registry commands", () => {
     expect(process.exitCode).toBeUndefined();
   });
 
+  it("treats a cancellation thrown by the setup CLI like a returned one", async () => {
+    const logger = createLogger();
+    const runSetup = vi.fn(async () => {
+      throw new WizardCancelledError();
+    });
+    getRegistryItems.mockResolvedValue([
+      {
+        meta: { eve: { setup: [{ package: "@acme/slack", bin: "eve-slack", args: ["setup"] }] } },
+      },
+    ]);
+
+    await runAddCommand(
+      logger,
+      "/project",
+      "channel/slack",
+      { yes: true },
+      { loadSetupCommandRunner: async () => runSetup },
+    );
+
+    expect(logger.logs).toEqual([
+      "Setup cancelled. Run `eve add channel/slack --skip-install` when you're ready.",
+    ]);
+    expect(logger.errors).toEqual([]);
+  });
+
+  it("returns unfinished setup to the TUI as a structured resume command", async () => {
+    const fake = createFakePrompter();
+    const runSetup = vi.fn(async () => ({ kind: "cancelled" as const }));
+    getRegistryItems.mockResolvedValue([
+      {
+        meta: { eve: { setup: [{ package: "@acme/slack", bin: "eve-slack", args: ["setup"] }] } },
+      },
+    ]);
+
+    await expect(
+      installRegistryItem(
+        "/project",
+        "channel/slack",
+        { prompter: fake.prompter, silent: true },
+        { loadSetupCommandRunner: async () => runSetup },
+      ),
+    ).resolves.toEqual({
+      output: [],
+      setupIncomplete: { resumeCommand: "eve add channel/slack --skip-install" },
+    });
+  });
+
+  it("returns setup blocked on a prerequisite after install as unfinished, not failed", async () => {
+    const fake = createFakePrompter();
+    const prerequisite = {
+      kind: "command" as const,
+      code: "vercel-login",
+      message: "The Vercel CLI is not logged in.",
+      command: "vercel login",
+    };
+    const runSetup = vi.fn(async () => ({
+      kind: "blocked" as const,
+      blocker: { status: "prerequisite_required" as const, prerequisite },
+    }));
+    getRegistryItems.mockResolvedValue([
+      {
+        meta: { eve: { setup: [{ package: "eve", bin: "eve", args: ["integration", "setup"] }] } },
+      },
+    ]);
+
+    await expect(
+      installRegistryItem(
+        "/project",
+        "connection/notion",
+        { prompter: fake.prompter, silent: true },
+        { loadSetupCommandRunner: async () => runSetup },
+      ),
+    ).resolves.toEqual({
+      output: [],
+      setupIncomplete: {
+        resumeCommand: "eve add connection/notion --skip-install",
+        reason: "The Vercel CLI is not logged in.",
+        prerequisite,
+      },
+    });
+    expect(addRegistryItems).toHaveBeenCalled();
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it("keeps the CLI's setup failure message and resume hint", async () => {
+    const logger = createLogger();
+    const runSetup = vi.fn(async () => {
+      throw new Error("vercel connect list exited with code 1.");
+    });
+    getRegistryItems.mockResolvedValue([
+      {
+        meta: { eve: { setup: [{ package: "@acme/slack", bin: "eve-slack", args: ["setup"] }] } },
+      },
+    ]);
+
+    await runAddCommand(
+      logger,
+      "/project",
+      "channel/slack",
+      { yes: true },
+      { loadSetupCommandRunner: async () => runSetup },
+    );
+
+    expect(logger.errors).toEqual([
+      "vercel connect list exited with code 1. Try again with `eve add channel/slack --skip-install`.",
+    ]);
+    expect(process.exitCode).toBe(1);
+  });
+
   it("runs setup directly without installing the item", async () => {
     const logger = createLogger();
     const runSetup = vi.fn(async () => ({ kind: "completed" as const, facts: [] }));
@@ -983,6 +1314,28 @@ describe("registry commands", () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it.each([
+    [">=0.30.0", true],
+    [">=1.0.0", false],
+  ])("checks an eve prerelease against requirement %s", async (requires, installs) => {
+    const logger = createLogger();
+    resolveInstalledPackageInfo.mockReturnValueOnce({ name: "eve", version: "1.0.0-rc.0" });
+    getRegistryItems.mockResolvedValue([
+      { name: "channel/photon-imessage", type: "registry:item", meta: { eve: { requires } } },
+    ]);
+
+    await runAddCommand(logger, "/project", "channel/photon-imessage", { skipSetup: true });
+
+    expect(addRegistryItems).toHaveBeenCalledTimes(installs ? 1 : 0);
+    expect(logger.errors).toEqual(
+      installs
+        ? []
+        : [
+            `This registry item requires eve ${requires}, but this project is using eve 1.0.0-rc.0. Upgrade eve and run the command again.`,
+          ],
+    );
+  });
+
   it("adds namespace mappings to package.json", async () => {
     const logger = createLogger();
 
@@ -1013,6 +1366,7 @@ describe("registry commands", () => {
           registry: "https://eve.dev/r/registry.json",
           name: "channel/photon-imessage",
           title: "Photon iMessage",
+          description: "iMessage through Photon, with guided project and phone setup.",
           addCommandArgument: "https://eve.dev/r/channel/photon-imessage.json",
         },
         {
@@ -1027,19 +1381,61 @@ describe("registry commands", () => {
 
     await expect(browseRegistryCatalog("/project", { query: "sdk" })).resolves.toMatchObject({
       items: [
-        { name: "channel/photon-imessage", title: "Photon iMessage" },
+        {
+          name: "channel/photon-imessage",
+          title: "Photon iMessage",
+          description: "iMessage through Photon, with guided project and phone setup.",
+        },
         { name: "extension/ai-sdk-tools", title: "AI SDK Tools" },
       ],
     });
     expect(getRegistryItems).not.toHaveBeenCalled();
     expect(searchRegistries).toHaveBeenCalledWith(
       ["https://eve.dev/r/registry.json"],
-      expect.objectContaining({ limit: 100, query: "sdk" }),
+      expect.objectContaining({ limit: 500, query: "sdk" }),
     );
     expect(searchRegistries).toHaveBeenCalledWith(
       ["@acme"],
-      expect.objectContaining({ limit: 100, query: "sdk" }),
+      expect.objectContaining({ limit: 500, query: "sdk" }),
     );
+  });
+
+  it("omits official items marked hidden from registry search", async () => {
+    readFile.mockResolvedValue(JSON.stringify({ name: "project" }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              items: [
+                { name: "eve/self-modification" },
+                { name: "experimental/self-modification", meta: { eve: { hidden: true } } },
+              ],
+            }),
+          ),
+      ),
+    );
+    searchRegistries.mockResolvedValue({
+      items: [
+        {
+          registry: "https://eve.dev/r/registry.json",
+          name: "eve/self-modification",
+          addCommandArgument: "https://eve.dev/r/eve/self-modification.json",
+        },
+        {
+          registry: "https://eve.dev/r/registry.json",
+          name: "experimental/self-modification",
+          addCommandArgument: "https://eve.dev/r/experimental/self-modification.json",
+        },
+      ],
+      pagination: { total: 2, offset: 0, limit: 2, hasMore: false },
+    });
+
+    await expect(browseRegistryCatalog("/project")).resolves.toMatchObject({
+      items: [{ name: "eve/self-modification" }],
+      total: 1,
+    });
   });
 
   it("lists the official registry without configured namespaces", async () => {
@@ -1054,7 +1450,7 @@ describe("registry commands", () => {
 
     expect(searchRegistries).toHaveBeenCalledWith(["https://eve.dev/r/registry.json"], {
       config: { registries: { "@skills": "https://www.skills.sh/r/{name}?agent=eve" } },
-      limit: 100,
+      limit: 500,
       query: undefined,
     });
     expect(logger.logs).toEqual(["No registry items found."]);
@@ -1074,7 +1470,7 @@ describe("registry commands", () => {
       JSON.stringify(
         {
           ...result,
-          pagination: { hasMore: false, limit: 100, offset: 0, total: 1 },
+          pagination: { hasMore: false, limit: 500, offset: 0, total: 1 },
         },
         null,
         2,
@@ -1405,7 +1801,7 @@ describe("registry commands", () => {
       JSON.stringify(
         {
           items: [],
-          pagination: { hasMore: false, limit: 100, offset: 0, total: 0 },
+          pagination: { hasMore: false, limit: 500, offset: 0, total: 0 },
           errors: result.errors,
         },
         null,

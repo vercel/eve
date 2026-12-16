@@ -4,7 +4,7 @@ import { select, text } from "../../ask.js";
 import { appendEnv } from "../../append-env.js";
 import type { VercelProjectReference } from "../../project-resolution.js";
 import { openUrl } from "../../primitives/open-url.js";
-import { deriveSlackConnectorSlug } from "../../scaffold/index.js";
+import { connectChannelTemplate, deriveSlackConnectorSlug } from "../../scaffold/index.js";
 import { writeTextFile } from "../../scaffold/files.js";
 import type { SetupApplyContext, SetupPrepareContext } from "../types.js";
 import { provisionPhotonConnector } from "./connect.js";
@@ -16,7 +16,7 @@ import {
   type PhotonManagedProject,
 } from "./management.js";
 
-export interface PhotonSetupPlan {
+interface PhotonSetupPlan {
   agentName: string;
   credentials: "vercel-connect" | "environment";
   photonProject: "create" | { projectId: string; projectSecret: string };
@@ -64,13 +64,12 @@ export default photonIMessageChannel({
 `;
 
 function connectTemplate(connectorUid: string): string {
-  return `import { connectPhotonCredentials } from "@vercel/connect/eve";
-import { photonIMessageChannel } from "eve/channels/photon";
-
-export default photonIMessageChannel({
-  credentials: connectPhotonCredentials(${JSON.stringify(connectorUid)}),
-});
-`;
+  return connectChannelTemplate({
+    channel: "photon",
+    channelExport: "photonIMessageChannel",
+    credentialsExport: "connectPhotonCredentials",
+    connectorUid,
+  });
 }
 
 export async function preparePhotonSetup(
@@ -187,10 +186,7 @@ async function resolvePhotonProject(
       phoneNumber: plan.phoneNumber,
     });
   if (plan.phoneNumber === undefined) throw new Error("Photon phone number is required.");
-  const spinner = context.presenter.log.spinner?.("Waiting for Photon approval…", {
-    kind: "external-action",
-    emphasis: "browser",
-  });
+  const spinner = context.presenter.log.spinner?.("Waiting for Photon approval…");
   let authorizationAction:
     | ReturnType<SetupApplyContext["presenter"]["beginExternalAction"]>
     | undefined;
@@ -229,7 +225,7 @@ export async function applyPhotonSetup(
         credentials: managedProject,
         log: context.presenter.log,
         project: plan.vercelProject!,
-        projectRoot: context.appRoot,
+        projectRoot: context.projectRoot,
         slug,
         signal: context.signal,
       });
@@ -237,7 +233,7 @@ export async function applyPhotonSetup(
         force: context.force,
       });
     } else {
-      await deps.appendEnv(join(context.appRoot, ".env.local"), {
+      await deps.appendEnv(join(context.projectRoot, ".env.local"), {
         IMESSAGE_PROJECT_ID: managedProject.projectId,
         IMESSAGE_PROJECT_SECRET: managedProject.projectSecret,
       });

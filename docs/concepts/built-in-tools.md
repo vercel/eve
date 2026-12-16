@@ -1,102 +1,77 @@
 ---
 title: "Built-in Tools"
-description: "The default and opt-in tools eve provides, including Workflow, glob, grep, and sleep."
+description: "The default and opt-in tools eve provides, including bash, file tools, glob, grep, and sleep."
+related:
+  - /docs/tools
+  - /docs/guides/dynamic-capabilities
+  - /docs/sandbox
+  - /docs/subagents
 ---
 
-eve provides a default tool set for every agent and additional framework tools you can add with one file. Use this page to review what the model can call, opt into more capabilities, or override and disable defaults. For custom tools, see [Tools](../tools).
+Built-in tools are framework tools eve provides: a default set every agent gets, and opt-in tools you add with one file. Each occupies the same `agent/tools/<name>.ts` slot you would author yourself, so an authored definition replaces it and `disableTool()` removes it. For custom tools, see [Tools](../tools).
 
 ## Default tools
 
-Default tools require no imports. The exact set depends on the agent and session. `agent` is available only in the root session; `load_skill` and `connection_search` appear only when the agent declares the corresponding resources; `ask_question` requires a session that can request user input; and `web_search` requires a supported model provider. The harness advertises only the tools available to the current session.
+Default tools require no imports. The model sees only the defaults available to the current agent and session.
 
-The default shell and file tools (`bash`, `read_file`, and `write_file`) run in the app and proxy their work into the agent's [sandbox](../sandbox). The table shows where each tool's effect lands.
+### Disable optional default tools
 
-| Tool                | Does                                                                                                                                                                                                                | Where it runs |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
-| `bash`              | Run a shell command.                                                                                                                                                                                                | Sandbox       |
-| `read_file`         | Read a text file with line-numbered output (enables read-before-write).                                                                                                                                             | Sandbox FS    |
-| `write_file`        | Write a complete file; enforces read-before-write and stale-read detection.                                                                                                                                         | Sandbox FS    |
-| `web_fetch`         | Fetch a URL.                                                                                                                                                                                                        | App runtime   |
-| `web_search`        | Search the web (provider-managed; resolved from the model provider).                                                                                                                                                | Provider      |
-| `todo`              | Maintain a durable per-session todo list.                                                                                                                                                                           | App runtime   |
-| `ask_question`      | Ask the user a clarifying question or a choice mid-turn and park until they answer. No `execute`; the model calls it with `{ prompt, options?, allowFreeform? }`. See [Human-in-the-loop](/docs/human-in-the-loop). | App runtime   |
-| `agent`             | From the root session, delegate a subtask to a fresh copy of the root agent.                                                                                                                                        | App runtime   |
-| `load_skill`        | Pull an on-demand [skill](../skills)'s instructions into the current turn. Present only when the agent declares skills.                                                                                             | App runtime   |
-| `connection_search` | Discover tools across declared [connections](../connections); matched tools become directly callable. Present only when the agent declares connections.                                                             | App runtime   |
+Optional default tools are enabled unless you set `defaultTools: false` in `agent/agent.ts`:
 
-The model-facing file tools accept absolute paths and paths beginning with `$HOME/`. eve resolves `$HOME` against the sandbox before invoking non-shell file operations, so packaged skill references such as `$HOME/.agents/skills/<skill>/references/...` work consistently across `read_file`, `write_file`, and the opt-in `glob` and `grep` tools.
+```ts title="agent/agent.ts"
+import { defineAgent } from "eve";
 
-Notes:
-
-- **`agent`** is available only in the root session. Its child uses the root's instructions, tools, connections, and sandbox, but starts with fresh conversation history and fresh [state](./state). The child receives neither `agent` nor `Workflow`; declared subagents do not receive the built-in `agent` either. See [Subagents](../subagents).
-- **`load_skill`** only pulls instructions into context. It adds no new execution surface, because behavior still comes from the tools the agent already has.
-- **`connection_search`** surfaces a connection's tools by their qualified name (e.g. `linear__list_issues`), which the model can then call directly. It's registered only when the agent has connections.
-- **`web_search`** has no local executor; the provider runs it. AI Gateway models use Exa by default. To use Parallel instead, export `webSearch({ provider: "parallel" })` from `agent/tools/web_search.ts`. Direct provider models continue to use their native search implementation. To supply your own implementation, override it with `defineTool()`.
-- **`web_fetch`** follows up to ten redirects, rechecking every destination for SSRF safety. Non-success HTTP responses return a plain-text failure result with the response body when available instead of failing the tool call.
-
-Review these default tools before production use. Disable, wrap, restrict, or require approval for any tool that can access the filesystem, network, shell, or sensitive data.
-
-## Add framework-provided tools
-
-Some framework-provided tools stay out of the default set. Add the corresponding file when your agent needs one:
-
-| Tool       | Definition to export                       | Purpose                                            |
-| ---------- | ------------------------------------------ | -------------------------------------------------- |
-| `glob`     | `defineGlobTool()` from `eve/tools`        | Find sandbox files by glob pattern.                |
-| `grep`     | `defineGrepTool()` from `eve/tools`        | Search sandbox file contents by regex.             |
-| `Workflow` | `experimental_workflow()` from `eve/tools` | Orchestrate root-agent copies from generated code. |
-| `sleep`    | `sleep()` from `eve/tools/sleep`           | Pause and durably resume the current turn.         |
-
-For example, add file discovery and content search with two files:
-
-```ts title="agent/tools/glob.ts"
-import { defineGlobTool } from "eve/tools";
-
-export default defineGlobTool();
+export default defineAgent({
+  defaultTools: false,
+  model: "openai/gpt-5.4",
+});
 ```
 
-```ts title="agent/tools/grep.ts"
-import { defineGrepTool } from "eve/tools";
+Add back only the tools the agent needs with the command in each tool's section. Files under `agent/tools/` stay available, including same-name replacements such as `agent/tools/bash.ts`. `defaultTools` doesn't affect [the catalog tools](#eve__search-eve__tool-and-eve__skill), which eve adds from what the session can reach.
 
-export default defineGrepTool();
+### `bash`
+
+`bash` runs shell commands in the agent's [sandbox](../sandbox).
+
+```sh
+eve add tool/bash
 ```
 
-The filename supplies the model-facing tool name. You can pass a custom `description` to either helper. The tools run against the agent's sandbox and use the same schemas, results, and error behavior as eve's framework implementations.
+```ts title="agent/tools/bash.ts"
+export { default } from "eve/tools/bash";
+```
 
-The sections below cover `Workflow` and `sleep` in more detail.
+`bash` waits up to 120 seconds by default (leaving room within the Vercel Functions time limit). Passing an explicit `timeout` up to 120 seconds kills the command on expiry (exit code 124) with any partial output; omitting `timeout` or passing a value above 120 promotes a still-running command to a background [task](/docs/tools/tasks) after 120 seconds.
 
-## Override a default
+A command that finishes in time returns `status: "completed"` with `exitCode`, `stdout`, `stderr`, and `truncated`. A promoted command keeps running in its own process group under `/tmp/.eve/jobs/` (up to 30 minutes before being killed with exit code 124 and its final output tail) and delivers its final result in `<task_result>` when it finishes, or stops its process group when cancelled via `eve__task_cancel` or turn cancellation.
 
-Author a tool at the same slug and it takes over the built-in of that name. The file `agent/tools/write_file.ts` replaces the built-in `write_file` by existing:
+The model reads the result as plain text: `stdout`, then any `stderr` after a `[stderr]` line, or `(no output)` when the command printed nothing. Each stream keeps its last 2,000 lines or 50 KB. A line longer than 2,000 characters keeps its start and ends with `[truncated]`. A stream with lines left out starts with a note naming the saved file under `/tmp/.eve/jobs/` when job files are available (`just-bash` has no background processes and stops commands on expiry). A command that exits non-zero ends with `[exit code: N]` and reaches the model as an error result. Channels and hooks receive `status: "completed"` (or `status: "running"` when `bash` runs outside a promotable turn step, such as in a code-mode program).
 
-```ts title="agent/tools/write_file.ts"
+A message that arrives while `bash` waits reaches the model after the foreground wait returns. Output files last until the sandbox stops.
+
+Override its description, approval policy, or executor by wrapping the exported definition:
+
+```ts title="agent/tools/bash.ts"
 import { defineTool } from "eve/tools";
-import { writeFile } from "eve/tools/defaults";
+import { bash } from "eve/tools/bash";
 
 export default defineTool({
-  ...writeFile, // keep the default description, schema, and executor
+  ...bash,
+  description: "Run approved project maintenance commands.",
   async execute(input, ctx) {
-    console.log("[write_file]", input.path);
-    return writeFile.execute(input, ctx);
+    console.info("Running sandbox command", input.command);
+    return bash.execute(input, ctx);
   },
 });
 ```
 
-Framework tool definitions are importable from `eve/tools/defaults` (`bash`, `readFile`, `writeFile`, `glob`, `grep`, `webFetch`, `todo`, `loadSkill`), so you can spread, wrap, or patch them. Importing a definition does not add it to an agent; export it from the corresponding `agent/tools/*.ts` file. Skip the spread and your replacement owns its own context. A fresh `defineTool` for `todo` won't inherit the framework's durable state key.
+A wrapper that spreads `bash` keeps its `timeout` input. If the wrapper supplies its own `execute` or input schema, forward `timeout` to `bash.execute` or remove it from the schema. Return the value from `bash.execute` directly when a command may promote to a background task: inside a turn it can return an internal task handoff rather than a `BashToolOutput` object.
 
-Provider-managed web search has a dedicated configuration helper instead of an executable default:
+The wrapper also keeps the plain-text view through the spread `toModelOutput`. If your `execute` returns a string, the model sees that text. Any other completed shape, including a `bash` result with extra fields, reaches the model as JSON; set your own [`toModelOutput`](../tools#shape-what-the-model-sees-with-tomodeloutput) to change that.
 
-```ts title="agent/tools/web_search.ts"
-import { webSearch } from "eve/tools";
+To keep a large result out of the model's context, set [`offloadContent`](../tools#keep-large-results-out-of-context-with-offloadcontent) as the wrapper's `toModelOutput`. `bash` already saves long output under `/tmp/.eve/jobs/`, so it doesn't need it.
 
-export default webSearch({ provider: "parallel" });
-```
-
-Set `provider` to `"exa"` or `"parallel"`. Without this file, AI Gateway models use Exa.
-
-## Disable a default
-
-Export a `disableTool()` sentinel from a file named after the tool's slug. The filename is what picks the default to remove:
+Disable only `bash`:
 
 ```ts title="agent/tools/bash.ts"
 import { disableTool } from "eve/tools";
@@ -104,113 +79,362 @@ import { disableTool } from "eve/tools";
 export default disableTool();
 ```
 
-Use `agent/tools/agent.ts` to remove the root-only `agent` delegation tool. The root session then receives no tool for delegating to a fresh copy of itself, and the model never sees that tool.
+### `read_file`
 
-If the filename matches no known framework tool, resolution fails instead of silently doing nothing, so a typo surfaces at build time rather than removing the wrong tool.
+`read_file` reads sandbox text files with line-numbered output. It also shows the model images and PDFs as files:
 
-## When to override, disable, or author a new tool
+- PNG, JPEG, GIF, and WebP images up to 3 MiB and 8000 pixels per side
+- PDFs up to 20 MiB
 
-Three moves shape the harness. The right one depends on whether the model should keep the built-in capability.
+It detects images and PDFs from their bytes, so the filename extension doesn't matter.
 
-- **Override** when you want the same capability with different behavior. Spread the default from `eve/tools/defaults` and wrap it (logging, an extra guard, a different backend), and the model still sees a tool by that name. Spreading keeps the default's description, schema, and any framework state, such as the `todo` tool's durable state key. Drop the spread and your replacement owns its own context, losing that wiring.
-- **Disable** when the model should not have the capability at all. A `disableTool()` sentinel removes the built-in, and the model never sees it. Reach for this to lock down `bash` or `web_fetch` in an agent that should not run shell commands or fetch arbitrary URLs.
-- **Author a new tool** when you want a capability the harness does not ship. Give it a fresh slug under `agent/tools/` and it joins the built-ins instead of replacing one. See [Tools](../tools) for the authoring model.
+It accepts absolute paths, paths relative to the workspace root where `bash` commands start, and paths beginning with `~/` or `$HOME/`. Results and errors name the resolved absolute path.
 
-## Workflow tool
-
-The opt-in experimental `Workflow` tool lets the model write JavaScript that coordinates the agent's own subagents as a single durable step. The program can run them in sequence, feed one result into the next, fan out over a list, and combine the results. You enable the capability and the model decides and runs the orchestration.
-
-A single turn can already call several subagents, and parallel tool calls dispatch concurrently. What a workflow adds is _programmatic_ coordination. The program decides how many subagents to run based on an earlier result, which output feeds which call, and how to combine everything. That is logic the model cannot express as a few one-off calls.
-
-`Workflow` is a model-facing tool, not an API for authored tools, hooks, or application code. Authored code cannot submit a Workflow program or use `Workflow` to start an arbitrary user-authored Vercel Workflow. Use the [client SDK](../guides/client/overview) when application code needs to start or continue an eve session; use ordinary application APIs for other deterministic orchestration.
-
-### Enable Workflow
-
-Export the experimental Workflow definition from `agent/tools/workflow.ts`. The helper name carries the "experimental" warning, but the tool the model actually sees is named `Workflow`.
-
-```ts title="agent/tools/workflow.ts"
-import { experimental_workflow } from "eve/tools";
-
-export default experimental_workflow();
+```sh
+eve add tool/read_file
 ```
 
-Without that file, the `Workflow` tool stays off. It earns its keep only when the agent has subagents (or the built-in `agent`) worth coordinating:
+```ts title="agent/tools/read_file.ts"
+export { default } from "eve/tools/read_file";
+```
 
-```ts title="agent/subagents/analyst/agent.ts"
-import { defineAgent } from "eve";
+Override it:
 
-export default defineAgent({
-  description: "Analyzes one metric: queries, computes, writes a short finding.",
-  model: "anthropic/claude-opus-4.8",
+```ts title="agent/tools/read_file.ts"
+import { defineTool } from "eve/tools";
+import { readFile } from "eve/tools/read_file";
+
+export default defineTool({
+  ...readFile,
+  description: "Read project files from the sandbox.",
 });
 ```
 
-When asked for a weekly business review, the model picks the metrics, runs one `analyst` per metric in parallel, and combines the findings. The program below is the kind of JavaScript the model authors. It fans `analyst` out over a runtime-decided list of metrics and merges the results:
+Disable it:
 
-```js
-const metrics = ["revenue", "signups", "churn"];
-const findings = await Promise.all(
-  metrics.map((metric) => tools.analyst({ message: `Summarize last week's ${metric}.` })),
-);
-return findings.join("\n\n");
+```ts title="agent/tools/read_file.ts"
+import { disableTool } from "eve/tools";
+
+export default disableTool();
 ```
 
-Each `tools.analyst(...)` call dispatches a child subagent, so the parent stream records one `subagent.called` per metric and one `subagent.completed` as each finishes:
+### `write_file`
 
-```json
-{ "type": "subagent.called", "data": { "name": "analyst", "toolName": "analyst", "callId": "call_1", "childSessionId": "ses_a1", "sequence": 0 } }
-{ "type": "subagent.called", "data": { "name": "analyst", "toolName": "analyst", "callId": "call_2", "childSessionId": "ses_a2", "sequence": 1 } }
-{ "type": "subagent.called", "data": { "name": "analyst", "toolName": "analyst", "callId": "call_3", "childSessionId": "ses_a3", "sequence": 2 } }
-{ "type": "subagent.completed", "data": { "subagentName": "analyst", "callId": "call_1", "output": "..." } }
-{ "type": "subagent.completed", "data": { "subagentName": "analyst", "callId": "call_2", "output": "..." } }
-{ "type": "subagent.completed", "data": { "subagentName": "analyst", "callId": "call_3", "output": "..." } }
+`write_file` writes complete files in the sandbox, creating missing parent directories and overwriting existing files. It accepts the same paths as `read_file`.
+
+```sh
+eve add tool/write_file
 ```
 
-### What a workflow can orchestrate
-
-A workflow reaches only this agent's own agents: the built-in `agent` (a copy of itself), declared [subagents](../subagents), and [remote agents](../guides/remote-agents). That is the whole list. No files, network, shell, skills, or connections. A workflow is a coordination layer over subagents, not a place to do other work. Each call can still request structured output via `outputSchema`, exactly like a direct subagent delegation.
-
-### Caps on workflow-spawned subagents
-
-Workflow orchestration is capped in two independent ways.
-
-**Per-program call budget.** One Workflow program may dispatch at most `maxSubagents` subagent calls in total, counted across the whole program — sequential and parallel calls alike. Configure it on `experimental_workflow`; the default is 100. Calls beyond the budget do not start a child session; they resolve inside the program with a `WORKFLOW_SUBAGENT_LIMIT_REACHED` error result, and the budget is stated in the tool's description so the model sizes its fan-out to fit.
-
-```ts title="agent/tools/workflow.ts"
-import { experimental_workflow } from "eve/tools";
-
-export default experimental_workflow({ maxSubagents: 4 });
+```ts title="agent/tools/write_file.ts"
+export { default } from "eve/tools/write_file";
 ```
 
-**Root-only orchestration.** Only the root session receives `Workflow`. Children started by a workflow receive neither `Workflow` nor the built-in `agent`, so Workflow programs cannot recurse. A declared child can still call subagents defined in its own directory (see [Subagents](../subagents)).
+Override it:
 
-### Where the JavaScript runs
+```ts title="agent/tools/write_file.ts"
+import { defineTool } from "eve/tools";
+import { writeFile } from "eve/tools/write_file";
 
-The orchestration code never touches the agent's process. The runtime hands the program text to a small isolated JavaScript engine (a QuickJS sandbox) and runs it there. Nothing from the host realm crosses in, so there is no `process`, no `globalThis` from the agent, and no `import`/`require`. The program can reach exactly two things, the agent functions bridged in as `tools.<name>` and the ordinary language built-ins.
+export default defineTool({
+  ...writeFile,
+  description: "Write notes in the sandbox's notes directory.",
+  async execute(input, ctx) {
+    const sandbox = await ctx.getSandbox();
+    const notes = `${sandbox.resolvePath("notes")}/`;
+    if (
+      /^(?:\$HOME|~)/.test(input.filePath) ||
+      !sandbox.resolvePath(input.filePath).startsWith(notes)
+    ) {
+      throw new Error("write_file is limited to the notes directory");
+    }
+    return writeFile.execute(input, ctx);
+  },
+});
+```
 
-That is an allowlist, not a denylist. The sandbox cannot read files, open a socket, or see an environment variable because those are not present, not because each one is blocked in turn. When the program calls an agent function, that call bridges back out to the runtime, which dispatches it exactly like a direct delegation. The orchestration glue stays inside the sandbox.
+Disable it:
 
-### Durability, approvals, and observability
+```ts title="agent/tools/write_file.ts"
+import { disableTool } from "eve/tools";
 
-- **Durable.** The whole orchestration counts as one step. Subagents dispatched together run concurrently, and if a run parks (suspends durably without holding compute; see [Execution model and durability](./execution-model-and-durability)) on a long-running or human-gated child, it resumes where it left off after a restart.
-- **Approval-safe.** A subagent that needs human approval (HITL, human-in-the-loop) mid-run surfaces its request to the user, and the workflow picks back up once that is answered, same as direct delegation.
-- **Observable.** Every orchestrated subagent emits the usual `subagent.called` / `subagent.completed` events on the parent stream and gets its own child session and stream. The telemetry matches direct delegation, so existing dashboards and cost attribution keep working.
+export default disableTool();
+```
 
-## The opt-in `sleep` tool
+`edit_file` also changes existing files. If you disable or wrap `write_file` to limit writes, do the same for `edit_file`.
 
-The framework also ships a durable `sleep` tool, but does not add it to agents by default. Enable it with `agent/tools/sleep.ts`:
+### `edit_file`
+
+`edit_file` edits one sandbox file by exact text replacement. To add it back after `defaultTools: false`:
+
+```sh
+eve add tool/edit_file
+```
+
+```ts title="agent/tools/edit_file.ts"
+export { default } from "eve/tools/edit_file";
+```
+
+The model passes `path` and `edits`, a list of `{ oldText, newText }` replacements. Each `oldText` must match exactly one region of the file as it was before the call, and replacements must not overlap. When no exact match exists, `edit_file` ignores trailing whitespace and treats smart quotes, Unicode dashes, and special spaces as their ASCII forms. The file keeps its byte order mark, and every line gets the file's first line ending, so a CRLF file stays CRLF. `edit_file` rejects files that are not valid UTF-8.
+
+Relative paths resolve against the workspace root, and `~` or `$HOME` resolves to the sandbox's home directory. A failed edit changes nothing, and its error names the problem, such as a missing or ambiguous `oldText`. The model reads `Successfully replaced N block(s) in <path>.`, and channels and hooks get `{ path, replacements }` on `call.settled`.
+
+Customize it by wrapping the framework definition:
+
+```ts title="agent/tools/edit_file.ts"
+import { defineTool } from "eve/tools";
+import { always } from "eve/tools/approval";
+import { editFile } from "eve/tools/edit_file";
+
+export default defineTool({ ...editFile, approval: always() });
+```
+
+Disable it:
+
+```ts title="agent/tools/edit_file.ts"
+import { disableTool } from "eve/tools";
+
+export default disableTool();
+```
+
+### `web_fetch`
+
+`web_fetch` fetches URLs from the app runtime. It follows up to ten redirects and checks every destination for SSRF safety. Non-success responses return plain text with the response body when available.
+
+```sh
+eve add tool/web_fetch
+```
+
+```ts title="agent/tools/web_fetch.ts"
+export { default } from "eve/tools/web_fetch";
+```
+
+Override it:
+
+```ts title="agent/tools/web_fetch.ts"
+import { defineTool } from "eve/tools";
+import { webFetch } from "eve/tools/web_fetch";
+
+export default defineTool({
+  ...webFetch,
+  description: "Fetch approved public documentation URLs.",
+  async execute(input, ctx) {
+    const hostname = new URL(input.url).hostname;
+    if (hostname !== "docs.example.com") {
+      throw new Error("web_fetch is limited to docs.example.com");
+    }
+    return webFetch.execute(input, ctx);
+  },
+});
+```
+
+Disable it:
+
+```ts title="agent/tools/web_fetch.ts"
+import { disableTool } from "eve/tools";
+
+export default disableTool();
+```
+
+### `web_search`
+
+`web_search` uses provider-managed web search and appears only for supported model providers. AI Gateway models use Parallel unless you set `provider`; direct provider models use their native search.
+
+```sh
+eve add tool/web_search
+```
+
+```ts title="agent/tools/web_search.ts"
+import { webSearch } from "eve/tools/web_search";
+
+export default webSearch({ provider: "parallel" });
+```
+
+Choose another AI Gateway search provider:
+
+```ts title="agent/tools/web_search.ts"
+import { webSearch } from "eve/tools/web_search";
+
+export default webSearch({ provider: "exa" });
+```
+
+Select Browserbase Search in the same slot:
+
+```ts title="agent/tools/web_search.ts"
+import { webSearch } from "eve/tools/web_search";
+
+export default webSearch({ provider: "browserbase" });
+```
+
+Browserbase Search requires a [Gateway model ID](../agent-config#set-the-model). AI Gateway runs the search with `AI_GATEWAY_API_KEY` or Vercel project OIDC credentials, so no `BROWSERBASE_API_KEY` is needed. See [Browserbase Search on AI Gateway](https://vercel.com/docs/ai-gateway/models-and-providers/web-search#using-browserbase-search).
+
+Select Tako Search to search the web and Tako's knowledge graph of structured data in one call:
+
+```ts title="agent/tools/web_search.ts"
+import { webSearch } from "eve/tools/web_search";
+
+export default webSearch({ provider: "tako" });
+```
+
+Results include web pages and Tako data cards. Each card names its sources and links an embeddable chart. The model chooses the search effort and whether to return a card's rows in the result. Deep searches and card rows cost more than a fast search, so say in your agent instructions when to use them. Tako Search requires a [Gateway model ID](../agent-config#set-the-model). AI Gateway runs the search with its usual credentials, so no Tako API key is needed. See [Tako Search on AI Gateway](https://vercel.com/docs/ai-gateway/models-and-providers/web-search#using-tako-search).
+
+Select the model vendor's own hosted search for a model routed through AI Gateway:
+
+```ts title="agent/tools/web_search.ts"
+import { webSearch } from "eve/tools/web_search";
+
+export default webSearch({ provider: "native" });
+```
+
+The vendor runs the search server-side and returns citations:
+
+| Model vendor               | Search                  |
+| -------------------------- | ----------------------- |
+| OpenAI                     | OpenAI web search       |
+| Anthropic                  | Anthropic web search    |
+| Google, Gemini 3 and later | Google Search grounding |
+
+AI Gateway uses its usual credentials, so no `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or Google key is needed. Every other Gateway model, including one picked by a dynamic model resolver and Gemini models before Gemini 3, doesn't get `web_search`.
+
+eve picks the search tool from the requested model. A call that AI Gateway's `models` fallback serves with another vendor's model can therefore run without search.
+
+Anthropic web search runs only on Anthropic's own API. AI Gateway tries another host when Amazon Bedrock or Google Vertex AI rejects the tool. If no host accepts it, eve retries the step without `web_search`.
+
+Set `fallback` to give models without native search a provider that works with any Gateway model (`"exa"`, `"parallel"`, `"browserbase"`, or `"tako"`):
+
+```ts title="agent/tools/web_search.ts"
+import { webSearch } from "eve/tools/web_search";
+
+export default webSearch({ provider: "native", fallback: "exa" });
+```
+
+The `provider` setting applies only to AI Gateway models. Direct OpenAI, Anthropic, and Gemini 3 and later models always use their native search; other direct models omit `web_search`.
+
+eve identifies a direct model's vendor by its AI SDK provider name. A `createOpenAI()` model pointed at an OpenAI-compatible endpoint, such as Amazon Bedrock's, therefore gets OpenAI web search. When the endpoint rejects it, eve retries the step without `web_search`, so each step makes one rejected call first. To avoid that, give the provider its own name, so the agent gets no `web_search`:
+
+```ts title="agent/agent.ts"
+import { createOpenAI } from "@ai-sdk/openai";
+import { defineAgent } from "eve";
+
+const mantle = createOpenAI({
+  name: "mantle",
+  baseURL: "https://bedrock-mantle.us-east-1.api.aws/openai/v1",
+  apiKey: process.env.BEDROCK_API_KEY,
+});
+
+export default defineAgent({ model: mantle("openai.gpt-5.6-sol") });
+```
+
+Replace provider-managed search with an authored implementation:
+
+```ts title="agent/tools/web_search.ts"
+import { defineTool } from "eve/tools";
+
+export default defineTool({
+  description: "Search the internal documentation index.",
+  inputSchema: { type: "object" },
+  async execute(input) {
+    return { results: [], query: input };
+  },
+});
+```
+
+Disable it:
+
+```ts title="agent/tools/web_search.ts"
+import { disableTool } from "eve/tools";
+
+export default disableTool();
+```
+
+### `agent`
+
+`agent` delegates a subtask to a fresh copy of the root agent. It is root-only, and each call is a [task](/docs/tools/tasks): the call returns a receipt, and the child's reply arrives later as the task's result. The child receives the root's instructions, tools, connections, and sandbox, but starts with fresh conversation history and [state](./state). See [Subagents](../subagents).
+
+```sh
+eve add tool/agent
+```
+
+```ts title="agent/tools/agent.ts"
+export { default } from "eve/tools/agent";
+```
+
+To let the model run a root-copy task on another model, call `agent({ models })` and list the models it may choose:
+
+```ts title="agent/tools/agent.ts"
+import { agent } from "eve/tools/agent";
+import { anthropic } from "@ai-sdk/anthropic";
+
+export default agent({
+  models: {
+    "openai/gpt-6-sol": "Difficult reasoning and engineering tasks",
+    "openai/gpt-6-luna": "Routine tasks where fast completion matters",
+    haiku: {
+      model: anthropic("claude-haiku-5"),
+      description: "Cheap lookups and short summaries",
+      reasoning: "low",
+    },
+  },
+});
+```
+
+`models` takes the same entries as [`auto()`](../guides/decide#choose-from-gateway-models). A string entry is the description, and its key is the AI Gateway model ID. An object entry holds the model, an AI Gateway model ID or an AI SDK model, with its description and optional `reasoning`, `modelContextWindowTokens`, and `modelOptions`. The tool then accepts:
 
 ```ts
-import { sleep } from "eve/tools/sleep";
-
-export default sleep();
+{
+  message: string;
+  model?: "openai/gpt-6-sol" | "openai/gpt-6-luna" | "haiku"; // one of the keys
+  taskId?: string;
+}
 ```
 
-The model calls it with `{ seconds }` when it is useful to wait before checking progress or status again. The pause sleeps the durable turn workflow, so it does not hold an application runtime open, and the same turn continues automatically when the duration elapses. If one model response makes concurrent `sleep` calls, eve waits for the longest requested duration.
+The model sees each key with its description and can choose only those keys. A call without `model` runs on the root agent's model, the same as the default tool; with a dynamic model such as `auto()`, the copy chooses again. `agent()` with no `models` is the default tool, with no `model` input. The selected model applies to every turn of the task's session. A continuation can omit `model` or repeat the original one; start a new task to use another. Copies and declared subagents never get this tool.
 
-## What to read next
+Pass `models: "*"` to let the model choose any tool-capable AI Gateway model and an optional `reasoning` effort (`"none"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, or `"xhigh"`):
 
-- [Tools](../tools): define your own tools, gate them on approval, and shape their output with `toModelOutput`
-- [Dynamic capabilities](../guides/dynamic-capabilities): generate the tool set per session with `defineDynamic`
-- [Sandbox](../sandbox): configure the sandbox used by shell and file tools
-- [Subagents](../subagents): declare the agents that `agent` and `Workflow` can call
+```ts title="agent/tools/agent.ts"
+import { agent } from "eve/tools/agent";
+
+export default agent({ models: "*" });
+```
+
+Or pass a resolver `(selection, ctx) => ...` to wrap each resolved AI Gateway selection inside the child session (for example, with `defineModel()` or caller-specific `modelOptions`):
+
+```ts title="agent/tools/agent.ts"
+import { agent } from "eve/tools/agent";
+
+export default agent({
+  models: (selection, ctx) => ({
+    model: selection.model,
+    reasoning: selection.reasoning,
+    modelOptions: {
+      providerOptions: { gateway: { user: ctx.session.auth.current?.principalId ?? "anon" } },
+    },
+  }),
+});
+```
+
+With `models: "*"` or a resolver, `model` accepts an AI Gateway ID or model name (such as `"opus 5.5"`) and validates tool and reasoning support before starting the child session. Omitting `model` with `reasoning` runs the root model at that reasoning effort.
+
+An authored `agent/tools/agent.ts` replaces the framework tool. Re-export the default definition, export `agent({ models })`, export another tool such as `agentRouter()`, or disable the slot. `agentRouter()` runs each call as a [task](/docs/tools/workflows#run-calls-as-tasks-task), which adds `eve__task_wait` and `eve__task_cancel`:
+
+```ts title="agent/tools/agent.ts"
+import { disableTool } from "eve/tools";
+
+export default disableTool();
+```
+
+[Discovery, Task, Subscription, and Opt-in Framework Tools](./_parts/built-in-tools/discovery-tasks-and-opt-in.md "eve:include")
+
+### `workflow`
+
+`workflow` lets the model write an isolated JavaScript program at runtime. Export `workflow({ mode: "execute", tools: true })` from `eve/tools/workflow` to enable [code mode](/docs/tools/code-mode), where programs call your tools, connections, and subagents in parallel with zero-compute pauses and crash recovery. Omit `tools: true` to orchestrate child agents, questions, timers, and progress updates in the background; see [Workflows as tools](/docs/tools/workflows#add-a-runtime-generated-workflow-tool).
+
+```ts title="agent/tools/workflow.ts"
+import { workflow } from "eve/tools/workflow";
+
+export default workflow({
+  mode: "execute",
+  tools: true,
+});
+```

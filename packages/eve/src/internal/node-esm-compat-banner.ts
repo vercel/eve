@@ -1,88 +1,128 @@
-/**
- * Options for {@link buildNodeEsmCompatBanner} and
- * {@link createNodeEsmCompatBannerPlugin}.
- *
- * Bundle output that re-declares one of the CJS path globals at the top
- * level would otherwise collide with the banner, producing
- * `SyntaxError: Identifier '__dirname' has already been declared` at load
- * time. The banner builder omits any line whose binding the chunk already
- * provides.
- */
-interface NodeEsmCompatBannerOptions {
-  /** Whether to expose a CommonJS `require` shim alongside the path globals. */
-  readonly includeRequire?: boolean;
-}
+import {
+  collectAstReferencedIdentifiers,
+  parseWorkflowSourceAst,
+} from "#internal/workflow-build/workflow-source-ast.js";
 
 interface BannerLine {
   readonly importLine: string;
   readonly declarationLine: string;
-  readonly bindingPattern: RegExp;
+  readonly bindingName: string;
 }
 
-// Match `const|let|var <name>` at the literal start of a line. Bundler
-// output places module-scope declarations at column zero; indented
-// declarations live inside functions, classes, or blocks and therefore do
-// not collide with the banner.
+interface ParsedNode {
+  readonly body?: ParsedNode | readonly ParsedNode[];
+  readonly type: string;
+  readonly name?: string;
+  readonly declarations?: readonly { readonly id: ParsedNode }[];
+}
+
+interface ParsedProgram {
+  readonly body: readonly ParsedNode[];
+}
+
 const BANNER_LINES: readonly BannerLine[] = [
   {
     importLine: 'import { fileURLToPath as __eveFileURLToPath } from "node:url";',
     declarationLine: "const __filename = __eveFileURLToPath(import.meta.url);",
-    bindingPattern: /^(?:const|let|var)\s+__filename(?![\w$])/m,
+    bindingName: "__filename",
   },
   {
     importLine: 'import { dirname as __eveDirname } from "node:path";',
     declarationLine: "const __dirname = __eveDirname(__filename);",
-    bindingPattern: /^(?:const|let|var)\s+__dirname(?![\w$])/m,
+    bindingName: "__dirname",
+  },
+  {
+    importLine: 'import { createRequire as __eveCreateRequire } from "node:module";',
+    declarationLine: "const require = __eveCreateRequire(import.meta.url);",
+    bindingName: "require",
   },
 ];
 
 const FILENAME_BANNER_LINE = BANNER_LINES[0]!;
 const DIRNAME_BANNER_LINE = BANNER_LINES[1]!;
+const REQUIRE_BANNER_LINE = BANNER_LINES[2]!;
+const STANDALONE_DIRNAME_DECLARATION =
+  "const __dirname = __eveDirname(__eveFileURLToPath(import.meta.url));";
+const DEAD_BANNER_CALL_LINES = new Set([
+  "__eveFileURLToPath(import.meta.url);",
+  "__eveDirname(__filename);",
+  "__eveDirname(__eveFileURLToPath(import.meta.url));",
+  "__eveCreateRequire(import.meta.url);",
+]);
 
-const REQUIRE_LINE: BannerLine = {
-  importLine: 'import { createRequire as __eveCreateRequire } from "node:module";',
-  declarationLine: "const require = __eveCreateRequire(import.meta.url);",
-  bindingPattern: /^(?:const|let|var)\s+require(?![\w$])/m,
-};
+const BANNER_LINE_SET = new Set([
+  ...BANNER_LINES.flatMap((line) => [line.importLine, line.declarationLine]),
+  STANDALONE_DIRNAME_DECLARATION,
+  ...DEAD_BANNER_CALL_LINES,
+]);
 
-/**
- * Builds the ESM CommonJS-compatibility banner appropriate for a single
- * bundle chunk's code. Identifiers the chunk already binds at the top
- * level (e.g. `const __dirname = ...` emitted by an inlined module) are
- * skipped so the prepended banner never re-declares them.
- *
- * Returns an empty string when the chunk already provides every binding.
- */
-export function buildNodeEsmCompatBanner(
+export async function stripUnusedNodeEsmCompatBanner(
+  filename: string,
   code: string,
-  options: NodeEsmCompatBannerOptions = {},
-): string {
-  const lines: BannerLine[] = [...BANNER_LINES];
-
-  if (options.includeRequire === true) {
-    lines.push(REQUIRE_LINE);
+): Promise<string> {
+  if (
+    !code.includes("__eveFileURLToPath") &&
+    !code.includes("__eveDirname") &&
+    !code.includes("__eveCreateRequire")
+  ) {
+    return code;
   }
 
+  const lines = code.split("\n");
+  const body = lines.filter((line) => !BANNER_LINE_SET.has(line.trim())).join("\n");
+  const referenced =
+    body.includes("require") || body.includes("__dirname") || body.includes("__filename")
+      ? collectAstReferencedIdentifiers(await parseWorkflowSourceAst(filename, body))
+      : new Set<string>();
+  const usesRequire = referenced.has("require");
+  const usesDirname = referenced.has("__dirname");
+  const usesFilename =
+    referenced.has("__filename") ||
+    (usesDirname && lines.some((line) => line.trim() === DIRNAME_BANNER_LINE.declarationLine));
+  const usesFileURLToPath =
+    usesFilename ||
+    (usesDirname && lines.some((line) => line.trim() === STANDALONE_DIRNAME_DECLARATION));
+
+  const keepByLine = new Map<string, boolean>([
+    [FILENAME_BANNER_LINE.importLine, usesFileURLToPath],
+    [FILENAME_BANNER_LINE.declarationLine, usesFilename],
+    [DIRNAME_BANNER_LINE.importLine, usesDirname],
+    [DIRNAME_BANNER_LINE.declarationLine, usesDirname],
+    [STANDALONE_DIRNAME_DECLARATION, usesDirname],
+    [REQUIRE_BANNER_LINE.importLine, usesRequire],
+    [REQUIRE_BANNER_LINE.declarationLine, usesRequire],
+  ]);
+
+  const kept = lines.filter((rawLine) => {
+    const line = rawLine.trim();
+    if (DEAD_BANNER_CALL_LINES.has(line)) return false;
+    return keepByLine.get(line) ?? true;
+  });
+
+  return kept.length === lines.length ? code : kept.join("\n");
+}
+
+export function buildNodeEsmCompatBanner(program: ParsedProgram): string {
   const imports: string[] = [];
   const declarations: string[] = [];
-  const chunkProvidesFilename = FILENAME_BANNER_LINE.bindingPattern.test(code);
-  const chunkProvidesDirname = DIRNAME_BANNER_LINE.bindingPattern.test(code);
+  const topLevelBindings = collectTopLevelVariableBindings(program);
+  const chunkProvidesFilename = topLevelBindings.has(FILENAME_BANNER_LINE.bindingName);
+  const chunkProvidesDirname = topLevelBindings.has(DIRNAME_BANNER_LINE.bindingName);
 
-  for (const line of lines) {
-    if (line.bindingPattern.test(code)) {
+  for (const line of BANNER_LINES) {
+    if (topLevelBindings.has(line.bindingName)) {
       continue;
     }
 
     imports.push(line.importLine);
     declarations.push(
       line === DIRNAME_BANNER_LINE && chunkProvidesFilename
-        ? "const __dirname = __eveDirname(__eveFileURLToPath(import.meta.url));"
+        ? STANDALONE_DIRNAME_DECLARATION
         : line.declarationLine,
     );
   }
 
   if (chunkProvidesFilename && !chunkProvidesDirname) {
-    // The chunk's binding is initialized after this prepended banner.
     imports.unshift(FILENAME_BANNER_LINE.importLine);
   }
 
@@ -93,9 +133,32 @@ export function buildNodeEsmCompatBanner(
   return [...imports, ...declarations].join("\n");
 }
 
+function collectTopLevelVariableBindings(program: ParsedProgram): ReadonlySet<string> {
+  const bindings = new Set<string>();
+
+  for (const statement of program.body) {
+    if (statement.type !== "VariableDeclaration") {
+      continue;
+    }
+
+    for (const declaration of statement.declarations ?? []) {
+      if (declaration.id.type === "Identifier" && declaration.id.name !== undefined) {
+        bindings.add(declaration.id.name);
+      }
+    }
+  }
+
+  return bindings;
+}
+
+interface BannerPluginContext {
+  parse(code: string): ParsedProgram;
+}
+
 interface BannerPlugin {
   readonly name: string;
   renderChunk(
+    this: BannerPluginContext,
     code: string,
     chunk?: { readonly fileName?: string },
   ): { code: string; map: SourceMap } | null;
@@ -109,18 +172,12 @@ interface SourceMap {
   readonly mappings: string;
 }
 
-/**
- * Creates a bundler plugin that prepends the Node ESM compatibility
- * banner to each output chunk, skipping any banner line whose binding
- * the chunk already provides. Compatible with both Rollup and Rolldown.
- */
-export function createNodeEsmCompatBannerPlugin(
-  options: NodeEsmCompatBannerOptions = {},
-): BannerPlugin {
+export function createNodeEsmCompatBannerPlugin(): BannerPlugin {
   return {
     name: "eve-node-esm-compat-banner",
     renderChunk(code, chunk) {
-      const banner = buildNodeEsmCompatBanner(code, options);
+      const program = mayDeclareCompatibilityBinding(code) ? this.parse(code) : { body: [] };
+      const banner = buildNodeEsmCompatBanner(program);
 
       if (banner === "") {
         return null;
@@ -138,6 +195,37 @@ export function createNodeEsmCompatBannerPlugin(
   };
 }
 
+const DECLARATION_TRIVIA = String.raw`(?:\s|/\*(?:[^*]|\*(?!/))*\*/|//[^\r\n\u2028\u2029]*[\r\n\u2028\u2029])*`;
+const DECLARATION_START = String.raw`(?:(?<![\w$"'\x60])(?:var|let|const|using)\b|,)${DECLARATION_TRIVIA}`;
+const BINDING_END = String.raw`(?![\w$])`;
+const COMPATIBILITY_BINDING_DECLARATION = new RegExp(
+  String.raw`${DECLARATION_START}(?:__filename|__dirname|require)${BINDING_END}`,
+);
+const IDENTIFIER_ESCAPE = String.raw`\\u(?:[\da-fA-F]{4}|\{[\da-fA-F]+\})`;
+const ESCAPED_IDENTIFIER_DECLARATION = new RegExp(
+  String.raw`${DECLARATION_START}([\w$]*(?:${IDENTIFIER_ESCAPE}[\w$]*)+)`,
+  "g",
+);
+const IDENTIFIER_ESCAPE_PATTERN = new RegExp(IDENTIFIER_ESCAPE, "g");
+
+function mayDeclareCompatibilityBinding(code: string): boolean {
+  return COMPATIBILITY_BINDING_DECLARATION.test(code) || declaresEscapedCompatibilityBinding(code);
+}
+
+function declaresEscapedCompatibilityBinding(code: string): boolean {
+  if (!code.includes("\\u")) return false;
+  for (const match of code.matchAll(ESCAPED_IDENTIFIER_DECLARATION)) {
+    const name = match[1]!.replace(IDENTIFIER_ESCAPE_PATTERN, (escape) => {
+      const codePoint = Number.parseInt(escape.slice(2).replace(/[{}]/g, ""), 16);
+      return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : "\uFFFD";
+    });
+    if (BANNER_LINES.some((line) => line.bindingName === name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function createPrependedLineSourceMap({
   insertedLineCount,
   source,
@@ -148,43 +236,12 @@ function createPrependedLineSourceMap({
   sourceContent: string;
 }): SourceMap {
   const originalLineCount = sourceContent.split("\n").length;
-  const lineMappings = Array.from({ length: originalLineCount }, (_, index) =>
-    encodeVlqFields(index === 0 ? [0, 0, 0, 0] : [0, 0, 1, 0]),
-  );
 
   return {
     version: 3,
     sources: [source],
     sourcesContent: [sourceContent],
     names: [],
-    mappings: `${";".repeat(insertedLineCount)}${lineMappings.join(";")}`,
+    mappings: `${";".repeat(insertedLineCount)}AAAA${";AACA".repeat(originalLineCount - 1)}`,
   };
-}
-
-const BASE64_VLQ_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const VLQ_BASE_SHIFT = 5;
-const VLQ_BASE = 1 << VLQ_BASE_SHIFT;
-const VLQ_BASE_MASK = VLQ_BASE - 1;
-const VLQ_CONTINUATION_BIT = VLQ_BASE;
-
-function encodeVlqFields(fields: readonly number[]): string {
-  return fields.map((field) => encodeVlqInteger(field)).join("");
-}
-
-function encodeVlqInteger(value: number): string {
-  let vlq = value < 0 ? (-value << 1) + 1 : value << 1;
-  let encoded = "";
-
-  do {
-    let digit = vlq & VLQ_BASE_MASK;
-    vlq >>>= VLQ_BASE_SHIFT;
-
-    if (vlq > 0) {
-      digit |= VLQ_CONTINUATION_BIT;
-    }
-
-    encoded += BASE64_VLQ_CHARS[digit];
-  } while (vlq > 0);
-
-  return encoded;
 }

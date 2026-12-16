@@ -7,54 +7,37 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { parseSessionCallback } from "#channel/session-callback.js";
-import { ContextContainer, contextStorage } from "#context/container.js";
+import { ContextContainer } from "#context/container.js";
 import { SessionCallbackKey, SessionIdKey } from "#context/keys.js";
 import {
   notifyTurnCallerStep,
   resolveInitialTurnCallerStep,
-} from "#execution/delegated-parent-notification.js";
-import { fireSessionCallbackStep } from "#execution/session-callback-step.js";
-import { startRemoteAgentSession } from "#execution/remote-agent-dispatch.js";
+} from "#hosts/workflow/subagents/parent-notification.js";
+import { REMOTE_AGENT_PROTOCOL_VERSION } from "#protocol/remote-agent-protocol.js";
+import { startRemoteAgentSession } from "#execution/agent-sessions/remote.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
-import { authHookToken, CallbackBaseUrlKey, getHookUrl } from "#harness/authorization.js";
+import {
+  authHookToken,
+  CallbackBaseUrlKey,
+  getHookUrl,
+} from "#execution/hitl/authorization-attempts.js";
 import {
   createEveCallbackRoutePath,
   createEveConnectionCallbackRoutePath,
 } from "#protocol/routes.js";
-import { ensureEveVercelOutputConfig } from "#public/next/vercel-output-config.js";
+import { ensureEveVercelOutputConfig } from "#framework/adapters/next/vercel-output-config.js";
+import { joinEveRoutePath } from "#shared/eve-route-path.js";
 import type { HarnessSession } from "#harness/types.js";
-
-/**
- * Deployment-shaped callback loop for multi-agent mode (issue #839).
- *
- * Two named parent agents are mounted behind per-agent public route
- * prefixes, exactly as `withEve({ agents })` generates them. The test wires
- * the real pieces end to end over live HTTP:
- *
- * 1. the actual Build Output routing config from
- *    `ensureEveVercelOutputConfig` (route `src` regexes + `request.path`
- *    transforms) drives a router emulating Vercel's documented semantics;
- * 2. the parent mints callback URLs through the real code paths — the
- *    remote-subagent session callback (`startRemoteAgentSession`) and the
- *    connection hook URL (`getHookUrl`);
- * 3. the remote side validates the callback metadata with the real
- *    create-session parser (`parseSessionCallback`) and posts the settled turn
- *    with the real durable step (`notifyTurnCallerStep`);
- * 4. each parent service only serves its own prefix-stripped `/eve/v1/*`
- *    callback routes — anything else 404s, matching production.
- *
- * The only simulated component is Vercel's route engine itself.
- */
 
 const DEPLOYMENT_AGENTS = [
   {
     name: "support",
-    publicRoutePrefix: "/eve/agents/support",
+    publicRoutePrefix: "/eve/support",
     serviceName: "eve-support",
   },
   {
     name: "billing",
-    publicRoutePrefix: "/eve/agents/billing",
+    publicRoutePrefix: "/eve/billing",
     serviceName: "eve-billing",
   },
 ] as const;
@@ -75,11 +58,6 @@ interface RoutedServiceRequest {
   readonly servicePath: string;
 }
 
-/**
- * Resolves an inbound public path the way the Vercel router does for the
- * generated Build Output config: match a top-level route `src` to pick the
- * destination service, then apply that service's `request.path` transform.
- */
 function routeDeploymentRequest(
   config: VercelOutputConfig,
   pathname: string,
@@ -131,8 +109,7 @@ interface RecordedServiceRequest {
 
 function createStubSession(sessionId: string): HarnessSession {
   return {
-    agent: { modelReference: { id: "test" }, system: "", tools: [] },
-    compaction: { recentWindowSize: 10, threshold: 100_000 },
+    compaction: {},
     continuationToken: `${sessionId}:continuation`,
     history: [],
     sessionId,
@@ -165,8 +142,6 @@ describe("multi-agent callback routing", () => {
       expectedSessionIds.set(agent.serviceName, `${agent.name}-session`);
     }
 
-    // Generate the real Build Output config the Next integration writes for
-    // two named agents on Vercel.
     vi.stubEnv("VERCEL", "1");
     try {
       await ensureEveVercelOutputConfig({
@@ -178,6 +153,7 @@ describe("multi-agent callback routing", () => {
           servicePrefix: `/_eve_internal/eve/${agent.name}`,
         })),
         nextRoot,
+        writeOutput: true,
       });
     } finally {
       vi.unstubAllEnvs();
@@ -187,9 +163,6 @@ describe("multi-agent callback routing", () => {
       await readFile(join(nextRoot, ".vercel", "output", "config.json"), "utf8"),
     ) as VercelOutputConfig;
 
-    // Deployment origin: routes public paths per the generated config, then
-    // serves each eve service's prefix-stripped framework callback routes.
-    // Unrouted paths 404, matching a deployment with no bare /eve/v1 mount.
     deploymentServer = createServer((request, response) => {
       const pathname = new URL(request.url ?? "/", "http://deployment.invalid").pathname;
       const routed = routeDeploymentRequest(outputConfig, pathname);
@@ -227,8 +200,6 @@ describe("multi-agent callback routing", () => {
     });
     deploymentOrigin = await listen(deploymentServer);
 
-    // Remote subagent: records the create-session body and returns the eve
-    // channel's canonical accepted response.
     remoteAgentServer = createServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -238,6 +209,7 @@ describe("multi-agent callback routing", () => {
         response.end(
           JSON.stringify({
             ok: true,
+            protocolVersion: REMOTE_AGENT_PROTOCOL_VERSION,
             sessionId: "remote-session-1",
             status: "accepted",
           }),
@@ -256,14 +228,13 @@ describe("multi-agent callback routing", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
   });
 
   function stubAgentRuntimeEnvironment(publicRoutePrefix: string | undefined): void {
-    // Mirrors the environment baked into the agent's deployed workflow
-    // functions: no local world override, non-production Vercel deployment,
-    // and (post-fix) the agent's public route prefix.
     vi.stubEnv("VERCEL_ENV", "");
     vi.stubEnv("WORKFLOW_LOCAL_BASE_URL", "");
+    vi.stubEnv("EVE_DEV", "1");
     if (publicRoutePrefix !== undefined) {
       vi.stubEnv("EVE_PUBLIC_ROUTE_PREFIX", publicRoutePrefix);
     }
@@ -288,7 +259,7 @@ describe("multi-agent callback routing", () => {
         remoteAgentName: "research",
       },
       callbackBaseUrl: resolveWorkflowCallbackBaseUrl(deploymentOrigin),
-      callbackToken,
+      parent: { continuationToken: callbackToken },
       remote: {
         description: "remote research agent",
         kind: "remote",
@@ -319,15 +290,14 @@ describe("multi-agent callback routing", () => {
 
       expect(remoteSessionId).toBe("remote-session-1");
       expect(callback.url).toBe(
-        `${deploymentOrigin}${agent.publicRoutePrefix}${createEveCallbackRoutePath(callbackToken)}`,
+        `${deploymentOrigin}${joinEveRoutePath(
+          agent.publicRoutePrefix,
+          createEveCallbackRoutePath(callbackToken),
+        )}?eveRemoteProtocol=${String(REMOTE_AGENT_PROTOCOL_VERSION)}`,
       );
 
-      // Remote-side create-session validation (public/channels/eve.ts):
-      // the prefixed URL must parse, or the remote rejects with HTTP 400.
       expect(parseSessionCallback(callback)).toMatchObject({ ok: true });
 
-      // The remote conversation's first settled turn must reach the parent
-      // service through the deployment router and succeed.
       const serializedContext = {
         [SessionCallbackKey.name]: {
           callId: `call-${agent.name}`,
@@ -360,17 +330,15 @@ describe("multi-agent callback routing", () => {
       ctx.set(CallbackBaseUrlKey, resolveWorkflowCallbackBaseUrl(deploymentOrigin));
 
       const attemptId = "attempt-linear";
-      const hookUrl = contextStorage.run(ctx, () => getHookUrl("linear", attemptId));
+      const hookUrl = getHookUrl("linear", attemptId, ctx);
 
       expect(hookUrl).toBe(
-        `${deploymentOrigin}${agent.publicRoutePrefix}${createEveConnectionCallbackRoutePath(
-          "linear",
-          attemptId,
-          authHookToken(sessionId),
+        `${deploymentOrigin}${joinEveRoutePath(
+          agent.publicRoutePrefix,
+          createEveConnectionCallbackRoutePath("linear", attemptId, authHookToken(sessionId)),
         )}`,
       );
 
-      // The IdP redirect follows this URL from the user's browser.
       const response = await fetch(hookUrl ?? "");
       expect(response.status).toBe(200);
       expect(serviceRequests.get(agent.serviceName)).toContainEqual({
@@ -385,9 +353,6 @@ describe("multi-agent callback routing", () => {
   }
 
   it("keeps each parent's callbacks on its own service", () => {
-    // All prior traffic in this suite must have stayed on the minting
-    // agent's own service: support paths only on eve-support, billing paths
-    // only on eve-billing.
     for (const agent of DEPLOYMENT_AGENTS) {
       const requests = serviceRequests.get(agent.serviceName) ?? [];
       expect(requests.length).toBeGreaterThan(0);
@@ -397,29 +362,51 @@ describe("multi-agent callback routing", () => {
     }
   });
 
-  it("reproduces the 404 when the public route prefix is absent (pre-fix behavior)", async () => {
-    stubAgentRuntimeEnvironment(undefined);
+  it.each(["turn.completed", "turn.failed"] as const)(
+    "logs %s delivery failures when the public route prefix is absent",
+    async (kind) => {
+      stubAgentRuntimeEnvironment(undefined);
+      vi.stubEnv("EVE_LOG_LEVEL", "error");
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    const { callback } = await mintRemoteAgentCallback("support");
+      const { callback } = await mintRemoteAgentCallback("support");
 
-    // Without the prefix the minted URL targets the bare /eve/v1 path that
-    // nothing serves in multi-agent mode — the exact production failure.
-    expect(callback.url).toBe(
-      `${deploymentOrigin}${createEveCallbackRoutePath("support-session:callback-token")}`,
-    );
-    await expect(
-      fireSessionCallbackStep({
-        output: "report done",
-        serializedContext: {
-          [SessionIdKey.name]: "remote-session-1",
-          [SessionCallbackKey.name]: {
-            callId: "call-support",
-            subagentName: "research",
-            ...callback,
-          },
-        },
-        status: "completed",
-      }),
-    ).rejects.toThrow("Session callback failed with HTTP 404.");
-  });
+      expect(callback.url).toBe(
+        `${deploymentOrigin}${createEveCallbackRoutePath("support-session:callback-token")}?eveRemoteProtocol=${String(REMOTE_AGENT_PROTOCOL_VERSION)}`,
+      );
+      const sessionCallback = {
+        callId: "call-support",
+        subagentName: "research",
+        ...callback,
+      };
+      const serializedContext = {
+        [SessionIdKey.name]: "remote-session-1",
+        [SessionCallbackKey.name]: sessionCallback,
+      };
+      const deliver = async () => {
+        await notifyTurnCallerStep({
+          caller: await resolveInitialTurnCallerStep({ serializedContext }),
+          lifecycle: "terminal",
+          sessionId: "remote-session-1",
+          settled:
+            kind === "turn.failed"
+              ? { isError: true, output: { message: "private failure" } }
+              : { output: "report done" },
+        });
+      };
+      await expect(deliver()).rejects.toThrow(/callback failed with HTTP 404/);
+      expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
+        "[eve:execution.session-callback] callback delivery failed",
+        expect.objectContaining({
+          kind,
+          callId: "call-support",
+          callbackOrigin: deploymentOrigin,
+          callbackPath: "/eve/v1/callback/[redacted]",
+          statusCode: 404,
+        }),
+      );
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("callback-token");
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("private");
+    },
+  );
 });

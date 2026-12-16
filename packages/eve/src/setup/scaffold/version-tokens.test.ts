@@ -3,11 +3,8 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { resolveVersionToken } from "./version-tokens.js";
+import { resolveConnectPackageVersion, resolveVersionToken } from "./version-tokens.js";
 
-// These tests always execute from the dev tree (vitest runs over src), so the
-// fallback's sources — eve's package.json and the workspace catalog — are the
-// live files the assertions read independently.
 const EVE_PACKAGE_JSON_URL = new URL("../../../package.json", import.meta.url);
 const WORKSPACE_MANIFEST_URL = new URL("../../../../../pnpm-workspace.yaml", import.meta.url);
 
@@ -15,14 +12,6 @@ describe("resolveVersionToken", () => {
   it("returns stamped values untouched", () => {
     expect(resolveVersionToken("connectPackageVersion", "0.2.2")).toBe("0.2.2");
     expect(resolveVersionToken("evePackage.version", "1.0.0-beta.3")).toBe("1.0.0-beta.3");
-  });
-
-  it("resolves a catalog token from the dev tree's workspace manifest", () => {
-    const resolved = resolveVersionToken("connectPackageVersion", "__VERCEL_CONNECT_VERSION__");
-
-    const manifest = readFileSync(fileURLToPath(WORKSPACE_MANIFEST_URL), "utf8");
-    expect(resolved).not.toMatch(/^__/);
-    expect(manifest).toContain(`"@vercel/connect": "${resolved}"`);
   });
 
   it("resolves eve runtime and dependency version tokens from eve's own package.json", () => {
@@ -49,6 +38,15 @@ describe("resolveVersionToken", () => {
       engines: { node: string };
     };
     expect(resolved).toBe(packageJson.engines.node);
+  });
+
+  it("resolves the default connect version token from the workspace catalog", () => {
+    const workspaceManifest = readFileSync(fileURLToPath(WORKSPACE_MANIFEST_URL), "utf8");
+    const catalogBlock = workspaceManifest.split(/^catalog:\s*$/m)[1]?.split(/^\S/m)[0];
+    const expected = catalogBlock?.match(/^\s+"@vercel\/connect":\s*"([^"]+)"/m)?.[1];
+    expect(expected).toBeTruthy();
+    expect(resolveConnectPackageVersion()).toBe(expected);
+    expect(resolveConnectPackageVersion("0.2.2")).toBe("0.2.2");
   });
 
   it("throws the unstamped error for a token with no known source", () => {

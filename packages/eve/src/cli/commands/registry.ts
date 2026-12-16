@@ -7,14 +7,26 @@ import {
 } from "#compiled/shadcn-registry/index.js";
 import semver from "#compiled/semver/index.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import {
+  headlessAsker,
+  interactiveAsker,
+  InvalidAnswerError,
+  withAnswers,
+  withPolicy,
+} from "#setup/ask.js";
+import type { WebChatFramework } from "#setup/integrations/web/framework.js";
+import type { SetupPrerequisite } from "#setup/integrations/shared/prerequisite.js";
 import { createPrompter, type Prompter } from "#setup/prompter.js";
 import type { RegistrySetupCompletion } from "#setup/registry-setup-protocol.js";
+import { setupQuestionToWire } from "#setup/setup-question-wire.js";
 import { WizardCancelledError } from "#setup/step.js";
 
 import { hasInteractiveTerminal } from "./preconditions.js";
-import { runDeclaredSetups } from "./registry-declared-setups.js";
+import { installRegistryItemTransaction } from "./registry-install-transaction.js";
+import { RegistrySetupFailedError, runDeclaredSetups } from "./registry-declared-setups.js";
 import {
   errorMessage,
+  reportRegistryCompletion as reportCompletion,
   resolveRegistryItemForAdd,
   runRegistryAction,
   setupReminder,
@@ -26,7 +38,7 @@ import {
   parseOfficialRegistrySearchMetadata,
   type RegistrySearchMetadata,
 } from "./registry-metadata.js";
-import { runRegistryPackage } from "./registry-package.js";
+import { prepareDeclaredPnpmBuildPolicy } from "./registry-pnpm-build-policy-flow.js";
 import {
   printRegistrySearchResults,
   registryViewText,
@@ -34,13 +46,22 @@ import {
   type RegistrySearchPresentationSection,
 } from "./registry-presentation.js";
 import type { runRegistrySetupCommand } from "./registry-setup-command.js";
-import { reportHeadlessSetupCompletion, serializeHeadlessSetupEvent } from "./setup-headless.js";
+import { headlessSetupContinuation, serializeHeadlessSetupEvent } from "./setup-headless.js";
 import {
-  addRegistryMappings,
+  prepareWebChatProjectRoot,
   prepareWebRegistryProject,
+  preserveHostedWebConfig,
   readRegistryConfig,
+  resolveWebChatFramework,
 } from "./registry-project.js";
+export { runRegistryAddCommand } from "./registry-add-command.js";
 export type { RegistryCommandLogger } from "./registry-recovery.js";
+export interface RegistrySetupIncomplete {
+  resumeCommand: string;
+  reason?: string;
+  prerequisite?: SetupPrerequisite;
+}
+
 export interface AddCommandOptions {
   skipInstall?: boolean;
   overwrite?: boolean;
@@ -48,19 +69,14 @@ export interface AddCommandOptions {
   yes?: boolean;
   nonInteractive?: boolean;
   answers?: Record<string, unknown>;
-  /** Suppresses the registry SDK's terminal-native progress output. */
   silent?: boolean;
 }
 
-/** Options shared by registry catalog commands. */
 export interface RegistryCommandOptions {
-  /** Emit the underlying registry result as JSON. */
   json?: boolean;
 }
 
-/** Options for searching registry catalogs. */
 export interface RegistrySearchCommandOptions extends RegistryCommandOptions {
-  /** Maximum number of matching items to return. */
   limit?: number;
 }
 
@@ -72,15 +88,16 @@ export interface AddCommandDependencies extends RegistrySetupDependencies {
   createPrompter?: () => Prompter;
   hasInteractiveTerminal?: () => boolean;
   prepareWebRegistryProject?: typeof prepareWebRegistryProject;
+  preserveHostedWebConfig?: typeof preserveHostedWebConfig;
 }
 
 type RunAddCommandOptions = AddCommandOptions & {
   prompter?: Prompter;
   signal?: AbortSignal;
   setupAuthorized?: boolean;
+  throwSetupFailures?: boolean;
 };
 
-/** One discoverable item from an eve-compatible registry catalog. */
 export interface RegistryCatalogItem {
   address: string;
   name: string;
@@ -90,7 +107,6 @@ export interface RegistryCatalogItem {
   source: string;
 }
 
-/** Catalog items plus non-fatal failures from the registry sources queried. */
 export interface RegistryCatalogResult {
   items: RegistryCatalogItem[];
   total: number;
@@ -103,16 +119,11 @@ const defaultAddCommandDependencies: AddCommandDependencies = {
   loadSetupCommandRunner: async () =>
     (await import("./registry-setup-command.js")).runRegistrySetupCommand,
   prepareWebRegistryProject,
+  preserveHostedWebConfig,
 };
 
 const DEFAULT_OFFICIAL_REGISTRY_URL = "https://eve.dev/r";
 
-/**
- * Resolves the official registry URL, honoring the explicit development trust override.
- *
- * The override makes its registry eligible to supply setup commands, so it must be
- * configured in the process environment rather than project configuration.
- */
 export function resolveOfficialRegistryUrl(
   configured = process.env.EVE_DEV_OFFICIAL_REGISTRY_URL,
 ): string {
@@ -142,30 +153,70 @@ const OFFICIAL_REGISTRY = resolveOfficialRegistryUrl();
 const OFFICIAL_CATALOG = `${OFFICIAL_REGISTRY}/registry.json`;
 const SKILLS_REGISTRY = "@skills";
 const SKILLS_REGISTRY_URL = "https://www.skills.sh/r/{name}?agent=eve";
-const CATALOG_PAGE_SIZE = 100;
+const CATALOG_PAGE_SIZE = 500;
 const DEFAULT_SEARCH_LIMIT = 10;
 const ADD_SUGGESTION_LIMIT = 5;
 
-function isRegistryAddress(value: string): boolean {
-  return value.startsWith("@") || /^https?:\/\//.test(value);
-}
-
 function itemAddress(item: string): string {
-  return isRegistryAddress(item) ? item : `${OFFICIAL_REGISTRY}/${item}.json`;
+  return item.startsWith("@") || /^https?:\/\//.test(item)
+    ? item
+    : `${OFFICIAL_REGISTRY}/${item}.json`;
 }
 
-/** Installs an official registry item without running its declared setup command. */
-export async function installOfficialRegistryItem(
+const WEB_CHAT_ITEMS: Readonly<Record<WebChatFramework, string>> = {
+  next: "channel/web",
+  tanstack: "channel/web-tanstack",
+};
+
+async function askWebChatFramework(
+  logger: RegistryCommandLogger,
   appRoot: string,
   item: string,
-  options: AddCommandOptions = {},
-): Promise<void> {
-  const config = await readEveRegistryConfig(appRoot);
-  await addRegistryItems([itemAddress(item)], {
-    config,
-    cwd: appRoot,
-    overwrite: options.overwrite,
-  });
+  options: RunAddCommandOptions,
+  dependencies: AddCommandDependencies,
+): Promise<WebChatFramework | false | undefined> {
+  const nonInteractive = options.nonInteractive === true;
+  const canPrompt =
+    options.setupAuthorized === true ||
+    (
+      dependencies.hasInteractiveTerminal ?? defaultAddCommandDependencies.hasInteractiveTerminal!
+    )();
+  const asker = withAnswers(options.answers ?? {})(
+    options.yes === true || nonInteractive || !canPrompt
+      ? withPolicy("assume")(headlessAsker())
+      : interactiveAsker(
+          options.prompter ??
+            dependencies.createPrompter?.() ??
+            defaultAddCommandDependencies.createPrompter!(),
+        ),
+  );
+  try {
+    return await resolveWebChatFramework(appRoot, asker, options.answers);
+  } catch (error) {
+    if (error instanceof WizardCancelledError) return false;
+    if (!nonInteractive || !(error instanceof InvalidAnswerError)) throw error;
+    const question = setupQuestionToWire(error.question);
+    logger.error(
+      serializeHeadlessSetupEvent({
+        version: 1,
+        type: "blocked",
+        item,
+        installed: false,
+        completedItems: [],
+        status: "input_required",
+        question,
+        issue: { code: "invalid_answer", message: error.message },
+        next: headlessSetupContinuation({
+          item,
+          installed: false,
+          answers: options.answers,
+          question,
+        }),
+      }),
+    );
+    process.exitCode = 2;
+    return undefined;
+  }
 }
 
 function assertCompatibleEveVersion(requiredVersion: string | undefined): void {
@@ -174,7 +225,7 @@ function assertCompatibleEveVersion(requiredVersion: string | undefined): void {
   if (semver.validRange(requiredVersion) === null) {
     throw new Error(`Registry item has an invalid eve version requirement: ${requiredVersion}.`);
   }
-  if (semver.subset(installedVersion, requiredVersion)) return;
+  if (semver.subset(installedVersion, requiredVersion, { includePrerelease: true })) return;
   throw new Error(
     `This registry item requires eve ${requiredVersion}, but this project is using eve ${installedVersion}. Upgrade eve and run the command again.`,
   );
@@ -200,7 +251,7 @@ function configuredRegistrySources(config: RegistryConfig): string[] {
 }
 
 function validateRegistrySource(source: string | undefined): void {
-  if (source !== undefined && !isRegistryAddress(source)) {
+  if (source !== undefined && !source.startsWith("@") && !/^https?:\/\//.test(source)) {
     throw new Error(`Registry sources must be a namespace or URL: ${source}`);
   }
 }
@@ -266,9 +317,7 @@ async function printAddSuggestions(
 
     logger.log("Did you mean?");
     printRegistrySearchResults(logger, { query, sections });
-  } catch {
-    // The original not-found error remains actionable when catalog search is unavailable.
-  }
+  } catch {}
 }
 
 async function searchRegistryCatalog(
@@ -331,6 +380,14 @@ async function searchRegistryCatalog(
     : new Map<string, RegistrySearchMetadata>();
   const official = resultsBySource.get(OFFICIAL_CATALOG);
   if (official !== undefined) {
+    const visibleItems = official.items.filter(
+      (item) => metadataByAddress.get(searchItemAddress(item))?.hidden !== true,
+    );
+    official.items = visibleItems;
+    official.pagination = {
+      ...official.pagination,
+      total: visibleItems.length,
+    };
     official.items.sort((left, right) => {
       const rank = (item: RegistrySearchItem) =>
         metadataByAddress.get(searchItemAddress(item))?.implementation === "native" ? 0 : 1;
@@ -346,12 +403,11 @@ async function searchRegistryCatalog(
       offset: 0,
       total: results.reduce((total, entry) => total + entry.pagination.total, 0),
     },
-    ...(uniqueErrors.size > 0 ? { errors: [...uniqueErrors.values()] } : {}),
   };
+  if (uniqueErrors.size > 0) result.errors = [...uniqueErrors.values()];
   return { config, result, resultsBySource, sources, metadataByAddress };
 }
 
-/** Browses all configured catalogs, or one namespace or URL source. */
 export async function browseRegistryCatalog(
   appRoot: string,
   options: { query?: string; source?: string } = {},
@@ -408,20 +464,16 @@ async function browseRegistryItems(
   if (errors.length > 0) process.exitCode = 1;
 }
 
-/** Resolves one official, configured, or URL-addressed item manifest. */
-export async function getRegistryItemManifest(appRoot: string, item: string): Promise<unknown> {
-  const config = await readEveRegistryConfig(appRoot);
-  const items = await getRegistryItems([itemAddress(item)], { config });
-  return items.length === 1 ? items[0] : items;
-}
-
-/** Installs an official, configured, or URL-addressed registry item. */
 export async function installRegistryItem(
   appRoot: string,
   item: string,
   options: AddCommandOptions & { prompter?: Prompter; signal?: AbortSignal } = {},
   dependencies: AddCommandDependencies = defaultAddCommandDependencies,
-): Promise<{ output: readonly string[]; setup?: RegistrySetupCompletion }> {
+): Promise<{
+  output: readonly string[];
+  setup?: RegistrySetupCompletion;
+  setupIncomplete?: RegistrySetupIncomplete;
+}> {
   let failure: string | undefined;
   const output: string[] = [];
   const logger: RegistryCommandLogger = {
@@ -431,35 +483,67 @@ export async function installRegistryItem(
     log: (message) => output.push(message),
   };
   const previousExitCode = process.exitCode;
-  const setup = await runAddCommand(
-    logger,
-    appRoot,
-    item,
-    {
-      ...options,
-      yes: options.prompter === undefined ? true : options.yes,
-      setupAuthorized: options.prompter !== undefined,
-    },
-    dependencies,
-  );
+  let setup: Awaited<ReturnType<typeof runAddCommand>>;
+  try {
+    setup = await runAddCommand(
+      logger,
+      appRoot,
+      item,
+      {
+        ...options,
+        yes: options.prompter === undefined ? true : options.yes,
+        setupAuthorized: options.prompter !== undefined,
+        throwSetupFailures: true,
+      },
+      dependencies,
+    );
+  } catch (error) {
+    process.exitCode = previousExitCode;
+    if (!(error instanceof RegistrySetupFailedError)) throw error;
+    const incomplete: RegistrySetupIncomplete = {
+      resumeCommand: error.resumeCommand,
+      reason: error.reason,
+    };
+    if (error.prerequisite !== undefined) incomplete.prerequisite = error.prerequisite;
+    return { output, setupIncomplete: incomplete };
+  }
   process.exitCode = previousExitCode;
   if (failure !== undefined) throw new Error(failure);
+  if (setup === false) throw new WizardCancelledError();
+  if (setup === "setup-incomplete") {
+    return { output, setupIncomplete: { resumeCommand: setupResumeCommand(item) } };
+  }
   const result: { output: readonly string[]; setup?: RegistrySetupCompletion } = { output };
   if (setup !== undefined) result.setup = setup;
   return result;
 }
 
-/** Installs an official, configured, or URL-addressed registry item. */
 export async function runAddCommand(
   logger: RegistryCommandLogger,
   appRoot: string,
   item: string,
   options: RunAddCommandOptions,
   dependencies: AddCommandDependencies = defaultAddCommandDependencies,
-): Promise<RegistrySetupCompletion | undefined> {
-  return runRegistryAction(logger, appRoot, async () => {
-    const config = await readEveRegistryConfig(appRoot);
+): Promise<RegistrySetupCompletion | false | "setup-incomplete" | undefined> {
+  const setupIncomplete = (outcome: "cancelled" | "skipped") => {
+    if (options.silent !== true) logger.log(setupReminder(item, outcome));
+    return "setup-incomplete" as const;
+  };
+  const action = async () => {
     const address = itemAddress(item);
+    let webChatFramework: WebChatFramework | undefined;
+    if (address === itemAddress(WEB_CHAT_ITEMS.next) && options.skipInstall !== true) {
+      const framework = await askWebChatFramework(logger, appRoot, item, options, dependencies);
+      if (framework === false || framework === undefined) return framework;
+      webChatFramework = framework;
+    }
+    const installAddress =
+      webChatFramework === undefined ? address : itemAddress(WEB_CHAT_ITEMS[webChatFramework]);
+    const projectRoot =
+      webChatFramework !== undefined
+        ? await prepareWebChatProjectRoot(appRoot, webChatFramework)
+        : appRoot;
+    const config = await readEveRegistryConfig(appRoot);
     if (options.skipInstall === true) {
       if (options.overwrite === true) {
         throw new Error("--overwrite cannot be used with --skip-install.");
@@ -475,7 +559,7 @@ export async function runAddCommand(
     }
     const registryItemResult = await resolveRegistryItemForAdd(
       logger,
-      async () => (await getRegistryItems([address], { config }))[0],
+      async () => (await getRegistryItems([installAddress], { config }))[0],
       () => printAddSuggestions(logger, appRoot, item),
     );
     if (!registryItemResult.found) return;
@@ -484,44 +568,6 @@ export async function runAddCommand(
       ? eveMetadataFromRegistryItem(registryItem)
       : undefined;
     assertCompatibleEveVersion(eveMetadata?.requires);
-
-    if (eveMetadata?.components !== undefined) {
-      if (!isOfficialItemAddress(address))
-        throw new Error("Registry packages require the official eve registry.");
-      const completion = await runRegistryPackage({
-        logger,
-        appRoot,
-        item,
-        components: eveMetadata.components,
-        config,
-        options,
-        dependencies,
-        operations: {
-          itemAddress,
-          metadata: eveMetadataFromRegistryItem,
-          assertCompatibleVersion: assertCompatibleEveVersion,
-          runSetups: ({ item: packageItem, setups, prompter }) =>
-            runDeclaredSetups({
-              logger,
-              appRoot,
-              item: packageItem,
-              setups,
-              options: {
-                yes: options.yes,
-                nonInteractive: options.nonInteractive,
-                answers: options.answers,
-                prompter,
-                signal: options.signal,
-              },
-              dependencies,
-              cancelledReminder: setupReminder(packageItem, "cancelled"),
-              resumeCommand: setupResumeCommand(packageItem),
-            }),
-          setupReminder: (packageItem) => setupReminder(packageItem, "skipped"),
-        },
-      });
-      return reportCompletion(logger, item, completion, options);
-    }
 
     if (options.skipInstall === true) {
       if (eveMetadata?.setup === undefined) {
@@ -534,24 +580,49 @@ export async function runAddCommand(
         setups: eveMetadata.setup,
         options,
         dependencies,
-        cancelledReminder: setupReminder(item, "cancelled"),
         resumeCommand: setupResumeCommand(item),
       });
+      if (completion === false && !options.nonInteractive) return setupIncomplete("cancelled");
       return reportCompletion(logger, item, completion, options);
     }
 
-    if (address === itemAddress("channel/web")) {
-      await (dependencies.prepareWebRegistryProject ?? prepareWebRegistryProject)(appRoot);
+    const installReady = await prepareDeclaredPnpmBuildPolicy({
+      logger,
+      appRoot: projectRoot,
+      item,
+      policies: eveMetadata?.install?.pnpm?.buildScripts,
+      options,
+    });
+    if (!installReady) return false;
+
+    let restoreHostedWebConfig = async () => {};
+    if (webChatFramework !== undefined) {
+      await (dependencies.prepareWebRegistryProject ?? prepareWebRegistryProject)(
+        projectRoot,
+        webChatFramework,
+      );
+      restoreHostedWebConfig = await (
+        dependencies.preserveHostedWebConfig ?? preserveHostedWebConfig
+      )(projectRoot, webChatFramework);
     }
-    await addRegistryItems([address], {
-      config,
-      cwd: appRoot,
-      overwrite: options.overwrite,
-      silent: options.silent,
+    await installRegistryItemTransaction({
+      appRoot: projectRoot,
+      item,
+      registryItem,
+      nonInteractive: options.nonInteractive,
+      logger,
+      install: async () => {
+        await addRegistryItems([installAddress], {
+          config,
+          cwd: projectRoot,
+          overwrite: options.overwrite,
+          silent: options.silent,
+        });
+        await restoreHostedWebConfig();
+      },
     });
     if (eveMetadata?.setup === undefined)
       return reportCompletion(logger, item, { facts: [] }, options);
-
     const interactive =
       dependencies.hasInteractiveTerminal?.() ??
       defaultAddCommandDependencies.hasInteractiveTerminal!();
@@ -566,8 +637,7 @@ export async function runAddCommand(
     }
     if (options.skipSetup === true) {
       if (options.nonInteractive) return reportCompletion(logger, item, { facts: [] }, options);
-      logger.log(setupReminder(item, "skipped"));
-      return;
+      return setupIncomplete("skipped");
     }
     if (
       !options.nonInteractive &&
@@ -575,8 +645,7 @@ export async function runAddCommand(
       !interactive &&
       options.setupAuthorized !== true
     ) {
-      logger.log(setupReminder(item, "skipped"));
-      return;
+      return setupIncomplete("skipped");
     }
 
     if (!options.nonInteractive && !options.yes && options.setupAuthorized !== true) {
@@ -593,14 +662,10 @@ export async function runAddCommand(
             { value: "no", label: "No" },
           ],
         });
-        if (shouldRun === "no") {
-          logger.log(setupReminder(item, "skipped"));
-          return;
-        }
+        if (shouldRun === "no") return setupIncomplete("skipped");
       } catch (error) {
         if (!(error instanceof WizardCancelledError)) throw error;
-        logger.log(setupReminder(item, "cancelled"));
-        return;
+        return setupIncomplete("cancelled");
       }
     }
 
@@ -609,49 +674,18 @@ export async function runAddCommand(
       appRoot,
       item,
       setups: eveMetadata.setup,
-      options,
+      options: { ...options, force: options.overwrite },
       dependencies,
-      cancelledReminder: setupReminder(item, "cancelled"),
       resumeCommand: setupResumeCommand(item),
     });
+    if (completion === false && !options.nonInteractive) return setupIncomplete("cancelled");
     return reportCompletion(logger, item, completion, options);
+  };
+  return runRegistryAction(logger, appRoot, action, {
+    rethrow: (error) =>
+      options.throwSetupFailures === true && error instanceof RegistrySetupFailedError,
   });
 }
-function reportCompletion(
-  logger: RegistryCommandLogger,
-  item: string,
-  completion: RegistrySetupCompletion | false,
-  options: AddCommandOptions,
-): RegistrySetupCompletion | undefined {
-  return reportHeadlessSetupCompletion({
-    logger,
-    item,
-    completion,
-    nonInteractive: options.nonInteractive,
-  });
-}
-
-/** Adds registry namespace mappings to the project's package.json. */
-export async function runRegistryAddCommand(
-  logger: RegistryCommandLogger,
-  appRoot: string,
-  mappings: readonly string[],
-): Promise<void> {
-  await runRegistryAction(logger, appRoot, async () => {
-    const result = await addRegistryMappings(appRoot, mappings);
-    for (const namespace of result.skippedBuiltIn) {
-      logger.log(`Skipped ${namespace} because it is built in.`);
-    }
-    for (const namespace of result.skippedExisting) {
-      logger.log(`Skipped ${namespace} because it is already configured.`);
-    }
-    if (result.added.length > 0) {
-      logger.log(`Added ${result.added.join(", ")} to package.json.`);
-    }
-  });
-}
-
-/** Lists registry items from every configured source or one selected source. */
 export async function runRegistryListCommand(
   logger: RegistryCommandLogger,
   appRoot: string,
@@ -662,8 +696,6 @@ export async function runRegistryListCommand(
     browseRegistryItems(logger, appRoot, undefined, source, options),
   );
 }
-
-/** Searches registry items across every configured source or one selected source. */
 export async function runRegistrySearchCommand(
   logger: RegistryCommandLogger,
   appRoot: string,
@@ -678,8 +710,6 @@ export async function runRegistrySearchCommand(
     }),
   );
 }
-
-/** Inspects one official, configured, or URL-addressed registry item. */
 export async function runRegistryViewCommand(
   logger: RegistryCommandLogger,
   appRoot: string,

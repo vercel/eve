@@ -1,13 +1,12 @@
 import { HumanActionRequiredError } from "#setup/human-action.js";
 import { captureVercel, type VercelCaptureFailure } from "#setup/primitives/index.js";
-import { z } from "zod";
+import { z } from "#compiled/zod/index.js";
 
 import { isForbiddenApiFailure } from "./vercel-api-failure.js";
 import type { VercelProjectOperationOptions } from "./project-resolution.js";
 
 export type { VercelProjectOperationOptions };
 
-/** Shared deadline for Vercel project list and exact-lookup requests. */
 export const VERCEL_PROJECT_REQUEST_TIMEOUT_MS = 15_000;
 
 const VercelTeamListEntrySchema = z.object({
@@ -25,8 +24,7 @@ const VercelProjectListEntrySchema = z.object({
 
 export type VercelProjectListEntry = z.infer<typeof VercelProjectListEntrySchema>;
 
-/** One ranked Vercel project search page and its optional continuation cursor. */
-export interface VercelProjectSearchPage {
+interface VercelProjectSearchPage {
   readonly projects: VercelProjectListEntry[];
   readonly next?: number;
 }
@@ -35,7 +33,6 @@ const VercelPaginationSchema = z.object({
   next: z.number().int().nonnegative().nullable().optional(),
 });
 
-/** One drained page of a cursor-paginated Vercel list. */
 interface VercelPage<T> {
   readonly items: T[];
   readonly next?: number;
@@ -55,7 +52,6 @@ const VercelProjectPageSchema = z
   })
   .transform((data) => ({ items: data.projects, next: data.pagination?.next ?? undefined }));
 
-/** Parses one JSON response captured from the Vercel CLI. */
 export function parseVercelJson(stdout: string, description: string): unknown {
   try {
     return JSON.parse(stdout);
@@ -64,14 +60,20 @@ export function parseVercelJson(stdout: string, description: string): unknown {
   }
 }
 
-/** Converts a scoped API denial into the Vercel re-authentication action. */
-export function requireVercelTeamAccess(failure: VercelCaptureFailure): never {
+export function vercelAccessDeniedMessage(scope?: string): string {
+  const label =
+    scope === undefined ? "the current Vercel scope" : `Vercel team ${JSON.stringify(scope)}`;
+  return `Access denied to ${label}.`;
+}
+
+export function requireVercelTeamAccess(failure: VercelCaptureFailure, team?: string): never {
   const stderr = failure.stderr.trim();
   const detail = stderr ? ` ${stderr}` : "";
   throw new HumanActionRequiredError({
     kind: "vercel-forbidden",
     command: "vercel login",
-    reason: `Vercel denied access to this scope.${detail} Re-authenticate (for example to complete a team's SSO) or switch to a team you can access.`,
+    reason: `${vercelAccessDeniedMessage(team)}${detail} Re-authenticate (for example to complete a team's SSO) or switch to a team you can access.`,
+    scope: team,
   });
 }
 
@@ -105,7 +107,6 @@ async function captureTeamPage(
   return result.stdout;
 }
 
-/** Lists up to the maximum 100 Vercel scopes supported by the CLI. */
 export async function listTeams(
   projectRoot: string,
   options: VercelProjectOperationOptions = {},
@@ -123,6 +124,98 @@ export async function listTeams(
   return parsed.data;
 }
 
+export interface VercelTeamRequirement {
+  permissions: Readonly<Record<string, readonly string[]>>;
+  disabledReason: string;
+}
+
+const TeamPermissionsSchema = z.record(z.string(), z.array(z.string()));
+const UNVERIFIED_TEAM_PERMISSIONS = "Could not verify permissions; run `vercel login` or retry.";
+
+function teamPermissionIssue(
+  permissions: unknown,
+  requirement: VercelTeamRequirement,
+): string | undefined {
+  const parsed = TeamPermissionsSchema.safeParse(permissions);
+  if (!parsed.success) return UNVERIFIED_TEAM_PERMISSIONS;
+  return Object.entries(requirement.permissions).every(([resource, actions]) =>
+    actions.every((action) => parsed.data[resource]?.includes(action)),
+  )
+    ? undefined
+    : requirement.disabledReason;
+}
+
+export async function checkTeamRequirements(
+  projectRoot: string,
+  teams: readonly VercelTeamListEntry[],
+  requirement: VercelTeamRequirement,
+  options: VercelProjectOperationOptions = {},
+): Promise<Map<string, string | undefined>> {
+  const issues = new Map<string, string | undefined>(
+    teams.map((team) => [team.slug, UNVERIFIED_TEAM_PERMISSIONS]),
+  );
+  const result = await captureVercel(
+    ["api", `/v2/teams?permissions=true&limit=${VERCEL_TEAM_PAGE_LIMIT}`, "--method", "GET"],
+    { cwd: projectRoot, signal: options.signal, timeoutMs: VERCEL_PROJECT_REQUEST_TIMEOUT_MS },
+  );
+  options.signal?.throwIfAborted();
+  if (!result.ok) return issues;
+  let body: unknown;
+  try {
+    body = JSON.parse(result.stdout);
+  } catch {
+    return issues;
+  }
+  const parsed = z
+    .object({
+      teams: z
+        .array(
+          z.object({
+            slug: z.string(),
+            permissions: z.unknown().optional(),
+            limited: z.boolean().optional(),
+          }),
+        )
+        .max(VERCEL_TEAM_PAGE_LIMIT),
+    })
+    .safeParse(body);
+  if (!parsed.success) return issues;
+  for (const team of parsed.data.teams) {
+    if (issues.has(team.slug))
+      issues.set(
+        team.slug,
+        team.limited
+          ? UNVERIFIED_TEAM_PERMISSIONS
+          : teamPermissionIssue(team.permissions, requirement),
+      );
+  }
+  return issues;
+}
+
+export async function checkTeamRequirement(
+  projectRoot: string,
+  team: string,
+  requirement: VercelTeamRequirement,
+  options: VercelProjectOperationOptions = {},
+): Promise<string | undefined> {
+  const result = await captureVercel(
+    ["api", "/v1/user/permissions", "--method", "GET", "--scope", team],
+    { cwd: projectRoot, signal: options.signal, timeoutMs: VERCEL_PROJECT_REQUEST_TIMEOUT_MS },
+  );
+  options.signal?.throwIfAborted();
+  if (!result.ok) return UNVERIFIED_TEAM_PERMISSIONS;
+  let body: unknown;
+  try {
+    body = JSON.parse(result.stdout);
+  } catch {
+    return UNVERIFIED_TEAM_PERMISSIONS;
+  }
+  const parsed = z.object({ permissions: z.unknown() }).safeParse(body);
+  return parsed.success
+    ? teamPermissionIssue(parsed.data.permissions, requirement)
+    : UNVERIFIED_TEAM_PERMISSIONS;
+}
+
 async function fetchProjectPage(
   projectRoot: string,
   team: string,
@@ -138,7 +231,7 @@ async function fetchProjectPage(
   });
   options.signal?.throwIfAborted();
   if (!result.ok) {
-    if (isForbiddenApiFailure(result.failure)) requireVercelTeamAccess(result.failure);
+    if (isForbiddenApiFailure(result.failure)) requireVercelTeamAccess(result.failure, team);
     throw new Error(`Could not list Vercel projects in ${team}. ${result.failure.message}`);
   }
   const parsed = VercelProjectPageSchema.safeParse(parseVercelJson(result.stdout, "projects"));
@@ -146,7 +239,6 @@ async function fetchProjectPage(
   return parsed.data;
 }
 
-/** Lists the 20 most recent Vercel projects in one account scope. */
 export async function listRecentProjects(
   projectRoot: string,
   team: string,
@@ -163,7 +255,6 @@ function projectSearchRank(project: VercelProjectListEntry, query: string): numb
   return 2;
 }
 
-/** Ranks exact and prefix project-name matches ahead of substring matches. */
 export function rankProjectSearchResults(
   projects: readonly VercelProjectListEntry[],
   query: string,
@@ -174,7 +265,6 @@ export function rankProjectSearchResults(
   );
 }
 
-/** Searches one ranked Vercel project page and retains its continuation cursor. */
 export async function searchProjects(
   projectRoot: string,
   team: string,

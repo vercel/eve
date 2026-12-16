@@ -1,22 +1,25 @@
 ---
 title: "Session Context"
 description: "Use ctx.session and runtime accessors inside eve-managed execution."
+related:
+  - /docs/concepts/state
+  - /docs/sandbox
+  - /docs/concepts/sessions-runs-and-streaming
 ---
 
-eve passes a runtime `ctx` to tool executors, hook handlers, channel event handlers, and connection auth and header resolvers. Use it to inspect the active session and reach resources bound to that execution.
+The runtime `ctx` is the object eve passes to tool executors, hook handlers, channel event handlers, and connection auth and header resolvers. Use it to read the current session and reach resources for the code that is running.
 
-| Accessor                     | Provides                                                  | Full guide                                      |
-| ---------------------------- | --------------------------------------------------------- | ----------------------------------------------- |
-| `ctx.session`                | Session identity, turn metadata, auth, and parent lineage | This page                                       |
-| `ctx.getSandbox()`           | The current agent's live sandbox handle                   | [Sandbox](../sandbox)                           |
-| `ctx.getSkill(identifier)`   | A handle for a skill visible to the current agent         | [Skills](../skills#read-skill-files-at-runtime) |
-| `defineState(name, initial)` | Durable typed state shared by runtime code in one session | [State](../concepts/state)                      |
+| Accessor                     | Provides                                                  | Full guide                 |
+| ---------------------------- | --------------------------------------------------------- | -------------------------- |
+| `ctx.session`                | Session identity, turn metadata, auth, and parent lineage | This page                  |
+| `ctx.getSandbox()`           | The current agent's live sandbox handle                   | [Sandbox](../sandbox)      |
+| `defineState(name, initial)` | Typed state shared by runtime code in one session         | [State](../concepts/state) |
 
-These APIs work only during eve-managed runtime execution. Calling them during module evaluation, discovery, or a build throws.
+These APIs work only while eve runs your code. Calling them while a module loads, during discovery, or during a build throws.
 
 ## `ctx.session`
 
-`ctx.session` describes the durable session and active turn:
+`ctx.session` describes the session and the active turn:
 
 ```ts title="agent/tools/who_called_me.ts"
 import { defineTool } from "eve/tools";
@@ -41,40 +44,42 @@ export default defineTool({
 
 Public fields include:
 
-- `id`: the durable session ID.
+- `id`: the session ID.
 - `turn.id`: the current turn ID.
 - `turn.sequence`: the turn's position in the session.
 - `auth.current`: the caller for the active inbound turn.
 - `auth.initiator`: the caller that started the session.
+- `auth.steeredBy`: the people other than the caller whose messages joined the running turn; present only while at least one exists. A session's own turn starts without it. A local subagent's turn starts with the list its parent turn had when it made the call or sent the message.
 - `parent`: the parent call, session, root session, and turn for a child subagent session.
+- `predecessor`: present only when this session replaced a stranded one; `sessionId` names that earlier session. See [Recover a stranded session](./deployment/self-hosted-operations#recover-a-stranded-session) to read its earlier conversation.
 
-Unprotected agents expose `auth.current` and `auth.initiator` as `null`. Top-level schedule sessions use the framework app principal (`principalId: "eve:app"`, `principalType: "runtime"`). See [Authentication](./auth-and-route-protection#what-reaches-ctxsessionauth) for how inbound identity becomes session auth.
+Unprotected agents expose `auth.current` and `auth.initiator` as `null`. Sessions that a top-level schedule starts use eve's app identity (`principalId: "eve:app"`, `principalType: "runtime"`). See [Authentication](./auth-and-route-protection#what-reaches-ctxsessionauth) for how inbound identity becomes session auth.
 
 ## `ctx.getSandbox()`
 
-Call `ctx.getSandbox()` when authored runtime code needs filesystem or process access in the current agent's sandbox:
+`ctx.getSandbox()` returns a handle for filesystem and process access in the current agent's sandbox:
 
 ```ts
 const sandbox = await ctx.getSandbox();
 const result = await sandbox.run({ command: "npm test" });
 ```
 
-The accessor is asynchronous because eve may need to bind or restore the sandbox. A subagent sees its own sandbox, not its parent's. The returned runtime handle can also stop compute while preserving the durable sandbox state. See [Sandbox](../sandbox#using-the-sandbox) for the I/O API and lifecycle.
+The accessor is asynchronous because eve may need to attach or restore the sandbox. A subagent sees its own sandbox, not its parent's. The returned handle also exposes `stop()` and `delete()`; see [Sandbox lifecycle](../sandbox#lifecycle) for their behavior.
 
-## `ctx.getSkill(identifier)`
-
-Call `ctx.getSkill(identifier)` to read a packaged skill's supporting files:
+Pass the exported environment object to get methods specific to that environment. Provider-specific methods such as `setNetworkPolicy()` are not available from the no-argument accessor:
 
 ```ts
-const skill = ctx.getSkill("research");
-const notes = await skill.file("references/checklist.md").text();
+import { environment } from "../sandbox";
+
+const sandbox = await ctx.getSandbox(environment);
+await sandbox.setNetworkPolicy("deny-all");
 ```
 
-The accessor is synchronous; file content is read lazily from the active sandbox. Visibility follows the current agent. See [Skills](../skills#read-skill-files-at-runtime) for the complete handle behavior.
+The environment must be the one configured for the current sandbox; eve rejects any other.
 
 ## Custom state with `defineState`
 
-Use `defineState` for durable per-session values that tools, hooks, and channel handlers share. Unlike the `ctx` accessors, import it from `eve/context` and declare the handle at module scope. Its `get()` and `update()` methods still require active eve execution. See [State](../concepts/state) for the read, update, reset, and subagent-isolation model.
+`defineState` declares a per-session value that tools, hooks, and channel handlers share. The value survives crashes and redeploys. Import it from `eve/context` and declare the handle at module scope. Its `get()` and `update()` methods still work only while eve runs your code. See [State](../concepts/state) for the read, update, reset, and subagent-isolation model.
 
 ## Where these APIs work
 
@@ -82,18 +87,11 @@ Runtime context is available:
 
 - inside `defineTool(...).execute(input, ctx)`;
 - inside connection `auth` and `headers` resolvers;
-- inside channel and hook callbacks that receive `ctx`;
+- inside channel and agent hook callbacks that receive the full runtime `ctx`;
 - after asynchronous boundaries within the same authored execution chain.
 
-Runtime context is not available during top-level module evaluation, build scripts, or discovery. Declare reusable definitions and state handles at module scope, but call their context-dependent methods only from an eve-managed callback.
+Declare reusable definitions and state handles at module scope, but call their context-dependent methods only from a callback that eve runs.
 
 ## How it works
 
-eve establishes the managed context before invoking authored runtime code and keeps it available across asynchronous work in that execution chain. The framework binds durable session data and step-local resources, then commits mutable state at the step boundary. Authored code uses the public accessors rather than managing this lifecycle.
-
-## What to read next
-
-- [State](../concepts/state): durable typed values scoped to one session.
-- [Sandbox](../sandbox): runtime filesystem and process access.
-- [Skills](../skills): load procedures and read packaged skill files.
-- [Sessions, runs, and streaming](../concepts/sessions-runs-and-streaming): the durable session and event contract.
+eve sets up session data and per-step resources before your code runs. They stay available across asynchronous work in the same call chain. eve saves state changes at the end of the step.

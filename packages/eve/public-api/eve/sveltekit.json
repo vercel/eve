@@ -1,0 +1,8 @@
+[
+  "EveSvelteKitHandleEvent",
+  "EveSvelteKitHandleInput",
+  "EveSvelteKitHandleOptions",
+  "EveSvelteKitPluginOptions",
+  "createEveHandle",
+  "eveSvelteKit"
+]

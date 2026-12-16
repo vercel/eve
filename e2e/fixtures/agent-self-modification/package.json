@@ -1,0 +1,90 @@
+{
+  "name": "agent-self-modification",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "e2e:prepare": "node scripts/prepare.mjs",
+    "build": "pnpm run e2e:prepare && eve build",
+    "dev": "pnpm run e2e:prepare && eve dev",
+    "start": "eve start",
+    "typecheck": "pnpm run e2e:prepare && eve build --skip-sandbox-prewarm && tsc",
+    "test:e2e": "pnpm run e2e:prepare && eve eval --strict",
+    "test:scenario": "node --test test/*.scenario.test.mjs"
+  },
+  "dependencies": {
+    "@eve-e2e/config": "workspace:*",
+    "@eve/agent-browser": "workspace:*",
+    "@vercel/connect": "2.9.2",
+    "@workflow/world-postgres": "catalog:",
+    "eve": "workspace:*",
+    "just-bash": "3.6.0",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  },
+  "engines": {
+    "node": "26.x"
+  },
+  "e2e": {
+    "worlds": [],
+    "paths": [
+      "packages/eve/src/self-modification/",
+      "packages/eve/src/compiler/",
+      "packages/eve/src/embed/",
+      "packages/eve/src/hosts/local/",
+      "packages/eve-self-improvement/",
+      "apps/docs/registry.json",
+      "apps/docs/registry/",
+      "e2e/fixtures/agent-self-modification/",
+      ".github/scripts/discover-e2e-fixtures.mjs",
+      ".github/workflows/e2e-local.yml"
+    ],
+    "modelShards": [
+      {
+        "name": "repair",
+        "evals": [
+          "self-modification/offer-repair"
+        ]
+      },
+      {
+        "name": "edit-order-total",
+        "evals": [
+          "self-modification/repair-order-total"
+        ]
+      },
+      {
+        "name": "edit-identity",
+        "evals": [
+          "self-modification/update-identity"
+        ]
+      },
+      {
+        "name": "registry-browser",
+        "evals": [
+          "self-modification/add-agent-browser"
+        ]
+      },
+      {
+        "name": "registry-slack",
+        "evals": [
+          "self-modification/add-slack-channel"
+        ]
+      },
+      {
+        "name": "create-shipping",
+        "evals": [
+          "self-modification/create-shipping-quote"
+        ]
+      },
+      {
+        "name": "create-triage",
+        "evals": [
+          "self-modification/create-incident-triage"
+        ]
+      }
+    ]
+  }
+}

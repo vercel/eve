@@ -1,5 +1,5 @@
 ---
-"eve": patch
+"eve": minor
 ---
 
-Add a `credentials` option to the eve client and `useEveAgent` for cross-origin cookie authentication.
+Add a `credentials` option to `Client`, `SessionStore`, and `useEveAgent` for cross-origin cookie authentication.

@@ -1,88 +1,33 @@
-/**
- * Span-level detail rendering and trace-level usage aggregation for
- * `eve traces`. Kept separate from the command module: the tree renderer
- * stays compact while these helpers answer "what does this span carry" —
- * inline metric chips for tree rows, the `--verbose` per-span block, and
- * the usage/cost totals summarized in the trace header.
- */
-
-import { formatCompactTokenCount } from "#cli/dev/tui/stream-format.js";
+import { formatCompactTokenCount } from "#cli/dev/tui/session/format-metrics.js";
 import { formatAttributeContent } from "#cli/dev/tui/traces/trace-content.js";
 import { formatElapsed } from "#cli/format-elapsed.js";
 import { sanitizeForTerminal } from "#cli/ui/output.js";
-import type { LocalTraceSpan } from "#tracing/local-trace-reader.js";
+import type { LocalTraceSpan } from "#instrumentation/tracing/local/trace-reader.js";
+import {
+  localTraceSpanCostUsd,
+  type LocalTraceSummary,
+} from "#instrumentation/tracing/local/trace-summary.js";
 
-/** Usage and cost totals aggregated over a trace's `agent.step` spans. */
-export interface LocalTraceSummary {
-  readonly cacheReadTokens: number;
-  readonly cacheWriteTokens: number;
-  /** Total gateway cost in USD; undefined when no span reported cost. */
-  readonly costUsd?: number;
-  readonly errorCount: number;
-  readonly inputTokens: number;
-  /** Distinct model ids seen on any span, first-seen order. */
-  readonly models: readonly string[];
-  readonly outputTokens: number;
-}
-
-/**
- * Compact metrics for one tree row: token chips (`↑1.4K`/`↓213`), cost
- * (`$0.0031`). Only chips whose attributes the span actually carries — rows
- * without usage stay clean. Tool names belong to eve's durable `agent.action`
- * label instead of the AI SDK's child span.
- * Raw values: callers sanitize for their output surface.
- */
 export function spanMetricChips(span: LocalTraceSpan): string[] {
   const chips: string[] = [];
-  const input = numberAttribute(span, "agent.usage.input_tokens");
-  const output = numberAttribute(span, "agent.usage.output_tokens");
+  const operation = span.attributes["gen_ai.operation.name"];
+  const usagePrefix =
+    operation === "chat" || operation === "invoke_agent" ? "gen_ai.usage" : "agent.usage";
+  const input = numberAttribute(span, `${usagePrefix}.input_tokens`);
+  const output = numberAttribute(span, `${usagePrefix}.output_tokens`);
   if (input !== undefined) chips.push(`↑${formatCompactTokenCount(input)}`);
   if (output !== undefined) chips.push(`↓${formatCompactTokenCount(output)}`);
-  const cost = spanCostUsd(span);
+  const cost = localTraceSpanCostUsd(span);
   if (cost !== undefined) chips.push(formatCostUsd(cost));
   return chips;
 }
 
-/**
- * Aggregates usage, cost, models, and errors across one trace. Only
- * `agent.step` spans contribute usage: model spans carry the same counters
- * and a subagent's totals already appear as its own step spans in the same
- * trace, so summing anything else would double-count.
- */
-export function summarizeLocalTrace(spans: readonly LocalTraceSpan[]): LocalTraceSummary {
-  const models: string[] = [];
-  let cacheReadTokens = 0;
-  let cacheWriteTokens = 0;
-  let costUsd: number | undefined;
-  let errorCount = 0;
-  let inputTokens = 0;
-  let outputTokens = 0;
-  for (const span of spans) {
-    const model =
-      stringAttribute(span, "agent.model.id") ?? stringAttribute(span, "gen_ai.request.model");
-    if (model !== undefined && !models.includes(model)) models.push(model);
-    if (span.statusCode === 2) errorCount += 1;
-    if (span.name !== "agent.step") continue;
-    inputTokens += numberAttribute(span, "agent.usage.input_tokens") ?? 0;
-    outputTokens += numberAttribute(span, "agent.usage.output_tokens") ?? 0;
-    cacheReadTokens += numberAttribute(span, "gen_ai.usage.cache_read.input_tokens") ?? 0;
-    cacheWriteTokens += numberAttribute(span, "gen_ai.usage.cache_creation.input_tokens") ?? 0;
-    const cost = spanCostUsd(span);
-    if (cost !== undefined) costUsd = (costUsd ?? 0) + cost;
-  }
-  return {
-    cacheReadTokens,
-    cacheWriteTokens,
-    costUsd,
-    errorCount,
-    inputTokens,
-    models,
-    outputTokens,
-  };
-}
-
-/** One-line `Tokens` header value: `↑1.2K in · ↓340 out · 1.1K cached`. */
-export function formatTokenSummary(summary: LocalTraceSummary): string {
+export function formatTokenSummary(
+  summary: Pick<
+    LocalTraceSummary,
+    "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens"
+  >,
+): string {
   const parts = [
     `↑${formatCompactTokenCount(summary.inputTokens)} in`,
     `↓${formatCompactTokenCount(summary.outputTokens)} out`,
@@ -94,20 +39,10 @@ export function formatTokenSummary(summary: LocalTraceSummary): string {
   return parts.join(" · ");
 }
 
-/** Formats a USD cost: `$1.50` at scale, `$0.0031` for typical spans. */
 export function formatCostUsd(costUsd: number): string {
   return costUsd >= 1 ? `$${costUsd.toFixed(2)}` : `$${costUsd.toFixed(4)}`;
 }
 
-/**
- * The `--verbose` block for one span: facts (status, timing, ids), every
- * attribute sorted with payloads rendered as transcripts/pretty JSON, then
- * every event with its offset from span start, rendered as `tree(1)`-style
- * entries: each fact, attribute key, and event is an entry with a connector
- * beneath the span's row, so the rails never break. Payload content wraps
- * under its key on a plain margin. `childrenFollow` decides whether the last
- * entry closes the branch — child span rows come after the detail entries.
- */
 export function renderSpanDetailTree(
   span: LocalTraceSpan,
   options: {
@@ -135,18 +70,13 @@ export function renderSpanDetailTree(
   }
 }
 
-/** One entry in a span's detail block: a head line plus nested content. */
 interface SpanDetailEntry {
   readonly head: string;
-  /** Payload content, rendered on a plain margin under the head. */
   readonly lines: readonly string[];
-  /** Structural sub-entries (span events), rendered with connectors. */
   readonly entries: readonly SpanDetailEntry[];
 }
 
 function spanDetailEntries(span: LocalTraceSpan, width: number): SpanDetailEntry[] {
-  // Payload formatting takes a dim style for de-emphasized parts; detail
-  // lines are dimmed wholesale at emit time, so payloads get the identity.
   const dim = (text: string): string => text;
   const attrWidth = Math.max(40, width);
   const entries: SpanDetailEntry[] = [];
@@ -209,12 +139,6 @@ function spanDetailEntries(span: LocalTraceSpan, width: number): SpanDetailEntry
   return entries;
 }
 
-function spanCostUsd(span: LocalTraceSpan): number | undefined {
-  return (
-    numberAttribute(span, "gen_ai.usage.gateway_cost") ?? numberAttribute(span, "gen_ai.usage.cost")
-  );
-}
-
 function spanKind(kind: number): string {
   switch (kind) {
     case 2:
@@ -238,11 +162,6 @@ function numberAttribute(span: LocalTraceSpan, key: string): number | undefined 
     return Number.isFinite(parsed) ? parsed : undefined;
   }
   return undefined;
-}
-
-function stringAttribute(span: LocalTraceSpan, key: string): string | undefined {
-  const value = span.attributes[key];
-  return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
 function durationMs(start: bigint, end: bigint): number {

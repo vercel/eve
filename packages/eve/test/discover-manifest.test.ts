@@ -7,6 +7,7 @@ import {
 import {
   AGENT_SOURCE_MANIFEST_KIND,
   AGENT_SOURCE_MANIFEST_VERSION,
+  assertAgentSourceManifest,
   createAgentSourceManifest,
   createPathDerivedSourceId,
   deriveAgentIdFromRoots,
@@ -26,23 +27,16 @@ describe("agent source manifest", () => {
       agentId: "weather-agent",
       agentRoot,
       appRoot,
-      channels: [],
-      connections: [],
       diagnosticsSummary: {
         errors: 0,
         warnings: 0,
       },
       extensions: [],
       resolvedExtensions: [],
-      hooks: [],
-      instructions: [],
       lib: [],
       kind: AGENT_SOURCE_MANIFEST_KIND,
-      sandbox: null,
       sandboxWorkspaces: [],
-      schedules: [],
-      skills: [],
-      tools: [],
+      sources: [],
       version: AGENT_SOURCE_MANIFEST_VERSION,
       subagents: [],
     });
@@ -104,5 +98,28 @@ describe("agent source manifest", () => {
     expect(deriveAgentIdFromRoots("/tmp/app", "/tmp/app/agents/reviewer", "my-agent")).toBe(
       "reviewer",
     );
+  });
+
+  it("validates manifest kind and version", () => {
+    expect(() =>
+      assertAgentSourceManifest({
+        kind: AGENT_SOURCE_MANIFEST_KIND,
+        version: AGENT_SOURCE_MANIFEST_VERSION,
+      }),
+    ).not.toThrow();
+
+    expect(() =>
+      assertAgentSourceManifest({
+        kind: "wrong-kind" as typeof AGENT_SOURCE_MANIFEST_KIND,
+        version: AGENT_SOURCE_MANIFEST_VERSION,
+      }),
+    ).toThrow(/Unsupported agent source manifest kind/);
+
+    expect(() =>
+      assertAgentSourceManifest({
+        kind: AGENT_SOURCE_MANIFEST_KIND,
+        version: 1 as typeof AGENT_SOURCE_MANIFEST_VERSION,
+      }),
+    ).toThrow(/Unsupported agent source manifest version/);
   });
 });

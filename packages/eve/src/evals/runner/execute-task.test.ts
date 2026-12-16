@@ -1,865 +1,182 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { Client } from "#client/client.js";
-import type { UnstampedMessageStreamEvent } from "#protocol/message.js";
-import { stampTestEvents } from "#internal/testing/events.js";
-import { executeTask } from "#evals/runner/execute-task.js";
-import type { EveEval, EveEvalContext } from "#evals/types.js";
-import { createEvalTargetHandle } from "#evals/target.js";
-import { satisfies } from "#evals/expect/index.js";
-import { z } from "zod";
+import { deriveRunFacts } from "#evals/runner/derive-run-facts.js";
+import { emptySessionView, foldEvents } from "#protocol/session-projection/public-view.js";
+import { combineDerivedFacts } from "#evals/runner/execute-task.js";
+import type { EveEvalSessionResult } from "#evals/types.js";
+import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 
-const target = createEvalTargetHandle({
-  capabilities: { devRoutes: true },
-  client: new Client({ host: "https://eve.test" }),
-  kind: "local",
-  url: "https://eve.test",
-});
+const turnId = "turn_0";
 
-const TRACE_A = {
-  spanId: "0123456789abcdef",
-  traceFlags: 1,
-  traceId: "0123456789abcdef0123456789abcdef",
-};
-const TRACE_B = {
-  spanId: "fedcba9876543210",
-  traceFlags: 1,
-  traceId: "fedcba9876543210fedcba9876543210",
-};
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
-
-function createTestEval(test: (t: EveEvalContext) => unknown, id = "test-eval"): EveEval {
-  return { _tag: "EveEval", id, test } as EveEval;
+function spent(inputTokens: number, costUsd?: number): SessionEvent {
+  const usage = { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens, outputTokens: 1 };
+  return {
+    data: { kind: "model", usage: costUsd === undefined ? usage : { ...usage, costUsd } },
+    type: "usage.recorded",
+  } as SessionEvent;
 }
 
-describe("executeTask", () => {
-  it("settles when an eval ignores its timeout signal", async () => {
-    const outcome = await executeTask({
-      client: new Client({ host: target.url }),
-      target,
-      evaluation: createTestEval(
-        async () =>
-          await new Promise<void>(() => {
-            // Deliberately never settles.
-          }),
-        "timeout",
-      ),
-      timeoutMs: 1,
-    });
+function handle(
+  firstLine: number,
+  events: readonly SessionEvent[],
+  { at = "2026-10-10T00:00:00.000Z", sessionId = "session-1" } = {},
+): EveEvalSessionResult {
+  const stamped = events.map((event, index): SessionStreamEvent => ({
+    ...event,
+    meta: { at, endOfLine: true, position: { index: 0, line: firstLine + index } },
+  }));
+  return {
+    view: foldEvents(emptySessionView(), stamped),
+    derived: deriveRunFacts(stamped, { sessionId }),
+    events: stamped,
+    primary: true,
+    sessionId,
+    state: undefined,
+    traceContexts: [],
+  };
+}
 
-    expect(outcome.error).toMatch(/timed out|timeout/i);
-  });
-
-  it("exposes a sleep helper with a one-second default", async () => {
-    vi.useFakeTimers();
-    let settled = false;
-
-    const execution = executeTask({
-      client: new Client({ host: target.url }),
-      target,
-      evaluation: createTestEval(async (t) => {
-        await t.sleep();
-        settled = true;
-      }, "sleep"),
-    });
-
-    await vi.advanceTimersByTimeAsync(999);
-    expect(settled).toBe(false);
-
-    await vi.advanceTimersByTimeAsync(1);
-    const { result } = await execution;
-
-    expect(settled).toBe(true);
-    expect(result.status).toBe("completed");
-  });
-
-  it("runs a scripted eval with HITL helpers", async () => {
-    const server = createScriptedServer([
+describe("combineDerivedFacts", () => {
+  it("reads a held turn's handles as one stream: a resumed turn isn't parked", () => {
+    const held = handle(0, [
+      { data: { cause: { deliveryId: "d-1" }, follows: null, turnId }, type: "turn.started" },
       {
-        sessionId: "session_1",
-        events: [
-          turnStarted("turn_1"),
-          inputRequested("turn_1", "approval_1", "bash"),
-          turnCompleted("turn_1"),
-          sessionWaiting(),
-        ],
+        data: {
+          interactionId: "sign-in-1",
+          request: { kind: "sign-in", prompt: "Sign in" },
+          subject: { turnId },
+        },
+        scope: { turnId },
+        type: "interaction.opened",
       },
       {
-        sessionId: "session_1",
-        events: [
-          turnStarted("turn_2"),
-          actionResult("turn_2", "bash", "approved"),
-          messageCompleted("approved", "turn_2"),
-          turnCompleted("turn_2"),
-          sessionCompleted(),
-        ],
+        data: { awaiting: [{ interactionId: "sign-in-1" }], turnId },
+        scope: { turnId },
+        type: "turn.paused",
       },
     ]);
-    vi.spyOn(globalThis, "fetch").mockImplementation(server.fetch);
-
-    const { result } = await executeTask({
-      client: new Client({ host: target.url }),
-      target,
-      evaluation: createTestEval(async (t) => {
-        const parked = await t.send("run pwd");
-        parked.calledTool("bash", { status: "pending", count: 1 });
-        const request = t.requireInputRequest({
-          display: "confirmation",
-          input: { command: "pwd" },
-          optionIds: ["approve", "cancel"],
-          prompt: /Approve/,
-          toolName: "bash",
-        });
-        expect(request.requestId).toBe("approval_1");
-        const approved = await t.respondAll("approve");
-        approved.calledTool("bash", { status: "completed", count: 1 });
-        t.calledTool("bash", { status: "completed", count: 1 });
-      }, "approve"),
-    });
-
-    expect(result.output).toBe("approved");
-    expect(result.status).toBe("completed");
-    expect(result.derived.inputRequests.map((request) => request.requestId)).toEqual([
-      "approval_1",
-    ]);
-    expect(result.sessions).toHaveLength(1);
-    expect(server.posts.map((post) => post.body)).toEqual([
-      { message: "run pwd" },
+    const resumed = handle(3, [
       {
-        inputResponses: [{ optionId: "approve", requestId: "approval_1" }],
+        data: { interactionId: "sign-in-1", outcome: "accepted" },
+        scope: { turnId },
+        type: "interaction.settled",
       },
+      { data: { outcome: "completed", turnId }, scope: { turnId }, type: "turn.settled" },
     ]);
+
+    expect(held.derived.parked).toBe(true);
+    expect(combineDerivedFacts([held, resumed]).parked).toBe(false);
+    expect(combineDerivedFacts([held]).parked).toBe(true);
   });
 
-  it("collects every session trace and reports the first one live", async () => {
-    const server = createScriptedServer([
-      {
-        sessionId: "session_1",
-        events: [turnStarted("turn_1", TRACE_A), turnCompleted("turn_1"), sessionWaiting()],
-      },
-      {
-        sessionId: "session_1",
-        events: [
-          turnStarted("turn_2", TRACE_B),
-          messageCompleted("done", "turn_2"),
-          turnCompleted("turn_2"),
-          sessionCompleted(),
-        ],
-      },
-    ]);
-    vi.spyOn(globalThis, "fetch").mockImplementation(server.fetch);
-    const onSessionStart = vi.fn();
-
-    const { result } = await executeTask({
-      client: new Client({ host: target.url }),
-      target,
-      evaluation: createTestEval(async (t) => {
-        await t.send("first");
-        await t.send("second");
-      }, "trace-contexts"),
-      onSessionStart,
+  it("dedupes overlapping captures of the same session regardless of order or timestamps", () => {
+    const fuller = handle(0, [spent(10, 0.25), spent(20, 0.5)], {
+      at: "2026-10-10T00:00:02.000Z",
     });
+    const earlier = handle(0, [spent(10, 0.25)], { at: "2026-10-10T00:00:01.000Z" });
 
-    expect(onSessionStart).toHaveBeenCalledExactlyOnceWith({
-      primary: true,
-      sessionId: "session_1",
-      startedAt: "2026-01-01T00:00:00.000Z",
-      traceContext: TRACE_A,
+    expect(combineDerivedFacts([fuller, earlier]).usage).toEqual({
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.75,
+      inputTokens: 30,
+      outputTokens: 2,
     });
-    expect(result.sessions?.[0]?.traceContexts).toEqual([TRACE_A, TRACE_B]);
-    expect(result.traceContexts).toEqual([
-      { ...TRACE_A, primary: true, sessionId: "session_1" },
-      { ...TRACE_B, primary: true, sessionId: "session_1" },
-    ]);
+    expect(combineDerivedFacts([earlier, fuller]).usage).toEqual({
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.75,
+      inputTokens: 30,
+      outputTokens: 2,
+    });
   });
 
-  it("sends a single turn for input evals", async () => {
-    const server = createScriptedServer([
-      {
-        sessionId: "session_1",
-        events: [
-          turnStarted("turn_1"),
-          messageCompleted("case output", "turn_1"),
-          turnCompleted("turn_1"),
-          sessionCompleted(),
-        ],
-      },
-    ]);
-    vi.spyOn(globalThis, "fetch").mockImplementation(server.fetch);
-
-    const { result } = await executeTask({
-      client: new Client({ host: target.url }),
-      target,
-      evaluation: createTestEval(async (t) => {
-        await t.send("case prompt");
-      }, "input-eval"),
+  it("sums usage across disjoint re-attached captures of the same session", () => {
+    const initial = handle(0, [spent(10, 0.25)], {
+      at: "2026-10-10T00:00:01.000Z",
+    });
+    const reattached = handle(1, [spent(20, 0.5)], {
+      at: "2026-10-10T00:00:02.000Z",
     });
 
-    expect(result.output).toBe("case output");
-    expect(server.posts[0]?.body).toEqual({ message: "case prompt" });
-  });
-
-  it("captures independent sessions created by newSession", async () => {
-    const server = createScriptedServer([
-      {
-        sessionId: "primary",
-        events: [
-          turnStarted("turn_1"),
-          messageCompleted("primary done", "turn_1"),
-          turnCompleted("turn_1"),
-          sessionCompleted(),
-        ],
-      },
-      {
-        sessionId: "secondary",
-        events: [
-          turnStarted("turn_2"),
-          messageCompleted("secondary done", "turn_2"),
-          actionsRequested("turn_2", "get_weather"),
-          turnCompleted("turn_2"),
-          sessionCompleted(),
-        ],
-      },
-    ]);
-    vi.spyOn(globalThis, "fetch").mockImplementation(server.fetch);
-
-    const { result } = await executeTask({
-      client: new Client({ host: target.url }),
-      target,
-      evaluation: createTestEval(async (t) => {
-        await t.send("primary");
-        await t.newSession().send("secondary");
-      }, "multi-session"),
+    expect(combineDerivedFacts([initial, reattached]).usage).toEqual({
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.75,
+      inputTokens: 30,
+      outputTokens: 2,
     });
-
-    expect(result.sessionId).toBe("primary");
-    expect(result.sessions?.map((session) => session.sessionId)).toEqual(["primary", "secondary"]);
-    expect(result.events).toHaveLength(9);
-    expect(result.derived.toolCalls.map((call) => call.sessionId)).toEqual(["secondary"]);
   });
 
-  it("records assertions against individual turns without leaking other turns", async () => {
-    const server = createScriptedServer([
-      {
-        sessionId: "session_1",
-        events: [
-          turnStarted("turn_1"),
-          actionsRequested("turn_1", "alpha"),
-          turnCompleted("turn_1"),
-          sessionWaiting(),
-        ],
-      },
-      {
-        sessionId: "session_1",
-        events: [
-          turnStarted("turn_2"),
-          messageCompleted("done", "turn_2"),
-          turnCompleted("turn_2"),
-          sessionCompleted(),
-        ],
-      },
-    ]);
-    vi.spyOn(globalThis, "fetch").mockImplementation(server.fetch);
+  it("does not double-count messages, reasoning blocks, or usage across overlapping replays", () => {
+    const reasoningBlock: SessionEvent = {
+      data: { kind: "reasoning", partId: "r-1", phase: "progress", value: "thinking" },
+      type: "content.completed",
+    };
+    const firstReply: SessionEvent = {
+      data: { kind: "text", partId: "m-1", phase: "reply", value: "first" },
+      type: "content.completed",
+    };
+    const secondReply: SessionEvent = {
+      data: { kind: "text", partId: "m-2", phase: "reply", value: "second" },
+      type: "content.completed",
+    };
 
-    const outcome = await executeTask({
-      client: new Client({ host: target.url }),
-      target,
-      evaluation: createTestEval(async (t) => {
-        const first = await t.send("first");
-        const second = await t.send("second");
-        expect(first.requireToolCall("alpha", { status: "pending" }).name).toBe("alpha");
-        first.calledTool("alpha", { status: "pending", count: 1 });
-        second.notCalledTool("alpha");
-        t.calledTool("alpha", { status: "pending", count: 1 });
-      }, "turn-scopes"),
+    const firstCapture = handle(0, [reasoningBlock, firstReply, spent(10, 0.25)], {
+      at: "2026-10-10T00:00:01.000Z",
     });
+    const replayedCapture = handle(
+      0,
+      [reasoningBlock, firstReply, spent(10, 0.25), secondReply, spent(20, 0.5)],
+      { at: "2026-10-10T00:00:02.000Z" },
+    );
 
-    expect(outcome.assertions).toHaveLength(4);
-    expect(outcome.assertions.every((assertion) => assertion.passed)).toBe(true);
-  });
-
-  it("snapshots session assertions when they are recorded", async () => {
-    const server = createScriptedServer([
-      {
-        sessionId: "session_1",
-        events: [
-          turnStarted("turn_1"),
-          actionsRequested("turn_1", "alpha", "call_1"),
-          turnCompleted("turn_1"),
-          sessionWaiting(),
-        ],
-      },
-      {
-        sessionId: "session_1",
-        events: [
-          turnStarted("turn_2"),
-          actionsRequested("turn_2", "alpha", "call_2"),
-          turnCompleted("turn_2"),
-          sessionWaiting(),
-        ],
-      },
-    ]);
-    vi.spyOn(globalThis, "fetch").mockImplementation(server.fetch);
-
-    const outcome = await executeTask({
-      client: new Client({ host: target.url }),
-      target,
-      evaluation: createTestEval(async (t) => {
-        const session = t.newSession();
-        await session.send("first");
-        session.calledTool("alpha", { status: "pending", count: 1 });
-        session.event("turn.started", { count: 1 });
-        await session.send("second");
-      }, "session-snapshot"),
+    const combined = combineDerivedFacts([firstCapture, replayedCapture]);
+    expect(combined.messageCount).toBe(2);
+    expect(combined.reasoningBlockCount).toBe(1);
+    expect(combined.usage).toEqual({
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.75,
+      inputTokens: 30,
+      outputTokens: 2,
     });
-
-    expect(outcome.assertions).toHaveLength(2);
-    expect(outcome.assertions.every((assertion) => assertion.passed)).toBe(true);
   });
 
-  it("records a required assertion and stops dependent control flow", async () => {
-    let continued = false;
-    const outcome = await executeTask({
-      client: new Client({ host: target.url }),
-      target,
-      evaluation: createTestEval(async (t) => {
-        await t.require(
-          1,
-          satisfies<number>((value) => value > 2, "greater than two"),
-        );
-        continued = true;
-      }, "require"),
-    });
-
-    expect(continued).toBe(false);
-    expect(outcome.error).toBeUndefined();
-    expect(outcome.assertions[0]).toMatchObject({ passed: false, severity: "gate" });
-  });
-
-  it("records a failed required tool lookup without an execution error", async () => {
-    const server = createScriptedServer([
-      {
-        sessionId: "session_1",
-        events: [
-          turnStarted("turn_1"),
-          messageCompleted("done", "turn_1"),
-          turnCompleted("turn_1"),
-          sessionCompleted(),
-        ],
-      },
-    ]);
-    vi.spyOn(globalThis, "fetch").mockImplementation(server.fetch);
-
-    const outcome = await executeTask({
-      client: new Client({ host: target.url }),
-      target,
-      evaluation: createTestEval(async (t) => {
-        const turn = await t.send("run");
-        turn.requireToolCall("missing");
-      }, "required-tool"),
-    });
-
-    expect(outcome.error).toBeUndefined();
-    expect(outcome.assertions).toEqual([
-      expect.objectContaining({ name: "requireToolCall", passed: false, severity: "gate" }),
-    ]);
-  });
-
-  it("captures an explicit skip without an execution error", async () => {
-    const outcome = await executeTask({
-      client: new Client({ host: target.url }),
-      target,
-      evaluation: createTestEval((t) => t.skip("dev routes unavailable"), "skip"),
-    });
-
-    expect(outcome.error).toBeUndefined();
-    expect(outcome.skipReason).toBe("dev routes unavailable");
-  });
-
-  it("rejects a skip after an assertion has already been recorded", async () => {
-    const outcome = await executeTask({
-      client: new Client({ host: target.url }),
-      target,
-      evaluation: createTestEval((t) => {
-        t.check(
-          1,
-          satisfies((value: number) => value === 1, "equals one"),
-        );
-        t.skip("too late");
-      }, "late-skip"),
-    });
-
-    expect(outcome.skipReason).toBeUndefined();
-    expect(outcome.error).toContain("skip() must be called before");
-  });
-
-  it("coordinates started and externally watched live turns through one stream owner", async () => {
-    const server = createScriptedServer(
+  it("excludes opened child sessions from aggregate usage", () => {
+    const parent = handle(
+      0,
       [
         {
-          sessionId: "parent-session",
-          events: [
-            turnStarted("parent-turn"),
-            subagentCalled("parent-turn", "child-session", "sleeper"),
-            turnCompleted("parent-turn"),
-            sessionWaiting(),
-          ],
-        },
-        {
-          sessionId: "child-session",
-          events: [
-            turnStarted("child-follow-up"),
-            messageCompleted("child continued", "child-follow-up"),
-            turnCompleted("child-follow-up"),
-            sessionWaiting(),
-          ],
-        },
+          data: { sessionId: "child-1" },
+          type: "child.opened",
+        } as SessionEvent,
+        spent(30, 0.75),
       ],
-      {
-        cancelStatus: "accepted",
-        streams: [
-          {
-            sessionId: "child-session",
-            events: [
-              turnStarted("child-turn"),
-              actionsRequested("child-turn", "wait-for-cancellation"),
-              turnCompleted("child-turn"),
-              sessionWaiting(),
-            ],
-          },
-        ],
-      },
+      { sessionId: "parent-1" },
     );
-    vi.spyOn(globalThis, "fetch").mockImplementation(server.fetch);
+    const child = handle(0, [spent(10, 0.25)], { sessionId: "child-1" });
 
-    const outcome = await executeTask({
-      client: new Client({ host: target.url }),
-      target,
-      evaluation: createTestEval(async (t) => {
-        const parent = await t.start("delegate");
-        expect(parent.sessionId).toBe("parent-session");
-
-        const called = await parent.waitForEvent("subagent.called", {
-          data: { name: "sleeper" },
-        });
-        expect(called.data.childSessionId).toBe("child-session");
-
-        const child = t.target.watchTurn(called.data.childSessionId);
-        const requested = await child.waitForEvent("actions.requested", {
-          data: {
-            actions: (actions) =>
-              actions.some(
-                (action) =>
-                  action.kind === "tool-call" && action.toolName === "wait-for-cancellation",
-              ),
-          },
-        });
-        expect(requested.data.actions).toHaveLength(1);
-        await expect(parent.cancel()).resolves.toEqual({
-          sessionId: "parent-session",
-          status: "accepted",
-        });
-
-        const [parentTurn, childTurn] = await Promise.all([parent.result(), child.result()]);
-        expect(await parent.result()).toBe(parentTurn);
-        parentTurn.event("subagent.called", { count: 1 });
-        childTurn.calledTool("wait-for-cancellation", { status: "pending", count: 1 });
-        await expect(parent.waitForEvent("subagent.completed")).rejects.toThrow(/session\.waiting/);
-
-        const childFollowUp = await child.session.send("continue child");
-        childFollowUp.messageIncludes("child continued");
-      }, "live-turns"),
+    expect(combineDerivedFacts([parent, child]).usage).toEqual({
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.75,
+      inputTokens: 30,
+      outputTokens: 1,
     });
-
-    expect(outcome.error).toBeUndefined();
-    expect(server.cancels).toEqual(["parent-session"]);
-    expect(server.posts[1]?.body).toEqual({
-      message: "continue child",
-      turnPolicy: "queue",
-    });
-    expect(outcome.result.sessions?.map((session) => session.sessionId)).toEqual([
-      "parent-session",
-      "child-session",
-    ]);
-    expect(outcome.assertions.every((assertion) => assertion.passed)).toBe(true);
   });
 
-  it("fails unmatched live event waiters without rejecting the failed turn result", async () => {
-    const server = createScriptedServer([
-      {
-        sessionId: "failed-session",
-        events: [
-          turnStarted("failed-turn"),
-          {
-            data: {
-              code: "MODEL_FAILED",
-              message: "model failed",
-              sessionId: "failed-session",
-            },
-            type: "session.failed",
-          },
-        ],
-      },
-    ]);
-    vi.spyOn(globalThis, "fetch").mockImplementation(server.fetch);
+  it("reports tokens but no cost when a counted session reported no cost", () => {
+    const priced = handle(0, [spent(5, 0.5)], { sessionId: "priced" });
+    const unpriced = handle(0, [spent(7)], { sessionId: "unpriced" });
 
-    const outcome = await executeTask({
-      client: new Client({ host: target.url }),
-      target,
-      evaluation: createTestEval(async (t) => {
-        const live = await t.start("fail");
-        await expect(live.waitForEvent("actions.requested")).rejects.toThrow(/session\.failed/);
-        await expect(live.result()).resolves.toMatchObject({ status: "failed" });
-      }, "live-turn-failure"),
+    const usage = combineDerivedFacts([priced, unpriced]).usage;
+    expect(usage).toEqual({
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      inputTokens: 12,
+      outputTokens: 2,
     });
-
-    expect(outcome.error).toBeUndefined();
-    expect(outcome.result.status).toBe("failed");
-  });
-
-  it("attaches to a target-created session and captures its stream", async () => {
-    const server = createScriptedServer([], {
-      streams: [
-        {
-          sessionId: "channel-session",
-          events: [
-            turnStarted("turn_1"),
-            messageCompleted("channel done", "turn_1"),
-            turnCompleted("turn_1"),
-            sessionCompleted(),
-          ],
-        },
-      ],
-    });
-    vi.spyOn(globalThis, "fetch").mockImplementation(server.fetch);
-
-    const outcome = await executeTask({
-      client: new Client({ host: target.url }),
-      target,
-      evaluation: createTestEval(async (t) => {
-        const session = await t.target.attachSession("channel-session");
-        session.succeeded();
-        session.messageIncludes("channel done");
-      }, "attach"),
-    });
-
-    const { result } = outcome;
-    expect(result.output).toBe("channel done");
-    expect(result.sessions?.map((session) => session.sessionId)).toEqual(["channel-session"]);
-    expect(result.events.map((event) => event.type)).toContain("message.completed");
-    expect(outcome.assertions.every((assertion) => assertion.passed)).toBe(true);
-  });
-
-  it("sends a follow-up on an attached fixed session ID", async () => {
-    // The attached stream parks with a token the eval never saw from a POST
-    // response: the only way the follow-up can carry it is recovery from the
-    // `session.waiting` boundary event.
-    const server = createScriptedServer(
-      [
-        {
-          sessionId: "channel-session",
-          events: [
-            turnStarted("turn_2"),
-            messageCompleted("follow-up done", "turn_2"),
-            turnCompleted("turn_2"),
-            sessionWaiting(),
-          ],
-        },
-      ],
-      {
-        streams: [
-          {
-            sessionId: "channel-session",
-            events: [
-              turnStarted("turn_1"),
-              messageCompleted("channel done", "turn_1"),
-              turnCompleted("turn_1"),
-              sessionWaiting(),
-            ],
-          },
-        ],
-      },
-    );
-    vi.spyOn(globalThis, "fetch").mockImplementation(server.fetch);
-
-    const outcome = await executeTask({
-      client: new Client({ host: target.url }),
-      target,
-      evaluation: createTestEval(async (t) => {
-        const session = await t.target.attachSession("channel-session");
-        const followUp = await session.send("continue please");
-        followUp.expectOk();
-        followUp.messageIncludes("follow-up done");
-      }, "attach-send"),
-    });
-
-    expect(outcome.error).toBeUndefined();
-    expect(server.posts).toHaveLength(1);
-    expect(new URL(server.posts[0]!.url).pathname).toBe("/eve/v1/session/channel-session");
-    expect(server.posts[0]?.body).toEqual({
-      message: "continue please",
-      turnPolicy: "queue",
-    });
-    expect(outcome.assertions.every((assertion) => assertion.passed)).toBe(true);
-  });
-
-  it("uses structured turn data as the scoped and aggregate output", async () => {
-    const server = createScriptedServer([
-      {
-        sessionId: "structured",
-        events: [
-          turnStarted("turn_1"),
-          {
-            type: "result.completed",
-            data: {
-              result: { count: 2, title: "Done" },
-              sequence: 1,
-              stepIndex: 0,
-              turnId: "turn_1",
-            },
-          },
-          turnCompleted("turn_1"),
-          sessionCompleted(),
-        ],
-      },
-    ]);
-    vi.spyOn(globalThis, "fetch").mockImplementation(server.fetch);
-
-    const outcome = await executeTask({
-      client: new Client({ host: target.url }),
-      target,
-      evaluation: createTestEval(async (t) => {
-        const turn = await t.send("structured", { outputSchema: { type: "object" } });
-        turn.outputMatches(z.object({ count: z.number(), title: z.string() }));
-        turn.outputEquals({ count: 2, title: "Done" });
-      }, "structured-output"),
-    });
-
-    expect(outcome.result.output).toEqual({ count: 2, title: "Done" });
-    expect(outcome.assertions.every((assertion) => assertion.passed)).toBe(true);
-  });
-
-  it("captures a schedule-dispatch capability failure as the task error", async () => {
-    // A throwing `test` body is caught by executeTask and surfaced as `error`
-    // (executeEval turns it into a failed verdict) rather than rejecting.
-    const targetWithoutDevRoutes = createEvalTargetHandle({
-      capabilities: { devRoutes: false },
-      client: new Client({ host: "https://eve.test" }),
-      kind: "remote",
-      url: "https://eve.test",
-    });
-
-    const { error } = await executeTask({
-      client: new Client({ host: target.url }),
-      target: targetWithoutDevRoutes,
-      evaluation: createTestEval(async (t) => {
-        await t.target.dispatchSchedule("heartbeat");
-      }, "no-dev-routes-schedule"),
-    });
-
-    expect(error).toMatch(/requires a target with dev routes enabled/);
+    expect(usage !== undefined && "costUsd" in usage).toBe(false);
   });
 });
-
-function createScriptedServer(
-  turns: readonly { events: readonly UnstampedMessageStreamEvent[]; sessionId: string }[],
-  options: {
-    readonly cancelStatus?: "accepted" | "no_active_turn";
-    readonly streams?: readonly {
-      readonly events: readonly UnstampedMessageStreamEvent[];
-      readonly sessionId: string;
-    }[];
-  } = {},
-) {
-  const pendingTurns = [...turns];
-  const streamQueues = new Map<string, UnstampedMessageStreamEvent[][]>();
-  const posts: Array<{ body: unknown; method: string; url: string }> = [];
-  const cancels: string[] = [];
-
-  for (const stream of options.streams ?? []) {
-    const queue = streamQueues.get(stream.sessionId) ?? [];
-    queue.push([...stream.events]);
-    streamQueues.set(stream.sessionId, queue);
-  }
-
-  return {
-    cancels,
-    posts,
-    async fetch(request: string | URL | Request, init?: RequestInit): Promise<Response> {
-      const url =
-        typeof request === "string" ? request : request instanceof URL ? request.href : request.url;
-      const method = init?.method ?? "GET";
-      const pathname = new URL(url).pathname;
-
-      if (method === "POST" && pathname.endsWith("/cancel")) {
-        const sessionId = decodeURIComponent(pathname.split("/").at(-2) ?? "");
-        cancels.push(sessionId);
-        const status = options.cancelStatus ?? "no_active_turn";
-        return Response.json(
-          status === "accepted"
-            ? { ok: true, sessionId, status: "accepted" }
-            : { ok: true, status: "no_active_turn" },
-          { status: status === "accepted" ? 202 : 200 },
-        );
-      }
-
-      if (method === "POST") {
-        const next = pendingTurns.shift();
-        if (next === undefined) {
-          return Response.json({ error: "No scripted turn.", ok: false }, { status: 500 });
-        }
-
-        posts.push({ body: JSON.parse(String(init?.body)), method, url });
-        const queue = streamQueues.get(next.sessionId) ?? [];
-        queue.push([...next.events]);
-        streamQueues.set(next.sessionId, queue);
-
-        return Response.json(
-          {
-            ok: true,
-            sessionId: next.sessionId,
-          },
-          { status: posts.length === 1 ? 202 : 200 },
-        );
-      }
-
-      const sessionId = decodeURIComponent(new URL(url).pathname.split("/").at(-2) ?? "");
-      const events = streamQueues.get(sessionId)?.shift();
-      if (events === undefined) {
-        return Response.json({ error: "No stream.", ok: false }, { status: 404 });
-      }
-
-      return streamResponse(events);
-    },
-  };
-}
-
-function streamResponse(events: readonly UnstampedMessageStreamEvent[]): Response {
-  const encoder = new TextEncoder();
-  return new Response(
-    new ReadableStream<Uint8Array>({
-      start(controller) {
-        for (const event of stampTestEvents(events)) {
-          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
-        }
-        controller.close();
-      },
-    }),
-  );
-}
-
-function turnStarted(
-  turnId: string,
-  trace?: { readonly spanId: string; readonly traceFlags: number; readonly traceId: string },
-): UnstampedMessageStreamEvent {
-  return { data: { sequence: 0, trace, turnId }, type: "turn.started" };
-}
-
-function turnCompleted(turnId: string): UnstampedMessageStreamEvent {
-  return { data: { sequence: 3, turnId }, type: "turn.completed" };
-}
-
-function sessionWaiting(): UnstampedMessageStreamEvent {
-  return {
-    data: { continuationToken: "session-id", wait: "next-user-message" },
-    type: "session.waiting",
-  };
-}
-
-function sessionCompleted(): UnstampedMessageStreamEvent {
-  return { type: "session.completed" };
-}
-
-function messageCompleted(message: string, turnId: string): UnstampedMessageStreamEvent {
-  return {
-    data: { finishReason: "stop", message, sequence: 1, stepIndex: 0, turnId },
-    type: "message.completed",
-  };
-}
-
-function inputRequested(
-  turnId: string,
-  requestId: string,
-  toolName: string,
-): UnstampedMessageStreamEvent {
-  return {
-    data: {
-      requests: [
-        {
-          action: { callId: "call_1", input: { command: "pwd" }, kind: "tool-call", toolName },
-          allowFreeform: false,
-          display: "confirmation",
-          kind: "tool-approval",
-          options: [
-            { id: "approve", label: "Approve" },
-            { id: "cancel", label: "Cancel" },
-          ],
-          prompt: "Approve?",
-          requestId,
-        },
-      ],
-      sequence: 1,
-      stepIndex: 0,
-      turnId,
-    },
-    type: "input.requested",
-  };
-}
-
-function actionResult(
-  turnId: string,
-  toolName: string,
-  output: string,
-): UnstampedMessageStreamEvent {
-  return {
-    data: {
-      result: { callId: "call_1", kind: "tool-result", output, toolName },
-      sequence: 1,
-      status: "completed",
-      stepIndex: 0,
-      turnId,
-    },
-    type: "action.result",
-  };
-}
-
-function actionsRequested(
-  turnId: string,
-  toolName: string,
-  callId = "call_weather",
-): UnstampedMessageStreamEvent {
-  return {
-    data: {
-      actions: [{ callId, input: { city: "Lisbon" }, kind: "tool-call", toolName }],
-      sequence: 2,
-      stepIndex: 0,
-      turnId,
-    },
-    type: "actions.requested",
-  };
-}
-
-function subagentCalled(
-  turnId: string,
-  childSessionId: string,
-  name: string,
-): UnstampedMessageStreamEvent {
-  return {
-    data: {
-      callId: "call_subagent",
-      childSessionId,
-      childStreamPath: `/eve/v1/session/${encodeURIComponent(childSessionId)}/stream`,
-      sessionId: "parent-session",
-      sequence: 1,
-      name,
-      toolName: name,
-      turnId,
-      workflowId: "workflow_child",
-    },
-    type: "subagent.called",
-  };
-}

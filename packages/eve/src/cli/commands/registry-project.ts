@@ -8,7 +8,20 @@ import {
   parse as parseJsonc,
 } from "#compiled/jsonc-parser/index.js";
 import type { RegistryConfig, RegistrySource } from "#compiled/shadcn-registry/index.js";
-import { WEB_APP_TEMPLATE_FILES } from "#setup/scaffold/create/web-template.js";
+import { resolveEveProjectContext } from "#internal/project-context.js";
+import type { Asker } from "#setup/ask.js";
+import {
+  detectWebChatFramework,
+  WEB_CHAT_FRAMEWORK_LABELS,
+  WEB_FRAMEWORK_QUESTION,
+  type WebChatFramework,
+} from "#setup/integrations/web/framework.js";
+import { FRAMEWORK_HOSTED_CONFIGS } from "#setup/integrations/web/hosted-config.js";
+import { normalizeLineEndings } from "#setup/integrations/web/hosting.js";
+import {
+  WEB_APP_TANSTACK_TEMPLATE_FILES,
+  WEB_APP_TEMPLATE_FILES,
+} from "#setup/scaffold/create/web-template.js";
 
 interface RegistryPackage {
   path: string;
@@ -16,7 +29,7 @@ interface RegistryPackage {
   config: RegistryConfig;
 }
 
-export interface AddRegistryMappingsResult {
+interface AddRegistryMappingsResult {
   added: string[];
   skippedBuiltIn: string[];
   skippedExisting: string[];
@@ -49,7 +62,8 @@ function parseRegistries(path: string, value: unknown): Record<string, RegistryS
 }
 
 async function readRegistryPackage(appRoot: string): Promise<RegistryPackage> {
-  const path = join(appRoot, "package.json");
+  const context = await resolveEveProjectContext(appRoot);
+  const path = join(context.environmentRoot, "package.json");
   let parsed: unknown;
   try {
     parsed = JSON.parse(await readFile(path, "utf8"));
@@ -83,7 +97,65 @@ function parseRegistryMapping(argument: string): { namespace: string; url: strin
   return { namespace, url };
 }
 
-/** Reads registry namespace mappings from package.json. */
+const WEB_CHAT_SCRIPTS: Readonly<Record<WebChatFramework, Readonly<Record<string, string>>>> = {
+  next: { "dev:web": "next dev apps/web", "build:web": "next build apps/web" },
+  tanstack: { "dev:web": "vite dev apps/web", "build:web": "vite build apps/web" },
+};
+
+function isWebChatScriptDefault(name: string, command: string): boolean {
+  return Object.values(WEB_CHAT_SCRIPTS).some((scripts) => scripts[name] === command);
+}
+
+export async function resolveWebChatFramework(
+  appRoot: string,
+  asker: Asker,
+  answers: Readonly<Record<string, unknown>> = {},
+): Promise<WebChatFramework> {
+  const project = await resolveEveProjectContext(appRoot);
+  if (project.kind === "workspace") {
+    throw new Error("Web Chat setup requires a selected workspace agent.");
+  }
+  const existing = await detectWebChatFramework(join(project.environmentRoot, "apps", "web"));
+  if (existing !== undefined && !(WEB_FRAMEWORK_QUESTION.key in answers)) return existing;
+  const framework = await asker.ask(WEB_FRAMEWORK_QUESTION);
+  if (existing !== undefined && framework !== existing) {
+    throw new Error(
+      `apps/web already contains a ${WEB_CHAT_FRAMEWORK_LABELS[existing]} app. Remove apps/web to switch Web Chat to ${WEB_CHAT_FRAMEWORK_LABELS[framework]}, or answer ${WEB_FRAMEWORK_QUESTION.key}="${existing}".`,
+    );
+  }
+  return framework;
+}
+
+export async function prepareWebChatProjectRoot(
+  appRoot: string,
+  framework: WebChatFramework = "next",
+): Promise<string> {
+  const project = await resolveEveProjectContext(appRoot);
+  if (project.kind === "workspace") {
+    throw new Error("Web Chat setup requires a selected workspace agent.");
+  }
+  const root = project.environmentRoot;
+  const packageJsonPath = join(root, "package.json");
+  const source = await readFile(packageJsonPath, "utf8");
+  const document = JSON.parse(source) as {
+    scripts?: Record<string, string>;
+    [key: string]: unknown;
+  };
+  const scripts = { ...document.scripts };
+  for (const [name, command] of Object.entries(WEB_CHAT_SCRIPTS[framework])) {
+    const current = scripts[name];
+    if (current === undefined || isWebChatScriptDefault(name, current)) {
+      scripts[name] = command;
+    }
+  }
+  await writeFile(
+    packageJsonPath,
+    `${JSON.stringify({ ...document, scripts }, null, 2)}\n`,
+    "utf8",
+  );
+  return root;
+}
+
 export async function readRegistryConfig(appRoot: string): Promise<RegistryConfig> {
   return (await readRegistryPackage(appRoot)).config;
 }
@@ -97,7 +169,22 @@ function setJsoncValue(source: string, path: (string | number)[], value: unknown
   );
 }
 
-export function addWebRegistryTsconfig(source: string, path: string): string {
+interface WebRegistryTsconfigTemplate {
+  compilerOptions: Record<string, unknown>;
+  include: string[];
+  exclude: string[];
+}
+
+const WEB_REGISTRY_TSCONFIG_SOURCES: Readonly<Record<WebChatFramework, string>> = {
+  next: WEB_APP_TEMPLATE_FILES["tsconfig.json"],
+  tanstack: WEB_APP_TANSTACK_TEMPLATE_FILES["tsconfig.json"],
+};
+
+export function addWebRegistryTsconfig(
+  source: string,
+  path: string,
+  framework: WebChatFramework = "next",
+): string {
   const errors: ParseError[] = [];
   const parsed = parseJsonc(source, errors, { allowTrailingComma: true });
   if (errors.length > 0 || typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
@@ -113,11 +200,9 @@ export function addWebRegistryTsconfig(source: string, path: string): string {
     include?: string[];
     exclude?: string[];
   };
-  const template = JSON.parse(WEB_APP_TEMPLATE_FILES["tsconfig.json"]) as {
-    compilerOptions: Record<string, unknown>;
-    include: string[];
-    exclude: string[];
-  };
+  const template = JSON.parse(
+    WEB_REGISTRY_TSCONFIG_SOURCES[framework],
+  ) as WebRegistryTsconfigTemplate;
   const configuredAlias = document.compilerOptions?.paths?.["@/*"];
   if (
     configuredAlias !== undefined &&
@@ -130,10 +215,16 @@ export function addWebRegistryTsconfig(source: string, path: string): string {
 
   let updated = source;
   for (const [key, value] of Object.entries(template.compilerOptions)) {
-    if (key === "paths" || key === "plugins" || document.compilerOptions?.[key] !== undefined) {
-      continue;
+    if (key === "paths" || key === "plugins") continue;
+    const current = document.compilerOptions?.[key];
+    if (current === undefined) {
+      updated = setJsoncValue(updated, ["compilerOptions", key], value);
+    } else if (key === "types" && Array.isArray(current) && Array.isArray(value)) {
+      const types = [...new Set([...current, ...value])];
+      if (types.length > current.length) {
+        updated = setJsoncValue(updated, ["compilerOptions", "types"], types);
+      }
     }
-    updated = setJsoncValue(updated, ["compilerOptions", key], value);
   }
   if (configuredAlias === undefined) {
     updated = setJsoncValue(updated, ["compilerOptions", "paths", "@/*"], ["./*"]);
@@ -144,7 +235,7 @@ export function addWebRegistryTsconfig(source: string, path: string): string {
     (plugin) =>
       typeof plugin === "object" && plugin !== null && "name" in plugin && plugin.name === "next",
   );
-  if (!hasNextPlugin) {
+  if (framework === "next" && !hasNextPlugin) {
     updated = setJsoncValue(
       updated,
       ["compilerOptions", "plugins"],
@@ -164,22 +255,51 @@ export function addWebRegistryTsconfig(source: string, path: string): string {
   return updated;
 }
 
-/** Prepares the TypeScript host configuration shadcn registry items expect. */
-export async function prepareWebRegistryProject(appRoot: string): Promise<void> {
-  const path = join(appRoot, "tsconfig.json");
+export async function prepareWebRegistryProject(
+  appRoot: string,
+  framework: WebChatFramework = "next",
+): Promise<void> {
+  const path = join(appRoot, "apps", "web", "tsconfig.json");
   let source: string;
   try {
     source = await readFile(path, "utf8");
   } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw new Error(
       `Could not add Web Chat because ${path} could not be read: ${errorMessage(error)}`,
     );
   }
-  const updated = addWebRegistryTsconfig(source, path);
+  const updated = addWebRegistryTsconfig(source, path, framework);
   if (updated !== source) await writeFile(path, updated, "utf8");
 }
 
-/** Adds explicit registry namespace mappings to package.json. */
+export async function preserveHostedWebConfig(
+  appRoot: string,
+  framework: WebChatFramework,
+): Promise<() => Promise<void>> {
+  const { file, sources } = FRAMEWORK_HOSTED_CONFIGS[framework];
+  const path = join(appRoot, "apps", "web", file);
+  let current: string | undefined;
+  try {
+    current = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (
+    current === undefined ||
+    !sources.some((source) => normalizeLineEndings(source) === normalizeLineEndings(current))
+  ) {
+    return async () => {};
+  }
+  const preserved = current;
+  return async () => {
+    const latest = await readFile(path, "utf8").catch(() => undefined);
+    if (latest === undefined || normalizeLineEndings(latest) !== normalizeLineEndings(preserved)) {
+      await writeFile(path, preserved, "utf8");
+    }
+  };
+}
+
 export async function addRegistryMappings(
   appRoot: string,
   arguments_: readonly string[],

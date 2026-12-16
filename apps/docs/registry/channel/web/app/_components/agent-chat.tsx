@@ -1,9 +1,18 @@
 "use client";
 
-import type { UserContent } from "ai";
+import { SessionNotActiveError, type MessagePart } from "eve/client";
+import {
+  activeTurn,
+  activity,
+  failure,
+  interaction,
+  interactions,
+  turns,
+  type Activity,
+} from "eve/events";
 import { useEveAgent } from "eve/react";
 import { AlertCircleIcon, BrainIcon, PlusIcon, SquareIcon } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Conversation,
   ConversationContent,
@@ -17,13 +26,16 @@ import {
   type PromptInputMessage,
   PromptInputSubmit,
   PromptInputTextarea,
+  usePromptInputAttachments,
 } from "@/components/ai-elements/prompt-input";
-import { Shimmer } from "@/components/ai-elements/shimmer";
 import { Button } from "@/components/ui/button";
+import { Trace, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
 import { AgentMessage } from "./agent-message";
+import { WEB_CHAT_AGENT } from "@/app/eve-agent";
 
-const AGENT_NAME = "eve-agent";
+const DEFAULT_AGENT_NAME = "eve-agent";
+const AGENT_NAME = WEB_CHAT_AGENT ?? DEFAULT_AGENT_NAME;
 
 export function AgentChat({
   sessionId,
@@ -33,7 +45,20 @@ export function AgentChat({
   readonly sessionless?: boolean;
 }) {
   const [cancellationError, setCancellationError] = useState<string>();
+  const [endedSessionId, setEndedSessionId] = useState<string>();
+  const [hasInputText, setHasInputText] = useState(false);
+  const hasSubmittedMessage = useRef(false);
+  const replaceSessionRoute = (nextSessionId: string) => {
+    if (sessionId !== undefined) return;
+    const pathname = `/s/${encodeURIComponent(nextSessionId)}`;
+    if (window.location.pathname === pathname) return;
+    // Framework routers (Next.js, TanStack Router) patch window.history; navigating
+    // through them would remount this route and detach the active stream.
+    History.prototype.replaceState.call(window.history, window.history.state, "", pathname);
+  };
   const agent = useEveAgent({
+    agent: WEB_CHAT_AGENT,
+    prewarm: hasInputText,
     initialSession:
       sessionId === undefined
         ? undefined
@@ -43,33 +68,51 @@ export function AgentChat({
           },
     resume: sessionId !== undefined,
     onSessionChange(session) {
-      if (sessionId === undefined && session !== undefined) {
-        // Next patches window.history to navigate, which would detach the active stream.
-        History.prototype.replaceState.call(
-          window.history,
-          window.history.state,
-          "",
-          `/s/${encodeURIComponent(session.sessionId)}`,
-        );
+      if (hasSubmittedMessage.current && session !== undefined) {
+        replaceSessionRoute(session.sessionId);
       }
     },
   });
 
-  const isBusy = agent.status === "submitted" || agent.status === "streaming";
-  const isRestoring = sessionId !== undefined && agent.events.length === 0 && isBusy;
-  const isEmpty = agent.data.messages.length === 0;
-  const lastMessage = agent.data.messages.at(-1);
+  const isBusy = agent.status === "busy";
+  // A turn waiting on a person is open while the store is idle; it still takes steering and Stop.
+  const turnOpen = activeTurn(agent.view) !== undefined;
+  const isResuming = agent.status === "resuming";
+  const isEmpty = agent.messages.length === 0;
+  const lastMessage = agent.messages.at(-1);
   const isPendingAssistantShell =
-    lastMessage?.role === "assistant" &&
-    lastMessage.parts.every((part) => part.type === "step-start");
+    lastMessage?.role === "assistant" && lastMessage.parts.length === 0;
+  const now = activity(agent.view);
+  // Show what the agent is doing until its message has something to show, unless it waits on you.
   const showPendingThinking =
     isBusy &&
-    (agent.status === "submitted" || lastMessage?.role !== "assistant" || isPendingAssistantShell);
-  const turnFailure = isBusy ? undefined : getLatestTurnFailure(agent.events);
+    now.kind !== "waiting-on-interaction" &&
+    (lastMessage?.role !== "assistant" || isPendingAssistantShell);
+  const failed =
+    isBusy || isResuming ? undefined : failure(agent.view, turns(agent.view).at(-1)?.turnId);
+  const turnFailure =
+    failed?.code === "MODEL_CALL_FAILED"
+      ? failed.hint !== undefined
+        ? `${failed.message} ${failed.hint}`
+        : "The model is temporarily unavailable. Please try again."
+      : failed?.message;
   const errorMessage = cancellationError ?? agent.error?.message ?? turnFailure;
   const hasConversationContent = sessionless || !isEmpty || errorMessage !== undefined;
-  const showConversationLayout = isRestoring || hasConversationContent;
+  const showConversationLayout = isResuming || hasConversationContent;
   const activeSessionId = sessionId ?? agent.session?.sessionId;
+  // A session that ended outside eve never settles its requests, so they stay open, yet it
+  // accepts no answer. Once the server says so, stop offering them.
+  const sessionEnded =
+    (endedSessionId !== undefined && endedSessionId === (activeSessionId ?? "")) ||
+    (SessionNotActiveError.is(agent.error) && agent.error.code === "session_not_active");
+  // Answers are accepted while work runs; the server's settlement closes each request.
+  const canRespond = (interactionId: string) =>
+    !isResuming && !sessionEnded && interaction(agent.view, interactionId)?.status === "open";
+  // A tool call can ask several questions at once, and its message part holds only the latest.
+  const questionsFor = (callId: string) =>
+    interactions(agent.view).filter(
+      (input) => input.request.kind === "question" && input.call?.callId === callId,
+    );
 
   const requestCancellation = () => {
     setCancellationError(undefined);
@@ -80,17 +123,20 @@ export function AgentChat({
 
   const handleSubmit = async (message: PromptInputMessage) => {
     const text = message.text.trim();
-    if ((text.length === 0 && message.files.length === 0) || isRestoring) return;
+    if ((text.length === 0 && message.files.length === 0) || isResuming) return;
 
+    setHasInputText(false);
     setCancellationError(undefined);
-    const options = isBusy ? { turnPolicy: "steer" as const } : undefined;
+    hasSubmittedMessage.current = true;
+    if (agent.session !== undefined) replaceSessionRoute(agent.session.sessionId);
+    const options = turnOpen ? { turnPolicy: "steer" as const } : undefined;
 
     if (message.files.length === 0) {
       await agent.send(text, options);
       return;
     }
 
-    const parts: UserContent = [];
+    const parts: MessagePart[] = [];
     if (text.length > 0) {
       parts.push({ text, type: "text" });
     }
@@ -108,18 +154,17 @@ export function AgentChat({
 
   const composer = (
     <PromptInput onSubmit={handleSubmit}>
-      <PromptInputTextarea disabled={isRestoring} placeholder="Send a message…" />
-      {isBusy && !isRestoring ? (
-        <PromptInputButton
-          aria-label="Stop"
-          className="absolute right-12 bottom-2.5 rounded-full"
-          onClick={requestCancellation}
-          variant="default"
-        >
-          <SquareIcon className="size-3 fill-current" />
-        </PromptInputButton>
-      ) : null}
-      <PromptInputSubmit disabled={isRestoring} status={isBusy ? undefined : agent.status} />
+      <PromptInputTextarea
+        disabled={isResuming}
+        onChange={(event) => setHasInputText(event.currentTarget.value.trim().length > 0)}
+        placeholder="Send a message…"
+      />
+      <ComposerAction
+        hasInputText={hasInputText}
+        canCancel={turnOpen}
+        isResuming={isResuming}
+        onCancel={requestCancellation}
+      />
     </PromptInput>
   );
 
@@ -142,25 +187,31 @@ export function AgentChat({
         >
           <ConversationTopFade className="top-14" />
           <ConversationContent className="mx-auto w-full max-w-3xl gap-6 px-4 pt-20 pb-36 sm:px-6">
-            {agent.data.messages.map((message, index) =>
+            {agent.messages.map((message) =>
               showPendingThinking &&
               isPendingAssistantShell &&
               message.id === lastMessage.id ? null : (
                 <AgentMessage
-                  canRespond={!isBusy}
-                  isStreaming={
-                    agent.status === "streaming" && index === agent.data.messages.length - 1
-                  }
+                  canRespond={canRespond}
                   key={message.id}
                   message={message}
-                  onInputResponses={(inputResponses) => {
+                  questionsFor={questionsFor}
+                  view={agent.view}
+                  onAnswers={async (answers) => {
                     setCancellationError(undefined);
-                    return agent.respond(inputResponses);
+                    await agent.respond(answers).catch((cause: unknown) => {
+                      if (SessionNotActiveError.is(cause) && cause.code === "session_not_active") {
+                        setEndedSessionId(activeSessionId ?? "");
+                      }
+                      setCancellationError(
+                        cause instanceof Error ? cause.message : "Unable to submit the answer.",
+                      );
+                    });
                   }}
                 />
               ),
             )}
-            {showPendingThinking ? <PendingThinking /> : null}
+            {showPendingThinking ? <PendingActivity activity={now} /> : null}
             {errorMessage ? <ErrorMessage message={errorMessage} /> : null}
           </ConversationContent>
           <ConversationScrollButton />
@@ -183,6 +234,36 @@ export function AgentChat({
         <div className="w-full">{composer}</div>
       </div>
     </main>
+  );
+}
+
+function ComposerAction({
+  hasInputText,
+  canCancel,
+  isResuming,
+  onCancel,
+}: {
+  readonly hasInputText: boolean;
+  readonly canCancel: boolean;
+  readonly isResuming: boolean;
+  readonly onCancel: () => void;
+}) {
+  const attachments = usePromptInputAttachments();
+  const canSubmit = hasInputText || attachments.files.length > 0;
+
+  if (!canCancel || canSubmit) {
+    return <PromptInputSubmit disabled={isResuming} />;
+  }
+
+  return (
+    <PromptInputButton
+      aria-label="Stop"
+      className="absolute right-2.5 bottom-2.5"
+      onClick={onCancel}
+      variant="outline"
+    >
+      <SquareIcon className="size-3 fill-current" />
+    </PromptInputButton>
   );
 }
 
@@ -213,14 +294,14 @@ function ChatHeader({ canStartNewChat }: { readonly canStartNewChat: boolean }) 
         {canStartNewChat ? (
           <Button
             aria-label="Start a new chat"
-            className="pointer-events-auto fixed top-2 right-6"
+            className="pointer-events-auto fixed top-3 right-6 pr-4"
             onClick={() => window.location.assign("/s")}
             size="sm"
             type="button"
             variant="ghost"
           >
             <PlusIcon className="size-4" />
-            <span className="hidden sm:inline">New chat</span>
+            <span className="hidden font-normal text-sm sm:inline">New chat</span>
           </Button>
         ) : null}
       </div>
@@ -228,43 +309,36 @@ function ChatHeader({ canStartNewChat }: { readonly canStartNewChat: boolean }) 
   );
 }
 
-function PendingThinking() {
+function PendingActivity({ activity }: { readonly activity: Activity }) {
   return (
     <Message aria-live="polite" from="assistant">
       <MessageContent>
-        <div className="mb-4 flex w-full items-center gap-2 text-muted-foreground text-sm">
-          <BrainIcon className="size-4" />
-          <Shimmer duration={1}>Thinking</Shimmer>
-        </div>
+        <Trace>
+          <TraceLine status="running">
+            <TraceIcon>
+              <BrainIcon />
+            </TraceIcon>
+            <TraceTitle>{activityLabel(activity)}</TraceTitle>
+          </TraceLine>
+        </Trace>
       </MessageContent>
     </Message>
   );
 }
 
-function toErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : "Unable to cancel the response.";
+function activityLabel(activity: Activity): string {
+  switch (activity.kind) {
+    case "calling":
+      return activity.names.join(", ");
+    case "waiting-on-tasks":
+      return `Waiting on ${activity.tasks.map((task) => task.name).join(", ")}`;
+    case "compacting":
+      return "Compacting the conversation";
+    default:
+      return "Thinking";
+  }
 }
 
-function getLatestTurnFailure(
-  events: ReturnType<typeof useEveAgent>["events"],
-): string | undefined {
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index];
-
-    if (event.type === "turn.failed") {
-      return event.data.code === "MODEL_CALL_FAILED"
-        ? "The model is temporarily unavailable. Please try again."
-        : event.data.message;
-    }
-
-    if (event.type === "turn.completed" || event.type === "turn.cancelled") {
-      return undefined;
-    }
-
-    if (event.type === "message.received") {
-      return undefined;
-    }
-  }
-
-  return undefined;
+function toErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "Unable to cancel the response.";
 }

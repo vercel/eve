@@ -4,8 +4,6 @@ import { loadDeclaration } from "./_shared.mjs";
 
 const declaration = await loadDeclaration("shadcn-registry.d.ts");
 
-// Rolldown miscompiles tsconfig-paths' CommonJS JSON5 namespace import after minification.
-// Parse tsconfig's JSONC syntax through an explicit ESM module instead.
 const json5ShimPlugin = {
   name: "eve-json5-shim",
   resolveId(source) {
@@ -33,7 +31,7 @@ export default { parse };
 };
 
 export default {
-  packageName: "shadcn",
+  packageName: "@shadcn/registry",
   compiledPath: "shadcn-registry",
   entries: [
     {
@@ -43,6 +41,7 @@ export default {
     },
   ],
   bundling: "standalone",
+  privateCopies: ["zod"],
   plugins: [json5ShimPlugin],
   banner: `/* oxlint-disable */
 import { fileURLToPath as __eveFileURLToPath } from "node:url";

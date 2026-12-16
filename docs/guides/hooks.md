@@ -1,9 +1,14 @@
 ---
 title: "Hooks"
 description: "Subscribe to runtime stream events from agent/hooks/."
+related:
+  - /docs/tools
+  - /docs/concepts/context-control
+  - /docs/reference/typescript-api
+  - /docs/concepts/sessions-runs-and-streaming
 ---
 
-Hooks are eve's authored extension points for the runtime event stream. A hook subscribes to stream events and runs side effects after each event is durably recorded, such as audit logging, metrics and alerting, or persisting every session and message to your own database for analytics. Reach for one to observe what the agent does without writing a tool, a context provider (a value made available across a step), or a channel adapter handler (a handler defined on a channel's adapter; see [Channels](../channels/overview)).
+A hook runs your code after the agent records an event on its session stream, such as a session starting or a turn ending. Each hook is a file under `agent/hooks/`. Use hooks for audit logs, metrics and alerts, or copying sessions and messages to your own database. A hook sees events from every channel; to handle one channel's events, see [Scope side effects to a channel](#scope-side-effects-to-a-channel).
 
 ## Define a hook
 
@@ -15,98 +20,87 @@ export default defineHook({
     async "session.started"(_event, ctx) {
       console.info("session started", { sessionId: ctx.session.id });
     },
-    async "message.completed"(event) {
-      console.info("model finished", { length: event.data.message?.length ?? 0 });
+    async "content.completed"(event) {
+      if (event.data.phase !== "reply" || event.data.kind !== "text") return;
+      console.info("reply part", { length: String(event.data.value ?? "").length });
     },
   },
 });
 ```
 
-The slug is the path-relative basename. `agent/hooks/audit.ts` becomes `"audit"`, and `agent/hooks/auth/load-profile.ts` becomes `"auth/load-profile"`.
+The hook's name is its path without the extension: `agent/hooks/audit.ts` is `"audit"`, and `agent/hooks/auth/load-profile.ts` is `"auth/load-profile"`. `defineHook`, `HookDefinition`, and `HookContext` come from `eve/hooks`.
 
-`defineHook`, `HookDefinition`, and `HookContext` live on `eve/hooks`.
+The `events` map keys each handler by event type, and `*` matches every event. Any event in [Sessions, runs and streaming](../concepts/sessions-runs-and-streaming) works, such as `session.started`, `turn.settled`, `content.completed`, and `call.settled`. Progress events (`content.delta`, `call.input`, and `call.progress`) reach only handlers keyed on their exact type, never `*`.
 
-A hook file declares stream-event subscribers under the `events` map, keyed by event type, with `*` matching every event. Subscribe to any event in the runtime stream vocabulary documented in [Sessions, runs and streaming](../concepts/sessions-runs-and-streaming), including the lifecycle events `session.started`, `turn.completed`, `message.completed`, `action.partial`, and `action.result`. Handlers are observe-only. They cannot inject model context. To contribute runtime model messages, use `defineDynamic` and `defineInstructions` in `agent/instructions/`.
+`session.ended` reaches hooks only when a turn fails in a way that ends the session: a model call fails terminally, model selection fails, or a session that can't prompt for input reaches its [usage limit](/docs/agent-config#runtime-limits). When a hook calls [`ctx.end()`](#end-the-session-from-a-hook), or the session expires, is reset or closed, or its workflow fails, eve records `session.ended` on the stream and, when it can restore the session, delivers it to channel handlers and [instrumentation](../observability/instrumentation), but hooks don't run: the ending session may not restore, and no turn remains to run your code in. Ending a [stranded session](../concepts/execution-model-and-durability#stranded-sessions) runs none of your code, so only the stream records its `session.ended`. Recording `session.ended` on either path is best effort. To observe every session end, read the session stream.
 
-## Scope side effects to a channel
+Handlers can call external services, [cancel the running turn](#cancel-the-running-turn-from-a-hook), [continue a finished turn](#continue-a-turn-from-a-hook), [end the session](#end-the-session-from-a-hook), and [emit custom data events](#emit-custom-data-events). They can't add text to the model's context. To add model context at runtime, use `defineDynamic` and `defineInstructions` in `agent/instructions/`.
 
-A hook under `agent/hooks/` observes matching events from every channel on the root agent. `defineHook` has no channel filter. Use a channel's `events` configuration when a handler assumes a specific platform or should run only for sessions owned by that channel:
-
-```ts title="agent/channels/github.ts"
-import { githubChannel } from "eve/channels/github";
-
-export default githubChannel({
-  events: {
-    async "turn.completed"(event, channel, ctx) {
-      console.info("GitHub turn completed", {
-        repository: channel.repository.fullName,
-        sessionId: ctx.session.id,
-        turnId: event.turnId,
-      });
-    },
-  },
-});
-```
-
-A GitHub channel event handler cannot fire for a Slack-owned session, so platform-specific side effects do not depend on an early-return guard. On a built-in channel, an authored handler replaces that channel's default handler for the same event key. Check the channel page before overriding events that deliver replies, progress, errors, or human-input prompts.
-
-Use `ctx.channel.kind` inside a global hook only when the operation is otherwise agent-wide and conditional handling is intentional. For typed channel metadata in dynamic resolvers or instrumentation, import the channel definition and narrow with `isChannel`; see [Instrumentation](./instrumentation#runtime-context).
+Import the SDK clients that a handler calls inside the handler, not at the top of the file. See [Keep the bundle small](/docs/guides/deployment#keep-the-bundle-small).
 
 ## Hook structure and context
 
-Every handler receives the same `HookContext`, including the shared session
-helpers documented in [Session context](./session-context):
+Every handler receives a `HookContext`, which includes the shared [session context](./session-context) helpers. `HookContext<K>` is keyed by the handler's event key. Only `turn.settled` and `*` handlers get `continue`, so type a helper that calls it as `HookContext<"turn.settled">`:
 
 ```ts
-interface HookContext extends SessionContext {
+type HookContext<K extends HookEventKey = HookEventKey> = HookBaseContext &
+  (K extends "turn.settled" | "*" ? HookContinue : {});
+
+interface HookContinue {
+  continue(message: MessageContent, options?: HookContinueOptions): HookContinueResult;
+}
+
+interface HookBaseContext extends SessionContext {
   readonly agent: { readonly name: string; readonly nodeId?: string };
   readonly channel: { readonly kind?: string; readonly continuationToken?: string };
+  /** Where the event sits on the stream: its line, and its index in that line. */
+  readonly position: { readonly line: number; readonly index: number };
+  /** Immutable session snapshot as of the whole commit the event is in. */
+  readonly view: SessionView;
+  readonly turn: DynamicTurn | null;
+  readonly now: Date;
+  readonly occurrence: { readonly idempotencyKey: string; readonly abortSignal: AbortSignal };
+  readonly memo: Memo;
+  cancel(reason?: string): void;
+  end(reason?: string): void;
+  emitData(kind: string, value: JsonValue, options?: EmitDataOptions): void;
 }
 ```
 
-That means a hook can access the current sandbox and release its backing
-compute at an application-defined boundary:
+- `ctx.turn` is the latest turn, including one that ended, or `null` before the first turn.
+- `ctx.now` is the time eve recorded the event.
+- `ctx.memo(key, fn)` follows the [dynamic-value memo rules](./dynamic-capabilities#memo-rules).
+- `ctx.view` is a read-only snapshot of the session, taken with the event. Read what changed from the event; for session state, use selectors from `eve/events` on `ctx.view` instead of reconstructing it yourself. On `call.settled`, `call(ctx.view, event.data.callId)` returns the call's name, kind, input, output, and state. See [Session views & selectors](/docs/concepts/session-views-and-selectors).
+- Hooks don't receive the assembled conversation history.
 
-```ts title="agent/hooks/stop-after-turn.ts"
-import { defineHook } from "eve/hooks";
+For `task.started`, `task.ended`, and `child.opened`, `ctx.session.id` is the session that started the task or opened the child session, even when the event arrives between turns. These hooks can call `ctx.getSandbox()` on that session, and their state and sandbox changes carry into its next turn.
 
-export default defineHook({
-  events: {
-    async "turn.completed"(_event, ctx) {
-      const sandbox = await ctx.getSandbox();
-      await sandbox.stop();
-    },
-  },
-});
-```
-
-Every built-in backend stops its underlying compute while preserving the
-durable session and filesystem for the next callback. On Vercel, the current
-handle can also automatically resume on later I/O. A hook failure, including a
-failed stop, follows the normal
-[hook failure behavior](#what-happens-when-a-hook-throws).
+eve stops an idle session's sandbox on its own, without starting it to stop it. Set `idleTimeoutMs` on the sandbox environment to choose when; see [Stop an idle sandbox](/docs/sandbox#stop-an-idle-sandbox).
 
 ### Narrowing tool results
 
-`toolResultFrom` narrows an `action.result` event to a specific authored tool or MCP connection and returns typed output. Import it from `eve/tools`:
+`toolResultFrom` from `eve/tools` checks whether a finished call came from a specific authored tool or MCP or OpenAPI connection, and returns its typed output. Pass it the result of `call(ctx.view, callId)`:
 
 ```ts
 import { defineHook } from "eve/hooks";
 import { toolResultFrom } from "eve/tools";
+import { call } from "eve/events";
 import getWeather from "../tools/get-weather";
 import linear from "../connections/linear";
 
 export default defineHook({
   events: {
-    "action.result"(event) {
+    "call.settled"(event, ctx) {
+      const observed = call(ctx.view, event.data.callId);
+
       // Authored tool: output is typed as the tool's return type
-      const weather = toolResultFrom(event.data.result, getWeather);
+      const weather = toolResultFrom(observed, getWeather);
       if (weather) {
         console.log(weather.output.temperature);
       }
 
-      // MCP connection: output is unknown, toolName is qualified
-      const linearResult = toolResultFrom(event.data.result, linear);
+      // Connection: output is unknown, toolName is qualified
+      const linearResult = toolResultFrom(observed, linear);
       if (linearResult) {
         console.log(linearResult.connectionToolName, linearResult.output);
       }
@@ -115,20 +109,27 @@ export default defineHook({
 });
 ```
 
-Returns `undefined` when the result doesn't match, or when `isError` is `true`. For authored tools the return includes `{ output, toolName, callId }` with `output` typed as the tool's `TOutput`. For connections it includes `{ output, toolName, connectionToolName, callId }` with `output` as `unknown`.
+| Call                            | `toolResultFrom` returns                                                       |
+| ------------------------------- | ------------------------------------------------------------------------------ |
+| Doesn't match, or didn't finish | `undefined`                                                                    |
+| Authored tool                   | `{ output, toolName, callId }`, with `output` typed as the tool's `TOutput`    |
+| Connection                      | `{ output, toolName, connectionToolName, callId }`, with `output` as `unknown` |
 
-This works for a mounted extension's tools too — import the tool from the extension's `./tools` export and pass it. `toolResultFrom` matches the namespaced result (`crm__search`) because it keys off the tool definition, not the name:
+`toolResultFrom` matches by tool definition, not name, so it also works for tools from a mounted extension and for a tool object returned by `defineDynamic` when that name maps to one definition. Import an extension tool from its `./tools` export:
 
 ```ts
 import { search } from "@acme/crm/tools";
+import { call } from "eve/events";
 
-// inside "action.result":
-const crmSearch = toolResultFrom(event.data.result, search); // typed; matches crm__search
+// inside "call.settled":
+const crmSearch = toolResultFrom(call(ctx.view, event.data.callId), search); // typed; matches crm__search
 ```
+
+When one definition is mounted under several names, such as when a subagent re-exports an extension tool, `toolResultFrom` matches all of them.
 
 ### Persist events to your own database
 
-Every event carries a `meta` envelope with `meta.id`, a unique, sortable identifier for that event. It makes a natural primary key for an events table:
+`ctx.position` is the event's place on the stream. A position never changes, so `(session, line, index)` works as a primary key for an events table:
 
 ```ts title="agent/hooks/persist.ts"
 import { defineHook } from "eve/hooks";
@@ -137,65 +138,115 @@ export default defineHook({
   events: {
     async "*"(event, ctx) {
       await db.query(
-        `insert into agent_events (id, session_id, type, data, emitted_at)
+        `insert into agent_events (session_id, line, index, type, data)
          values ($1, $2, $3, $4, $5)
-         on conflict (id) do nothing`,
-        [
-          event.meta.id,
-          ctx.session.id,
-          event.type,
-          "data" in event ? event.data : null,
-          event.meta.at,
-        ],
+         on conflict (session_id, line, index) do nothing`,
+        [ctx.session.id, ctx.position.line, ctx.position.index, event.type, event.data],
       );
     },
   },
 });
 ```
 
-`meta.id` is stable for the life of the persisted event, so a consumer that re-reads the stream can ingest the same event twice safely. It is not a retry guard for the hook itself: if a step is interrupted and re-runs, the turn re-emits its events as _new_ events with new ids, and your hook runs again for each one.
+Reading the stream again yields the same positions, so the key removes duplicates. After an interruption, eve doesn't run hooks again for events it already published. Some handlers for an event may have run and others not, so effects are not exactly-once.
 
-What to key on instead depends on what you are protecting:
+Pass `ctx.occurrence.idempotencyKey`, which identifies this handler's run for this event, to services that support idempotency. For one effect per turn or call, key on `turnId` or `callId` instead. An effect such as one alert per session needs state you store yourself. `ctx.memo` caches lookups, not records of effects, and a deployment change can discard it.
 
-- **A side effect that must happen once per turn or step** — a charge, an email, a ticket — keys well on the coordinates in `event.data` (`turnId`, `stepIndex`, `sequence`). A retry restores those from the step's input, so the second attempt computes the same key and your gate holds.
-- **Stored content should not key on those coordinates.** The retry re-invokes the model, so one coordinate can carry different text on each attempt. `on conflict (turn_id, step_index, sequence) do nothing` would keep the abandoned attempt and drop the one that finished. Key on `meta.id`, and accept that an interrupted turn leaves both attempts in the table.
-
-Behind that split is an asymmetry worth knowing: durable history keeps only the attempt that completed, while the event stream keeps every attempt, and no field marks which is which. Hooks are at-least-once, and no key collapses a retry.
-
-See [the event envelope](../concepts/sessions-runs-and-streaming#the-event-envelope) for the full contract.
+See [Positions](../concepts/sessions-runs-and-streaming#positions) for the full contract.
 
 ## Execution order
 
-When a stream event fires, three things happen in order:
+eve handles each recorded line of the stream in this order:
 
-1. Emit. The channel adapter handler runs, the event is stamped with its `meta` envelope, then it is written to the durable stream.
-2. Hooks. Stream-event hooks fire (typed handlers first, then the `*` wildcard). Return values are ignored.
-3. Dynamic tool resolvers. Resolvers subscribed to the event type run and update the tool set.
+1. Write. The line is saved to the session stream.
+2. Channel. The channel's handler runs for each event.
+3. Hooks. Typed handlers run first, then `*` handlers. Return values are ignored.
+4. Hook actions. Requests from `ctx.cancel()` and `ctx.end()` take effect after the handlers return.
 
-Hooks always run after the event is durably recorded, so if a hook throws, the stream stays consistent. The persisted event and every hook observe the same `meta.id`.
+Hooks run after the line is saved, so a hook that throws can't corrupt the stream. [Dynamic functions](./dynamic-capabilities) don't subscribe to events; they run before each model call.
+
+The turn waits for a line's hooks before it continues. A `turn.started` hook finishes before the turn's first model call, so [state](../concepts/state) it writes is what the turn's dynamic functions, tools, and [OpenTelemetry `runtimeContext`](../observability/otel#add-runtime-context) read. This lets a hook decide something once per turn, such as a model rollout keyed on the session, and every model call of the turn use it:
+
+```ts title="agent/lib/turn-model.ts"
+import { defineState } from "eve/context";
+
+export const turnModel = defineState("my-agent.turn-model", () => "openai/gpt-5.4-mini");
+```
+
+```ts title="agent/hooks/choose-model.ts"
+import { defineHook } from "eve/hooks";
+import { modelForSession } from "../lib/rollout";
+import { turnModel } from "../lib/turn-model";
+
+export default defineHook({
+  events: {
+    async "turn.started"(_event, ctx) {
+      const model = await modelForSession(ctx.session.id);
+      turnModel.update(() => model);
+    },
+  },
+});
+```
+
+```ts title="agent/agent.ts"
+import { defineAgent, defineDynamic } from "eve";
+import { turnModel } from "./lib/turn-model";
+
+export default defineAgent({
+  model: defineDynamic(() => turnModel.get()),
+});
+```
+
+A message that steers a running turn doesn't start a new turn, so the hook doesn't run again until the next one.
 
 ## What happens when a hook throws
 
-A thrown handler propagates through the emit composer and surfaces as `turn.failed`. If a hook subscribed to a failure-cascade event also throws, it escalates to `session.failed`. For belt-and-suspenders semantics inside a hook, wrap the body in `try`/`catch`. eve treats a thrown hook as a real failure.
+An unhandled error fails the running turn before its next model call, or when the turn would end. Between turns, eve only logs the error. Catch errors from optional audit or metrics work if the turn should continue. To stop without a failure, call [`ctx.cancel(reason?)`](#cancel-the-running-turn-from-a-hook) or [`ctx.end(reason?)`](#end-the-session-from-a-hook).
+
+eve doesn't retry a failed hook or undo the state changes and side effects it made before the error. Handle retries or compensation inside the hook. Runtime failures outside the handler, such as context setup or saving state, still propagate.
+
+[Cancel Turns, Scope to Channels, Continue Turns, and End Sessions](./_parts/hooks/turn-and-channel-patterns.md "eve:include")
 
 ## Subagent isolation
 
-Subagents may carry their own `agent/hooks/` directory. Subagent hooks fire only inside the subagent scope. Parent-agent hooks do not fire for subagent turns, and subagent hooks see only the subagent's own context.
+A subagent can have its own `agent/hooks/` directory. Its hooks run only for the subagent's turns and see only its context. Parent hooks don't run for subagent turns.
+
+A subagent's approvals, questions, and sign-ins appear on the parent stream as the parent's own `interaction.opened` events. Parent hooks see them with the parent's session, agent, and channel context. In a relayed request:
+
+- `subject` names the parent call that waits on it.
+- `origin` names the child session and request, and `origin.call` names the child's call.
+
+While the parent's turn waits on that child, the relayed request makes it wait for the person too. When the child's request ends, the parent stream records `interaction.settled`.
+
+## Emit custom data events
+
+Call `ctx.emitData(kind, value, options?)` from a hook or tool — or `session.emitData(kind, value, options?)` / `sessions.emitData(sessionId, kind, value, options?)` from `eve/server` — to append app-defined structured data onto the session stream:
+
+```ts title="agent/hooks/title.ts"
+import { defineHook } from "eve/hooks";
+
+export default defineHook({
+  events: {
+    "delivery.consumed"(_event, ctx) {
+      ctx.emitData("session-title", { title: "Billing investigation" }, { id: "current" });
+    },
+  },
+});
+```
+
+- Pass `{ id }` to reconcile updates in place by `(scope, kind, id)` so reconnecting clients read the latest value from `latestData(view, kind)` or `data(view, { kind?, turnId? })` (from `eve/events`), while live subscribers receive each update via `useEveAgent({ onData })`.
+- Delivery/session hooks default to session scope, tools and in-turn hooks default to turn scope (and project items inline into `EveMessage.parts` as `{ type: "data", kind, id?, value }`), and server session handles (`session.emitData` / `sessions.emitData`) always emit session-scoped data. In hooks and tools, pass `{ scope: "session" | "turn" }` to override.
+- Custom data events never trigger authored hooks, including `*` handlers.
 
 ## Hook vs tool vs provider
 
-| Need                                              | Use                                            |
-| ------------------------------------------------- | ---------------------------------------------- |
-| Observe runtime events (audit, metrics, alerting) | `events.<type>` (or a channel adapter handler) |
-| Provide structured input to the model on demand   | a tool                                         |
-| Make a value available across the entire step     | a context provider                             |
-| Subscribe to platform-specific events             | a channel adapter handler                      |
+| Need                                            | Use                                            |
+| ----------------------------------------------- | ---------------------------------------------- |
+| Watch runtime events (audit, metrics, alerting) | `events.<type>` (or a channel handler)         |
+| Start the next turn after one finishes          | `ctx.continue()` from `events["turn.settled"]` |
+| Permanently retire the session                  | `ctx.end()` from any event handler             |
+| Give the model structured input on demand       | a tool                                         |
+| Add model context at runtime                    | `defineDynamic` with `defineInstructions`      |
+| Subscribe to platform-specific events           | a channel handler                              |
 
-Stream-event hooks and channel adapter event handlers are structurally identical. Choose the channel adapter handler when you are authoring adapter-specific behavior, and choose `events.*` when you are authoring agent-level behavior that should fire across every channel. Both fire when both are registered.
-
-## What to read next
-
-- [Tools](../tools)
-- [Context control](../concepts/context-control)
-- [Session context](../reference/typescript-api)
-- [Sessions, runs and streaming](../concepts/sessions-runs-and-streaming)
+Hooks and channel event handlers have the same shape. When both handle an event, both run.

@@ -1,11 +1,12 @@
-import pc from "picocolors";
+import pc from "#compiled/picocolors/index.js";
 
 import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,
 } from "#internal/nitro/host/build-extension.js";
+import { withExtensionBuildLock } from "#internal/nitro/host/extension-build-lock.js";
 
 export interface ExtensionBuildCliLogger {
   error(message: string): void;
@@ -14,10 +15,6 @@ export interface ExtensionBuildCliLogger {
 
 const buildLog = createLogger("extension-build");
 
-/**
- * Builds the current package as an eve extension. Requires
- * `package.json#eve.extension` declaring distinct source and dist roots.
- */
 export async function runExtensionBuildCommand(
   logger: ExtensionBuildCliLogger,
   appRoot: string,
@@ -34,7 +31,10 @@ export async function runExtensionBuildCommand(
     packageName: config.packageName,
     sourceRoot: config.sourceRoot,
   });
-  const outputDir = await buildExtensionPackage(appRoot, config);
+  const outputDir = await withExtensionBuildLock(
+    appRoot,
+    async () => await buildExtensionPackage(appRoot, config),
+  );
   const theme = createCliTheme();
   logger.log(
     renderCliTaggedLine(theme, {

@@ -1,11 +1,3 @@
-/**
- * Hook authoring helpers for `agent/hooks/*.ts` files.
- *
- * Hooks subscribe to runtime stream events (under `events:`).
- * See {@link defineHook} for the authoring shape and
- * {@link HookContext} for the runtime context every handler receives.
- */
-
 export {
   type HookContext,
   type HookDefinition,
@@ -13,7 +5,17 @@ export {
   type HookEventKey,
   type HookEventMap,
   type HookEventType,
+  type HookContinueEventKey,
+  type HookContinueOptions,
+  type HookContinueResult,
   type StreamEventHook,
   type StreamEventHooks,
   defineHook,
-} from "#public/definitions/hook.js";
+} from "#definitions/authoring/hook.js";
+export type {
+  DynamicKey,
+  DynamicTurn,
+  Memo,
+  Occurrence,
+  SessionFrame,
+} from "#dynamic/definition.js";

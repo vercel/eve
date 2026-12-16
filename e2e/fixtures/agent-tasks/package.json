@@ -1,0 +1,48 @@
+{
+  "name": "agent-tasks",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "eve build",
+    "dev": "eve dev",
+    "start": "eve start",
+    "typecheck": "tsc",
+    "test:e2e": "eve eval --strict"
+  },
+  "dependencies": {
+    "@eve-e2e/config": "workspace:*",
+    "@workflow/world-postgres": "catalog:",
+    "eve": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  },
+  "engines": {
+    "node": "26.x"
+  },
+  "e2e": {
+    "modelMatrix": "full",
+    "modelShards": [
+      {
+        "name": "lifecycle",
+        "evals": [
+          "continues-an-agent",
+          "fans-out-then-waits",
+          "keeps-tasks-after-unrelated-message",
+          "no-rush"
+        ]
+      },
+      {
+        "name": "coordination",
+        "evals": [
+          "redirects-an-agent",
+          "side-effect-after-result",
+          "waits-when-needed"
+        ]
+      }
+    ]
+  }
+}

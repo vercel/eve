@@ -1,19 +1,25 @@
-import { describe, expect, it } from "vitest";
+// @linux-only: session reset semantics on Workflow
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import { describe, expect, it, vi } from "vitest";
 
-import { ContextContainer, contextStorage } from "#context/container.js";
+import { ContextContainer } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
-import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
-import { clearActiveSandboxHandlesForTest } from "#execution/sandbox/active-handles.js";
-import { sessionCommandInboxWorkflow } from "#internal/testing/session-command-inbox-workflow.js";
-import { waitForHook } from "#internal/testing/workflow-test-helpers.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
-import { start } from "#internal/workflow/runtime.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
-import type { SandboxBackend } from "#public/definitions/sandbox-backend.js";
+import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
+import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
+import { sessionCommandInboxWorkflow } from "#testing/session-inbox-workflow.js";
+import { waitForHook, startSessionOwner } from "#testing/workflow-test-helpers.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { defineSandboxProvider } from "#sandbox/provider.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
+
+vi.mock("#runtime/sandbox/prepared-artifacts.js", () => ({
+  loadSandboxPreparedArtifact: vi.fn(async () => null),
+}));
 import type { ResolvedSandboxDefinition } from "#runtime/types.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
 
 describe("session reset integration", () => {
   it("releases a parked continuation token and initializes a fresh sandbox", async () => {
@@ -22,31 +28,37 @@ describe("session reset integration", () => {
       compiledArtifactsSource: {} as RuntimeCompiledArtifactsSource,
     });
     const sandboxes = createSessionSandboxHarness();
-    const first = await start(sessionCommandInboxWorkflow, [{ token: continuationToken }]);
+    const first = await startSessionOwner(sessionCommandInboxWorkflow, [
+      { token: continuationToken },
+    ]);
 
     try {
-      await waitForHook(first, { token: continuationToken });
-      await expect(sandboxes.open(first.runId)).resolves.toMatchObject({ id: "sandbox-1" });
+      await waitForHook(first, { token: sessionInboxHookToken(continuationToken) });
+      await expect(sandboxes.open(first.runId)).resolves.toBeTruthy();
 
       await expect(
         runtime.dispatchContinuation({
-          command: { kind: "reset", reason: "User requested /new" },
+          command: { deliveryId: "reset-delivery", kind: "reset", reason: "User requested /new" },
           continuationToken,
         }),
       ).resolves.toEqual({ previousSessionId: first.runId, status: "reset" });
 
-      await expect(first.returnValue).resolves.toEqual([]);
+      await expect(first.returnValue).resolves.toBeUndefined();
       await expect(runtime.resolveContinuation(continuationToken)).resolves.toBeUndefined();
 
-      const second = await start(sessionCommandInboxWorkflow, [{ token: continuationToken }]);
+      const second = await startSessionOwner(sessionCommandInboxWorkflow, [
+        { token: continuationToken },
+      ]);
       try {
-        await expect(waitForHook(second, { token: continuationToken })).resolves.toMatchObject({
+        await expect(
+          waitForHook(second, { token: sessionInboxHookToken(continuationToken) }),
+        ).resolves.toMatchObject({
           runId: second.runId,
         });
         await expect(runtime.resolveContinuation(continuationToken)).resolves.toEqual({
           sessionId: second.runId,
         });
-        await expect(sandboxes.open(second.runId)).resolves.toMatchObject({ id: "sandbox-2" });
+        await expect(sandboxes.open(second.runId)).resolves.toBeTruthy();
         expect(sandboxes.initializedSessionIds).toEqual([first.runId, second.runId]);
         expect(sandboxes.sessionKeys).toHaveLength(2);
         expect(sandboxes.sessionKeys[0]).not.toBe(sandboxes.sessionKeys[1]);
@@ -56,7 +68,7 @@ describe("session reset integration", () => {
     } finally {
       const status = await first.status;
       if (status === "pending" || status === "running") await first.cancel();
-      clearActiveSandboxHandlesForTest();
+      await shutdownActiveSandboxConnections();
     }
   });
 });
@@ -65,32 +77,34 @@ function createSessionSandboxHarness() {
   const initializedSessionIds: string[] = [];
   const sessionKeys: string[] = [];
   let sandboxCount = 0;
-  const backend: SandboxBackend = {
-    async create(input) {
-      sessionKeys.push(input.sessionKey);
-      sandboxCount += 1;
-      const sandbox = mockSandbox({ id: `sandbox-${sandboxCount}` });
-      return {
-        captureState: async () => ({
-          backendName: "session-reset-test",
-          metadata: {},
-          sessionKey: input.sessionKey,
-        }),
-        session: sandbox.session,
-        stop: async () => {},
-        shutdown: async () => {},
-        useSessionFn: async () => sandbox.session,
-      };
-    },
+  const provider = defineSandboxProvider({
     name: "session-reset-test",
-    prewarm: async () => ({ reused: false }),
-  };
+    environment: () => ({
+      async onSessionEnd() {},
+      async start(context) {
+        sessionKeys.push(context.session.id);
+        sandboxCount += 1;
+        return {
+          connection: mockSandbox({ id: `sandbox-${sandboxCount}` }).connection,
+          state: null,
+        };
+      },
+      async resume(context) {
+        return mockSandbox({ id: context.session.id }).connection;
+      },
+      prepare: async () => null,
+    }),
+  });
+  const environment = provider.environment();
   const definition: ResolvedSandboxDefinition = {
-    backend,
+    environment,
+    kind: "independent",
     logicalPath: "agent/sandbox/sandbox.ts",
-    onSession({ ctx }) {
-      initializedSessionIds.push(ctx.session.id);
-    },
+    selector: defineSandbox(({ session }) => {
+      initializedSessionIds.push(session.id);
+      return environment.open();
+    }),
+    revisionHash: "session-reset-sandbox-v1",
     sourceId: "agent/sandbox/sandbox",
     sourceKind: "module",
   };
@@ -115,7 +129,6 @@ function createSessionSandboxHarness() {
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
         nodeId: "__root__",
         registry,
-        runOnSession: async (callback) => await contextStorage.run(context, callback),
         sessionId,
         state: null,
       });

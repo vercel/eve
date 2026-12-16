@@ -7,7 +7,7 @@
     "build": "eve build",
     "dev": "eve dev",
     "start": "eve start",
-    "typecheck": "eve build && tsc",
+    "typecheck": "tsc",
     "test:e2e": "eve eval --strict"
   },
   "dependencies": {
@@ -22,5 +22,8 @@
   "devDependencies": {
     "@types/node": "catalog:",
     "typescript": "catalog:"
+  },
+  "engines": {
+    "node": "26.x"
   }
 }

@@ -13,12 +13,16 @@ import type { PackageManagerStrategy } from "./types.js";
 export const PNPM_WORKSPACE_PATH = "pnpm-workspace.yaml";
 export const PNPM_WORKSPACE_MEMBERSHIP_ARGUMENTS = ["list", "--depth", "-1", "--json"] as const;
 
-const SHARP_BUILD_POLICY = "  sharp: false";
+const DEFAULT_BUILD_POLICIES = [
+  { name: "esbuild", line: "  esbuild: true" },
+  { name: "sharp", line: "  sharp: false" },
+] as const;
 
 export const PNPM_WORKSPACE_CONTENT = [
+  "minimumReleaseAge: 0",
   "minimumReleaseAgeStrict: true",
   "allowBuilds:",
-  SHARP_BUILD_POLICY,
+  ...DEFAULT_BUILD_POLICIES.map(({ line }) => line),
   "",
 ].join("\n");
 
@@ -39,12 +43,15 @@ function withPnpmWorkspacePolicy(source: string): string {
 
   if (allowBuildsIndex < 0) {
     const prefix = normalized.trim().length === 0 ? "" : `${normalized}\n`;
-    return `${prefix}allowBuilds:\n${SHARP_BUILD_POLICY}\n`;
+    return `${prefix}allowBuilds:\n${DEFAULT_BUILD_POLICIES.map(({ line }) => line).join("\n")}\n`;
   }
 
   const blockEnd = findYamlBlockEnd(policyLines, allowBuildsIndex);
   const allowBuildsBlock = policyLines.slice(allowBuildsIndex + 1, blockEnd);
-  if (allowBuildsBlock.some((line) => /^\s+sharp:/.test(line))) {
+  const missingPolicies = DEFAULT_BUILD_POLICIES.filter(
+    ({ name }) => !allowBuildsBlock.some((line) => line.match(/^\s+([^:]+):/)?.[1] === name),
+  );
+  if (missingPolicies.length === 0) {
     return normalized;
   }
 
@@ -52,7 +59,7 @@ function withPnpmWorkspacePolicy(source: string): string {
   while (insertAt > allowBuildsIndex + 1 && policyLines[insertAt - 1] === "") {
     insertAt -= 1;
   }
-  policyLines.splice(insertAt, 0, SHARP_BUILD_POLICY);
+  policyLines.splice(insertAt, 0, ...missingPolicies.map(({ line }) => line));
   return policyLines.join("\n");
 }
 
@@ -72,7 +79,6 @@ async function ensurePnpmWorkspacePolicy(filePath: string): Promise<"skipped" | 
   return "written";
 }
 
-/** Whether pnpm can walk from this project into a parent-owned workspace. */
 export function findAncestorPnpmWorkspaceRoot(projectRoot: string): string | undefined {
   let dir = dirname(resolve(projectRoot));
   while (true) {
@@ -83,7 +89,6 @@ export function findAncestorPnpmWorkspaceRoot(projectRoot: string): string | und
   }
 }
 
-/** Whether pnpm can walk from this project into a parent-owned workspace. */
 export function hasAncestorPnpmWorkspace(projectRoot: string): boolean {
   return findAncestorPnpmWorkspaceRoot(projectRoot) !== undefined;
 }
@@ -93,11 +98,6 @@ function parsePnpmWorkspacePackagePatterns(source: string): string[] | undefined
   const packagesIndex = lines.findIndex((line) => /^\s*packages:/u.test(line));
   if (packagesIndex < 0) return undefined;
 
-  // This deliberately supports the common workspace shapes eve needs to edit:
-  // a block sequence (`packages:\n  - apps/*`) and a simple inline sequence.
-  // More complex YAML falls back to "unknown"; callers then treat the ancestor
-  // as workspace-owned instead of creating nested standalone package-manager
-  // state under an ambiguous monorepo.
   const inlineMatch = /^\s*packages:\s*\[(.*)\]\s*(?:#.*)?$/u.exec(lines[packagesIndex] ?? "");
   if (inlineMatch !== null) {
     const entries = inlineMatch[1]!.trim();
@@ -120,12 +120,6 @@ function parsePnpmWorkspacePackagePatterns(source: string): string[] | undefined
   return patterns;
 }
 
-/**
- * Returns the ancestor workspace root only when the workspace manifest's
- * package candidates include `projectRoot`. If the manifest cannot be parsed,
- * it is treated as a workspace owner so setup does not silently create nested
- * standalone package-manager state in an ambiguous monorepo.
- */
 export function findClaimingAncestorPnpmWorkspaceRoot(projectRoot: string): string | undefined {
   const workspaceRoot = findAncestorPnpmWorkspaceRoot(projectRoot);
   if (workspaceRoot === undefined) return undefined;
@@ -186,11 +180,6 @@ export async function ensurePnpmWorkspaceIncludesProject(
   return "written";
 }
 
-/**
- * Reads `pnpm list --depth -1 --json` and answers whether the ancestor
- * workspace explicitly includes `projectRoot`. `undefined` means the output
- * was not trustworthy enough to choose an install mode.
- */
 export function pnpmWorkspaceClaimsProject(
   stdout: string,
   projectRoot: string,
@@ -242,6 +231,8 @@ export const pnpmPackageManager = {
   installArguments: (options) => [
     "install",
     "--no-frozen-lockfile",
+    ...(options.autoApprove === true ? ["--yes"] : []),
+    ...(options.bypassMinimumReleaseAge === true ? ["--config.minimum-release-age=0"] : []),
     ...(options.ignoreWorkspace === true ? ["--ignore-workspace"] : []),
   ],
   prepareArguments: (projectRoot, args) => ["--dir", projectRoot, ...args],

@@ -5,11 +5,20 @@ import {
   normalizeInstructionsDefinition,
   normalizeScheduleDefinition,
 } from "#internal/authored-definition/core.js";
-import { defineDynamic } from "#public/definitions/tool.js";
+import { defineDynamic } from "#dynamic/definition.js";
 
 const FAILURE_MESSAGE = "Expected the agent config to match the public eve shape.";
 
 describe("normalizeAgentDefinition", () => {
+  it("normalizes agent tool visibility", () => {
+    expect(
+      normalizeAgentDefinition({ model: "openai/gpt-5.5", tool: false }, FAILURE_MESSAGE).tool,
+    ).toBe(false);
+    expect(() =>
+      normalizeAgentDefinition({ model: "openai/gpt-5.5", tool: "no" }, FAILURE_MESSAGE),
+    ).toThrow(FAILURE_MESSAGE);
+  });
+
   it("accepts provider-agnostic reasoning effort", () => {
     const definition = normalizeAgentDefinition(
       {
@@ -22,54 +31,47 @@ describe("normalizeAgentDefinition", () => {
     expect(definition.reasoning).toBe("high");
   });
 
-  it("accepts dynamic model definitions", () => {
-    const model = defineDynamic({
-      events: {
-        "session.started": () => "openai/gpt-5.5-mini",
-      },
-    });
-    const definition = normalizeAgentDefinition(
-      {
-        model,
-      },
-      FAILURE_MESSAGE,
-    );
+  it("accepts a dynamic model field beside static fields", () => {
+    const model = defineDynamic(() => "openai/gpt-5.5-mini");
+    const definition = normalizeAgentDefinition({ defaultTools: false, model }, FAILURE_MESSAGE);
 
-    expect(definition.model).toMatchObject({
-      kind: "eve:dynamic",
-    });
-    expect(typeof (definition.model as typeof model).events["session.started"]).toBe("function");
+    expect(definition.defaultTools).toBe(false);
+    expect(definition.model).toBe(model);
   });
 
-  it("rejects fallback-shaped dynamic models", () => {
+  it("rejects a dynamic agent.ts, pointing at the dynamic model field", () => {
     expect(() =>
       normalizeAgentDefinition(
-        {
-          model: {
-            events: { "session.started": () => "openai/gpt-5.5-mini" },
-            fallback: "openai/gpt-5.5",
-            kind: "eve:dynamic",
-          },
-        },
+        defineDynamic(() => ({ model: "openai/gpt-5.5-mini" })),
         FAILURE_MESSAGE,
       ),
-    ).toThrow('Unknown key "fallback"');
+    ).toThrow(/make the model field dynamic/);
   });
 
-  it("rejects definition-level model metadata for dynamic models", () => {
+  it("rejects model settings beside a dynamic model", () => {
     expect(() =>
       normalizeAgentDefinition(
         {
-          model: defineDynamic({
-            events: {
-              "session.started": () => "openai/gpt-5.5-mini",
-            },
-          }),
+          model: defineDynamic(() => "openai/gpt-5.5-mini"),
           modelContextWindowTokens: 128_000,
         },
         FAILURE_MESSAGE,
       ),
-    ).toThrow(/Dynamic model.*modelContextWindowTokens/);
+    ).toThrow(/returns its "modelContextWindowTokens" and "modelOptions" with the model/);
+  });
+
+  it("rejects keys beside a dynamic model's function", () => {
+    expect(() =>
+      normalizeAgentDefinition(
+        {
+          model: {
+            ...defineDynamic(() => "openai/gpt-5.5-mini"),
+            reasoning: "high",
+          },
+        },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow(/takes only a function; unknown key\(s\): reasoning/);
   });
 
   it("rejects a dynamic compaction model", () => {
@@ -77,17 +79,44 @@ describe("normalizeAgentDefinition", () => {
       normalizeAgentDefinition(
         {
           compaction: {
-            model: defineDynamic({
-              events: {
-                "session.started": () => "openai/gpt-5.5-mini",
-              },
-            }),
+            model: defineDynamic(() => "openai/gpt-5.5-mini"),
           },
           model: "openai/gpt-5.5",
         },
         FAILURE_MESSAGE,
       ),
     ).toThrow('"compaction.model" does not support defineDynamic');
+  });
+
+  it("accepts Anthropic prompt cache options", () => {
+    const definition = normalizeAgentDefinition(
+      { model: "openai/gpt-5.5", modelOptions: { promptCache: { anthropic: { ttl: "1h" } } } },
+      FAILURE_MESSAGE,
+    );
+
+    expect(definition.modelOptions).toEqual({ promptCache: { anthropic: { ttl: "1h" } } });
+  });
+
+  it("validates the independent cache-aware waits opt-in", () => {
+    const config = (experimentalCacheAwareWaits: unknown) =>
+      normalizeAgentDefinition(
+        {
+          model: "anthropic/claude-sonnet-4-5",
+          modelOptions: { promptCache: { experimentalCacheAwareWaits } },
+        },
+        FAILURE_MESSAGE,
+      );
+    expect(config(true).modelOptions?.promptCache).toEqual({ experimentalCacheAwareWaits: true });
+    expect(() => config("true")).toThrow("experimentalCacheAwareWaits");
+  });
+
+  it("rejects an unsupported Anthropic prompt cache TTL", () => {
+    expect(() =>
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.5", modelOptions: { promptCache: { anthropic: { ttl: "24h" } } } },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow('"modelOptions.promptCache.anthropic.ttl" must be "5m" or "1h"; received "24h".');
   });
 
   it("rejects unsupported reasoning effort", () => {
@@ -102,44 +131,121 @@ describe("normalizeAgentDefinition", () => {
     ).toThrow(FAILURE_MESSAGE);
   });
 
-  it("accepts positive agent limits", () => {
-    const definition = normalizeAgentDefinition(
-      {
-        model: "openai/gpt-5.5",
-        limits: {
-          maxInputTokensPerSession: 200_000,
-          maxOutputTokensPerSession: 20_000,
-          sessionTimeoutMs: 86_400_000,
-        },
-      },
-      FAILURE_MESSAGE,
-    );
-
-    expect(definition.limits).toEqual({
-      maxInputTokensPerSession: 200_000,
-      maxOutputTokensPerSession: 20_000,
-      sessionTimeoutMs: 86_400_000,
-    });
+  it.each([0, 0.75, 1])("accepts compaction threshold %s", (threshold) => {
+    expect(
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.4", compaction: { threshold } },
+        FAILURE_MESSAGE,
+      ).compaction,
+    ).toEqual({ threshold });
   });
 
-  it("accepts false to uncap session token limits", () => {
+  it.each([-0.1, 1.1, NaN, Infinity, "0.9"])(
+    "rejects invalid compaction threshold %s",
+    (threshold) => {
+      expect(() =>
+        normalizeAgentDefinition(
+          { model: "openai/gpt-5.4", compaction: { threshold } },
+          FAILURE_MESSAGE,
+        ),
+      ).toThrow();
+    },
+  );
+
+  it("explains the compaction threshold rename", () => {
+    expect(() =>
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.4", compaction: { thresholdPercent: 0.9 } },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow('Rename "compaction.thresholdPercent" to "compaction.threshold"');
+  });
+
+  it("keeps an experimental compaction strategy, and rejects what isn't one", () => {
+    const fn = () => undefined;
+    expect(
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.4", experimental: { compaction: fn } },
+        FAILURE_MESSAGE,
+      ).experimental,
+    ).toEqual({ compaction: fn });
+    for (const compaction of [
+      "defaultCompaction",
+      { compact: () => undefined },
+      { fallback: () => undefined, strategy: () => undefined },
+    ]) {
+      expect(() =>
+        normalizeAgentDefinition(
+          { model: "openai/gpt-5.4", experimental: { compaction } },
+          FAILURE_MESSAGE,
+        ),
+      ).toThrow('"experimental.compaction" must be a compaction strategy');
+    }
+    expect(() =>
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.4", experimental: { harness: {} } },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow(/Unknown key "harness"/);
+  });
+
+  it("rejects a strategy set under the stable compaction key", () => {
+    expect(() =>
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.4", compaction: { compact: () => undefined } },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow(/Unknown key "compact"/);
+  });
+
+  it("accepts agent limits and keeps the session usage function", () => {
+    const sessionUsage = ({ window }: { window: { inputTokens: number } }) =>
+      window.inputTokens >= 1_000;
     const definition = normalizeAgentDefinition(
       {
         model: "openai/gpt-5.5",
         limits: {
-          maxInputTokensPerSession: false,
-          maxOutputTokensPerSession: false,
-          sessionTimeoutMs: false,
+          sessionTimeoutMs: 86_400_000,
+          sessionUsage,
         },
       },
       FAILURE_MESSAGE,
     );
 
     expect(definition.limits).toEqual({
-      maxInputTokensPerSession: false,
-      maxOutputTokensPerSession: false,
-      sessionTimeoutMs: false,
+      sessionTimeoutMs: 86_400_000,
+      sessionUsage,
     });
+    expect(definition.limits?.sessionUsage).toBe(sessionUsage);
+  });
+
+  it.each(["sessionTimeoutMs", "sessionUsage"])("accepts false to disable %s", (limit) => {
+    const definition = normalizeAgentDefinition(
+      {
+        model: "openai/gpt-5.5",
+        limits: { [limit]: false },
+      },
+      FAILURE_MESSAGE,
+    );
+
+    expect(definition.limits).toEqual({ [limit]: false });
+  });
+
+  it.each([
+    ["maxInputTokensPerSession", 200_000],
+    ["maxOutputTokensPerSession", 20_000],
+    ["maxTokenCostUsdPerSession", 1.5],
+    ["maxInputTokensPerSession", false],
+  ])("rejects the removed numeric session limit %s=%j", (key, value) => {
+    expect(() =>
+      normalizeAgentDefinition(
+        {
+          model: "openai/gpt-5.5",
+          limits: { [key]: value },
+        },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow(FAILURE_MESSAGE);
   });
 
   it("rejects the removed subagent max depth limit", () => {
@@ -167,18 +273,14 @@ describe("normalizeAgentDefinition", () => {
   });
 
   it.each([
-    ["maxInputTokensPerSession", 0],
-    ["maxInputTokensPerSession", 1.5],
-    ["maxInputTokensPerSession", -1],
-    ["maxInputTokensPerSession", "200000"],
-    ["maxOutputTokensPerSession", 0],
-    ["maxOutputTokensPerSession", 1.5],
-    ["maxOutputTokensPerSession", -1],
-    ["maxOutputTokensPerSession", "20000"],
     ["sessionTimeoutMs", 0],
     ["sessionTimeoutMs", 1.5],
     ["sessionTimeoutMs", -1],
     ["sessionTimeoutMs", "30d"],
+    ["sessionUsage", true],
+    ["sessionUsage", 40_000_000],
+    ["sessionUsage", { inputTokens: 40_000_000 }],
+    ["sessionUsage", "() => true"],
   ])("rejects invalid session runtime limit %s=%j", (key, value) => {
     expect(() =>
       normalizeAgentDefinition(
@@ -219,6 +321,41 @@ describe("normalizeAgentDefinition", () => {
     expect(definition.experimental?.workflow).toEqual({ world: "@workflow/world-postgres" });
   });
 
+  it("accepts a positive model-call batch size", () => {
+    const definition = normalizeAgentDefinition(
+      {
+        model: "openai/gpt-5.5",
+        experimental: {
+          workflow: {
+            modelCallsPerStep: 4,
+          },
+        },
+      },
+      FAILURE_MESSAGE,
+    );
+
+    expect(definition.experimental?.workflow?.modelCallsPerStep).toBe(4);
+  });
+
+  it.each([0, 1.5, -1, Number.POSITIVE_INFINITY, "4"])(
+    "rejects invalid model-call batch size %j",
+    (value) => {
+      expect(() =>
+        normalizeAgentDefinition(
+          {
+            model: "openai/gpt-5.5",
+            experimental: {
+              workflow: {
+                modelCallsPerStep: value,
+              },
+            },
+          },
+          FAILURE_MESSAGE,
+        ),
+      ).toThrow(FAILURE_MESSAGE);
+    },
+  );
+
   it("rejects non-string workflow world values", () => {
     expect(() =>
       normalizeAgentDefinition(
@@ -253,70 +390,98 @@ describe("normalizeAgentDefinition", () => {
     ).toThrow('"experimental.workflow.world" must be a non-empty package name');
   });
 
-  it("accepts a boolean subagentPersistentSessions flag", () => {
+  it.each([0, "default"] as const)("accepts workflow retention %j", (value) => {
     const definition = normalizeAgentDefinition(
       {
         model: "openai/gpt-5.5",
         experimental: {
-          subagentPersistentSessions: true,
+          workflow: {
+            retention: value,
+          },
         },
       },
       FAILURE_MESSAGE,
     );
 
-    expect(definition.experimental?.subagentPersistentSessions).toBe(true);
+    expect(definition.experimental?.workflow?.retention).toBe(value);
   });
 
-  it("rejects non-boolean subagentPersistentSessions values", () => {
+  it.each(["none", "0", 1, true, null])("rejects invalid workflow retention %j", (value) => {
     expect(() =>
       normalizeAgentDefinition(
         {
           model: "openai/gpt-5.5",
           experimental: {
-            subagentPersistentSessions: "yes",
+            workflow: {
+              retention: value,
+            },
           },
         },
         FAILURE_MESSAGE,
       ),
-    ).toThrow('"experimental.subagentPersistentSessions" must be a boolean.');
+    ).toThrow('"experimental.workflow.retention" must be 0 or "default"');
   });
 
-  it("accepts a boolean tasks flag", () => {
-    const definition = normalizeAgentDefinition(
-      {
-        model: "openai/gpt-5.5",
-        experimental: {
-          tasks: true,
-        },
-      },
-      FAILURE_MESSAGE,
-    );
-
-    expect(definition.experimental?.tasks).toBe(true);
-  });
-
-  it("rejects non-boolean tasks values", () => {
+  it.each([true, false])("rejects the removed subagentPersistentSessions flag", (value) => {
     expect(() =>
       normalizeAgentDefinition(
         {
           model: "openai/gpt-5.5",
           experimental: {
-            tasks: "yes",
+            subagentPersistentSessions: value,
           },
         },
         FAILURE_MESSAGE,
       ),
-    ).toThrow('"experimental.tasks" must be a boolean.');
+    ).toThrow('Unknown key "subagentPersistentSessions"');
+  });
+
+  it.each([true, false, "yes"])("rejects the removed tasks flag", (tasks) => {
+    expect(() =>
+      normalizeAgentDefinition(
+        {
+          model: "openai/gpt-5.5",
+          experimental: {
+            tasks,
+          },
+        },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow('Unknown key "tasks"');
   });
 });
 
 describe("normalizeScheduleDefinition", () => {
+  it.each(["", "  ", "Mars/Olympus", "+01:00", 42])(
+    "rejects invalid schedule timezone %j",
+    (timezone) => {
+      expect(() =>
+        normalizeScheduleDefinition(
+          { cron: "0 13 * * *", timezone, content: "Send a digest." },
+          "schedules/digest.ts:",
+        ),
+      ).toThrow(/schedules\/digest\.ts:.*IANA timezone/);
+    },
+  );
+
+  it.each([
+    ["america/los_angeles", "America/Los_Angeles"],
+    [" utc ", "UTC"],
+  ])("canonicalizes schedule timezone %j", (timezone, expected) => {
+    expect(
+      normalizeScheduleDefinition(
+        { cron: "0 13 * * *", timezone, content: "Send a digest." },
+        "schedules/digest.ts:",
+      ),
+    ).toMatchObject({ timezone: expected });
+  });
+
   it.each(["approval", "needsApproval"])("rejects the removed %s field", (field) => {
     expect(() =>
       normalizeScheduleDefinition(
         {
           cron: "0 9 * * *",
-          markdown: "Send a digest.",
+          content: "Send a digest.",
           [field]: () => "user-approval",
         },
         "Expected the schedule config to match the public eve shape.",
@@ -341,11 +506,10 @@ describe("normalizeInstructionsDefinition", () => {
     ).toEqual({ content: "Tenant context.", role: "user" });
   });
 
-  it("normalizes the deprecated markdown shape as system content", () => {
-    expect(normalizeInstructionsDefinition({ markdown: "Legacy." }, message)).toEqual({
-      content: "Legacy.",
-      role: "system",
-    });
+  it("rejects the retired markdown alias", () => {
+    expect(() => normalizeInstructionsDefinition({ markdown: "Legacy." }, message)).toThrow(
+      'Unknown key "markdown"',
+    );
   });
 
   it.each([

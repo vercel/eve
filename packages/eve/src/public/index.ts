@@ -1,7 +1,3 @@
-/**
- * Core agent authoring helpers for `agent/agent.ts`.
- */
-
 export {
   type AgentCompactionDefinition,
   type AgentDefinition,
@@ -12,17 +8,43 @@ export {
   type AgentReasoningDefinition,
   type AgentStaticModelDefinition,
   type AgentWorkflowDefinition,
+  type AgentWorkflowRetentionDefinition,
   type AgentWorkflowWorldDefinition,
   type DefinedAgent,
+  type SessionUsageLimit,
   type DynamicSubagentDefinition,
   type DynamicLocalSubagentDefinition,
+  type DynamicSubagentResult,
   defineAgent,
   defineDynamic,
-} from "#public/definitions/agent.js";
-export type { DynamicResolveContext, DynamicSentinel } from "#shared/dynamic-tool-definition.js";
+} from "#definitions/authoring/agent.js";
+export type {
+  DynamicContext,
+  DynamicKey,
+  DynamicModelContext,
+  DynamicSentinel,
+  DynamicTurn,
+  Memo,
+  Occurrence,
+  SessionFrame,
+} from "#dynamic/definition.js";
 export {
   type RemoteAgentDefinition,
   type RemoteAgentDefinitionInput,
   type RemoteAgentUrl,
   defineRemoteAgent,
-} from "#public/definitions/remote-agent.js";
+} from "#definitions/authoring/remote-agent.js";
+
+export type {
+  AgentBuildDefinition,
+  AgentPromptCacheDefinition,
+  AgentToolExposure,
+  EveLanguageModel,
+} from "#shared/agent-definition.js";
+export type { TokenUsage } from "#shared/token-usage.js";
+export type {
+  ApprovalContext,
+  ApprovalPolicy,
+  ApprovalStatus,
+  ConnectionToolAnnotations,
+} from "#definitions/authoring/approval.js";

@@ -1,20 +1,13 @@
+// @linux-only: callback context accessors
 import { describe, expect, it } from "vitest";
 
+import { getCurrentAuth, loadContext } from "#context/container.js";
+import { AuthKey, ScheduleIdKey, ScheduleInstanceKey, OccurrenceIdKey } from "#context/keys.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
-import { mockSkill } from "#internal/testing/mocks/mock-skill.js";
-import type { RuntimeSandboxSession, SandboxSession } from "#public/definitions/sandbox.js";
-
-/**
- * Integration coverage for {@link buildCallbackContext} — the single
- * factory that builds the `ctx` object every authored callback receives.
- *
- * Each case runs in-memory through the AppHarness.
- * `runtime.runAsSession(init, fn)` binds the authored context and
- * invokes `fn`. `mockSkill()` owns its own tmpdir cleanup via an
- * internally-registered `afterEach`.
- */
+import { createTestRuntime } from "#testing/app-harness.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import type { RuntimeSandboxSession, SandboxSession } from "#definitions/authoring/sandbox.js";
+import { VercelSandbox } from "#public/sandbox/vercel.js";
 
 describe("buildCallbackContext – session", () => {
   it("throws when no authored runtime session is active", () => {
@@ -22,7 +15,7 @@ describe("buildCallbackContext – session", () => {
   });
 
   it("returns the active session identity across async boundaries", async () => {
-    const runtime = createTestRuntime();
+    const runtime = await createTestRuntime();
 
     const session = await runtime.runAsSession(
       {
@@ -49,8 +42,31 @@ describe("buildCallbackContext – session", () => {
     });
   });
 
+  it("exposes framework schedule provenance without trusting auth attributes", async () => {
+    const runtime = await createTestRuntime();
+    await runtime.runAsSession(undefined, async () => {
+      const ctx = loadContext();
+      ctx.set(AuthKey, {
+        attributes: { "eve.scheduled_run": "true" },
+        authenticator: "fixture",
+        principalId: "alice",
+        principalType: "user",
+      });
+      expect(buildCallbackContext().session.schedule).toBeUndefined();
+      ctx.set(ScheduleIdKey, "tasks");
+      expect(buildCallbackContext().session.schedule).toMatchObject({ definition: "tasks" });
+      ctx.set(ScheduleInstanceKey, "daily-report--id");
+      ctx.set(OccurrenceIdKey, "exec-1");
+      expect(buildCallbackContext().session.schedule).toEqual({
+        definition: "tasks",
+        instance: "daily-report--id",
+        occurrenceId: "exec-1",
+      });
+    });
+  });
+
   it("preserves parent lineage on the public session", async () => {
-    const runtime = createTestRuntime();
+    const runtime = await createTestRuntime();
 
     const session = await runtime.runAsSession(
       {
@@ -88,7 +104,7 @@ describe("buildCallbackContext – getSandbox", () => {
         "echo ready": { exitCode: 0, stderr: "", stdout: "ready" },
       },
     });
-    const runtime = createTestRuntime();
+    const runtime = await createTestRuntime();
 
     const live = (await runtime.runAsSession({ sandbox }, async () => {
       await Promise.resolve();
@@ -98,7 +114,33 @@ describe("buildCallbackContext – getSandbox", () => {
     await live.run({ command: "echo ready" });
 
     expect(sandbox.commandLog).toEqual(["echo ready"]);
-    expect(live.id).toBe(sandboxId);
+  });
+
+  it("accepts the configured sandbox environment", async () => {
+    const environment = VercelSandbox.environment();
+    const sandbox = mockSandbox();
+    const runtime = await createTestRuntime();
+
+    const live = await runtime.runAsSession(
+      { sandboxAccess: { ...sandbox.access, environment } },
+      async () => await buildCallbackContext().getSandbox(environment),
+    );
+
+    expect(live).toBeDefined();
+  });
+
+  it("rejects a sandbox environment that is not active for the session", async () => {
+    const environment = VercelSandbox.environment();
+    const otherEnvironment = VercelSandbox.environment();
+    const sandbox = mockSandbox();
+    const runtime = await createTestRuntime();
+
+    await expect(
+      runtime.runAsSession(
+        { sandboxAccess: { ...sandbox.access, environment } },
+        async () => await buildCallbackContext().getSandbox(otherEnvironment),
+      ),
+    ).rejects.toThrow("The requested sandbox environment is not active for the current session.");
   });
 
   it("passes file operations through the expanded session surface", async () => {
@@ -106,7 +148,7 @@ describe("buildCallbackContext – getSandbox", () => {
       id: "sbx_public_sandbox_file",
       initialFiles: { "note.txt": "file content" },
     });
-    const runtime = createTestRuntime();
+    const runtime = await createTestRuntime();
 
     const live = (await runtime.runAsSession(
       { sandbox },
@@ -130,7 +172,7 @@ describe("buildCallbackContext – getSandbox", () => {
         stops += 1;
       },
     });
-    const runtime = createTestRuntime();
+    const runtime = await createTestRuntime();
 
     await runtime.runAsSession({ sandbox }, async () => {
       const live: RuntimeSandboxSession = await buildCallbackContext().getSandbox();
@@ -139,52 +181,40 @@ describe("buildCallbackContext – getSandbox", () => {
 
     expect(stops).toBe(1);
   });
-});
 
-describe("buildCallbackContext – getSkill", () => {
-  it("throws when no authored runtime context is active", () => {
-    expect(() => buildCallbackContext()).toThrow("No active eve context");
-  });
-
-  it("throws when authored runtime execution does not include skill access", async () => {
-    const runtime = createTestRuntime();
-
-    await expect(
-      runtime.runAsSession({}, () => buildCallbackContext().getSkill("semantic-model")),
-    ).rejects.toThrow("eve sandbox runtime access is unavailable in the current async context.");
-  });
-
-  it("resolves visible skill files across async boundaries", async () => {
-    const skill = await mockSkill({
-      name: "semantic-model",
-      description: "Inspect the semantic model.",
-      markdown: "Inspect the semantic model.",
-      references: { "catalog.yml": "entities: []\n" },
-    });
-
+  it("deletes the active sandbox through the runtime session", async () => {
+    let deletions = 0;
     const sandbox = mockSandbox({
-      initialFiles: {
-        "/workspace/skills/semantic-model/SKILL.md": "Inspect the semantic model.",
-        "/workspace/skills/semantic-model/references/catalog.yml": "entities: []\n",
+      delete: () => {
+        deletions += 1;
       },
     });
-    const runtime = createTestRuntime({ skills: [skill.source] });
+    const runtime = await createTestRuntime();
 
-    const result = await runtime.runAsSession({ sandbox }, async () => {
-      await Promise.resolve();
-      const ctx = buildCallbackContext();
-
-      return {
-        skill: ctx.getSkill("semantic-model"),
-        text: await ctx.getSkill("semantic-model").file("references/catalog.yml").text(),
-      };
+    await runtime.runAsSession({ sandbox }, async () => {
+      const live: RuntimeSandboxSession = await buildCallbackContext().getSandbox();
+      await live.delete();
     });
 
-    expect(result.skill.name).toBe("semantic-model");
-    await expect(result.skill.file("SKILL.md").text()).resolves.toBe("Inspect the semantic model.");
-    await expect(result.skill.file("references/catalog.yml").text()).resolves.toBe(
-      "entities: []\n",
-    );
-    expect(result.text).toBe("entities: []\n");
+    expect(deletions).toBe(1);
+  });
+});
+
+describe("getCurrentAuth", () => {
+  it("is undefined outside eve-run code and the caller's auth inside it, across async boundaries", async () => {
+    expect(getCurrentAuth()).toBeUndefined();
+    const runtime = await createTestRuntime();
+    const seen = await runtime.runAsSession(undefined, async () => {
+      loadContext().set(AuthKey, {
+        attributes: { workspace: "ws_a" },
+        authenticator: "fixture",
+        principalId: "p",
+        principalType: "service",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return getCurrentAuth();
+    });
+    expect(seen?.attributes.workspace).toBe("ws_a");
+    expect(getCurrentAuth()).toBeUndefined();
   });
 });

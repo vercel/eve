@@ -5,7 +5,7 @@ export interface SitemapSourceEntry {
   pathname: string;
 }
 
-export interface CanonicalSitemapEntry {
+interface CanonicalSitemapEntry {
   lastModified?: Date;
   url: string;
 }
@@ -21,11 +21,12 @@ const alternateRepresentationPattern = /\.(?:md|mdx|txt|xml)$/i;
 const isIndexableHtmlPath = (pathname: string): boolean =>
   pathname === "/" ||
   pathname === "/benchmarks" ||
+  pathname === "/challenge" ||
+  pathname === "/changelog" ||
+  pathname === "/eves" ||
   pathname === "/integrations" ||
-  pathname === "/templates" ||
   /^\/docs\/.+/.test(pathname) ||
-  /^\/integrations\/[^/]+$/.test(pathname) ||
-  /^\/templates\/[^/]+$/.test(pathname);
+  /^\/integrations\/[^/]+$/.test(pathname);
 
 const trustedLastModified = (value: Date | undefined): Date | undefined =>
   value instanceof Date && Number.isFinite(value.getTime()) ? new Date(value.getTime()) : undefined;

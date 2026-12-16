@@ -48,6 +48,14 @@ describe("filterOptions", () => {
     expect(filterOptions(options, "installed")).toEqual(options);
   });
 
+  it("matches hidden keywords without filtering out trailing actions", () => {
+    const option = { value: "blooio", label: "Blooio", keywords: ["iMessage", "SMS"] };
+    const done = { value: "done", label: "Done", trailingAction: true, keywords: ["iMessage"] };
+    expect(filterOptions([option, done], " IMESSAGE ")).toEqual([option, done]);
+    expect(filterOptions([option, done], "sms")).toEqual([option, done]);
+    expect(filterOptions([option, done], "email")).toEqual([done]);
+  });
+
   it("returns nothing when no option matches", () => {
     const done = { value: "done", label: "Done", trailingAction: true };
     expect(filterOptions([...OPTIONS, done], "zzz")).toEqual([done]);
@@ -73,7 +81,6 @@ describe("filterOptions", () => {
       { value: "openai/gpt", label: "GPT" },
       { value: "google/gemini", label: "Gemini" },
     ];
-    // featured shapes the searchable viewport, not which rows the cursor can reach.
     expect(filterOptions(options, "")).toHaveLength(3);
     expect(filterOptions(options, "g").map((o) => o.value)).toEqual([
       "openai/gpt",
@@ -108,6 +115,14 @@ describe("reduceSelect", () => {
     expect(reduceSelect(initial, { type: "backspace" }, context())).toBe(initial);
     const state = { filter: "😀", cursor: 0, selected: new Set<string>() };
     expect(reduceSelect(state, { type: "backspace" }, context()).filter).toBe("");
+  });
+
+  it("deletes to the previous readline-style word boundary", () => {
+    expect(reduceSelect(initial, { type: "delete-word-backward" }, context())).toBe(initial);
+    const state = { filter: "one,  two_three 世界", cursor: 2, selected: new Set<string>() };
+    const next = reduceSelect(state, { type: "delete-word-backward" }, context());
+    expect(next.filter).toBe("one,  two_three ");
+    expect(next.cursor).toBe(0);
   });
 
   it("wraps the cursor across the visible list", () => {
@@ -180,11 +195,8 @@ describe("reduceSelect", () => {
 
   it("includes the Submit row in the navigation cycle when enabled", () => {
     const ctx = context({ submitRow: true });
-    // Down from the last option lands on the Submit row (one past the options).
     expect(reduceSelect({ ...initial, cursor: 2 }, { type: "down" }, ctx).cursor).toBe(3);
-    // Down from the Submit row wraps back to the first option.
     expect(reduceSelect({ ...initial, cursor: 3 }, { type: "down" }, ctx).cursor).toBe(0);
-    // Up from the first option wraps onto the Submit row.
     expect(reduceSelect({ ...initial, cursor: 0 }, { type: "up" }, ctx).cursor).toBe(3);
   });
 
@@ -196,7 +208,6 @@ describe("reduceSelect", () => {
 
   it("re-homes onto the Submit row when a filter hides every option", () => {
     const next = reduceSelect(initial, { type: "char", char: "z" }, context({ submitRow: true }));
-    // No visible options, so the Submit row index is 0.
     expect(next.cursor).toBe(0);
     expect(selectValueAtCursor(filterOptions(OPTIONS, next.filter), next.cursor)).toBeUndefined();
   });

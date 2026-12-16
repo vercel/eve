@@ -1,20 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  defineInstrumentation,
-  disableInstrumentation,
-  isInstrumentationDisabled,
-  isInstrumentationProvider,
-  type InstrumentationSetupContext,
-} from "#public/instrumentation/index.js";
+import { defineInstrumentation } from "#public/instrumentation/index.js";
 
 describe("defineInstrumentation", () => {
-  it("keeps the legacy setup context constructible with only the agent name", () => {
-    const context: InstrumentationSetupContext = { agentName: "weather" };
-
-    expect(context).toEqual({ agentName: "weather" });
-  });
-
   it("brands a provider-shaped declaration", () => {
     const provider = defineInstrumentation({
       events: {
@@ -27,33 +15,44 @@ describe("defineInstrumentation", () => {
     expect(isInstrumentationProvider(provider)).toBe(true);
   });
 
-  it("brands a legacy config-shaped declaration", () => {
-    const config = defineInstrumentation({ functionId: "support", recordInputs: false });
+  it("preserves a provider trace policy", () => {
+    const tracePolicy = ({ audience }: { audience: string }) => ({
+      emit: true as const,
+      recordInputs: audience === "public",
+      recordOutputs: false,
+    });
+    const provider = defineInstrumentation({ tracePolicy });
 
-    expect(isInstrumentationProvider(config)).toBe(true);
-    expect(config.functionId).toBe("support");
-    expect(config).toMatchObject({ functionId: "support", recordInputs: false });
+    expect(provider.tracePolicy).toBe(tracePolicy);
   });
 
   it("infers terminal handler events from union-typed discriminants", () => {
     const provider = defineInstrumentation({
       events: {
-        "action.completed": (event) => void [event.acceptedAtMs, event.outcome, event.usage],
-        "action.failed": (event) => void [event.acceptedAtMs, event.errorCode, event.outcome],
-        "session.completed": (event) => void event.sessionId,
-        "step.attempt.completed": (event) => void event.scope,
-        "turn.failed": (event) => void event.error,
+        "call.settled": (event) => void [event.acceptedAtMs, event.errorCode, event.outcome],
+        "session.ended": (event) => void event.sessionId,
+        "model.settled": (event) => void event.scope,
+        "memory.operation.settled": (event) => {
+          if (event.outcome === "completed") void event.outputRecords;
+        },
+        "turn.settled": (event) => void event.error,
       },
     });
 
     expect(isInstrumentationProvider(provider)).toBe(true);
+    defineInstrumentation({
+      events: {
+        // @ts-expect-error Action hooks were replaced by tool.call hooks.
+        "action.started": () => {},
+      },
+    });
   });
 
   it("exposes durable input request and resolution events", () => {
     const provider = defineInstrumentation({
       events: {
-        "input.requested": (event) => void event.action.callId,
-        "input.resolved": (event) => void event.outcome,
+        "interaction.opened": (event) => void event.call?.callId,
+        "interaction.settled": (event) => void event.outcome,
       },
     });
 
@@ -63,9 +62,8 @@ describe("defineInstrumentation", () => {
   it("exposes channel delivery lifecycle events", () => {
     const provider = defineInstrumentation({
       events: {
-        "channel.delivery.started": (event) => void event.delivery.deliveryId,
-        "channel.delivery.completed": (event) => void event.outcome,
-        "channel.delivery.failed": (event) => void event.errorCode,
+        "delivery.consumed": (event) => void event.deliveryId,
+        "delivery.settled": (event) => void event.outcome,
       },
     });
 
@@ -90,15 +88,4 @@ describe("isInstrumentationProvider", () => {
   });
 });
 
-describe("disableInstrumentation", () => {
-  it("is recognizable as a disabled slot rather than a provider", () => {
-    const disabled = disableInstrumentation();
-
-    expect(isInstrumentationDisabled(disabled)).toBe(true);
-    expect(isInstrumentationProvider(disabled)).toBe(false);
-  });
-
-  it("does not treat a provider as a disabled slot", () => {
-    expect(isInstrumentationDisabled(defineInstrumentation({}))).toBe(false);
-  });
-});
+import { isInstrumentationProvider } from "#instrumentation/provider.js";

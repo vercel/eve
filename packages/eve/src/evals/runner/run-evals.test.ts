@@ -12,6 +12,7 @@ import type {
 } from "#evals/types.js";
 import type { EvalReporter } from "#evals/runner/reporters/types.js";
 import type { RunEvalsOptions } from "#evals/runner/run-evals.js";
+import { captureConsoleOutput, captureLogRecords } from "#testing/log-records.js";
 
 type Deferred<T> = {
   readonly promise: Promise<T>;
@@ -40,10 +41,8 @@ const TEST_CONFIG: EveEvalConfig = {
   judge: { model: "openai/gpt-5.4-mini" },
 };
 
-/** The shape `executeTask` (mocked here) resolves to. */
 type TaskOutcome = { result: EveEvalTaskResult; assertions: readonly AssertionResult[] };
 
-/** Calls `runEvals` with the required config defaulted unless overridden. */
 function run(options: Omit<RunEvalsOptions, "config"> & { config?: EveEvalConfig }) {
   return runEvals({ config: TEST_CONFIG, ...options });
 }
@@ -60,8 +59,9 @@ function createDeferred<T>(): Deferred<T> {
 function createTaskResult(label: string): TaskOutcome {
   return {
     result: {
-      output: label,
-      finalMessage: label,
+      sessionEnded: false,
+      data: label,
+      reply: label,
       status: "completed",
       events: [],
       derived: createEmptyDerivedFacts(),
@@ -90,10 +90,7 @@ async function flushMicrotasks(): Promise<void> {
   await Promise.resolve();
 }
 
-// `executeTask` is mocked in these tests, so the client never reaches the
-// network. We pass a real `Client` instance to satisfy the type without
-// adding a duplicate interface.
-const unusedClient = new Client({ host: "http://localhost" });
+const unusedClient = new Client({ baseUrl: "http://localhost" });
 
 const localTarget = createEvalTargetHandle({
   capabilities: { devRoutes: true },
@@ -339,6 +336,49 @@ describe("runEvals", () => {
     ]);
   });
 
+  it("streams every captured workflow run id through verbose output", async () => {
+    mockArtifacts();
+    mockedRunnerDependencies.executeTask.mockResolvedValue({
+      ...createTaskResult("done"),
+      result: {
+        ...createTaskResult("done").result,
+        sessions: [
+          {
+            derived: createEmptyDerivedFacts(),
+            events: [],
+            primary: true,
+            sessionId: "wrun_primary",
+            state: undefined,
+            traceContexts: [],
+          },
+          {
+            derived: createEmptyDerivedFacts(),
+            events: [],
+            primary: false,
+            sessionId: "wrun_secondary",
+            state: undefined,
+            traceContexts: [],
+          },
+        ],
+      },
+    });
+    const onEvalLog = vi.fn();
+
+    await run({
+      evaluations: [createEval("delegation")],
+      target: localTarget,
+      client: unusedClient,
+      appRoot: "/tmp/app",
+      reporters: [],
+      onEvalLog,
+    });
+
+    expect(onEvalLog.mock.calls).toEqual([
+      ["delegation", "workflow run id (primary session): wrun_primary"],
+      ["delegation", "workflow run id (secondary session): wrun_secondary"],
+    ]);
+  });
+
   it("scopes eval-defined reporters to the evals referencing them", async () => {
     mockArtifacts();
     mockedRunnerDependencies.executeTask.mockResolvedValue(createTaskResult("done"));
@@ -356,7 +396,6 @@ describe("runEvals", () => {
       },
     };
 
-    // The same reporter instance shared by two evals dedupes into one binding.
     await run({
       evaluations: [
         createEval("one", { reporters: [scopedReporter] }),
@@ -446,6 +485,61 @@ describe("runEvals", () => {
     expect(peak).toBe(2);
   });
 
+  it("repeats every eval, reporting each numbered attempt in discovery order", async () => {
+    mockArtifacts();
+    mockedRunnerDependencies.executeTask.mockResolvedValue(createTaskResult("done"));
+    const config: EveEvalConfig = { ...TEST_CONFIG, repeat: 2 };
+    const started: string[] = [];
+    const reported: string[] = [];
+    const reporter: EvalReporter = {
+      onRunStart: () => {},
+      onEvalStart: (event) => {
+        started.push(`${event.evaluation.id}#${event.attempt}`);
+      },
+      onEvalComplete: (result) => {
+        reported.push(`${result.id}#${result.attempt}`);
+      },
+      onRunComplete: () => {},
+    };
+
+    const fromConfig = await run({
+      evaluations: [createEval("a"), createEval("b")],
+      config,
+      target: localTarget,
+      client: unusedClient,
+      appRoot: "/tmp/app",
+      reporters: [reporter],
+      maxConcurrency: 1,
+    });
+
+    expect(started).toEqual(["a#1", "a#2", "b#1", "b#2"]);
+    expect(reported).toEqual(["a#1", "a#2", "b#1", "b#2"]);
+    expect(fromConfig.passed).toBe(4);
+
+    const fromCli = await run({
+      evaluations: [createEval("a")],
+      config,
+      target: localTarget,
+      client: unusedClient,
+      appRoot: "/tmp/app",
+      reporters: [],
+      repeat: 3,
+    });
+
+    expect(fromCli.results.map((result) => result.attempt)).toEqual([1, 2, 3]);
+
+    await expect(
+      run({
+        evaluations: [createEval("a")],
+        target: localTarget,
+        client: unusedClient,
+        appRoot: "/tmp/app",
+        reporters: [],
+        repeat: 0,
+      }),
+    ).rejects.toThrow(/repeat must be a positive integer/);
+  });
+
   it("applies config timeouts while preserving eval and CLI overrides", async () => {
     mockArtifacts();
     mockedRunnerDependencies.executeTask.mockResolvedValue(createTaskResult("done"));
@@ -513,8 +607,6 @@ describe("runEvals", () => {
       },
     };
 
-    // The config reporter observes every eval; referencing it from an eval too
-    // must not double-fire its callbacks.
     await run({
       evaluations: [createEval("one", { reporters: [configReporter] }), createEval("two")],
       config: {
@@ -546,5 +638,165 @@ describe("runEvals", () => {
 
     expect(mockedRunnerDependencies.resolveArtifactDirectory).toHaveBeenCalledWith("/tmp/app");
     expect(mockedRunnerDependencies.writeArtifacts).toHaveBeenCalledWith("/tmp/eve-evals", summary);
+  });
+
+  it("keeps onRunStart fail-fast before executing evals", async () => {
+    mockArtifacts();
+    mockedRunnerDependencies.executeTask.mockResolvedValue(createTaskResult("done"));
+
+    const failingReporter: EvalReporter = {
+      onRunStart: async () => {
+        throw new Error("missing reporter credentials");
+      },
+      onEvalComplete: () => undefined,
+      onRunComplete: () => undefined,
+    };
+
+    await expect(
+      run({
+        evaluations: [createEval("one")],
+        target: localTarget,
+        client: unusedClient,
+        appRoot: "/tmp/app",
+        reporters: [failingReporter],
+      }),
+    ).rejects.toThrow(/missing reporter credentials/);
+
+    expect(mockedRunnerDependencies.executeTask).not.toHaveBeenCalled();
+    expect(mockedRunnerDependencies.writeArtifacts).not.toHaveBeenCalled();
+  });
+
+  it("writes artifacts before awaiting reporter queue completion", async () => {
+    mockArtifacts();
+    mockedRunnerDependencies.executeTask.mockResolvedValue(createTaskResult("done"));
+
+    const order: string[] = [];
+    const artifactsWritten = createDeferred<void>();
+    const evalCompleteGate = createDeferred<void>();
+    mockedRunnerDependencies.writeArtifacts.mockImplementation(async () => {
+      order.push("writeArtifacts");
+      artifactsWritten.resolve();
+    });
+
+    const slowReporter: EvalReporter = {
+      onRunStart: () => undefined,
+      onEvalComplete: async () => {
+        await evalCompleteGate.promise;
+        order.push("onEvalComplete");
+      },
+      onRunComplete: () => {
+        order.push("onRunComplete");
+      },
+    };
+
+    const runPromise = run({
+      evaluations: [createEval("one")],
+      target: localTarget,
+      client: unusedClient,
+      appRoot: "/tmp/app",
+      reporters: [slowReporter],
+    });
+
+    await artifactsWritten.promise;
+    expect(order).toEqual(["writeArtifacts"]);
+
+    evalCompleteGate.resolve();
+    await runPromise;
+
+    expect(order).toEqual(["writeArtifacts", "onEvalComplete", "onRunComplete"]);
+  });
+
+  it("contains reporter queue and onRunComplete rejections without poisoning later callbacks or losing artifacts", async () => {
+    captureConsoleOutput();
+    const { records } = captureLogRecords();
+    const traceContext = {
+      spanId: "0123456789abcdef",
+      traceFlags: 1,
+      traceId: "0123456789abcdef0123456789abcdef",
+    };
+
+    mockArtifacts();
+    mockedRunnerDependencies.executeTask.mockImplementation(
+      async ({
+        evaluation,
+        onSessionStart,
+      }: {
+        evaluation: EveEval;
+        onSessionStart?: (event: unknown) => void;
+      }) => {
+        onSessionStart?.({
+          primary: true,
+          sessionId: `session-${evaluation.id}`,
+          startedAt: "2026-01-01T00:00:00.100Z",
+          traceContext,
+        });
+        return createTaskResult(evaluation.id);
+      },
+    );
+
+    const healthySeen: string[] = [];
+    const failingReporter: EvalReporter = {
+      onRunStart: () => undefined,
+      onEvalStart: async () => {
+        throw new Error("eval start boom");
+      },
+      onSessionStart: async () => {
+        throw new Error("session start boom");
+      },
+      onEvalComplete: async () => {
+        throw new Error("eval complete boom");
+      },
+      onRunComplete: async () => {
+        throw new Error("run complete boom");
+      },
+    };
+    const healthyReporter: EvalReporter = {
+      onRunStart: () => {
+        healthySeen.push("run:start");
+      },
+      onEvalStart: (event) => {
+        healthySeen.push(`eval:start:${event.evaluation.id}`);
+      },
+      onSessionStart: (event) => {
+        healthySeen.push(`session:start:${event.sessionId}`);
+      },
+      onEvalComplete: (result) => {
+        healthySeen.push(`eval:complete:${result.id}`);
+      },
+      onRunComplete: (summary) => {
+        healthySeen.push(`run:complete:${summary.results.length}`);
+      },
+    };
+
+    const summary = await run({
+      evaluations: [createEval("one"), createEval("two")],
+      target: localTarget,
+      client: unusedClient,
+      appRoot: "/tmp/app",
+      reporters: [failingReporter, healthyReporter],
+      maxConcurrency: 1,
+    });
+
+    expect(summary.passed).toBe(2);
+    expect(mockedRunnerDependencies.writeArtifacts).toHaveBeenCalledWith("/tmp/eve-evals", summary);
+    expect(healthySeen).toEqual([
+      "run:start",
+      "eval:start:one",
+      "session:start:session-one",
+      "eval:complete:one",
+      "eval:start:two",
+      "session:start:session-two",
+      "eval:complete:two",
+      "run:complete:2",
+    ]);
+    expect(records.filter((record) => record.level === "error").map((r) => r.message)).toEqual([
+      "Eval reporter onEvalStart failed",
+      "Eval reporter onSessionStart failed",
+      "Eval reporter onEvalComplete failed",
+      "Eval reporter onEvalStart failed",
+      "Eval reporter onSessionStart failed",
+      "Eval reporter onEvalComplete failed",
+      "Eval reporter onRunComplete failed",
+    ]);
   });
 });

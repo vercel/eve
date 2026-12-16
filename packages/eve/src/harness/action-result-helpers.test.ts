@@ -38,11 +38,12 @@ describe("createRuntimeToolResultFromValue", () => {
       createRuntimeToolResultFromValue({
         callId: "call_failed",
         isError: true,
-        output: new Error("tool failed"),
+        output: Object.assign(new Error("tool failed"), { name: "QuotaError" }),
         toolName: "broken",
       }),
     ).toEqual({
       callId: "call_failed",
+      errorName: "QuotaError",
       isError: true,
       kind: "tool-result",
       output: "tool failed",
@@ -52,21 +53,20 @@ describe("createRuntimeToolResultFromValue", () => {
 });
 
 describe("createRuntimeToolResultFromToolError", () => {
-  it("projects AI SDK tool-error parts as failed action results", () => {
+  it("projects tool errors as failed action results", () => {
     expect(
       createRuntimeToolResultFromToolError({
         error: new Error('No skill named "demo"'),
-        input: { skill: "demo" },
-        toolCallId: "call_load_skill",
-        toolName: "load_skill",
-        type: "tool-error",
+        toolCallId: "call_lookup",
+        toolName: "lookup",
       }),
     ).toEqual({
-      callId: "call_load_skill",
+      callId: "call_lookup",
+      errorName: "Error",
       isError: true,
       kind: "tool-result",
       output: 'No skill named "demo"',
-      toolName: "load_skill",
+      toolName: "lookup",
     });
   });
 });

@@ -3,8 +3,11 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
+import { JsonLd } from "@/components/geistdocs/json-ld";
 import { canonicalAlternates, integrationPath } from "@/lib/geistdocs/canonical";
 import { pageTitleMetadata } from "@/lib/geistdocs/metadata-title";
+import { integrationStructuredData } from "@/lib/geistdocs/structured-data";
+import { getSiteOrigin } from "@/lib/geistdocs/url";
 import { buildConnectionInstall, buildConnectionSetup } from "@/lib/integrations/connection-setup";
 import {
   getIntegration,
@@ -17,12 +20,14 @@ import { translations } from "@/geistdocs";
 import { Markdown } from "../components/markdown";
 import { SetupTabs } from "../components/setup-tabs";
 import { IntegrationDocsLink } from "./integration-docs-link";
+import { RelatedResources } from "./related-resources";
 
 const typeLabel = {
   channel: "Channel",
   connection: "Connection",
   extension: "Extension",
   instrumentation: "Instrumentation",
+  memory: "Memory provider",
 } as const;
 
 const languages = Object.keys(translations);
@@ -42,13 +47,20 @@ export const generateMetadata = async ({
   }
   const title = `${integration.name} Integration`;
   const titleMetadata = pageTitleMetadata(title);
+  const canonicalPath = integrationPath(integration.slug);
   return {
     ...titleMetadata,
     description: integration.tagline,
-    alternates: canonicalAlternates(integrationPath(integration.slug)),
-    openGraph: titleMetadata.openGraph,
+    alternates: canonicalAlternates(canonicalPath),
+    openGraph: {
+      ...titleMetadata.openGraph,
+      description: integration.tagline,
+      type: "website",
+      url: canonicalPath,
+    },
     twitter: {
       ...titleMetadata.twitter,
+      description: integration.tagline,
       card: "summary_large_image",
     },
   };
@@ -86,6 +98,15 @@ const IntegrationDetailPage = async ({ params }: PageProps<"/[lang]/integrations
 
   return (
     <main className="mx-auto w-full max-w-[768px] px-4 pt-16 pb-32 sm:px-6">
+      <JsonLd
+        data={integrationStructuredData({
+          description: integration.tagline,
+          image: new URL(`${integrationPath(integration.slug)}/opengraph-image`, getSiteOrigin())
+            .href,
+          name: integration.name,
+          pathname: integrationPath(integration.slug),
+        })}
+      />
       <Link
         className="inline-flex items-center gap-1.5 text-gray-800 text-sm transition-colors hover:text-gray-1000"
         href="/integrations"
@@ -96,7 +117,7 @@ const IntegrationDetailPage = async ({ params }: PageProps<"/[lang]/integrations
       </Link>
 
       <header className="mt-8 flex flex-col gap-5 border-b pb-10">
-        <span className="flex size-14 items-center justify-center rounded-xl border bg-background text-gray-1000">
+        <span className="flex size-14 items-center justify-center rounded-xl border bg-background">
           <Logo aria-hidden className="size-7" height={28} width={28} />
         </span>
         <div className="flex flex-col gap-2">
@@ -135,7 +156,7 @@ const IntegrationDetailPage = async ({ params }: PageProps<"/[lang]/integrations
           </Markdown>
         </Section>
         <Section title="Quick start">
-          {setup ? (
+          {setup && integration.quickStart === undefined ? (
             <Suspense
               fallback={
                 <Markdown>
@@ -157,7 +178,7 @@ const IntegrationDetailPage = async ({ params }: PageProps<"/[lang]/integrations
           )}
         </Section>
         <Section id="configure" title="Configure">
-          {setup ? (
+          {setup && integration.configure === undefined ? (
             <Suspense
               fallback={
                 <Markdown>
@@ -178,6 +199,14 @@ const IntegrationDetailPage = async ({ params }: PageProps<"/[lang]/integrations
             </Markdown>
           )}
         </Section>
+        {integration.relatedResources?.length ? (
+          <Section id="related-resources" title="Related resources">
+            <RelatedResources
+              integration={integration.slug}
+              resources={integration.relatedResources}
+            />
+          </Section>
+        ) : null}
       </div>
     </main>
   );

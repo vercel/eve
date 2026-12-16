@@ -61,6 +61,41 @@ describe("eval artifacts", () => {
     });
   });
 
+  it("writes each repeated attempt to its own detail and event files", async () => {
+    const base = skippedSummary();
+    const [result] = base.results;
+    if (result === undefined) throw new Error("expected a result");
+    await writeArtifacts("/tmp/eve-evals", {
+      ...base,
+      results: [1, 2].map((attempt) => ({ ...result, attempt })),
+    });
+
+    expect(writtenJson("/tmp/eve-evals/summary.json")).toMatchObject({
+      evals: [{ attempt: 1 }, { attempt: 2 }],
+    });
+    for (const attempt of [1, 2]) {
+      expect(
+        writtenJson(`/tmp/eve-evals/evals/runtime/skipped.attempt-${attempt}.json`),
+      ).toMatchObject({ id: "runtime/skipped", attempt });
+      expect(fsMocks.writeFile).toHaveBeenCalledWith(
+        `/tmp/eve-evals/evals/runtime/skipped.attempt-${attempt}.events.ndjson`,
+        "\n",
+      );
+    }
+  });
+
+  it("records each eval's start and completion time in every JSON artifact", async () => {
+    await writeArtifacts("/tmp/eve-evals", skippedSummary());
+
+    const timing = {
+      startedAt: "2026-01-01T00:00:00.000Z",
+      completedAt: "2026-01-01T00:00:01.000Z",
+    };
+    expect(writtenJson("/tmp/eve-evals/summary.json")).toMatchObject({ evals: [timing] });
+    expect(writtenJson("/tmp/eve-evals/results.jsonl")).toMatchObject(timing);
+    expect(writtenJson("/tmp/eve-evals/evals/runtime/skipped.json")).toMatchObject(timing);
+  });
+
   it("keeps assertion diagnostics in the run summary", async () => {
     await writeArtifacts("/tmp/eve-evals", judgedSummary());
 
@@ -70,14 +105,16 @@ describe("eval artifacts", () => {
         {
           assertions: [
             {
-              message: 'prompt: "Name the source."',
+              message: 'state: {"input":"Name the source.","output":"No source."}',
               metadata: {
-                criteria: "cites a source",
-                input: "Name the source.",
-                rationale: "No source was cited.",
+                question: { type: "boolean", instructions: "cites a source" },
+                state: { input: "Name the source.", output: "No source." },
+                answer: { type: "boolean", probability: 0 },
+                usageScope: "assertion",
               },
-              name: "judge.autoevals.closedQA",
+              name: "judge.boolean",
               passed: false,
+              errored: false,
               score: 0,
               severity: "soft",
               threshold: 0.8,
@@ -102,10 +139,11 @@ function skippedSummary(): EveEvalRunSummary {
     id: "runtime/skipped",
     assertions: [],
     result: {
+      sessionEnded: false,
       derived: createEmptyDerivedFacts(),
       events: [],
-      finalMessage: null,
-      output: null,
+      reply: undefined,
+      data: null,
       status: "completed",
       traceContexts: [],
     },
@@ -132,24 +170,27 @@ function judgedSummary(): EveEvalRunSummary {
     id: "quality/source",
     assertions: [
       {
-        name: "judge.autoevals.closedQA",
+        name: "judge.boolean",
         score: 0,
         severity: "soft",
         threshold: 0.8,
         passed: false,
-        message: 'prompt: "Name the source."',
+        errored: false,
+        message: 'state: {"input":"Name the source.","output":"No source."}',
         metadata: {
-          criteria: "cites a source",
-          input: "Name the source.",
-          rationale: "No source was cited.",
+          question: { type: "boolean", instructions: "cites a source" },
+          state: { input: "Name the source.", output: "No source." },
+          answer: { type: "boolean", probability: 0 },
+          usageScope: "assertion",
         },
       },
     ],
     result: {
+      sessionEnded: false,
       derived: createEmptyDerivedFacts(),
       events: [],
-      finalMessage: "No source.",
-      output: "No source.",
+      reply: "No source.",
+      data: "No source.",
       status: "completed",
       traceContexts: [
         {

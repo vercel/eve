@@ -1,27 +1,29 @@
-import type { MessageStreamEvent } from "eve/client";
+import { emptySessionView, foldEvents, calls } from "eve/events";
+import type { SessionStreamEvent } from "eve/client";
 import { defineEval } from "eve/evals";
 
 const TOOL_NAME = "web_search";
 const MIN_COMPLETED_SEARCHES = 8;
 
-const EXPECTED_WINNERS =
-  "2026 New York Knicks; 2025 Oklahoma City Thunder; 2024 Boston Celtics; " +
-  "2023 Denver Nuggets; 2022 Golden State Warriors; 2021 Milwaukee Bucks; " +
-  "2020 Los Angeles Lakers; 2019 Toronto Raptors.";
+const EXPECTED_WINNERS = [
+  /Knicks/iu,
+  /Thunder/iu,
+  /Celtics/iu,
+  /Nuggets/iu,
+  /Warriors/iu,
+  /Bucks/iu,
+  /Lakers/iu,
+  /Raptors/iu,
+];
 
-function completedToolResultCount(events: readonly MessageStreamEvent[], toolName: string) {
-  const callIds = new Set<string>();
-  for (const event of events) {
-    if (
-      event.type === "action.result" &&
-      event.data.status === "completed" &&
-      event.data.result.kind === "tool-result" &&
-      event.data.result.toolName === toolName
-    ) {
-      callIds.add(event.data.result.callId);
-    }
-  }
-  return callIds.size;
+function completedToolResultCount(events: readonly SessionStreamEvent[], toolName: string) {
+  const view = foldEvents(emptySessionView(), events);
+
+  return new Set(
+    calls(view)
+      .filter((call) => call.name === toolName && call.outcome === "completed")
+      .map((call) => call.callId),
+  ).size;
 }
 
 export default defineEval({
@@ -41,7 +43,9 @@ export default defineEval({
       "at least eight completed web_search calls",
       (events) => completedToolResultCount(events, TOOL_NAME) >= MIN_COMPLETED_SEARCHES,
     );
-    t.noFailedActions();
-    t.judge.autoevals.factuality(EXPECTED_WINNERS, { on: turn.message }).atLeast(0.5);
+    t.noFailedCalls();
+    for (const winner of EXPECTED_WINNERS) {
+      turn.messageIncludes(winner);
+    }
   },
 });

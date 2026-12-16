@@ -4,37 +4,30 @@ import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
-import { prewarmBuiltAppSandboxes } from "#execution/sandbox/prewarm.js";
-import { EVE_HEALTH_ROUTE_PATH } from "#protocol/routes.js";
+import { loadDevelopmentEnvironmentFiles } from "#internal/development-environment.js";
 import type { ProductionServerHandle } from "#internal/nitro/host/types.js";
+import { EVE_SCHEDULES_DISABLED_ENV } from "#schedules/internal/disabled.js";
+import {
+  BuiltServerPortInUseError,
+  readBuiltServerStartFailure,
+} from "#shared/built-server-start-failure.js";
 
 const DEFAULT_PRODUCTION_SERVER_HOST = "0.0.0.0";
 const DEFAULT_PRODUCTION_SERVER_PORT = 3000;
 const HEALTH_POLL_INTERVAL_MS = 250;
 const HEALTH_TIMEOUT_MS = 60_000;
-const LOCAL_SERVER_URL_PATTERN = /https?:\/\/(?:\[[^\]\s]+\]|[^\s/:[\]]+)(?::\d+)?/;
-// Must exceed the server's bounded sandbox shutdown (15s in
-// sandbox-shutdown-plugin.ts) so stopping sandboxes on SIGTERM is not
-// cut short by SIGKILL.
-const TERMINATE_GRACE_MS = 20_000;
+const EPHEMERAL_PORT_ATTEMPTS = 3;
+const LISTENING_URL_PATTERN = /Listening on:?\s+(https?:\/\/\S+)/;
+const TERMINATE_GRACE_MS = 25_000;
 const WILDCARD_LISTEN_HOSTNAMES: ReadonlySet<string> = new Set(["[::]", "::", "0.0.0.0"]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function isAddressInUseError(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "EADDRINUSE";
-}
 
 function resolveOutputServerEntry(appRoot: string): string {
   return join(resolve(appRoot), ".output", "server", "index.mjs");
 }
 
-function readEnvironmentPort(): number | undefined {
-  const raw = process.env.PORT;
-
+export function readEnvironmentPort(
+  raw: string | undefined = process.env.PORT,
+): number | undefined {
   if (raw === undefined || raw.trim() === "") {
     return undefined;
   }
@@ -58,22 +51,6 @@ function normalizeServerClientUrl(serverUrl: string): string {
   }
 
   return url.toString();
-}
-
-function formatClientHost(host: string): string {
-  if (WILDCARD_LISTEN_HOSTNAMES.has(host)) {
-    return "127.0.0.1";
-  }
-
-  if (host.includes(":") && !host.startsWith("[")) {
-    return `[${host}]`;
-  }
-
-  return host;
-}
-
-function createKnownPortUrl(input: { host: string; port: number }): string | undefined {
-  return `http://${formatClientHost(input.host)}:${String(input.port)}/`;
 }
 
 async function resolveListenPort(input: { host: string; port: number }): Promise<number> {
@@ -106,58 +83,21 @@ async function resolveListenPort(input: { host: string; port: number }): Promise
 }
 
 function parseServerUrlFromOutput(output: string): string | undefined {
-  const match = LOCAL_SERVER_URL_PATTERN.exec(output);
+  const match = LISTENING_URL_PATTERN.exec(output);
 
-  if (match === null) {
+  if (match?.[1] === undefined) {
     return undefined;
   }
 
-  return normalizeServerClientUrl(match[0]);
-}
-
-async function waitForHealth(input: {
-  child: ChildProcess;
-  getStartError(): unknown;
-  url: string;
-}): Promise<string> {
-  const { child, url } = input;
-  const healthUrl = new URL(EVE_HEALTH_ROUTE_PATH, url).toString();
-  const deadline = Date.now() + HEALTH_TIMEOUT_MS;
-
-  while (Date.now() < deadline) {
-    const startError = input.getStartError();
-    if (startError !== undefined) {
-      throw startError;
-    }
-
-    if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(
-        `Built server process exited (code=${String(child.exitCode)}, signal=${String(child.signalCode)}) before becoming healthy.`,
-      );
-    }
-
-    try {
-      const response = await fetch(healthUrl, { signal: AbortSignal.timeout(2_000) });
-      if (response.ok) return new URL(url).toString();
-    } catch (error) {
-      if (isAddressInUseError(error)) {
-        throw error;
-      }
-    }
-
-    await sleep(HEALTH_POLL_INTERVAL_MS);
-  }
-
-  throw new Error(
-    `Built server did not become healthy within ${HEALTH_TIMEOUT_MS / 1000}s at ${healthUrl}.`,
-  );
+  return normalizeServerClientUrl(match[1]);
 }
 
 async function waitForReady(input: {
   child: ChildProcess;
   getStartError(): unknown;
   getOutput(): string;
-  knownUrl?: string;
+  host: string;
+  port: number;
 }): Promise<string> {
   const deadline = Date.now() + HEALTH_TIMEOUT_MS;
 
@@ -167,15 +107,19 @@ async function waitForReady(input: {
       throw startError;
     }
 
-    const parsedUrl = parseServerUrlFromOutput(input.getOutput());
-    const url = parsedUrl ?? input.knownUrl;
+    const output = input.getOutput();
+    const startFailure = readBuiltServerStartFailure(output, {
+      host: input.host,
+      port: input.port,
+      retryHint: "choose another port with --port or the PORT environment variable",
+    });
+    if (startFailure !== undefined) {
+      throw startFailure;
+    }
 
+    const url = parseServerUrlFromOutput(output);
     if (url !== undefined) {
-      return await waitForHealth({
-        child: input.child,
-        getStartError: input.getStartError,
-        url,
-      });
+      return url;
     }
 
     if (input.child.exitCode !== null || input.child.signalCode !== null) {
@@ -221,14 +165,12 @@ function once(child: ChildProcess, event: "exit"): Promise<void> {
   });
 }
 
-/**
- * Starts a built Nitro server for an eve application.
- */
 export async function startProductionServer(
   rootDir: string,
   options: {
     host?: string;
     port?: number;
+    schedules?: boolean;
   } = {},
 ): Promise<ProductionServerHandle> {
   const appRoot = resolve(rootDir);
@@ -240,44 +182,76 @@ export async function startProductionServer(
     );
   }
 
-  loadDevelopmentEnvironmentFiles(appRoot);
-  await prewarmBuiltAppSandboxes({
-    appRoot,
-    log: (message) => console.log(message),
-  });
+  await loadDevelopmentEnvironmentFiles(appRoot);
 
   const host = options.host ?? DEFAULT_PRODUCTION_SERVER_HOST;
-  const port = await resolveListenPort({
-    host,
-    port: options.port ?? readEnvironmentPort() ?? DEFAULT_PRODUCTION_SERVER_PORT,
-  });
-  const knownUrl = createKnownPortUrl({
-    host,
-    port,
-  });
+  const requestedPort = options.port ?? readEnvironmentPort() ?? DEFAULT_PRODUCTION_SERVER_PORT;
+  for (let attempt = 1; ; attempt += 1) {
+    const port = await resolveListenPort({ host, port: requestedPort });
+    const retryable = requestedPort === 0 && attempt < EPHEMERAL_PORT_ATTEMPTS;
+    try {
+      return await spawnBuiltServer({
+        appRoot,
+        host,
+        port,
+        retryable,
+        schedules: options.schedules,
+        serverEntry,
+      });
+    } catch (error) {
+      if (!retryable || !(error instanceof BuiltServerPortInUseError)) throw error;
+    }
+  }
+}
+
+async function spawnBuiltServer(input: {
+  readonly appRoot: string;
+  readonly host: string;
+  readonly port: number;
+  readonly retryable: boolean;
+  readonly schedules: boolean | undefined;
+  readonly serverEntry: string;
+}): Promise<ProductionServerHandle> {
+  const { appRoot, host, port, serverEntry } = input;
   let output = "";
+  let heldStderr: Buffer[] | undefined = input.retryable ? [] : undefined;
+  const releaseStderr = (write: boolean) => {
+    if (write) for (const chunk of heldStderr ?? []) process.stderr.write(chunk);
+    heldStderr = undefined;
+  };
+  let ready = false;
   let closing = false;
   let startError: unknown;
 
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOST: host,
+    NITRO_HOST: host,
+    NITRO_PORT: String(port),
+    PORT: String(port),
+  };
+  delete env.TEST;
+  delete env.CI;
+  delete env.SERVER_SHUTDOWN_TIMEOUT;
+  delete env.NITRO_UNIX_SOCKET;
+  if (input.schedules === false) {
+    env[EVE_SCHEDULES_DISABLED_ENV] = "1";
+  }
+
   const child = spawn(process.execPath, [serverEntry], {
     cwd: appRoot,
-    env: {
-      ...process.env,
-      HOST: host,
-      NITRO_HOST: host,
-      NITRO_PORT: String(port),
-      PORT: String(port),
-    },
+    env,
     stdio: ["ignore", "pipe", "pipe"],
   });
 
   child.stdout?.on("data", (chunk: Buffer) => {
-    output += chunk.toString("utf8");
+    if (!ready) output += chunk.toString("utf8");
     process.stdout.write(chunk);
   });
   child.stderr?.on("data", (chunk: Buffer) => {
-    output += chunk.toString("utf8");
-    process.stderr.write(chunk);
+    if (!ready) output += chunk.toString("utf8");
+    if (heldStderr === undefined) process.stderr.write(chunk);
+    else heldStderr.push(chunk);
   });
 
   const wait = new Promise<void>((resolveWait, rejectWait) => {
@@ -308,8 +282,12 @@ export async function startProductionServer(
       child,
       getStartError: () => startError,
       getOutput: () => output,
-      knownUrl,
+      host,
+      port,
     });
+    ready = true;
+    output = "";
+    releaseStderr(true);
 
     return {
       async close() {
@@ -324,8 +302,9 @@ export async function startProductionServer(
   } catch (error) {
     closing = true;
     await terminate(child);
+    releaseStderr(!(input.retryable && error instanceof BuiltServerPortInUseError));
 
-    if (isRecord(error) && error.name === "AbortError") {
+    if (error instanceof Error && error.name === "AbortError") {
       throw new Error("Timed out waiting for built eve server to respond.", { cause: error });
     }
 

@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { LocalTrace, LocalTraceSpan } from "#tracing/local-trace-reader.js";
+import type { LocalTrace, LocalTraceSpan } from "#instrumentation/tracing/local/trace-reader.js";
 
-import { createTheme } from "../theme.js";
+import { createTheme } from "../terminal/theme.js";
 import type { TraceStore } from "./trace-store.js";
 import { TraceViewerSession } from "./trace-viewer-session.js";
 
@@ -12,7 +12,7 @@ function span(spanId: string, sessionId: string): LocalTraceSpan {
   return {
     attributes: {
       "agent.name": "tester",
-      "agent.session.id": sessionId,
+      "gen_ai.conversation.id": sessionId,
       "agent.turn.id": "turn_0",
     },
     endTimeNs: 1_000_000n,
@@ -25,14 +25,14 @@ function span(spanId: string, sessionId: string): LocalTraceSpan {
   };
 }
 
-function trace(traceId: string, sessionIds: readonly string[]): LocalTrace {
-  const spans = sessionIds.map((sessionId, index) =>
-    span(String(index).padStart(16, "0"), sessionId),
+function trace(traceId: string, conversationIds: readonly string[]): LocalTrace {
+  const spans = conversationIds.map((conversationId, index) =>
+    span(String(index).padStart(16, "0"), conversationId),
   );
   return {
     endTimeNs: 1_000_000n,
-    sessionId: sessionIds[0],
-    sessionIds,
+    conversationId: conversationIds[0],
+    conversationIds,
     spans,
     startTimeNs: 1_000_000n,
     traceId,
@@ -44,7 +44,6 @@ function stubStore(traces: readonly LocalTrace[]): TraceStore & { reads: string[
   return {
     reads,
     async list() {
-      // Newest activity first, mirroring the real store's ordering.
       return traces.map((entry, index) => ({
         traceId: entry.traceId,
         lastActivityMs: traces.length - index,
@@ -84,7 +83,9 @@ describe("TraceViewerSession drag copy", () => {
       name: "ai.streamText.doStream",
       parentSpanId: turn.spanId,
       attributes: {
-        "ai.prompt.messages": JSON.stringify([{ role: "user", content: "copy me please" }]),
+        "gen_ai.input.messages": JSON.stringify([
+          { parts: [{ content: "copy me please", type: "text" }], role: "user" },
+        ]),
         "ai.response.text": "reply",
       },
     };
@@ -99,8 +100,8 @@ describe("TraceViewerSession drag copy", () => {
     const store = stubStore([
       {
         endTimeNs: 1_000_000n,
-        sessionId: "session-mine",
-        sessionIds: ["session-mine"],
+        conversationId: "session-mine",
+        conversationIds: ["session-mine"],
         spans: [turn, delivery, model],
         startTimeNs: 1_000_000n,
         traceId: "c".repeat(32),
@@ -121,8 +122,6 @@ describe("TraceViewerSession drag copy", () => {
       const last = frames[frames.length - 1]?.join("\n") ?? "";
       if (!last.includes("copy me please")) throw new Error("no conversation frame yet");
     });
-    // Drag across the user card's text row (three header rows, then the
-    // card's band, title, band, and padding rows): press, motion, release.
     session.handleKey({ type: "mouse", action: "press", button: 0, x: 1, y: 8 });
     session.handleKey({ type: "mouse", action: "press", button: 32, x: 40, y: 8 });
     session.handleKey({ type: "mouse", action: "release", button: 0, x: 40, y: 8 });
@@ -130,9 +129,6 @@ describe("TraceViewerSession drag copy", () => {
     expect(copied[0]).toContain("copy me please");
     expect(frames[frames.length - 1]!.join("\n")).toContain("Copied to clipboard");
 
-    // A drag over the open drawer copies drawer text: at width 80 the
-    // drawer starts right of the conversation's 46 columns, and detail
-    // line 1 carries the selected span's name.
     session.handleKey({ type: "enter" });
     session.handleKey({ type: "mouse", action: "press", button: 0, x: 49, y: 5 });
     session.handleKey({ type: "mouse", action: "press", button: 32, x: 75, y: 5 });
@@ -151,15 +147,17 @@ describe("TraceViewerSession background surfaces", () => {
       name: "ai.streamText.doStream",
       parentSpanId: turn.spanId,
       attributes: {
-        "ai.prompt.messages": JSON.stringify([{ role: "user", content: "hi" }]),
+        "gen_ai.input.messages": JSON.stringify([
+          { parts: [{ content: "hi", type: "text" }], role: "user" },
+        ]),
         "ai.response.text": "reply",
       },
     };
     const store = stubStore([
       {
         endTimeNs: 1_000_000n,
-        sessionId: "session-mine",
-        sessionIds: ["session-mine"],
+        conversationId: "session-mine",
+        conversationIds: ["session-mine"],
         spans: [turn, model],
         startTimeNs: 1_000_000n,
         traceId: "c".repeat(32),
@@ -178,7 +176,6 @@ describe("TraceViewerSession background surfaces", () => {
       const last = frames[frames.length - 1]?.join("\n") ?? "";
       if (!last.includes("reply")) throw new Error("no conversation frame yet");
     });
-    // Before the terminal answers the probe: rail rendering, no truecolor.
     expect(frames[frames.length - 1]!.join("\n")).not.toContain("\x1b[48;2;");
     session.setTerminalBackground({ r: 0, g: 0, b: 0 });
     const surfaced = frames[frames.length - 1]!.join("\n");
@@ -194,15 +191,17 @@ describe("TraceViewerSession background surfaces", () => {
       name: "ai.streamText.doStream",
       parentSpanId: turn.spanId,
       attributes: {
-        "ai.prompt.messages": JSON.stringify([{ role: "user", content: "hi" }]),
+        "gen_ai.input.messages": JSON.stringify([
+          { parts: [{ content: "hi", type: "text" }], role: "user" },
+        ]),
         "ai.response.text": "reply",
       },
     };
     const store = stubStore([
       {
         endTimeNs: 1_000_000n,
-        sessionId: "session-mine",
-        sessionIds: ["session-mine"],
+        conversationId: "session-mine",
+        conversationIds: ["session-mine"],
         spans: [turn, model],
         startTimeNs: 1_000_000n,
         traceId: "c".repeat(32),
@@ -229,14 +228,12 @@ describe("TraceViewerSession background surfaces", () => {
 
 describe("TraceViewerSession session preference", () => {
   it("opens on the trace containing the current session, not the newest", async () => {
-    // Trace ids are provider-generated, so the session's trace is found by
-    // matching sessionIds — here the session lives in the older trace.
     const store = stubStore([
       trace("a".repeat(32), ["session-other"]),
       trace("b".repeat(32), ["session-mine"]),
     ]);
     const frame = await openViewer(store, "session-mine");
-    expect(frame).toContain("session session-mine");
+    expect(frame).toContain("conversation session-mine");
     expect(frame).toContain("[2/2]");
   });
 
@@ -246,7 +243,7 @@ describe("TraceViewerSession session preference", () => {
       trace("b".repeat(32), ["session-other"]),
     ]);
     const frame = await openViewer(store, "session-child");
-    expect(frame).toContain("session session-root");
+    expect(frame).toContain("conversation session-root");
     expect(frame).toContain("[1/2]");
   });
 
@@ -256,7 +253,7 @@ describe("TraceViewerSession session preference", () => {
       trace("b".repeat(32), ["session-older"]),
     ]);
     const frame = await openViewer(store, "session-unseen");
-    expect(frame).toContain("session session-other");
+    expect(frame).toContain("conversation session-other");
     expect(frame).toContain("[1/2]");
   });
 });

@@ -1,54 +1,46 @@
-import { Command, CommanderError, InvalidArgumentError } from "#compiled/commander/index.js";
+import { type Command, Option } from "#compiled/commander/index.js";
 import { registerBuildCommand, type BuildHost } from "#cli/commands/build.js";
-import { devBootPhase, type DevBootProgressReporter } from "#internal/dev-boot-progress.js";
-import { resolveApplicationRoot } from "#internal/application/paths.js";
-import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import { areSchedulesDisabled } from "#schedules/internal/disabled.js";
 import { isCodingAgentLaunch } from "#cli/agent-detection.js";
-import { applicationCommand, type CliApplicationContext } from "#cli/application-command.js";
+import type { CliApplicationContext } from "#cli/application-command.js";
+import { agentCommand } from "#cli/agent-command.js";
 import { findCliApplicationRoot, resolveCliApplicationProject } from "#cli/application-root.js";
 import { eveCliBanner } from "#cli/banner.js";
+import {
+  createBaseCliProgram,
+  createCliApplicationContext,
+  resolveCliPackageVersion,
+  runParsedCliCommand,
+} from "#cli/bootstrap.js";
 import { registerIntegrationCommands } from "#cli/commands/register-integration-commands.js";
 import { registerProjectCommands } from "#cli/commands/register-project-commands.js";
 import { registerRegistryCommands } from "#cli/commands/register-registry-commands.js";
+import { registerDevelopmentCommand, registerRemoteCommands } from "#cli/dev/command.js";
 import { resolveDevUiMode, resolveTuiDisplayOptions } from "#cli/dev/ui-options.js";
 import {
   registerAcpCommand,
   type ResolveVerifiedRemoteDevelopmentClient,
   type RunAcpServer,
 } from "#cli/acp/command.js";
-import {
-  FORCED_EXIT_BACKSTOP_MS,
-  installShutdownSignal,
-  type CommandLifecycle,
-  waitForShutdownSignal,
-} from "#cli/shutdown.js";
-import { waitForServerOrStop, waitForUiOrServer } from "#cli/dev/wait-for-ui.js";
-import { parseDevelopmentHeaderOption, resolveDevelopmentUrlTarget } from "#cli/dev/url-target.js";
-import type { DevelopmentCliOptions, ProductionCliOptions } from "#cli/dev/command-options.js";
+import { waitForShutdownSignal } from "#cli/shutdown.js";
+import type { ProductionCliOptions } from "#cli/dev/command-options.js";
 import type { RunDevelopmentTuiInput } from "#cli/dev/tui/tui.js";
-import type { EvalCliOptions } from "#evals/cli/eval.js";
+import type { EvalCliOptions } from "#cli/commands/eval.js";
 import {
-  registerRuntimeInvokeCommand,
-  type InvokeCliRuntimeDependencies,
-} from "#cli/invoke/command.js";
-import {
-  parseContextSizeOption,
-  parseDisplayMode,
-  parseLogsMode,
+  parseAgentNamesOption,
   parsePortOption,
   parseReasoningOption,
-  parseStatsMode,
 } from "#cli/option-parsers.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
-import { resolveTuiTitle, type DevelopmentTuiTarget } from "#cli/dev/tui/target.js";
-import {
-  resumeDevelopmentRuntimeArtifacts,
-  suspendDevelopmentRuntimeArtifacts,
-} from "#services/dev-client/runtime-artifacts.js";
+import { findEveProjectContext } from "#internal/project-context.js";
 import { parseDevelopmentServerUrl } from "#cli/dev/url.js";
-import { startCliLiveRow } from "#cli/ui/live-row.js";
 import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
-import { createLogger } from "#internal/logging.js";
+import { registerEveTelemetryCommands } from "#cli/telemetry/command.js";
+import {
+  canonicalCommand,
+  createEveCliTelemetry,
+  type EveCliTelemetry,
+} from "#cli/telemetry/index.js";
 import type {
   DevelopmentServer,
   DevelopmentServerOptions,
@@ -65,10 +57,6 @@ interface CliLogger {
 interface CliRuntimeDependencies {
   isCodingAgentLaunch(): Promise<boolean>;
   findApplicationRoot(cwd: string): Promise<string | undefined>;
-  isActiveDevelopmentServerForApp(input: {
-    readonly appRoot: string;
-    readonly serverUrl: string;
-  }): Promise<boolean>;
   buildHost: BuildHost;
   resolveVerifiedRemoteDevelopmentClient: ResolveVerifiedRemoteDevelopmentClient;
   runAcpServer: RunAcpServer;
@@ -78,13 +66,12 @@ interface CliRuntimeDependencies {
     options?: { json?: boolean },
   ): Promise<void>;
   runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<void>;
-  runInvoke: InvokeCliRuntimeDependencies["runInvoke"];
   runEvalCommand(
     evalIds: readonly string[],
     options: EvalCliOptions,
     logger: CliLogger,
     appRoot: string,
-  ): Promise<void>;
+  ): Promise<number | void>;
   startHost(appRoot: string, options?: DevelopmentServerOptions): DevelopmentServer;
   resolveApplicationProject: typeof resolveCliApplicationProject;
   startProductionHost(
@@ -92,149 +79,61 @@ interface CliRuntimeDependencies {
     options?: {
       host?: string;
       port?: number;
+      schedules?: boolean;
     },
   ): Promise<ProductionServerHandle>;
 }
 
 type CliRuntimeOverrides = Partial<CliRuntimeDependencies>;
 
-const devBootLog = createLogger("dev.boot");
-
-function createDevBootProgressReporter(
-  row: ReturnType<typeof startCliLiveRow> | undefined,
-): DevBootProgressReporter {
-  return (event) => {
-    switch (event.type) {
-      case "phase-started":
-        row?.update("Building your agent", event.phase);
-        devBootLog.debug(event.phase);
-        return;
-      case "phase-finished":
-        devBootLog.debug(`${event.phase} finished`, { ms: event.elapsedMs });
-        return;
-      case "before-first-paint":
-        row?.stop();
-        return;
-      default: {
-        const exhaustive: never = event;
-        return exhaustive;
-      }
-    }
-  };
-}
-
 async function loadPrintApplicationInfo(): Promise<CliRuntimeDependencies["printApplicationInfo"]> {
   return (await import("#cli/commands/info.js")).printApplicationInfo;
 }
 
-async function loadRunDevelopmentTui(): Promise<CliRuntimeDependencies["runDevelopmentTui"]> {
-  return (await import("#cli/dev/tui/tui.js")).runDevelopmentTui;
-}
-
 async function loadRunEvalCommand(): Promise<CliRuntimeDependencies["runEvalCommand"]> {
-  return (await import("#evals/cli/eval.js")).runEvalCommand;
+  return (await import("#cli/commands/eval.js")).runEvalCommand;
 }
-
-async function loadStartHost(): Promise<CliRuntimeDependencies["startHost"]> {
-  return (await import("#cli/dev/local-server-process.js")).createDevelopmentServer;
-}
-
-const loadIsActiveDevelopmentServerForApp = async () =>
-  (await import("#internal/nitro/host.js")).isActiveDevelopmentServerForApp;
 
 async function loadStartProductionHost(): Promise<CliRuntimeDependencies["startProductionHost"]> {
   return (await import("#internal/nitro/host.js")).startProductionServer;
 }
 
-function hasInteractiveTerminal(): boolean {
-  return Boolean(process.stdin.isTTY && process.stdout.isTTY);
-}
-
-function createCliProgram(
+export function createCliProgram(
   logger: CliLogger,
   runtime: CliRuntimeOverrides,
   applicationContext: CliApplicationContext,
+  telemetry: Pick<EveCliTelemetry, "trackDevContext" | "trackSetupStep" | "trackSetupTerminal">,
 ): Command {
-  const packageVersion = resolveInstalledPackageInfo().version;
-  const program = new Command();
+  const packageVersion = resolveCliPackageVersion();
+  const program = createBaseCliProgram(logger, packageVersion);
   const theme = createCliTheme();
 
   program
-    .name("eve")
-    .description("Build and run an eve application.")
-    .version(packageVersion)
-    .showHelpAfterError()
-    .exitOverride()
+    .description("Build and run an eve application. Start a new project with `eve init <name>`.")
     .hook("preAction", (_program, actionCommand) => {
       const { json } = actionCommand.opts<{ json?: boolean }>();
-      if (["info", "dev", "init"].includes(actionCommand.name()) && !json) {
+      if (
+        !json &&
+        (actionCommand.name() === "info" ||
+          (actionCommand.name() === "init" && actionCommand.parent !== program))
+      ) {
         logger.log(eveCliBanner());
       }
-    })
-    .configureOutput({
-      writeErr: (message) => {
-        logger.error(message.trimEnd());
-      },
-      writeOut: (message) => {
-        logger.log(message.trimEnd());
-      },
     });
-
-  applicationCommand(
-    program
-      .command("channels")
-      .description("Manage user-authored channels in the current project.")
-      .command("list"),
-    applicationContext,
-  )
-    .description("List user-authored channels in the current project.")
-    .option("--json", "Output as JSON")
-    .action(async (options: { json?: boolean }) => {
-      const { runChannelsListCommand } = await import("#cli/commands/channels.js");
-      await runChannelsListCommand(logger, applicationContext.project!, options);
-    });
-
-  registerIntegrationCommands({ program, logger, applicationContext });
-
-  const extension = program
-    .command("extension")
-    .description("Create and build reusable eve extension packages.");
-
-  extension
-    // Optional: a missing target scaffolds the current directory, matching
-    // `eve extension init .`.
-    .command("init [target]")
-    .description("Create a new eve extension package.")
-    .option("-y, --yes", "Accepted for compatibility; has no effect")
-    .action(async (target: string | undefined, options: { yes?: boolean }) => {
-      if (options.yes) {
-        logger.error("warning: --yes has no effect for eve extension init.");
-      }
-
-      const { runExtensionInitCommand } = await import("#cli/commands/extension-init.js");
-      await runExtensionInitCommand(logger, applicationContext.root, target);
-    });
-
-  extension
-    .command("build")
-    .description("Build the current package as an eve extension.")
-    .action(async () => {
-      const { loadDevelopmentEnvironmentFiles } = await import("#cli/dev/environment.js");
-      loadDevelopmentEnvironmentFiles(applicationContext.root);
-
-      const { runExtensionBuildCommand } = await import("#cli/commands/extension-build.js");
-      await runExtensionBuildCommand(logger, applicationContext.root);
-    });
-
-  registerRegistryCommands({ program, logger, applicationContext });
 
   program
-    // Optional: a missing target scaffolds or updates the current directory,
-    // matching `eve init .`.
     .command("init [target]")
     .description("Create a new eve agent, or add one to an existing project directory.")
-    .option("--channel-web-nextjs", "Add the Web Chat application (Next.js)")
+    .addOption(
+      new Option("--channel-web-nextjs", "Add the Web Chat application (Next.js)").hideHelp(),
+    )
+    .option(
+      "--agents <names>",
+      "Create an agents/ workspace with comma-separated agent names",
+      parseAgentNamesOption,
+    )
     .option("--model <model>", "Set the agent model (provider/model-id)")
+    .option("-n, --non-interactive", "Scaffold the agent without starting development")
     .option(
       "--reasoning <effort>",
       "Set reasoning (provider-default|none|minimal|low|medium|high|xhigh)",
@@ -245,9 +144,11 @@ function createCliProgram(
       async (
         target: string | undefined,
         options: {
+          agents?: string[];
           channelWebNextjs?: boolean;
           model?: string;
           reasoning?: AgentReasoningDefinition;
+          nonInteractive?: boolean;
           yes?: boolean;
         },
       ) => {
@@ -256,26 +157,82 @@ function createCliProgram(
         }
 
         const { runInitCommand } = await import("#cli/commands/init.js");
-        await runInitCommand(logger, applicationContext.root, target, {
-          channelWebNextjs: options.channelWebNextjs,
-          model: options.model,
-          reasoning: options.reasoning,
-        });
+        await runInitCommand(
+          logger,
+          applicationContext.root,
+          target,
+          {
+            agents: options.agents,
+            channelWebNextjs: options.channelWebNextjs,
+            model: options.model,
+            reasoning: options.reasoning,
+            nonInteractive: options.nonInteractive,
+          },
+          undefined,
+          (step) => {
+            telemetry.trackSetupStep({ flow: "init", step });
+          },
+          (step, result, failureCode) => {
+            telemetry.trackSetupTerminal({ flow: "init", step, result, failureCode });
+          },
+          telemetry,
+        );
       },
     );
 
-  applicationCommand(program.command("set"), applicationContext)
-    .description("Change root agent model settings.")
-    .option("--model <model>", "Set the agent model (provider/model-id)")
+  registerEveTelemetryCommands(program, logger);
+
+  registerIntegrationCommands({ program, logger, applicationContext });
+
+  const extension = program
+    .command("extension")
+    .description("Create and build reusable eve extension packages.");
+
+  extension
+    .command("init [target]")
+    .description("Create a new eve extension package.")
+    .option("-y, --yes", "Accepted for compatibility; has no effect")
+    .action(async (target: string | undefined, options: { yes?: boolean }) => {
+      if (options.yes) {
+        logger.error("warning: --yes has no effect for eve extension init.");
+      }
+
+      const { runExtensionInitCommand } = await import("#cli/commands/extension-init.js");
+      await runExtensionInitCommand(logger, applicationContext.root, target, undefined, (step) => {
+        telemetry.trackSetupStep({ flow: "extension_init", step });
+      });
+    });
+
+  extension
+    .command("build")
+    .description("Build the current package as an eve extension.")
+    .action(async () => {
+      const { loadDevelopmentEnvironmentFiles } = await import("#cli/dev/environment.js");
+      await loadDevelopmentEnvironmentFiles(applicationContext.root);
+
+      const { runExtensionBuildCommand } = await import("#cli/commands/extension-build.js");
+      await runExtensionBuildCommand(logger, applicationContext.root);
+    });
+
+  registerRegistryCommands({ program, logger, applicationContext });
+
+  const set = program.command("set").description("Change root agent model settings.");
+  agentCommand(set.command("model [model]"), applicationContext)
+    .description("Set the agent model and reasoning effort.")
     .option(
       "--reasoning <effort>",
       "Set reasoning (provider-default|none|minimal|low|medium|high|xhigh)",
       parseReasoningOption,
     )
-    .action(async (options: { model?: string; reasoning?: AgentReasoningDefinition }) => {
-      const { runSetCommand } = await import("#cli/commands/set.js");
-      await runSetCommand(logger, applicationContext.root, options);
-    });
+    .action(
+      async (model: string | undefined, options: { reasoning?: AgentReasoningDefinition }) => {
+        const { runSetCommand } = await import("#cli/commands/set.js");
+        await runSetCommand(logger, applicationContext.root, {
+          model,
+          reasoning: options.reasoning,
+        });
+      },
+    );
 
   registerProjectCommands({ program, logger, applicationContext });
 
@@ -286,19 +243,21 @@ function createCliProgram(
     program,
   });
 
-  applicationCommand(program.command("start"), applicationContext)
+  agentCommand(program.command("start"), applicationContext)
     .description("Start a built eve application.")
+    .option("--no-schedules", "Start without running authored cron schedules")
     .option("--host <host>", "Host interface to bind")
     .option("--port <port>", "Port to listen on (defaults to $PORT, then 3000)", parsePortOption)
     .action(async (options: ProductionCliOptions) => {
       const { loadDevelopmentEnvironmentFiles } = await import("#cli/dev/environment.js");
 
-      loadDevelopmentEnvironmentFiles(applicationContext.root);
+      await loadDevelopmentEnvironmentFiles(applicationContext.root);
 
       const startProductionHost = runtime.startProductionHost ?? (await loadStartProductionHost());
       const server = await startProductionHost(applicationContext.root, {
         host: options.host,
         port: options.port,
+        schedules: options.schedules,
       });
 
       logger.log(
@@ -309,10 +268,21 @@ function createCliProgram(
         }),
       );
 
+      if (options.schedules === false || areSchedulesDisabled()) {
+        logger.log(
+          renderCliTaggedLine(theme, {
+            message: "schedules disabled",
+            tag: "start",
+            tone: "info",
+          }),
+        );
+      }
+
       await waitForShutdownSignal({ close: () => server.close(), wait: () => server.wait() });
     });
 
-  registerRuntimeInvokeCommand({ applicationContext, logger, program, runtime });
+  const remote = program.command("remote").description("Connect to an existing eve agent.");
+  registerRemoteCommands({ applicationContext, logger, program: remote, runtime, telemetry });
 
   registerAcpCommand({
     applicationContext,
@@ -323,253 +293,19 @@ function createCliProgram(
     startHost: runtime.startHost,
   });
 
-  applicationCommand(program.command("dev"), applicationContext, (command) => {
-    const options = command.opts<DevelopmentCliOptions>();
-    return (
-      resolveDevelopmentUrlTarget(options, command.processedArgs[0] as string | undefined) ===
-      undefined
-    );
-  })
-    .description("Start the eve development server or connect to an existing URL.")
-    .argument("[url]", "Connect to an existing server URL", parseDevelopmentServerUrl)
-    .option("--host <host>", "Host interface to bind")
-    .option("--port <port>", "Port to listen on (defaults to $PORT, then 2000)", parsePortOption)
-    .option("-u, --url <url>", "Connect to an existing server URL", parseDevelopmentServerUrl)
-    .option(
-      "-H, --header <header>",
-      'Request header for a URL target, in "Name: value" form (repeatable)',
-      parseDevelopmentHeaderOption,
-    )
-    .option("--no-ui", "Start the server without an interactive UI")
-    .option("--name <name>", "Title shown in the terminal UI (defaults to the app folder name)")
-    .option("--input <text>", "Pre-fill the prompt input, or start onboarding with /model")
-    .option(
-      "--tools <mode>",
-      "How tool calls render: full | collapsed | auto-collapsed | hidden",
-      parseDisplayMode,
-    )
-    .option(
-      "--reasoning <mode>",
-      "How reasoning renders: full | collapsed | auto-collapsed | hidden",
-      parseDisplayMode,
-    )
-    .option(
-      "--subagents <mode>",
-      "How subagent sections render: full | collapsed | auto-collapsed | hidden",
-      parseDisplayMode,
-    )
-    .option(
-      "--connection-auth <mode>",
-      "How connection authorization renders: full | collapsed | auto-collapsed | hidden",
-      parseDisplayMode,
-    )
-    .option(
-      "--assistant-response-stats <mode>",
-      "Assistant header statistic: tokens | tokensPerSecond",
-      parseStatsMode,
-    )
-    .option(
-      "--context-size <tokens>",
-      "Model context window size, shown as a usage percentage",
-      parseContextSizeOption,
-    )
-    .option(
-      "--logs <mode>",
-      "Which server/agent logs to show: all | stderr | sandbox | none",
-      parseLogsMode,
-    )
-    .addHelpText(
-      "after",
-      "\nYou can also pass a bare URL, for example: eve dev https://example.com\n",
-    )
-    .action(async (positionalUrl: string | undefined, options: DevelopmentCliOptions) => {
-      const remoteTarget = resolveDevelopmentUrlTarget(options, positionalUrl);
-      const remoteServerUrl = remoteTarget?.serverUrl;
-      const interactive = hasInteractiveTerminal();
-      const mode = resolveDevUiMode({ options, interactive });
-      if (options.input !== undefined && mode === "headless") {
-        throw new InvalidArgumentError("--input requires the interactive UI.");
-      }
-      let existingLocalDevelopmentServer = false;
-      if (remoteServerUrl !== undefined) {
-        const isActive =
-          runtime.isActiveDevelopmentServerForApp ?? (await loadIsActiveDevelopmentServerForApp());
-        existingLocalDevelopmentServer = await isActive({
-          appRoot: applicationContext.root,
-          serverUrl: remoteServerUrl,
-        });
-      }
-      const runInteractiveUi = async (
-        input: {
-          readonly appRoot?: string;
-          readonly serverUrl: string;
-        },
-        report?: DevBootProgressReporter,
-        lifecycle?: CommandLifecycle,
-      ): Promise<void> => {
-        const runDevelopmentTui = await devBootPhase(
-          "loading interactive UI",
-          async () => runtime.runDevelopmentTui ?? (await loadRunDevelopmentTui()),
-          report,
-        );
-        const display = resolveTuiDisplayOptions(options);
-        const target: DevelopmentTuiTarget =
-          remoteServerUrl === undefined || existingLocalDevelopmentServer
-            ? {
-                kind: "local",
-                serverUrl: input.serverUrl,
-                workspaceRoot: input.appRoot ?? applicationContext.root,
-              }
-            : {
-                kind: "remote",
-                serverUrl: input.serverUrl,
-                workspaceRoot: applicationContext.root,
-              };
-        const title = resolveTuiTitle({ name: options.name, target });
-        if (title !== undefined) display.name = title;
-        const tuiInput: RunDevelopmentTuiInput = {
-          target,
-          initialInput: options.input,
-          onBootProgress: report,
-          lifecycle,
-          ...display,
-        };
-        if (target.kind === "local") {
-          tuiInput.withExclusiveTerminal = async <T>(task: () => Promise<T>): Promise<T> => {
-            const run = async (): Promise<T> => {
-              if (!(await suspendDevelopmentRuntimeArtifacts({ serverUrl: input.serverUrl }))) {
-                throw new Error("Could not pause the development server for integration setup.");
-              }
-              try {
-                return await task();
-              } finally {
-                await resumeDevelopmentRuntimeArtifacts({
-                  serverUrl: input.serverUrl,
-                  silent: true,
-                });
-              }
-            };
-            return await run();
-          };
-        }
-        if (remoteTarget?.headers !== undefined) {
-          await runDevelopmentTui({ ...tuiInput, headers: remoteTarget.headers });
-        } else {
-          await runDevelopmentTui(tuiInput);
-        }
-      };
-
-      if (remoteServerUrl) {
-        const { loadDevelopmentEnvironmentFiles } = await import("#cli/dev/environment.js");
-        loadDevelopmentEnvironmentFiles(applicationContext.root);
-        logger.log(
-          `↗ ${existingLocalDevelopmentServer ? "local" : "remote"} mode targeting ${theme.info(new URL(remoteServerUrl).host)}`,
-        );
-
-        if (mode === "headless") {
-          logger.log(
-            renderCliTaggedLine(theme, {
-              message: "Interactive UI disabled because the current terminal is not a TTY.",
-              tag: "dev",
-              tone: "warning",
-            }),
-          );
-          return;
-        }
-
-        logger.log("");
-        const lifecycle = installShutdownSignal({ exitAfterMs: FORCED_EXIT_BACKSTOP_MS });
-        try {
-          await runInteractiveUi({ serverUrl: remoteServerUrl }, undefined, lifecycle);
-        } finally {
-          lifecycle.dispose();
-        }
-        return;
-      }
-
-      if (mode === "tui") logger.log("");
-      const buildProgress = mode === "tui" ? startCliLiveRow(logger) : undefined;
-      const onBootProgress = createDevBootProgressReporter(buildProgress);
-      buildProgress?.update("Building your agent");
-
-      let server: DevelopmentServer | undefined;
-      let closePromise: Promise<void> | undefined;
-      const closeServer = () => {
-        if (server === undefined) return Promise.resolve();
-        closePromise ??= server.close();
-        void closePromise.catch(() => undefined);
-        return closePromise;
-      };
-      const lifecycle = installShutdownSignal({
-        exitAfterMs: FORCED_EXIT_BACKSTOP_MS,
-        onStop: () => {
-          void closeServer();
-        },
-      });
-
-      try {
-        const startHost = runtime.startHost ?? (await loadStartHost());
-        server = startHost(applicationContext.root, {
-          existing: mode === "tui" ? "attach-if-unconfigured" : "reject",
-          host: options.host,
-          onBootProgress,
-          port: options.port,
-        });
-        const outcome = await Promise.race([
-          server.start().then((handle) => ({ handle })),
-          lifecycle.stopped.then(() => ({ handle: undefined })),
-        ]);
-        const handle = outcome.handle;
-        if (handle === undefined) return;
-
-        if (mode !== "tui") {
-          logger.log(
-            renderCliTaggedLine(theme, {
-              message: `server listening at ${handle.url}`,
-              tag: "dev",
-              tone: "success",
-            }),
-          );
-        }
-
-        if (mode === "headless") {
-          if (options.ui !== false && !interactive) {
-            logger.log(
-              renderCliTaggedLine(theme, {
-                message: "Interactive UI disabled because the current terminal is not a TTY.",
-                tag: "dev",
-                tone: "warning",
-              }),
-            );
-          }
-
-          await waitForServerOrStop(server, lifecycle);
-          return;
-        }
-
-        await waitForUiOrServer({
-          handle,
-          lifecycle,
-          server,
-          runUi: async () =>
-            await runInteractiveUi(
-              { appRoot: handle.appRoot, serverUrl: handle.url },
-              onBootProgress,
-              lifecycle,
-            ),
-        });
-      } finally {
-        buildProgress?.stop();
-        await closeServer();
-        lifecycle.dispose();
-      }
-    });
+  registerDevelopmentCommand({
+    applicationContext,
+    logger,
+    program,
+    runtime,
+    telemetry,
+  });
 
   const logs = program
     .command("logs")
     .description("Inspect local `eve dev` diagnostic logs (.eve/logs).");
 
-  applicationCommand(logs.command("show [logid]", { isDefault: true }), applicationContext)
+  agentCommand(logs.command("show [logid]", { isDefault: true }), applicationContext)
     .description("Print a diagnostic log (the most recent when logid is omitted).")
     .option("--dump", "Prepend the log's environment dump (.dump sibling)")
     .option("--events", "Interleave session events from the local workflow store")
@@ -578,7 +314,7 @@ function createCliProgram(
       await runLogsShowCommand(logger, applicationContext.root, logId, options);
     });
 
-  applicationCommand(logs.command("ls"), applicationContext)
+  agentCommand(logs.command("list").alias("ls"), applicationContext)
     .description("List diagnostic logs, most recent first.")
     .option("--json", "Output as JSON")
     .action(async (options: { json?: boolean }) => {
@@ -586,9 +322,13 @@ function createCliProgram(
       await runLogsListCommand(logger, applicationContext.root, options);
     });
 
-  const traces = applicationCommand(program.command("traces [trace]"), applicationContext)
-    .usage("[options] [trace]\n       eve traces ls [options]")
-    .description("Show a local `eve dev` trace (the most recent when trace is omitted).")
+  const traces = program
+    .command("traces")
+    .usage("[options] [trace]\n       eve traces list [options]")
+    .description("Inspect local `eve dev` traces.");
+
+  agentCommand(traces.command("show [trace]", { isDefault: true }), applicationContext)
+    .description("Show a local trace (the most recent when trace is omitted).")
     .option("--verbose", "Expand every span with all attributes and events")
     .option("--json", "Output as JSON")
     .action(
@@ -598,8 +338,7 @@ function createCliProgram(
       },
     );
 
-  traces
-    .command("ls")
+  agentCommand(traces.command("list").alias("ls"), applicationContext)
     .description("List local traces, most recent first.")
     .option("--json", "Output as JSON")
     .action(async (options: { json?: boolean }) => {
@@ -607,7 +346,7 @@ function createCliProgram(
       await runTraceListCommand(logger, applicationContext.root, options);
     });
 
-  applicationCommand(program.command("info"), applicationContext)
+  agentCommand(program.command("info"), applicationContext)
     .description("Print resolved application information.")
     .option("--json", "Output as JSON")
     .action(async (options: { json?: boolean }) => {
@@ -616,7 +355,11 @@ function createCliProgram(
       await printApplicationInfo(logger, applicationContext.root, options);
     });
 
-  applicationCommand(program.command("eval"), applicationContext)
+  agentCommand(
+    program.command("eval"),
+    applicationContext,
+    (command) => command.opts<EvalCliOptions>().url === undefined,
+  )
     .description("Run evals against an eve agent.")
     .argument(
       "[evalIds...]",
@@ -629,72 +372,57 @@ function createCliProgram(
     .option("--list", "Print discovered evals without running them")
     .option("--timeout <ms>", "Per-eval timeout in milliseconds")
     .option("--max-concurrency <n>", "Max concurrent eval executions")
+    .option("--repeat <n>", "Run every eval n times to measure repeatability")
     .option("--json", "Output results as JSON")
     .option("--junit <path>", "Write JUnit XML results to a file")
     .option("--skip-report", "Skip eval-defined reporters (e.g. Braintrust)")
-    .option("--verbose", "Stream per-eval t.log lines to stdout")
+    .option(
+      "--keep-state",
+      "Keep the local eval server's state, including its Workflow data, after the run",
+    )
+    .option("--verbose", "Stream per-eval logs and workflow run IDs to stdout")
     .action(async (evalIds: string[], options: EvalCliOptions) => {
       const runEvalCommand = runtime.runEvalCommand ?? (await loadRunEvalCommand());
-      await runEvalCommand(evalIds, options, logger, applicationContext.root);
+      const exitCode = await runEvalCommand(evalIds, options, logger, applicationContext.root);
+      if (typeof exitCode === "number" && exitCode !== 0) {
+        process.exitCode = exitCode;
+      }
     });
 
   return program;
 }
 
-/** Runs the eve CLI entrypoint. */
 export async function runCli(
   argv: string[] = process.argv.slice(2),
   logger: CliLogger = console,
   runtime: CliRuntimeOverrides = {},
 ): Promise<void> {
-  const applicationContext: CliApplicationContext = {
-    root: resolveApplicationRoot(),
-    async resolve() {
-      const project = await (runtime.resolveApplicationProject ?? resolveCliApplicationProject)(
-        applicationContext.root,
-      );
-      applicationContext.project = project;
-      applicationContext.root = project.appRoot;
-    },
-  };
-  const program = createCliProgram(logger, runtime, applicationContext);
+  const applicationContext = createCliApplicationContext(runtime.resolveApplicationProject);
+  const telemetry = createEveCliTelemetry(resolveCliPackageVersion());
+  const program = createCliProgram(logger, runtime, applicationContext, telemetry);
   let input = argv;
   if (input.length === 0) {
     const findApplicationRoot = runtime.findApplicationRoot ?? findCliApplicationRoot;
     const appRoot = await findApplicationRoot(applicationContext.root);
     if (appRoot === undefined) {
-      input = ["init"];
+      const projectContext = await findEveProjectContext(applicationContext.root);
+      input = projectContext?.kind === "workspace" ? ["dev"] : ["init"];
     } else {
       applicationContext.root = appRoot;
       input = ["dev"];
     }
   }
+  const command = canonicalCommand(input);
+  telemetry.trackCommand(command);
+  if (command !== "telemetry") await telemetry.notify(logger);
 
-  try {
-    await program.parseAsync(input, {
-      from: "user",
-    });
-  } catch (error) {
-    if (error instanceof CommanderError) {
-      if (error.exitCode === 0) {
-        return;
-      }
-
-      // A coding agent that fumbles `eve init` can trip commander before the
-      // init action runs, so the action's own agent detection never fires.
-      // Commander has already written its usage error to stderr; add the setup
-      // guide on stdout so the agent gets actionable next steps, but still fall
-      // through to throw so the malformed invocation keeps its nonzero exit.
+  await runParsedCliCommand(program, input, telemetry, {
+    onUsageError: async () => {
       const detectCodingAgentLaunch = runtime.isCodingAgentLaunch ?? isCodingAgentLaunch;
-      const agentLaunched = await detectCodingAgentLaunch();
-      if (input[0] === "init" && agentLaunched) {
+      if (input[0] === "init" && (await detectCodingAgentLaunch())) {
         const { initAgentInstructions } = await import("#cli/commands/agent-instructions.js");
         logger.log(initAgentInstructions());
       }
-
-      throw new Error(error.message);
-    }
-
-    throw error;
-  }
+    },
+  });
 }

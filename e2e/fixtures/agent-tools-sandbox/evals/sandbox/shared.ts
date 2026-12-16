@@ -3,20 +3,20 @@
 // prove the corresponding surface actually ran. Kept in sync by hand because
 // the agent tree is compiled/deployed independently of the eval tree.
 
-/** Written by `bootstrap` into the reusable template snapshot. */
-export const BOOTSTRAP_MARKER_PATH = "/workspace/smoke-marker.txt";
-export const BOOTSTRAP_MARKER_TOKEN = "sandbox-bootstrap-ok-J3Q";
+/** Written by `prepare()` into the reusable environment snapshot. */
+export const PREPARATION_MARKER_PATH = "/workspace/smoke-marker.txt";
+export const PREPARATION_MARKER_TOKEN = "sandbox-preparation-ok-J3Q";
 
-/** Custom CLI installed on the PATH by `bootstrap`. */
+/** Custom CLI installed on the PATH by environment preparation. */
 export const SANDBOX_CLI_NAME = "eve-greet";
 export const SANDBOX_CLI_TOKEN = "eve-greet-cli-ok-R7M";
 
-/** Written by `onSession` into each live session (not the template). */
+/** Written by the selector into each live session (not the template). */
 export const SESSION_MARKER_PATH = "/workspace/session-marker.txt";
 export const SESSION_MARKER_TOKEN = "sandbox-onsession-ok-X5T";
 
-/** Loopback endpoint that releases after ten curl requests arrive concurrently. */
-export const FANOUT_BARRIER_SERVER_URL = "http://127.0.0.1:43100/barrier";
+/** File holding the ephemeral loopback port for the ten-curl concurrency barrier server. */
+export const FANOUT_BARRIER_PORT_PATH = "/workspace/eve-fanout-server.port";
 
 /** Mounted from `agent/sandbox/workspace/seed-data.txt` at session start. */
 export const WORKSPACE_SEED_PATH = "/workspace/seed-data.txt";

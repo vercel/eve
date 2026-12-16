@@ -1,5 +1,11 @@
 {
   "title": "Deployment",
   "defaultOpen": false,
-  "pages": ["overview", "vercel", "self-hosting"]
+  "pages": [
+    "vercel",
+    "self-hosting",
+    "workflow-worlds",
+    "postgres-multi-deployment",
+    "data-storage-and-residency"
+  ]
 }

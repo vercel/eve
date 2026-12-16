@@ -6,15 +6,18 @@ fixture eval files from the fixture directory.
 CI splits the coverage into two suites so live-model flake never gates
 world-infrastructure coverage (and vice versa):
 
-- **Model suite** (`e2e-local.yml`): every fixture runs against the local
-  workflow world with real matrix models. Fixtures whose behavior varies per
-  provider declare `"e2e": { "modelMatrix": "full" }` in `package.json` and
-  run on every matrix model; all other fixtures run once on the default
-  model.
-- **World suites** (`e2e-vercel.yml`, `e2e-postgres.yml`, and one workflow
-  per additional workflow world): every fixture builds, deploys, and runs
-  once with deterministic mock models (`EVE_E2E_MODEL=mock`), proving the
-  world's infrastructure — build, deploy, boot, streaming, durability —
+- **Model suite** (`e2e-local.yml`): each fixture's evals tagged
+  `real-model` run against the local workflow world with real matrix models.
+  Fixtures whose behavior varies per provider declare `"e2e": { "modelMatrix":
+  "full" }` in `package.json` and run on every matrix model; all other fixtures
+  run once on the default model. The default model's leg also runs the
+  fixture's other evals with the mock model, which keeps them on the local
+  world and its dev routes, since the world suites test production builds. A
+  fixture without `real-model` evals gets one mock-only leg.
+- **World suites** (`e2e-vercel.yml`, the `e2e:postgres` Vercel CI tasks, and
+  one suite per additional workflow world): every fixture builds, deploys,
+  and runs once with deterministic mock models (`EVE_E2E_MODEL=mock`), proving
+  the world's infrastructure — build, deploy, boot, streaming, durability —
   without live models. Evals whose assertions need a real model carry the
   `real-model` tag and are excluded there via `--exclude-tag real-model`.
 
@@ -30,7 +33,6 @@ Fixture agents author their harness-owned configuration through the private
   without root-only settings.
 - `e2eModel({ mock? })` — a bare model handle for nested slots such as
   compaction models and dynamic selections.
-- `e2eJudgeModel()` — the judge model for `evals.config.ts`.
 
 When `EVE_E2E_MODEL=mock`, all of these return a deterministic `mockModel()`
 instead of a gateway model id. The default responder echoes the last user
@@ -41,11 +43,15 @@ the `mock` option (see `agent-tools-sandbox/agent/agent.ts`).
 
 An eval tagged `real-model` asserts behavior only a live model produces
 (judge scoring, provider cache metrics, free-form tool planning). The world
-suites exclude it; it still runs in the model suite. Untagging an eval is the
+suites exclude it, and only it runs on real models. Untagging an eval is the
 migration unit for world-suite coverage: script the fixture's mock responder
 until the eval passes under `EVE_E2E_MODEL=mock`, then remove the tag. Prefer
 untagging over new `real-model` tags — deterministic evals make every world
-suite stronger.
+suite stronger, and an untagged eval runs with the mock everywhere.
+A fixture whose evals pick real models themselves, such as
+`agent-dynamic-model-session`, sets `"e2e": { "modelSuiteEvals": "all" }` to run
+every eval on real models in the model suite. Discovery reads the tag from the eval file, so
+write it as a literal: `tags: ["real-model"]`.
 
 ## Local
 
@@ -53,7 +59,7 @@ Run evals from the fixture directory:
 
 ```sh
 cd e2e/fixtures/agent-basic-runtime
-EVE_E2E_MODEL="openai/gpt-5.6-sol" pnpm exec eve eval --strict
+EVE_E2E_MODEL="openai/gpt-6.1-sol" pnpm exec eve eval --strict
 ```
 
 Mock-model runs work anywhere with no provider credentials, which makes them
@@ -74,8 +80,9 @@ Each retained fixture package also exposes the same command as:
 pnpm --filter agent-basic-runtime test:e2e
 ```
 
-The root convenience command runs every fixture package with a `test:e2e`
-script:
+The root convenience command uses Turbo to build each fixture's workspace
+dependencies and then run every `test:e2e` script. A fixture that needs
+`e2e:prepare` invokes it from its own test script:
 
 ```sh
 pnpm test:e2e
@@ -85,24 +92,33 @@ pnpm test:e2e
 
 Vercel e2e uses the same fixture evals against immutable preview deployment
 URLs. All fixture deployments link to the same Vercel project id; isolation
-comes from the deployment URL returned by `vc deploy --prebuilt`.
+comes from the deployment URL returned by `vercel deploy --prebuilt`. If the
+deploy log prints an **Inspect** URL, use it to open the initial preview
+deployment in Vercel.
 
 One-time project setup:
 
-- Configure the shared Vercel project for Node.js 24.
+- Configure the shared Vercel project for Node.js 26.
 - Provide the model-provider credentials needed by `EVE_E2E_MODEL` in the
   project's Preview environment.
 - Provide `VERCEL_TOKEN`, `VERCEL_ORG_ID`, and `VERCEL_PROJECT_ID` in CI.
 
+The repository does not install the Vercel CLI. Locally, any global `vercel`
+install works. CI installs it with pnpm:
+
+```sh
+pnpm add --global vercel@latest
+```
+
 Run a fixture against Vercel from its directory:
 
 ```sh
-vc link --yes --project "$VERCEL_PROJECT_ID"
-vc env pull --yes --environment=preview
+vercel link --yes --project "$VERCEL_PROJECT_ID"
+vercel env pull --yes --environment=preview
 VERCEL=1 VERCEL_ENV=preview VERCEL_TARGET_ENV=preview \
   VERCEL_PROJECT_ID="$VERCEL_PROJECT_ID" \
   pnpm exec eve build
-DEPLOYMENT_URL="$(vc deploy --prebuilt --yes --target=preview \
+DEPLOYMENT_URL="$(vercel deploy --prebuilt --yes --target=preview \
   --env "EVE_E2E_MODEL=$EVE_E2E_MODEL" | tail -n 1)"
 npx eve eval --strict --url "$DEPLOYMENT_URL"
 ```
@@ -113,26 +129,14 @@ identically at build and runtime, and Vercel has no team variable at runtime.
 ### Redeploy suite
 
 `agent-tools-sandbox/evals/sandbox/redeploy.eval.ts` proves sandbox semantics
-across deployment updates as they behave on preview targets: a parked session
-keeps working (with its `/workspace` state intact) when messages route through
-a new deployment, its turns stay pinned to the deployment that created it
-(branch-less CLI preview deploys cannot resolve a "latest" deployment; see
-`shouldRouteToLatestDeployment` in `execution/workflow-runtime.ts`), and new
-sessions adopt the new deployment — a skill added by the redeploy loads there.
-The pinned-turn assertion is a deliberate tripwire: it must be flipped when
-turn dispatch gains preview latest-routing
-(https://github.com/vercel/eve/issues/582).
-
-`agent-channels/evals/custom-channels/cross-version-session-inbox.eval.ts`
-deploys the fixture with the published `eve@0.30.8`, holds a turn active in
-that old consumer, then redeploys the current checkout and sends a replacement
-message through the same durable session. It verifies both sides of the codec:
-the current producer must choose the old consumer's wire version, and the real
-old consumer must decode and buffer it. The eval then cancels the deliberately
-blocked turn and verifies that the old session runs the buffered follow-up.
+across deployment updates as they behave on preview targets. A delivery to an
+idle parked session hands ownership to the exact deployment that accepted the
+request while preserving the public session stream. The eval verifies that an
+instruction-only redeploy preserves the sandbox workspace, a resource-changing
+redeploy rotates it, and a new session loads the new deployment's skill.
 
 The eval redeploys from inside its test body: it mutates the agent source,
-runs `eve build` + `vc deploy`, and repoints a run-scoped Vercel alias at
+runs `eve build` + `vercel deploy`, and repoints a run-scoped Vercel alias at
 each new deployment, polling `/eve/v1/info` until the alias serves it.
 Because immutable deployment URLs never change what they serve, the eval
 must run against the alias — the `e2e-vercel` workflow sets
@@ -140,20 +144,57 @@ must run against the alias — the `e2e-vercel` workflow sets
 evals as a second `eve eval` invocation after the main suite. Without the
 alias env (local matrix, plain `eve eval --strict`) the eval skips.
 
-Most fixture agents and their configured judges resolve `EVE_E2E_MODEL`
-through `@eve-e2e/config`, defaulting to `openai/gpt-5.6-sol` for local runs.
-`agent-prompt-cache` is the one fixture that authors a direct
-`@ai-sdk/anthropic` model instance instead of a gateway model id: its eval
-asserts the harness's Anthropic cache-breakpoint placement, which only runs on
-that path. It uses the matrix model when it is an Anthropic model and otherwise
-falls back to `anthropic/claude-opus-5`. The instance points at the AI
-Gateway's Anthropic-compatible Messages endpoint so it uses the same
-`AI_GATEWAY_API_KEY` credential as every other fixture.
+Most fixture agents resolve `EVE_E2E_MODEL`
+through `@eve-e2e/config`, defaulting to `openai/gpt-6.1-sol` for local runs.
+Fixture eval configs use the shared `e2eJudgeModel()` helper, which returns an OpenAI decision-model instance for `openai/gpt-5.6-luna` until CI has access to Jev. The adapter uses Gateway's Responses endpoint and `AI_GATEWAY_API_KEY`, independently of the agent matrix. A bare Luna string targets Gateway's native decision API and is not supported. Deterministic judge coverage in `packages/eve/src/models/decide-evals.integration.test.ts` passes a fixture decision model explicitly.
+
 `agent-workflow-stress` uses eve's `mockModel` fixture helper so its 100-turn
 runs stay fast and deterministic. Its concurrent and sequential evals cover
 high-volume session execution and repeated session resumption respectively.
+Its parallel-tool-calls eval scripts ten tool calls into one model step and
+proves the durable runtime executes them concurrently, which a live model
+cannot guarantee because it may split the calls across steps.
+Its slack-new-thread eval benchmarks eve's Slack path: it posts signed
+`app_mention` webhooks that each start a new thread to the fixture's Slack
+channel, whose stubbed Slack answers every Web API call after 15 ms, and the
+mock model reports how long after the webhook arrived it was called. The eval
+logs those times for the benchmark's `overhead.slack_new_thread_ms`, the
+median of its trials (a slow first trial shows only in the samples). The clock
+starts once the receiving server is up and verifying the webhook, so it is not
+an instance cold start. The fixture runs its evals one at a time against one
+server and world store, so this one follows whichever stress evals ran first;
+adding evals or changing their volume can shift it.
 
 ## Fixtures
+
+The [`agent-self-modification`](./fixtures/agent-self-modification/README.md)
+fixture contains source-generation and repair examples using `eve eval`. It
+checks generated tools through real calls in fresh sessions and restores source
+after retiring the parent and child sessions. Routing-only self-modification
+coverage stays in `agent-subagents`.
+
+`agent-tasks` is the real-model gate for how models plan around tasks: waiting
+for a needed result, fanning out, keeping or correcting tasks after a new
+message, and ordering a side effect after the result it depends on. Every eval
+in it is tagged `real-model`. Deterministic task coverage lives in
+`packages/eve/src/hosts/local/workflow-tools-evals.integration.test.ts`
+(in-process behavioral suite) and
+[`world-canary-core`](./fixtures/world-canary-core) (deployed world canary).
+
+`agent-deferred-tools` owns the catalog: about 40 deferred tools (20 of them
+under the `ledger` namespace), agents, skills, and a connection, reached only
+through `search` and `execute`. Its mock-model evals cover dispatch through
+`execute`; its `real-model` evals gate prompt-cache reuse after discovery and
+that web questions go to `web_search`.
+
+`agent-tool-discovery` is the real-model gate for how models use the catalog
+tools: a catalog of 70 deferred tools (60 in the `sre`, `d0`, `index`, and
+`support` namespaces), a deferred skill, and a deferred agent, with no
+connections, beside the default `web_search` and `bash`. Its evals check that
+models find deferred tools with `eve__search` and run them with `eve__tool`,
+send web and shell requests to `web_search` and `bash` instead, and leave the
+catalog alone for questions they can answer themselves. Every eval in it is
+tagged `real-model`.
 
 E2E fixtures live under `e2e/fixtures/*`. Fixture discovery also accepts
 `apps/fixtures/*` apps with an `evals/` directory, but shared development apps
@@ -161,10 +202,12 @@ should stay out of the e2e matrix unless they intentionally own evals.
 
 When adding e2e coverage:
 
-- Put the eval in the fixture app's `evals/` directory.
+- Put the eval in the fixture app's `evals/` directory (or pick the fixture that exercises the surface you changed).
 - Keep it runnable with only `eve eval --strict`.
 - Keep it deterministic: no external service startup or injected env
   requirements (beyond model-provider credentials).
+- Write model-facing eval prompts as benign, process-oriented narratives with neutral named actors (such as Alice and Bob) describing the ordinary workflow that produces the state under test. Avoid terse, adversarial, or probe-like wording that triggers provider refusals and live-model flake—without weakening the behavior or security boundary under test.
+- E2E suites cannot run locally against Vercel CI worlds; add or update the fixture eval, commit and push, and iterate on CI results if needed.
 - If the behavior cannot fit that shape yet, leave it out and rebuild it later
   as a first-class eval story.
 
@@ -175,31 +218,64 @@ The matrix models and worlds are registered in [`e2e/matrix.json`](./matrix.json
 discovers every fixture with an `evals/` directory and emits the suite
 matrices from the registry:
 
-- `model_matrix` — fixture × model legs for `e2e-local.yml`. The first
-  registry model is the default that every fixture runs on; the rest run only
-  on fixtures with `"e2e": { "modelMatrix": "full" }` in package.json.
-- `world_matrix_<world>` — one leg per fixture for that world's suite
-  workflow. A registered world's `package` reaches the job as
-  `EVE_E2E_WORKFLOW_WORLD` (worlds without one, like `vercel`, use the
-  deploy target's default).
+- `model_matrix` — the flat list of fixture × model legs. Each leg includes
+  the fixture's workspace package name so Turbo can select its dependency
+  graph. The first registry model is the default. Fixtures with
+  `"e2e": { "modelMatrix": "full" }` in `package.json` use all registry models.
+  A leg runs `real-model` evals on its model (`model_evals`). The default
+  model's leg also runs the other evals with the mock model (`mock_evals`).
+  A fixture without `real-model` evals gets one leg named `mock`.
+  `e2e.modelSuiteEvals: "all"` runs every eval on real models instead.
+  A fixture can add a leg with an `e2e.additionalModels` entry such as
+  `{ "name": "short-model-name", "id": "provider/model" }`. Name non-blocking
+  model legs in `e2e.optionalModels`.
+  Fixtures can define `e2e.modelShards` as named, non-empty eval-ID partitions.
+  The partitions must assign every discovered eval exactly once. Each partition
+  expands into its own legs using the same model rules. World matrices remain
+  one leg per fixture.
+- `model_shards` — the packed `e2e-local` jobs. Optional legs share a separate
+  shard so their failures cannot mask a required leg's failure.
+- `world_matrix_<world>` — the flat list of fixture legs for that world,
+  including each fixture's workspace package name for Turbo filtering. A
+  fixture can set `e2e.worlds` to a subset of registered world
+  names, or to `[]` when its evals require local dev behavior; omitting it
+  selects every world. A world in `e2e/matrix.json` can list `fixtures` to run
+  only those: `vercel` does, because each fixture there is a deployment on
+  every relevant PR. List a fixture there only when it exercises something
+  that differs on a Vercel deployment, such as Workflow on Vercel's queues,
+  function packaging, Vercel Sandbox, Blob or cron, or the deployment's own
+  address. A fixture whose evals are all tagged `real-model` gets no world
+  legs, since the world suites would have nothing to run. A registered
+  world's `package` reaches the suite as `EVE_E2E_WORKFLOW_WORLD` (worlds
+  without one, like `vercel`, use the deploy target's default).
+- `world_shards_<world>` — packed fixture jobs for worlds that do not set a
+  Turbo `task`. The Vercel suite keeps `agent-workflow-stress` on its own runner
+  for performance reporting and gives fixtures with `redeploy` evals extra
+  weight because they build and deploy more than once.
 
-The short model name is the stable Actions check identifier; the full id
-selects the provider model. Updating a model version does not rename required
-checks. Each workflow also publishes one stable aggregate check —
-`e2e-local`, `e2e-vercel`, or `e2e-postgres` — which succeeds only when every
-leg succeeds. Require those aggregate checks in the repository ruleset so
-newly added fixtures and models become required automatically. Add a new
-aggregate to the ruleset only after its workflow lands on `main`: a required
-check nothing reports blocks every PR as permanently "expected".
+The short model name identifies the leg in logs; the full ID selects the
+provider model. Numbered job names, such as `e2e-local (shard 03/08)`, identify
+shards by position. Vercel jobs with one fixture use the fixture name.
+The stable aggregate checks, `e2e-local` and `e2e-vercel`, fail if any required
+shard fails. The Postgres world suite reports through `Vercel CI`. Require the
+aggregate checks in the repository ruleset so new required legs count
+without ruleset changes. Add a new required check only after its workflow
+lands on `main`, or GitHub will wait for a check that no workflow reports.
 
-`.github/workflows/e2e-local.yml` (the model suite) builds the eve package
-once per leg, then runs one fixture directory with the leg's real model:
+Both GitHub Actions suites run `pnpm prepare:e2e` once per shard, with a filter
+for each fixture package. The `dist-extensions` task also builds and re-packs
+its file-protocol extension dependencies. Each shard runs its legs or fixtures
+in order. Look in the shard job for per-leg or per-fixture log groups and JUnit
+files. On failure, download `eval-artifacts-<shard_id>` for the local suite or
+`eval-artifacts-vercel-<shard_id>` for the Vercel suite.
 
-```sh
-pnpm --filter eve run build
-cd "$FIXTURE_DIR"
-EVE_E2E_MODEL="$MODEL" pnpm exec eve eval --strict --junit "$JUNIT_PATH"
-```
+The local suite sets `EVE_E2E_MODEL` for each leg and uses a separate server
+for each eval pass. For a fixture with `e2e.modelShards`, it passes the
+partition's eval IDs as positional arguments to `eve eval`.
+
+Fixtures with generated source can define an `e2e:prepare` script. The local
+model suite runs it before starting the eval server; the self-modification
+fixture uses it to copy the checkout's standard registry scaffold.
 
 Always build with the full `build` script (not `build:js`); only the full
 build stamps the package version into `dist`.
@@ -211,25 +287,33 @@ mock-compatible evals:
 
 ```sh
 pnpm exec eve build
-DEPLOYMENT_URL="$(vc deploy --prebuilt --yes --target=preview \
+DEPLOYMENT_URL="$(vercel deploy --prebuilt --yes --target=preview \
   --env "EVE_E2E_MODEL=mock" | tail -n 1)"
 npx eve eval --strict --exclude-tag real-model \
   --url "$DEPLOYMENT_URL" --junit "$JUNIT_PATH"
 ```
 
-`.github/workflows/e2e-postgres.yml` (the Postgres world suite) starts a
-PostgreSQL service container, bootstraps the `@workflow/world-postgres`
-schema, builds each fixture with `EVE_E2E_WORKFLOW_WORLD=@workflow/world-postgres`,
-runs the mock-compatible evals against a local production server
-(`eve start`), and asserts the traffic produced Postgres-backed workflow
-runs. Every fixture carries `@workflow/world-postgres` as a dependency so
-the world module resolves at build time.
+Vercel CI runs the Postgres world suite as each fixture's `e2e:postgres`
+Turbo task, which starts PostgreSQL in Docker alongside it with Turbo's `with`
+(`@eve-e2e/postgres#postgres`). `scripts/run-e2e-postgres.mjs` bootstraps the
+`@workflow/world-postgres` schema, builds the fixture with
+`EVE_E2E_WORKFLOW_WORLD=@workflow/world-postgres`, runs the mock-compatible
+evals against a local production server (`eve start`), and asserts the
+traffic produced Postgres-backed workflow runs. Every fixture carries
+`@workflow/world-postgres` as a dependency so the world module resolves at
+build time. The `postgres` world's `task` in `e2e/matrix.json` names that
+script, and discovery fails unless exactly the fixtures this world
+runs define it. To run a fixture locally with Docker, use
+`pnpm turbo run <package>#e2e:postgres` with the fixture's package name, one
+fixture per command as on Vercel CI. The database stops when its fixture's
+task ends, and every fixture serves on port 3000.
 
-A world suite for another workflow world follows the same shape: register
-the world in `e2e/matrix.json`, add an `e2e-<world>.yml` that consumes its
-`world_matrix_<world>` output (the registered `package` arrives as
-`matrix.world_package` for `EVE_E2E_WORKFLOW_WORLD`), set
-`EVE_E2E_MODEL=mock` (plus any backing services), and run with
+A world suite for another workflow world registers the world in
+`e2e/matrix.json`, then either adds an `e2e-<world>.yml` that consumes its
+`world_shards_<world>` output or names a Turbo `task` that its fixtures define,
+as `postgres` does. Each fixture leg includes the world's registered `package`,
+if set, as `world_package` for `EVE_E2E_WORKFLOW_WORLD`. Either way the suite sets
+`EVE_E2E_MODEL=mock` (plus any backing services) and runs with
 `--exclude-tag real-model`.
 
 TUI smoke scripts are not e2e. They live under

@@ -1,32 +1,31 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { readNonEmptyString } from "#shared/guards.js";
+import { readStampedPackageVersion } from "#shared/stamped-package-version.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 
 let cachedPackageInfo: InstalledPackageInfo | undefined;
 let cachedPackageLocation: PackageLocation | undefined;
-// The package build stamps the published version into `dist` so bundled
-// deployments can still report package metadata without resolving package.json.
-const BUNDLED_FALLBACK_PACKAGE_VERSION: string = "__EVE_PACKAGE_VERSION__";
-const WORKFLOW_MODULE_ALIASES = {
+const WORKFLOW_SOURCE_MODULE_ALIASES: Readonly<Record<string, string>> = {
+  "eve/workflow": "src/hosts/workflow/runtime/index.ts",
+  "eve/experimental/workflow": "src/public/experimental/workflow/index.ts",
+  workflow: "src/hosts/workflow/runtime/index.ts",
+  "eve/workflow/api": "src/public/workflow/api.ts",
+  "workflow/api": "src/hosts/workflow/runtime/runtime.ts",
+  "workflow/runtime": "src/hosts/workflow/runtime/runtime.ts",
+  "workflow/internal/builtins": "src/hosts/workflow/runtime/builtins.ts",
+};
+const WORKFLOW_MODULE_ALIASES: Readonly<Record<string, string>> = {
   "workflow/errors": "src/compiled/@workflow/errors/index.js",
   "workflow/internal/private": "src/compiled/@workflow/core/private.js",
-} as const;
-
-function resolveFallbackPackageVersion(): string {
-  // Detect an unstamped build by the token's `__` shape — spelling the token
-  // out in a comparison would get rewritten by the stamp itself.
-  return BUNDLED_FALLBACK_PACKAGE_VERSION.startsWith("__")
-    ? "0.0.0"
-    : BUNDLED_FALLBACK_PACKAGE_VERSION;
-}
-
-const FALLBACK_PACKAGE_INFO: InstalledPackageInfo = {
-  name: EVE_PACKAGE_NAME,
-  version: resolveFallbackPackageVersion(),
 };
+export const WORKFLOW_MODULE_SPECIFIERS: readonly string[] = [
+  ...Object.keys(WORKFLOW_SOURCE_MODULE_ALIASES),
+  ...Object.keys(WORKFLOW_MODULE_ALIASES),
+];
 
 interface InstalledPackageInfo {
   name: string;
@@ -39,7 +38,7 @@ interface PackageLocation {
 }
 
 function resolveCurrentModulePath(): string {
-  if (typeof __filename === "string") {
+  if (typeof __filename === "string" && isAbsolute(__filename)) {
     return __filename;
   }
 
@@ -65,7 +64,7 @@ function resolveCurrentModulePathFromStack(): string {
   }
 }
 
-const require = createRequire(resolveCurrentModulePath());
+const packageRequire = createRequire(resolveCurrentModulePath());
 
 function tryResolveVerifiedPackageRoot(packageJsonPath: string): string | undefined {
   try {
@@ -126,9 +125,25 @@ function tryResolveDirectBuildLocation(currentModulePath: string): PackageLocati
 }
 
 function isSourceCheckout(packageRoot: string): boolean {
-  // Published packages exclude `src`, so this marker distinguishes a checkout
-  // without depending on how its parent directories are named.
   return existsSync(join(packageRoot, "src", "internal", "application", "package.ts"));
+}
+
+function findNearestSourceCheckoutRoot(startDirectory: string): string | undefined {
+  let currentDirectory = startDirectory;
+
+  while (true) {
+    if (isSourceCheckout(currentDirectory)) {
+      return currentDirectory;
+    }
+
+    const parentDirectory = dirname(currentDirectory);
+
+    if (parentDirectory === currentDirectory) {
+      return undefined;
+    }
+
+    currentDirectory = parentDirectory;
+  }
 }
 
 function tryCreatePackageLocation(packageRoot: string): PackageLocation | undefined {
@@ -155,13 +170,6 @@ function resolveSelfPackageJsonPath(currentModulePath: string): string {
   return createRequire(currentModulePath).resolve(`${EVE_PACKAGE_NAME}/package.json`);
 }
 
-/**
- * Resolves eve's package location relative to an executing module.
- *
- * Direct source and build executions retain their package-local behavior.
- * Bundled executions resolve the installed eve manifest through Node's module
- * resolver instead of treating the bundle owner's manifest as eve's.
- */
 export function resolvePackageLocationFromModulePath(
   currentModulePath: string,
   resolvePackageJsonPath: (currentModulePath: string) => string = resolveSelfPackageJsonPath,
@@ -192,10 +200,7 @@ export function resolvePackageLocationFromModulePath(
     if (resolvedLocation !== undefined) {
       return resolvedLocation;
     }
-  } catch {
-    // A verified package root surrounding the current module remains a safe
-    // fallback when module resolution is unavailable in generated output.
-  }
+  } catch {}
 
   const fallbackLocation =
     nearestPackageRoot === undefined ? undefined : tryCreatePackageLocation(nearestPackageRoot);
@@ -216,9 +221,6 @@ function resolvePackageBuildRoot(): string | null {
   return resolvePackageLocation().packageBuildRoot;
 }
 
-/**
- * Resolves the installed eve package root.
- */
 export function resolvePackageRoot(): string {
   return resolvePackageLocation().packageRoot;
 }
@@ -231,17 +233,29 @@ function tryResolvePackageRoot(): string | undefined {
   }
 }
 
+function tryResolveLocalPackageRoot(currentModulePath: string): string | undefined {
+  try {
+    const canonicalModulePath = realpathSync.native(currentModulePath);
+    const directBuildLocation = tryResolveDirectBuildLocation(canonicalModulePath);
+
+    if (directBuildLocation !== undefined) {
+      return directBuildLocation.packageRoot;
+    }
+
+    const sourceCheckoutRoot = findNearestSourceCheckoutRoot(dirname(canonicalModulePath));
+
+    return sourceCheckoutRoot === undefined
+      ? undefined
+      : tryResolveVerifiedPackageRoot(join(sourceCheckoutRoot, "package.json"));
+  } catch {
+    return undefined;
+  }
+}
+
 function rewriteSourceFilePathForBuild(relativeSourcePath: string): string {
   return relativeSourcePath.replace(/\.[cm]?tsx?$/, ".js");
 }
 
-/**
- * Resolves one package-owned source file from the currently executing eve installation.
- *
- * Source checkouts use `src/...` paths so local tests exercise live source files.
- * Installed or built package executions use `dist/src/...` so published builds do
- * not depend on unpublished TypeScript sources.
- */
 export function resolvePackageSourceFilePath(relativeSourcePath: string): string {
   const packageBuildRoot = resolvePackageBuildRoot();
 
@@ -252,9 +266,6 @@ export function resolvePackageSourceFilePath(relativeSourcePath: string): string
   return join(resolvePackageRoot(), relativeSourcePath);
 }
 
-/**
- * Resolves one package-owned source directory from the currently executing eve installation.
- */
 export function resolvePackageSourceDirectoryPath(relativeSourcePath: string): string {
   const packageBuildRoot = resolvePackageBuildRoot();
 
@@ -266,12 +277,62 @@ export function resolvePackageSourceDirectoryPath(relativeSourcePath: string): s
 }
 
 export function resolvePackageDependencyPath(specifier: string): string {
-  return require.resolve(specifier);
+  try {
+    return packageRequire.resolve(specifier);
+  } catch (error) {
+    const packageRoot = tryResolvePackageRoot();
+    const sourcePath =
+      packageRoot === undefined || !isSourceCheckout(packageRoot)
+        ? undefined
+        : resolveSourceCheckoutExport(packageRoot, specifier);
+    if (sourcePath !== undefined) return sourcePath;
+    throw error;
+  }
 }
 
-/**
- * Resolves one vendored compiled asset from the current eve installation.
- */
+export function resolvePackageExportPath(specifier: string): string | undefined {
+  if (specifier !== EVE_PACKAGE_NAME && !specifier.startsWith(`${EVE_PACKAGE_NAME}/`)) {
+    return undefined;
+  }
+  if (resolvePackageBuildRoot() === null) {
+    const packageRoot = tryResolvePackageRoot();
+    if (packageRoot !== undefined && isSourceCheckout(packageRoot)) {
+      return resolveSourceCheckoutExport(packageRoot, specifier);
+    }
+  }
+  try {
+    return packageRequire.resolve(specifier);
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveSourceCheckoutExport(packageRoot: string, specifier: string): string | undefined {
+  if (specifier !== EVE_PACKAGE_NAME && !specifier.startsWith(`${EVE_PACKAGE_NAME}/`)) {
+    return undefined;
+  }
+  const exportKey =
+    specifier === EVE_PACKAGE_NAME ? "." : `.${specifier.slice(EVE_PACKAGE_NAME.length)}`;
+  try {
+    const manifest = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as {
+      exports?: Record<string, string | Record<string, string>>;
+    };
+    const declaration = manifest.exports?.[exportKey];
+    const target =
+      typeof declaration === "string"
+        ? declaration
+        : (declaration?.["eve-source"] ?? declaration?.import ?? declaration?.default);
+    if (target === undefined) return undefined;
+    const sourceRelativePath = target
+      .replace(/^\.\/dist\/src\//, "src/")
+      .replace(/\.[cm]?js$/u, ".ts");
+    const sourcePath = join(packageRoot, sourceRelativePath);
+    return existsSync(sourcePath) ? sourcePath : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function resolvePackageCompiledFilePath(relativeCompiledPath: string): string {
   const packageBuildRoot = resolvePackageBuildRoot();
 
@@ -318,15 +379,23 @@ function tryReadInstalledPackageInfo(
   return resolvedPackageInfo;
 }
 
-/**
- * Resolves the installed eve package identity from package.json.
- */
+function tryResolveSelfPackageInfo(): InstalledPackageInfo | undefined {
+  try {
+    return tryReadInstalledPackageInfo(
+      packageRequire.resolve(`${EVE_PACKAGE_NAME}/package.json`),
+      EVE_PACKAGE_NAME,
+    );
+  } catch {
+    return undefined;
+  }
+}
+
 export function resolveInstalledPackageInfo(): InstalledPackageInfo {
   if (cachedPackageInfo) {
     return cachedPackageInfo;
   }
 
-  const packageRoot = tryResolvePackageRoot();
+  const packageRoot = tryResolveLocalPackageRoot(resolveCurrentModulePath());
   const packageRootInfo =
     packageRoot === undefined
       ? undefined
@@ -337,24 +406,16 @@ export function resolveInstalledPackageInfo(): InstalledPackageInfo {
     return cachedPackageInfo;
   }
 
-  try {
-    const resolvedPackageJsonPath = require.resolve(`${EVE_PACKAGE_NAME}/package.json`);
-    const resolvedPackageInfo = tryReadInstalledPackageInfo(
-      resolvedPackageJsonPath,
-      EVE_PACKAGE_NAME,
-    );
+  const stampedVersion = readStampedPackageVersion();
 
-    if (resolvedPackageInfo) {
-      cachedPackageInfo = resolvedPackageInfo;
-      return cachedPackageInfo;
-    }
-  } catch {
-    // Fall back to the package's development identity when the self package
-    // cannot be resolved from bundled runtime output.
+  if (stampedVersion !== undefined) {
+    cachedPackageInfo = { name: EVE_PACKAGE_NAME, version: stampedVersion };
+    return cachedPackageInfo;
   }
 
-  cachedPackageInfo = {
-    ...FALLBACK_PACKAGE_INFO,
+  cachedPackageInfo = tryResolveSelfPackageInfo() ?? {
+    name: EVE_PACKAGE_NAME,
+    version: "0.0.0",
   };
 
   return cachedPackageInfo;
@@ -384,17 +445,6 @@ function readWorkflowVersionFromManifest(value: unknown): string | undefined {
   return undefined;
 }
 
-/**
- * Resolves the `@workflow/core` version this eve release bundles, read from
- * eve's own `package.json`.
- *
- * This is the single source of truth for the `@workflow/*` line eve targets, so
- * compatibility checks never hardcode a version. eve's `package.json` is
- * published with its `devDependencies` intact even though those packages are
- * vendored, so the entry is readable from an installed eve as well as a source
- * checkout. Returns `undefined` when the entry cannot be read so callers can
- * no-op rather than fail.
- */
 export function resolveExpectedWorkflowVersion(): string | undefined {
   const packageRoot = tryResolvePackageRoot();
 
@@ -403,45 +453,112 @@ export function resolveExpectedWorkflowVersion(): string | undefined {
       return readWorkflowVersionFromManifest(
         JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")),
       );
-    } catch {
-      // Fall through to module-resolution lookup below.
-    }
+    } catch {}
   }
 
   try {
     return readWorkflowVersionFromManifest(
-      JSON.parse(readFileSync(require.resolve(`${EVE_PACKAGE_NAME}/package.json`), "utf8")),
+      JSON.parse(readFileSync(packageRequire.resolve(`${EVE_PACKAGE_NAME}/package.json`), "utf8")),
     );
   } catch {
     return undefined;
   }
 }
 
-/**
- * Resolves a Workflow runtime module from eve's narrowed Workflow dependencies.
- *
- * Older Workflow builder output still uses `workflow/*` specifiers. eve maps
- * those historical specifiers to the smaller `@workflow/*` packages it actually
- * needs, plus an eve-owned builtins module for response body step helpers.
- */
 export function resolveWorkflowModulePath(specifier: string): string {
-  if (specifier === "workflow") {
-    return resolvePackageSourceFilePath("src/internal/workflow/index.ts");
-  }
+  const source = WORKFLOW_SOURCE_MODULE_ALIASES[specifier];
+  if (source !== undefined) return resolvePackageSourceFilePath(source);
 
-  if (specifier === "workflow/api" || specifier === "workflow/runtime") {
-    return resolvePackageSourceFilePath("src/internal/workflow/runtime.ts");
-  }
-
-  if (specifier === "workflow/internal/builtins") {
-    return resolvePackageSourceFilePath("src/internal/workflow/builtins.ts");
-  }
-
-  const alias = WORKFLOW_MODULE_ALIASES[specifier as keyof typeof WORKFLOW_MODULE_ALIASES];
+  const alias = WORKFLOW_MODULE_ALIASES[specifier];
 
   if (alias !== undefined) {
     return resolvePackageCompiledFilePath(alias);
   }
 
-  return require.resolve(specifier);
+  return packageRequire.resolve(specifier);
+}
+
+function canonicalizeSearchRoot(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+export function tryResolveExtensionExternalDependency(
+  dependency: string,
+  searchRoots: readonly string[],
+): string | undefined {
+  for (const root of searchRoots) {
+    const resolved = resolveDependencyEntry(
+      dependency,
+      join(canonicalizeSearchRoot(root), "package.json"),
+    );
+    if (resolved !== undefined) {
+      return resolved;
+    }
+  }
+  return undefined;
+}
+
+function resolveDependencyEntry(dependency: string, anchor: string): string | undefined {
+  const require = createRequire(anchor);
+  try {
+    const resolved = require.resolve(dependency);
+    if (isAbsolute(resolved) && existsSync(resolved)) {
+      return resolved;
+    }
+  } catch {}
+
+  const packageJsonPath = require.resolve
+    .paths(`${dependency}/package.json`)
+    ?.map((searchPath) => join(searchPath, dependency, "package.json"))
+    .find(existsSync);
+  if (packageJsonPath === undefined) {
+    return undefined;
+  }
+
+  try {
+    const pkg = JSON.parse(readFileSync(packageJsonPath, "utf8")) as {
+      exports?: unknown;
+      main?: unknown;
+      module?: unknown;
+    };
+    const packageRoot = dirname(packageJsonPath);
+    const entry =
+      resolveImportExport(pkg.exports) ??
+      readNonEmptyString(pkg.module) ??
+      readNonEmptyString(pkg.main);
+    const resolvedEntry = entry === undefined ? undefined : resolve(packageRoot, entry);
+    return resolvedEntry === undefined || resolvedEntry === packageRoot
+      ? packageJsonPath
+      : resolvedEntry;
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveImportExport(exports: unknown): string | undefined {
+  if (typeof exports === "string") {
+    return exports.length > 0 ? exports : undefined;
+  }
+  if (Array.isArray(exports)) {
+    return exports.map(resolveImportExport).find((entry) => entry !== undefined);
+  }
+  if (exports === null || typeof exports !== "object") {
+    return undefined;
+  }
+
+  const conditions = exports as Record<string, unknown>;
+  if ("." in conditions) {
+    return resolveImportExport(conditions["."]);
+  }
+  for (const condition of ["node", "import", "default"]) {
+    const entry = resolveImportExport(conditions[condition]);
+    if (entry !== undefined) {
+      return entry;
+    }
+  }
+  return undefined;
 }

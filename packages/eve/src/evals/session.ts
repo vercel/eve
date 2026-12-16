@@ -1,43 +1,61 @@
+import type { Delivery } from "#shared/delivery.js";
+import type { DeliveryOutcome } from "#protocol/session-events/families/delivery.js";
+import type { ErrorInfo } from "#protocol/session-events/envelope.js";
+import {
+  emptySessionView,
+  foldEvents,
+  openInteractions,
+  type SessionView,
+} from "#protocol/session-projection/public-view.js";
+import type { RequestStatus } from "#protocol/session-projection/request-status.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { readFile } from "node:fs/promises";
-import { basename, extname } from "node:path";
+import { basename } from "node:path";
 
 import { createTextWithFileContent } from "#client/file-parts.js";
-import type { Client } from "#client/client.js";
-import type { ClientSession } from "#client/session.js";
+import { getDeliveryReceipt, type ClientSendReceipt } from "#client/delivery.js";
+import {
+  followClientSession,
+  sendFollowedClientSession,
+  type ClientSession,
+} from "#client/session.js";
 import type {
-  CancelSessionResult,
   ClientSessionState,
   SendTurnInput,
   SendTurnOptions,
+  RespondTurnOptions,
   SendTurnPayload,
+  SessionStreamOptions,
 } from "#client/types.js";
-import type {
-  MessageStreamEvent,
-  RuntimeTraceContext,
-  TurnFailureStreamEvent,
-} from "#protocol/message.js";
-import { isCurrentTurnBoundaryEvent, isTurnFailureEvent } from "#protocol/message.js";
-import { summarizeTurnEvents } from "#client/session-utils.js";
-import { extractCompletedResult } from "#client/output-schema.js";
-import type { InputRequest, InputResponse } from "#runtime/input/types.js";
+import type { TraceContext } from "#protocol/session-events/families/session.js";
+import { failureOf, ResponseSegment, summarizeTurnEvents } from "#client/session-utils.js";
+import { deliveryEvents } from "#client/delivery-events.js";
+import type { Answer } from "#shared/input.js";
+import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
 import { deriveRunFacts } from "#evals/runner/derive-run-facts.js";
+import { formatEvalTranscript, inferMediaType } from "#evals/session-content.js";
 import { AssertionCollector } from "#evals/assertions/collector.js";
 import { createOutputAssertions, createScopedAssertions } from "#evals/assertions/scoped.js";
+import { outputOf } from "#evals/output.js";
 import { EvalRequirementFailed } from "#evals/control-flow.js";
-import { inputRequestMatches, matchesValue, toolCallMatches } from "#evals/match.js";
+import { interactionMatches, matchesValue, toolCallMatches } from "#evals/match.js";
 import type {
+  EveEvalAgentSession,
   EveEvalAssertions,
   EveEvalDerivedFacts,
   EveEvalLiveTurn,
   EveEvalOutputAssertions,
+  EveEvalSendTiming,
   EveEvalSession,
   EveEvalSessionResult,
   EveEvalStreamEvent,
   EveEvalToolCall,
   EveEvalTurn,
   EveEvalWaitForEventOptions,
+  EveEvalWatchOptions,
 } from "#evals/types.js";
-import type { EveEvalInputRequestMatchOptions, EveEvalToolCallMatchOptions } from "#evals/match.js";
+import type { EveEvalInteractionMatchOptions, EveEvalToolCallMatchOptions } from "#evals/match.js";
+import { assertReportedToolName } from "#evals/reported-tool-name.js";
 
 /* oxlint-disable typescript/no-unsafe-declaration-merging */
 
@@ -45,15 +63,17 @@ import type { EveEvalInputRequestMatchOptions, EveEvalToolCallMatchOptions } fro
  * Error thrown by {@link EveEvalTurn.expectOk} when a turn failed.
  */
 export class EveEvalTurnFailedError extends Error {
-  readonly event: (TurnFailureStreamEvent & MessageStreamEvent) | undefined;
+  /** The `turn.settled` or `session.ended` that reported the failure. */
+  readonly event: SessionStreamEvent | undefined;
   readonly turn: EveEvalTurn;
 
   constructor(turn: EveEvalTurn) {
-    const event = turn.events.find(isTurnFailureEvent);
+    const event = turn.events.find((candidate) => failureOf(candidate) !== undefined);
+    const error = turn.error;
     const detail =
-      event === undefined
+      event === undefined || error === undefined
         ? `turn ended with status "${turn.status}"`
-        : `${event.type}: ${event.data.code} ${event.data.message}`.trim();
+        : `${event.type}: ${error.code} ${error.message}`.trim();
     super(`Eval turn failed: ${detail}`);
     this.name = "EveEvalTurnFailedError";
     this.event = event;
@@ -67,36 +87,42 @@ export interface EvalSessionStartedEvent {
   readonly primary: boolean;
   readonly sessionId: string;
   readonly startedAt: string;
-  readonly traceContext: RuntimeTraceContext;
+  readonly traceContext: TraceContext;
 }
 
 export class EvalSessionDriver implements EveEvalSession {
-  readonly #client: Client;
-  #session: ClientSession | undefined;
+  readonly #session: ClientSession;
+  readonly #onTurn: (session: EvalSessionDriver) => void;
+  #lastInput = "";
   readonly #signal: AbortSignal | undefined;
   readonly #collector: AssertionCollector;
-  readonly #events: MessageStreamEvent[] = [];
+  readonly #events: SessionStreamEvent[] = [];
+  readonly #history: readonly SessionStreamEvent[];
+  readonly #receivedAt: number[] = [];
+  readonly #sends: EveEvalSendTiming[] = [];
   readonly #primary: boolean;
   readonly #onSessionStart: ((event: EvalSessionStartedEvent) => void) | undefined;
-  readonly #traceContexts: RuntimeTraceContext[] = [];
+  readonly #traceContexts: TraceContext[] = [];
   readonly #traceKeys = new Set<string>();
   #lastTurn: EvalTurn | undefined;
   #sessionStartReported = false;
-  #pendingInputRequests: readonly InputRequest[] = [];
+  #pendingInteractions: readonly Interaction[] = [];
 
   constructor(input: {
-    readonly client: Client;
     readonly collector: AssertionCollector;
     readonly onSessionStart?: (event: EvalSessionStartedEvent) => void;
     readonly primary: boolean;
-    readonly session?: ClientSession;
+    readonly session: ClientSession;
+    readonly onTurn: (session: EvalSessionDriver) => void;
     readonly signal?: AbortSignal;
+    readonly history?: readonly SessionStreamEvent[];
   }) {
-    this.#client = input.client;
+    this.#history = input.history ?? [];
     this.#collector = input.collector;
     this.#onSessionStart = input.onSessionStart;
     this.#primary = input.primary;
     this.#session = input.session;
+    this.#onTurn = input.onTurn;
     this.#signal = input.signal;
     Object.assign(
       this,
@@ -111,74 +137,110 @@ export class EvalSessionDriver implements EveEvalSession {
     );
   }
 
-  get events(): readonly MessageStreamEvent[] {
+  get events(): readonly SessionStreamEvent[] {
     return this.#events;
+  }
+
+  get view(): SessionView {
+    return foldEvents(emptySessionView(), [...this.#history, ...this.#events]);
+  }
+
+  get transcript(): string {
+    return formatEvalTranscript(this.#events);
+  }
+
+  get lastInput(): string {
+    return this.#lastInput;
   }
 
   get lastTurn(): EveEvalTurn | undefined {
     return this.#lastTurn;
   }
 
-  get pendingInputRequests(): readonly InputRequest[] {
-    return this.#pendingInputRequests;
+  get pendingInteractions(): readonly Interaction[] {
+    return this.#pendingInteractions;
   }
 
-  get sessionId(): string | undefined {
-    return this.#session?.state.sessionId ?? this.#lastTurn?.sessionId;
+  get id(): string {
+    return this.#session.state.sessionId;
   }
 
-  get state(): ClientSessionState | undefined {
-    return this.#session?.state;
+  get state(): ClientSessionState {
+    return this.#session.state;
   }
 
-  async cancel(): Promise<CancelSessionResult> {
-    if (this.#session === undefined) throw new Error("Eval session has not started.");
+  async cancel(): Promise<Delivery> {
     return await this.#session.cancel();
   }
 
-  requireInputRequest(filter: EveEvalInputRequestMatchOptions = {}): InputRequest {
-    if (this.#pendingInputRequests.length === 0) {
+  async compact(): Promise<EveEvalTurn> {
+    const startIndex = this.#session.state.streamIndex;
+    const delivery = await this.#session.compact({ signal: this.#signal });
+    return this.consume(this.#session.stream({ startIndex, signal: this.#signal }), undefined, {
+      deliveryId: delivery.deliveryId,
+    }).result();
+  }
+
+  agent(opened: Extract<SessionStreamEvent, { type: "child.opened" }>): EveEvalAgentSession {
+    const child = this.#session.agent(opened);
+    const signal = this.#signal;
+    return {
+      name: child.name,
+      id: child.id,
+      stream: (options: SessionStreamOptions = {}) =>
+        child.stream({ ...options, signal: options.signal ?? signal }),
+      taskId: child.taskId,
+    };
+  }
+
+  /** @internal */
+  async cleanup(signal: AbortSignal): Promise<void> {
+    await this.#session.end({ reason: "Eval timed out", signal });
+  }
+
+  requireInteraction(filter: EveEvalInteractionMatchOptions = {}): Interaction {
+    if (this.#pendingInteractions.length === 0) {
       this.#failRequirement(
-        "requireInputRequest",
+        "requireInteraction",
         "expected one pending input request, but the last turn did not park",
       );
     }
 
-    const matching = this.#pendingInputRequests.filter((request) =>
-      inputRequestMatches(request, filter),
+    const matching = this.#pendingInteractions.filter((request) =>
+      interactionMatches(request, filter),
     );
-    if (this.#pendingInputRequests.length !== 1 || matching.length !== 1) {
+    if (this.#pendingInteractions.length !== 1 || matching.length !== 1) {
       this.#failRequirement(
-        "requireInputRequest",
-        `expected exactly one pending input request matching ${formatInputRequestFilter(filter)}, found ${matching.length} match(es) across ${this.#pendingInputRequests.length} pending request(s)`,
+        "requireInteraction",
+        `expected exactly one pending input request matching ${formatInteractionFilter(filter)}, found ${matching.length} match(es) across ${this.#pendingInteractions.length} pending request(s)`,
       );
     }
 
-    this.#collector.recordOutcome({ name: "requireInputRequest", outcome: { score: 1 } });
+    this.#collector.recordOutcome({ name: "requireInteraction", outcome: { score: 1 } });
     return matching[0]!;
   }
 
   async respond(
-    responses: readonly InputResponse[],
-    options: SendTurnOptions = {},
+    responses: readonly Answer[],
+    options: RespondTurnOptions = {},
   ): Promise<EveEvalTurn> {
     if (responses.length === 0) {
-      throw new Error("respond() requires at least one input response.");
+      throw new Error("respond() requires at least one answer.");
     }
 
-    return await (await this.#start({ ...options, inputResponses: responses })).result();
+    return await (await this.#start({ ...options, answers: responses })).result();
   }
 
   async startRespond(
-    responses: readonly InputResponse[],
-    options: SendTurnOptions = {},
+    responses: readonly Answer[],
+    options: RespondTurnOptions = {},
   ): Promise<EveEvalLiveTurn> {
     if (responses.length === 0) throw new Error("startRespond() requires input responses.");
-    return await this.#start({ ...options, inputResponses: responses });
+    return await this.#start({ ...options, answers: responses });
   }
 
   async respondAll(optionId: string): Promise<EveEvalTurn> {
-    const requests = this.#pendingInputRequests;
+    const requests = this.#pendingInteractions;
     if (requests.length === 0) {
       throw new Error("respondAll() requires at least one pending input request.");
     }
@@ -188,8 +250,8 @@ export class EvalSessionDriver implements EveEvalSession {
 
     return await this.respond(
       requests.map((request) => ({
+        interactionId: request.interactionId,
         optionId,
-        requestId: request.requestId,
       })),
     );
   }
@@ -206,31 +268,62 @@ export class EvalSessionDriver implements EveEvalSession {
   }
 
   async #start(input: SendTurnPayload): Promise<EveEvalLiveTurn> {
-    const turnInput = attachSignal(input, this.#signal);
-    let response;
-    if (this.#session === undefined) {
-      if (turnInput.message === undefined) {
-        throw new Error("Eval session has not started.");
-      }
-      const created = await this.#client.sessions.create({
-        ...turnInput,
-        message: turnInput.message,
-      });
-      this.#session = created.session;
-      response = created.response;
-    } else {
-      const { inputResponses, message, ...options } = turnInput;
-      response =
-        inputResponses === undefined
-          ? await this.#session.send(message!, options)
-          : await this.#session.respond(inputResponses, options);
-    }
+    const payload = attachSignal(input, this.#signal);
+    const startIndex = this.#session.state.streamIndex;
+    const response = await sendFollowedClientSession(this.#session, payload);
+    this.recordSend(
+      payload.answers === undefined ? "message" : "respond",
+      getDeliveryReceipt(response),
+    );
+    const deliveryId = response.deliveryId;
+    return this.consume(
+      followClientSession(this.#session, {
+        startIndex,
+        signal: payload.signal,
+        headers: payload.headers,
+        reconnect: payload.reconnect,
+      }),
+      payload.message,
+      { deliveryId },
+    );
+  }
+
+  /** @internal */
+  recordSend(kind: EveEvalSendTiming["kind"], receipt: ClientSendReceipt | undefined): void {
+    if (receipt !== undefined) this.#sends.push({ kind, ...receipt });
+  }
+
+  /** @internal */
+  consume(
+    events: AsyncIterable<SessionStreamEvent>,
+    message?: SendTurnInput["message"],
+    ending: {
+      readonly deliveryId?: string;
+      readonly endsWith?: (event: SessionStreamEvent) => boolean;
+    } = {},
+  ): EveEvalLiveTurn {
+    const sessionId = this.id;
     return new EvalLiveTurn({
-      events: response,
-      observe: (event) => this.#observeEvent(response.sessionId, event),
-      record: (events) => this.#recordObservedTurn(response.sessionId, events),
+      ...ending,
+      events,
+      observe: (event) => this.#observeEvent(sessionId, event),
+      initialView: this.view,
+      record: (observed, earlier, receivedAt) => {
+        this.#events.push(...earlier);
+        this.#receivedAt.push(...receivedAt.earlier);
+        if (message !== undefined) {
+          this.#lastInput =
+            typeof message === "string"
+              ? message
+              : message
+                  .filter((part) => part.type === "text")
+                  .map((part) => part.text)
+                  .join("\n");
+        }
+        return this.#recordObservedTurn(sessionId, observed, receivedAt.events, ending.deliveryId);
+      },
       session: this,
-      sessionId: response.sessionId,
+      sessionId,
     });
   }
 
@@ -245,41 +338,33 @@ export class EvalSessionDriver implements EveEvalSession {
     return await this.send(message);
   }
 
-  async readTurn(options?: { readonly startIndex?: number }): Promise<EveEvalTurn> {
-    const sessionId = this.sessionId;
-    return await this.watchTurn(options, requireSessionId(sessionId)).result();
+  async nextTurn(options?: EveEvalWatchOptions): Promise<EveEvalTurn> {
+    return await this.watch(options).result();
   }
 
-  watchTurn(
-    options?: { readonly startIndex?: number },
-    sessionId = requireSessionId(this.sessionId),
-  ): EveEvalLiveTurn {
-    if (this.#session === undefined) throw new Error("Eval session has not started.");
-    return new EvalLiveTurn({
-      events: this.#session.stream({
-        signal: this.#signal,
-        startIndex: options?.startIndex,
-      }),
-      observe: (event) => this.#observeEvent(sessionId, event),
-      record: (events) => this.#recordObservedTurn(sessionId, events),
-      session: this,
-      sessionId,
-    });
+  watch(options?: EveEvalWatchOptions): EveEvalLiveTurn {
+    return this.consume(
+      this.#session.stream({ signal: this.#signal, startIndex: options?.startIndex }),
+      undefined,
+      { endsWith: options?.until },
+    );
   }
 
   snapshot(): EveEvalSessionResult {
-    const sessionId = this.sessionId;
+    const sessionId = this.id;
     return {
+      view: this.view,
       derived: deriveRunFacts(this.#events, { sessionId }),
       events: [...this.#events],
       primary: this.#primary,
       sessionId,
-      state: this.#session?.state,
+      state: this.#session.state,
       traceContexts: [...this.#traceContexts],
+      clock: { receivedAt: [...this.#receivedAt], sends: [...this.#sends] },
     };
   }
 
-  #observeEvent(sessionId: string, event: MessageStreamEvent): void {
+  #observeEvent(sessionId: string, event: SessionStreamEvent): void {
     if (event.type !== "session.started" && event.type !== "turn.started") return;
     const traceContext = event.data.trace;
     if (traceContext === undefined) return;
@@ -301,45 +386,68 @@ export class EvalSessionDriver implements EveEvalSession {
 
   #recordTurn(input: {
     readonly data: unknown;
-    readonly events: readonly MessageStreamEvent[];
-    readonly inputRequests: readonly InputRequest[];
+    readonly outcome?: DeliveryOutcome;
+    readonly error?: ErrorInfo;
+    readonly events: readonly SessionStreamEvent[];
     readonly message: string | undefined;
+    readonly receivedAt: readonly number[];
     readonly sessionId: string;
-    readonly status: "completed" | "failed" | "waiting";
+    readonly sessionEnded: boolean;
+    readonly status: RequestStatus | "working";
   }): EveEvalTurn {
     this.#events.push(...input.events);
-    this.#pendingInputRequests = input.status === "waiting" ? input.inputRequests : [];
+    this.#receivedAt.push(...input.receivedAt);
+    const view = this.view;
+    const interactions = openInteractions(view);
+    this.#pendingInteractions = input.status === "awaiting-input" ? interactions : [];
 
-    const derived = deriveRunFacts(input.events, { sessionId: input.sessionId });
+    const derived = deriveRunFacts(input.events, {
+      sessionId: input.sessionId,
+      usageEvents: this.#history.length === 0 ? this.#events : [...this.#history, ...this.#events],
+    });
     const turn = new EvalTurn({
       collector: this.#collector,
       data: input.data,
+      outcome: input.outcome,
+      error: input.error,
+      view,
+      sessionEnded: input.sessionEnded,
       derived,
       events: input.events,
-      inputRequests: input.inputRequests,
+      interactions,
       message: input.message,
+      session: this,
       sessionId: input.sessionId,
       status: input.status,
       toolCalls: derived.toolCalls,
     });
     this.#lastTurn = turn;
+    this.#onTurn(this);
     return turn;
   }
 
-  #recordObservedTurn(sessionId: string, events: readonly MessageStreamEvent[]): EveEvalTurn {
-    const summary = summarizeTurnEvents(events);
+  #recordObservedTurn(
+    sessionId: string,
+    events: readonly SessionStreamEvent[],
+    receivedAt: readonly number[],
+    deliveryId?: string,
+  ): EveEvalTurn {
+    const summary = summarizeTurnEvents(events, deliveryId);
     return this.#recordTurn({
-      data: extractCompletedResult(events),
+      data: summary.result,
+      outcome: summary.outcome,
+      error: summary.failure,
       events,
-      inputRequests: summary.inputRequests,
       message: summary.message,
+      receivedAt,
+      sessionEnded: summary.sessionEnded,
       sessionId,
       status: summary.status,
     });
   }
 
   #assertionSubject() {
-    const sessionId = this.sessionId;
+    const sessionId = this.id;
     const derived = deriveRunFacts(this.#events, { sessionId });
     return {
       derived,
@@ -355,38 +463,59 @@ export class EvalSessionDriver implements EveEvalSession {
   }
 }
 
+interface EvalReceivedAt {
+  readonly earlier: readonly number[];
+  readonly events: readonly number[];
+}
+
 interface LiveEventWaiter {
-  readonly matches: (event: MessageStreamEvent) => boolean;
+  readonly take: (event: SessionStreamEvent) => unknown;
   readonly reject: (error: Error) => void;
-  readonly resolve: (event: MessageStreamEvent) => void;
+  readonly resolve: (value: unknown) => void;
 }
 
 class EvalLiveTurn implements EveEvalLiveTurn {
   readonly session: EveEvalSession;
   readonly sessionId: string;
   readonly #completion: Promise<EveEvalTurn>;
-  readonly #events: MessageStreamEvent[] = [];
+  readonly #initialView: SessionView;
+  readonly #earlier: SessionStreamEvent[] = [];
+  readonly #events: SessionStreamEvent[] = [];
+  readonly #earlierReceivedAt: number[] = [];
+  readonly #receivedAt: number[] = [];
   readonly #waiters = new Set<LiveEventWaiter>();
   #waitError: Error | undefined;
 
   constructor(input: {
-    readonly events: AsyncIterable<MessageStreamEvent>;
-    readonly observe: (event: MessageStreamEvent) => void;
-    readonly record: (events: readonly MessageStreamEvent[]) => EveEvalTurn;
+    readonly deliveryId?: string;
+    readonly endsWith?: (event: SessionStreamEvent) => boolean;
+    readonly events: AsyncIterable<SessionStreamEvent>;
+    readonly initialView: SessionView;
+    readonly observe: (event: SessionStreamEvent) => void;
+    readonly record: (
+      events: readonly SessionStreamEvent[],
+      earlier: readonly SessionStreamEvent[],
+      receivedAt: EvalReceivedAt,
+    ) => EveEvalTurn;
     readonly session: EveEvalSession;
     readonly sessionId: string;
   }) {
     this.session = input.session;
     this.sessionId = input.sessionId;
-    this.#completion = this.#consume(input.events, input.observe, input.record);
+    this.#initialView = input.initialView;
+    this.#completion = this.#consume(input.events, input.observe, input.record, input);
     void this.#completion.catch(() => {});
   }
 
-  get events(): readonly MessageStreamEvent[] {
+  get events(): readonly SessionStreamEvent[] {
     return this.#events;
   }
 
-  async cancel(): Promise<CancelSessionResult> {
+  get view(): SessionView {
+    return foldEvents(this.#initialView, [...this.#earlier, ...this.#events]);
+  }
+
+  async cancel(): Promise<Delivery> {
     return await this.session.cancel();
   }
 
@@ -394,41 +523,91 @@ class EvalLiveTurn implements EveEvalLiveTurn {
     return await this.#completion;
   }
 
-  async waitForEvent<TType extends MessageStreamEvent["type"]>(
+  async waitForEvent<TType extends SessionStreamEvent["type"]>(
     type: TType,
     options?: EveEvalWaitForEventOptions<TType>,
   ): Promise<EveEvalStreamEvent<TType>> {
-    const matches = (event: MessageStreamEvent): boolean =>
+    const matches = (event: SessionStreamEvent): boolean =>
       event.type === type &&
       (options?.data === undefined ||
-        matchesValue(options.data, "data" in event ? event.data : undefined));
-    const observed = this.#events.find(matches);
-    if (observed !== undefined) return observed as EveEvalStreamEvent<TType>;
-    if (this.#waitError !== undefined) throw this.#waitError;
+        matchesValue(options.data, "data" in event ? event.data : undefined)) &&
+      (options?.scope === undefined || matchesValue(options.scope, event.scope ?? {}));
+    const take = (event: SessionStreamEvent) =>
+      matches(event) ? (event as EveEvalStreamEvent<TType>) : undefined;
+    return await this.#waitFor(take, this.#events.find(matches) as EveEvalStreamEvent<TType>);
+  }
 
-    return await new Promise<EveEvalStreamEvent<TType>>((resolve, reject) => {
-      const waiter: LiveEventWaiter = {
-        matches,
-        reject,
-        resolve: (event) => resolve(event as EveEvalStreamEvent<TType>),
-      };
+  async waitForToolCall(
+    name: string,
+    options: Omit<EveEvalToolCallMatchOptions, "count"> = {},
+  ): Promise<EveEvalToolCall> {
+    const find = () =>
+      deriveRunFacts(this.#events, { sessionId: this.sessionId }).toolCalls.find(
+        (call) =>
+          call.name === name &&
+          call.status !== "pending" &&
+          toolCallMatches(call, { ...options, status: options.status ?? call.status }),
+      );
+    const take = (event: SessionStreamEvent) =>
+      event.type === "call.settled" ? find() : undefined;
+    return await this.#waitFor(take, find());
+  }
+
+  async #waitFor<T>(
+    take: (event: SessionStreamEvent) => T | undefined,
+    observed: T | undefined,
+  ): Promise<T> {
+    if (observed !== undefined) return observed;
+    if (this.#waitError !== undefined) throw this.#waitError;
+    return await new Promise<T>((resolve, reject) => {
+      const waiter: LiveEventWaiter = { reject, resolve: (value) => resolve(value as T), take };
       this.#waiters.add(waiter);
     });
   }
 
   async #consume(
-    source: AsyncIterable<MessageStreamEvent>,
-    observe: (event: MessageStreamEvent) => void,
-    record: (events: readonly MessageStreamEvent[]) => EveEvalTurn,
+    source: AsyncIterable<SessionStreamEvent>,
+    observe: (event: SessionStreamEvent) => void,
+    record: (
+      events: readonly SessionStreamEvent[],
+      earlier: readonly SessionStreamEvent[],
+      receivedAt: EvalReceivedAt,
+    ) => EveEvalTurn,
+    ending: {
+      readonly deliveryId?: string;
+      readonly endsWith?: (event: SessionStreamEvent) => boolean;
+    },
   ): Promise<EveEvalTurn> {
+    const { deliveryId, endsWith } = ending;
+    let matched = false;
     try {
       let sawBoundary = false;
-      for await (const event of source) {
+      const turn = new ResponseSegment();
+      const delivery = deliveryId === undefined ? undefined : new ResponseSegment({ deliveryId });
+      const earlier = this.#earlier;
+      const events =
+        deliveryId === undefined
+          ? source
+          : deliveryEvents(source, deliveryId, undefined, (event) => {
+              earlier.push(event);
+              this.#earlierReceivedAt.push(Date.now());
+              observe(event);
+            });
+      for await (const event of events) {
         this.#events.push(event);
+        this.#receivedAt.push(Date.now());
+        const endsTurn = turn.observe(event);
+        if (endsWith?.(event) === true) matched = true;
+        const endsSegment =
+          endsWith === undefined
+            ? delivery === undefined
+              ? endsTurn
+              : delivery.observe(event)
+            : matched && event.meta.endOfLine !== false;
         observe(event);
         this.#resolveWaiters(event);
 
-        if (isTurnFailureEvent(event)) {
+        if (failureOf(event) !== undefined) {
           this.#closeWaiters(
             new Error(
               `Session ${this.sessionId} failed before the expected event (${event.type}).`,
@@ -436,7 +615,7 @@ class EvalLiveTurn implements EveEvalLiveTurn {
           );
         }
 
-        if (isCurrentTurnBoundaryEvent(event)) {
+        if (endsSegment) {
           sawBoundary = true;
           this.#closeWaiters(
             new Error(`Session ${this.sessionId} reached ${event.type} before the expected event.`),
@@ -449,7 +628,10 @@ class EvalLiveTurn implements EveEvalLiveTurn {
         throw new Error(`Stream for session "${this.sessionId}" closed before a turn boundary.`);
       }
 
-      return record(this.#events);
+      return record(this.#events, earlier, {
+        earlier: this.#earlierReceivedAt,
+        events: this.#receivedAt,
+      });
     } catch (error) {
       const normalized = error instanceof Error ? error : new Error(String(error));
       this.#closeWaiters(normalized);
@@ -457,11 +639,12 @@ class EvalLiveTurn implements EveEvalLiveTurn {
     }
   }
 
-  #resolveWaiters(event: MessageStreamEvent): void {
+  #resolveWaiters(event: SessionStreamEvent): void {
     for (const waiter of this.#waiters) {
-      if (!waiter.matches(event)) continue;
+      const value = waiter.take(event);
+      if (value === undefined) continue;
       this.#waiters.delete(waiter);
-      waiter.resolve(event);
+      waiter.resolve(value);
     }
   }
 
@@ -479,31 +662,46 @@ interface EvalTurn extends EveEvalAssertions, EveEvalOutputAssertions {}
 
 class EvalTurn implements EveEvalTurn {
   readonly data: unknown;
-  readonly events: readonly MessageStreamEvent[];
-  readonly inputRequests: readonly InputRequest[];
-  readonly message: string | undefined;
+  readonly outcome?: DeliveryOutcome;
+  readonly error?: ErrorInfo;
+  readonly view: SessionView;
+  readonly sessionEnded: boolean;
+  readonly events: readonly SessionStreamEvent[];
+  readonly interactions: readonly Interaction[];
+  readonly reply: string | undefined;
+  readonly session: EveEvalSession;
   readonly sessionId: string;
-  readonly status: "completed" | "failed" | "waiting";
+  readonly status: RequestStatus | "working";
   readonly toolCalls: readonly EveEvalToolCall[];
   readonly #collector: AssertionCollector;
   readonly #derived: EveEvalDerivedFacts;
 
   constructor(input: {
     readonly collector: AssertionCollector;
+    readonly view: SessionView;
+    readonly sessionEnded: boolean;
+    readonly outcome?: DeliveryOutcome;
+    readonly error?: ErrorInfo;
     readonly data: unknown;
     readonly derived: EveEvalDerivedFacts;
-    readonly events: readonly MessageStreamEvent[];
-    readonly inputRequests: readonly InputRequest[];
+    readonly events: readonly SessionStreamEvent[];
+    readonly interactions: readonly Interaction[];
     readonly message: string | undefined;
+    readonly session: EveEvalSession;
     readonly sessionId: string;
-    readonly status: "completed" | "failed" | "waiting";
+    readonly status: RequestStatus | "working";
     readonly toolCalls: readonly EveEvalToolCall[];
   }) {
     this.data = input.data;
+    this.outcome = input.outcome;
+    this.error = input.error;
+    this.view = input.view;
+    this.sessionEnded = input.sessionEnded;
     this.events = input.events;
-    this.inputRequests = input.inputRequests;
-    this.message = input.message;
+    this.interactions = input.interactions;
+    this.reply = input.message;
     this.sessionId = input.sessionId;
+    this.session = input.session;
     this.status = input.status;
     this.toolCalls = input.toolCalls;
     this.#collector = input.collector;
@@ -530,6 +728,7 @@ class EvalTurn implements EveEvalTurn {
     name: string,
     options: Omit<EveEvalToolCallMatchOptions, "count"> = {},
   ): EveEvalToolCall {
+    assertReportedToolName(name, this.#collector.tools);
     const matching = this.toolCalls.filter(
       (call) => call.name === name && toolCallMatches(call, options),
     );
@@ -554,101 +753,12 @@ class EvalTurn implements EveEvalTurn {
   }
 }
 
-export class EvalSessionManager {
-  readonly #client: Client;
-  readonly #signal: AbortSignal | undefined;
-  readonly #collector: AssertionCollector;
-  readonly #onSessionStart: ((event: EvalSessionStartedEvent) => void) | undefined;
-  readonly #sessions: EvalSessionDriver[] = [];
-  #primary: EvalSessionDriver | undefined;
-
-  constructor(input: {
-    readonly client: Client;
-    readonly collector?: AssertionCollector;
-    readonly onSessionStart?: (event: EvalSessionStartedEvent) => void;
-    readonly signal?: AbortSignal;
-  }) {
-    this.#client = input.client;
-    this.#collector = input.collector ?? new AssertionCollector();
-    this.#onSessionStart = input.onSessionStart;
-    this.#signal = input.signal;
-  }
-
-  get primary(): EvalSessionDriver {
-    this.#primary ??= this.#createSession(true);
-    return this.#primary;
-  }
-
-  newSession(): EvalSessionDriver {
-    return this.#createSession(false);
-  }
-
-  async attachSession(
-    sessionId: string,
-    options?: { readonly startIndex?: number },
-  ): Promise<EvalSessionDriver> {
-    const session = this.#createAttachedSession(sessionId, options);
-    await session.readTurn(options);
-    return session;
-  }
-
-  watchTurn(sessionId: string, options?: { readonly startIndex?: number }): EveEvalLiveTurn {
-    return this.#createAttachedSession(sessionId, options).watchTurn(options, sessionId);
-  }
-
-  snapshots(): readonly EveEvalSessionResult[] {
-    return this.#sessions.map((session) => session.snapshot());
-  }
-
-  lastTurnSession(): EvalSessionDriver | undefined {
-    if (this.#primary?.lastTurn !== undefined) {
-      return this.#primary;
-    }
-
-    return this.#sessions.find((session) => session.lastTurn !== undefined);
-  }
-
-  hasActivity(): boolean {
-    return this.#sessions.length > 0;
-  }
-
-  #createSession(primary: boolean): EvalSessionDriver {
-    const session = new EvalSessionDriver({
-      client: this.#client,
-      collector: this.#collector,
-      onSessionStart: this.#onSessionStart,
-      primary,
-      signal: this.#signal,
-    });
-    this.#sessions.push(session);
-    return session;
-  }
-
-  #createAttachedSession(
-    sessionId: string,
-    options?: { readonly startIndex?: number },
-  ): EvalSessionDriver {
-    const session = new EvalSessionDriver({
-      client: this.#client,
-      collector: this.#collector,
-      onSessionStart: this.#onSessionStart,
-      primary: false,
-      session: this.#client.sessions.attach(sessionId, {
-        streamIndex: options?.startIndex ?? 0,
-      }),
-      signal: this.#signal,
-    });
-    this.#sessions.push(session);
-    return session;
-  }
-}
-
 function attachSignal(input: SendTurnPayload, signal: AbortSignal | undefined): SendTurnPayload {
   if (signal === undefined) return input;
   return input.signal === undefined ? { ...input, signal } : input;
 }
 
-function formatInputRequestFilter(filter: EveEvalInputRequestMatchOptions): string {
+function formatInteractionFilter(filter: EveEvalInteractionMatchOptions): string {
   return JSON.stringify(filter);
 }
 
@@ -661,40 +771,14 @@ function inputRequirementFailed(
   throw new EvalRequirementFailed();
 }
 
-function outputOf(turn: EveEvalTurn | undefined): unknown {
-  if (turn === undefined) return null;
-  return turn.data === undefined ? (turn.message ?? null) : turn.data;
-}
-
-function requireSessionId(sessionId: string | undefined): string {
-  if (sessionId === undefined) {
-    throw new Error("Eval session produced a turn without a session id.");
-  }
-  return sessionId;
-}
-
-function assertRequestHasOption(request: InputRequest, optionId: string): void {
-  if (request.options === undefined || request.options.length === 0) {
-    throw new Error(`Input request "${request.requestId}" has no selectable options.`);
+function assertRequestHasOption(request: Interaction, optionId: string): void {
+  if (request.request.options === undefined || request.request.options.length === 0) {
+    throw new Error(`Input request "${request.interactionId}" has no selectable options.`);
   }
 
-  if (!request.options.some((option) => option.id === optionId)) {
-    throw new Error(`Input request "${request.requestId}" does not offer option "${optionId}".`);
-  }
-}
-
-function inferMediaType(filePath: string): string {
-  switch (extname(filePath).toLowerCase()) {
-    case ".gif":
-      return "image/gif";
-    case ".jpg":
-    case ".jpeg":
-      return "image/jpeg";
-    case ".png":
-      return "image/png";
-    case ".webp":
-      return "image/webp";
-    default:
-      return "application/octet-stream";
+  if (!request.request.options.some((option) => option.id === optionId)) {
+    throw new Error(
+      `Input request "${request.interactionId}" does not offer option "${optionId}".`,
+    );
   }
 }

@@ -29,6 +29,13 @@ describe("buildHomePageResponse", () => {
     expect(body).not.toContain('<h1 class="mono">eve</h1>');
   });
 
+  it("renders the eve favicon as an embedded SVG", async () => {
+    const body = await buildResponseForRequest("https://my-agent.example.com/").text();
+
+    expect(body).toContain('<link rel="icon" href="data:image/svg+xml,');
+    expect(body).toContain('type="image/svg+xml">');
+  });
+
   it("renders and escapes the baked-in agent name", async () => {
     const response = buildHomePageResponse(
       { agentName: 'support"><script>alert(1)</script>' },
@@ -53,7 +60,7 @@ describe("buildHomePageResponse", () => {
     const body = await response.text();
 
     expect(body).toContain("support-$&amp;-agent");
-    expect(body).toContain("eve dev https://agent-$&amp;.example");
+    expect(body).toContain("eve remote connect --url https://agent-$&amp;.example");
     expect(body).not.toContain("{{AGENT_NAME}}");
     expect(body).not.toContain("{{DEPLOYMENT_URL}}");
   });
@@ -61,19 +68,17 @@ describe("buildHomePageResponse", () => {
   it("echoes the deployment origin into the `eve dev` hint", async () => {
     const body = await buildResponseForRequest("https://my-agent.example.com/").text();
 
-    expect(body).toContain("eve dev https://my-agent.example.com");
+    expect(body).toContain("eve remote connect --url https://my-agent.example.com");
     expect(body).not.toContain("eve dev {{DEPLOYMENT_URL}}");
   });
 
   it("prefers x-forwarded-host / x-forwarded-proto over the raw request URL", async () => {
-    // Vercel's edge forwards the public-facing host on these headers; the
-    // raw `request.url` Nitro sees is the internal route target.
     const body = await buildResponseForRequest("http://0.0.0.0:3000/", {
       "x-forwarded-host": "agent.production.example",
       "x-forwarded-proto": "https",
     }).text();
 
-    expect(body).toContain("eve dev https://agent.production.example");
+    expect(body).toContain("eve remote connect --url https://agent.production.example");
     expect(body).not.toContain("0.0.0.0");
   });
 
@@ -83,7 +88,7 @@ describe("buildHomePageResponse", () => {
       "x-forwarded-proto": "https",
     }).text();
 
-    expect(body).toContain("eve dev https://public.example");
+    expect(body).toContain("eve remote connect --url https://public.example");
     expect(body).not.toContain("internal-edge");
   });
 
@@ -100,9 +105,6 @@ describe("buildHomePageResponse", () => {
   it("does not leak any agent configuration", async () => {
     const body = await buildResponseForRequest("https://my-agent.example.com/").text();
 
-    // The deployed URL is reachable by anonymous callers, so the response
-    // must not advertise model/provider details, instructions text, or the
-    // authenticated eve API surface.
     expect(body).not.toMatch(/openai|anthropic|gpt|claude/i);
     expect(body).not.toMatch(/instructions/i);
     expect(body).not.toMatch(/\/eve\/v1\//);
@@ -114,11 +116,17 @@ describe("buildHomePageResponse", () => {
 
     expect(body).toContain('<meta name="robots" content="noindex">');
     expect(body).toContain('<meta name="referrer" content="no-referrer">');
-    // No external fonts, scripts, or images — the deployment must not
-    // leak its origin to a third party just by being visited.
-    expect(body).not.toMatch(/<script[\s>]/i);
+    expect(body).not.toMatch(/<script[^>]+src=/i);
     expect(body).not.toMatch(/<img[\s>]/i);
     expect(body).not.toMatch(/<link[^>]+href=["']https?:/i);
     expect(body).not.toMatch(/@import|url\(https?:/i);
+  });
+
+  it("renders an inline copy button wired to the terminal command", async () => {
+    const body = await buildResponseForRequest("https://my-agent.example.com/").text();
+
+    expect(body).toContain('<button type="button" class="terminal-copy"');
+    expect(body).toContain("navigator.clipboard.writeText");
+    expect(body).toContain("command.textContent");
   });
 });

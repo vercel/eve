@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { select, text } from "#setup/ask.js";
 import { appendEnv } from "#setup/append-env.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
-import { deriveSlackConnectorSlug } from "#setup/scaffold/index.js";
+import { connectChannelTemplate, deriveSlackConnectorSlug } from "#setup/scaffold/index.js";
 import { writeTextFile } from "#setup/scaffold/files.js";
 
 import { provisionLinqConnector, type LinqExistingAccountCredentials } from "./connect.js";
@@ -40,13 +40,12 @@ export default linqChannel({
 `;
 
 function connectTemplate(uid: string): string {
-  return `import { connectLinqCredentials } from "@vercel/connect/eve";
-import { linqChannel } from "eve/channels/linq";
-
-export default linqChannel({
-  credentials: connectLinqCredentials(${JSON.stringify(uid)}),
-});
-`;
+  return connectChannelTemplate({
+    channel: "linq",
+    channelExport: "linqChannel",
+    credentialsExport: "connectLinqCredentials",
+    connectorUid: uid,
+  });
 }
 
 export async function prepareLinqSetup(
@@ -169,14 +168,14 @@ export async function prepareLinqSetup(
   return { credentials, apiKey: apiKey.trim(), signingSecret: signingSecret.trim() };
 }
 
-export async function applyLinqSetup(plan: LinqSetupPlan, context: SetupApplyContext) {
+async function applyLinqSetup(plan: LinqSetupPlan, context: SetupApplyContext) {
   const path = join(context.appRoot, "agent/channels/linq.ts");
   let phoneNumber: string | undefined;
   if (plan.credentials === "connect") {
     const connectorInput: Parameters<typeof provisionLinqConnector>[0] = {
       log: context.presenter.log,
       project: plan.project!,
-      projectRoot: context.appRoot,
+      projectRoot: context.projectRoot,
       slug: plan.connectorSlug!,
       signal: context.signal,
     };
@@ -190,7 +189,7 @@ export async function applyLinqSetup(plan: LinqSetupPlan, context: SetupApplyCon
       context.presenter.note(phoneNumber, "Text your agent", { tone: "success" });
     }
   } else {
-    await appendEnv(join(context.appRoot, ".env.local"), {
+    await appendEnv(join(context.projectRoot, ".env.local"), {
       LINQ_API_KEY: plan.apiKey!,
       LINQ_WEBHOOK_SECRET: plan.signingSecret!,
     });

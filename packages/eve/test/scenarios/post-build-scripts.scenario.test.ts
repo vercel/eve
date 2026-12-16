@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const runFile = promisify(execFile);
 const createScratchDirectory = useTemporaryDirectories();
@@ -30,7 +30,6 @@ async function createPostBuildFixture(
 
   await mkdir(join(packageRoot, "scripts"), { recursive: true });
   await mkdir(join(packageRoot, "dist", "src", "chunks"), { recursive: true });
-  await mkdir(join(packageRoot, "dist", "src", "cli", "commands"), { recursive: true });
   await mkdir(join(packageRoot, "dist", "src", "internal", "application"), {
     recursive: true,
   });
@@ -51,11 +50,11 @@ async function createPostBuildFixture(
       "catalog:",
       '  ai: "2.0.0"',
       '  better-auth: "1.6.26"',
+      '  "@vercel/connect": "2.9.2"',
       '  next: "16.2.6"',
       '  react: "19.2.6"',
       '  react-dom: "19.2.6"',
       '  streamdown: "2.5.0"',
-      '  "@vercel/connect": "3.0.0"',
       '  "@types/react": "19.2.15"',
       '  "@types/react-dom": "19.2.3"',
       '  zod: "4.0.0"',
@@ -73,6 +72,60 @@ async function createPostBuildFixture(
 }
 
 describe("post-build scripts", () => {
+  it.each(["present", "released"])(
+    "copies compiled assets without traversing a %s vendor lock",
+    async (lockState) => {
+      const packageRoot = await createPostBuildFixture();
+      await copyScript(packageRoot, "copy-compiled-assets.mjs");
+      const compiledRoot = join(packageRoot, ".generated", "compiled");
+      const moduleRoot = join(compiledRoot, "@eve", "catalog");
+      const lockPath = join(compiledRoot, ".vendor-lock");
+      await mkdir(moduleRoot, { recursive: true });
+      await mkdir(lockPath);
+      await writeFile(join(moduleRoot, "index.js"), "export const catalog = [];\n");
+      await writeFile(join(moduleRoot, "index.d.ts"), "export declare const catalog: [];\n");
+      await writeFile(join(lockPath, "owner.json"), '{"pid":123}\n');
+
+      const runnerPath = join(packageRoot, "copy-assets-test.mjs");
+      await writeFile(
+        runnerPath,
+        [
+          'import fs from "node:fs/promises";',
+          'import { syncBuiltinESMExports } from "node:module";',
+          'import { join } from "node:path";',
+          'const lockPath = join(process.cwd(), ".generated", "compiled", ".vendor-lock");',
+          ...(lockState === "released"
+            ? [
+                "const copy = fs.cp;",
+                "fs.cp = (source, destination, options) => copy(source, destination, {",
+                "  ...options,",
+                "  filter: async (source, destination) => {",
+                "    if (source === lockPath) await fs.rm(lockPath, { recursive: true });",
+                "    return options.filter?.(source, destination) ?? true;",
+                "  },",
+                "});",
+                "syncBuiltinESMExports();",
+              ]
+            : []),
+          'const { copyCompiledAssets } = await import("./scripts/copy-compiled-assets.mjs");',
+          "await copyCompiledAssets();",
+        ].join("\n"),
+      );
+      await runFile(process.execPath, [runnerPath], { cwd: packageRoot });
+
+      const copiedRoot = join(packageRoot, "dist", "src", "compiled");
+      await expect(readFile(join(copiedRoot, "@eve", "catalog", "index.js"), "utf8")).resolves.toBe(
+        "export const catalog = [];\n",
+      );
+      await expect(
+        readFile(join(copiedRoot, "@eve", "catalog", "index.d.ts"), "utf8"),
+      ).resolves.toBe("export declare const catalog: [];\n");
+      await expect(access(join(copiedRoot, ".vendor-lock"))).rejects.toThrow();
+      if (lockState === "released") await expect(access(lockPath)).rejects.toThrow();
+      else await expect(access(join(lockPath, "owner.json"))).resolves.toBeUndefined();
+    },
+  );
+
   it("copies docs without overwriting the package README", async () => {
     const packageReadme = "# Package README\nKeep me as-is.\n";
     const packageRoot = await createPostBuildFixture({ packageReadme });
@@ -106,15 +159,11 @@ describe("post-build scripts", () => {
       "utf8",
     );
     await writeFile(
-      join(packageRoot, "dist", "src", "cli", "commands", "channels.js"),
-      'export const connect = "__VERCEL_CONNECT_VERSION__";\n',
-      "utf8",
-    );
-    await writeFile(
       join(packageRoot, "dist", "src", "chunks", "scaffold-abc123.js"),
       [
         'export const ai = "__AI_SDK_VERSION__";',
         'export const betterAuth = "__BETTER_AUTH_VERSION__";',
+        'export const connect = "__CONNECT_VERSION__";',
         'export const next = "__NEXT_VERSION__";',
         'export const react = "__REACT_VERSION__";',
         'export const reactDom = "__REACT_DOM_VERSION__";',
@@ -137,14 +186,12 @@ describe("post-build scripts", () => {
       readFile(join(packageRoot, "dist", "src", "internal", "application", "package.js"), "utf8"),
     ).resolves.toBe('export const version = "1.2.3";\n');
     await expect(
-      readFile(join(packageRoot, "dist", "src", "cli", "commands", "channels.js"), "utf8"),
-    ).resolves.toBe('export const connect = "3.0.0";\n');
-    await expect(
       readFile(join(packageRoot, "dist", "src", "chunks", "scaffold-abc123.js"), "utf8"),
     ).resolves.toBe(
       [
         'export const ai = "2.0.0";',
         'export const betterAuth = "1.6.26";',
+        'export const connect = "2.9.2";',
         'export const next = "16.2.6";',
         'export const react = "19.2.6";',
         'export const reactDom = "19.2.6";',

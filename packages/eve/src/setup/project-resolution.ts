@@ -1,18 +1,12 @@
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import { z } from "zod";
 
-import {
-  readVercelProjectLink,
-  type VercelProjectLink,
-  VercelProjectLinkSchema,
-} from "#internal/vercel/project-link.js";
+import { readVercelProjectLink, type VercelProjectLink } from "#internal/vercel/project-link.js";
+import { readVercelResourceName } from "#internal/vercel/api-resource.js";
 import { captureVercel } from "./primitives/run-vercel.js";
 
-/** Link and production-deployment status for a Vercel project directory. */
 export type DeploymentState = "unlinked" | "linked" | "deployed";
 
-/** Vercel project data resolved from local link metadata and the API. */
 export interface DeploymentInfo {
   state: DeploymentState;
   projectId?: string;
@@ -20,27 +14,8 @@ export interface DeploymentInfo {
   productionUrl?: string;
 }
 
-const VercelProjectEnvironmentSchema = z.object({
-  VERCEL_ORG_ID: VercelProjectLinkSchema.shape.orgId,
-  VERCEL_PROJECT_ID: VercelProjectLinkSchema.shape.projectId,
-});
-
-/** Validated Vercel owner and project identifiers. */
 export type VercelProjectReference = VercelProjectLink;
 
-/** Parses the complete Vercel owner and project environment pair. */
-export function projectReferenceFromEnvironment(
-  environment: Readonly<Record<string, string | undefined>>,
-): VercelProjectReference | undefined {
-  const parsed = VercelProjectEnvironmentSchema.safeParse(environment);
-  if (!parsed.success) return undefined;
-  return {
-    orgId: parsed.data.VERCEL_ORG_ID,
-    projectId: parsed.data.VERCEL_PROJECT_ID,
-  };
-}
-
-/** Rejects Vercel's unsupported legacy link directory before link mutation. */
 export async function assertNoLegacyProjectLinkDirectory(projectRoot: string): Promise<void> {
   try {
     if (!(await stat(join(projectRoot, ".now"))).isDirectory()) return;
@@ -54,7 +29,6 @@ export async function assertNoLegacyProjectLinkDirectory(projectRoot: string): P
   );
 }
 
-/** Reads a validated project reference from Vercel's link metadata directory. */
 export async function readProjectLink(
   projectPath: string,
 ): Promise<VercelProjectReference | undefined> {
@@ -66,7 +40,6 @@ interface VercelApiProject {
   targets?: { production?: { alias?: unknown } };
 }
 
-/** Cancellation options shared by Vercel project read/operation helpers. */
 export interface VercelProjectOperationOptions {
   readonly signal?: AbortSignal;
 }
@@ -104,9 +77,6 @@ async function fetchProductionAlias(
   }
 }
 
-/**
- * Reads local Vercel link metadata and checks whether the linked project has a production alias.
- */
 export async function detectDeployment(
   projectPath: string,
   options: VercelProjectOperationOptions = {},
@@ -130,19 +100,11 @@ export async function detectDeployment(
   };
 }
 
-/** Human-readable identity of a linked Vercel project, for the dashboard status bar. */
 export interface ProjectIdentity {
   projectName: string;
-  /** The team's display name; absent for a personal-account project. */
   teamName?: string;
 }
 
-interface VercelApiNamed {
-  name?: unknown;
-  slug?: unknown;
-}
-
-/** Reads a `name` (or `slug` fallback) off a Vercel API resource, or undefined. */
 async function fetchVercelName(
   apiPath: string,
   orgId: string,
@@ -155,26 +117,12 @@ async function fetchVercelName(
   });
   if (!result.ok) return undefined;
   try {
-    const parsed = JSON.parse(result.stdout) as VercelApiNamed;
-    if (typeof parsed.name === "string" && parsed.name.length > 0) return parsed.name;
-    if (typeof parsed.slug === "string" && parsed.slug.length > 0) return parsed.slug;
-    return undefined;
+    return readVercelResourceName(JSON.parse(result.stdout));
   } catch {
     return undefined;
   }
 }
 
-/**
- * Resolves a linked project's human-readable name and team for the dashboard
- * status bar, from local Vercel link metadata plus the Vercel API. A
- * personal-account project (a non-`team_` org) carries no team, so `teamName`
- * is absent; the project name falls back to its id if the API call fails.
- *
- * Returns `undefined` when the directory is not linked. Network-bound: callers
- * render a loading affordance and cache the result.
- *
- * @param projectPath Absolute path of the linked project directory.
- */
 export async function detectProjectIdentity(
   projectPath: string,
   options: VercelProjectOperationOptions = {},
@@ -183,8 +131,6 @@ export async function detectProjectIdentity(
   const link = await readProjectLink(projectPath);
   if (link === undefined) return undefined;
 
-  // Independent lookups; fetched concurrently because this read gates the
-  // first paint of every surface that names the link (/model, the dashboard).
   const [projectName, teamName] = await Promise.all([
     fetchVercelName(
       `/v9/projects/${link.projectId}?teamId=${link.orgId}`,
@@ -219,10 +165,6 @@ export function projectResolutionFromDeployment(deployment: DeploymentInfo): Pro
   return { kind: "linked", projectId: deployment.projectId };
 }
 
-/**
- * Side-effect-free fact gathering after a link: reads local Vercel link
- * metadata to resolve the project. The on-disk link is the single source of truth.
- */
 export async function detectProjectResolution(
   projectRoot: string,
   options: VercelProjectOperationOptions = {},

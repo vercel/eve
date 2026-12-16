@@ -1,0 +1,366 @@
+{
+  "name": "deepswe-lean",
+  "version": "v2",
+  "sources": [
+    {
+      "category": "swe",
+      "kind": "git",
+      "url": "https://github.com/datacurve-ai/deep-swe.git",
+      "commit": "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea",
+      "tasks": [
+        "tasks/participle-grammar-conflict-analysis",
+        "tasks/helm-array-merge-strategies",
+        "tasks/onedump-dump-encryption-pipeline",
+        "tasks/go-critic-doc-link-checker",
+        "tasks/go-git-worktree-merge-conflicts",
+        "tasks/opa-rego-rule-profiling",
+        "tasks/prometheus-typed-label-sorting",
+        "tasks/yaegi-go-embed-directives",
+        "tasks/goreleaser-retry-publish-auditing",
+        "tasks/kcp-go-multiplexed-kcp-streams",
+        "tasks/tengo-callable-instance-isolation",
+        "tasks/kombu-virtual-queue-dead-lettering",
+        "tasks/langchain-request-coalescing",
+        "tasks/python-statemachine-state-data-scoping",
+        "tasks/httpx-streaming-json-iteration",
+        "tasks/dateutil-rfc5545-timezone-interop",
+        "tasks/ipython-session-bundle-replay",
+        "tasks/textual-kitty-key-phases",
+        "tasks/mobly-grouped-test-barriers",
+        "tasks/sqlite-utils-safe-import-checkpoints",
+        "tasks/bandit-incremental-cache-control",
+        "tasks/mnamer-daemon-watch-lifecycle",
+        "tasks/effect-sse-httpapi-streaming",
+        "tasks/obsidian-linter-link-format-conversion",
+        "tasks/awilix-async-container-initialization",
+        "tasks/cliffy-config-file-parsing",
+        "tasks/superjson-error-stack-serialization",
+        "tasks/optique-conditional-option-dependencies",
+        "tasks/arktype-json-schema-refs-dependencies",
+        "tasks/koota-composite-trait-aspects",
+        "tasks/kea-atomic-signal-selectors",
+        "tasks/query-persist-restored-query-state",
+        "tasks/ts-pattern-match-each",
+        "tasks/fd-deterministic-multi-key-sorting",
+        "tasks/csstree-shorthand-expansion-compression"
+      ],
+      "corrections": [
+        {
+          "task": "participle-grammar-conflict-analysis",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "3456b6108ac7d3e14e379af7e92a61b44d3f8947a212cdde2e407f346ab845b6",
+              "replacement": "release/verifiers/deepswe/participle-grammar-conflict-analysis/task.toml"
+            }
+          }
+        },
+        {
+          "task": "helm-array-merge-strategies",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "ce111f2acc7237a7c1e767fcb871a91ccdeea767bfb87f6f21c058efbb530626",
+              "replacement": "release/verifiers/deepswe/helm-array-merge-strategies/task.toml"
+            }
+          }
+        },
+        {
+          "task": "onedump-dump-encryption-pipeline",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "5cc40301f1e93c0bec6dc6a5d4dd8a91dd30df7489ff7ea0f4a3eb280bf4d2b2",
+              "replacement": "release/verifiers/deepswe/onedump-dump-encryption-pipeline/task.toml"
+            }
+          }
+        },
+        {
+          "task": "go-critic-doc-link-checker",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "38ca3fb39ac476817895615ce3cf962c223e57e0e2359b64d16f19aa457b747e",
+              "replacement": "release/verifiers/deepswe/go-critic-doc-link-checker/task.toml"
+            }
+          }
+        },
+        {
+          "task": "go-git-worktree-merge-conflicts",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "17a105a1d8e8aed5f45da06820dc65a1048a3a3f5a8d0f2dbd7c23ee74f94eb9",
+              "replacement": "release/verifiers/deepswe/go-git-worktree-merge-conflicts/task.toml"
+            }
+          }
+        },
+        {
+          "task": "opa-rego-rule-profiling",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "1584034120b0c598b342c56f1a88c95ca2d7d16be64e2e790ce229a6055a2c28",
+              "replacement": "release/verifiers/deepswe/opa-rego-rule-profiling/task.toml"
+            }
+          }
+        },
+        {
+          "task": "prometheus-typed-label-sorting",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "ee7b6fe19ee8477f8a2eda14bf36da1eba3ab41a52e475a9f7f5118e23e4b1f1",
+              "replacement": "release/verifiers/deepswe/prometheus-typed-label-sorting/task.toml"
+            }
+          }
+        },
+        {
+          "task": "yaegi-go-embed-directives",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "86cb84cb6954f1816674cb7d206cb3b68a43eadc3a45c2eb5e8cfd07f5b431b5",
+              "replacement": "release/verifiers/deepswe/yaegi-go-embed-directives/task.toml"
+            }
+          }
+        },
+        {
+          "task": "goreleaser-retry-publish-auditing",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "deddcda00d669f9962eec4cdd418549a54c6ad2e51cf52cbcd253637e5f1d9c1",
+              "replacement": "release/verifiers/deepswe/goreleaser-retry-publish-auditing/task.toml"
+            }
+          }
+        },
+        {
+          "task": "kcp-go-multiplexed-kcp-streams",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "5e96d688262621929f72f333abd4b42c324eeef838ec527a8c127d60cad1a71c",
+              "replacement": "release/verifiers/deepswe/kcp-go-multiplexed-kcp-streams/task.toml"
+            }
+          }
+        },
+        {
+          "task": "tengo-callable-instance-isolation",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "5d9da4f19acad54ac5262742ecc6856ccc763e6902717a858e8379bfc5a0ed90",
+              "replacement": "release/verifiers/deepswe/tengo-callable-instance-isolation/task.toml"
+            }
+          }
+        },
+        {
+          "task": "kombu-virtual-queue-dead-lettering",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "9893e227362bfe1d99340ed20eed31f552d54281b0dddf068276db4327d87148",
+              "replacement": "release/verifiers/deepswe/kombu-virtual-queue-dead-lettering/task.toml"
+            }
+          }
+        },
+        {
+          "task": "langchain-request-coalescing",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "efd60419b581db6e23c27d4c234b3af6bb4bdd976fa510e40ced09c7eaaaeb98",
+              "replacement": "release/verifiers/deepswe/langchain-request-coalescing/task.toml"
+            }
+          }
+        },
+        {
+          "task": "python-statemachine-state-data-scoping",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "70834d169bc3d03bb362df6ffd41995fbb5c85abf8cc2b53c63f31562423f83a",
+              "replacement": "release/verifiers/deepswe/python-statemachine-state-data-scoping/task.toml"
+            }
+          }
+        },
+        {
+          "task": "httpx-streaming-json-iteration",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "4539d7eb6bc6e38c202b7b7afdf808c3f7aaa06283b58cc91f1d3aa437334e63",
+              "replacement": "release/verifiers/deepswe/httpx-streaming-json-iteration/task.toml"
+            }
+          }
+        },
+        {
+          "task": "dateutil-rfc5545-timezone-interop",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "0908cc9e22d4b0bcd9605598eea9d4fe4733307da8efe86a055c1816251578c6",
+              "replacement": "release/verifiers/deepswe/dateutil-rfc5545-timezone-interop/task.toml"
+            }
+          }
+        },
+        {
+          "task": "ipython-session-bundle-replay",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "eaf41b8bf1a7965f6d050b6b4c3799a919871461a29dab6fc681852eba9a5417",
+              "replacement": "release/verifiers/deepswe/ipython-session-bundle-replay/task.toml"
+            }
+          }
+        },
+        {
+          "task": "textual-kitty-key-phases",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "0470d205fd7feb2177ad8a2b1741c35c3ed179cdef9430c781f33aba141f98bd",
+              "replacement": "release/verifiers/deepswe/textual-kitty-key-phases/task.toml"
+            }
+          }
+        },
+        {
+          "task": "mobly-grouped-test-barriers",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "872d09f2629bd0cb136f1e5e85191559641266f88477e48cb7c5c96af862545a",
+              "replacement": "release/verifiers/deepswe/mobly-grouped-test-barriers/task.toml"
+            }
+          }
+        },
+        {
+          "task": "sqlite-utils-safe-import-checkpoints",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "8ec600f3b0672064e193591775650336329f4473f8a87ea6d4ef697ded79a949",
+              "replacement": "release/verifiers/deepswe/sqlite-utils-safe-import-checkpoints/task.toml"
+            }
+          }
+        },
+        {
+          "task": "bandit-incremental-cache-control",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "1807632d919182dd98c7ba8398ef82f8d0982b12739c0b209322130893424a75",
+              "replacement": "release/verifiers/deepswe/bandit-incremental-cache-control/task.toml"
+            }
+          }
+        },
+        {
+          "task": "mnamer-daemon-watch-lifecycle",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "73b6024b768f0af0a178de6de7aa59ac460c2ec96fe1ca7cc9ac35269c118916",
+              "replacement": "release/verifiers/deepswe/mnamer-daemon-watch-lifecycle/task.toml"
+            }
+          }
+        },
+        {
+          "task": "effect-sse-httpapi-streaming",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "51a10714acd40f8fae6823ef0c7f7d24d0b0972568ca9a8d0690d25ff0656464",
+              "replacement": "release/verifiers/deepswe/effect-sse-httpapi-streaming/task.toml"
+            }
+          }
+        },
+        {
+          "task": "obsidian-linter-link-format-conversion",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "52a326cb1d708909e778398b71920e0c43f86ef533f14f01a8f5d117e2dc7951",
+              "replacement": "release/verifiers/deepswe/obsidian-linter-link-format-conversion/task.toml"
+            }
+          }
+        },
+        {
+          "task": "awilix-async-container-initialization",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "051f78a9f7c1641dfa9a362dacf26a8ea3b4100eaade210db2a74ef23061fc3d",
+              "replacement": "release/verifiers/deepswe/awilix-async-container-initialization/task.toml"
+            }
+          }
+        },
+        {
+          "task": "cliffy-config-file-parsing",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "c21651d7a9fd6b3dbe5562e804153c51775cf1d4ed112f775229d11560b94ba4",
+              "replacement": "release/verifiers/deepswe/cliffy-config-file-parsing/task.toml"
+            }
+          }
+        },
+        {
+          "task": "superjson-error-stack-serialization",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "c808502b1f72060e23e3ac7885b6edd8fa49ad68f2e175f017d560222145cd33",
+              "replacement": "release/verifiers/deepswe/superjson-error-stack-serialization/task.toml"
+            }
+          }
+        },
+        {
+          "task": "optique-conditional-option-dependencies",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "21fdf725891f2c73a44723242e397fd0333800c2209f76f83eb8ed2d357ec273",
+              "replacement": "release/verifiers/deepswe/optique-conditional-option-dependencies/task.toml"
+            }
+          }
+        },
+        {
+          "task": "arktype-json-schema-refs-dependencies",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "6a91e7bd0fd5d1154f77e84c69a62d266e24552c83954dec0f18d3471b6a809c",
+              "replacement": "release/verifiers/deepswe/arktype-json-schema-refs-dependencies/task.toml"
+            }
+          }
+        },
+        {
+          "task": "koota-composite-trait-aspects",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "fa101fd31b866c79a5d14188e5d1a8e84d9a770703f4c5ac5c983eff4a599ee7",
+              "replacement": "release/verifiers/deepswe/koota-composite-trait-aspects/task.toml"
+            }
+          }
+        },
+        {
+          "task": "kea-atomic-signal-selectors",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "e348f26d469643cf8bfd535e9d9f86c8c20f7e7169aeda515223874a9dea271c",
+              "replacement": "release/verifiers/deepswe/kea-atomic-signal-selectors/task.toml"
+            }
+          }
+        },
+        {
+          "task": "query-persist-restored-query-state",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "d3ffb5325266363d392750f96eb2ad9a453a8252ba6dac2d4cbd9538b16d9276",
+              "replacement": "release/verifiers/deepswe/query-persist-restored-query-state/task.toml"
+            }
+          }
+        },
+        {
+          "task": "ts-pattern-match-each",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "3a18942908d8e2441ebb9fc13da6ad6d8ea10cf4ecc9258689fd0a1f22a7bed2",
+              "replacement": "release/verifiers/deepswe/ts-pattern-match-each/task.toml"
+            }
+          }
+        },
+        {
+          "task": "fd-deterministic-multi-key-sorting",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "85ed92e88c27e6b9d789cd35d05a17ba92c1cefbd93cea6800e256889fdf0714",
+              "replacement": "release/verifiers/deepswe/fd-deterministic-multi-key-sorting/task.toml"
+            }
+          }
+        },
+        {
+          "task": "csstree-shorthand-expansion-compression",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "461fbe15ef2afa084f988e225fab1bfafeb02d7f34114b55e01fefbd66ee31e6",
+              "replacement": "release/verifiers/deepswe/csstree-shorthand-expansion-compression/task.toml"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

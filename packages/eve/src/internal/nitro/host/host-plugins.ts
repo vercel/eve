@@ -1,0 +1,223 @@
+import { posix, win32 } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  resolvePackageRoot,
+  resolveWorkflowModulePath,
+  WORKFLOW_MODULE_SPECIFIERS,
+} from "#internal/application/package.js";
+import { createAuthoredPlugins } from "#internal/bundler/authored-plugins.js";
+import {
+  createExtensionMountPlugin,
+  parseExtensionMountId,
+  resolveExtensionMountForId,
+  tagExtensionMountId,
+} from "#internal/bundler/extension-mount-plugin.js";
+import { createExtensionScopePlugin } from "#internal/bundler/extension-scope-plugin.js";
+import { createPseudoPackagePlugin } from "#internal/bundler/pseudo-packages.js";
+import type { ExtensionMountMetadata } from "#shared/host-metadata.js";
+import { escapeRegex, exactRegex, pathsRegex } from "#internal/bundler/filters.js";
+import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
+import { createHostedGraphPlugin } from "#internal/nitro/host/hosted-graph-plugin.js";
+import { workflowHandlerPath } from "#internal/nitro/host/host-routes.js";
+import type { WorkflowArtifacts } from "#internal/workflow-build/builder.js";
+import type { NitroBuildPlugin } from "nitro/types";
+import { workflowTransformFilename } from "#internal/workflow-build/workflow-file-identity.js";
+import { applyWorkflowTransform } from "#internal/workflow-build/workflow-builders.js";
+
+export interface HostPluginsInput {
+  readonly appRoot: string;
+  readonly authoredPackageRoot: string;
+  readonly externals: ExternalsPolicy;
+  readonly extensionMounts: readonly ExtensionMountMetadata[];
+  readonly extensionOverridePaths: ReadonlyMap<string, string>;
+  readonly instrumentationEntryPlugin?: NitroBuildPlugin;
+  readonly instrumentationSourcePaths?: readonly string[];
+  readonly hostBundledPackageRoots?: readonly string[];
+  readonly runtimeModules: readonly string[];
+  readonly workflowArtifacts: WorkflowArtifacts;
+}
+
+export function createHostPlugins(input: HostPluginsInput): NitroBuildPlugin[] {
+  const { stepTargets, stepsPath, workflowsPath } = input.workflowArtifacts;
+  const plugins: (NitroBuildPlugin | null)[] = [
+    stepTargets.length === 0
+      ? null
+      : createStepTransformPlugin(input.appRoot, stepTargets, input.extensionMounts),
+    createSideEffectModulesPlugin(input.appRoot, [
+      ...stepTargets,
+      stepsPath,
+      workflowsPath,
+      workflowHandlerPath(input.workflowArtifacts),
+      ...(input.instrumentationSourcePaths ?? []),
+      ...input.runtimeModules,
+    ]),
+    input.instrumentationEntryPlugin ?? null,
+    createPseudoPackagePlugin(),
+    createHostedGraphPlugin({
+      appRoot: input.appRoot,
+      authoredPackageRoot: input.authoredPackageRoot,
+      externals: input.externals,
+    }),
+    createExtensionMountPlugin(input.extensionMounts, input.extensionOverridePaths, {
+      bindHandles: true,
+    }),
+    createExtensionScopePlugin(
+      input.extensionMounts.map((mount) => ({
+        mountId: mount.mountId,
+        sourceRoot: mount.sourceRoot,
+      })),
+    ),
+    ...createAuthoredPlugins({
+      authoredSourceOnly: true,
+      hostBundledPackageRoots: input.hostBundledPackageRoots,
+      packageRoot: input.authoredPackageRoot,
+    }),
+  ];
+  return plugins
+    .filter((plugin) => plugin !== null)
+    .map((plugin) => ({ ...plugin, enforce: "pre" as const }));
+}
+
+function normalizePath(path: string): string {
+  return path.replaceAll("\\", "/");
+}
+
+function stripPathQueryAndHash(path: string): string {
+  return path.split(/[?#]/u, 1)[0] ?? path;
+}
+
+export interface ModulePathMatcher {
+  readonly match: (specifier: string, importer?: string) => string | null;
+  readonly idFilter: RegExp;
+  readonly specifierFilter: RegExp[];
+}
+
+export function createModulePathMatcher(
+  rootDir: string,
+  paths: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): ModulePathMatcher {
+  const windows = platform === "win32";
+  const path = windows ? win32 : posix;
+  const toPath = (directory: string, specifier: string) =>
+    normalizePath(
+      path.resolve(
+        directory,
+        specifier.startsWith("file://")
+          ? fileURLToPath(specifier, { windows })
+          : stripPathQueryAndHash(specifier),
+      ),
+    );
+  const toKey = (resolved: string) => (windows ? resolved.toLowerCase() : resolved);
+  const targets = paths.map((target) => toPath(rootDir, target));
+  const keys = new Set(targets.map(toKey));
+
+  const match = (specifier: string, importer?: string) => {
+    let resolved: string;
+    if (WORKFLOW_MODULE_SPECIFIERS.includes(specifier)) {
+      resolved = toPath(rootDir, resolveWorkflowModulePath(specifier));
+    } else if (
+      specifier.startsWith(".") ||
+      specifier.startsWith("file://") ||
+      path.isAbsolute(specifier)
+    ) {
+      const directory = importer === undefined ? rootDir : path.dirname(toPath(rootDir, importer));
+      resolved = toPath(directory, specifier);
+    } else {
+      return null;
+    }
+    return keys.has(toKey(resolved)) ? resolved : null;
+  };
+  const basenames = new Set(targets.map((target) => target.slice(target.lastIndexOf("/") + 1)));
+  const pathSpecifier = new RegExp(
+    `^(?=\\.|[\\\\/]|[A-Za-z]:[\\\\/])(?:[^?#]*[\\\\/])?(?:${[...basenames].map(escapeRegex).join("|")}|\\.{0,2})(?:[?#].*)?$`,
+    windows ? "i" : undefined,
+  );
+  return {
+    idFilter: pathsRegex(
+      [...new Set([...paths.map((target) => stripPathQueryAndHash(target)), ...targets])],
+      platform,
+    ),
+    match,
+    specifierFilter: [
+      pathSpecifier,
+      /^file:\/\//,
+      ...WORKFLOW_MODULE_SPECIFIERS.map((specifier) => exactRegex(specifier)),
+    ],
+  };
+}
+
+function createSideEffectModulesPlugin(
+  rootDir: string,
+  paths: readonly string[],
+): NitroBuildPlugin {
+  const { match, specifierFilter } = createModulePathMatcher(rootDir, paths);
+  const windows = process.platform === "win32";
+  const toKey = (resolved: string, mountId: string | undefined) =>
+    `${windows ? resolved.toLowerCase() : resolved}\0${mountId ?? ""}`;
+  const targetKeys = new Set(
+    paths.flatMap((path) => {
+      const resolved = match(path);
+      return resolved === null ? [] : [toKey(resolved, parseExtensionMountId(path).mountId)];
+    }),
+  );
+  return {
+    name: "eve:side-effect-modules",
+    resolveId: {
+      filter: { id: specifierFilter },
+      async handler(source: string, importer: string | undefined) {
+        const sourceMountId = parseExtensionMountId(source).mountId;
+        if (
+          sourceMountId === undefined &&
+          importer !== undefined &&
+          parseExtensionMountId(importer).mountId !== undefined
+        ) {
+          return null;
+        }
+        const id = match(source, importer);
+        if (id === null || !targetKeys.has(toKey(id, sourceMountId))) return null;
+        const targetId = sourceMountId === undefined ? id : tagExtensionMountId(id, sourceMountId);
+        if (sourceMountId !== undefined) {
+          const delegated = await this.resolve(targetId, importer, { skipSelf: true });
+          if (delegated !== null) {
+            return { ...delegated, moduleSideEffects: "no-treeshake" as const };
+          }
+        }
+        return {
+          id: targetId,
+          moduleSideEffects: "no-treeshake" as const,
+        };
+      },
+    },
+  };
+}
+
+function createStepTransformPlugin(
+  rootDir: string,
+  stepTargets: readonly string[],
+  extensionMounts: readonly ExtensionMountMetadata[],
+) {
+  const { idFilter, match } = createModulePathMatcher(rootDir, stepTargets);
+  return {
+    name: "eve:workflow-step-transform",
+    transform: {
+      filter: { id: idFilter },
+      async handler(code: string, id: string) {
+        const resolvedId = match(id);
+        if (resolvedId === null) return null;
+        const extensionMount = resolveExtensionMountForId(id, extensionMounts);
+        const result = await applyWorkflowTransform(
+          workflowTransformFilename(rootDir, resolvedId, resolvePackageRoot()),
+          code,
+          "step",
+          resolvedId,
+          rootDir,
+          undefined,
+          extensionMount,
+        );
+        return result.code === code ? null : { code: result.code, map: null };
+      },
+    },
+  };
+}

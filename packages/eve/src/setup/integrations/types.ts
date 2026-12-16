@@ -21,6 +21,7 @@ export type SetupPresenter = Pick<Prompter, "log" | "note"> & {
 
 export interface SetupPrepareContext {
   readonly appRoot: string;
+  readonly projectRoot: string;
   readonly asker: Asker;
   readonly environment: IntegrationSetupEnvironment;
   readonly presenter: SetupPresenter;
@@ -31,6 +32,7 @@ export interface SetupPrepareContext {
 
 export interface SetupApplyContext {
   readonly appRoot: string;
+  readonly projectRoot: string;
   readonly presenter: SetupPresenter;
   signal?: AbortSignal;
   force?: boolean;
@@ -44,6 +46,7 @@ interface SetupIntegrationDefinition<Plan> {
   readonly kind: string;
   readonly label: string;
   readonly hint?: string;
+  describeEnvironment?(environment: IntegrationSetupEnvironment): string;
   prepare(context: SetupPrepareContext): Promise<Plan>;
   apply(plan: Plan, context: SetupApplyContext): Promise<RegistrySetupCompletion>;
 }
@@ -52,13 +55,13 @@ export interface SetupIntegration {
   readonly kind: string;
   readonly label: string;
   hint?: string;
+  describeEnvironment?(environment: IntegrationSetupEnvironment): string;
   run(input: {
     prepare: SetupPrepareContext;
     apply: SetupApplyContext;
   }): Promise<IntegrationSetupResult>;
 }
 
-/** Captures an integration's private plan type behind one executable lifecycle. */
 export function defineSetupIntegration<Plan>(
   definition: SetupIntegrationDefinition<Plan>,
 ): SetupIntegration {
@@ -76,5 +79,7 @@ export function defineSetupIntegration<Plan>(
     },
   };
   if (definition.hint !== undefined) registered.hint = definition.hint;
+  if (definition.describeEnvironment !== undefined)
+    registered.describeEnvironment = definition.describeEnvironment;
   return registered;
 }

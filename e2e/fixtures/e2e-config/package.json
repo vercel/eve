@@ -5,12 +5,20 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./instrumentation": "./src/instrumentation.ts"
+    "./cache-checks": "./src/cache-checks.ts",
+    "./catalog-tools": "./src/catalog-tools.ts",
+    "./instrumentation": "./src/instrumentation.ts",
+    "./instrumentation-otel": "./src/instrumentation-otel.ts",
+    "./mock-script": "./src/mock-script.ts",
+    "./frontend": "./src/frontend.ts"
   },
   "scripts": {
+    "test:integration": "node --test test/*.integration.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@ai-sdk/openai": "catalog:",
+    "@ai-sdk/provider-utils": "catalog:",
     "@opentelemetry/sdk-trace-base": "catalog:",
     "@vercel/otel": "catalog:",
     "eve": "workspace:*"
@@ -18,5 +26,8 @@
   "devDependencies": {
     "@types/node": "catalog:",
     "typescript": "catalog:"
+  },
+  "engines": {
+    "node": "26.x"
   }
 }

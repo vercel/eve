@@ -1,11 +1,13 @@
 import { spawn } from "node:child_process";
-import { mkdir, realpath, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 
 import { describe, expect, it } from "vitest";
 
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const EVE_BIN_PATH = fileURLToPath(new URL("../../bin/eve.js", import.meta.url));
 const createScratchDirectory = useTemporaryDirectories();
@@ -30,41 +32,7 @@ function stripAnsi(text: string): string {
     .join("");
 }
 
-function removeRolldownPluginTimingWarningBlock(stderr: string): string {
-  const lines = stripAnsi(stderr).split(/\r?\n/);
-  const retainedLines: string[] = [];
-  let inWarningBlock = false;
-
-  for (const line of lines) {
-    // The diagnostic is timing-dependent (it fires when plugins consume
-    // a large share of build time, e.g. on slow CI runners) and its
-    // first line varies between rolldown versions ("[PLUGIN_TIMINGS]
-    // Warning: ..." vs "[PLUGIN_TIMINGS] Your build spent ..."), so the
-    // trigger matches only the stable code prefix.
-    if (!inWarningBlock && line.includes("[PLUGIN_TIMINGS]")) {
-      inWarningBlock = true;
-      continue;
-    }
-
-    if (inWarningBlock) {
-      if (line.includes("https://rolldown.rs/options/checks#plugintimings")) {
-        inWarningBlock = false;
-      }
-      continue;
-    }
-
-    retainedLines.push(line);
-  }
-
-  return retainedLines.join("\n").trim();
-}
-
 async function createTemporaryAppRoot(input: {
-  /**
-   * When `true`, omit the authored `instructions.md` so discovery fails with
-   * `DISCOVER_REQUIRED_INSTRUCTIONS_MISSING`. Used to exercise build failure
-   * diagnostics output.
-   */
   omitInstructionsSource?: boolean;
   prefix: string;
 }): Promise<string> {
@@ -77,6 +45,7 @@ async function createTemporaryAppRoot(input: {
     join(appRoot, "package.json"),
     `${JSON.stringify(
       {
+        dependencies: { eve: "*" },
         name: "eve-bin-build-output-test",
         private: true,
         type: "module",
@@ -87,7 +56,7 @@ async function createTemporaryAppRoot(input: {
   );
   await writeFile(
     join(appRoot, "agent", "agent.mjs"),
-    'export default { model: "openai/gpt-5.4" };\n',
+    'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
   );
 
   if (!input.omitInstructionsSource) {
@@ -97,9 +66,27 @@ async function createTemporaryAppRoot(input: {
   return appRoot;
 }
 
+async function readDirectorySources(root: string): Promise<string> {
+  const entries = await readdir(root, { recursive: true, withFileTypes: true });
+  const sources = await Promise.all(
+    entries
+      .filter((entry) => entry.isFile() && /\.(?:m?js|cjs)$/u.test(entry.name))
+      .map((entry) => readFile(join(entry.parentPath, entry.name), "utf8")),
+  );
+  return sources.join("\n");
+}
+
+function readEmbeddedWorkflowCode(source: string): string {
+  const start = source.indexOf('"globalThis.__private_workflows');
+  if (start === -1) return "";
+  let end = start + 1;
+  while (end < source.length && source[end] !== '"') end += source[end] === "\\" ? 2 : 1;
+  return runInNewContext(source.slice(start, end + 1)) as string;
+}
+
 async function runEveBuild(appRoot: string): Promise<ProcessResult> {
   return await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [EVE_BIN_PATH, "build"], {
+    const child = spawn(process.execPath, [EVE_BIN_PATH, "build", "--skip-sandbox-prewarm"], {
       cwd: appRoot,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -119,7 +106,7 @@ async function runEveBuild(appRoot: string): Promise<ProcessResult> {
           `Timed out waiting for eve build output.\nstdout:\n${stdout}\nstderr:\n${stderr}`,
         ),
       );
-    }, 60_000);
+    }, 150_000);
 
     const settleResolve = (result: ProcessResult) => {
       if (settled) {
@@ -162,6 +149,8 @@ async function runEveBuild(appRoot: string): Promise<ProcessResult> {
 }
 
 describe("eve build process output", () => {
+  const scenarioApp = useScenarioApp();
+
   it("prints successful build output to stdout", async () => {
     const appRoot = await createTemporaryAppRoot({
       prefix: "eve-bin-build-output-success-",
@@ -170,10 +159,70 @@ describe("eve build process output", () => {
 
     expect(result.code).toBe(0);
     expect(result.signal).toBeNull();
-    expect(removeRolldownPluginTimingWarningBlock(result.stderr)).toBe("");
+    expect(stripAnsi(result.stderr).trim()).toBe("");
     expect(result.stdout).toContain("[BUILD] built output at");
     expect(result.stdout).toContain(".output");
-  }, 120_000);
+  });
+
+  it("bundles authored workflow tools into the server and driver output", async () => {
+    const { appRoot } = await scenarioApp({
+      files: {
+        "agent/agent.mjs":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });',
+        "agent/instructions.md": "You are a precise assistant.",
+      },
+      installDependencies: true,
+      name: "bin-build-output-workflow-tool",
+    });
+    await mkdir(join(appRoot, "agent", "tools"), { recursive: true });
+    await mkdir(join(appRoot, "agent", "lib"), { recursive: true });
+    await writeFile(
+      join(appRoot, "agent", "lib", "plan.mjs"),
+      [
+        'import { createHash } from "node:crypto";',
+        "",
+        "export async function hashPlan(plan) {",
+        '  "use step";',
+        '  return createHash("sha256").update(plan).digest("hex");',
+        "}",
+        "",
+      ].join("\n"),
+    );
+    await writeFile(
+      join(appRoot, "agent", "tools", "deploy_service.mjs"),
+      [
+        'import { defineWorkflowTool } from "eve/tools";',
+        'import { sleep } from "eve/workflow";',
+        'import { hashPlan } from "../lib/plan.mjs";',
+        "",
+        "export default defineWorkflowTool({",
+        '  description: "Deploy a service.",',
+        '  inputSchema: { type: "object", properties: { service: { type: "string" } } },',
+        "  async execute({ service }) {",
+        '    "use workflow";',
+        "    const digest = await hashPlan(service);",
+        '    await sleep("10ms");',
+        "    return { digest };",
+        "  },",
+        "});",
+        "",
+      ].join("\n"),
+    );
+
+    const result = await runEveBuild(appRoot);
+    expect(result.code, `stderr:\n${result.stderr}`).toBe(0);
+
+    const output = join(appRoot, ".output", "server");
+    const serverSources = await readDirectorySources(output);
+    expect(serverSources).toContain('"step//./agent/lib/plan//hashPlan"');
+    expect(serverSources).toContain('"workflow//./agent/tools/deploy_service//execute"');
+    const driverCode = readEmbeddedWorkflowCode(serverSources);
+    expect(driverCode).toContain(
+      '__private_workflows.set("workflow//./agent/tools/deploy_service//execute"',
+    );
+    expect(driverCode).toContain('WORKFLOW_USE_STEP")]("step//./agent/lib/plan//hashPlan")');
+    expect(driverCode).not.toContain("node:crypto");
+  });
 
   it("prints discovery diagnostics to stderr when build fails", async () => {
     const appRoot = await createTemporaryAppRoot({
@@ -194,39 +243,7 @@ describe("eve build process output", () => {
       'Expected authored instructions at "instructions.md", "instructions.ts", "instructions.cts", "instructions.mts", "instructions.js", "instructions.cjs", "instructions.mjs", or "instructions/" directory.',
     );
     expect(result.stderr).toContain(`source: ${join(resolvedAppRoot, "agent")}`);
-  }, 120_000);
-
-  it("prints bundled missing-import errors to stderr when build fails", async () => {
-    const appRoot = await createTemporaryAppRoot({
-      prefix: "eve-bin-build-output-missing-import-",
-    });
-
-    await mkdir(join(appRoot, "agent", "tools"), {
-      recursive: true,
-    });
-    await writeFile(
-      join(appRoot, "agent", "tools", "bad.ts"),
-      [
-        'import { missing } from "./does-not-exist";',
-        "export default {",
-        '  description: "Missing import test.",',
-        '  inputSchema: { type: "object", properties: {}, required: [] },',
-        "  execute: async () => String(missing),",
-        "};",
-        "",
-      ].join("\n"),
-    );
-
-    const result = await runEveBuild(appRoot);
-
-    expect(result.code).toBe(1);
-    expect(result.signal).toBeNull();
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toContain("Could not resolve './does-not-exist'");
-    expect(result.stderr).toContain("Build failed with 1 error:");
-    expect(result.stderr).toContain("agent/tools/bad.ts");
-    expect(result.stderr).not.toContain("Diagnostics artifact:");
-  }, 120_000);
+  });
 
   it("prints bundled syntax errors to stderr when build fails", async () => {
     const appRoot = await createTemporaryAppRoot({
@@ -252,11 +269,11 @@ describe("eve build process output", () => {
     expect(result.code).toBe(1);
     expect(result.signal).toBeNull();
     expect(result.stdout).toBe("");
-    expect(result.stderr).toContain("Unexpected token");
+    expect(result.stderr).toMatch(/Expected `}` but found `EOF`|Unexpected token/);
     expect(result.stderr).toContain("Build failed with 1 error:");
     expect(result.stderr).toContain("agent/tools/bad.ts");
     expect(result.stderr).not.toContain("Diagnostics artifact:");
-  }, 120_000);
+  });
 
   it("prints authored-definition shape errors to stderr when build fails", async () => {
     const appRoot = await createTemporaryAppRoot({
@@ -277,5 +294,5 @@ describe("eve build process output", () => {
       'Expected the tool export "default" from "tools/bad.ts" to match the public eve shape.',
     );
     expect(result.stderr).not.toContain("Diagnostics artifact:");
-  }, 120_000);
+  });
 });

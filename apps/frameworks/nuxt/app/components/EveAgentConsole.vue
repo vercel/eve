@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import type { EveDynamicToolPart, EveMessagePart } from "eve/vue";
+import type { EveMessagePart, EveToolPart } from "eve/vue";
+import { activeTurn } from "eve/events";
 
-const { cancel, data, status, error, respond, send } = useEveAgent();
+const { cancel, messages, status, error, prewarm, respond, send, view } = useEveAgent();
 
 type EveFilePart = Extract<EveMessagePart, { type: "file" }>;
 
-const isBusy = computed(() => status.value === "submitted" || status.value === "streaming");
-const isEmpty = computed(() => data.value.messages.length === 0);
+const isBusy = computed(() => status.value === "busy");
+const turnOpen = computed(() => activeTurn(view.value) !== undefined);
+const isResuming = computed(() => status.value === "resuming");
+const isInputDisabled = computed(() => isBusy.value || isResuming.value);
+const isEmpty = computed(() => messages.value.length === 0);
 const cancellationError = ref<string>();
 const errorMessage = computed(() => cancellationError.value ?? error.value?.message);
 
@@ -22,7 +26,7 @@ function onMessagesScroll() {
 }
 
 watch(
-  () => data.value.messages,
+  () => messages.value,
   () => {
     if (!isNearBottom.value) return;
     messagesEl.value?.scrollTo({
@@ -35,9 +39,16 @@ watch(
 
 const messageText = ref("");
 
+watch(
+  () => messageText.value.trim().length > 0,
+  (shouldPrewarm) => {
+    if (shouldPrewarm) void prewarm().catch(() => {});
+  },
+);
+
 function submitMessage() {
   const text = messageText.value.trim();
-  if (!text || isBusy.value) return;
+  if (!text || isInputDisabled.value) return;
   cancellationError.value = undefined;
   messageText.value = "";
   void send(text);
@@ -60,10 +71,10 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
-function handleInputResponses(
+function handleAnswers(
   responses: readonly {
     readonly optionId?: string;
-    readonly requestId: string;
+    readonly interactionId: string;
     readonly text?: string;
   }[],
 ) {
@@ -72,8 +83,14 @@ function handleInputResponses(
 }
 
 function partKey(part: EveMessagePart, index: number): string {
-  if (part.type === "dynamic-tool") return part.toolCallId;
+  if (part.type === "tool") return part.callId;
   return `${part.type}:${index}`;
+}
+
+/** A call made inside another call shows under that call, not as a row of its own. */
+function isNestedCall(part: EveMessagePart, parts: readonly EveMessagePart[]): boolean {
+  if (part.type !== "tool") return false;
+  return parts.some((other) => other.type === "tool" && other.callId === part.parentCallId);
 }
 
 function fileLabel(part: EveFilePart): string {
@@ -105,7 +122,7 @@ function formatBytes(size: number | undefined): string | undefined {
           <span class="text-muted-foreground">/</span>
           <span class="text-muted-foreground">agent</span>
         </div>
-        <StatusDot :status="status" />
+        <StatusDot :status="status" :error="!!errorMessage" />
       </div>
     </header>
 
@@ -140,7 +157,7 @@ function formatBytes(size: number | undefined): string | undefined {
       >
         <div class="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6 sm:px-6">
           <div
-            v-for="message in data.messages"
+            v-for="message in messages"
             :key="message.id"
             class="flex w-full gap-2"
             :class="message.role === 'user' ? 'ml-auto justify-end' : 'justify-start'"
@@ -239,10 +256,11 @@ function formatBytes(size: number | undefined): string | undefined {
                 </div>
 
                 <ToolBlock
-                  v-else-if="part.type === 'dynamic-tool'"
-                  :part="part as EveDynamicToolPart"
-                  :can-respond="!isBusy"
-                  @input-responses="handleInputResponses"
+                  v-else-if="part.type === 'tool' && !isNestedCall(part, message.parts)"
+                  :part="part as EveToolPart"
+                  :parts="message.parts"
+                  :can-respond="!isInputDisabled"
+                  @answers="handleAnswers"
                 />
               </template>
             </div>
@@ -257,14 +275,14 @@ function formatBytes(size: number | undefined): string | undefined {
         >
           <textarea
             v-model="messageText"
-            :disabled="isBusy"
+            :disabled="isInputDisabled"
             placeholder="Send a message…"
             rows="1"
             class="min-h-20 flex-1 resize-none border-0 bg-transparent px-2 py-1.5 text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
             @keydown="onKeydown"
           />
           <button
-            v-if="isBusy"
+            v-if="turnOpen"
             type="button"
             class="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90"
             @click="requestCancellation"
@@ -276,7 +294,7 @@ function formatBytes(size: number | undefined): string | undefined {
           <button
             v-else
             type="submit"
-            :disabled="!messageText.trim()"
+            :disabled="isInputDisabled || !messageText.trim()"
             class="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
           >
             <svg

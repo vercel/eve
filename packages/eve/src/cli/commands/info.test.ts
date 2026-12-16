@@ -1,18 +1,15 @@
 import { describe, expect, test, vi } from "vitest";
+import { z } from "zod";
 
-import { COMPILE_METADATA_KIND, COMPILE_METADATA_VERSION } from "#compiler/artifacts.js";
+import { COMPILE_METADATA_KIND, COMPILE_METADATA_VERSION } from "#shared/compile-artifact.js";
 import type { CompileAgentResult } from "#compiler/compile-agent.js";
-import {
-  createCompiledAgentManifest,
-  createCompiledAgentNodeManifest,
-  type CompiledChannelEntry,
-  type CompiledInstructionsDefinition,
-  type CompiledScheduleDefinition,
-  type CompiledSubagentNode,
-  ROOT_COMPILED_AGENT_NODE_ID,
-} from "#compiler/manifest.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
+import { defineInstructions } from "#definitions/authoring/instructions.js";
+import { defineSchedule } from "#definitions/authoring/schedule.js";
 import { getApplicationInfo } from "#internal/application/paths.js";
+import type { ResolvedToolDefinition } from "#runtime/types.js";
 import { inspectApplication } from "#services/inspect-application.js";
+import { defineTool } from "#tools/definition.js";
 
 import { buildApplicationInfoJson, printApplicationInfo } from "./info.js";
 
@@ -23,114 +20,45 @@ const MESSAGING = {
   sessionMessagesRoutePattern: "/eve/v1/session/:sessionId",
   streamRoutePattern: "/eve/v1/session/:sessionId/stream",
 };
-
 const APP_ROOT = "/virtual/app";
-const AGENT_ROOT = "/virtual/app/agent";
+const AGENT_ROOT = `${APP_ROOT}/agent`;
 
-function makeSchedule(name: string): CompiledScheduleDefinition {
-  return {
-    cron: "0 9 * * *",
-    hasRun: false,
-    logicalPath: `schedules/${name}.md`,
-    markdown: `# ${name}`,
-    name,
-    sourceId: `schedules/${name}.md`,
-    sourceKind: "markdown",
-  };
-}
-
-function makeSubagent(name: string): CompiledSubagentNode {
-  return {
-    agent: createCompiledAgentNodeManifest({
-      agentRoot: `${AGENT_ROOT}/subagents/${name}`,
-      appRoot: APP_ROOT,
-      config: {
-        model: {
-          id: "anthropic/claude-sonnet-5",
-          routing: { kind: "gateway", target: "anthropic" },
-        },
-        name,
-      },
-    }),
-    description: `${name} subagent description`,
-    entryPath: `subagents/${name}/agent.ts`,
-    logicalPath: `subagents/${name}`,
-    name,
-    nodeId: name,
-    rootPath: `subagents/${name}`,
-    sourceId: `subagents/${name}/agent.ts`,
-    sourceKind: "module",
-  };
-}
-
-function makeCompiledState(
-  options: {
-    instructions?: CompiledInstructionsDefinition[];
-    subagents?: CompiledSubagentNode[];
-    schedules?: CompiledScheduleDefinition[];
-  } = {},
-): CompileAgentResult {
-  const channels: CompiledChannelEntry[] = [
-    {
-      kind: "channel",
-      name: "slack",
-      logicalPath: "agent/channels/slack.ts",
-      method: "POST",
-      urlPath: "/eve/v1/slack",
-      sourceId: "memory::slack",
-      sourceKind: "module",
-      adapterKind: "slack",
-    },
-    {
-      kind: "channel",
-      name: "eve",
-      logicalPath: "agent/channels/eve.ts",
-      method: "POST",
-      urlPath: "/eve/v1/session",
-      sourceId: "memory::eve",
-      sourceKind: "module",
-      adapterKind: "http",
-    },
-  ];
-  const manifest = createCompiledAgentManifest({
+async function makeCompiledState(): Promise<CompileAgentResult> {
+  const { graph, hostMetadata } = await compileFromMemory({
     agentRoot: AGENT_ROOT,
     appRoot: APP_ROOT,
-    config: {
-      model: {
-        id: "anthropic/claude-sonnet-5",
-        routing: { kind: "gateway", target: "anthropic" },
-      },
-      name: "triage-bot",
+    model: "openai/gpt-5.4",
+    instructions: {
+      rules: defineInstructions({ content: "Standing rules.", role: "system" }),
     },
-    channels,
-    instructions: options.instructions ?? [],
-    tools: [
-      {
+    schedules: {
+      "morning-digest": defineSchedule({ cron: "0 9 * * *", content: "Run the digest." }),
+    },
+    tools: {
+      create_ticket: defineTool({
         description: "Create a triage ticket.",
-        inputSchema: null,
-        logicalPath: "tools/create_ticket.ts",
-        name: "create_ticket",
-        sourceId: "memory::create_ticket",
-        sourceKind: "module",
-      },
-    ],
-    schedules: options.schedules ?? [],
-    subagentEdges: (options.subagents ?? []).map((subagent) => ({
-      childNodeId: subagent.nodeId,
-      parentNodeId: ROOT_COMPILED_AGENT_NODE_ID,
-    })),
-    subagents: options.subagents ?? [],
+        execute: () => ({ ok: true }),
+        inputSchema: { additionalProperties: true, type: "object" },
+      }),
+      lookup_order: defineTool({
+        description: "Look up an order.",
+        execute: () => null,
+        inputSchema: z.object({ id: z.string() }),
+      }),
+    },
+    name: "triage-bot",
   });
-  const digest = { path: "x", sha256: "y" };
+  const digest = { path: "x", sha256: "a".repeat(64) };
   return {
     diagnostics: [],
-    manifest,
+    graph,
+    hostMetadata,
     metadata: {
-      compile: { moduleMap: digest },
+      compile: { agentEntry: digest },
       discovery: {
         diagnostics: digest,
         manifest: digest,
-        sourceGraphHash: "hash",
+        sourceGraphHash: "a".repeat(64),
         summary: { errors: 0, warnings: 0 },
       },
       generator: { name: "eve", version: "0.0.0-test" },
@@ -139,85 +67,91 @@ function makeCompiledState(
       version: COMPILE_METADATA_VERSION,
     },
     paths: {
+      agentEntryPath: `${APP_ROOT}/.eve/compile/agent-entry.mjs`,
       appRoot: APP_ROOT,
-      compiledManifestPath: `${APP_ROOT}/.eve/compile/compiled-agent-manifest.json`,
       compileDirectoryPath: `${APP_ROOT}/.eve/compile`,
       compileMetadataPath: `${APP_ROOT}/.eve/compile/compile-metadata.json`,
       diagnosticsPath: `${APP_ROOT}/.eve/discovery/diagnostics.json`,
+      modelMetadataPath: `${APP_ROOT}/.eve/compile/model-metadata.json`,
       discoveryManifestPath: `${APP_ROOT}/.eve/discovery/agent-discovery-manifest.json`,
       discoveryDirectoryPath: `${APP_ROOT}/.eve/discovery`,
-      moduleMapPath: `${APP_ROOT}/.eve/compile/module-map.mjs`,
+      sandboxPreparedArtifactsPath: `${APP_ROOT}/.eve/compile/sandbox-prepared-artifacts.json`,
     },
     project: { agentRoot: AGENT_ROOT, appRoot: APP_ROOT, layout: "nested" },
   };
 }
 
 describe("buildApplicationInfoJson", () => {
-  test("projects a compiled agent into the JSON contract", () => {
+  test("projects the effective compiled graph into the JSON contract", async () => {
     const json = buildApplicationInfoJson({
       application: getApplicationInfo(APP_ROOT),
-      compiledState: makeCompiledState(),
+      compiledState: await makeCompiledState(),
       messaging: MESSAGING,
     });
 
-    expect(json.status).toBe("ready");
-    expect(json.model).toBe("anthropic/claude-sonnet-5");
-    expect(json.tools).toEqual(["create_ticket"]);
-    expect(json.skills).toEqual([]);
-    expect(json.subagents).toEqual([]);
-    expect(json.schedules).toEqual([]);
-    expect(json.diagnostics).toEqual({ errors: 0, warnings: 0 });
-    expect(json.channels).toEqual([
-      { name: "slack", kind: "slack", method: "POST", urlPath: "/eve/v1/slack" },
-      { name: "eve", kind: "http", method: "POST", urlPath: "/eve/v1/session" },
-    ]);
-    expect(json.messaging.create).toBe("/eve/v1/session");
-    expect(json.artifacts?.compiledManifest).toContain("compiled-agent-manifest.json");
+    expect(json).toMatchObject({
+      diagnostics: { errors: 0, warnings: 0 },
+      instructions: "instructions/rules.ts (system)",
+      model: "openai/gpt-5.4",
+      schedules: ["morning-digest"],
+      status: "ready",
+    });
+    expect(json.tools).toContain("create_ticket");
+    expect(json.toolInputSchemas.root.lookup_order).toEqual({
+      additionalProperties: false,
+      properties: { id: { type: "string" } },
+      required: ["id"],
+      type: "object",
+    });
+    expect(json.toolInputSchemas.root.create_ticket).toEqual({
+      additionalProperties: true,
+      type: "object",
+    });
   });
 
-  test("projects subagents and schedules into the JSON contract when present", () => {
+  test("keys subagent tool input schemas by path so same-named nested subagents stay distinct", async () => {
+    const compiledState = await makeCompiledState();
+    const toolNamed = (name: string) =>
+      compiledState.graph.root.agent.tools.find((tool) => tool.name === name)!;
+    const nodesByNodeId = new Map(compiledState.graph.nodesByNodeId);
+    const subagent = (name: string, parentNodeId: string, tools: ResolvedToolDefinition[]) => {
+      const nodeId = parentNodeId === "__root__" ? name : `${parentNodeId}::${name}`;
+      nodesByNodeId.set(nodeId, {
+        ...compiledState.graph.root,
+        agent: { ...compiledState.graph.root.agent, tools },
+        nodeId,
+      });
+      return { name, nodeId, parentNodeId };
+    };
     const json = buildApplicationInfoJson({
       application: getApplicationInfo(APP_ROOT),
-      compiledState: makeCompiledState({
-        schedules: [makeSchedule("morning-digest"), makeSchedule("weekly-report")],
-        subagents: [makeSubagent("research")],
-      }),
+      compiledState: {
+        ...compiledState,
+        graph: { ...compiledState.graph, nodesByNodeId },
+        hostMetadata: {
+          ...compiledState.hostMetadata,
+          subagents: [
+            subagent("billing", "__root__", []),
+            subagent("red_team", "billing", [toolNamed("lookup_order")]),
+            subagent("support", "__root__", []),
+            subagent("red_team", "support", [toolNamed("create_ticket")]),
+          ] as never,
+        },
+      },
       messaging: MESSAGING,
     });
 
-    expect(json.subagents).toEqual(["research"]);
-    expect(json.schedules).toEqual(["morning-digest", "weekly-report"]);
-  });
-
-  test("projects ordered instruction paths with their roles", () => {
-    const json = buildApplicationInfoJson({
-      application: getApplicationInfo(APP_ROOT),
-      compiledState: makeCompiledState({
-        instructions: [
-          {
-            content: "Standing rules.",
-            logicalPath: "instructions/10-rules.ts",
-            name: "instructions/10-rules",
-            role: "system",
-            sourceId: "instructions/10-rules.ts",
-            sourceKind: "module",
-          },
-          {
-            content: "Imported brief.",
-            logicalPath: "instructions/20-brief.ts",
-            name: "instructions/20-brief",
-            role: "user",
-            sourceId: "instructions/20-brief.ts",
-            sourceKind: "module",
-          },
-        ],
-      }),
-      messaging: MESSAGING,
+    expect(json.toolInputSchemas.subagents).toEqual({
+      billing: {},
+      "billing/red_team": { lookup_order: toolNamed("lookup_order").modelInputSchema },
+      support: {},
+      "support/red_team": { create_ticket: toolNamed("create_ticket").modelInputSchema },
     });
-
-    expect(json.instructions).toBe(
-      "instructions/10-rules.ts (system), instructions/20-brief.ts (user)",
+    expect(json.channels).toContainEqual(
+      expect.objectContaining({ method: "GET", urlPath: "/eve/v1/health" }),
     );
+    expect(json.messaging.create).toBe("/eve/v1/session");
+    expect(json.artifacts?.agentEntry).toContain("agent-entry.mjs");
   });
 
   test("reports an unavailable contract when the project is not compiled", () => {
@@ -227,26 +161,24 @@ describe("buildApplicationInfoJson", () => {
       messaging: MESSAGING,
     });
 
-    expect(json.status).toBe("unavailable");
-    expect(json.model).toBeNull();
-    expect(json.instructions).toBeNull();
-    expect(json.diagnostics).toBeNull();
-    expect(json.artifacts).toBeNull();
-    expect(json.channels).toEqual([]);
-    expect(json.tools).toEqual([]);
-    expect(json.skills).toEqual([]);
-    expect(json.subagents).toEqual([]);
-    expect(json.schedules).toEqual([]);
-    expect(json.appRoot).toBe(APP_ROOT);
-    expect(json.messaging.stream).toBe("/eve/v1/session/:sessionId/stream");
+    expect(json).toMatchObject({
+      appRoot: APP_ROOT,
+      artifacts: null,
+      channels: [],
+      diagnostics: null,
+      model: null,
+      status: "unavailable",
+      tools: [],
+    });
   });
 });
 
 describe("printApplicationInfo", () => {
-  test("includes the authored tool count in text output", async () => {
+  test("reports the effective compiled tool count", async () => {
+    const compiledState = await makeCompiledState();
     vi.mocked(inspectApplication).mockResolvedValue({
       application: getApplicationInfo(APP_ROOT),
-      compiledState: makeCompiledState(),
+      compiledState,
       messaging: MESSAGING,
     });
     const output: string[] = [];
@@ -254,6 +186,8 @@ describe("printApplicationInfo", () => {
     await printApplicationInfo({ log: (message) => output.push(message) }, APP_ROOT);
 
     expect(output).toHaveLength(1);
-    expect(output[0]).toMatch(/Tools\s+1 tool/);
+    expect(output[0]).toMatch(
+      new RegExp(`Tools\\s+${compiledState.graph.root.agent.tools.length} tools?`),
+    );
   });
 });

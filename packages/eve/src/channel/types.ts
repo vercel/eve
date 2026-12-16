@@ -1,559 +1,339 @@
-import type { UserContent } from "ai";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import type { MessageContent } from "#shared/message-content.js";
+import type { ChannelDelivery } from "#shared/channel-delivery.js";
 
-import type { MessageStreamEvent, UnstampedMessageStreamEvent } from "#protocol/message.js";
+import type { RemoteChildBinding } from "#execution/child-binding.js";
+import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
 import type { CancelTurnResult as ProtocolCancelTurnResult } from "#protocol/cancel-turn.js";
-import type { RunMode } from "#shared/run-mode.js";
-import type { RuntimeSubagentChildResult } from "#runtime/actions/types.js";
-import type { InputRequest, InputResponse } from "#runtime/input/types.js";
+import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
+import type {
+  RuntimeSubagentChildResult,
+  RuntimeSubagentDispatchFailure,
+  RuntimeToolResultActionResult,
+} from "#shared/action-types.js";
+import type {
+  InteractionOpenedData,
+  InteractionSettledData,
+} from "#protocol/session-events/families/interaction.js";
+import type { ResponseOutcome } from "#protocol/session-events/families/response.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
-import type { AgentLimitsDefinition } from "#shared/agent-definition.js";
 import type { JsonObject } from "#shared/json.js";
-import type { TaskView } from "#tasks/types.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { ConversationContext } from "#context/conversation-context.js";
+import type { StubScope } from "#tool-stubs/types.js";
 
+import type {
+  ChannelDeliveryMetadata,
+  ExternalInvocation,
+  RelayRoute,
+  SessionAuthContext,
+  SessionCallback,
+  SessionCapabilities,
+  SessionParent,
+  SessionTraceRoot,
+  SessionTraceSeed,
+} from "#shared/session-types.js";
+
+export type {
+  ChannelDeliveryMetadata,
+  ExternalInvocation,
+  RelayRoute,
+  SessionAuthContext,
+  SessionCallback,
+  SessionCapabilities,
+  SessionParent,
+  SessionTraceRoot,
+  SessionTraceSeed,
+  SessionTurn,
+} from "#shared/session-types.js";
 export type { ContextAccessor } from "#context/key.js";
 export type { ChannelInstrumentationProjection } from "#channel/instrumentation.js";
 
 import type { ChannelInstrumentationProjection } from "#channel/instrumentation.js";
 
-export type RunSessionLimits = Pick<
-  AgentLimitsDefinition,
-  "maxInputTokensPerSession" | "maxOutputTokensPerSession"
->;
-
-/** Identifies the session turn to cancel. */
 export interface CancelTurnInput {
   readonly sessionId: string;
-  /** Framework task whose queued child deliveries should be discarded. */
-  readonly taskId?: string;
-  /** Limits the request to the turn the caller observed. */
-  readonly turnId?: string;
+  readonly turnId?: string | null;
 }
 
-/** Result of requesting turn cancellation. Both statuses are successful. */
 export type CancelTurnResult = ProtocolCancelTurnResult;
 
-/** Result of queueing manual context compaction for a session. */
 export type CompactSessionResult =
   | { readonly status: "accepted"; readonly sessionId: string }
   | { readonly status: "no_active_session" };
 
-/** Result of queueing a manual context clear for a session. */
 export type ClearSessionResult =
   | { readonly status: "accepted"; readonly sessionId: string }
   | { readonly status: "no_active_session" };
 
-// ---------------------------------------------------------------------------
-// Lineage
-// ---------------------------------------------------------------------------
-
-/**
- * Identifies one turn within a session.
- *
- * `id` is the stable, unique turn identifier. `sequence` is the turn's
- * zero-based position in the session's turn order (the first turn is `0`).
- */
-export interface SessionTurn {
-  readonly id: string;
-  readonly sequence: number;
-}
-
-/**
- * Lineage metadata for the eve parent execution that delegated this session.
- *
- * `sessionId` and `turn` describe the **immediate** parent that dispatched
- * this child. `rootSessionId` denormalizes the top of the dispatch chain so
- * descendants identify the user-facing session without walking up
- * parent-by-parent. Always populated at dispatch: a first-level child sets it
- * to the top session's id (its immediate parent), and deeper descendants
- * inherit the same root.
- */
-export interface SessionParent {
-  /**
-   * Parent runtime-action tool call id that created this child session.
-   */
-  readonly callId: string;
-  readonly rootSessionId: string;
-  readonly sessionId: string;
-  readonly turn: SessionTurn;
-}
-
-/**
- * Serializable W3C span context identifying a parent's open trace window.
- * Structural rather than an OTel `SpanContext` so the channel surface stays
- * free of tracing dependencies.
- */
-export interface SessionTraceContext {
-  readonly spanId: string;
-  readonly traceFlags: number;
-  readonly traceId: string;
-}
-
-/** Framework-owned identity for one inbound channel operation. */
-export interface ChannelDeliveryMetadata {
-  readonly channelKind: string;
-  readonly channelName: string;
-  readonly deliveryId: string;
-  readonly requestId?: string;
-  readonly requestTraceContext?: SessionTraceContext;
-}
-
-/** Associates delivery metadata with one payload in a durable envelope. */
 export interface ChannelDeliveryMetadataEntry extends ChannelDeliveryMetadata {
   readonly payloadIndex: number;
 }
 
-// ---------------------------------------------------------------------------
-// Auth
-// ---------------------------------------------------------------------------
-
-/**
- * Authenticated caller principal attached to a request.
- *
- * Route-level auth strategies (JWT, OIDC, HTTP Basic, etc.) produce this
- * and pass it to the runtime on {@link RunInput.auth} and
- * {@link DeliverInput.auth}.
- */
-export interface SessionAuthContext {
-  readonly attributes: Readonly<Record<string, string | readonly string[]>>;
-  readonly authenticator: string;
-  readonly issuer?: string;
-  readonly principalId: string;
-  readonly principalType: string;
-  readonly subject?: string;
-}
-
-/**
- * Runtime-provided function that writes one event to the event stream.
- *
- * Backed by `getWritable()` in the workflow runtime. Not part of the adapter
- * interface: the runtime always writes events itself.
- */
-export type EventEmitFn = (event: UnstampedMessageStreamEvent) => Promise<void>;
-
-// ---------------------------------------------------------------------------
-// Deliver payload
-// ---------------------------------------------------------------------------
-
-/** Framework-internal caller waiting for one delegated conversation turn. */
 export interface TurnCaller {
   readonly callId: string;
+  readonly replyId?: string;
   readonly subagentName: string;
-  /** Present when this turn is the executor for a durable background task. */
-  readonly taskId?: string;
   readonly replyTo:
     | { readonly kind: "hook"; readonly token: string }
     | { readonly kind: "callback"; readonly token: string; readonly url: string };
 }
 
-/**
- * Base deliver payload crossing the runtime boundary.
- *
- * The runtime reads {@link message} and {@link inputResponses} for delivery
- * coalescing. Adapters extend this interface with their own typed fields (e.g.
- * Slack adapters add `interaction`) and receive the extended type through the
- * generic payload on their `deliver` hook.
- *
- * `message` is a plain text string or an AI SDK `UserContent` array (mixing
- * `text`, `image`, and `file` parts), letting channels forward file
- * attachments and other multimodal input straight to the harness.
- */
-export interface DeliverPayload {
-  readonly inputResponses?: readonly InputResponse[];
-  readonly message?: string | UserContent;
-  readonly context?: readonly string[];
-  readonly outputSchema?: JsonObject;
-  /** Framework-only task envelopes consumed before adapter/model delivery. */
-  readonly task?: {
-    /** Task HITL input-request batches for the parent's pre-model router. */
-    readonly inputRequests?: readonly {
-      readonly hookPayload: SubagentInputRequestHookPayload;
-      readonly taskId: string;
-    }[];
-    /** Task authorization events projected through the parent channel. */
-    readonly authorizationEvents?: readonly {
-      readonly hookPayload: SubagentAuthorizationEventHookPayload;
-      readonly taskId: string;
-    }[];
-    /** Terminal views cached before task-run retention expires. */
-    readonly views?: readonly TaskView[];
-  };
+export interface DeliverPayload extends Omit<ChannelDelivery, "state"> {
+  readonly history?: readonly SessionHistoryMessage[];
+  readonly state?: unknown;
   readonly [key: string]: unknown;
 }
 
-/** Controls how a channel message interacts with an active turn. */
-export type TurnPolicy = "steer" | "queue";
+import type { PrincipalPolicy, TurnMode, TurnPolicy } from "#protocol/turn-mode.js";
+export type { PrincipalPolicy, TurnMode, TurnPolicy };
 
-/** Default policy for message sends produced by current channel surfaces. */
-export const DEFAULT_TURN_POLICY: TurnPolicy = "steer";
+export const DEFAULT_TURN_POLICY: TurnMode = "steer";
 
-/** One command accepted by a durable session inbox. */
+export function storedTurnPolicy(policy: TurnPolicy): {
+  readonly turnPolicy: TurnMode;
+  readonly principalPolicy?: PrincipalPolicy;
+} {
+  if (typeof policy === "string") return { turnPolicy: policy };
+  if (policy.mode !== "steer" || policy.principal === undefined || policy.principal === "match") {
+    return { turnPolicy: policy.mode };
+  }
+  return { turnPolicy: "steer", principalPolicy: policy.principal };
+}
+
 export type SessionCommand =
   | {
+      readonly idempotencyKey?: string;
       readonly auth?: SessionAuthContext | null;
+      /** @internal */
+      readonly steeredBy?: readonly SessionAuthContext[];
       readonly caller?: TurnCaller;
+      readonly title?: string;
       readonly kind: "send";
+      readonly schedule?: import("#context/session-schedule.js").SessionSchedule;
       readonly payload: DeliverPayload;
       readonly delivery?: ChannelDeliveryMetadata;
       readonly requestId?: string;
-      /**
-       * Replay-stable identity for one task-owned child delivery; lets the
-       * parent inbox dedupe retried durable-step deliveries. See
-       * {@link DeliverHookPayload.taskDeliveryId}.
-       */
-      readonly taskDeliveryId?: string;
-      readonly turnPolicy?: TurnPolicy;
+      readonly turnPolicy?: TurnMode;
+      readonly principalPolicy?: PrincipalPolicy;
+      readonly reply?: true;
     }
-  | { readonly kind: "cancel"; readonly taskId?: string; readonly turnId?: string }
-  | { readonly kind: "compact" }
-  | { readonly kind: "clear" }
-  | { readonly kind: "reset"; readonly reason?: string };
+  | ({
+      readonly kind: "cancel";
+      readonly turnId?: string | null;
+    } & SessionControlIdentity)
+  | { readonly kind: "prewarm"; readonly targetDeploymentId?: string }
+  | ({ readonly kind: "compact" } & SessionControlIdentity)
+  | ({ readonly kind: "clear" } & SessionControlIdentity)
+  | ({ readonly kind: "reset"; readonly reason?: string } & SessionControlIdentity)
+  | {
+      readonly kind: "emit-data";
+      readonly data: import("#protocol/session-events/families/data.js").DataEmittedData;
+    };
+
+export interface SessionControlIdentity {
+  readonly deliveryId: string;
+  readonly auth?: SessionAuthContext | null;
+}
+
+export function controlCommand<
+  TCommand extends { readonly kind: "cancel" | "clear" | "compact" | "reset" },
+>(
+  command: TCommand,
+  options?: SessionControlOptions,
+): TCommand & SessionControlIdentity & { readonly deliveryId: string } {
+  const deliveryId = crypto.randomUUID();
+  return options?.auth === undefined
+    ? { ...command, deliveryId }
+    : { ...command, auth: options.auth, deliveryId };
+}
 
 export type SessionSendCommandResult =
-  | { readonly status: "accepted"; readonly sessionId: string }
+  | {
+      readonly status: "accepted";
+      readonly sessionId: string;
+      readonly deliveryId?: string;
+      readonly inbox?: string;
+    }
   | { readonly status: "session_not_active" };
 
-/** Result of terminally resetting a session. */
-export type ResetSessionResult =
+export type EndSessionResult =
   | { readonly status: "reset"; readonly previousSessionId: string }
   | { readonly status: "no_active_session" };
 
+export type EmitDataSessionResult =
+  | { readonly status: "accepted"; readonly sessionId: string }
+  | { readonly status: "no_active_session" };
+
 export type SessionCommandResult<TCommand extends SessionCommand = SessionCommand> =
-  TCommand extends { readonly kind: "send" }
-    ? SessionSendCommandResult
-    : TCommand extends { readonly kind: "cancel" }
-      ? CancelTurnResult
-      : TCommand extends { readonly kind: "compact" }
-        ? CompactSessionResult
-        : TCommand extends { readonly kind: "clear" }
-          ? ClearSessionResult
-          : ResetSessionResult;
+  TCommand extends { readonly kind: "prewarm" }
+    ? import("#protocol/prewarm-session.js").PrewarmSessionResult
+    : TCommand extends { readonly kind: "send" }
+      ? SessionSendCommandResult
+      : TCommand extends { readonly kind: "cancel" }
+        ? CancelTurnResult
+        : TCommand extends { readonly kind: "compact" }
+          ? CompactSessionResult
+          : TCommand extends { readonly kind: "clear" }
+            ? ClearSessionResult
+            : TCommand extends { readonly kind: "emit-data" }
+              ? EmitDataSessionResult
+              : EndSessionResult;
 
 export interface DispatchContinuationInput<TCommand extends SessionCommand = SessionCommand> {
   readonly command: TCommand;
   readonly continuationToken: string;
+  readonly successor?: RunInput;
 }
 
 export interface DispatchSessionInput<TCommand extends SessionCommand = SessionCommand> {
+  readonly inbox?: string;
   readonly command: TCommand;
   readonly sessionId: string;
 }
 
-// ---------------------------------------------------------------------------
-// Hook payload
-// ---------------------------------------------------------------------------
-
-/**
- * Deliver payload sent through the workflow `resumeHook`.
- *
- * Wraps the raw {@link DeliverPayload} with optional auth and turn-caller
- * metadata so both cross the durable hook boundary outside adapter-owned data.
- */
 export interface DeliverHookPayload {
+  readonly idempotencyKey?: string;
+  readonly schedule?: import("#context/session-schedule.js").SessionSchedule;
+  readonly title?: string;
   readonly auth?: SessionAuthContext | null;
-  /** Delegated caller waiting for this turn's settled result. */
+  /** @internal */
+  readonly steeredBy?: readonly SessionAuthContext[];
   readonly caller?: TurnCaller;
-  /** Additive durable metadata. Absent on envelopes written by older deployments. */
   readonly deliveryMetadata?: readonly ChannelDeliveryMetadataEntry[];
-  /** Inbound channel request id used only for workflow attributes. */
   readonly requestId?: string;
-  /**
-   * Replay-stable identity for one task-owned child delivery. Task-run steps
-   * derive it from deterministic inputs (task id, event kind, sequence) so the
-   * parent inbox can drop the duplicate when a durable step retries after
-   * `resumeHook` already succeeded.
-   */
-  readonly taskDeliveryId?: string;
   readonly kind: "deliver";
   readonly payloads: readonly DeliverPayload[];
-  readonly turnPolicy?: TurnPolicy;
+  readonly turnPolicy?: TurnMode;
+  readonly principalPolicy?: PrincipalPolicy;
+  readonly reply?: true;
 }
 
-/** Internal deadline signal sent through the stable session command inbox. */
 export interface SessionTimeoutHookPayload {
   readonly kind: "session-timeout";
+  readonly ownerRunId: string;
 }
 
-/** Requests a context compaction without delivering model input. */
 export interface CompactSessionHookPayload {
   readonly kind: "compact";
 }
 
-/** Requests a context clear without delivering model input. */
 export interface ClearSessionHookPayload {
   readonly kind: "clear";
 }
 
-/**
- * Child-produced subagent results resumed back into a parked parent workflow.
- *
- * The `runtime-action-result` discriminator predates this subagent-only inbox
- * lane. Parent-produced dispatch results never travel through this hook.
- */
 export interface RuntimeActionResultHookPayload {
   readonly kind: "runtime-action-result";
-  readonly results: readonly RuntimeSubagentChildResult[];
+  readonly results: readonly (
+    | RuntimeSubagentChildResult
+    | RuntimeSubagentDispatchFailure
+    | RuntimeToolResultActionResult
+  )[];
 }
 
-/**
- * Event coordinates attached to a proxied `input.requested` batch.
- *
- * Mirrors the `data` payload of the child's `input.requested` stream event so
- * the parent re-emits the same semantics without inventing new identifiers.
- */
-export interface SubagentInputRequestEvent {
-  readonly requests: readonly InputRequest[];
-  readonly sequence: number;
-  readonly stepIndex: number;
-  readonly turnId: string;
+export type RelayedInteractionEvent =
+  | {
+      readonly type: "interaction.opened";
+      readonly data: InteractionOpenedData;
+    }
+  | {
+      readonly type: "interaction.settled";
+      readonly data: InteractionSettledData;
+    }
+  | {
+      readonly type: "response.admitted";
+      readonly data: RelayedResponseAdmission;
+    }
+  | {
+      readonly type: "response.settled";
+      readonly data: RelayedResponseSettlement;
+    };
+
+export interface RelayedResponseAdmission {
+  readonly interactionId: string;
+  readonly deliveryId?: string;
 }
 
-/**
- * Proxy payload sent from a child subagent to its parent when the child parks
- * on a pending input batch.
- *
- * Runtime-internal. Channel adapters and authored code never observe this
- * kind: it exists only on the durable hook between the subagent adapter's
- * `input.requested` handler and the parent's runtime loop.
- */
-export interface SubagentInputRequestHookPayload {
-  readonly callId: string;
-  readonly childContinuationToken: string;
-  readonly childSessionId: string;
-  readonly event: SubagentInputRequestEvent;
-  readonly kind: "subagent-input-request";
-  readonly subagentName: string;
+export interface RelayedResponseSettlement {
+  readonly interactionId: string;
+  readonly deliveryId?: string;
+  readonly outcome: ResponseOutcome;
+  readonly reason?: string;
 }
 
-/** Responder-specific lifecycle event forwarded from a delegated child. */
-export type SubagentAuthorizationEvent = Extract<
-  UnstampedMessageStreamEvent,
-  {
-    type:
-      | "approval.candidate"
-      | "approval.settled"
-      | "authorization.required"
-      | "authorization.completed";
-  }
->;
-
-/**
- * Proxy payload sent from a child subagent while it waits for authorization.
- *
- * Runtime-internal. The parent re-emits the unchanged event through its own
- * channel; the authorization callback continues to target the child directly.
- */
-export interface SubagentAuthorizationEventHookPayload {
+export interface SubagentInteractionHookPayload {
+  readonly kind: "subagent-interaction";
   readonly callId: string;
   readonly childSessionId: string;
-  readonly event: SubagentAuthorizationEvent;
-  readonly kind: "subagent-authorization-event";
   readonly subagentName: string;
+  readonly events: readonly RelayedInteractionEvent[];
+  readonly route?: RelayRoute;
 }
 
-/**
- * Serializable payload sent through the workflow `resumeHook`.
- */
 export type HookPayload =
   | ClearSessionHookPayload
   | CompactSessionHookPayload
   | DeliverHookPayload
   | RuntimeActionResultHookPayload
   | SessionTimeoutHookPayload
-  | SubagentAuthorizationEventHookPayload
-  | SubagentInputRequestHookPayload;
+  | SubagentInteractionHookPayload;
 
-/**
- * Initial caller callback attached to a delegated session at creation.
- *
- * `url` is the absolute callback endpoint. `token` is the capability token
- * embedded in the framework-owned callback route. `callId` and `subagentName`
- * correlate the callee's result to the pending tool call. Task sessions send a
- * terminal session result. Conversation sessions use this as their first turn's
- * caller; each continuation supplies the caller for that turn.
- */
-export interface SessionCallback {
-  readonly callId: string;
-  readonly subagentName: string;
-  readonly taskId?: string;
-  readonly token: string;
-  readonly url: string;
-}
-
-// ---------------------------------------------------------------------------
-// Capabilities
-// ---------------------------------------------------------------------------
-
-/**
- * Runtime capabilities granted to one eve session.
- *
- * Capabilities describe what the session may do mid-turn: a session-level
- * contract, orthogonal to {@link RunInput.mode} which decides done-vs-park on
- * an empty turn.
- *
- * Channel routes that can reach a human (HTTP, Slack, etc.) set
- * `requestInput: true` when starting a run. Subagent dispatch inherits the
- * parent's capabilities pointwise, so HITL bubbles up transparently through a
- * conversation chain and stays disabled in a scheduled chain.
- */
-export interface SessionCapabilities {
-  /**
-   * True when the session may request input from a human (tool approvals,
-   * `ask_question`). The runtime reads this in every HITL gate:
-   *
-   * 1. `ask_question` tool registration in `buildToolSet`: the tool is hidden
-   *    from the model when the session cannot request input.
-   * 2. The pending-input park guard: scheduled task sessions without this flag
-   *    fail fast rather than waiting for a response, covering both tool
-   *    approvals and `ask_question` prompts the model has already emitted.
-   */
-  readonly requestInput?: boolean;
-}
-
-// ---------------------------------------------------------------------------
-// Run / deliver inputs
-// ---------------------------------------------------------------------------
-
-/**
- * Single input shape consumed by {@link Runtime.createSession} for both root runs
- * (started by routes) and delegated child runs (started by the
- * subagent tool wrapper).
- */
 export interface RunInput {
+  readonly idempotencyKey?: string;
+  /** @internal */
+  readonly toolStubs?: StubScope;
+  readonly schedule?: import("#context/session-schedule.js").SessionSchedule;
   readonly adapter: ChannelAdapter<any>;
-  /**
-   * Registered channel name for root sessions started from an authored
-   * channel route. Framework runs omit this and use their framework
-   * adapter kind (`http`, `schedule`, `subagent`) directly.
-   */
   readonly channelName?: string;
   readonly channelMetadata?: ChannelInstrumentationProjection;
-  /** Inbound channel operation that created this session. */
+  readonly inheritedConversation?: ConversationContext;
   readonly delivery?: ChannelDeliveryMetadata;
-  /**
-   * Authenticated caller principal for this session. `null` means the
-   * request was accepted with no credentials.
-   */
   readonly auth: SessionAuthContext | null;
-  /**
-   * Session-level capabilities. When omitted, every flag is
-   * interpreted as `false`. Channel routes that can reach a human
-   * set `capabilities: { requestInput: true }`; scheduled task routes
-   * leave this undefined.
-   */
+  /** @internal */
+  readonly steeredBy?: readonly SessionAuthContext[];
+  readonly audienceAuth?: SessionAuthContext | null;
   readonly capabilities?: SessionCapabilities;
-  /** Inbound channel request id used to correlate workflow attributes. */
   readonly requestId?: string;
-  /**
-   * Human-readable workflow title for top-level sessions. When omitted, the
-   * runtime derives `$eve.title` from {@link input.message}.
-   */
   readonly title?: string;
-  /**
-   * Optional caller callback. Task sessions post when the session completes or
-   * fails. Conversation sessions use it for the first turn; continuations carry
-   * the caller for their own turn.
-   */
   readonly callback?: SessionCallback;
-  /**
-   * Session continuation token for delivery and hook creation. Channels can
-   * re-key the session during the first turn via
-   * `ctx.session.continuation.rekey(...)` (e.g. Slack adopts its first
-   * post's `ts` as the thread root), so an initial placeholder token is
-   * acceptable when full identity isn't known until the first message. ID-only
-   * transports omit this field.
-   */
+  readonly earlierCallerProtocol?: number;
   readonly continuationToken?: string;
-  /**
-   * The original (top-level) caller's auth, forwarded down the delegation
-   * chain so the child's `session.auth.initiator` always resolves back to
-   * whoever started the root session. Defaults to {@link auth} when omitted
-   * (root session behavior).
-   */
+  readonly continuationConflictCommand?: Extract<SessionCommand, { readonly kind: "send" }>;
   readonly initiatorAuth?: SessionAuthContext | null;
   readonly input: {
-    readonly message: string | UserContent;
+    readonly message?: MessageContent;
     readonly context?: readonly string[];
+    readonly history?: readonly SessionHistoryMessage[];
     readonly outputSchema?: JsonObject;
+    readonly state?: unknown;
   };
-  readonly mode: RunMode;
+  readonly conversationId?: string;
   readonly parent?: SessionParent;
-  /**
-   * Dispatching parent's open trace window. Handed down rather than looked up
-   * because trace state is scoped to one session's context.
-   */
-  readonly parentTraceContext?: SessionTraceContext;
-  /**
-   * Runtime-supplied session limits. Delegated local subagents use this to
-   * carry the parent's remaining quota and delegation caps with the same limit
-   * fields authors configure on agents; `false` means no inherited token cap
-   * for that axis.
-   */
-  readonly limits?: RunSessionLimits;
-  /**
-   * Framework-owned depth of delegated local subagent sessions. Root sessions
-   * omit this and are treated as depth 0; each local child receives
-   * parent depth + 1.
-   */
-  readonly subagentDepth?: number;
-  /** Framework-owned metadata for a protocol-neutral external invocation. */
-  readonly externalInvocation?: {
-    readonly continuationToken: string;
-    readonly ownerKey: string;
-  };
+  readonly traceRoot?: SessionTraceRoot;
+  readonly parentTraceContext?: SessionTraceSeed;
+  readonly externalInvocation?: ExternalInvocation;
 }
 
 export interface DeliverInput {
-  /**
-   * Authenticated principal for this follow-up message.
-   * May differ from the session initiator when different users send
-   * messages to the same session. The runtime updates `AuthKey` from
-   * this field before calling the adapter's hooks.
-   */
   readonly auth?: SessionAuthContext | null;
-  /** Delegated caller waiting for this turn's settled result. */
   readonly caller?: TurnCaller;
-  /** Inbound channel request id used to correlate workflow attributes. */
   readonly requestId?: string;
   readonly continuationToken: string;
   readonly payload: DeliverPayload;
 }
 
-/**
- * Terminal outcome of a runtime run.
- *
- * The durable event stream's `session.completed` / `session.failed`
- * events report terminal state on the workflow runtime.
- */
-export type RunResult =
-  | { readonly status: "completed"; readonly output: string }
-  | { readonly status: "waiting" };
-
-/**
- * Handle returned by `runtime.createSession()` once the command inbox is ready,
- * before the step loop completes.
- *
- * Carries the identifiers needed for stream endpoints.
- */
 export interface RunHandle {
-  readonly events: ReadableStream<MessageStreamEvent>;
-  /**
-   * Runtime-owned identifier for this session. Stream and inspection APIs
-   * key on it: workflow-backed runs expose the workflow run id.
-   */
+  readonly deliveryId?: string;
+  readonly events: ReadableStream<SessionStreamEvent>;
   readonly sessionId: string;
+  readonly claimedContinuation?: boolean;
 }
 
-/**
- * Runtime interface consumed by routes and the subagent tool wrapper.
- */
+export interface LineStreamOptions extends SessionStreamOptions {
+  readonly tailIndex?: Promise<number>;
+}
+
 export interface Runtime {
-  /**
-   * Starts a new run from a flat platform-shape input.
-   *
-   * Loads the compiled bundle (using the node id baked in at construction
-   * time), builds the seeded {@link AlsContext}, and drives the step loop to
-   * completion.
-   */
   createSession(input: RunInput): Promise<RunHandle>;
 
   dispatchContinuation<TCommand extends SessionCommand>(
@@ -564,47 +344,33 @@ export interface Runtime {
     input: DispatchSessionInput<TCommand>,
   ): Promise<SessionCommandResult<TCommand>>;
 
-  /**
-   * Resolves the session that currently owns a continuation token without
-   * delivering input or starting a run. Returns `undefined` when no session
-   * owns the token.
-   */
-  resolveContinuation(continuationToken: string): Promise<{ sessionId: string } | undefined>;
+  resolveContinuation(
+    continuationToken: string,
+    options?: { readonly runnable?: boolean },
+  ): Promise<{ sessionId: string } | undefined>;
 
-  /**
-   * Returns a readable stream of lifecycle events for an existing session.
-   *
-   * Called by the framework's HTTP session-stream route and any user-authored
-   * event-streaming route. Backed by the workflow API's per-session durable
-   * stream.
-   *
-   * Nonnegative `options.startIndex` values are the zero-based position of the
-   * first event to yield. Negative values read relative to the current tail.
-   * The framework HTTP session-stream route forwards the `startIndex` query
-   * parameter unchanged.
-   */
   getEventStream(
     sessionId: string,
-    options?: GetEventStreamOptions,
-  ): Promise<ReadableStream<MessageStreamEvent>>;
+    options?: SessionStreamOptions,
+  ): Promise<ReadableStream<SessionStreamEvent>>;
 
-  /**
-   * Resolves the durable tail of a session's event stream: the zero-based
-   * index of the last recorded event, or `-1` before the first. Callers use
-   * it to bound a read at the tail they observed instead of following the
-   * live stream.
-   */
+  getLineStream(sessionId: string, options?: LineStreamOptions): Promise<ReadableStream<unknown>>;
+
   getStreamTailIndex(sessionId: string): Promise<number>;
+
+  getStreamTailInfo?(sessionId: string): Promise<SessionStreamTailInfo>;
+
+  getStreamVersion?(sessionId: string): Promise<string | undefined>;
+
+  readChildBinding?(
+    sessionId: string,
+    childSessionId: string,
+  ): Promise<RemoteChildBinding | undefined>;
+
+  hasRunnableOwner?(sessionId: string): Promise<boolean>;
+
+  prewarmSession?(sessionId: string): Promise<PrewarmSessionResult>;
 }
 
-/**
- * Options accepted by {@link Runtime.getEventStream}.
- */
-export interface GetEventStreamOptions {
-  /**
-   * Zero-based index of the first event to emit. Negative values read from
-   * the current tail (`-1` starts at the latest event). Defaults to `0`
-   * (replay the entire stream).
-   */
-  readonly startIndex?: number;
-}
+export type { SessionControlOptions, SessionStreamOptions } from "#shared/session.js";
+import type { SessionControlOptions, SessionStreamOptions } from "#shared/session.js";

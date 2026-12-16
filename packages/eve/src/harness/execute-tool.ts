@@ -1,49 +1,53 @@
 import type { FlexibleSchema } from "ai";
 
-import type { Approval } from "#public/definitions/approval.js";
-import type { ToolExecuteOptions } from "#shared/tool-definition.js";
-import type { TaskExec } from "#shared/tool-task.js";
+import type { Approval } from "#approval/definition.js";
+import type { AlsContext } from "#context/container.js";
+import type {
+  InternalToolDefinition,
+  InternalToolLabelDefinition,
+  ToolExecuteOptions,
+  ToolModelOutputContext,
+} from "#tools/definition.js";
+import type { JsonValue } from "#shared/json.js";
+import type { PreparedToolBehavior } from "#tools/behavior.js";
+import type { WorkflowProgramOptions } from "#execution/core/workflow-entry-point.js";
 
-/**
- * Runtime-owned action metadata attached to one harness-visible tool.
- *
- * These tools are surfaced to the model without a local `execute` function.
- * The harness records the tool call and the runtime executes it later.
- *
- * `task-control` marks the `experimental.tasks` parent tools
- * (`task_cancel`, `task_update`): they carry no child
- * address of their own — the dispatch step resolves targets through the
- * session task index by tool name.
- */
-export type HarnessRuntimeActionDefinition =
-  | {
-      readonly kind: "remote-agent-call" | "subagent-call";
-      readonly nodeId: string;
-      readonly remoteAgentName?: string;
-      readonly subagentName: string;
-    }
-  | { readonly kind: "task-control" };
-
-/**
- * Unified harness-owned tool definition.
- */
 export interface HarnessToolDefinition {
-  readonly approvalKey?: (toolInput: Readonly<Record<string, unknown>>) => string;
+  readonly agentApprovalIncluded?: boolean;
+  readonly availableInSubagents?: boolean;
+  readonly label?: InternalToolLabelDefinition | false;
+  readonly behavior?: PreparedToolBehavior;
+  readonly deferred?: boolean;
   readonly description: string;
-  readonly execute?: (input: any, options: ToolExecuteOptions, task?: TaskExec) => any;
-  readonly execution?: "background";
-  readonly frameworkAction?: "load-skill";
+  readonly endsTurn?: InternalToolDefinition["endsTurn"];
+  readonly execute?: (input: any, options: ToolExecuteOptions) => any;
+  readonly executeInput?: (input: unknown) => JsonValue;
+  readonly frameworkTool?: boolean;
+  readonly frameworkAction?: "task-cancel" | "task-wait";
+  readonly interactionOnly?: boolean;
+  readonly promotesToTask?: boolean;
   readonly inputSchema: FlexibleSchema;
   readonly name: string;
   readonly approval?: Approval;
   readonly outputSchema?: FlexibleSchema;
-  /**
-   * Advertise this tool only to the root session, hiding it from subagent
-   * sessions. Set on the injected `agent` self-delegation tool so children
-   * cannot delegate recursively. Absent means visible everywhere.
-   */
+  readonly prewarm?: (options: {
+    readonly abortSignal: AbortSignal;
+    readonly ctx?: AlsContext;
+  }) => void | Promise<void>;
+  readonly prewarmKey?: string;
   readonly rootOnly?: boolean;
-  readonly runtimeAction?: HarnessRuntimeActionDefinition;
-  readonly toModelOutput?: (output: unknown) => unknown;
-  readonly workflowCallable?: boolean;
+  readonly toModelOutput?: (output: unknown, ctx: ToolModelOutputContext) => unknown;
+  readonly version?: string;
+  readonly workflowId?: string;
+  readonly workflowProgram?: WorkflowProgramOptions;
+}
+
+export function isRootOnlyTool(
+  tool: Pick<HarnessToolDefinition, "rootOnly" | "availableInSubagents" | "behavior">,
+): boolean {
+  return (
+    tool.rootOnly === true ||
+    tool.availableInSubagents === false ||
+    tool.behavior?.availability.includes("root-session") === true
+  );
 }

@@ -1,5 +1,17 @@
 import type { AgentDefinition, AgentStaticModelDefinition } from "eve";
+import type { EveSessionAccess } from "eve/channels/eve";
 import { mockModel, type MockModelResponder } from "eve/evals";
+
+export { e2eJudgeModel } from "./judge.js";
+
+/**
+ * `sessionAccess` for fixtures whose evals watch sessions another channel or a schedule started.
+ * On a Vercel deployment, `eve eval --url` authenticates with the project's development OIDC
+ * token, which `vercelOidc()` verifies as a same-project `service` principal rather than the
+ * deployment's own `runtime` one, so it is a member only of the sessions it creates.
+ */
+export const e2eEvalDriverAccess: EveSessionAccess = (caller) =>
+  caller.authenticator === "oidc" && caller.principalType === "service";
 
 /**
  * Sentinel value for `EVE_E2E_MODEL` that makes fixtures author a
@@ -9,7 +21,7 @@ import { mockModel, type MockModelResponder } from "eve/evals";
  */
 export const MOCK_MODEL_SENTINEL = "mock";
 
-const DEFAULT_MODEL = "openai/gpt-5.6-sol";
+const DEFAULT_MODEL = "openai/gpt-6.1-sol";
 
 // Mock models carry no AI Gateway metadata, so mock-mode configs must state a
 // context window explicitly for the compiler. Fixtures that need a specific
@@ -90,21 +102,6 @@ export function e2eSubagentConfig(options?: E2EModelOptions): E2ESubagentConfig 
   }
 
   return { model, modelContextWindowTokens: MOCK_MODEL_CONTEXT_WINDOW_TOKENS };
-}
-
-/**
- * Resolves the judge model for a fixture's `evals.config.ts`. Judge
- * assertions only run in the model suite, so the mock sentinel falls back to
- * the harness default rather than leaking `"mock"` as a gateway model id.
- */
-export function e2eJudgeModel(): string {
-  const requested = process.env.EVE_E2E_MODEL;
-
-  if (requested === undefined || requested === MOCK_MODEL_SENTINEL) {
-    return DEFAULT_MODEL;
-  }
-
-  return requested;
 }
 
 const defaultMockResponder: MockModelResponder = ({ lastUserMessage }) =>

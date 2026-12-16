@@ -1,0 +1,21 @@
+{
+  "name": "datadog-eval-reporter-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "eval": "eve eval --strict"
+  },
+  "dependencies": {
+    "@eve-e2e/config": "workspace:*",
+    "@workflow/world-postgres": "catalog:",
+    "dd-trace": "6.24.0",
+    "eve": "workspace:*"
+  },
+  "engines": {
+    "node": "26.x"
+  },
+  "e2e": {
+    "ci": false
+  }
+}

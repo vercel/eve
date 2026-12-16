@@ -2,7 +2,11 @@ import { spawn } from "node:child_process";
 
 import type { PackageManagerKind } from "../../package-manager.js";
 import { armProcessAbort } from "../process-abort.js";
-import { createProcessOutputBuffer, type ProcessOutputHandler } from "../process-output.js";
+import {
+  createProcessOutputBuffer,
+  type ProcessOutputHandler,
+  type ProcessOutputLine,
+} from "../process-output.js";
 import { getPackageManagerStrategy } from "./index.js";
 import {
   createPackageProcessStdoutCollector,
@@ -17,20 +21,12 @@ import {
 } from "./pnpm.js";
 import type { PackageManagerInstallOptions } from "./types.js";
 
-/** Output routing options for setup-owned package manager commands. */
 export interface RunPackageManagerOptions {
-  /** Streams raw command output to a parent-owned local renderer. */
   onOutput?: ProcessOutputHandler;
-  /** Aborts the package-manager subprocess when setup is interrupted. */
   signal?: AbortSignal;
-  /** Retains bounded stdout for a caller that must interpret a command's output. */
   captureStdout?: boolean;
-  /** Closes stdin so the child cannot contend with a parent-owned TUI. */
   nonInteractive?: boolean;
 }
-
-/** @deprecated Use {@link RunPackageManagerOptions}. */
-export type RunPnpmOptions = RunPackageManagerOptions;
 
 function abortedTermination(signal: AbortSignal | undefined): PackageManagerProcessTermination {
   const reason = signal?.reason;
@@ -39,7 +35,6 @@ function abortedTermination(signal: AbortSignal | undefined): PackageManagerProc
     : { kind: "aborted", reason: reason instanceof Error ? reason.message : String(reason) };
 }
 
-/** Runs one package-manager command and returns its complete process evidence. */
 export function spawnPackageManager(
   kind: PackageManagerKind,
   projectRoot: string,
@@ -106,7 +101,7 @@ export function spawnPackageManager(
 
     child.on("error", (error: NodeJS.ErrnoException) => {
       if (options.signal?.aborted === true || error.name === "AbortError") {
-        settle(abortedTermination(options.signal));
+        if (child.pid === undefined) settle(abortedTermination(options.signal));
       } else {
         settle({ kind: "spawn-error", code: error.code, message: error.message });
       }
@@ -126,11 +121,25 @@ export type PackageManagerInstallResult =
   | { kind: "workspace-probe-failed"; result: PackageManagerProcessResult }
   | { kind: "workspace-probe-unrecognized"; result: PackageManagerProcessResult };
 
+const PNPM_AUTO_APPROVE_REJECTION = /Unknown option:\s*['"]yes['"]/iu;
+const PNPM_INSTALL_HELP = /^\s*For help, run:\s*pnpm help install\s*$/iu;
+
+function forwardProcessOutput(
+  line: ProcessOutputLine,
+  onOutput: ProcessOutputHandler | undefined,
+): void {
+  if (onOutput !== undefined) {
+    onOutput(line);
+    return;
+  }
+  const stream = line.stream === "stdout" ? process.stdout : process.stderr;
+  stream.write(`${line.text}\n`);
+}
+
 export function packageManagerInstallSucceeded(result: PackageManagerInstallResult): boolean {
   return result.kind === "installed" && resultSucceeded(result.result);
 }
 
-/** Returns an actionable explanation when a package-manager command produced no output. */
 export function packageManagerInstallFailureMessage(
   result: PackageManagerInstallResult,
 ): string | undefined {
@@ -145,7 +154,6 @@ export function packageManagerInstallFailureMessage(
   return undefined;
 }
 
-/** Installs project dependencies and keeps workspace-probe evidence distinct. */
 export async function runPackageManagerInstall(
   kind: PackageManagerKind,
   projectRoot: string,
@@ -169,18 +177,38 @@ export async function runPackageManagerInstall(
     if (claimed === undefined) return { kind: "workspace-probe-unrecognized", result: probe };
     if (!claimed) installOptions = { ...options, ignoreWorkspace: true };
   }
-  return {
-    kind: "installed",
-    result: await spawnPackageManager(
+  let autoApproveRejected = false;
+  const canRetryWithoutAutoApprove = kind === "pnpm" && installOptions.autoApprove === true;
+  const firstAttemptOptions = canRetryWithoutAutoApprove
+    ? {
+        ...options,
+        onOutput: (line: ProcessOutputLine) => {
+          if (PNPM_AUTO_APPROVE_REJECTION.test(line.text)) {
+            autoApproveRejected = true;
+            return;
+          }
+          if (autoApproveRejected && PNPM_INSTALL_HELP.test(line.text)) return;
+          forwardProcessOutput(line, options.onOutput);
+        },
+      }
+    : options;
+  let result = await spawnPackageManager(
+    kind,
+    projectRoot,
+    strategy.installArguments(installOptions),
+    firstAttemptOptions,
+  );
+  if (!resultSucceeded(result) && autoApproveRejected) {
+    result = await spawnPackageManager(
       kind,
       projectRoot,
-      strategy.installArguments(installOptions),
+      strategy.installArguments({ ...installOptions, autoApprove: false }),
       options,
-    ),
-  };
+    );
+  }
+  return { kind: "installed", result };
 }
 
-/** The argv that runs the locally installed eve binary's `dev` command. */
 export function eveDevArguments(kind: PackageManagerKind): readonly string[] {
   return getPackageManagerStrategy(kind).devArguments();
 }
@@ -195,7 +223,7 @@ export function spawnPnpm(
 
 export function runPnpmInstall(
   projectRoot: string,
-  options: RunPackageManagerOptions = {},
+  options: RunInstallOptions = {},
 ): Promise<PackageManagerInstallResult> {
   return runPackageManagerInstall("pnpm", projectRoot, options);
 }

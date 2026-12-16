@@ -1,5 +1,9 @@
+import type { AgentInfoResult } from "#client/agent-info-types.js";
+import type { EveCliSetupStepEvent, EveCliSetupTerminalEvent } from "#cli/telemetry/index.js";
 import { Client } from "#client/index.js";
 import type { DevBootProgressReporter } from "#internal/dev-boot-progress.js";
+import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import { appendUserAgentProduct } from "#internal/user-agent.js";
 import type { CommandLifecycle } from "#cli/shutdown.js";
 import {
   resolveLocalDevelopmentClientOptions,
@@ -13,33 +17,36 @@ import {
 import { isVercelAuthChallenge } from "#services/dev-client/vercel-auth-error.js";
 import { resolveVercelDeployment } from "#setup/vercel-deployment.js";
 import { toErrorMessage } from "#shared/errors.js";
-import { createDevDiagnostics } from "../diagnostics.js";
+import type { SessionHandle } from "#shared/session.js";
 
-import { createPromptCommandHandler } from "./prompt-command-handler.js";
-import { promptCommandsFor } from "./prompt-commands.js";
-import { formatRemoteAuthChallengeMessage } from "./remote-auth-result.js";
-import { probeMcpConnection } from "./mcp-connection-status.js";
+import { createPromptCommandHandler } from "./composer/prompt-command-handler.js";
+import { promptCommandsFor } from "./composer/prompt-commands.js";
+import { formatRemoteAuthChallengeMessage } from "#setup/remote-auth/remote-auth-result.js";
 import { EveTUIRunner, type EveTUIRunnerOptions } from "./runner.js";
+import { createDevDiagnostics } from "../diagnostics.js";
+import { inlineArgumentSuggestions, type DevelopmentTuiStartup } from "./startup.js";
+import type { StartupOnboardingResult } from "./startup-onboarding.js";
 import { remoteHost, type DevelopmentTuiTarget, type RemoteDevelopmentTarget } from "./target.js";
 import type { TuiDisplayOptions } from "./types.js";
 
 export type { DevelopmentTuiTarget } from "./target.js";
 
 export interface RunDevelopmentTuiInput extends TuiDisplayOptions {
-  /** The local server or remote URL used by this TUI session. */
   readonly target: DevelopmentTuiTarget;
-  /** Additional request headers sent by this TUI client. */
+  readonly createSession?: () => Promise<SessionHandle>;
+  readonly readAgentInfo?: () => Promise<AgentInfoResult | undefined>;
+  readonly serverReady?: Promise<void>;
   readonly headers?: Readonly<Record<string, string>>;
-  /**
-   * Text to seed the prompt input with after the UI launches. A bare local
-   * `/model` starts fresh-agent onboarding. Applies to the first prompt only.
-   */
   readonly initialInput?: string;
-  /** Reports local CLI boot phases. Omitted for remote and programmatic TUI runs. */
+  readonly initialSessionId?: string;
+  readonly onboard?: boolean;
+  readonly onOnboardingStep?: (input: EveCliSetupStepEvent) => void;
+  readonly onOnboardingTerminal?: (input: EveCliSetupTerminalEvent) => void;
   readonly onBootProgress?: DevBootProgressReporter;
-  /** Gives setup subprocesses exclusive terminal and development-host ownership. */
   withExclusiveTerminal?: <T>(task: () => Promise<T>) => Promise<T>;
   readonly lifecycle?: CommandLifecycle;
+  startup?: DevelopmentTuiStartup;
+  startupOnboarding?: StartupOnboardingResult;
 }
 
 function prepareRemoteTarget(target: RemoteDevelopmentTarget) {
@@ -74,47 +81,57 @@ function prepareDevelopmentTarget(target: DevelopmentTuiTarget): PreparedDevelop
     : { kind: "remote", target, remote: prepareRemoteTarget(target) };
 }
 
-/**
- * Runs the `eve dev` terminal UI against the given server URL until the
- * user exits.
- *
- * The configured client is handed to the runner so its subagent
- * child-session streams inherit the same auth. Turn-dispatch failures —
- * including the Vercel Deployment Protection challenge — are formatted into
- * the inline error region rather than crashing the command.
- */
+function withTuiUserAgent(
+  headers: Readonly<Record<string, string>> | undefined,
+): Readonly<Record<string, string>> {
+  const resolved = new Headers(headers);
+  appendUserAgentProduct(resolved, `eve-tui/${resolveInstalledPackageInfo().version}`);
+  return Object.fromEntries(resolved.entries());
+}
+
 export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<void> {
   const {
     target,
+    createSession,
+    readAgentInfo,
+    serverReady,
     headers,
     initialInput,
+    initialSessionId,
+    onboard,
+    onOnboardingStep,
+    onOnboardingTerminal,
     onBootProgress,
     lifecycle,
+    startup,
+    startupOnboarding,
     withExclusiveTerminal,
     ...display
   } = input;
   const prepared = prepareDevelopmentTarget(target);
   const { serverUrl } = target;
-  const headerOptions = headers === undefined ? {} : { headers };
+  const headerOptions = { headers: withTuiUserAgent(headers) };
 
-  const client = new Client(
-    prepared.kind === "local"
-      ? resolveLocalDevelopmentClientOptions({
-          ...headerOptions,
-          serverUrl,
-          token: () => resolveLinkedDevelopmentOidcToken(prepared.target.workspaceRoot),
-        })
-      : resolveRemoteDevelopmentClientOptions({
-          ...headerOptions,
-          serverUrl,
-          credentials: prepared.remote.credentials,
-        }),
-  );
+  const client =
+    createSession !== undefined
+      ? undefined
+      : new Client(
+          prepared.kind === "local"
+            ? resolveLocalDevelopmentClientOptions({
+                ...headerOptions,
+                interactiveClient: true,
+                serverUrl,
+                token: () => resolveLinkedDevelopmentOidcToken(prepared.target.workspaceRoot),
+              })
+            : resolveRemoteDevelopmentClientOptions({
+                ...headerOptions,
+                serverUrl,
+                credentials: prepared.remote.credentials,
+              }),
+        );
 
   const options: EveTUIRunnerOptions = {
     ...display,
-    client,
-    serverUrl,
     promptCommandHandler: createPromptCommandHandler({ target }),
     availablePromptCommands: promptCommandsFor(target.kind),
     formatTransportError: (error) =>
@@ -122,21 +139,42 @@ export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<
         ? formatRemoteAuthChallengeMessage(serverUrl)
         : toErrorMessage(error),
   };
+  if (createSession !== undefined) {
+    options.createSession = createSession;
+    if (serverUrl !== "") options.serverUrl = serverUrl;
+    if (readAgentInfo !== undefined) options.readAgentInfo = readAgentInfo;
+    if (serverReady !== undefined) options.serverReady = serverReady;
+  } else {
+    options.client = client;
+    options.serverUrl = serverUrl;
+  }
+  if (target.kind === "local") {
+    options.argumentSuggestions = inlineArgumentSuggestions(target.workspaceRoot);
+  }
   if (prepared.kind === "local") {
     options.appRoot = prepared.target.workspaceRoot;
-    options.probeMcpConnection = probeMcpConnection;
   } else {
     options.remote = prepared.remote;
   }
   if (initialInput !== undefined) options.initialInput = initialInput;
+  if (initialSessionId !== undefined) options.initialSessionId = initialSessionId;
+  if (startup !== undefined) {
+    options.renderer = startup.renderer;
+    options.startup = startup;
+  }
+  if (onboard !== undefined) options.onboard = onboard;
+  if (startupOnboarding !== undefined) options.startupOnboarding = startupOnboarding;
+  if (onOnboardingStep !== undefined) options.onOnboardingStep = onOnboardingStep;
+  if (onOnboardingTerminal !== undefined) options.onOnboardingTerminal = onOnboardingTerminal;
   if (onBootProgress !== undefined) options.onBootProgress = onBootProgress;
   if (lifecycle !== undefined) options.lifecycle = lifecycle;
   if (withExclusiveTerminal !== undefined) options.withExclusiveTerminal = withExclusiveTerminal;
 
   const diagnostics =
-    prepared.kind === "local"
+    startup?.diagnostics ??
+    (prepared.kind === "local"
       ? await createDevDiagnostics(prepared.target.workspaceRoot).catch(() => undefined)
-      : undefined;
+      : undefined);
   if (diagnostics !== undefined) options.diagnostics = diagnostics;
   try {
     await new EveTUIRunner(options).run();

@@ -27,19 +27,12 @@ async function resolveCatalogVersion(packageName) {
   throw new Error(`Could not find "${packageName}" in catalog at ${workspaceYamlPath}`);
 }
 
-// These tokens are authored in source so scaffold templates can pin the same
-// versions as the package build. The setup scaffold (src/setup/scaffold) is now
-// part of the eve source, so its templates ride into the CLI bundle; this stamp
-// rewrites them in the final bundled output after rolldown has emitted every chunk.
-// Source of truth for the engine range scaffolded projects declare. Fail loudly
-// rather than stamp `undefined` into a generated package.json. Kept in sync with
-// the NODE_ENGINE_TOKEN source in src/setup/scaffold/version-tokens.ts.
 const nodeEngine = packageJson.engines?.node;
 if (typeof nodeEngine !== "string") {
   throw new Error("eve package.json is missing a string engines.node");
 }
 
-const evePackageDependencyVersion = process.env.EVE_MAIN_DEPENDENCY_URL ?? packageJson.version;
+const evePackageDependencyVersion = process.env.EVE_PACKAGE_DEPENDENCY_URL ?? packageJson.version;
 
 const replacements = {
   __EVE_PACKAGE_VERSION__: packageJson.version,
@@ -47,7 +40,7 @@ const replacements = {
   __NODE_ENGINE__: nodeEngine,
   __AI_SDK_VERSION__: await resolveCatalogVersion("ai"),
   __BETTER_AUTH_VERSION__: await resolveCatalogVersion("better-auth"),
-  __VERCEL_CONNECT_VERSION__: await resolveCatalogVersion("@vercel/connect"),
+  __CONNECT_VERSION__: await resolveCatalogVersion("@vercel/connect"),
   __NEXT_VERSION__: await resolveCatalogVersion("next"),
   __REACT_VERSION__: await resolveCatalogVersion("react"),
   __REACT_DOM_VERSION__: await resolveCatalogVersion("react-dom"),

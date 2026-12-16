@@ -20,8 +20,8 @@
     "build": "eve extension build"
   },
   "dependencies": {
-    "slugify": "1.6.6",
-    "zod": "4.4.3"
+    "slugify": "1.6.9",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",
@@ -30,6 +30,9 @@
   },
   "peerDependencies": {
     "eve": "*"
+  },
+  "engines": {
+    "node": "26.x"
   },
   "eve": {
     "extension": {

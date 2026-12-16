@@ -1,13 +1,14 @@
-export { vercel } from "#public/sandbox/backends/vercel.js";
-export { Drive } from "#compiled/@vercel/sandbox/index.js";
+export {
+  VercelSandbox,
+  type VercelSandboxEnvironmentOptions,
+  type VercelSandboxRuntimeOptions,
+} from "#sandbox/providers/vercel.js";
 export type {
-  VercelSandboxBootstrapUseOptions,
   VercelSandboxCreateOptions,
   VercelSandboxMount,
   VercelSandboxMountMode,
   VercelSandboxMounts,
-  VercelSandboxOptions,
-  VercelSandboxSessionCreateContext,
-  VercelSandboxSessionCreateOptions,
-  VercelSandboxSessionUseOptions,
-} from "#public/sandbox/vercel-sandbox.js";
+  VercelSandboxNetworkPolicyOptions,
+  VercelSandboxSession,
+} from "#sandbox/contracts/vercel-sandbox.js";
+export { VERCEL_EVE_GIT_SANDBOX_IMAGE } from "#sandbox/runtime/bindings/eve-image.js";

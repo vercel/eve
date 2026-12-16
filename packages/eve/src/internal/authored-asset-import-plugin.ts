@@ -1,5 +1,15 @@
+import { realpathSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, extname, isAbsolute, resolve } from "node:path";
+
+import type { Plugin } from "rolldown";
+
+import {
+  findAuthoredPackageRoot,
+  isAuthoredSourcePath,
+} from "#internal/authored-package-boundary.js";
+import { type FilterExpression, resolveIdFilter } from "#internal/bundler/filters.js";
+import { isPathInsideOrEqual } from "#shared/path-inside.js";
 
 const AUTHORED_ASSET_CODE_EXTENSIONS = [
   ".ts",
@@ -13,55 +23,114 @@ const AUTHORED_ASSET_CODE_EXTENSIONS = [
   ".json",
 ] as const;
 
-/**
- * Creates the Rollup-compatible plugin that gives authored modules a small
- * asset-module surface for non-code relative imports.
- */
-export function createAuthoredAssetImportPlugin(): Record<string, unknown> {
+const RESOLVE_FILTER = /^(?:\.|\/|[A-Za-z]:[\\/])/;
+
+export function createAuthoredAssetImportPlugin(input: {
+  readonly packageRoot: string;
+  readonly authoredSourceOnly?: boolean;
+  readonly handlesInstalledModule?: (path: string) => boolean;
+  readonly importerFilter?: FilterExpression;
+}): Plugin {
+  const packageRoot = toCanonicalPath(input.packageRoot);
+  const loadFilter = [
+    /\?raw$/,
+    new RegExp(
+      String.raw`\.(?!(?:${AUTHORED_ASSET_CODE_EXTENSIONS.map((extension) => extension.slice(1)).join("|")}|node)(?:[?#]|$))[^./?#]*(?:[?#].*)?$`,
+    ),
+  ];
+  const handles = (path: string): boolean =>
+    input.authoredSourceOnly !== true ||
+    isAuthoredSourcePath(path) ||
+    input.handlesInstalledModule?.(path) === true;
+  const resolvedAssetIds = new Set<string>();
   return {
     name: "eve-authored-asset-import",
-    resolveId(source: string, importer: string | undefined) {
-      if (!isPotentialAuthoredAssetImport(source) || importer === undefined) {
-        return undefined;
-      }
+    resolveId: {
+      filter: resolveIdFilter(RESOLVE_FILTER, input.importerFilter),
+      handler(source: string, importer: string | undefined) {
+        if (
+          !isPotentialAuthoredAssetImport(source) ||
+          importer === undefined ||
+          importer.startsWith("\0") ||
+          !handles(importer)
+        ) {
+          return undefined;
+        }
 
-      const { path, suffix } = splitImportSuffix(source);
-      const resolvedPath = isAbsolute(path) ? path : resolve(dirname(importer), path);
+        const { path, suffix } = splitImportSuffix(source);
+        const resolvedPath = isAbsolute(path) ? path : resolve(dirname(importer), path);
+        if (!isFile(resolvedPath)) {
+          return undefined;
+        }
+        const canonicalPath = toCanonicalPath(resolvedPath);
+        const importerPackageRoot =
+          findAuthoredPackageRoot(dirname(toCanonicalPath(importer))) ?? packageRoot;
+        if (
+          !isPathInsideOrEqual(canonicalPath, packageRoot) &&
+          !isPathInsideOrEqual(canonicalPath, importerPackageRoot)
+        ) {
+          throw new Error(
+            `Authored asset import "${source}" from "${importer}" resolves outside package root "${importerPackageRoot}".`,
+          );
+        }
 
-      return `${resolvedPath}${suffix}`;
+        const id = `${canonicalPath}${suffix}`;
+        resolvedAssetIds.add(id);
+        return id;
+      },
     },
-    async load(id: string) {
-      const { path, suffix } = splitImportSuffix(id);
+    load: {
+      filter: { id: loadFilter },
+      async handler(id: string) {
+        const { path, suffix } = splitImportSuffix(id);
 
-      if (!isPotentialAuthoredAssetImport(path)) {
-        return undefined;
-      }
+        if (!isPotentialAuthoredAssetImport(id) || !(resolvedAssetIds.has(id) || handles(path))) {
+          return undefined;
+        }
 
-      if (suffix === "?raw") {
-        const source = await readAssetText(path);
+        if (suffix === "?raw") {
+          const source = await readAssetText(path);
 
-        if (source === undefined) {
+          if (source === undefined) {
+            return undefined;
+          }
+
+          return {
+            code: `export default ${JSON.stringify(source)};`,
+            moduleType: "js" as const,
+          };
+        }
+
+        const dataUrl = await readAssetDataUrl(path);
+
+        if (dataUrl === undefined) {
           return undefined;
         }
 
         return {
-          code: `export default ${JSON.stringify(source)};`,
+          code: `export default ${JSON.stringify(dataUrl)};`,
           moduleType: "js" as const,
         };
-      }
-
-      const dataUrl = await readAssetDataUrl(path);
-
-      if (dataUrl === undefined) {
-        return undefined;
-      }
-
-      return {
-        code: `export default ${JSON.stringify(dataUrl)};`,
-        moduleType: "js" as const,
-      };
+      },
     },
   };
+}
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function toCanonicalPath(path: string): string {
+  const absolutePath = resolve(path);
+  try {
+    return realpathSync.native(absolutePath);
+  } catch {
+    return absolutePath;
+  }
 }
 
 async function readAssetText(path: string): Promise<string | undefined> {
@@ -86,10 +155,14 @@ function isPotentialAuthoredAssetImport(source: string): boolean {
     return false;
   }
 
-  const { path } = splitImportSuffix(source);
+  const { path, suffix } = splitImportSuffix(source);
 
   if (!path.startsWith(".") && !path.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(path)) {
     return false;
+  }
+
+  if (suffix === "?raw") {
+    return true;
   }
 
   const extension = extname(path);

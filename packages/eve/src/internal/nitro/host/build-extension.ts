@@ -4,8 +4,9 @@ import { join, relative, resolve } from "node:path";
 import {
   EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
   EXTENSION_COMPATIBILITY_MANIFEST_KIND,
+  EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
   writeExtensionCompatibilityManifest,
-} from "#compiler/extension-compatibility.js";
+} from "#shared/extension-compatibility.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { discoverFlatModuleSource, readSortedDirectoryEntries } from "#discover/grammar.js";
 import { createDiskProjectSource } from "#discover/project-source.js";
@@ -15,7 +16,6 @@ import {
   tryReadExtensionBuildConfig,
   type ExtensionBuildConfig,
 } from "#internal/nitro/host/extension-build-config.js";
-import { deriveExtensionCapabilityRequirements } from "#internal/nitro/host/extension-capability-requirements.js";
 import {
   emitExtensionDistribution,
   ExtensionOutputRestoreError,
@@ -25,11 +25,8 @@ import {
 export { tryReadExtensionBuildConfig };
 export type { ExtensionBuildConfig };
 
-/**
- * Builds a dist-only extension package. Authored modules are transformed as a
- * path-preserving graph, declarations and assets are emitted beside them, and
- * compatibility-only metadata is written at the agent-shaped dist root.
- */
+export const EXTENSION_BUILD_STAGING_DIRECTORY_PREFIX = ".eve-extension-build-";
+
 export async function buildExtensionPackage(
   rootDir: string,
   config: ExtensionBuildConfig,
@@ -62,7 +59,7 @@ export async function buildExtensionPackage(
     );
   }
 
-  const transactionRoot = await mkdtemp(join(appRoot, ".eve-extension-build-"));
+  const transactionRoot = await mkdtemp(join(appRoot, EXTENSION_BUILD_STAGING_DIRECTORY_PREFIX));
   const stagedOutDir = join(transactionRoot, "output");
   const stagedDistRoot = join(stagedOutDir, relative(config.outDir, config.distRoot));
   let preserveTransactionRoot = false;
@@ -80,26 +77,22 @@ export async function buildExtensionPackage(
       stagedOutDir,
       transactionRoot,
     });
-    await writeExtensionCompatibilityManifest(stagedDistRoot, {
+    await ensureExtensionExports(appRoot, config.outDir);
+    const baseManifest: Parameters<typeof writeExtensionCompatibilityManifest>[1] = {
       kind: EXTENSION_COMPATIBILITY_MANIFEST_KIND,
       formatVersion: EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
       builtWithEve: resolveInstalledPackageInfo().version,
-      ...(config.externalDependencies.length === 0
-        ? {}
-        : { build: { externalDependencies: config.externalDependencies } }),
-      requires: await deriveExtensionCapabilityRequirements({
-        declarationModule,
-        manifest,
-        runtimeDependencies: config.runtimeDependencies,
-        sourceRoot: config.sourceRoot,
-      }),
-    });
-    await ensureExtensionExports(appRoot, config.outDir);
+      contractMajor: EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
+    };
+    await writeExtensionCompatibilityManifest(
+      stagedDistRoot,
+      config.externalDependencies.length === 0
+        ? baseManifest
+        : { ...baseManifest, build: { externalDependencies: config.externalDependencies } },
+    );
     await replaceExtensionBuildOutput({ outDir: config.outDir, stagedOutDir, transactionRoot });
     return config.outDir;
   } catch (error) {
-    // The transaction root holds the only copy of the prior dist when the
-    // restore rename failed; deleting it would destroy the last good output.
     preserveTransactionRoot = error instanceof ExtensionOutputRestoreError;
     throw error;
   } finally {

@@ -1,75 +1,57 @@
-/**
- * Tool authoring helpers for `agent/tools/*.ts` files.
- */
-
 export {
-  type BackgroundToolDefinition,
   type DisabledToolSentinel,
-  type ExperimentalWorkflowToolDefinition,
-  type ExperimentalWorkflowToolInput,
-  defineDynamic,
   defineTool,
   disableTool,
-  experimental_workflow,
-  isDisabledToolSentinel,
-  isExperimentalWorkflowToolDefinition,
-  type TaskBinding,
-  type TaskDelegated,
-  type TaskExec,
-  type TaskExecutorBinding,
-  type TaskReceipt,
+  type ApprovalResponder,
+  type ApprovedCall,
+  type ToolLabelDefinition,
   type ToolAuthOptions,
   type ToolAuthProvider,
   type ToolDefinition,
   type ToolContext,
   type ToolModelOutput,
+  type ToolModelOutputContext,
   type ToolModelOutputPart,
-} from "#public/definitions/tool.js";
-export { toolOutput, toolOutputPart } from "#public/tools/output-builders.js";
+} from "#tools/definition.js";
+export { defineDynamic } from "#tools/dynamic.js";
+export { toolOutput, toolOutputPart } from "#tools/model-output-builders.js";
+export { offloadContent, type OffloadContentOptions } from "#tools/offload-content.js";
 export type {
-  Approval,
-  ApprovalConfiguration,
-  ApprovalContext,
-  ApprovalPolicy,
-  ApprovalRequest,
-  ApprovalResponse,
-  ApprovalResponseAuth,
-  ApprovalResponseContext,
-  ApprovalResponseDecision,
-  ApprovalResponsePolicy,
-  ApprovalResponseSession,
-  ApprovalStatus,
-} from "#public/definitions/approval.js";
-export type {
-  DynamicToolEntry,
-  DynamicEvents,
-  DynamicToolEvents,
-  DynamicResolveContext,
+  DynamicContext,
+  DynamicKey,
+  DynamicModelContext,
   DynamicSentinel,
-  DynamicToolSet,
-  DynamicToolResult,
-} from "#shared/dynamic-tool-definition.js";
-export { type SessionContext } from "#public/definitions/callback-context.js";
+  DynamicTurn,
+  Memo,
+  Occurrence,
+  SessionFrame,
+} from "#dynamic/definition.js";
+export type { DynamicToolEntry, DynamicToolSet, DynamicToolResult } from "#tools/dynamic.js";
 export {
   toolResultFrom,
   type MatchedConnectionResult,
   type MatchedToolResult,
   type ToolResultFromFn,
-} from "#public/tool-result-narrowing.js";
-export { type DefineBashToolInput, defineBashTool } from "#public/tools/define-bash-tool.js";
-export { type DefineGlobToolInput, defineGlobTool } from "#public/tools/define-glob-tool.js";
-export { type DefineGrepToolInput, defineGrepTool } from "#public/tools/define-grep-tool.js";
+  type ToolResultSource,
+} from "#tools/result.js";
+
 export {
-  type DefineReadFileToolInput,
-  defineReadFileTool,
-} from "#public/tools/define-read-file-tool.js";
-export {
-  type DefineWriteFileToolInput,
-  defineWriteFileTool,
-} from "#public/tools/define-write-file-tool.js";
-export {
-  type WebSearchProvider,
-  type WebSearchToolDefinition,
-  type WebSearchToolInput,
-  webSearch,
-} from "#public/tools/web-search.js";
+  defineWorkflowTool,
+  type WorkflowExecuteToolDefinition,
+  type WorkflowServeCall,
+  type WorkflowServeContext,
+  type WorkflowServeReceive,
+  type WorkflowServeToolDefinition,
+  type WorkflowStepToolContext,
+  type WorkflowTaskToolDefinition,
+  type WorkflowToolContext,
+  type WorkflowToolDefinition,
+  type AgentMessageResult,
+  type AgentResponse,
+  type AgentSendOptions,
+  type AgentSession,
+  type AgentSessionModelSelection,
+  type AgentSessionOptions,
+  type WorkflowAgentMetadata,
+} from "#tools/workflow-definition.js";
+export type { ToolQuestion, ToolAskOptions, ToolAnswer } from "#tools/definition.js";

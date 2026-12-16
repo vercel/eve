@@ -7,11 +7,10 @@
     "build": "eve build",
     "dev": "eve dev",
     "start": "eve start",
-    "typecheck": "eve build && tsc",
+    "typecheck": "tsc",
     "test:e2e": "eve eval --strict"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "catalog:",
     "@eve-e2e/config": "workspace:*",
     "@workflow/world-postgres": "catalog:",
     "eve": "workspace:*",
@@ -21,7 +20,13 @@
     "@types/node": "catalog:",
     "typescript": "catalog:"
   },
+  "engines": {
+    "node": "26.x"
+  },
   "e2e": {
-    "modelMatrix": "full"
+    "modelMatrix": "full",
+    "optionalModels": [
+      "anthropic-opus"
+    ]
   }
 }

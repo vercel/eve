@@ -1,9 +1,12 @@
-import { cp, mkdir, readdir, rename, writeFile } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { cp, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, join, relative, resolve } from "node:path";
 
-import { EXTENSION_COMPATIBILITY_MANIFEST_FILENAME } from "#compiler/extension-compatibility.js";
-import { SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS } from "#discover/filesystem.js";
-import type { AgentSourceManifest } from "#discover/manifest.js";
+import { EXTENSION_COMPATIBILITY_MANIFEST_FILENAME } from "#shared/extension-compatibility.js";
+import {
+  isAuthoredTestPath,
+  SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS,
+} from "#discover/filesystem.js";
+import { type AgentSourceManifest, sourcesOf } from "#discover/manifest.js";
 import {
   bundleExtensionDistributionGraph,
   type ExtensionDistributionGraphEntry,
@@ -11,7 +14,6 @@ import {
 import { emitExtensionDeclarations } from "#internal/nitro/host/extension-declarations.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 
-/** Emits the runnable, agent-shaped tree and its package entrypoints into staging. */
 export async function emitExtensionDistribution(input: {
   readonly appRoot: string;
   readonly declarationModule: ModuleSourceRef;
@@ -23,39 +25,53 @@ export async function emitExtensionDistribution(input: {
   readonly stagedDistRoot: string;
   readonly stagedOutDir: string;
   readonly transactionRoot: string;
-}): Promise<void> {
-  const sourceFiles = await collectExtensionSourceFiles(input.sourceRoot);
-  const skillPackageRoots = input.manifest.skills
-    .filter((skill) => skill.sourceKind === "skill-package")
-    .map((skill) => relative(input.sourceRoot, skill.rootPath).replaceAll("\\", "/"));
-  const moduleFiles = sourceFiles.filter(
+}): Promise<readonly string[]> {
+  const resourceRoots = collectExtensionResourceRoots(input.manifest).map((root) =>
+    relative(input.sourceRoot, root).replaceAll("\\", "/"),
+  );
+  const sourceFiles = await collectExtensionSourceFiles(input.sourceRoot, resourceRoots);
+  const candidateModuleFiles = sourceFiles.filter(
     (file) =>
       isAuthoredModule(file.logicalPath) &&
-      !skillPackageRoots.some((root) => file.logicalPath.startsWith(`${root}/`)),
+      !resourceRoots.some((root) => file.logicalPath.startsWith(`${root}/`)),
+  );
+  const rawOnlyLogicalPaths = await collectRawOnlyAssetLogicalPaths({
+    candidateModuleFiles,
+    declarationLogicalPath: input.declarationModule.logicalPath,
+    manifest: input.manifest,
+    sourceRoot: input.sourceRoot,
+  });
+  const moduleFiles = candidateModuleFiles.filter(
+    (file) => !rawOnlyLogicalPaths.has(file.logicalPath),
   );
   await copyDistributionDataFiles({
     files: sourceFiles,
-    moduleLogicalPaths: new Set(moduleFiles.map((file) => file.logicalPath)),
+    moduleLogicalPaths: new Set(candidateModuleFiles.map((file) => file.logicalPath)),
     stagedDistRoot: input.stagedDistRoot,
   });
   const entries = await createDistributionEntries({ ...input, moduleFiles });
-  const emitted = await bundleExtensionDistributionGraph({
-    entries,
-    packageRoot: input.appRoot,
-    runtimeDependencies: input.runtimeDependencies,
-  });
-  for (const [fileName, code] of emitted) {
+  const [bundle, declarations] = await Promise.allSettled([
+    bundleExtensionDistributionGraph({
+      entries,
+      packageRoot: input.appRoot,
+      runtimeDependencies: input.runtimeDependencies,
+    }),
+    emitExtensionDeclarations({
+      appRoot: input.appRoot,
+      declarationsRoot: input.declarationsRoot,
+      moduleLogicalPaths: moduleFiles.map((file) => file.logicalPath),
+      sourceRoot: input.sourceRoot,
+    }),
+  ]);
+  if (bundle.status === "rejected") throw bundle.reason;
+  if (declarations.status === "rejected") throw declarations.reason;
+  const emitted = bundle.value;
+  for (const [fileName, code] of emitted.files) {
     const outputPath = join(input.stagedOutDir, fileName);
     await mkdir(dirname(outputPath), { recursive: true });
     await writeFile(outputPath, code, "utf8");
   }
 
-  await emitExtensionDeclarations({
-    appRoot: input.appRoot,
-    declarationsRoot: input.declarationsRoot,
-    moduleLogicalPaths: moduleFiles.map((file) => file.logicalPath),
-    sourceRoot: input.sourceRoot,
-  });
   const sourceRelativePath = relative(input.appRoot, input.sourceRoot);
   try {
     await cp(join(input.declarationsRoot, sourceRelativePath), input.stagedDistRoot, {
@@ -69,13 +85,19 @@ export async function emitExtensionDistribution(input: {
     );
   }
   await emitDeclarationBarrels(input);
+  return emitted.imports;
 }
 
-/**
- * Thrown when publishing failed and the prior output could not be moved back.
- * The prior output survives at {@link preservedOutputPath}; callers must not
- * delete the transaction directory that contains it.
- */
+function collectExtensionResourceRoots(manifest: AgentSourceManifest): string[] {
+  return [
+    ...manifest.sandboxWorkspaces.map((workspace) => workspace.sourcePath),
+    ...sourcesOf(manifest, "skill").flatMap((skill) =>
+      skill.sourceKind === "skill-package" ? [skill.rootPath] : [],
+    ),
+    ...manifest.subagents.flatMap((subagent) => collectExtensionResourceRoots(subagent.manifest)),
+  ];
+}
+
 export class ExtensionOutputRestoreError extends Error {
   readonly preservedOutputPath: string;
 
@@ -89,7 +111,6 @@ export class ExtensionOutputRestoreError extends Error {
   }
 }
 
-/** Atomically publishes a staged extension output, restoring the prior tree on failure. */
 export async function replaceExtensionBuildOutput(input: {
   readonly outDir: string;
   readonly stagedOutDir: string;
@@ -125,15 +146,21 @@ interface ExtensionSourceFile {
 
 async function collectExtensionSourceFiles(
   sourceRoot: string,
+  resourceRoots: readonly string[],
   directory = sourceRoot,
 ): Promise<ExtensionSourceFile[]> {
   const files: ExtensionSourceFile[] = [];
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const absolutePath = join(directory, entry.name);
+    const logicalPath = relative(sourceRoot, absolutePath).replaceAll("\\", "/");
+    if (
+      isAuthoredTestPath(logicalPath) &&
+      !resourceRoots.some((root) => logicalPath.startsWith(`${root}/`))
+    )
+      continue;
     if (entry.isDirectory()) {
-      files.push(...(await collectExtensionSourceFiles(sourceRoot, absolutePath)));
+      files.push(...(await collectExtensionSourceFiles(sourceRoot, resourceRoots, absolutePath)));
     } else if (entry.isFile()) {
-      const logicalPath = relative(sourceRoot, absolutePath).replaceAll("\\", "/");
       if (logicalPath === EXTENSION_COMPATIBILITY_MANIFEST_FILENAME) {
         throw new Error(
           `The extension source cannot contain "${EXTENSION_COMPATIBILITY_MANIFEST_FILENAME}"; eve reserves it for generated compatibility metadata.`,
@@ -154,6 +181,84 @@ function isAuthoredModule(logicalPath: string): boolean {
     !/\.d\.[cm]?ts$/.test(logicalPath) &&
     SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS.some((extension) => logicalPath.endsWith(extension))
   );
+}
+
+const STATIC_IMPORT_SPECIFIER_PATTERN = /(?:from\s+|import\s*\(\s*)(?:"([^"\n]+)"|'([^'\n]+)')/g;
+
+async function collectRawOnlyAssetLogicalPaths(input: {
+  readonly candidateModuleFiles: readonly ExtensionSourceFile[];
+  readonly declarationLogicalPath: string;
+  readonly manifest: AgentSourceManifest;
+  readonly sourceRoot: string;
+}): Promise<ReadonlySet<string>> {
+  const candidateByLogicalPath = new Map(
+    input.candidateModuleFiles.map((file) => [file.logicalPath, file]),
+  );
+  const sources = await Promise.all(
+    input.candidateModuleFiles.map(async (file) => ({
+      file,
+      code: await readFile(file.absolutePath, "utf8"),
+    })),
+  );
+  const rawTargets = new Set<string>();
+  for (const { file, code } of sources) {
+    for (const match of code.matchAll(STATIC_IMPORT_SPECIFIER_PATTERN)) {
+      const specifier = match[1] ?? match[2];
+      if (!specifier || !specifier.endsWith("?raw") || !specifier.startsWith(".")) continue;
+      const target = relative(
+        input.sourceRoot,
+        resolve(dirname(file.absolutePath), specifier.slice(0, -4)),
+      ).replaceAll("\\", "/");
+      if (candidateByLogicalPath.has(target)) rawTargets.add(target);
+    }
+  }
+  if (rawTargets.size === 0) return rawTargets;
+
+  const protectedLogicalPaths = new Set<string>([
+    input.declarationLogicalPath,
+    ...collectManifestModuleLogicalPaths(input.manifest, input.sourceRoot),
+  ]);
+  for (const { file, code } of sources) {
+    if (rawTargets.has(file.logicalPath)) continue;
+    for (const match of code.matchAll(STATIC_IMPORT_SPECIFIER_PATTERN)) {
+      const specifier = match[1] ?? match[2];
+      if (!specifier || specifier.endsWith("?raw") || !specifier.startsWith(".")) continue;
+      const target = relative(
+        input.sourceRoot,
+        resolve(dirname(file.absolutePath), specifier),
+      ).replaceAll("\\", "/");
+      if (candidateByLogicalPath.has(target)) protectedLogicalPaths.add(target);
+    }
+  }
+
+  for (const target of protectedLogicalPaths) rawTargets.delete(target);
+  return rawTargets;
+}
+
+function collectManifestModuleLogicalPaths(
+  manifest: AgentSourceManifest,
+  sourceRoot: string,
+): string[] {
+  const paths: string[] = [];
+  for (const kind of [
+    "channel",
+    "connection",
+    "hook",
+    "instructions",
+    "schedule",
+    "skill",
+    "tool",
+  ] as const) {
+    for (const entry of sourcesOf(manifest, kind)) {
+      if ("absolutePath" in entry && typeof entry.absolutePath === "string") {
+        paths.push(relative(sourceRoot, entry.absolutePath).replaceAll("\\", "/"));
+      }
+    }
+  }
+  for (const subagent of manifest.subagents) {
+    paths.push(...collectManifestModuleLogicalPaths(subagent.manifest, sourceRoot));
+  }
+  return paths;
 }
 
 async function copyDistributionDataFiles(input: {
@@ -197,27 +302,50 @@ async function createDistributionEntries(input: {
 
   const barrelRoot = join(input.transactionRoot, "barrels");
   entries.push(
-    await stageRuntimeBarrel({
+    await stageExtensionEntryBarrel({
       barrelPath: join(barrelRoot, "index.mjs"),
+      declarationPath: join(input.sourceRoot, input.declarationModule.logicalPath),
       name: "index",
-      reexports: [
-        { name: "default", path: join(input.sourceRoot, input.declarationModule.logicalPath) },
-        {
-          name: input.shortName,
-          path: join(input.sourceRoot, input.declarationModule.logicalPath),
-        },
-      ],
+      outputPrefix,
+      shortName: input.shortName,
     }),
     await stageRuntimeBarrel({
       barrelPath: join(barrelRoot, "tools.mjs"),
       name: "tools/index",
-      reexports: input.manifest.tools.map((tool) => ({
+      reexports: sourcesOf(input.manifest, "tool").map((tool) => ({
         name: toolExportName(tool.logicalPath),
         path: join(input.sourceRoot, tool.logicalPath),
       })),
     }),
   );
   return entries;
+}
+
+async function stageExtensionEntryBarrel(input: {
+  readonly barrelPath: string;
+  readonly declarationPath: string;
+  readonly name: string;
+  readonly outputPrefix: string;
+  readonly shortName: string;
+}): Promise<ExtensionDistributionGraphEntry> {
+  await mkdir(dirname(input.barrelPath), { recursive: true });
+  const specifier = relativeImport(dirname(input.barrelPath), input.declarationPath);
+  const lines = [
+    `import _ext from ${JSON.stringify(specifier)};`,
+    `const _extUrl = typeof import.meta.url === "string" ? new URL(${JSON.stringify(`./${input.outputPrefix}`)}, import.meta.url) : undefined;`,
+    `const _extRoot = _extUrl?.protocol === "file:" ? decodeURIComponent(_extUrl.pathname).replace(/^\\/([A-Za-z]:\\/)/, "$1") : undefined;`,
+    `if (_extRoot !== undefined && (typeof _ext === "function" || (typeof _ext === "object" && _ext !== null))) {`,
+    `  Object.defineProperty(_ext, Symbol.for("eve.extension-source-root"), {`,
+    `    configurable: true,`,
+    `    enumerable: false,`,
+    `    value: _extRoot,`,
+    `  });`,
+    `}`,
+    `export default _ext;`,
+    `export { _ext as ${input.shortName} };`,
+  ];
+  await writeFile(input.barrelPath, `${lines.join("\n")}\n`, "utf8");
+  return { name: input.name, path: input.barrelPath };
 }
 
 async function stageRuntimeBarrel(input: {
@@ -254,7 +382,7 @@ async function emitDeclarationBarrels(input: {
   });
   await writeDeclarationBarrel({
     path: join(input.stagedOutDir, "tools", "index.d.ts"),
-    reexports: input.manifest.tools.map((tool) => ({
+    reexports: sourcesOf(input.manifest, "tool").map((tool) => ({
       name: toolExportName(tool.logicalPath),
       specifier: relativeImport(
         join(input.stagedOutDir, "tools"),

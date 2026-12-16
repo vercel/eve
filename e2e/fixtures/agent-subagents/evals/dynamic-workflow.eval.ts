@@ -1,3 +1,4 @@
+import type { SessionStreamEvent } from "eve/client";
 import { defineEval } from "eve/evals";
 
 const SUBAGENT_TOKEN = "SUBAGENT_TOKEN=echo-marker-9F2X";
@@ -15,32 +16,70 @@ function isFanOutProgram(input: unknown): boolean {
   );
 }
 
-/** Dynamic Workflow smoke: sandboxed JavaScript fans out durable children. */
+/** Generated workflow-program smoke: sandboxed JavaScript fans out durable children. */
 export default defineEval({
   tags: ["real-model"],
   description:
-    "Dynamic Workflow smoke: model-authored JavaScript fans out two local subagent calls and combines their results.",
+    "Generated workflow-program smoke: model-authored JavaScript fans out two local subagent calls and combines their results.",
   async test(t) {
-    const turn = await t.send(
-      "Use the Workflow tool exactly once to fan out two independent echo-marker subagent calls. In its JavaScript, create the messages 'workflow alpha' and 'workflow beta', map them through echo-marker inside Promise.all, and return the resulting two-element array. Do not call echo-marker outside Workflow. Then reply with the returned array verbatim as JSON.",
+    const session = await t.session();
+    const parent = await session.start(
+      "Use the workflow tool exactly once to fan out two independent echo-marker subagent calls. In its JavaScript, create the messages 'workflow alpha' and 'workflow beta', map them through ctx.agent calls to echo-marker inside Promise.all, and return the resulting two-element array. Do not call echo-marker outside workflow. Then reply with the returned array verbatim as JSON.",
     );
+    const firstStarted = await parent.waitForEvent("child.opened", {
+      data: { name: "echo-marker" },
+    });
+    const firstChild = t.target.attach(firstStarted.data.sessionId).watch().result();
+    const secondStarted = await parent.waitForEvent("child.opened", {
+      data: {
+        name: "echo-marker",
+        sessionId: (sessionId) => sessionId !== firstStarted.data.sessionId,
+      },
+    });
+    const secondChild = t.target.attach(secondStarted.data.sessionId).watch().result();
+    const [turn, firstChildTurn, secondChildTurn] = await Promise.all([
+      parent.result(),
+      firstChild,
+      secondChild,
+    ]);
+    // Each child's own turn start, not the parent's `agent.started`: the parent
+    // publishes that at its next step boundary, which can be after a quick child
+    // finished.
+    const childStartedAt = (events: readonly SessionStreamEvent[]) =>
+      (events.find((event) => event.type === "turn.started") ?? events[0])!.meta.at;
+    const latestCallAt = [
+      childStartedAt(firstChildTurn.events),
+      childStartedAt(secondChildTurn.events),
+    ]
+      .sort()
+      .at(-1)!;
 
     t.succeeded();
-    t.calledTool("Workflow", { input: isFanOutProgram, count: 1 });
-    // Parallel fan-out: both echo-marker subagents are called before either
-    // completes. subagent.completed can be emitted more than once if the
-    // resolution step re-runs before commit (benign duplicate — client state is
-    // built from callId-deduped action.result), so tolerate >=2 here; the exact
-    // distinct count is pinned by calledSubagent below.
-    turn.eventOrder([
-      { type: "subagent.called", data: { name: "echo-marker" }, count: 2 },
-      { type: "subagent.completed", data: { subagentName: "echo-marker" }, count: (n) => n >= 2 },
-    ]);
-    t.calledSubagent("echo-marker", {
-      output: /SUBAGENT_TOKEN=echo-marker-9F2X/,
-      count: 2,
-    });
+    t.calledTool("workflow", { input: isFanOutProgram, count: 1 });
+    turn.event("child.opened", { count: 2, data: { name: "echo-marker" } });
+    firstChildTurn.eventsSatisfy(
+      "first child does not complete before both children start",
+      (events) =>
+        events.some(
+          (event) =>
+            event.type === "turn.settled" &&
+            event.data.outcome === "completed" &&
+            event.meta.at > latestCallAt,
+        ),
+    );
+    secondChildTurn.eventsSatisfy(
+      "second child does not complete before both children start",
+      (events) =>
+        events.some(
+          (event) =>
+            event.type === "turn.settled" &&
+            event.data.outcome === "completed" &&
+            event.meta.at > latestCallAt,
+        ),
+    );
+    firstChildTurn.messageIncludes(SUBAGENT_TOKEN);
+    secondChildTurn.messageIncludes(SUBAGENT_TOKEN);
     t.messageIncludes(DOUBLE_SUBAGENT_TOKEN);
-    t.noFailedActions();
+    t.noFailedCalls();
   },
 });

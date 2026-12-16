@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 
 import { defineEvalConfig } from "#evals/define-eval-config.js";
+import { defineEval } from "#evals/define-eval.js";
 import type { EveEvalConfigInput } from "#evals/types.js";
 
 const TEST_MODEL = "openai/gpt-5.4-mini";
@@ -10,6 +11,58 @@ function defineInvalidConfig(input: Partial<EveEvalConfigInput> & Record<string,
 }
 
 describe("defineEvalConfig", () => {
+  it("infers setup context for teardown and evals", () => {
+    class Database {
+      query() {
+        return 42;
+      }
+    }
+    const config = defineEvalConfig({
+      async setup() {
+        return { database: new Database() };
+      },
+      teardown(context) {
+        expectTypeOf(context).toEqualTypeOf<{ database: Database } | undefined>();
+      },
+    });
+    const evaluation = defineEval<typeof config>({
+      test(t) {
+        expectTypeOf(t.context).toEqualTypeOf<{ database: Database }>();
+        expectTypeOf(t.context.database.query()).toEqualTypeOf<number>();
+      },
+    });
+    expect(evaluation._tag).toBe("EveEval");
+  });
+
+  it("infers undefined without setup", () => {
+    const config = defineEvalConfig({
+      teardown(context) {
+        expectTypeOf(context).toEqualTypeOf<undefined>();
+      },
+    });
+    defineEval<typeof config>({
+      test(t) {
+        expectTypeOf(t.context).toEqualTypeOf<undefined>();
+      },
+    });
+  });
+
+  it("preserves optional context when setup may return nothing", () => {
+    const config = defineEvalConfig({
+      setup(): Map<string, number> | undefined {
+        return undefined;
+      },
+      teardown(context) {
+        expectTypeOf(context).toEqualTypeOf<Map<string, number> | undefined>();
+      },
+    });
+    defineEval<typeof config>({
+      test(t) {
+        expectTypeOf(t.context).toEqualTypeOf<Map<string, number> | undefined>();
+      },
+    });
+  });
+
   it("returns a tagged config from valid input", () => {
     const config = defineEvalConfig({
       judge: { model: TEST_MODEL },
@@ -29,8 +82,42 @@ describe("defineEvalConfig", () => {
     expect(config.judge).toBeUndefined();
   });
 
-  it("requires a model when a judge is provided", () => {
-    expect(() => defineInvalidConfig({ judge: {} as never })).toThrow("`judge` requires a `model`");
+  it("allows judge settings to use the default decision model", () => {
+    expect(defineEvalConfig({ judge: {} }).judge).toEqual({});
+  });
+
+  it("accepts each targetAuth scheme with a string or function token", () => {
+    const token = () => "fresh-token";
+    for (const targetAuth of [
+      { bearer: token },
+      { basic: { username: "eve", password: "secret" } },
+      { vercelOidc: { token } },
+    ]) {
+      expect(defineEvalConfig({ targetAuth }).targetAuth).toBe(targetAuth);
+    }
+  });
+
+  it("accepts a targetAuth resolver without calling it at config load", () => {
+    const targetAuth = () => {
+      throw new Error("The target is not yet known");
+    };
+    expect(defineEvalConfig({ targetAuth }).targetAuth).toBe(targetAuth);
+  });
+
+  it("rejects a targetAuth without exactly one usable scheme", () => {
+    for (const targetAuth of [
+      null,
+      {},
+      { bearer: "a", vercelOidc: { token: "b" } },
+      { bearer: "a", vercelOidc: undefined },
+      { bearer: undefined },
+      { basic: { password: "secret" } },
+      { vercelOidc: null },
+    ]) {
+      expect(() => defineInvalidConfig({ targetAuth: targetAuth as never })).toThrow(
+        "`targetAuth` must set exactly one of",
+      );
+    }
   });
 
   it("rejects a non-positive maxConcurrency", () => {
@@ -45,6 +132,12 @@ describe("defineEvalConfig", () => {
     );
   });
 
+  it("rejects a non-positive or non-integer repeat", () => {
+    for (const repeat of [0, -1, 1.5]) {
+      expect(() => defineInvalidConfig({ repeat })).toThrow("`repeat` must be a positive integer");
+    }
+  });
+
   it("rejects an invalid timeoutMs", () => {
     expect(() => defineInvalidConfig({ timeoutMs: -1 })).toThrow(
       "`timeoutMs` must be a non-negative finite number",
@@ -55,5 +148,15 @@ describe("defineEvalConfig", () => {
     expect(() => defineInvalidConfig({ reporters: {} as never })).toThrow(
       "`reporters` must be an array",
     );
+  });
+
+  it("rejects a non-function teardown", () => {
+    expect(() => defineInvalidConfig({ teardown: {} as never })).toThrow(
+      "`teardown` must be a function",
+    );
+  });
+
+  it("rejects a non-function setup", () => {
+    expect(() => defineInvalidConfig({ setup: {} as never })).toThrow("`setup` must be a function");
   });
 });

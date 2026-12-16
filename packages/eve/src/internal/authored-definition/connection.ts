@@ -1,16 +1,16 @@
 import { normalizeApproval } from "#internal/authored-definition/approval.js";
-import type { McpClientConnectionDefinition } from "#public/definitions/connections/mcp.js";
-import type { OpenAPIConnectionDefinition } from "#public/definitions/connections/openapi.js";
+import type { McpClientConnectionDefinition } from "#definitions/authoring/connections/mcp.js";
+import type { OpenAPIConnectionDefinition } from "#definitions/authoring/connections/openapi.js";
 import type {
   ConnectionToolCallDefinition,
   ProvidedArgumentsDefinition,
-} from "#public/definitions/connections/tool-call.js";
+} from "#definitions/authoring/connections/tool-call.js";
 import type {
   ConnectionAuthDefinition,
   HeadersDefinition,
   ToolFilterDefinition,
-} from "#runtime/connections/types.js";
-import { normalizeAuthorizationSpec } from "#runtime/connections/validate-authorization.js";
+} from "#shared/connection-types.js";
+import { normalizeAuthorizationSpec } from "#shared/validate-authorization.js";
 import { expectObjectRecord, expectOnlyKnownKeys } from "#internal/authored-module.js";
 import { parseJsonValue } from "#shared/json.js";
 
@@ -18,7 +18,12 @@ const KNOWN_TOP_LEVEL_KEYS = [
   "approval",
   "auth",
   "description",
+  "forwardPrincipal",
+  "experimental",
   "headers",
+  "instanceKey",
+  "listingTimeoutMs",
+  "protocolVersionDiscovery",
   "toolCall",
   "tools",
   "url",
@@ -29,36 +34,24 @@ const KNOWN_OPENAPI_TOP_LEVEL_KEYS = [
   "baseUrl",
   "description",
   "headers",
+  "instanceKey",
   "operations",
   "spec",
   "toolCall",
 ] as const;
 const KNOWN_AUTHORIZATION_KEYS = [
   "completeAuthorization",
+  "credentialOwner",
+  "displayName",
   "evict",
   "getToken",
   "principalType",
   "startAuthorization",
-  // Optional metadata marker that auth-provider helpers may attach so
-  // downstream tooling (eg. the eve compiler / Vercel dashboard) can
-  // detect Vercel Connect-backed connections without opening the
-  // closure state of `getToken`. The runtime never reads it; it
-  // survives `normalizeAuthorizationSpec` so consumers can pick it
-  // off the normalized auth definition. See
-  // `runtime/connections/types.ts#AuthorizationDefinitionBase` for
-  // the type and `@vercel/connect/eve`'s `connect()` for the
-  // canonical producer.
   "vercelConnect",
 ] as const;
-const KNOWN_TOOL_CALL_KEYS = ["providedArguments"] as const;
+const KNOWN_TOOL_CALL_KEYS = ["providedArguments", "toModelOutput"] as const;
+const MAX_LISTING_TIMEOUT_MS = 120_000;
 
-/**
- * Validates one authored MCP client connection module export at build time
- * and returns the public definition type. The module export is `unknown`
- * because it comes from a dynamically-loaded authored file; this function
- * bridges the gap with runtime checks so authoring errors surface during
- * `eve build`.
- */
 export function normalizeMcpClientConnectionDefinition(
   value: unknown,
   message: string,
@@ -68,6 +61,7 @@ export function normalizeMcpClientConnectionDefinition(
 
   validateUrl(record, message);
   validateDescription(record, message);
+  validateInstanceKey(record, message);
 
   const authorization = normalizeAuthorization(record, message);
   const headers = normalizeHeaders(record, message);
@@ -83,10 +77,73 @@ export function normalizeMcpClientConnectionDefinition(
     }
   }
 
-  const result: McpClientConnectionDefinition = {
+  const result: {
+    -readonly [K in keyof McpClientConnectionDefinition]: McpClientConnectionDefinition[K];
+  } = {
     description: record.description as string,
     url: record.url as string,
   };
+
+  const experimental =
+    record.experimental === undefined
+      ? undefined
+      : expectObjectRecord(record.experimental, `${message} experimental must be an object.`);
+  if (experimental !== undefined) expectOnlyKnownKeys(experimental, ["events"], message);
+  if (experimental?.events !== undefined) {
+    const events = expectObjectRecord(
+      experimental.events,
+      `${message} experimental.events must be an object.`,
+    );
+    expectOnlyKnownKeys(events, ["onEvent", "onGap", "onTerminated"], message);
+    if (
+      typeof events.onEvent !== "function" ||
+      (events.onGap !== undefined && typeof events.onGap !== "function") ||
+      (events.onTerminated !== undefined && typeof events.onTerminated !== "function")
+    ) {
+      throw new Error(
+        `${message} experimental.events requires onEvent; onGap and onTerminated must be functions when provided.`,
+      );
+    }
+    if (
+      authorization === undefined ||
+      typeof authorization === "function" ||
+      authorization.vercelConnect?.experimental_events === undefined
+    ) {
+      throw new Error(
+        `${message} experimental.events requires a static Connect auth provider with the events bridge.`,
+      );
+    }
+    type Events = NonNullable<NonNullable<McpClientConnectionDefinition["experimental"]>["events"]>;
+    result.experimental = {
+      events: {
+        onEvent: events.onEvent as Events["onEvent"],
+        onGap: events.onGap as Events["onGap"],
+        onTerminated: events.onTerminated as Events["onTerminated"],
+      },
+    };
+  }
+
+  if (record.protocolVersionDiscovery !== undefined) {
+    if (typeof record.protocolVersionDiscovery !== "boolean") {
+      throw new Error(`${message} "protocolVersionDiscovery" must be a boolean.`);
+    }
+    result.protocolVersionDiscovery = record.protocolVersionDiscovery;
+  }
+
+  if (record.forwardPrincipal !== undefined) {
+    if (typeof record.forwardPrincipal !== "boolean") {
+      throw new Error(`${message} "forwardPrincipal" must be a boolean.`);
+    }
+    result.forwardPrincipal = record.forwardPrincipal;
+  }
+
+  if (record.listingTimeoutMs !== undefined) {
+    result.listingTimeoutMs = normalizeListingTimeoutMs(record.listingTimeoutMs, message);
+  }
+
+  if (record.instanceKey !== undefined) {
+    result.instanceKey = record.instanceKey as string;
+  }
 
   if (authorization !== undefined) {
     result.auth = authorization;
@@ -108,6 +165,20 @@ export function normalizeMcpClientConnectionDefinition(
   return result;
 }
 
+function normalizeListingTimeoutMs(value: unknown, message: string): number {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value <= 0 ||
+    value > MAX_LISTING_TIMEOUT_MS
+  ) {
+    throw new Error(
+      `${message} "listingTimeoutMs" must be a positive integer of at most ${MAX_LISTING_TIMEOUT_MS}.`,
+    );
+  }
+  return value;
+}
+
 function normalizeConnectionToolCall(
   record: Record<string, unknown>,
   message: string,
@@ -122,28 +193,40 @@ function normalizeConnectionToolCall(
   );
   expectOnlyKnownKeys(toolCall, KNOWN_TOOL_CALL_KEYS, `${message} The "toolCall" field`);
 
-  if (toolCall.providedArguments === undefined) {
-    return {};
+  const result: {
+    -readonly [K in keyof ConnectionToolCallDefinition]: ConnectionToolCallDefinition[K];
+  } = {};
+  if (toolCall.providedArguments !== undefined) {
+    result.providedArguments = normalizeProvidedArguments(toolCall.providedArguments, message);
   }
+  if (toolCall.toModelOutput !== undefined) {
+    if (typeof toolCall.toModelOutput !== "function") {
+      throw new Error(`${message} The "toolCall.toModelOutput" field must be a function.`);
+    }
+    result.toModelOutput = toolCall.toModelOutput as ConnectionToolCallDefinition["toModelOutput"];
+  }
+  return result;
+}
 
+function normalizeProvidedArguments(value: unknown, message: string): ProvidedArgumentsDefinition {
   const providedArguments = expectObjectRecord(
-    toolCall.providedArguments,
+    value,
     `${message} The "toolCall.providedArguments" field must be a plain object.`,
   );
 
-  for (const [key, value] of Object.entries(providedArguments)) {
-    if (typeof value === "function") {
+  for (const [key, provided] of Object.entries(providedArguments)) {
+    if (typeof provided === "function") {
       continue;
     }
     if (
-      typeof value === "object" &&
-      value !== null &&
-      typeof (value as { then?: unknown }).then === "function"
+      typeof provided === "object" &&
+      provided !== null &&
+      typeof (provided as { then?: unknown }).then === "function"
     ) {
       continue;
     }
     try {
-      parseJsonValue(value);
+      parseJsonValue(provided);
     } catch {
       throw new Error(
         `${message} The "toolCall.providedArguments.${key}" value must be JSON-serializable, a Promise, or a function.`,
@@ -151,16 +234,9 @@ function normalizeConnectionToolCall(
     }
   }
 
-  return { providedArguments: providedArguments as ProvidedArgumentsDefinition };
+  return providedArguments as ProvidedArgumentsDefinition;
 }
 
-/**
- * Validates one authored OpenAPI connection module export at build time
- * and returns the public definition type. Mirrors
- * {@link normalizeMcpClientConnectionDefinition} but validates the
- * OpenAPI-specific `spec`/`baseUrl`/`operations` fields and reuses the
- * shared auth and headers validation.
- */
 export function normalizeOpenApiConnectionDefinition(
   value: unknown,
   message: string,
@@ -171,6 +247,7 @@ export function normalizeOpenApiConnectionDefinition(
   validateSpec(record, message);
   validateBaseUrl(record, message);
   validateDescription(record, message);
+  validateInstanceKey(record, message);
 
   const authorization = normalizeAuthorization(record, message);
   const headers = normalizeHeaders(record, message);
@@ -195,6 +272,10 @@ export function normalizeOpenApiConnectionDefinition(
 
   if (record.baseUrl !== undefined) {
     result.baseUrl = record.baseUrl as string;
+  }
+
+  if (record.instanceKey !== undefined) {
+    result.instanceKey = record.instanceKey as string;
   }
 
   if (authorization !== undefined) {
@@ -273,6 +354,13 @@ function validateDescription(record: Record<string, unknown>, message: string): 
   }
 }
 
+function validateInstanceKey(record: Record<string, unknown>, message: string): void {
+  if (record.instanceKey === undefined) return;
+  if (typeof record.instanceKey !== "string" || record.instanceKey.length === 0) {
+    throw new Error(`${message} The "instanceKey" field must be a non-empty string.`);
+  }
+}
+
 function normalizeAuthorization(
   record: Record<string, unknown>,
   message: string,
@@ -343,12 +431,6 @@ function normalizeToolFilter(
   return normalizeFilterField(record, "tools", message);
 }
 
-/**
- * Validates an allow/block filter field (`tools` for MCP connections,
- * `operations` for OpenAPI connections). Both carry the same
- * {@link ToolFilterDefinition} shape — exactly one of `allow` or
- * `block`, each an array of strings.
- */
 function normalizeFilterField(
   record: Record<string, unknown>,
   fieldName: "tools" | "operations",

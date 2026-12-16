@@ -15,7 +15,13 @@ describe("createClientUrl", () => {
     );
   });
 
-  it("preserves host query parameters on agent routes", () => {
+  it("maps internal routes onto an absolute compact named-agent mount", () => {
+    expect(createClientUrl("https://app.example.com/eve/support", "/eve/v1/session")).toBe(
+      "https://app.example.com/eve/support/v1/session",
+    );
+  });
+
+  it("preserves base URL query parameters on agent routes", () => {
     expect(
       createClientUrl(
         "https://agent.example.com?x-vercel-protection-bypass=secret",
@@ -24,7 +30,7 @@ describe("createClientUrl", () => {
     ).toBe("https://agent.example.com/eve/v1/session?x-vercel-protection-bypass=secret");
   });
 
-  it("merges route query parameters over host query parameters", () => {
+  it("merges route query parameters over base URL query parameters", () => {
     expect(
       createClientUrl(
         "https://agent.example.com?token=secret&startIndex=stale",
@@ -36,6 +42,10 @@ describe("createClientUrl", () => {
 
   it("supports same-origin proxy prefixes", () => {
     expect(createClientUrl("/api", "/eve/v1/session")).toBe("/api/eve/v1/session");
+  });
+
+  it("maps internal routes onto a same-origin compact named-agent mount", () => {
+    expect(createClientUrl("/eve/support", "/eve/v1/session")).toBe("/eve/support/v1/session");
   });
 
   it("adds query parameters without forcing an absolute URL", () => {

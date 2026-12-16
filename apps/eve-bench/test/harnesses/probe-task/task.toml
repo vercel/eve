@@ -1,0 +1,21 @@
+artifacts = [
+  { source = "/app/answer.json", destination = "answer.json" },
+  { source = "/app/probe-env.txt", destination = "probe-env.txt" },
+  { source = "/logs/requests.jsonl", destination = "gateway/requests.jsonl", service = "gateway" },
+  { source = "/logs/calls.jsonl", destination = "mcp/calls.jsonl", service = "probe-mcp" },
+]
+
+[task]
+name = "harness-probe"
+
+[agent]
+# Harness CLIs start in seconds; the fake gateway answers instantly.
+timeout_sec = 300
+
+[verifier]
+timeout_sec = 30
+
+[environment]
+# Harness setup steps download runtimes (Hermes installs Python and its wheel's dependencies).
+network_mode = "public"
+build_timeout_sec = 600

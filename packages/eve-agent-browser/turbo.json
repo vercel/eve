@@ -1,0 +1,11 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "tags": ["ci"]
+    },
+    "test:integration": {
+      "dependsOn": ["build"]
+    }
+  }
+}

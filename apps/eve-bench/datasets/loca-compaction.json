@@ -1,0 +1,27 @@
+{
+  "name": "loca-compaction",
+  "version": "v1",
+  "sources": [
+    {
+      "category": "long-context/compaction",
+      "kind": "path",
+      "dir": "datasets/loca-compaction",
+      "tasks": [
+        "loca-set-conf-cr-ddl",
+        "loca-academic-warning",
+        "loca-nhl-b2b-analysis",
+        "loca-woocommerce-stock-alert",
+        "loca-payable-invoice-checker",
+        "loca-update-material-inventory",
+        "loca-canvas-arrange-exam",
+        "loca-canvas-list-test",
+        "loca-course-assistant",
+        "loca-machine-operating",
+        "loca-apply-phd-email",
+        "loca-excel-market-research",
+        "loca-filter-low-selling-products",
+        "loca-woocommerce-new-welcome"
+      ]
+    }
+  ]
+}

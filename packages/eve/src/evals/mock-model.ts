@@ -1,12 +1,20 @@
+import { MockLanguageModelV4 } from "ai/test";
+
+import { contextStorage } from "#context/container.js";
+import { SessionIdKey } from "#context/keys.js";
 import type { LanguageModel } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import { markMockModel } from "#internal/mock-model-identity.js";
+import {
+  FINAL_REPLY_TASK_SYSTEM_BLOCK,
+  TASK_RESULT_TAG,
+  TASK_SYSTEM_BLOCK,
+  TASKS_NOTE_LABEL,
+} from "#execution/tasks/render.js";
+import { isPendingApprovalsNotice } from "#harness/hitl/approval-prompt.js";
 
-import { AGENTS_SNIPPET_LABEL } from "#harness/handles/prompt.js";
-import { isPendingApprovalsSnippet } from "#harness/hitl/approval-prompt.js";
-
-type GenerateOptions = Parameters<MockLanguageModelV3["doGenerate"]>[0];
-type GenerateResult = Awaited<ReturnType<MockLanguageModelV3["doGenerate"]>>;
-type StreamResult = Awaited<ReturnType<MockLanguageModelV3["doStream"]>>;
+type GenerateOptions = Parameters<MockLanguageModelV4["doGenerate"]>[0];
+type GenerateResult = Awaited<ReturnType<MockLanguageModelV4["doGenerate"]>>;
+type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
 type StreamPart = StreamResult["stream"] extends ReadableStream<infer Part> ? Part : never;
 type PromptPart = Exclude<GenerateOptions["prompt"][number]["content"], string>[number];
 type ToolResultOutput = Extract<PromptPart, { type: "tool-result" }>["output"];
@@ -46,6 +54,23 @@ export interface MockModelToolResult {
   readonly isError: boolean;
 }
 
+let derivedCallIds = 0;
+
+const emittedCallIds = new Map<string, Map<string, number>>();
+
+function sessionCallId(id: string): string {
+  const sessionId = contextStorage.getStore()?.get(SessionIdKey);
+  if (sessionId === undefined) return id;
+  let emitted = emittedCallIds.get(sessionId);
+  if (emitted === undefined) {
+    emitted = new Map();
+    emittedCallIds.set(sessionId, emitted);
+  }
+  const count = (emitted.get(id) ?? 0) + 1;
+  emitted.set(id, count);
+  return count === 1 ? id : `${id}#${String(count)}`;
+}
+
 /** Normalized input supplied to a {@link MockModelResponder}. */
 export interface MockModelRequest {
   /** Every prompt message in order, with text content extracted. */
@@ -68,7 +93,11 @@ export interface MockModelToolCall {
   readonly name: string;
   /** JSON-serializable tool input. Defaults to an empty object. */
   readonly input?: unknown;
-  /** Stable call id. eve derives one when omitted. */
+  /**
+   * The call's id. eve derives a new one when omitted. A session's call ids never repeat, so an id
+   * the session's model already emitted, as when a responder calls a tool again after a sign-in,
+   * takes `<id>#<n>`.
+   */
   readonly id?: string;
 }
 
@@ -120,21 +149,23 @@ export interface MockModelOptions {
  */
 export function mockModel(
   input: MockModelOptions | MockModelResponder | string = {},
-): LanguageModel {
+): Exclude<LanguageModel, string> {
   const options = normalizeOptions(input);
   const respond = normalizeResponder(options.respond);
   const modelId = options.modelId ?? DEFAULT_MODEL_ID;
 
-  return new MockLanguageModelV3({
-    modelId,
-    provider: options.provider ?? DEFAULT_PROVIDER,
-    doGenerate: async (callOptions) =>
-      createGenerateResult(await respond(createRequest(callOptions)), callOptions, modelId),
-    doStream: async (callOptions) =>
-      createStreamResult(
+  return markMockModel(
+    new MockLanguageModelV4({
+      modelId,
+      provider: options.provider ?? DEFAULT_PROVIDER,
+      doGenerate: async (callOptions) =>
         createGenerateResult(await respond(createRequest(callOptions)), callOptions, modelId),
-      ),
-  });
+      doStream: async (callOptions) =>
+        createStreamResult(
+          createGenerateResult(await respond(createRequest(callOptions)), callOptions, modelId),
+        ),
+    }),
+  );
 }
 
 function normalizeOptions(input: MockModelOptions | MockModelResponder | string): MockModelOptions {
@@ -176,7 +207,13 @@ function createRequest(options: GenerateOptions): MockModelRequest {
 
 function isFrameworkScaffolding(message: string): boolean {
   const text = message.trim();
-  return text.startsWith(AGENTS_SNIPPET_LABEL) || isPendingApprovalsSnippet(text);
+  return (
+    text.startsWith(TASKS_NOTE_LABEL) ||
+    text.startsWith(TASK_RESULT_TAG) ||
+    text === TASK_SYSTEM_BLOCK ||
+    text === FINAL_REPLY_TASK_SYSTEM_BLOCK ||
+    isPendingApprovalsNotice(text)
+  );
 }
 
 function extractMessageText(message: GenerateOptions["prompt"][number]): string {
@@ -275,8 +312,8 @@ function createGenerateResult(
     content.push({
       input: JSON.stringify(toolCall.input ?? {}),
       toolCallId:
-        toolCall.id ??
-        `mock-tool-call-${countUserMessages(options)}-${countToolResults(options)}-${index + 1}`,
+        (toolCall.id === undefined ? undefined : sessionCallId(toolCall.id)) ??
+        `mock-tool-call-${countUserMessages(options)}-${countToolResults(options)}-${index + 1}-${++derivedCallIds}`,
       toolName: toolCall.name,
       type: "tool-call",
     });

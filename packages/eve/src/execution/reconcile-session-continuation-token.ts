@@ -1,12 +1,11 @@
 import type { ContextAccessor } from "#context/key.js";
 import { ContinuationTokenKey } from "#context/keys.js";
-import type { HarnessSession } from "#harness/types.js";
+import type { HarnessSessionBase } from "#harness/types.js";
 
-/** Re-stamps a session after a channel handler changes its continuation token. */
-export function reconcileSessionContinuationToken(
+export function reconcileSessionContinuationToken<S extends HarnessSessionBase>(
   ctx: ContextAccessor,
-  session: HarnessSession,
-): HarnessSession {
+  session: S,
+): S {
   const next = ctx.get(ContinuationTokenKey);
   if (next === undefined || next === session.continuationToken) return session;
   return { ...session, continuationToken: next };

@@ -1,17 +1,10 @@
-import { Levenshtein as AutoevalsLevenshtein } from "autoevals";
+import { levenshteinSimilarity } from "#evals/expect/levenshtein.js";
 
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
 import { formatDiagnosticValue, toDiagnosticMetadataValue } from "#evals/diagnostics.js";
 import { deepEquals } from "#evals/match.js";
 import { testRegExp } from "#evals/match.js";
 import type { Assertion, AssertionEvaluation, AssertionSeverity } from "#evals/types.js";
-
-export type {
-  Assertion,
-  AssertionEvaluation,
-  AssertionHandle,
-  AssertionSeverity,
-} from "#evals/types.js";
 
 interface AssertionSpec {
   readonly name: string;
@@ -148,9 +141,8 @@ export function similarity(expected: string): Assertion {
     severity: "soft",
     evaluate: async (value) => {
       const actual = String(value ?? "");
-      const result = await AutoevalsLevenshtein({ output: actual, expected });
       return {
-        score: result.score ?? 0,
+        score: levenshteinSimilarity(actual, expected),
         message: `expected similarity to ${formatDiagnosticValue(expected)}; received ${formatDiagnosticValue(actual)}`,
         metadata: { actual, expected },
       };

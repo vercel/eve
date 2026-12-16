@@ -1,34 +1,15 @@
-/**
- * Single rolldown invocation that emits every `src/**\/*.ts` to its
- * matching `dist/src/**\/*.js` location, minified and comment-stripped.
- *
- * Replaces TypeScript JS emit and the secondary cli/evals bundler.
- * `tsc` continues to emit `.d.ts` files only; this script owns every
- * shipped `.js` byte.
- *
- * Topology: `preserveModules: true` keeps the 1:1 source-to-output
- * mapping the runtime expects (workflow builder per-file discovery,
- * `imports#*.js` runtime resolution, `bin/eve.js` -> `dist/src/cli/run.js`,
- * etc.). The `eve-source` resolver condition makes `#*.js` follow
- * `./src/*.ts` so sibling imports become part of the graph.
- * `#compiled/*` and peer/runtime packages stay external.
- */
 import { readdir } from "node:fs/promises";
 import { isBuiltin } from "node:module";
 import { join, parse, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { buildWithNitroRolldown } from "./nitro-rolldown.mjs";
-import { createVendoredDependencyWarningFilter } from "./vendor-warning-log.mjs";
+import { buildWithRolldown } from "./rolldown.mjs";
+import vendoredZod from "./vendor-compiled/zod.mjs";
+import { createAuthoredAssetImportPlugin } from "../src/internal/authored-asset-import-plugin.ts";
+import { onVendoredDependencyLog } from "../src/internal/bundler/vendored-dependency-log.ts";
 
-/**
- * Names of the CJS-interop helpers that rolldown injects into its
- * virtual runtime file. We strip the side-effect import of that file
- * from emitted chunks that never reference one of these — otherwise
- * every eve dist module imports `node:module` transitively, and any
- * downstream bundler (notably the workflow bundle) that ingests the
- * dist tree under a non-Node platform warns about an unresolved
- * builtin on every input file.
- */
+const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
+
 const ROLLDOWN_RUNTIME_HELPER_NAMES = [
   "__commonJS",
   "__commonJSMin",
@@ -80,12 +61,6 @@ function createStripUnusedRolldownRuntimeImportPlugin() {
   };
 }
 
-/**
- * Applies the same `defineDynamic` execute-hoisting transform that the
- * agent's Nitro build applies to authored `agent/tools/*.ts` files. This
- * lets framework dynamic tools ship pre-transformed so they replay
- * across workflow step boundaries identically to authored tools.
- */
 function createDynamicToolTransformPlugin() {
   let transformFn;
   return {
@@ -103,6 +78,23 @@ function createDynamicToolTransformPlugin() {
   };
 }
 
+function createWorkflowMetadataTransformPlugin() {
+  let transformPromise;
+  return {
+    name: "eve:workflow-metadata-transform",
+    async transform(code, id) {
+      if (!code.includes("use workflow")) return null;
+      transformPromise ??= import("../src/internal/workflow-build/workflow-builders.ts").then(
+        (mod) => mod.applyWorkflowTransform,
+      );
+      const transformFn = await transformPromise;
+      const filename = relative(process.cwd(), id).replaceAll("\\", "/");
+      const result = await transformFn(filename, code, "metadata", id, process.cwd());
+      return result.code === code ? null : { code: result.code, map: null };
+    },
+  };
+}
+
 const SRC_ROOT = "src";
 const OUTPUT_DIR = "dist/src";
 
@@ -111,43 +103,23 @@ const EXCLUDED_FILE_PATTERNS = [
   /\.integration\.test\.ts$/,
   /\.scenario\.test\.ts$/,
   /\.e2e\.test\.ts$/,
-  // On-demand web-template generator, not shipped runtime. Mirrors the
-  // src/setup/build.ts entry in tsconfig.build.json's exclude.
+  /\.fixtures\.ts$/,
   /\/setup\/build\.ts$/,
 ];
 
-// Subtrees of `src/` that are pure test infrastructure. Mirrors the
-// `exclude` list in `tsconfig.build.json` so the dist tree contains
-// exactly the same set of compilation units the declaration emit covers.
-const EXCLUDED_DIRECTORIES = new Set([join("internal", "testing")]);
+const EXCLUDED_DIRECTORIES = new Set(["testing"]);
 
-/**
- * Packages externalized at bundle time so rolldown never inlines them
- * into eve's dist tree. Three categories:
- *
- *   - Peer dependencies (`ai`, `next`, `react`, `@opentelemetry/api`,
- *     `braintrust`) — consumers provide the install.
- *   - Runtime dependencies (`nitro`, `undici`) — resolved at
- *     runtime against the eve installation.
- *   - Optional peer dependency (`just-bash`) — the opt-in local sandbox
- *     engine; resolved lazily against the consumer's install and never
- *     bundled with eve.
- *
- * `#compiled/*` is also external (handled separately) so the vendored
- * dependency tree under `dist/src/compiled/**` resolves at runtime via
- * the package `imports` map.
- */
 const EXTERNAL_PACKAGES = new Set([
   "@nuxt/kit",
-  "@opentelemetry/api",
   "@sveltejs/kit",
   "ai",
   "braintrust",
   "just-bash",
-  "microsandbox",
   "next",
   "nitro",
   "react",
+  "rolldown",
+  "solid-js",
   "svelte",
   "undici",
   "vite",
@@ -155,12 +127,10 @@ const EXTERNAL_PACKAGES = new Set([
 ]);
 
 function isExternalPackageSpecifier(source) {
-  // All `#*` subpath imports stay external so the published dist keeps
-  // the bare-specifier shape the runtime resolves at load time. Source
-  // files routinely depend on a 1:1 mapping (workflow
-  // builder, instrumentation, etc.) and the workflow bundler needs the
-  // `eve-source` condition to follow these specifiers back to the
-  // matching `.ts` source rather than into the published `.js` tree.
+  if (source === "eve" || source.startsWith("eve/")) {
+    return true;
+  }
+
   if (source.startsWith("#")) {
     return true;
   }
@@ -176,6 +146,60 @@ function isExternalPackageSpecifier(source) {
   }
 
   return false;
+}
+
+const VENDORED_ZOD_IMPORTS = new Map(
+  Object.entries(vendoredZod.sharedSpecifiers).map(([specifier, outputPath]) => [
+    specifier,
+    `#compiled/zod/${outputPath}.js`,
+  ]),
+);
+
+function createVendoredZodPlugin() {
+  return {
+    name: "eve:vendored-zod",
+    resolveId(source, importer) {
+      if (source !== "zod" && !source.startsWith("zod/")) return null;
+      const id = VENDORED_ZOD_IMPORTS.get(source);
+      if (id === undefined) {
+        throw new Error(
+          `${importer ?? "eve"} imports "${source}", which eve's vendored Zod does not export. ` +
+            `Add it to sharedSpecifiers in scripts/vendor-compiled/zod.mjs.`,
+        );
+      }
+      return { id, external: true };
+    },
+  };
+}
+
+function createVendoredConnectPlugin() {
+  return {
+    name: "eve:vendored-connect",
+    resolveId(source, importer) {
+      if (source !== "@vercel/connect" && !source.startsWith("@vercel/connect/")) return null;
+      if (source !== "@vercel/connect") {
+        throw new Error(
+          `${importer ?? "eve"} imports "${source}", but eve vendors only the root ` +
+            `"@vercel/connect" entry. See scripts/vendor-compiled/@vercel/connect.mjs.`,
+        );
+      }
+      return { id: "#compiled/@vercel/connect/index.js", external: true };
+    },
+  };
+}
+
+function createVendoredTelemetryPlugin() {
+  const packages = new Set([
+    "@opentelemetry/api",
+    "@opentelemetry/otlp-transformer",
+    "@vercel/otel",
+  ]);
+  return {
+    name: "eve:vendored-telemetry",
+    resolveId(source) {
+      return packages.has(source) ? { id: `#compiled/${source}/index.js`, external: true } : null;
+    },
+  };
 }
 
 async function collectSourceFiles(directory, relativeRoot = "") {
@@ -214,10 +238,6 @@ if (sourceFiles.length === 0) {
   throw new Error(`No TypeScript sources found under ${SRC_ROOT}.`);
 }
 
-// `input` is a map of "src-relative path without extension" -> absolute
-// source. `preserveModules` writes each entry to
-// `${output.dir}/${entryName}.js`, which (with `preserveModulesRoot:
-// "src"` and `output.dir: "dist/src"`) lands at `dist/src/<rel>.js`.
 const input = Object.fromEntries(
   sourceFiles.map((sourcePath) => {
     const relativeFromSrc = relative(SRC_ROOT, sourcePath);
@@ -227,17 +247,20 @@ const input = Object.fromEntries(
   }),
 );
 
-const warningFilter = createVendoredDependencyWarningFilter();
-
-await buildWithNitroRolldown({
+await buildWithRolldown({
   input,
   external: isExternalPackageSpecifier,
   platform: "node",
-  plugins: [createStripUnusedRolldownRuntimeImportPlugin(), createDynamicToolTransformPlugin()],
+  plugins: [
+    createAuthoredAssetImportPlugin({ packageRoot: PACKAGE_ROOT }),
+    createVendoredZodPlugin(),
+    createVendoredConnectPlugin(),
+    createVendoredTelemetryPlugin(),
+    createStripUnusedRolldownRuntimeImportPlugin(),
+    createDynamicToolTransformPlugin(),
+    createWorkflowMetadataTransformPlugin(),
+  ],
   resolve: {
-    // `eve-source` makes `#*.js` resolve to `./src/*.ts` at build time so
-    // sibling source files become part of the graph instead of bare
-    // imports rolldown would refuse to follow.
     conditionNames: ["eve-source"],
     mainFields: ["module", "main"],
   },
@@ -245,134 +268,62 @@ await buildWithNitroRolldown({
   output: {
     comments: false,
     dir: OUTPUT_DIR,
-    entryFileNames: "[name].js",
+    entryFileNames: (chunk) =>
+      `${chunk.name.replaceAll("node_modules", "vendor").replaceAll("?", ".")}.js`,
     format: "esm",
     minify: {
+      compress: { joinVars: false },
       mangle: {
         keepNames: { class: true, function: true },
-        // Disable top-level renaming so the workflow bundler's scope-
-        // blind identifier-reference walk (`stripUnusedValueImports`)
-        // can correctly tell that single-letter import bindings are
-        // unused after step bodies get stubbed. Without this rolldown
-        // mangles imports to `e`, `t`, `n`, … which collide with the
-        // many short locals minify introduces inside function bodies.
         toplevel: false,
       },
     },
-    // Skip rolldown's CJS-interop `__require` polyfill so the virtual
-    // runtime helper file doesn't import `node:module`. Without this
-    // every dist file would carry an `import "../_virtual/_rolldown/runtime.js"`
-    // side-effect import, and the workflow bundler (which runs under
-    // `platform: "neutral"`) would warn about the unresolved Node
-    // builtin every time it pulled an eve file into its graph.
     polyfillRequire: false,
     preserveModules: true,
     preserveModulesRoot: SRC_ROOT,
     sourcemap: false,
-    // Keep `let`/`const` at the top level so module-evaluation cycles
-    // surface as a loud TDZ `ReferenceError` at module load rather than
-    // silent `undefined` reads deep inside the runtime.
     topLevelVar: false,
   },
-  onLog: warningFilter.onLog,
+  onLog: onVendoredDependencyLog,
 });
 
-// Vue integration — separate build that resolves `#` subpath imports so the
-// output is self-contained and consumable by Vite/bundlers that don't
-// understand Node.js package `imports`. Without minification so Vite's SSR
-// transform doesn't choke on minified export-alias / local-variable collisions.
-const vueSourceFiles = await collectSourceFiles(join(SRC_ROOT, "vue"));
+function isFrameworkBindingBuildExternal(source) {
+  if (source.startsWith("#compiled/")) {
+    return true;
+  }
 
-if (vueSourceFiles.length > 0) {
-  const vueInput = Object.fromEntries(
-    vueSourceFiles.map((sourcePath) => {
-      const parsed = parse(sourcePath);
-      return [join(parsed.dir, parsed.name).replaceAll("\\", "/"), sourcePath];
-    }),
-  );
-
-  function isVueBuildExternal(source) {
-    if (source.startsWith("#compiled/")) {
-      return true;
-    }
-
-    if (source.startsWith("#")) {
-      return false;
-    }
-
-    if (isBuiltin(source)) {
-      return true;
-    }
-
-    for (const packageName of EXTERNAL_PACKAGES) {
-      if (source === packageName || source.startsWith(`${packageName}/`)) {
-        return true;
-      }
-    }
-
+  if (source.startsWith("#")) {
     return false;
   }
 
-  await buildWithNitroRolldown({
-    input: vueInput,
-    external: isVueBuildExternal,
-    platform: "node",
-    resolve: {
-      conditionNames: ["eve-source"],
-      mainFields: ["module", "main"],
-    },
-    treeshake: true,
-    output: {
-      chunkFileNames: "src/chunks/[name]-[hash].js",
-      comments: false,
-      dir: "dist",
-      entryFileNames: "[name].js",
-      format: "esm",
-      minify: false,
-      sourcemap: false,
-    },
-    onLog: warningFilter.onLog,
-  });
+  if (isBuiltin(source)) {
+    return true;
+  }
+
+  for (const packageName of EXTERNAL_PACKAGES) {
+    if (source === packageName || source.startsWith(`${packageName}/`)) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
-// Svelte integration — separate build that resolves `#` subpath imports so the
-// output is self-contained and consumable by Vite/bundlers that don't
-// understand Node.js package `imports`.
-const svelteSourceFiles = await collectSourceFiles(join(SRC_ROOT, "svelte"));
+for (const binding of ["vue", "svelte", "solid"]) {
+  const bindingSourceFiles = await collectSourceFiles(join(SRC_ROOT, "public", binding));
 
-if (svelteSourceFiles.length > 0) {
-  const svelteInput = Object.fromEntries(
-    svelteSourceFiles.map((sourcePath) => {
-      const parsed = parse(sourcePath);
-      return [join(parsed.dir, parsed.name).replaceAll("\\", "/"), sourcePath];
-    }),
-  );
-
-  function isSvelteBuildExternal(source) {
-    if (source.startsWith("#compiled/")) {
-      return true;
-    }
-
-    if (source.startsWith("#")) {
-      return false;
-    }
-
-    if (isBuiltin(source)) {
-      return true;
-    }
-
-    for (const packageName of EXTERNAL_PACKAGES) {
-      if (source === packageName || source.startsWith(`${packageName}/`)) {
-        return true;
-      }
-    }
-
-    return false;
+  if (bindingSourceFiles.length === 0) {
+    continue;
   }
 
-  await buildWithNitroRolldown({
-    input: svelteInput,
-    external: isSvelteBuildExternal,
+  await buildWithRolldown({
+    input: Object.fromEntries(
+      bindingSourceFiles.map((sourcePath) => {
+        const parsed = parse(sourcePath);
+        return [join(parsed.dir, parsed.name).replaceAll("\\", "/"), sourcePath];
+      }),
+    ),
+    external: isFrameworkBindingBuildExternal,
     platform: "node",
     resolve: {
       conditionNames: ["eve-source"],
@@ -388,6 +339,6 @@ if (svelteSourceFiles.length > 0) {
       minify: false,
       sourcemap: false,
     },
-    onLog: warningFilter.onLog,
+    onLog: onVendoredDependencyLog,
   });
 }

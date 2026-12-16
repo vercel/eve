@@ -1,18 +1,19 @@
+import { type CliRow, createCliTheme, renderCliSection } from "#cli/ui/output.js";
+import type { HostSubagentMetadata } from "#shared/host-metadata.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { ResolvedInstructionsDefinition, ResolvedToolDefinition } from "#runtime/types.js";
 import { type ApplicationInspection, inspectApplication } from "#services/inspect-application.js";
-import type { CompiledInstructionsDefinition } from "#compiler/manifest.js";
-import { type CliRow, createCliTheme, renderCliBanner, renderCliSection } from "#cli/ui/output.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
+import type { JsonObject } from "#shared/json.js";
 
 interface CliInfoLogger {
   log(message: string): void;
 }
 
-/** Options accepted by {@link printApplicationInfo}. */
 export interface PrintApplicationInfoOptions {
-  /** Emit a machine-readable JSON document instead of the human table. */
   json?: boolean;
 }
 
-/** Machine-readable view of an application inspection, emitted by `eve info --json`. */
 export interface ApplicationInfoJson {
   appRoot: string;
   agentRoot: string | null;
@@ -23,32 +24,32 @@ export interface ApplicationInfoJson {
   instructions: string | null;
   skills: string[];
   tools: string[];
+  toolInputSchemas: {
+    root: Record<string, JsonObject>;
+    subagents: Record<string, Record<string, JsonObject>>;
+  };
   subagents: string[];
   schedules: string[];
   channels: { name: string; kind: string | null; method: string | null; urlPath: string | null }[];
   messaging: { create: string; messages: string; stream: string };
   artifacts: {
-    compiledManifest: string;
+    agentEntry: string;
     discoveryManifest: string;
     diagnostics: string;
-    moduleMap: string;
     metadata: string;
   } | null;
 }
 
-function formatInstructions(instructions: readonly CompiledInstructionsDefinition[]): string {
+function formatInstructions(instructions: readonly ResolvedInstructionsDefinition[]): string {
   return instructions
     .map((instructions) => `${instructions.logicalPath} (${instructions.role})`)
     .join(", ");
 }
 
-/**
- * Projects a structured inspection into the stable `eve info --json` contract.
- * Tools and channels an agent relies on to verify setup come straight from the
- * compiled manifest, so this stays in sync with what the runtime actually serves.
- */
 export function buildApplicationInfoJson(inspection: ApplicationInspection): ApplicationInfoJson {
   const { application: info, compiledState, messaging } = inspection;
+  const rootAgent = compiledState?.graph.root.agent;
+  const rootMeta = compiledState?.hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID];
   return {
     appRoot: info.appRoot,
     agentRoot: compiledState?.project.agentRoot ?? null,
@@ -60,25 +61,28 @@ export function buildApplicationInfoJson(inspection: ApplicationInspection): App
           warnings: compiledState.metadata.discovery.summary.warnings,
         }
       : null,
-    model: compiledState?.manifest.config.model?.id ?? null,
+    model: rootAgent?.config?.model?.id ?? null,
     instructions:
-      compiledState === null || compiledState.manifest.instructions.length === 0
+      rootAgent === undefined || rootAgent.instructions.length === 0
         ? null
-        : formatInstructions(compiledState.manifest.instructions),
-    skills: (compiledState?.manifest.skills ?? []).map((skill) => skill.name),
-    tools: (compiledState?.manifest.tools ?? []).map((tool) => tool.name),
-    subagents: (compiledState?.manifest.subagents ?? []).map((subagent) => subagent.name),
-    schedules: (compiledState?.manifest.schedules ?? []).map((schedule) => schedule.name),
-    channels: (compiledState?.manifest.channels ?? []).map((channel) =>
-      channel.kind === "channel"
-        ? {
-            name: channel.name,
-            kind: channel.adapterKind ?? null,
-            method: channel.method,
-            urlPath: channel.urlPath,
-          }
-        : { name: channel.name, kind: "disabled", method: null, urlPath: null },
-    ),
+        : formatInstructions(rootAgent.instructions),
+    skills: (rootAgent?.skills ?? []).map((skill) => skill.name),
+    tools: (rootAgent?.tools ?? []).map((tool) => tool.name),
+    toolInputSchemas: {
+      root: modelInputSchemas(rootAgent?.tools ?? []),
+      subagents:
+        compiledState === null
+          ? {}
+          : subagentModelInputSchemas(compiledState.graph, compiledState.hostMetadata.subagents),
+    },
+    subagents: (compiledState?.hostMetadata.subagents ?? []).map((subagent) => subagent.name),
+    schedules: (rootAgent?.schedules ?? []).map((schedule) => schedule.name),
+    channels: (rootMeta?.channelRoutes.effective ?? []).map((channel) => ({
+      name: channel.name,
+      kind: channel.adapterKind ?? null,
+      method: channel.method,
+      urlPath: channel.urlPath,
+    })),
     messaging: {
       create: messaging.createSessionRoutePath,
       messages: messaging.sessionMessagesRoutePattern,
@@ -86,14 +90,38 @@ export function buildApplicationInfoJson(inspection: ApplicationInspection): App
     },
     artifacts: compiledState
       ? {
-          compiledManifest: compiledState.paths.compiledManifestPath,
+          agentEntry: compiledState.paths.agentEntryPath,
           discoveryManifest: compiledState.paths.discoveryManifestPath,
           diagnostics: compiledState.paths.diagnosticsPath,
-          moduleMap: compiledState.paths.moduleMapPath,
           metadata: compiledState.paths.compileMetadataPath,
         }
       : null,
   };
+}
+
+function modelInputSchemas(tools: readonly ResolvedToolDefinition[]): Record<string, JsonObject> {
+  return Object.fromEntries(
+    tools.flatMap((tool) =>
+      tool.modelInputSchema === undefined ? [] : [[tool.name, tool.modelInputSchema]],
+    ),
+  );
+}
+
+function subagentModelInputSchemas(
+  graph: ResolvedAgentGraphBundle,
+  subagents: readonly HostSubagentMetadata[],
+): Record<string, Record<string, JsonObject>> {
+  const subagentsByNodeId = new Map(subagents.map((subagent) => [subagent.nodeId, subagent]));
+  const pathOf = (subagent: HostSubagentMetadata): string => {
+    const parent = subagentsByNodeId.get(subagent.parentNodeId);
+    return parent === undefined ? subagent.name : `${pathOf(parent)}/${subagent.name}`;
+  };
+  return Object.fromEntries(
+    subagents.map((subagent) => [
+      pathOf(subagent),
+      modelInputSchemas(graph.nodesByNodeId.get(subagent.nodeId)?.agent.tools ?? []),
+    ]),
+  );
 }
 
 function pluralize(count: number, noun: string): string {
@@ -115,9 +143,6 @@ function resolveCompileTone(status: string): "danger" | "success" | "warning" {
   }
 }
 
-/**
- * Writes resolved application details and the active message-route contract.
- */
 export async function printApplicationInfo(
   logger: CliInfoLogger,
   appRoot: string,
@@ -130,37 +155,25 @@ export async function printApplicationInfo(
     return;
   }
 
+  logger.log(renderApplicationInfo(inspection));
+}
+
+export function renderApplicationInfo(inspection: ApplicationInspection): string {
   const compiledState = inspection.compiledState;
   const info = inspection.application;
   const theme = createCliTheme();
-  const applicationRows: CliRow[] = [
-    {
-      label: "App Root",
-      value: info.appRoot,
-    },
-  ];
+  const applicationRows: CliRow[] = [{ label: "App Root", value: info.appRoot }];
   const artifactRows: CliRow[] = [
-    {
-      label: "Workflow Build",
-      value: info.workflowBuildDir,
-    },
-    {
-      label: "Output",
-      value: info.outputDir,
-    },
+    { label: "Workflow Build", value: info.workflowBuildDir },
+    { label: "Output", value: info.outputDir },
   ];
   const instructionsRows: CliRow[] = [];
 
   if (compiledState !== null) {
+    const rootAgent = compiledState.graph.root.agent;
     applicationRows.push(
-      {
-        label: "Agent Root",
-        value: compiledState.project.agentRoot,
-      },
-      {
-        label: "Layout",
-        value: compiledState.project.layout,
-      },
+      { label: "Agent Root", value: compiledState.project.agentRoot },
+      { label: "Layout", value: compiledState.project.layout },
       {
         label: "Compile",
         tone: resolveCompileTone(compiledState.metadata.status),
@@ -182,122 +195,56 @@ export async function printApplicationInfo(
       {
         label: "Instructions",
         value:
-          compiledState.manifest.instructions.length === 0
-            ? "none"
-            : formatInstructions(compiledState.manifest.instructions),
+          rootAgent.instructions.length === 0 ? "none" : formatInstructions(rootAgent.instructions),
       },
-      {
-        label: "Skills",
-        value: pluralize(compiledState.manifest.skills.length, "skill"),
-      },
-      {
-        label: "Tools",
-        value: pluralize(compiledState.manifest.tools.length, "tool"),
-      },
+      { label: "Skills", value: pluralize(rootAgent.skills.length, "skill") },
+      { label: "Tools", value: pluralize(rootAgent.tools.length, "tool") },
       {
         label: "Subagents",
-        value: pluralize(compiledState.manifest.subagents.length, "subagent"),
+        value: pluralize(compiledState.hostMetadata.subagents.length, "subagent"),
       },
-      {
-        label: "Schedules",
-        value: pluralize(compiledState.manifest.schedules.length, "schedule"),
-      },
+      { label: "Schedules", value: pluralize((rootAgent.schedules ?? []).length, "schedule") },
     );
     artifactRows.unshift(
-      {
-        label: "Compiled Manifest",
-        value: compiledState.paths.compiledManifestPath,
-      },
-      {
-        label: "Discovery Manifest",
-        value: compiledState.paths.discoveryManifestPath,
-      },
-      {
-        label: "Diagnostics",
-        value: compiledState.paths.diagnosticsPath,
-      },
-      {
-        label: "Module Map",
-        value: compiledState.paths.moduleMapPath,
-      },
-      {
-        label: "Metadata",
-        value: compiledState.paths.compileMetadataPath,
-      },
+      { label: "Agent Entry", value: compiledState.paths.agentEntryPath },
+      { label: "Discovery Manifest", value: compiledState.paths.discoveryManifestPath },
+      { label: "Diagnostics", value: compiledState.paths.diagnosticsPath },
+      { label: "Metadata", value: compiledState.paths.compileMetadataPath },
     );
     instructionsRows.push(
-      compiledState.manifest.instructions.length === 0
-        ? {
-            label: "Instructions",
-            value: "No instructions prompt discovered.",
-          }
-        : {
-            label: "Instructions",
-            value: formatInstructions(compiledState.manifest.instructions),
-          },
+      rootAgent.instructions.length === 0
+        ? { label: "Instructions", value: "No instructions prompt discovered." }
+        : { label: "Instructions", value: formatInstructions(rootAgent.instructions) },
     );
   } else {
-    applicationRows.push({
-      label: "Compile",
-      tone: "warning",
-      value: "unavailable",
-    });
+    applicationRows.push({ label: "Compile", tone: "warning", value: "unavailable" });
   }
 
-  logger.log(
-    [
-      renderCliBanner(theme, {
-        subtitle: "Resolved application paths and the active message contract.",
-        title: "eve Info",
-      }),
-      "",
-      renderCliSection(theme, {
-        rows: applicationRows,
-        title: "Application",
-      }),
-      "",
-      renderCliSection(theme, {
-        rows: artifactRows,
-        title: "Artifacts",
-      }),
-      ...(compiledState === null
-        ? []
-        : [
-            "",
-            renderCliSection(theme, {
-              rows: instructionsRows,
-              title: "Instructions",
-            }),
-          ]),
-      "",
-      renderCliSection(theme, {
-        rows: [
-          {
-            label: "Workflow ID",
-            value: info.workflowId,
-          },
-          {
-            label: "Source Dir",
-            value: info.workflowSourceDir,
-          },
-          {
-            label: "Create",
-            tone: "info",
-            value: `POST ${inspection.messaging.createSessionRoutePath}`,
-          },
-          {
-            label: "Messages",
-            tone: "info",
-            value: `POST ${inspection.messaging.sessionMessagesRoutePattern}`,
-          },
-          {
-            label: "Stream",
-            tone: "info",
-            value: `GET ${inspection.messaging.streamRoutePattern}`,
-          },
-        ],
-        title: "Messaging",
-      }),
-    ].join("\n"),
-  );
+  return [
+    renderCliSection(theme, { rows: applicationRows, title: "Application" }),
+    "",
+    renderCliSection(theme, { rows: artifactRows, title: "Artifacts" }),
+    ...(compiledState === null
+      ? []
+      : ["", renderCliSection(theme, { rows: instructionsRows, title: "Instructions" })]),
+    "",
+    renderCliSection(theme, {
+      rows: [
+        { label: "Workflow ID", value: info.workflowId },
+        { label: "Source Dir", value: info.workflowSourceDir },
+        {
+          label: "Create",
+          tone: "info",
+          value: `POST ${inspection.messaging.createSessionRoutePath}`,
+        },
+        {
+          label: "Messages",
+          tone: "info",
+          value: `POST ${inspection.messaging.sessionMessagesRoutePattern}`,
+        },
+        { label: "Stream", tone: "info", value: `GET ${inspection.messaging.streamRoutePattern}` },
+      ],
+      title: "Messaging",
+    }),
+  ].join("\n");
 }

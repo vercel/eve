@@ -8,6 +8,9 @@ export const npmPackageManager = {
   devArguments: () => ["exec", "--", "eve", "dev"],
   installArguments: (options) => [
     "install",
+    ...(options.autoApprove === true ? ["--yes"] : []),
+    ...(options.bypassMinimumReleaseAge === true ? ["--min-release-age=0"] : []),
+    ...(options.skipPeerDependencyResolution === true ? ["--legacy-peer-deps"] : []),
     ...(options.progressDetails === true ? ["--loglevel=silly"] : []),
   ],
   prepareArguments: (_projectRoot, args) => args,

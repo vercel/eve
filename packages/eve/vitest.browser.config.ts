@@ -1,0 +1,25 @@
+import { defineConfig } from "vitest/config";
+
+import { workflow } from "./src/testing/workflow-vitest-plugin.js";
+
+export default defineConfig({
+  plugins: [workflow()],
+  resolve: {
+    alias: [
+      {
+        find: /^#compiled\/(.+)\.js$/,
+        replacement: new URL("./.generated/compiled/$1.js", import.meta.url).pathname,
+      },
+      {
+        find: /^#(.+)\.js$/,
+        replacement: new URL("./src/$1.ts", import.meta.url).pathname,
+      },
+    ],
+  },
+  test: {
+    environment: "node",
+    include: ["test/browser/**/*.test.ts"],
+    setupFiles: ["./test/setup/mock-ai-gateway.ts"],
+    testTimeout: 60_000,
+  },
+});

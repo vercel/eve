@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Client } from "#client/client.js";
-import { resolveEvalTargetHandle } from "#evals/target.js";
+import { createEvalTargetHandle, resolveEvalTargetHandle, targetTools } from "#evals/target.js";
+import { createTestAgentInfoResult } from "#testing/channel-fixtures/agent-info-fixture.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -29,7 +30,7 @@ describe("resolveEvalTargetHandle", () => {
       return Response.json({ error: "not found" }, { status: 404 });
     });
 
-    const client = new Client({ host: "http://127.0.0.1:3000" });
+    const client = new Client({ baseUrl: "http://127.0.0.1:3000" });
     const target = await resolveEvalTargetHandle({
       client,
       expectedAgentName: "agent-basic-runtime",
@@ -39,6 +40,17 @@ describe("resolveEvalTargetHandle", () => {
 
     expect(target.url).toBe("http://127.0.0.1:3000");
     expect(target.capabilities).toEqual({ devRoutes: true });
+    expect(targetTools(target)).toEqual({ dynamic: false, static: [] });
+    expect(
+      targetTools(
+        createEvalTargetHandle({
+          capabilities: { devRoutes: true },
+          client,
+          kind: "local",
+          url: target.url,
+        }),
+      ),
+    ).toBeUndefined();
     const { dispatchSchedule } = target;
     await expect(dispatchSchedule("heartbeat")).resolves.toEqual({
       scheduleId: "heartbeat",
@@ -62,7 +74,7 @@ describe("resolveEvalTargetHandle", () => {
 
     await expect(
       resolveEvalTargetHandle({
-        client: new Client({ host: "http://127.0.0.1:3000" }),
+        client: new Client({ baseUrl: "http://127.0.0.1:3000" }),
         expectedAgentName: "agent-basic-runtime",
         kind: "remote",
         url: "http://127.0.0.1:3000",
@@ -81,7 +93,7 @@ describe("resolveEvalTargetHandle", () => {
 
     await expect(
       resolveEvalTargetHandle({
-        client: new Client({ host: "http://127.0.0.1:4275" }),
+        client: new Client({ baseUrl: "http://127.0.0.1:4275" }),
         expectedAgentName: "@acme/agent",
         kind: "remote",
         url: "http://127.0.0.1:4275",
@@ -103,12 +115,35 @@ describe("resolveEvalTargetHandle", () => {
 
     await expect(
       resolveEvalTargetHandle({
-        client: new Client({ host: "http://127.0.0.1:4275" }),
+        client: new Client({ baseUrl: "http://127.0.0.1:4275" }),
         expectedAgentName: "@acme/agent",
         kind: "remote",
         url: "http://127.0.0.1:4275",
       }),
     ).rejects.toThrow(/@acme\/agent/);
+  });
+
+  it("names the operator credential to use when the info route refuses the caller", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (request) => {
+      const url = fetchUrl(request);
+      if (url.endsWith("/eve/v1/health")) {
+        return Response.json({ ok: true, status: "ready", workflowId: "wf" });
+      }
+      return Response.json(
+        { code: "info_forbidden", error: "Forbidden.", ok: false },
+        { status: 403 },
+      );
+    });
+
+    await expect(
+      resolveEvalTargetHandle({
+        client: new Client({ baseUrl: "https://agent.example.com" }),
+        kind: "remote",
+        url: "https://agent.example.com",
+      }),
+    ).rejects.toThrow(
+      /Eval target https:\/\/agent\.example\.com refused GET \/eve\/v1\/info.*principalType "service".*allowAgentInfo: true/,
+    );
   });
 });
 
@@ -119,35 +154,5 @@ function fetchUrl(request: string | URL | Request): string {
 }
 
 function infoPayload(input: { readonly name: string }) {
-  return {
-    agent: {
-      agentRoot: "/tmp/app/agent",
-      appRoot: "/tmp/app",
-      model: { id: "mock", routing: { kind: "gateway", target: "mock" } },
-      name: input.name,
-    },
-    capabilities: { devRoutes: true },
-    channels: { authored: [], available: [], disabledFramework: [], framework: [] },
-    connections: [],
-    diagnostics: { discoveryErrors: 0, discoveryWarnings: 0 },
-    hooks: [],
-    instructions: { dynamic: [], static: [] },
-    kind: "eve-agent-info",
-    mode: "development",
-    sandbox: null,
-    schedules: [],
-    skills: { dynamic: [], static: [] },
-    subagents: { local: [], total: 0 },
-    tools: {
-      authored: [],
-      available: [],
-      disabledFramework: [],
-      dynamic: [],
-      framework: [],
-      reserved: [],
-    },
-    version: 2,
-    workflow: { enabled: true, toolName: "workflow" },
-    workspace: { resourceRoot: null, rootEntries: [] },
-  };
+  return createTestAgentInfoResult({ name: input.name });
 }

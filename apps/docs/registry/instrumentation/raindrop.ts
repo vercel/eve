@@ -1,15 +1,7 @@
-import { OTLPHttpProtoTraceExporter, registerOTel } from "@vercel/otel";
-import { defineInstrumentation } from "eve/instrumentation";
+import { defineRaindropInstrumentation } from "@raindrop-ai/eve";
+import { otelIntegration } from "eve/instrumentation/otel";
 
-export default defineInstrumentation({
-  setup: ({ agentName }) =>
-    registerOTel({
-      serviceName: agentName,
-      traceExporter: new OTLPHttpProtoTraceExporter({
-        url: "https://api.raindrop.ai/v1/traces",
-        headers: {
-          Authorization: `Bearer ${process.env.RAINDROP_WRITE_KEY}`,
-        },
-      }),
-    }),
+export default defineRaindropInstrumentation({
+  otelIntegration,
+  writeKey: process.env.RAINDROP_WRITE_KEY,
 });

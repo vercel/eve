@@ -1,0 +1,59 @@
+{
+  "name": "authoring",
+  "version": "v1",
+  "sources": [
+    {
+      "category": "features/tools",
+      "kind": "path",
+      "dir": "datasets/authoring",
+      "tasks": ["author-001-weather-tool", "author-005-conditional-approval"]
+    },
+    {
+      "category": "projects",
+      "kind": "path",
+      "dir": "datasets/authoring",
+      "tasks": ["author-002-new-project", "author-003-deploy-new-project"]
+    },
+    {
+      "category": "features/connections",
+      "kind": "path",
+      "dir": "datasets/authoring",
+      "tasks": ["author-003-openapi-connection"]
+    },
+    {
+      "category": "features/skills",
+      "kind": "path",
+      "dir": "datasets/authoring",
+      "tasks": ["author-004-packaged-skill"]
+    },
+    {
+      "category": "features/channels",
+      "kind": "path",
+      "dir": "datasets/authoring",
+      "tasks": ["author-006-custom-channel"]
+    },
+    {
+      "category": "features/schedules",
+      "kind": "path",
+      "dir": "datasets/authoring",
+      "tasks": ["author-007-digest-schedule"]
+    },
+    {
+      "category": "full-agents",
+      "kind": "path",
+      "dir": "datasets/authoring",
+      "tasks": [
+        "author-009-company-brain",
+        "author-010-ops-agent",
+        "author-011-ci-triage",
+        "author-012-invoice-assistant"
+      ]
+    },
+    {
+      "category": "features/extensions",
+      "kind": "path",
+      "dir": "datasets/authoring",
+      "tasks": ["author-013-crm-extension", "author-014-helpdesk-extension"]
+    }
+  ]
+}

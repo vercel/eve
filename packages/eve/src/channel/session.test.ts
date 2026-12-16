@@ -1,31 +1,36 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  buildSessionHandle,
+  buildChannelContext,
   createAttachSessionFn,
   createSession,
   type Session,
 } from "#channel/session.js";
 import type { Runtime } from "#channel/types.js";
 import { ContextContainer } from "#context/container.js";
-import { AuthKey, ContinuationTokenKey, InitiatorAuthKey, SessionIdKey } from "#context/keys.js";
-import { type InputResponse, parseInputResponses } from "#runtime/input/types.js";
+import {
+  AuthKey,
+  ContinuationHookTokensKey,
+  ContinuationTokenKey,
+  InitiatorAuthKey,
+  SessionIdKey,
+} from "#context/keys.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
+import { type Answer, parseAnswers } from "#shared/input.js";
 
 function fixedSessionRespondTypeChecks(session: Session): void {
   const responsesWithMetadata = [
-    { kind: "tool-approval", optionId: "approve", requestId: "approval-1" },
+    { kind: "tool-approval", optionId: "approve", interactionId: "approval-1" },
   ] as const;
 
   // @ts-expect-error fixed sessions enforce the same exact input-response contract.
   void session.respond(responsesWithMetadata, { auth: null });
 
-  const widenedResponses: readonly InputResponse[] = responsesWithMetadata;
+  const widenedResponses: readonly Answer[] = responsesWithMetadata;
   // @ts-expect-error widened responses must be schema-validated before delivery.
   void session.respond(widenedResponses, { auth: null });
 
-  const validatedResponses = parseInputResponses([
-    { optionId: "approve", requestId: "approval-1" },
-  ]);
+  const validatedResponses = parseAnswers([{ optionId: "approve", interactionId: "approval-1" }]);
   void session.respond(validatedResponses, { auth: null });
 }
 
@@ -42,6 +47,7 @@ function createRuntime(): Runtime {
         status: "accepted",
       })),
     getEventStream: vi.fn(),
+    getLineStream: vi.fn().mockResolvedValue(new ReadableStream()),
     getStreamTailIndex: vi.fn(),
     resolveContinuation: vi.fn(),
   };
@@ -52,9 +58,10 @@ describe("createSession#cancel", () => {
     const runtime = createRuntime();
     const session = createSession("sess_1", runtime);
 
-    await expect(session.cancel()).resolves.toEqual({ sessionId: "sess_1", status: "accepted" });
+    const receipt = await session.cancel();
+    expect(receipt).toMatchObject({ sessionId: "sess_1", deliveryId: expect.any(String) });
     expect(runtime.dispatchSession).toHaveBeenCalledWith({
-      command: { kind: "cancel", turnId: undefined },
+      command: { deliveryId: expect.any(String), kind: "cancel" },
       sessionId: "sess_1",
     });
   });
@@ -66,7 +73,7 @@ describe("createSession#cancel", () => {
     await session.cancel({ turnId: "turn_2" });
 
     expect(runtime.dispatchSession).toHaveBeenCalledWith({
-      command: { kind: "cancel", turnId: "turn_2" },
+      command: { deliveryId: expect.any(String), kind: "cancel", turnId: "turn_2" },
       sessionId: "sess_1",
     });
   });
@@ -75,15 +82,80 @@ describe("createSession#cancel", () => {
     const runtime = createRuntime();
     const session = createAttachSessionFn(runtime)("sess_2");
 
-    await expect(session.cancel()).resolves.toEqual({ sessionId: "sess_2", status: "accepted" });
+    const receipt = await session.cancel();
+    expect(receipt).toMatchObject({ sessionId: "sess_2", deliveryId: expect.any(String) });
     expect(runtime.dispatchSession).toHaveBeenCalledWith({
-      command: { kind: "cancel", turnId: undefined },
+      command: { deliveryId: expect.any(String), kind: "cancel" },
       sessionId: "sess_2",
     });
   });
 });
 
+describe("createSession#stream", () => {
+  it("cancels the session's event stream when a consumer stops while waiting for an event", async () => {
+    const runtime = createRuntime();
+    const cancelled = vi.fn();
+    vi.mocked(runtime.getEventStream).mockResolvedValue(
+      new ReadableStream({ cancel: cancelled }, { highWaterMark: 0 }),
+    );
+    const iterator = createSession("sess_1", runtime).stream()[Symbol.asyncIterator]();
+
+    const waiting = iterator.next();
+    await vi.waitFor(() => expect(runtime.getEventStream).toHaveBeenCalled());
+
+    await expect(iterator.return!()).resolves.toEqual({ done: true, value: undefined });
+    expect(cancelled).toHaveBeenCalledOnce();
+    await expect(waiting).resolves.toEqual({ done: true, value: undefined });
+  });
+
+  it("yields the session's events in order", async () => {
+    const runtime = createRuntime();
+    const events = [{ type: "turn.started" }, { type: "turn.settled" }];
+    vi.mocked(runtime.getEventStream).mockResolvedValue(
+      ReadableStream.from(events) as ReadableStream<never>,
+    );
+
+    const received: unknown[] = [];
+    for await (const event of createSession("sess_1", runtime).stream({ startIndex: 2 })) {
+      received.push(event);
+    }
+
+    expect(received).toEqual(events);
+    expect(runtime.getEventStream).toHaveBeenCalledWith("sess_1", { startIndex: 2 });
+  });
+});
+
 describe("fixed session operations", () => {
+  it("dispatches ephemeral context separately from durable channel context", async () => {
+    const runtime = createRuntime();
+    const session = createSession("sess_1", runtime);
+
+    await session.send(
+      "hello",
+      attachClientContext({ auth: null, context: ["durable"] }, ["ephemeral"]),
+    );
+
+    expect(runtime.dispatchSession).toHaveBeenCalledWith({
+      command: {
+        auth: null,
+        delivery: expect.objectContaining({ deliveryId: expect.any(String) }),
+        kind: "send",
+        payload: expect.objectContaining({
+          context: ["durable"],
+          message: "hello",
+        }),
+        requestId: undefined,
+        turnPolicy: "steer",
+        title: undefined,
+      },
+      sessionId: "sess_1",
+    });
+    const call = vi.mocked(runtime.dispatchSession).mock.calls[0]?.[0];
+    expect(
+      readClientContext(call?.command.kind === "send" ? call.command.payload : undefined),
+    ).toEqual(["ephemeral"]);
+  });
+
   it("keeps the session turn policy out of channel delivery metadata", async () => {
     const runtime = createRuntime();
     const session = createSession("sess_1", runtime, {
@@ -111,45 +183,48 @@ describe("fixed session operations", () => {
     const session = createAttachSessionFn(runtime, { requestId: "req_1" })("sess_1");
 
     await session.send("hello", { auth: null });
-    await session.respond([{ optionId: "approve", requestId: "request_1" }], { auth: null });
+    await session.respond([{ optionId: "approve", interactionId: "request_1" }], { auth: null });
     await session.compact();
     await session.clear();
-    await session.reset({ reason: "fresh start" });
+    await session.end({ reason: "fresh start" });
 
     expect(runtime.dispatchSession).toHaveBeenNthCalledWith(1, {
       command: {
         auth: null,
+        delivery: expect.objectContaining({ deliveryId: expect.any(String) }),
         kind: "send",
         payload: { message: "hello" },
         requestId: "req_1",
         turnPolicy: "steer",
+        title: undefined,
       },
       sessionId: "sess_1",
     });
     expect(runtime.dispatchSession).toHaveBeenNthCalledWith(2, {
       command: {
         auth: null,
+        delivery: expect.objectContaining({ deliveryId: expect.any(String) }),
         kind: "send",
-        payload: { inputResponses: [{ optionId: "approve", requestId: "request_1" }] },
+        payload: { answers: [{ optionId: "approve", interactionId: "request_1" }] },
         requestId: "req_1",
       },
       sessionId: "sess_1",
     });
     expect(runtime.dispatchSession).toHaveBeenNthCalledWith(3, {
-      command: { kind: "compact" },
+      command: { deliveryId: expect.any(String), kind: "compact" },
       sessionId: "sess_1",
     });
     expect(runtime.dispatchSession).toHaveBeenNthCalledWith(4, {
-      command: { kind: "clear" },
+      command: { deliveryId: expect.any(String), kind: "clear" },
       sessionId: "sess_1",
     });
     expect(runtime.dispatchSession).toHaveBeenNthCalledWith(5, {
-      command: { kind: "reset", reason: "fresh start" },
+      command: { deliveryId: expect.any(String), kind: "reset", reason: "fresh start" },
       sessionId: "sess_1",
     });
   });
 
-  it("maps the public callback abstraction onto internal turn routing", async () => {
+  it("maps internal callback metadata onto turn routing", async () => {
     const runtime = createRuntime();
     const session = createSession("sess_1", runtime);
     const callback = {
@@ -159,7 +234,8 @@ describe("fixed session operations", () => {
       url: "https://caller.example.com/eve/v1/callback/callback-token",
     };
 
-    await session.send("continue", { auth: null, callback });
+    const options = { auth: null, callback };
+    await session.send("continue", options);
     const invalidSend = async () => {
       // @ts-expect-error runtime TurnCaller routing is not public session input.
       await session.send("continue", { auth: null, caller: {} });
@@ -169,6 +245,7 @@ describe("fixed session operations", () => {
     expect(runtime.dispatchSession).toHaveBeenCalledWith({
       command: {
         auth: null,
+        delivery: expect.objectContaining({ deliveryId: expect.any(String) }),
         caller: {
           callId: "call_1",
           replyTo: { kind: "callback", token: callback.token, url: callback.url },
@@ -179,13 +256,14 @@ describe("fixed session operations", () => {
         payload: { message: "continue" },
         requestId: undefined,
         turnPolicy: "steer",
+        title: undefined,
       },
       sessionId: "sess_1",
     });
   });
 });
 
-describe("buildSessionHandle", () => {
+describe("buildChannelContext", () => {
   it("exposes sessionId / continuationToken / auth from the live accessor", () => {
     const ctx = new ContextContainer();
     ctx.set(SessionIdKey, "sess-123");
@@ -203,49 +281,45 @@ describe("buildSessionHandle", () => {
       principalType: "runtime",
     });
 
-    const session = buildSessionHandle(ctx);
+    const channel = buildChannelContext(ctx);
 
-    expect(session.id).toBe("sess-123");
-    expect(session.continuation?.token).toBe("C1:T1");
-    expect(session.auth.current?.principalId).toBe("U1");
-    expect(session.auth.initiator?.principalId).toBe("eve:app");
+    expect(channel.session.id).toBe("sess-123");
+    expect(channel.session).not.toHaveProperty("continuation");
+    expect(channel.continuation?.token).toBe("C1:T1");
+    expect(channel.session.auth.current?.principalId).toBe("U1");
+    expect(channel.session.auth.initiator?.principalId).toBe("eve:app");
   });
 
   it("reflects later writes via getter access", () => {
     const ctx = new ContextContainer();
-    const session = buildSessionHandle(ctx);
+    const channel = buildChannelContext(ctx);
 
-    expect(session.continuation).toBeUndefined();
+    expect(channel.continuation).toBeUndefined();
     ctx.set(ContinuationTokenKey, "slack:C1:T1");
-    expect(session.continuation?.token).toBe("C1:T1");
+    expect(channel.continuation?.token).toBe("C1:T1");
   });
 
-  it("namespaces the channel-local token on continuation.rekey", () => {
+  it("namespaces the channel-local token on continuation.alias", () => {
     const ctx = new ContextContainer();
     ctx.set(ContinuationTokenKey, "slack:C1:");
-    const session = buildSessionHandle(ctx);
+    const channel = buildChannelContext(ctx);
 
-    session.continuation?.rekey("C1:T1");
+    channel.continuation?.alias("C1:T1");
 
     expect(ctx.get(ContinuationTokenKey)).toBe("slack:C1:T1");
   });
 
-  it("round-trips the exposed channel-local token through continuation.rekey", () => {
+  it("round-trips the exposed channel-local token through continuation.alias", () => {
     const ctx = new ContextContainer();
     ctx.set(ContinuationTokenKey, "slack:C1:T1");
-    const session = buildSessionHandle(ctx);
+    const channel = buildChannelContext(ctx);
 
-    session.continuation?.rekey(session.continuation.token);
+    channel.continuation?.alias(channel.continuation.token);
 
     expect(ctx.get(ContinuationTokenKey)).toBe("slack:C1:T1");
   });
 
-  it("is idempotent: a redundant continuation.rekey does not write", () => {
-    // Authors call continuation.rekey from hot-path event handlers
-    // (e.g. Slack's `message.completed`). The handler can't always
-    // know whether the token has actually changed, so the SessionHandle
-    // itself short-circuits redundant writes — the workflow body
-    // shouldn't tear down and recreate its park hook for a no-op.
+  it("records every distinct continuation address without duplicating redundant aliases", () => {
     let writeCount = 0;
     const ctx = new ContextContainer();
     ctx.set(ContinuationTokenKey, "slack:C1:T1");
@@ -263,21 +337,81 @@ describe("buildSessionHandle", () => {
       },
     };
 
-    const session = buildSessionHandle(observed);
+    const channel = buildChannelContext(observed);
 
-    session.continuation?.rekey("C1:T1");
+    channel.continuation?.alias("C1:T1");
     expect(writeCount).toBe(0);
     expect(ctx.get(ContinuationTokenKey)).toBe("slack:C1:T1");
 
-    session.continuation?.rekey("C1:T2");
-    expect(writeCount).toBe(1);
+    channel.continuation?.alias("C1:T2");
+    channel.continuation?.alias("C1:T3");
+    channel.continuation?.alias("C1:T2");
+
+    expect(writeCount).toBe(6);
     expect(ctx.get(ContinuationTokenKey)).toBe("slack:C1:T2");
+    expect(ctx.get(ContinuationHookTokensKey)).toEqual([
+      "slack:C1:T1",
+      "slack:C1:T2",
+      "slack:C1:T3",
+    ]);
   });
 
   it("throws clearly when no namespaced placeholder token exists", () => {
     const ctx = new ContextContainer();
-    const session = buildSessionHandle(ctx);
+    const channel = buildChannelContext(ctx);
 
-    expect(session.continuation).toBeUndefined();
+    expect(channel.continuation).toBeUndefined();
+  });
+});
+
+describe("createSession stream cursor advancement", () => {
+  it("skips previously observed committed lines on follow-up sends without idempotencyKey", async () => {
+    const runtime = createRuntime();
+    let lastDeliveryId = "";
+    vi.mocked(runtime.dispatchSession).mockImplementation(async ({ command, sessionId }) => {
+      if (command.kind === "send" && command.delivery !== undefined) {
+        lastDeliveryId = command.delivery.deliveryId;
+      }
+      return { sessionId, status: "accepted" } as never;
+    });
+    vi.mocked(runtime.getEventStream).mockImplementation(async () => {
+      const id = lastDeliveryId;
+      return ReadableStream.from([
+        {
+          data: { deliveryId: id },
+          meta: {
+            at: "2026-01-01T00:00:00.000Z",
+            endOfLine: true,
+            position: { index: 0, line: 4 },
+          },
+          type: "delivery.admitted",
+        },
+        {
+          data: { deliveryId: id, outcome: "handled" },
+          meta: {
+            at: "2026-01-01T00:00:00.000Z",
+            endOfLine: true,
+            position: { index: 0, line: 5 },
+          },
+          type: "delivery.settled",
+        },
+      ]) as ReadableStream<never>;
+    });
+
+    const session = createSession("sess_cursor", runtime);
+    await (await session.send("first", { auth: null })).result();
+    await (await session.send("second", { auth: null })).result();
+    await (await session.send("deduped", { auth: null, idempotencyKey: "k1" })).result();
+
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(1, "sess_cursor", {
+      signal: undefined,
+    });
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(2, "sess_cursor", {
+      signal: undefined,
+      startIndex: 6,
+    });
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(3, "sess_cursor", {
+      signal: undefined,
+    });
   });
 });

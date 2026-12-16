@@ -1,28 +1,42 @@
 import { buildCallbackContext } from "#context/build-callback-context.js";
-import type { SessionContext } from "#public/definitions/callback-context.js";
-import { bindSandboxAbortSignal } from "#execution/sandbox/abort-bound-session.js";
-import type { ToolExecuteOptions } from "#shared/tool-definition.js";
+import type { SessionContext } from "#context/session-context.js";
+import { resolvedCoreHost } from "#context/core-host.js";
+import type { SandboxEnvironment } from "#shared/sandbox-session.js";
+import type { ToolExecuteOptions } from "#tools/definition.js";
 
-/** Base context shared by tool executors. */
-export type BaseToolContext = SessionContext & {
+type BaseToolContext = SessionContext & {
   readonly abortSignal: AbortSignal;
+  readonly allowTaskPromotion?: boolean;
   readonly callId: string;
   readonly toolName: string;
 };
 
-/** Builds the base context for one tool execution. */
 export function buildBaseToolContext(input: {
-  readonly options: Pick<ToolExecuteOptions, "abortSignal" | "toolCallId">;
+  readonly options: Pick<
+    ToolExecuteOptions,
+    "abortSignal" | "allowTaskPromotion" | "ctx" | "toolCallId"
+  >;
   readonly toolName: string;
 }): BaseToolContext {
-  const callbackContext = buildCallbackContext();
+  const callbackContext = buildCallbackContext(input.options.ctx);
   const signal = input.options.abortSignal ?? new AbortController().signal;
+
+  const getSandbox = (async (environment?: SandboxEnvironment) => {
+    const session = await (environment === undefined
+      ? callbackContext.getSandbox()
+      : callbackContext.getSandbox(environment));
+    const bind = resolvedCoreHost().attachments.bindSandboxAbortSignal;
+    return bind === undefined ? session : bind(session, signal);
+  }) as SessionContext["getSandbox"];
 
   return {
     ...callbackContext,
+    ...(input.options.allowTaskPromotion !== undefined && {
+      allowTaskPromotion: input.options.allowTaskPromotion,
+    }),
     abortSignal: signal,
     callId: input.options.toolCallId,
-    getSandbox: async () => bindSandboxAbortSignal(await callbackContext.getSandbox(), signal),
+    getSandbox,
     toolName: input.toolName,
   };
 }

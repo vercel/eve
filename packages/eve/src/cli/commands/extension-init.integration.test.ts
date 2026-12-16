@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { packageInstallResult } from "#internal/testing/package-process.js";
+import { packageInstallResult } from "#testing/process-cli/package-process.js";
 import { detectPackageManager } from "#setup/package-manager.js";
 import {
   scaffoldExtensionProject,
@@ -177,7 +177,7 @@ describe("runExtensionInitCommand", () => {
     expect(deps.runPackageManagerInstall).not.toHaveBeenCalled();
     expect(deps.tryInitializeGit).not.toHaveBeenCalled();
     const printed = output.messages.join("\n");
-    expect(printed).toContain("npx eve@latest extension init <name>");
+    expect(printed).toMatch(/npx eve@\S+ extension init <name>/u);
     expect(printed).toContain("does not start eve dev");
     expect(printed).toContain("eve extension build");
   });

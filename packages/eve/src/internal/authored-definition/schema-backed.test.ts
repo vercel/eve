@@ -2,14 +2,11 @@ import { describe, expect, it } from "vitest";
 import { z as z3 } from "zod/v3";
 import { z } from "#compiled/zod/index.js";
 
-import {
-  defineTool,
-  defineDynamic,
-  disableTool,
-  experimental_workflow,
-} from "#public/definitions/tool.js";
-import { once } from "#public/tools/approval/approval-helpers.js";
-import { webSearch } from "#public/tools/web-search.js";
+import { defineDynamic } from "#dynamic/definition.js";
+import { defineTool, disableTool } from "#tools/definition.js";
+import { once } from "#tools/approval/policies.js";
+import { webSearch } from "#tools/provided/web-search.js";
+import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { normalizeToolDefinition } from "#internal/authored-definition/schema-backed.js";
 
 const FAILURE_MESSAGE = "Expected the tool export to match the public eve shape.";
@@ -34,24 +31,38 @@ describe("normalizeToolDefinition", () => {
     expect(typeof entry.definition.execute).toBe("function");
   });
 
-  it("preserves the background execution discriminator", () => {
+  it("preserves subagent visibility and turn ending", () => {
     const tool = defineTool({
-      description: "Starts an export.",
-      execution: "background",
-      inputSchema: z.object({ exportId: z.string() }),
-      execute(input, _ctx, task) {
-        return task.delegated({
-          executor: { data: { exportId: input.exportId }, kind: "export" },
-          receipt: { exportId: input.exportId },
-        });
-      },
+      availableInSubagents: false,
+      description: "Runs only in a root session.",
+      endsTurn: true,
+      inputSchema: z.object({}),
+      execute: () => null,
     });
 
     const entry = normalizeToolDefinition(tool, FAILURE_MESSAGE);
 
     expect(entry.kind).toBe("tool");
     if (entry.kind !== "tool") throw new Error("expected tool kind");
-    expect(entry.definition.execution).toBe("background");
+    expect(entry.definition.availableInSubagents).toBe(false);
+    expect(entry.definition.endsTurn).toBe(true);
+  });
+
+  it("accepts an endsTurn function and rejects other endsTurn values", () => {
+    const endsTurn = (output: unknown) => output === null;
+    const tool = defineTool({
+      description: "Decides from its result.",
+      endsTurn,
+      inputSchema: z.object({}),
+      execute: () => null,
+    });
+
+    const entry = normalizeToolDefinition(tool, FAILURE_MESSAGE);
+
+    expect(entry.kind === "tool" && entry.definition.endsTurn).toBe(endsTurn);
+    expect(() => normalizeToolDefinition({ ...tool, endsTurn: "yes" }, FAILURE_MESSAGE)).toThrow(
+      FAILURE_MESSAGE,
+    );
   });
 
   it("normalizes a tool with a Zod 3 input schema", () => {
@@ -75,6 +86,27 @@ describe("normalizeToolDefinition", () => {
     });
   });
 
+  it("captures a serve tool's model input schema with the taskId eve adds", () => {
+    async function serve() {}
+    Reflect.set(serve, "workflowId", "workflow//test//review");
+    const tool = defineWorkflowTool({
+      description: "Reviews a pull request.",
+      inputSchema: z.object({ pr: z.number() }),
+      serve,
+    });
+
+    const entry = normalizeToolDefinition(tool, FAILURE_MESSAGE);
+
+    if (entry.kind !== "tool") throw new Error("expected tool kind");
+    expect(entry.definition.inputSchema).not.toHaveProperty("properties.taskId");
+    expect(entry.definition.modelInputSchema).toMatchObject({
+      additionalProperties: false,
+      properties: { pr: { type: "number" }, taskId: { type: "string" } },
+      required: ["pr"],
+      type: "object",
+    });
+  });
+
   it("returns a disabled entry for a disableTool sentinel", () => {
     const sentinel = disableTool();
 
@@ -83,35 +115,44 @@ describe("normalizeToolDefinition", () => {
     expect(entry).toEqual({ kind: "disabled" });
   });
 
-  it("returns a configured entry for the experimental Workflow tool", () => {
-    const entry = normalizeToolDefinition(
-      experimental_workflow({ maxSubagents: 6 }),
-      FAILURE_MESSAGE,
-    );
+  it.each(["exa", "parallel", "browserbase", "tako", "native"] as const)(
+    "normalizes the %s web search provider",
+    (provider) => {
+      expect(normalizeToolDefinition(webSearch({ provider }), FAILURE_MESSAGE)).toEqual({
+        kind: "web-search-tool",
+        selection: { provider },
+      });
+    },
+  );
 
-    expect(entry).toEqual({ kind: "workflow-tool", maxSubagents: 6 });
+  it("normalizes a web search fallback provider", () => {
+    expect(
+      normalizeToolDefinition(webSearch({ fallback: "exa", provider: "native" }), FAILURE_MESSAGE),
+    ).toEqual({ kind: "web-search-tool", selection: { fallback: "exa", provider: "native" } });
   });
 
-  it("returns a configured entry for the provider-managed web search tool", () => {
-    expect(normalizeToolDefinition(webSearch({ provider: "exa" }), FAILURE_MESSAGE)).toEqual({
-      kind: "web-search-tool",
-      provider: "exa",
-    });
+  it("rejects a fallback that can't serve every Gateway model", () => {
+    expect(() =>
+      normalizeToolDefinition(
+        { fallback: "native", kind: "eve:web-search-tool", provider: "native" },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow('Expected "fallback" to be one of: exa, parallel, browserbase, tako');
+  });
+
+  it("rejects a fallback for a provider that serves every Gateway model", () => {
+    expect(() =>
+      normalizeToolDefinition(
+        { fallback: "parallel", kind: "eve:web-search-tool", provider: "exa" },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow('"fallback" applies only to provider "native"');
   });
 
   it("rejects an unsupported web search provider", () => {
     expect(() =>
       normalizeToolDefinition({ kind: "eve:web-search-tool", provider: "other" }, FAILURE_MESSAGE),
     ).toThrow('Expected "provider" to be one of: exa, parallel');
-  });
-
-  it.each([0, 1.5, -1, "6"])("rejects invalid workflow max subagents %j", (maxSubagents) => {
-    expect(() =>
-      normalizeToolDefinition(
-        experimental_workflow({ maxSubagents: maxSubagents as number }),
-        FAILURE_MESSAGE,
-      ),
-    ).toThrow(FAILURE_MESSAGE);
   });
 
   it("rejects authored tool exports that carry an authored `name` field", () => {
@@ -137,6 +178,72 @@ describe("normalizeToolDefinition", () => {
       FAILURE_MESSAGE,
     );
     expect(() => normalizeToolDefinition(null, FAILURE_MESSAGE)).toThrow(FAILURE_MESSAGE);
+  });
+
+  it("accepts and types authored tool labels", () => {
+    const tool = defineTool({
+      label: {
+        start(input) {
+          const city: string = input.city;
+          // @ts-expect-error label start callback input is schema-typed.
+          const missing = input.missing;
+          void missing;
+          return `Fetch ${city}`;
+        },
+      },
+      description: "Fetch weather.",
+      inputSchema: z.object({ city: z.string() }),
+      execute: ({ city }) => city,
+    });
+
+    expect(normalizeToolDefinition(tool, FAILURE_MESSAGE).kind).toBe("tool");
+  });
+
+  it("accepts label: false, which hides a tool's calls from activity", () => {
+    const tool = defineTool({
+      label: false,
+      description: "React.",
+      inputSchema: z.object({}),
+      execute: () => null,
+    });
+
+    expect(normalizeToolDefinition(tool, FAILURE_MESSAGE).kind).toBe("tool");
+    expect(() =>
+      normalizeToolDefinition(
+        {
+          label: true,
+          description: "React.",
+          execute: () => null,
+          inputSchema: { type: "object" },
+        },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow(FAILURE_MESSAGE);
+  });
+
+  it("rejects malformed label definitions", () => {
+    expect(() =>
+      normalizeToolDefinition(
+        {
+          label: { start: "Fetch weather" },
+          description: "Fetch weather.",
+          execute: () => null,
+          inputSchema: { type: "object" },
+        },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow(FAILURE_MESSAGE);
+    expect(() =>
+      normalizeToolDefinition(
+        {
+          label: { label: () => "Fetch weather", result: "Done" },
+          description: "Fetch weather.",
+          execute: () => null,
+          inputSchema: { type: "object" },
+        },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow(FAILURE_MESSAGE);
   });
 
   it("accepts authored tools that declare a `toModelOutput` function", () => {
@@ -200,6 +307,29 @@ describe("normalizeToolDefinition", () => {
     expect(normalizeToolDefinition(tool, FAILURE_MESSAGE).kind).toBe("tool");
   });
 
+  it("types custom approval prompts from the tool input schema", () => {
+    const tool = defineTool({
+      description: "Requests city-scoped approval.",
+      inputSchema: z.object({ city: z.string() }),
+      approval: {
+        request: once(),
+        prompt({ callId, input, toolName }) {
+          const city: string = input.city;
+          // @ts-expect-error approval prompt input is schema-typed, not an open record.
+          const missing = input.missing;
+          void callId;
+          void missing;
+          return `Run ${toolName} for ${city}?`;
+        },
+      },
+      execute(input) {
+        return input.city;
+      },
+    });
+
+    expect(normalizeToolDefinition(tool, FAILURE_MESSAGE).kind).toBe("tool");
+  });
+
   it("accepts explicit request and response approval policies", () => {
     const tool = defineTool({
       approval: {
@@ -243,6 +373,22 @@ describe("normalizeToolDefinition", () => {
     ).toThrow('Unknown key "needsApproval"');
   });
 
+  it("rejects authored tools whose approval prompt is not a function", () => {
+    expect(() =>
+      normalizeToolDefinition(
+        {
+          approval: { request: once(), prompt: "not a function" },
+          description: "Echo.",
+          execute(input: unknown) {
+            return input;
+          },
+          inputSchema: { type: "object" },
+        },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow(FAILURE_MESSAGE);
+  });
+
   it("rejects authored tools whose `toModelOutput` is not a function", () => {
     expect(() =>
       normalizeToolDefinition(
@@ -258,69 +404,40 @@ describe("normalizeToolDefinition", () => {
     ).toThrow(FAILURE_MESSAGE);
   });
 
-  it("returns a dynamic-tool entry for a defineDynamic({ events }) export with a map", () => {
-    const dynamicTools = defineDynamic({
-      events: {
-        "session.started": async () => ({
-          echo: defineTool({
-            description: "Echo tool",
-            inputSchema: { type: "object" as const },
-            execute: (input: Record<string, unknown>) => input,
-          }),
-        }),
-      },
-    });
+  it("returns a dynamic-tool entry for a defineDynamic(fn) export with a map", () => {
+    const dynamicTools = defineDynamic(async () => ({
+      echo: defineTool({
+        description: "Echo tool",
+        inputSchema: { type: "object" as const },
+        execute: (input: Record<string, unknown>) => input,
+      }),
+    }));
 
     const entry = normalizeToolDefinition(dynamicTools, FAILURE_MESSAGE);
     expect(entry.kind).toBe("dynamic-tool");
-    if (entry.kind !== "dynamic-tool") throw new Error("expected dynamic-tool");
-    expect(entry.eventNames).toEqual(["session.started"]);
   });
 
-  it("returns a dynamic-tool entry for a defineDynamic({ events }) export with a single entry", () => {
-    const dynamicTool = defineDynamic({
-      events: {
-        "session.started": async () =>
-          defineTool({
-            description: "Dynamic echo",
-            inputSchema: { type: "object" as const },
-            execute: (input: Record<string, unknown>) => input,
-          }),
-      },
-    });
+  it("returns a dynamic-tool entry for a defineDynamic(fn) export with a single entry", () => {
+    const dynamicTool = defineDynamic(async () =>
+      defineTool({
+        description: "Dynamic echo",
+        inputSchema: { type: "object" as const },
+        execute: (input: Record<string, unknown>) => input,
+      }),
+    );
 
     const entry = normalizeToolDefinition(dynamicTool, FAILURE_MESSAGE);
     expect(entry.kind).toBe("dynamic-tool");
-    if (entry.kind !== "dynamic-tool") throw new Error("expected dynamic-tool");
-    expect(entry.eventNames).toEqual(["session.started"]);
   });
 
   it("rejects a defineDynamic tool export carrying a fallback", () => {
     const dynamicTools = {
-      ...defineDynamic({
-        events: {
-          "session.started": async () => ({}),
-        },
-      }),
+      ...defineDynamic(async () => ({})),
       fallback: "not-supported-here",
     } as never;
 
     expect(() => normalizeToolDefinition(dynamicTools, FAILURE_MESSAGE)).toThrow(
-      "Unknown key(s): fallback",
+      "unknown key(s): fallback",
     );
-  });
-
-  it("handles defineDynamic with multiple events", () => {
-    const dynamicTools = defineDynamic({
-      events: {
-        "session.started": async () => ({}),
-        "step.started": async () => ({}),
-      },
-    });
-
-    const entry = normalizeToolDefinition(dynamicTools, FAILURE_MESSAGE);
-    expect(entry.kind).toBe("dynamic-tool");
-    if (entry.kind !== "dynamic-tool") throw new Error("expected dynamic-tool");
-    expect(entry.eventNames).toEqual(expect.arrayContaining(["session.started", "step.started"]));
   });
 });

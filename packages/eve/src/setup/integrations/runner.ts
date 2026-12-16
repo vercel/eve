@@ -16,11 +16,10 @@ import { createSetupContexts } from "./shared/ui.js";
 import { setupIntegration } from "./registry.js";
 import type { IntegrationSetupResult, SetupExternalAction } from "./types.js";
 
-/** Inputs shared by every registry-owned integration setup flow. */
-export interface RunIntegrationSetupOptions {
+interface RunIntegrationSetupOptions {
   appRoot: string;
+  projectRoot?: string;
   prompter: Prompter;
-  /** Defaults to the interactive adapter; agent drivers inject an answer-backed asker. */
   asker?: Asker;
   signal?: AbortSignal;
   force?: boolean;
@@ -32,8 +31,7 @@ export interface RunIntegrationSetupOptions {
   resolveVercelProject?: SetupProjectResolver;
 }
 
-/** Effects shared by the built-in integration setup runner. */
-export type SetupProjectResolver = (integration: string) => Promise<VercelProjectReference>;
+type SetupProjectResolver = (integration: string) => Promise<VercelProjectReference>;
 
 export interface IntegrationSetupRunnerDeps {
   detectDeployment: typeof detectDeployment;
@@ -45,25 +43,29 @@ const defaultDeps: IntegrationSetupRunnerDeps = {
   getVercelAuthStatus,
 };
 
-/** Runs one built-in integration setup flow selected by its registry setup name. */
 export async function runIntegrationSetup(
   kind: string,
   options: RunIntegrationSetupOptions,
   deps: IntegrationSetupRunnerDeps = defaultDeps,
 ): Promise<IntegrationSetupResult> {
   const integration = setupIntegration(kind);
-  options.prompter.intro(`Set up ${integration.label}`);
+  const projectRoot = options.projectRoot ?? options.appRoot;
+  options.prompter.intro(`Set up ${integration.label}`, integration.hint);
   options.prompter.log.message("Checking Vercel setup...");
   const [deployment, authStatus] = await Promise.all([
-    deps.detectDeployment(options.appRoot, { signal: options.signal }),
-    deps.getVercelAuthStatus(options.appRoot, { signal: options.signal }),
+    deps.detectDeployment(projectRoot, { signal: options.signal }),
+    deps.getVercelAuthStatus(projectRoot, { signal: options.signal }),
   ]);
   const project = projectResolutionFromDeployment(deployment);
   const environment = integrationSetupEnvironment(authStatus, project);
-  options.prompter.log.info(describeIntegrationSetupEnvironment(environment));
+  options.prompter.log.info(
+    integration.describeEnvironment?.(environment) ??
+      describeIntegrationSetupEnvironment(environment),
+  );
   return integration.run(
     createSetupContexts({
       appRoot: options.appRoot,
+      projectRoot,
       asker: options.asker ?? interactiveAsker(options.prompter),
       environment,
       prompter: options.prompter,
@@ -71,7 +73,7 @@ export async function runIntegrationSetup(
         options.resolveVercelProject ??
         ((integration) =>
           resolveIntegrationVercelProject({
-            appRoot: options.appRoot,
+            appRoot: projectRoot,
             integration,
             signal: options.signal,
           })),

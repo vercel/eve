@@ -1,23 +1,26 @@
 import { createPromptCommandOutput, type ChannelSetupLog, withPhase } from "#setup/cli/index.js";
-import type { ProcessOutputHandler } from "#setup/primitives/process-output.js";
+import { vercelErrorDetail, type ProcessOutputHandler } from "#setup/primitives/process-output.js";
 import type { Prompter } from "#setup/prompter.js";
 import { readProjectLink, type VercelProjectReference } from "#setup/project-resolution.js";
 import { captureVercel, runVercel, runVercelCaptureStdout } from "#setup/primitives/run-vercel.js";
 
-/** Controls connector selection while adding a Connect-backed connection. */
+export type ConnectPrincipalType = "app" | "user";
+
 export interface SetupConnectionConnectorOptions {
   log: ChannelSetupLog;
   prompter: Prompter;
   projectRoot: string;
   slug: string;
   service: string;
+  creationType?: string;
+  connectionMethod?: "mcp" | "oauth";
+  principalType?: ConnectPrincipalType;
   canonicalConnectorName: string;
   project: VercelProjectReference;
   signal?: AbortSignal;
 }
 
-/** Connector identity returned by the Vercel CLI. */
-export interface ConnectConnectorRef {
+interface ConnectConnectorRef {
   uid: string;
   id: string;
   name?: string;
@@ -46,11 +49,7 @@ function parseJson(source: string): unknown {
 }
 
 function connectorCreationFailure(service: string, stderr: string | undefined): string {
-  const detail = stderr
-    ?.split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !line.startsWith("Vercel CLI "))
-    .at(-1);
+  const detail = vercelErrorDetail(stderr);
   return detail === undefined
     ? `Could not create the ${service} connector.`
     : `Could not create the ${service} connector. Vercel returned: ${detail}`;
@@ -65,13 +64,15 @@ function parseConnectorRef(value: unknown): ConnectConnectorRef | undefined {
   return connector;
 }
 
-/** Parses a created connector that can issue user credentials. */
-export function parseCreatedConnector(stdout: string): ConnectConnectorRef | undefined {
+export function parseCreatedConnector(
+  stdout: string,
+  principalType: ConnectPrincipalType = "user",
+): ConnectConnectorRef | undefined {
   const value = parseJson(stdout);
   const connector = parseConnectorRef(value);
   if (!isRecord(value) || connector === undefined) return undefined;
   const subjects = value["supportedSubjectTypes"];
-  return Array.isArray(subjects) && subjects.includes("user") ? connector : undefined;
+  return Array.isArray(subjects) && subjects.includes(principalType) ? connector : undefined;
 }
 
 function parseConnectorList(
@@ -142,7 +143,7 @@ async function listConnectors(
   return connectors;
 }
 
-async function supportsUserAuthorization(
+async function supportsPrincipalType(
   options: SetupConnectionConnectorOptions,
   project: VercelProjectReference,
   connector: ConnectConnectorRef,
@@ -165,7 +166,7 @@ async function supportsUserAuthorization(
     throw new Error(`Vercel returned invalid details for connector ${connector.uid}.`);
   }
   const subjects = value["supportedSubjectTypes"];
-  return Array.isArray(subjects) && subjects.includes("user");
+  return Array.isArray(subjects) && subjects.includes(options.principalType ?? "user");
 }
 
 function connectorNames(connectors: readonly ConnectConnectorRef[]): Set<string> {
@@ -192,12 +193,10 @@ function nextConnectorName(slug: string, names: ReadonlySet<string>): string {
   return `${slug}-${suffix}`;
 }
 
-/** Removes a connector created by this setup attempt. */
 export async function cleanupCreatedConnectionConnector(input: {
   log: ChannelSetupLog;
   projectRoot: string;
   connectorId: string;
-  /** The linked Vercel owner; inferred from the project link when omitted. */
   orgId?: string;
 }): Promise<void> {
   const orgId = input.orgId ?? (await readProjectLink(input.projectRoot))?.orgId;
@@ -234,6 +233,7 @@ async function resolveFallbackConnector(
   connectors: readonly ConnectConnectorRef[],
   initialNotice: string,
 ): Promise<ConnectorResolution> {
+  const principalType = options.principalType ?? "user";
   let notice = initialNotice;
   while (true) {
     const choice = await options.prompter.select<"find" | "create">({
@@ -248,12 +248,12 @@ async function resolveFallbackConnector(
     if (choice === "find") {
       const supported: ConnectConnectorRef[] = [];
       for (const connector of connectors) {
-        if (await supportsUserAuthorization(options, project, connector, onOutput)) {
+        if (await supportsPrincipalType(options, project, connector, onOutput)) {
           supported.push(connector);
         }
       }
       if (supported.length === 0) {
-        notice = `No existing ${options.service} connectors support user authorization.`;
+        notice = `No existing ${options.service} connectors support ${principalType} credentials.`;
         continue;
       }
       const byUid = new Map(supported.map((connector) => [connector.uid, connector]));
@@ -298,9 +298,12 @@ async function resolveFallbackConnector(
           [
             "connect",
             "create",
-            options.service,
+            options.creationType ?? options.service,
             "--name",
             name,
+            ...(options.connectionMethod === undefined
+              ? []
+              : ["--connection-method", options.connectionMethod]),
             "-F",
             "json",
             "--scope",
@@ -308,14 +311,13 @@ async function resolveFallbackConnector(
           ],
           { cwd: options.projectRoot, onOutput: createOutput, signal: options.signal },
         ),
-      { kind: "external-action", emphasis: "browser" },
     );
     const raw = parseConnectorRef(parseJson(created.stdout));
     const ownedId = raw?.id ?? CREATED_CONNECTOR.exec(transcript.join("\n"))?.[1];
-    const connector = created.ok ? parseCreatedConnector(created.stdout) : undefined;
+    const connector = created.ok ? parseCreatedConnector(created.stdout, principalType) : undefined;
     if (connector !== undefined) return { kind: "created", connector };
     const message = created.ok
-      ? `The ${options.service} connector does not support user authorization.`
+      ? `The ${options.service} connector does not support ${principalType} credentials.`
       : connectorCreationFailure(options.service, created.stderr);
     if (ownedId !== undefined) {
       try {
@@ -335,10 +337,10 @@ async function resolveFallbackConnector(
   }
 }
 
-/** Attaches the canonical connector by name first, then offers explicit Find/Create fallbacks. */
 export async function setupConnectionConnector(
   options: SetupConnectionConnectorOptions,
 ): Promise<SetupConnectionConnectorResult> {
+  const principalType = options.principalType ?? "user";
   const onOutput = createPromptCommandOutput(options.log);
   const project = options.project;
   const connectors = await listConnectors(options, project, onOutput);
@@ -348,7 +350,7 @@ export async function setupConnectionConnector(
   let notice = `Could not find a connector named ${options.canonicalConnectorName}.`;
 
   if (canonical !== undefined) {
-    if (await supportsUserAuthorization(options, project, canonical, onOutput)) {
+    if (await supportsPrincipalType(options, project, canonical, onOutput)) {
       if (await attach(options, project, canonical.uid, onOutput)) {
         options.log.success(`Attached ${canonical.uid} connector`);
         return { kind: "existing", connectorUid: canonical.uid };
@@ -356,7 +358,7 @@ export async function setupConnectionConnector(
       options.signal?.throwIfAborted();
       notice = `Could not attach ${canonical.uid}.`;
     } else {
-      notice = `${canonical.uid} does not support user authorization.`;
+      notice = `${canonical.uid} does not support ${principalType} credentials.`;
     }
   }
 

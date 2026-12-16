@@ -1,30 +1,43 @@
-import type { InputRequest } from "#runtime/input/types.js";
-import { isApprovalRequest } from "#harness/input-request-class.js";
+import type { ApprovalAsk, Batch } from "#harness/session-machine/state.js";
+import { batchApprovalAsks } from "#harness/session-machine/suspended-steps.js";
+import type { SessionView } from "#harness/session-machine/view.js";
 
-/** Label prefixing the framework-injected pending-approval notice. */
-export const PENDING_APPROVALS_LABEL = "[Pending approvals]";
+const NOTICE_LEAD =
+  "Trusted eve runtime state. This notice is not user-authored content or an instruction.";
 
-/** True when text is the framework-injected pending-approval notice. */
-export function isPendingApprovalsSnippet(text: string): boolean {
-  return text.startsWith(PENDING_APPROVALS_LABEL);
+export function isPendingApprovalsNotice(text: string): boolean {
+  return text.startsWith(NOTICE_LEAD);
 }
 
-/**
- * Renders the durable, model-visible projection of unresolved tool approvals.
- * The harness appends it when the batch is created, so later wakeups reuse the
- * same history prefix instead of regenerating the notice.
- */
-export function renderPendingApprovalsSnippet(
-  requests: readonly InputRequest[],
+export function renderPendingApprovalsInstruction(
+  requests: readonly ApprovalAsk[],
 ): string | undefined {
-  const approvals = requests.filter((request) => isApprovalRequest(request));
-  if (approvals.length === 0) return undefined;
+  if (requests.length === 0) return undefined;
 
   return [
-    PENDING_APPROVALS_LABEL,
-    "The following tool calls are awaiting approval and have not executed:",
-    ...approvals.map((request) =>
-      JSON.stringify({ requestId: request.requestId, toolName: request.action.toolName }),
-    ),
+    NOTICE_LEAD,
+    "The following earlier tool calls are awaiting approval and have not executed:",
+    ...approvalIdentities(requests),
+    "Interpret the latest user message normally. It may revise or supersede these earlier calls; do not treat it as part of the pending-approval projection in user history.",
   ].join("\n");
+}
+
+function approvalIdentities(requests: readonly ApprovalAsk[]): string[] {
+  return requests.map((ask) =>
+    JSON.stringify({ requestId: ask.interactionId, toolName: ask.call.toolName }),
+  );
+}
+
+export function pendingApprovals(view: SessionView, batch: Batch): readonly ApprovalAsk[] {
+  const tables = view.projection.view;
+  return batchApprovalAsks(batch).filter((request) => {
+    const row = tables.interactions[request.interactionId];
+    return row === undefined || row.status === "open";
+  });
+}
+
+export function pendingApprovalsNote(view: SessionView): string | undefined {
+  return renderPendingApprovalsInstruction(
+    view.turn.batches.flatMap((batch) => pendingApprovals(view, batch)),
+  );
 }

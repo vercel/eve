@@ -3,9 +3,11 @@ import { dirname } from "node:path";
 
 import type { EveEvalResult, EveEvalRunSummary } from "#evals/types.js";
 import { truncateDiagnostic } from "#evals/diagnostics.js";
+import { formatAttemptLabel } from "#evals/runner/attempt-label.js";
 import { formatAssertionFailureHeadline } from "#evals/runner/reporters/assertion-diagnostics.js";
 import type { EvalReporter } from "#evals/runner/reporters/types.js";
 
+/** Options for {@link junitReporter}: the XML file to write and an optional testsuite name. */
 export interface JUnitReporterConfig {
   readonly filePath: string;
   readonly suiteName?: string;
@@ -15,7 +17,7 @@ export interface JUnitReporterConfig {
  * Creates a reporter that writes one JUnit XML testsuite for an eval run.
  * Each eval becomes one `<testcase>` named by its path-derived id.
  */
-export function JUnit(config: JUnitReporterConfig): EvalReporter {
+export function junitReporter(config: JUnitReporterConfig): EvalReporter {
   return new JUnitReporter(config);
 }
 
@@ -26,13 +28,9 @@ class JUnitReporter implements EvalReporter {
     this.#config = config;
   }
 
-  onRunStart(): void {
-    // Nothing to initialize.
-  }
+  onRunStart(): void {}
 
-  onEvalComplete(): void {
-    // The file is written once on completion so the suite has final counters.
-  }
+  onEvalComplete(): void {}
 
   async onRunComplete(summary: EveEvalRunSummary): Promise<void> {
     const xml = renderJUnit(summary, { suiteName: this.#config.suiteName });
@@ -55,7 +53,7 @@ function renderJUnit(summary: EveEvalRunSummary, input: { readonly suiteName?: s
 }
 
 function renderTestCase(result: EveEvalResult): string {
-  const attrs = `classname="eve.eval" name="${escapeXml(result.id)}" time="${formatSeconds(durationSeconds(result))}"`;
+  const attrs = `classname="eve.eval" name="${escapeXml(formatAttemptLabel(result.id, result.attempt))}" time="${formatSeconds(durationSeconds(result))}"`;
 
   if (result.verdict === "passed") {
     return `  <testcase ${attrs}/>`;
@@ -76,10 +74,6 @@ function renderTestCase(result: EveEvalResult): string {
   ].join("\n");
 }
 
-/**
- * Compact failure payload for the XML body. Full event streams stay in the
- * `.eve/evals/` artifacts; CI annotations only need the verdict and why.
- */
 function buildFailureDetail(result: EveEvalResult): Record<string, unknown> {
   return {
     verdict: result.verdict,
@@ -91,7 +85,7 @@ function buildFailureDetail(result: EveEvalResult): Record<string, unknown> {
 
 function failureMessage(result: EveEvalResult): string {
   if (result.error !== undefined) return result.error;
-  const failed = result.assertions.filter((assertion) => !assertion.passed);
+  const failed = result.assertions.filter((assertion) => assertion.passed === false);
   if (failed.length > 0) {
     return truncateDiagnostic(failed.map(formatAssertionFailureHeadline).join("; "), 1_000);
   }

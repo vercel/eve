@@ -1,77 +1,40 @@
-/**
- * Shared identity for eve integrations. This package is the single source of
- * truth for *which* integrations exist (channels, connections, extensions, and
- * instrumentation providers) and how a connection is wired (transport +
- * model-facing description).
- *
- * Surface-specific concerns live with their consumer, keyed by {@link
- * IntegrationEntry.slug}: the scaffolder (eve) overlays the
- * Connect auth spec it emits, and the docs gallery overlays presentation
- * (logo, keywords, auth modes, hand-authored markdown). Neither re-declares the
- * identity below.
- *
- * Everything lives in this one module on purpose. The catalog is consumed
- * directly from source by both NodeNext tooling (`tsc` in eve,
- * which requires explicit `.js` import extensions) and Turbopack (the docs app,
- * which cannot resolve `.js` specifiers back to `.ts`). A single file with no
- * relative imports is the only shape that satisfies both without per-consumer
- * resolver configuration.
- */
+export type IntegrationKind = "channel" | "connection" | "extension" | "instrumentation" | "memory";
 
-/** Surface an integration targets. Extend as new kinds are catalogued. */
-export type IntegrationKind = "channel" | "connection" | "extension" | "instrumentation";
-
-/** Wire protocol a connection speaks at runtime. */
 export type ConnectionProtocol = "mcp" | "openapi";
 
-/** MCP transport: a single server URL, with optional static headers. */
 export interface McpTransport {
   url: string;
-  /** Static, non-secret headers sent on every request (literal values). */
   headers?: Record<string, string>;
 }
 
-/** OpenAPI transport: a spec document plus the API base URL. */
 export interface OpenApiTransport {
   spec: string;
   baseUrl: string;
-  /** Static, non-secret headers sent on every request (literal values). */
   headers?: Record<string, string>;
 }
 
-/** Transport + description identity for a connection; protocols are derived. */
 export interface ConnectionIdentity {
-  /** Model-facing description written into the generated definition. */
   description: string;
   mcp?: McpTransport;
   openapi?: OpenApiTransport;
 }
 
-/** Which eve surfaces an integration is available on today. */
 export interface IntegrationSurfaces {
-  /** eve's interactive setup flow can provision and scaffold this integration. */
   scaffoldable: boolean;
-  /** Available as an `eve add` registry item. */
   registry: boolean;
-  /** Listed in the docs integrations gallery. */
   gallery: boolean;
 }
 
-/** Canonical identity for one integration, shared across every surface. */
 export interface IntegrationEntry {
-  /** Filename + lookup key + runtime name (e.g. `linear`). Derived once. */
   slug: string;
-  /** Human label (e.g. `Linear`). */
   name: string;
   kind: IntegrationKind;
-  /** One-line summary; reused by docs gallery cards and CLI hints. */
   tagline: string;
   surfaces: IntegrationSurfaces;
-  /** Present only for `kind: "connection"`. */
   connection?: ConnectionIdentity;
+  variants?: readonly string[];
 }
 
-/** Protocols a connection speaks, derived from its declared transports. */
 export function connectionProtocols(connection: ConnectionIdentity): ConnectionProtocol[] {
   return [
     connection.mcp ? ("mcp" as const) : null,
@@ -79,12 +42,22 @@ export function connectionProtocols(connection: ConnectionIdentity): ConnectionP
   ].filter((protocol): protocol is ConnectionProtocol => protocol !== null);
 }
 
-/**
- * The canonical set of eve integrations. Order is display order. Each entry
- * carries only shared identity; the scaffolder and docs overlay their own
- * surface-specific data keyed by {@link IntegrationEntry.slug}.
- */
 export const INTEGRATIONS: readonly IntegrationEntry[] = [
+  {
+    slug: "eve",
+    name: "Web Chat",
+    kind: "channel",
+    tagline: "Embed a first-party web chat UI backed by your agent.",
+    surfaces: { scaffoldable: true, registry: true, gallery: true },
+    variants: ["web-tanstack", "web-sign-in-with-vercel"],
+  },
+  {
+    slug: "assistant-ui",
+    name: "assistant-ui",
+    kind: "channel",
+    tagline: "Build a customizable React chat UI backed by your eve agent.",
+    surfaces: { scaffoldable: false, registry: false, gallery: true },
+  },
   {
     slug: "slack",
     name: "Slack",
@@ -121,6 +94,20 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
+    slug: "recall",
+    name: "Recall.ai",
+    kind: "channel",
+    tagline: "Put your agent in Zoom, Google Meet, and Teams meetings through Recall.ai bots.",
+    surfaces: { scaffoldable: false, registry: true, gallery: false },
+  },
+  {
+    slug: "blooio",
+    name: "Blooio",
+    kind: "channel",
+    tagline: "Send and receive iMessage, RCS, and SMS through Blooio.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
     slug: "github",
     name: "GitHub",
     kind: "channel",
@@ -135,20 +122,6 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     tagline:
       "Delegate Linear issues and comments through Agent Sessions, with guided Connect setup.",
     surfaces: { scaffoldable: false, registry: true, gallery: true },
-  },
-  {
-    slug: "eve",
-    name: "Web Chat",
-    kind: "channel",
-    tagline: "Embed a first-party web chat UI backed by your agent.",
-    surfaces: { scaffoldable: true, registry: true, gallery: true },
-  },
-  {
-    slug: "buzz",
-    name: "Buzz",
-    kind: "channel",
-    tagline: "Talk to your eve agent from Buzz through its ACP desktop harness.",
-    surfaces: { scaffoldable: false, registry: false, gallery: true },
   },
   {
     slug: "chat-sdk-gchat",
@@ -252,7 +225,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     slug: "chat-sdk-lark",
     name: "Lark / Feishu",
     kind: "channel",
-    tagline: "Lark and Feishu chats with native card streaming via the Chat SDK.",
+    tagline: "Lark and Feishu chats via the Chat SDK.",
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
@@ -270,6 +243,21 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
+    slug: "chat-sdk-gmail",
+    name: "Gmail",
+    kind: "channel",
+    tagline: "Turn labelled Gmail threads into agent conversations via the Chat SDK.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "chat-sdk-inkbox",
+    name: "Inkbox",
+    kind: "channel",
+    tagline:
+      "Receive and reply to email, SMS/MMS, iMessage, Slack, and post-call follow-ups through Inkbox.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
     slug: "agent-browser",
     name: "agent-browser",
     kind: "extension",
@@ -277,10 +265,54 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
+    slug: "agent-desktop",
+    name: "agent-desktop",
+    kind: "extension",
+    tagline:
+      "Operate native Linux desktop apps through their accessibility trees in an eve sandbox.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "board",
+    name: "Vercel Board",
+    kind: "extension",
+    tagline: "Let an eve agent watch board channels, reply in threads, and claim tasks.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "code",
+    name: "Code",
+    kind: "extension",
+    tagline: "Add project instructions, coding skills, and sandbox tooling to an eve agent.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "self-improvement",
+    name: "Self-Improvement",
+    kind: "extension",
+    tagline:
+      "Review agent outcomes on a schedule and propose tested improvements as GitHub pull requests.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "blitzreels",
+    name: "BlitzReels",
+    kind: "extension",
+    tagline: "Turn long videos into short clips, generate media, repair edits, and export.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "mux-video",
+    name: "Mux Video",
+    kind: "extension",
+    tagline: "Create and inspect video assets, make clips, and run Mux Robots workflows.",
+    surfaces: { scaffoldable: false, registry: false, gallery: true },
+  },
+  {
     slug: "browserbase",
     name: "Browserbase",
     kind: "extension",
-    tagline: "Search, fetch, and automate the web with Browserbase and Stagehand.",
+    tagline: "Automate and inspect browser pages with Browserbase and Stagehand.",
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
@@ -298,6 +330,20 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
+    slug: "link",
+    name: "Link",
+    kind: "extension",
+    tagline: "Give your eve agent guarded access to Link wallet and purchase tools.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "nimble",
+    name: "Nimble",
+    kind: "extension",
+    tagline: "Search the web, extract page content, and run multi-source research with Nimble.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
     slug: "kernel",
     name: "KERNEL",
     kind: "extension",
@@ -306,25 +352,73 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
+    slug: "sanity-context",
+    name: "Sanity Context",
+    kind: "extension",
+    tagline: "Answer from your Sanity content.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "file",
+    name: "File memory",
+    kind: "memory",
+    tagline:
+      "Store durable per-principal memory in a private Vercel Blob store provisioned for the agent.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "supermemory",
+    name: "Supermemory",
+    kind: "memory",
+    tagline:
+      "Give your agents long-term memory, user profiles, and SuperRAG across conversations and context.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
     slug: "upstash-agentkit",
     name: "Upstash AgentKit",
-    kind: "extension",
-    tagline: "Add long-term memory, Redis Search, and durable chat history with Upstash Redis.",
+    kind: "memory",
+    tagline:
+      "Give your agents ranked recall and automatic capture on Upstash Redis, or a Redis backend for file memory.",
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
     slug: "arcana",
     name: "Kybernesis Arcana",
-    kind: "extension",
+    kind: "memory",
     tagline:
-      "Give your agent workspace-scoped long-term memory with recall, storage, and brain notes.",
+      "Give your agents workspace-scoped long-term memory with automatic recall and deliberate storage.",
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
     slug: "hindsight",
     name: "Hindsight",
-    kind: "extension",
+    kind: "memory",
     tagline: "Recall relevant context before every turn and retain each exchange automatically.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "memanto",
+    name: "Memanto",
+    kind: "memory",
+    tagline:
+      "Recall relevant long-term context and let agents deliberately save durable user memories.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "memco",
+    name: "memco",
+    kind: "memory",
+    tagline:
+      "Give agents shared memory to learn from work and each other, with separate networks for each customer.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "claude-mem",
+    name: "claude-mem",
+    kind: "memory",
+    tagline:
+      "Long-term memory on hosted claude-mem that records each turn, with opt-in recall of your Claude Code and Codex work for single-owner agents.",
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
@@ -332,11 +426,35 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     name: "Browser Use",
     kind: "connection",
     tagline: "Run managed browser automation tasks through Browser Use's MCP server.",
-    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    surfaces: { scaffoldable: true, registry: true, gallery: true },
     connection: {
       description:
         "Browser Use: run browser automation tasks, inspect sessions, and manage browser profiles.",
       mcp: { url: "https://api.browser-use.com/v3/mcp" },
+    },
+  },
+  {
+    slug: "dataforseo",
+    name: "DataForSEO",
+    kind: "connection",
+    tagline: "Run SEO, keyword, and SERP data lookups through DataForSEO's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "DataForSEO: run SEO, keyword, and SERP data lookups through DataForSEO's MCP server.",
+      mcp: { url: "https://mcp.dataforseo.com/v3/mcp" },
+    },
+  },
+  {
+    slug: "waydock",
+    name: "Waydock",
+    kind: "connection",
+    tagline: "Access mail, calendar, meetings, tasks, and follow-ups through Waydock's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Waydock: access the user's mail, calendar, meetings, tasks, and follow-ups through its MCP server.",
+      mcp: { url: "https://mcp.waydock.ai/mcp" },
     },
   },
   {
@@ -363,6 +481,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "sent",
+    name: "Sent",
+    kind: "connection",
+    tagline: "Send and track SMS, WhatsApp, and RCS through Sent's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Sent business messaging: send and track SMS, WhatsApp, and RCS; manage contacts and templates; inspect analytics, balance, and account readiness.",
+      mcp: { url: "https://mcp.sent.dm/mcp" },
+    },
+  },
+  {
     slug: "notion",
     name: "Notion",
     kind: "connection",
@@ -374,7 +504,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
       openapi: {
         spec: "https://developers.notion.com/openapi.json",
         baseUrl: "https://api.notion.com",
-        headers: { "Notion-Version": "2022-06-28" },
+        headers: { "Notion-Version": "2026-03-11" },
       },
     },
   },
@@ -386,7 +516,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: true, registry: true, gallery: true },
     connection: {
       description: "Datadog: query metrics, monitors, logs, and incidents.",
-      mcp: { url: "https://mcp.datadoghq.com/api/mcp" },
+      mcp: { url: "https://mcp.datadoghq.com/v1/mcp" },
     },
   },
   {
@@ -404,7 +534,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     slug: "agentcard",
     name: "Agentcard",
     kind: "connection",
-    tagline: "let agents buy online",
+    tagline: "Shop online and issue single-use virtual cards.",
     surfaces: { scaffoldable: false, registry: true, gallery: true },
     connection: {
       description:
@@ -421,6 +551,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     connection: {
       description: "Airtable: bases, tables, and records.",
       mcp: { url: "https://mcp.airtable.com/mcp" },
+    },
+  },
+  {
+    slug: "attio",
+    name: "Attio",
+    kind: "connection",
+    tagline: "Search and update CRM records, lists, notes, and tasks through Attio's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Attio CRM: search and update people, companies, deals, lists, notes, tasks, meetings, and call recordings.",
+      mcp: { url: "https://mcp.attio.com/mcp" },
     },
   },
   {
@@ -446,6 +588,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "brightdata",
+    name: "Bright Data",
+    kind: "connection",
+    tagline: "Search the web and fetch page content through Bright Data's hosted MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Bright Data: search Google and Bing and fetch any public web page as Markdown, text, or HTML.",
+      mcp: { url: "https://mcp.brightdata.com/mcp?tools=search_engine,web_fetch" },
+    },
+  },
+  {
     slug: "candid",
     name: "Candid",
     kind: "connection",
@@ -468,6 +622,19 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "cloudflare",
+    name: "Cloudflare",
+    kind: "connection",
+    tagline:
+      "Search and call the Cloudflare API and developer docs through Cloudflare's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Cloudflare: search and call the full Cloudflare API (DNS, Workers, R2, Zero Trust, and more) and search Cloudflare developer docs.",
+      mcp: { url: "https://mcp.cloudflare.com/mcp" },
+    },
+  },
+  {
     slug: "cloudinary",
     name: "Cloudinary",
     kind: "connection",
@@ -475,7 +642,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: false, registry: true, gallery: true },
     connection: {
       description: "Cloudinary: manage, transform, and deliver image and video assets.",
-      mcp: { url: "https://asset-management.mcp.cloudinary.com/sse" },
+      mcp: { url: "https://asset-management.mcp.cloudinary.com/mcp" },
     },
   },
   {
@@ -493,12 +660,35 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     slug: "context",
     name: "context.dev",
     kind: "connection",
-    tagline: "search, scrape, extract, and monitor live web data.",
+    tagline: "Search, scrape, extract, and monitor live web data.",
     surfaces: { scaffoldable: false, registry: true, gallery: true },
     connection: {
       description:
         "context.dev: search the live web, scrape and crawl sites, extract structured data, parse files, retrieve brand intelligence, monitor changes, and run batch jobs.",
       mcp: { url: "https://mcp.context.dev/mcp" },
+    },
+  },
+  {
+    slug: "context7",
+    name: "Context7",
+    kind: "connection",
+    tagline: "Look up up-to-date, version-specific library docs and code examples.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Context7: up-to-date, version-specific library documentation and code examples.",
+      mcp: { url: "https://mcp.context7.com/mcp" },
+    },
+  },
+  {
+    slug: "flora",
+    name: "FLORA",
+    kind: "connection",
+    tagline: "Generate image, video, audio, text, and 3D assets through FLORA's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description: "FLORA: generate image, video, audio, text, and 3D assets on a canvas.",
+      mcp: { url: "https://agents.flora.ai/mcp" },
     },
   },
   {
@@ -524,6 +714,66 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "exa",
+    name: "Exa",
+    kind: "connection",
+    tagline: "Search the web and fetch page content through Exa's hosted MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description: "Exa: search the web and fetch page content through Exa's hosted MCP server.",
+      mcp: { url: "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa" },
+    },
+  },
+  {
+    slug: "firecrawl",
+    name: "Firecrawl",
+    kind: "connection",
+    tagline: "Search, scrape, map, crawl, parse, and monitor web content.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description: "Firecrawl: search, scrape, map, crawl, parse, and monitor web content.",
+      mcp: { url: "https://mcp.firecrawl.dev/v2/mcp" },
+    },
+  },
+  {
+    slug: "fireflies",
+    name: "Fireflies",
+    kind: "connection",
+    tagline:
+      "Search meetings and read transcripts, summaries, and action items through Fireflies' MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Fireflies: search meetings and read transcripts, summaries, action items, soundbites, and meeting analytics.",
+      mcp: { url: "https://api.fireflies.ai/mcp" },
+    },
+  },
+  {
+    slug: "fly",
+    name: "Fly.io",
+    kind: "connection",
+    tagline: "Manage Sprites, apps, Machines, and Managed Postgres through Fly.io's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Fly.io: manage Sprites, apps, Machines, volumes, app secrets, and Managed Postgres.",
+      mcp: { url: "https://mcp.fly.io" },
+    },
+  },
+  {
+    slug: "gitlab",
+    name: "GitLab",
+    kind: "connection",
+    tagline:
+      "Work with GitLab projects, issues, merge requests, and pipelines through GitLab's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "GitLab: search and manage projects, work items, merge requests, repositories, and CI/CD pipelines.",
+      mcp: { url: "https://gitlab.com/api/v4/mcp" },
+    },
+  },
+  {
     slug: "hugging-face",
     name: "Hugging Face",
     kind: "connection",
@@ -532,6 +782,67 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     connection: {
       description: "Hugging Face: models, datasets, Spaces, and Gradio apps on the Hub.",
       mcp: { url: "https://huggingface.co/mcp?login&gradio=none" },
+    },
+  },
+  {
+    slug: "incident-io",
+    name: "incident.io",
+    kind: "connection",
+    tagline:
+      "Query incidents, alerts, and on-call, and manage incident response through incident.io's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "incident.io: query incidents, alerts, on-call schedules, escalations, and investigations, and manage incident response.",
+      mcp: { url: "https://mcp.incident.io/mcp" },
+    },
+  },
+  {
+    slug: "inkbox",
+    name: "Inkbox",
+    kind: "connection",
+    tagline: "Connect an eve agent to Inkbox email, phone, SMS, iMessage, and WhatsApp.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Inkbox: the agent's own email inbox, phone number, SMS, iMessage, WhatsApp, calls, contacts, and notes.",
+      mcp: { url: "https://inkbox.ai/mcp/vercel" },
+    },
+  },
+  {
+    slug: "jira",
+    name: "Jira",
+    kind: "connection",
+    tagline:
+      "Search, read, and update Jira work items and Confluence pages through Atlassian's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Jira and Confluence: search, read, create, and update work items and pages through Atlassian's remote MCP server.",
+      mcp: { url: "https://mcp.atlassian.com/v2/mcp" },
+    },
+  },
+  {
+    slug: "keenable",
+    name: "Keenable",
+    kind: "connection",
+    tagline: "Search the web and fetch pages as clean markdown through Keenable's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description: "Keenable: search the web and fetch pages as clean markdown.",
+      mcp: { url: "https://api.keenable.ai/mcp" },
+    },
+  },
+  {
+    slug: "klaviyo",
+    name: "Klaviyo",
+    kind: "connection",
+    tagline: "Manage email and SMS marketing: profiles, segments, campaigns, flows, and reporting.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Klaviyo: manage profiles, lists, segments, campaigns, flows, templates, and catalogs, and report on marketing performance.",
+      mcp: { url: "https://mcp.klaviyo.com/mcp" },
     },
   },
   {
@@ -553,7 +864,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: false, registry: true, gallery: true },
     connection: {
       description: "Make: run scenarios and manage automations.",
-      mcp: { url: "https://mcp.make.com" },
+      mcp: { url: "https://mcp.make.com/v2" },
     },
   },
   {
@@ -609,7 +920,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     connection: {
       description:
         "Natural: agentic payments — send and request payments, check balances, and move funds.",
-      mcp: { url: "https://mcp.natural.com/mcp" },
+      mcp: { url: "https://mcp.natural.com" },
+    },
+  },
+  {
+    slug: "neon",
+    name: "Neon",
+    kind: "connection",
+    tagline: "Manage Neon projects, run queries, and make schema changes.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description: "Neon: manage projects, run queries, and make schema changes.",
+      mcp: { url: "https://mcp.neon.tech/mcp" },
     },
   },
   {
@@ -620,7 +942,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: false, registry: true, gallery: true },
     connection: {
       description: "Netlify: create, deploy, manage, and secure sites.",
-      mcp: { url: "https://netlify-mcp.netlify.app/mcp" },
+      mcp: { url: "https://mcp.netlify.com/mcp" },
     },
   },
   {
@@ -632,6 +954,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     connection: {
       description: "O'Reilly: search books, courses, and learning content.",
       mcp: { url: "https://api.oreilly.com/api/content-discovery/v1/mcp/" },
+    },
+  },
+  {
+    slug: "parallel",
+    name: "Parallel",
+    kind: "connection",
+    tagline: "Search the web and fetch page content through Parallel's hosted MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Parallel: search the web and fetch page content as LLM-ready excerpts or full Markdown.",
+      mcp: { url: "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch" },
     },
   },
   {
@@ -679,6 +1013,43 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "resend",
+    name: "Resend",
+    kind: "connection",
+    tagline:
+      "Send email and manage domains, contacts, broadcasts, and inboxes through Resend's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Resend: send and read email, and manage domains, contacts, broadcasts, templates, inboxes, and webhooks.",
+      mcp: { url: "https://mcp.resend.com/mcp" },
+    },
+  },
+  {
+    slug: "sanity",
+    name: "Sanity",
+    kind: "connection",
+    tagline: "Query and edit Sanity content, inspect schemas, and manage releases.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Sanity: query content with GROQ, edit documents, inspect schemas, and manage releases.",
+      mcp: { url: "https://mcp.sanity.io" },
+    },
+  },
+  {
+    slug: "search1api",
+    name: "Search1API",
+    kind: "connection",
+    tagline: "Search the live web and news, crawl pages, map sites, and track trending topics.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Search1API: search the live web and news, crawl pages, map sites, and track trending topics.",
+      mcp: { url: "https://mcp.search1api.com/mcp" },
+    },
+  },
+  {
     slug: "sentry",
     name: "Sentry",
     kind: "connection",
@@ -701,6 +1072,28 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "shopify",
+    name: "Shopify",
+    kind: "connection",
+    tagline: "Search products and manage carts and checkouts on a Shopify storefront.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description: "Search products and build carts and checkouts on a Shopify storefront.",
+      mcp: { url: "https://{shop}.myshopify.com/api/ucp/mcp" },
+    },
+  },
+  {
+    slug: "specstream",
+    name: "SpecStream",
+    kind: "connection",
+    tagline: "Search the live web and read pages as markdown through SpecStream's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description: "SpecStream: search the live web and read pages as markdown.",
+      mcp: { url: "https://api.specstream.ai/mcp" },
+    },
+  },
+  {
     slug: "stripe",
     name: "Stripe",
     kind: "connection",
@@ -712,6 +1105,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "stacktree",
+    name: "Stacktree",
+    kind: "connection",
+    tagline: "Publish and update unlisted HTML pages through Stacktree's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Stacktree: publish HTML pages to unlisted links, update them in place, set optional passcode or email gates, and manage feedback.",
+      mcp: { url: "https://api.stacktr.ee/mcp" },
+    },
+  },
+  {
     slug: "supabase",
     name: "Supabase",
     kind: "connection",
@@ -720,6 +1125,17 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     connection: {
       description: "Supabase: databases, authentication, and storage.",
       mcp: { url: "https://mcp.supabase.com/mcp" },
+    },
+  },
+  {
+    slug: "tavily",
+    name: "Tavily",
+    kind: "connection",
+    tagline: "Search the web, extract page content, crawl sites, and map URLs.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description: "Tavily: search the web, extract page content, crawl sites, and map URLs.",
+      mcp: { url: "https://mcp.tavily.com/mcp" },
     },
   },
   {
@@ -757,6 +1173,19 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "tinyfish",
+    name: "TinyFish",
+    kind: "connection",
+    tagline:
+      "Search the web, fetch content, and run browser automation through TinyFish's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "TinyFish: search the web, fetch page content, and run browser automation and research.",
+      mcp: { url: "https://agent.tinyfish.ai/mcp" },
+    },
+  },
+  {
     slug: "todoist",
     name: "Todoist",
     kind: "connection",
@@ -765,6 +1194,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     connection: {
       description: "Todoist: search, complete, and manage tasks.",
       mcp: { url: "https://ai.todoist.net/mcp" },
+    },
+  },
+  {
+    slug: "upstash",
+    name: "Upstash",
+    kind: "connection",
+    tagline: "Manage and query Upstash Redis, QStash, Workflow, Vector, Search, Box, and Blob.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Upstash: manage and query Redis, QStash, Workflow, Vector, Search, Box, and Blob resources.",
+      mcp: { url: "https://mcp.upstash.com/mcp" },
     },
   },
   {
@@ -811,9 +1252,6 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
       mcp: { url: "https://mcp-server.zomato.com/mcp" },
     },
   },
-  // Instrumentation providers are OpenTelemetry backends configured in
-  // `agent/instrumentation.ts`. Slugs stay unique across the whole catalog, so
-  // providers that also ship a connection carry an `-instrumentation` suffix.
   {
     slug: "braintrust",
     name: "Braintrust",
@@ -864,6 +1302,34 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
+    slug: "oodle",
+    name: "Oodle",
+    kind: "instrumentation",
+    tagline: "Send agent traces to Oodle over OpenTelemetry.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "langfuse",
+    name: "Langfuse",
+    kind: "instrumentation",
+    tagline: "Export agent traces to Langfuse over OpenTelemetry for LLM observability and evals.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "langsmith",
+    name: "LangSmith",
+    kind: "instrumentation",
+    tagline: "Send OpenTelemetry agent traces to LangSmith for debugging and evaluation.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "laminar",
+    name: "Laminar",
+    kind: "instrumentation",
+    tagline: "Export OpenTelemetry agent traces to Laminar for LLM tracing and evaluation.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
     slug: "jaeger",
     name: "Jaeger",
     kind: "instrumentation",
@@ -874,32 +1340,30 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
 
 const BY_SLUG = new Map(INTEGRATIONS.map((entry) => [entry.slug, entry]));
 
-/** Returns the catalog entry for a slug, or `undefined` when not catalogued. */
 export function getIntegrationEntry(slug: string): IntegrationEntry | undefined {
   return BY_SLUG.get(slug);
 }
 
-/** All entries of a kind, in catalog order. */
 export function integrationsByKind(kind: IntegrationKind): IntegrationEntry[] {
   return INTEGRATIONS.filter((entry) => entry.kind === kind);
 }
 
-/** All connection entries, in catalog order. */
 export function connectionEntries(): IntegrationEntry[] {
   return integrationsByKind("connection");
 }
 
-/** All channel entries, in catalog order. */
 export function channelEntries(): IntegrationEntry[] {
   return integrationsByKind("channel");
 }
 
-/** All extension entries, in catalog order. */
 export function extensionEntries(): IntegrationEntry[] {
   return integrationsByKind("extension");
 }
 
-/** All instrumentation entries, in catalog order. */
 export function instrumentationEntries(): IntegrationEntry[] {
   return integrationsByKind("instrumentation");
+}
+
+export function memoryEntries(): IntegrationEntry[] {
+  return integrationsByKind("memory");
 }

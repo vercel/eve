@@ -1,44 +1,35 @@
-/**
- * Sandbox authoring helpers for `agent/sandbox.ts` (or
- * `agent/sandbox/sandbox.ts` when paired with a `workspace/` folder).
- */
 export {
+  defineParentSandbox,
   defineSandbox,
-  type SandboxAncestorReference,
-  type SandboxBootstrapContext,
-  type SandboxBootstrapUseFn,
+  type SandboxOpenArguments,
+  type SandboxEnvironment,
+  type SandboxSelector,
+  type SandboxSelectorContext,
   type SandboxCommandResult,
-  type SandboxDefinition,
-  type SandboxParentDefinition,
-  type SandboxParentDefinitionContext,
-  type SandboxParentValue,
   type SandboxProcess,
   type SandboxReadBinaryFileOptions,
   type SandboxReadFileOptions,
   type SandboxReadTextFileOptions,
-  type SandboxRevalidationKeyFn,
   type SandboxRunOptions,
   type SandboxSession,
   type RuntimeSandboxSession,
   type SandboxSpawnOptions,
-  type SandboxSessionContext,
-  type SandboxSessionUseFn,
+  type SandboxRemovePathOptions,
   type SandboxWriteBinaryFileOptions,
   type SandboxWriteFileOptions,
+  type SandboxWriteFilesOptions,
   type SandboxWriteTextFileOptions,
-} from "#public/definitions/sandbox.js";
+} from "#definitions/authoring/sandbox.js";
+export { DefaultSandbox } from "#sandbox/providers/default.js";
 export type {
-  SandboxBackend,
-  SandboxBackendCreateInput,
-  SandboxBackendHandle,
-  SandboxBackendPrewarmInput,
-  SandboxBackendRuntimeContext,
-  SandboxBackendSessionState,
-  SandboxSeedFile,
-} from "#public/definitions/sandbox-backend.js";
-export type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
-export { SandboxTemplateNotProvisionedError } from "#public/definitions/sandbox-backend.js";
-export {
-  defaultSandbox as defaultBackend,
-  type DefaultSandboxOptions as DefaultBackendOptions,
-} from "#public/sandbox/backends/default.js";
+  DefaultSandboxEnvironmentOptions,
+  DefaultSandboxRuntimeOptions,
+  DefaultSandboxSession,
+} from "#sandbox/providers/default.js";
+export type {
+  SandboxNetworkMatch,
+  SandboxNetworkMatcher,
+  SandboxNetworkOptions,
+  SandboxNetworkPolicy,
+  SandboxNetworkRule,
+} from "#shared/sandbox-network-policy.js";

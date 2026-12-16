@@ -1,9 +1,11 @@
 import { InvalidArgumentError } from "#compiled/commander/index.js";
 import { encodeBasicCredentials } from "#internal/http/basic-auth.js";
 
+import { parseDevelopmentServerUrl } from "./url.js";
+
 export type DevelopmentRequestHeaders = Readonly<Record<string, string>>;
 
-export interface DevelopmentUrlTargetOptions {
+interface DevelopmentUrlTargetOptions {
   header?: DevelopmentRequestHeaders;
   host?: string;
   port?: number;
@@ -37,18 +39,11 @@ export function parseDevelopmentHeaderOption(
 
 export function resolveDevelopmentUrlTarget(
   options: DevelopmentUrlTargetOptions,
-  positionalUrl: string | undefined,
 ): DevelopmentUrlTarget | undefined {
-  if (options.url !== undefined && positionalUrl !== undefined) {
-    throw new InvalidArgumentError("Pass either --url or a bare URL, not both.");
-  }
-
-  const url = options.url ?? positionalUrl;
+  const url = options.url;
   if (url === undefined) {
     if (options.header !== undefined) {
-      throw new InvalidArgumentError(
-        "The --header option can only be used with --url or a bare URL.",
-      );
+      throw new InvalidArgumentError("The --header option can only be used with --url.");
     }
     return undefined;
   }
@@ -63,7 +58,7 @@ export function resolveDevelopmentUrlTarget(
     throw new InvalidArgumentError("The --no-ui option cannot be used with --url.");
   }
 
-  const parsedUrl = URL.parse(url);
+  const parsedUrl = URL.parse(parseDevelopmentServerUrl(url));
   if (parsedUrl === null) {
     throw new InvalidArgumentError(`Expected an absolute http(s) URL, received "${url}".`);
   }

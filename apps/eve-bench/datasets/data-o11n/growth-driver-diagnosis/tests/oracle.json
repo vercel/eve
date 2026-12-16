@@ -1,0 +1,64 @@
+{
+  "periods": {
+    "prior": {
+      "start": "2026-07-01",
+      "end": "2026-07-27"
+    },
+    "current": {
+      "start": "2026-08-01",
+      "end": "2026-08-27"
+    }
+  },
+  "total": {
+    "priorTokens": 10000000,
+    "currentTokens": 15000000,
+    "deltaTokens": 5000000,
+    "growthPercent": 50
+  },
+  "providers": [
+    {
+      "provider": "gcp_vertex_enterprise",
+      "priorTokens": 4000000,
+      "currentTokens": 8000000,
+      "deltaTokens": 4000000,
+      "shareOfGrowthPercent": 80
+    },
+    {
+      "provider": "gcp_vertex_shared",
+      "priorTokens": 4000000,
+      "currentTokens": 5000000,
+      "deltaTokens": 1000000,
+      "shareOfGrowthPercent": 20
+    },
+    {
+      "provider": "gcp_vertex_trial",
+      "priorTokens": 2000000,
+      "currentTokens": 2000000,
+      "deltaTokens": 0,
+      "shareOfGrowthPercent": 0
+    }
+  ],
+  "cohorts": [
+    {
+      "cohort": "Enterprise",
+      "priorTokens": 4000000,
+      "currentTokens": 8000000,
+      "deltaTokens": 4000000,
+      "shareOfGrowthPercent": 80
+    },
+    {
+      "cohort": "Pro",
+      "priorTokens": 3000000,
+      "currentTokens": 4000000,
+      "deltaTokens": 1000000,
+      "shareOfGrowthPercent": 20
+    },
+    {
+      "cohort": "Startups",
+      "priorTokens": 3000000,
+      "currentTokens": 3000000,
+      "deltaTokens": 0,
+      "shareOfGrowthPercent": 0
+    }
+  ]
+}

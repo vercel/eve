@@ -1,364 +1,283 @@
-import type { LanguageModel, ModelMessage, UserContent } from "ai";
+import type { EveAttributeValue } from "#shared/normalize-attributes.js";
+import type { Fact, Progress } from "#protocol/session-events/facts.js";
+import type { ConsumedDelivery } from "#harness/session-machine/transitions.js";
+import type { AuthorizationChallenge } from "#harness/authorization.js";
+import type { AuthorizationCallback } from "#shared/connection-types.js";
+import type { MessageContent } from "#shared/message-content.js";
 
-import type { SessionAuthContext, SessionCapabilities } from "#channel/types.js";
-import type { AlsContext } from "#context/container.js";
-import type { UnstampedMessageStreamEvent, RuntimeIdentity } from "#protocol/message.js";
-import type { RunMode } from "#shared/run-mode.js";
-import type { RuntimeActionResult } from "#runtime/actions/types.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import type { InputResponse } from "#runtime/input/types.js";
-import type { SandboxState } from "#sandbox/state.js";
+import type { ModelMessage, SystemModelMessage, TelemetryOptions } from "ai";
+
+import type { SessionAuthContext, SessionCapabilities } from "#shared/session-types.js";
+import type { RuntimeIdentity, TraceContext } from "#protocol/session-events/families/session.js";
+import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
+import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
+import type { Answer } from "#shared/input.js";
+import type { SandboxState } from "#shared/sandbox-session.js";
 import type { JsonObject } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
-import type { InternalToolDefinition } from "#shared/tool-definition.js";
-import type { WebSearchProvider } from "#shared/web-search.js";
-import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
+import type { Principal } from "#protocol/session-events/envelope.js";
+import type { SessionUsageLimit } from "#shared/agent-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import type { HarnessInstrumentation } from "#harness/instrumentation/runtime.js";
-import type { HistoryViewProjector, PreparedHistoryView } from "#shared/history-view.js";
+import type { HarnessModelMessage } from "#harness/messages.js";
+import type { TurnPosition } from "#harness/session-machine/view.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { TurnPrincipalPolicy } from "#kernel/principal.js";
+import type { UploadPolicy } from "#shared/upload-policy.js";
 
-/**
- * Serializable tool definition stored on the session.
- *
- * Carries schema but no execute function so the session stays serializable
- * across workflow step boundaries.
- */
-export type SessionToolDefinition = Readonly<InternalToolDefinition>;
-
-/** Authored-key → opaque-value map stored on `session.state`. */
 export type SessionStateMap = Readonly<Record<string, unknown>>;
 
-/**
- * Compaction configuration stored on the session.
- */
-export interface CompactionConfig {
+export interface SignInCompletions {
+  readonly challenges: readonly AuthorizationChallenge[];
+  readonly declined: ReadonlySet<string>;
+}
+
+export interface PromptMeasurement {
+  readonly inputTokens: number;
+  readonly promptMessageCount: number;
+  readonly requestEnvelopeTokens?: number;
+}
+
+export interface CompactionState {
+  readonly estimateRatio?: number;
   readonly lastKnownInputTokens?: number;
   readonly lastKnownPromptMessageCount?: number;
-  readonly recentWindowSize: number;
-  readonly threshold: number;
-  readonly thresholdPercent?: number;
+  readonly recentRewrite?: true;
+  readonly requestEnvelopeTokens?: number;
+  readonly measurementsByModel?: Readonly<Record<string, PromptMeasurement>>;
 }
 
-/**
- * Serializable agent configuration stored on the session.
- */
-interface SessionAgentBase {
-  /**
-   * Optional model used only for compaction summaries.
-   *
-   * When omitted, the harness uses the active turn model for compaction.
-   */
-  readonly compactionModelReference?: RuntimeModelReference;
-  readonly reasoning?: AgentReasoningDefinition;
-  readonly system: string;
-  readonly tools: readonly SessionToolDefinition[];
+export interface CompactionConfig extends CompactionState {
+  readonly contextWindowTokens?: number;
 }
 
-export type SessionAgent = SessionAgentBase &
-  (
-    | {
-        readonly dynamicModel?: never;
-        readonly modelReference: RuntimeModelReference;
-      }
-    | {
-        readonly dynamicModel: true;
-        readonly modelReference?: RuntimeModelReference;
-      }
-  );
-
-/**
- * Serializable session state passed between harness and runtime.
- *
- * Only contains plain data -- no resolved model instances or tool execute
- * functions. The harness resolves those at step time via injected config.
- */
-export interface HarnessSession {
-  readonly agent: SessionAgent;
-  readonly compaction: CompactionConfig;
+export interface HarnessSessionBase {
+  readonly compaction: CompactionState;
   readonly continuationToken: string;
-  readonly history: ModelMessage[];
-  readonly limits?: SessionLimits;
   readonly outputSchema?: JsonObject;
-  /**
-   * Stable identifier of the top user-facing session in the dispatch
-   * chain. For a top-level session this field is `undefined` and
-   * `sessionId` itself is the root. For any delegated subagent session,
-   * `rootSessionId` carries the original root sessionId so descendant
-   * dispatch sites (and observability tags) can attribute work back to
-   * the user-facing session without walking the chain.
-   */
   readonly rootSessionId?: string;
   readonly sessionId: string;
   readonly sandboxState?: SandboxState;
   readonly state?: SessionStateMap;
-  /**
-   * Number of local delegated subagent hops from the root session to this
-   * session. Root sessions are depth 0.
-   */
-  readonly subagentDepth?: number;
-  /**
-   * Effective maximum subagent calls one `Workflow` invocation may dispatch
-   * for this session, configured by `experimental_workflow({ maxSubagents })`.
-   * When omitted, the dispatch step applies the framework default.
-   */
-  readonly workflowMaxSubagents?: number;
 }
 
-export function requireSessionModelReference(session: HarnessSession): RuntimeModelReference {
-  const reference = session.agent.modelReference;
-  if (reference === undefined) {
-    throw new Error("Expected a concrete model selection for the active model call.");
-  }
-  return reference;
+export interface HarnessSession extends HarnessSessionBase {
+  readonly history: HarnessModelMessage[];
 }
 
-/**
- * Token limits stored on one durable session.
- */
-export interface SessionLimits {
-  /**
-   * Maximum provider-reported input tokens this durable session may spend
-   * before eve refuses to start another model call. Absent when the session
-   * is uncapped. Root sessions default to 40M unless authored otherwise;
-   * delegated subagent sessions receive the parent's remaining quota at
-   * dispatch time.
-   */
-  readonly maxInputTokensPerSession?: number;
-  /**
-   * Maximum provider-reported output tokens this durable session may spend before
-   * eve refuses to start another model call.
-   */
-  readonly maxOutputTokensPerSession?: number;
-}
-
-/**
- * Input payload for a harness turn.
- *
- * Carries an optional message and/or structured input responses from the
- * channel emitter's `onDeliver`. The message may be a plain text string or
- * a structured AI SDK {@link UserContent} array (mixing `text`, `image`,
- * and `file` parts) to support multimodal attachments delivered by
- * channels. The harness resolves any pending input batch at the start of
- * `runStep` before the model call.
- */
-export interface AttributedInputResponse {
-  readonly auth: SessionAuthContext | null;
-  readonly response: InputResponse;
+export interface ControlDelivery {
+  readonly deliveryId: string;
+  readonly principal?: Principal;
 }
 
 export interface StepInput {
-  /** Internal responder-bound input produced at the delivery boundary. */
-  readonly attributedInputResponses?: readonly AttributedInputResponse[];
-  readonly inputResponses?: readonly InputResponse[];
-  readonly message?: string | UserContent;
-  /** Internal actor attribution for `message`. */
-  readonly messageAuth?: SessionAuthContext | null;
-  /**
-   * Context strings from the channel delivery. Each entry is appended
-   * as a `role: "user"` message to `session.history` before the
-   * delivery message. Populated by channels via `SendPayload.context`.
-   */
+  readonly answers?: readonly Answer[];
+  readonly message?: MessageContent;
   readonly context?: readonly string[];
-  /**
-   * Run-scoped schema that replaces the session's current output schema when
-   * present. Omitted continuations keep the existing schema.
-   */
+  readonly history?: readonly SessionHistoryMessage[];
   readonly outputSchema?: JsonObject;
-  /**
-   * Runtime-owned action results being resumed into the current turn.
-   *
-   * This field is internal to the execution/harness boundary and is never
-   * produced by channels.
-   */
+}
+
+export interface SubmittedAnswer extends Answer {
+  readonly responseId: string;
+  readonly deliveryId: string;
+  readonly responder?: SessionAuthContext | null;
+}
+
+export interface AuthorizationCallbackInput {
+  readonly attemptId: string;
+  readonly callback: AuthorizationCallback;
+  readonly connectionName: string;
+}
+
+export interface HarnessStepInput extends Omit<StepInput, "answers"> {
+  readonly answers?: readonly SubmittedAnswer[];
+  readonly auth?: SessionAuthContext | null;
+  readonly authorizationCallbacks?: readonly AuthorizationCallbackInput[];
+  readonly initiator?: SessionAuthContext | null;
+  readonly steeredBy?: readonly SessionAuthContext[];
   readonly runtimeActionResults?: readonly RuntimeActionResult[];
+  readonly delegatedUsage?: Readonly<Record<string, TokenUsage>>;
+  readonly deliveries?: readonly ConsumedDelivery[];
+  readonly principalPolicy?: TurnPrincipalPolicy;
+  readonly turnPolicy?: "steer" | "queue";
+  readonly uploadPolicy?: UploadPolicy;
 }
 
-/**
- * Terminal result indicating the conversation is finished.
- */
-export interface StepDone {
-  readonly done: true;
-  readonly output: unknown;
-  /**
-   * Marks a terminal turn that failed (e.g. a task-mode turn that could not
-   * fulfil its output schema). For a delegated subagent this routes the result
-   * to the parent as an error tool-result rather than an empty success.
-   */
-  readonly isError?: boolean;
-}
-
-/**
- * The harness's instruction to the runtime about what to do next.
- *
- * - A `StepFn` reference means "call this step immediately" (tool loop continuation).
- * - `null` means "park and wait for the next user message."
- * - `StepDone` means "the conversation is finished."
- */
-export type StepNext = StepDone | StepFn | null;
-
-/** User-facing answer produced when a conversation turn settles. */
 export interface SettledTurn {
   readonly output: unknown;
   readonly isError?: boolean;
-  /**
-   * Usage this turn added to the child's session subtree. The harness never
-   * sets it; the durable turn step fills it with the per-turn delta before
-   * the answer crosses the park boundary to the delegated caller.
-   */
   readonly usage?: TokenUsage;
 }
 
-/**
- * Result returned by one harness step invocation.
- */
+type TurnHold =
+  | { readonly kind: "tasks"; readonly taskIds: readonly string[] }
+  | { readonly kind: "request" };
+
+export type StepOutcome =
+  | { readonly kind: "continue"; readonly checkpoint?: true }
+  | { readonly kind: "waiting"; readonly hold?: TurnHold; readonly wakeAt?: number }
+  | { readonly kind: "settled"; readonly turn?: SettledTurn }
+  | { readonly kind: "idle" }
+  | { readonly kind: "ended"; readonly output: unknown; readonly isError?: boolean };
+
 export interface StepResult {
-  /** Background-tool effects projected onto the session that entered this step. */
-  readonly backgroundTaskSession?: HarnessSession;
-  /** Durable tasks started by background tools and awaiting the parent commit barrier. */
-  readonly backgroundTasks?: readonly {
-    readonly taskInboxToken: string;
-    readonly taskId: string;
-    readonly taskRunId: string;
-  }[];
-  readonly next: StepNext;
   readonly session: HarnessSession;
-  /**
-   * Present when a conversation turn settled with a user-facing answer; carried
-   * across the park boundary so a delegated parent can be notified.
-   */
-  readonly settledTurn?: SettledTurn;
+  readonly outcome: StepOutcome;
 }
 
-/**
- * A single step of AI work. Takes the current session and optional user input,
- * returns the updated session and an instruction for the runtime.
- */
-export type StepFn = (session: HarnessSession, input?: StepInput) => Promise<StepResult>;
+export type StepFn = (session: HarnessSession, input?: HarnessStepInput) => Promise<StepResult>;
 
-/**
- * Map from tool name to its harness-owned definition.
- *
- * The harness uses these definitions for schema extraction, tool execution
- * (via {@link buildToolSet}), approval gates, and compaction hooks.
- */
 export type HarnessToolMap = ReadonlyMap<string, HarnessToolDefinition>;
 
-/**
- * Callback that writes one event to the event stream.
- *
- * Composed by the runtime from the underlying writable and the channel's
- * event handler, then injected into the harness so it can emit lifecycle
- * events without knowing about writables or handlers.
- */
-export type HarnessEmitFn = (
-  event: UnstampedMessageStreamEvent,
-  messages?: readonly import("ai").ModelMessage[],
-) => Promise<void>;
+export type HarnessToolLookup = Pick<HarnessToolMap, "get">;
 
-/**
- * Unified event handler: emits the event to the stream, then
- * dispatches to hook subscribers and dynamic tool resolvers.
- *
- * Same signature as {@link HarnessEmitFn} but semantically broader —
- * every event goes through channel adapter, stream write, hooks,
- * and dynamic tool dispatch in one call.
- */
+export interface ToolCallLike {
+  readonly input: unknown;
+  readonly toolName: string;
+}
+
+export interface ResolvedCall<T extends ToolCallLike> {
+  readonly call: T;
+  readonly definition: HarnessToolDefinition;
+}
+
+export type CallResolver = <T extends ToolCallLike>(toolCall: T) => ResolvedCall<T> | undefined;
+
+declare const committedBrand: unique symbol;
+
+export type Commit = readonly Fact[] & { readonly [committedBrand]: true };
+
+export type SessionPublication = Commit | Progress;
+
+export type HarnessEmitFn = HandleEventFn;
+
+export interface StepCoordinates {
+  readonly sequence: number;
+  readonly stepIndex: number;
+  readonly turnId: string;
+}
+
 export type HandleEventFn = (
-  event: UnstampedMessageStreamEvent,
-  messages?: readonly import("ai").ModelMessage[],
+  publication: SessionPublication,
+  messages?: readonly ModelMessage[],
 ) => Promise<void>;
 
-/**
- * Dependencies injected into the tool-loop harness at construction time.
- */
-export interface ToolLoopHarnessConfig {
-  /** Cancellation signal for the active turn. */
+export interface StepInstrumentationSession {
+  readonly sessionId: string;
+  readonly state?: SessionStateMap;
+}
+
+export interface StepInstrumentationAttemptPlace {
+  readonly attempt: number;
+  readonly runId: string;
+  readonly stepIndex?: number;
+  readonly turnId?: string;
+}
+
+export interface StepInstrumentationModelCallStartEvent {
+  readonly callId: string;
+  readonly instructions?: unknown;
+  readonly messages: readonly unknown[];
+  readonly tools?: readonly unknown[];
+}
+
+export interface StepInstrumentationModelCallEndEvent {
+  readonly callId: string;
+  readonly content?: readonly unknown[];
+  readonly providerMetadata?: Readonly<Record<string, unknown>>;
+}
+
+export interface StepInstrumentationAttempt {
+  readonly onLanguageModelCallStart: (event: StepInstrumentationModelCallStartEvent) => void;
+  readonly onLanguageModelCallEnd: (event: StepInstrumentationModelCallEndEvent) => void;
+  readonly telemetry: TelemetryOptions | undefined;
+}
+
+export interface StepInstrumentationPreambleInput {
+  readonly sequence: number;
+  readonly sessionStarted: boolean;
+  readonly traceContext?: TraceContext;
+  readonly turnId?: string;
+}
+
+export interface StepInstrumentationRuntimeContextInput {
+  readonly attempt: number;
+  readonly emissionState: TurnPosition;
+  readonly environment: string;
+  readonly modelInput: {
+    readonly instructions: string | SystemModelMessage | readonly SystemModelMessage[] | undefined;
+    readonly messages: readonly ModelMessage[];
+  };
+  readonly session: HarnessSession;
+}
+
+export interface StepInstrumentation<TSession = HarnessSession> {
+  readonly gatewayTraceContextHeaders?: () => Record<string, string> | undefined;
+  readonly suppressGatewayTranscripts?: boolean;
+  readonly createHandleEvent: (input: {
+    readonly handleEvent?: HandleEventFn;
+    readonly isFrameworkTool?: (name: string) => boolean;
+  }) => HandleEventFn | undefined;
+  readonly prepareAttempt: (
+    input: StepInstrumentationAttemptPlace & {
+      readonly isFrameworkTool?: (name: string) => boolean;
+      readonly runtimeContext?: Readonly<Record<string, unknown>>;
+    },
+  ) => StepInstrumentationAttempt;
+  readonly preparePreamble: (
+    input: StepInstrumentationPreambleInput,
+  ) => Promise<TraceContext | undefined>;
+  readonly recordError: (error: unknown) => void;
+  readonly resolveRuntimeContext: (
+    input: StepInstrumentationRuntimeContextInput,
+  ) => Record<string, unknown> | undefined;
+  readonly session: TSession;
+  readonly setTurnId: (turnId: string) => void;
+  readonly traceContext?: TraceContext;
+}
+
+export interface SessionInstrumentation {
+  readonly installAiSdkWarningLogger: () => void;
+  readonly runStep: <TSession extends StepInstrumentationSession, TResult>(
+    input: {
+      readonly environment: string;
+      readonly eveVersion: string;
+      readonly hasInput: boolean;
+      readonly session: TSession;
+    },
+    execute: (scope: StepInstrumentation<TSession>) => Promise<TResult>,
+  ) => Promise<TResult>;
+}
+
+export interface KernelConfig {
+  readonly steeringSignal?: AbortSignal;
   readonly abortSignal?: AbortSignal;
-  /**
-   * Session-level capabilities. The harness reads
-   * {@link SessionCapabilities.requestInput} when assembling the
-   * per-step toolset to decide whether `ask_question` is available.
-   */
   readonly capabilities?: SessionCapabilities;
-  /** Clears model-message history without running a model turn. */
-  readonly clearOnly?: boolean;
-  /** Forces one context-compaction pass without running a model turn. */
-  readonly compactOnly?: boolean;
-  /**
-   * Exposes the `Workflow` orchestration tool — an isolated JavaScript sandbox
-   * whose only callable operations are this agent's subagents and remote
-   * agents. Resolved from the `experimental_workflow(...)` definition exported
-   * by `agent/tools/workflow.ts`. Only root sessions ever see the tool.
-   * Defaults to `false`.
-   */
-  readonly workflow?: boolean;
-  /**
-   * Maximum subagent calls one `Workflow` invocation may dispatch, from the
-   * authored Workflow tool definition. Advertised in the tool description;
-   * the dispatch step enforces it. Defaults to
-   * {@link import("#harness/workflow-subagent-limit.js").DEFAULT_WORKFLOW_MAX_SUBAGENTS}.
-   */
-  readonly workflowMaxSubagents?: number;
-  /** AI Gateway provider selected for the framework `web_search` tool. */
-  readonly webSearchProvider?: WebSearchProvider;
+  readonly checkpoint?: (session: HarnessSession) => Promise<void>;
+  readonly continuations?: readonly import("#execution/core/continuation-driver.js").ContinuationDriver[];
+  readonly ctx: import("#context/container.js").AlsContext;
+  readonly now?: () => number;
+  readonly environment?: string;
+  readonly eveVersion?: string;
+  readonly sessionUsageLimit?: SessionUsageLimit;
+  readonly externalUsage?: (
+    sessionId: string,
+  ) => Promise<import("#shared/token-usage.js").TokenUsage | undefined>;
+  readonly control?: (
+    runtime: import("#execution/core/step-session.js").StepRuntime,
+    store: import("#execution/core/step-session.js").SessionStore,
+  ) => Promise<StepResult>;
+  readonly controlDelivery?: ControlDelivery;
+  readonly defaultSettings?: import("#execution/core/effective-agent-config.js").AgentSettings;
+  readonly deferCallerSteeredClear?: boolean;
+  readonly eagerToolExecution?: boolean;
   readonly handleEvent?: HandleEventFn;
-  /** Projects raw durable history before it crosses a message-bearing boundary. */
-  readonly historyProjector?: HistoryViewProjector;
-  /** Execution-prepared view of the history supplied to the first harness step. */
-  readonly historyView?: PreparedHistoryView;
-  /**
-   * Internal lifecycle hooks injected into each actual model attempt.
-   * Omitted in production until an instrumentation runtime opts in.
-   */
-  readonly instrumentation?: HarnessInstrumentation;
-  /**
-   * Execution mode for the current harness.
-   *
-   * Conversation mode parks after a final assistant reply so the runtime can
-   * await the next user message. Task mode must return `{ done: true, output }`
-   * for terminal assistant text inside the current invocation.
-   */
-  readonly mode: RunMode;
-  /**
-   * Called after compaction to let the execution layer re-apply
-   * framework-owned state preservation (read-before-write reset, todo
-   * re-injection). The harness appends the returned messages to the
-   * compacted history.
-   */
-  readonly onCompaction?: () => readonly ModelMessage[];
-  /**
-   * Whether the agent opted into `experimental.subagentPersistentSessions`.
-   * Gates delegated-agent handle tracking and the model-visible `<agents>`
-   * listing appended after runtime-action batches resolve.
-   */
-  readonly persistentSubagentSessions?: boolean;
-  /** Resolves step-scoped dynamic tools once for approval policy and model work. */
-  readonly resolveStepDynamicTools?: (input: {
-    readonly ctx: AlsContext;
-    readonly event: UnstampedMessageStreamEvent;
-    readonly messages: readonly ModelMessage[];
-  }) => Promise<void>;
-  readonly dispatchDynamicModelEvent?: (input: {
-    readonly ctx: AlsContext;
-    readonly event: UnstampedMessageStreamEvent;
-    readonly messages: readonly ModelMessage[];
-  }) => Promise<void>;
-  readonly resolveModel: (reference: RuntimeModelReference) => Promise<LanguageModel>;
-  /**
-   * Runtime identity metadata attached to the `session.started` event.
-   *
-   * When provided, the harness includes this in the first `session.started`
-   * event so remote consumers (eval runners, reporters) receive
-   * authoritative server-side metadata.
-   */
+  readonly harness: import("#definitions/harness/stack.js").HarnessStack;
+  readonly hostPorts?: import("#context/core-host.js").HostPorts;
+  readonly instrumentation?: SessionInstrumentation;
+  readonly setAttributes?: (attributes: Record<string, EveAttributeValue>) => Promise<void>;
+  readonly signInCompletions?: SignInCompletions;
+  readonly typedAnswers?: boolean;
+  readonly resolveModel: (reference: RuntimeModelReference) => Promise<RuntimeModel>;
   readonly runtimeIdentity?: RuntimeIdentity;
-  /**
-   * Unified tool definitions for this harness step.
-   *
-   * Each entry carries schema, execution, and approval gates. The
-   * harness derives AI SDK tool definitions, runs
-   * {@link buildToolSet}, and checks approval gates from these
-   * definitions directly.
-   */
-  readonly tools: HarnessToolMap;
 }

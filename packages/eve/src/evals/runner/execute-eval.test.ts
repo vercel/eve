@@ -17,8 +17,9 @@ import { executeEval } from "#evals/runner/execute-eval.js";
 
 function createTaskResult(label: string): EveEvalTaskResult {
   return {
-    output: label,
-    finalMessage: label,
+    sessionEnded: false,
+    data: label,
+    reply: label,
     status: "completed",
     events: [],
     derived: createEmptyDerivedFacts(),
@@ -31,11 +32,18 @@ function taskOutcome(assertions: readonly AssertionResult[] = [], error?: string
 }
 
 function gate(passed: boolean): AssertionResult {
-  return { name: "gate", score: passed ? 1 : 0, severity: "gate", passed };
+  return { name: "gate", score: passed ? 1 : 0, severity: "gate", passed, errored: false };
 }
 
 function softMiss(): AssertionResult {
-  return { name: "soft", score: 0.5, severity: "soft", threshold: 0.9, passed: false };
+  return {
+    name: "soft",
+    score: 0.5,
+    severity: "soft",
+    threshold: 0.9,
+    passed: false,
+    errored: false,
+  };
 }
 
 function createEval(overrides: Partial<EveEval> = {}): EveEval {
@@ -47,9 +55,7 @@ function createEval(overrides: Partial<EveEval> = {}): EveEval {
   } as EveEval;
 }
 
-// `executeTask` is mocked in these tests, so the client never reaches the
-// network. We pass a real `Client` instance to satisfy the type.
-const unusedClient = new Client({ host: "http://localhost" });
+const unusedClient = new Client({ baseUrl: "http://localhost" });
 
 const localTarget = createEvalTargetHandle({
   capabilities: { devRoutes: true },

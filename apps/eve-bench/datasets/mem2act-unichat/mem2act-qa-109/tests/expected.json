@@ -1,0 +1,10 @@
+{
+  "tool": "Get Instagram User Information",
+  "arguments": {
+    "username": "travelwithus"
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["username"]
+}

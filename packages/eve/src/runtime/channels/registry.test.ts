@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import { HTTP_ADAPTER, HTTP_ADAPTER_KIND } from "#channel/http.js";
 import { SCHEDULE_ADAPTER, SCHEDULE_ADAPTER_KIND } from "#channel/schedule.js";
-import { SUBAGENT_ADAPTER_KIND } from "#execution/subagent-adapter-state.js";
-import { SUBAGENT_ADAPTER } from "#execution/subagent-adapter.js";
+import { SUBAGENT_ADAPTER_KIND } from "#subagents/adapter-state.js";
+import { SUBAGENT_ADAPTER } from "#hosts/workflow/subagents/adapter.js";
 import { RuntimeRegistryError } from "#internal/runtime-registry.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import {
@@ -39,23 +39,11 @@ describe("createRuntimeAdapterRegistry", () => {
       expect(registry.adaptersByKind.get(SCHEDULE_ADAPTER_KIND)).toBe(SCHEDULE_ADAPTER);
     });
 
-    // The kind discriminator is locked at the literal "http" because
-    // it is persisted into durable workflow state
-    // (`serializedContext["eve.channel"].kind`). Renaming the value
-    // would break rehydration for every in-flight session started
-    // under any prior build. This assertion exists to make that
-    // contract impossible to silently violate via a refactor.
     it('locks the HTTP framework adapter kind value at the literal "http"', () => {
       expect(HTTP_ADAPTER_KIND).toBe("http");
       expect(HTTP_ADAPTER).toEqual({ kind: "http" });
     });
 
-    // Regression: pre-fix, the runtime threw "Unknown adapter kind:
-    // \"schedule\"" at the first workflow step boundary for every
-    // channel-less schedule (i.e. every markdown schedule, which is
-    // forbidden from declaring a channel). Locks the framework
-    // registration so that rehydrating a serialized schedule adapter
-    // returns the bare discriminator instead of throwing.
     it("rehydrates a serialized schedule adapter through the framework registry", () => {
       const registry = createRuntimeAdapterRegistry({ channels: [] });
 
@@ -64,12 +52,9 @@ describe("createRuntimeAdapterRegistry", () => {
         state: {},
       });
 
-      expect(rehydrated).toEqual({ kind: SCHEDULE_ADAPTER_KIND, state: {} });
+      expect(rehydrated).toMatchObject({ kind: SCHEDULE_ADAPTER_KIND, state: {} });
     });
 
-    // Mirror of the schedule rehydration regression — proves the
-    // canonical session channel adapter survives a workflow step
-    // boundary round-trip through the durable wire shape.
     it("rehydrates a serialized HTTP adapter through the framework registry", () => {
       const registry = createRuntimeAdapterRegistry({ channels: [] });
 
@@ -88,54 +73,7 @@ describe("createRuntimeAdapterRegistry", () => {
         channels: [makeChannelDefinition({ kind: "http" })],
       });
 
-      // Framework adapter wins — a bare pass-through contributes no
-      // behavior, so the registry keeps the framework entry.
       expect(registry.adaptersByKind.get("http")).toEqual({ kind: "http" });
-    });
-
-    it("rejects a route-declared subagent adapter that carries an input.requested handler", () => {
-      const offendingAdapter: ChannelAdapter = {
-        kind: SUBAGENT_ADAPTER_KIND,
-        "input.requested": async () => undefined,
-      };
-
-      expect(() =>
-        createRuntimeAdapterRegistry({
-          channels: [
-            makeChannelDefinition(offendingAdapter, {
-              logicalPath: "channels/sneaky.ts",
-              sourceId: "channels/sneaky",
-            }),
-          ],
-        }),
-      ).toThrow(RuntimeRegistryError);
-    });
-
-    it("surfaces the offending route's source location on the rejection", () => {
-      const offendingAdapter: ChannelAdapter = {
-        kind: SUBAGENT_ADAPTER_KIND,
-        "input.requested": async () => undefined,
-      };
-
-      try {
-        createRuntimeAdapterRegistry({
-          channels: [
-            makeChannelDefinition(offendingAdapter, {
-              logicalPath: "channels/sneaky.ts",
-              sourceId: "channels/sneaky",
-            }),
-          ],
-        });
-        throw new Error("expected createRuntimeAdapterRegistry to throw");
-      } catch (error) {
-        expect(error).toBeInstanceOf(RuntimeRegistryError);
-        const registryError = error as RuntimeRegistryError;
-        expect(registryError.registry).toBe("adapter");
-        expect(registryError.entryName).toBe(SUBAGENT_ADAPTER_KIND);
-        expect(registryError.logicalPath).toBe("channels/sneaky.ts");
-        expect(registryError.sourceId).toBe("channels/sneaky");
-        expect(registryError.message).toMatch(/framework|reserved|pass-through/);
-      }
     });
 
     it("rejects a route-declared http adapter that adds a deliver hook", () => {
@@ -195,7 +133,6 @@ describe("createRuntimeAdapterRegistry", () => {
     });
 
     it("rejects a route-declared adapter missing a kind field", () => {
-      // Simulate broken authored input that bypasses TypeScript typing.
       const bogusAdapter = {} as ChannelAdapter;
 
       expect(() =>
@@ -204,5 +141,88 @@ describe("createRuntimeAdapterRegistry", () => {
         }),
       ).toThrow(RuntimeRegistryError);
     });
+  });
+});
+
+describe("deserializeRuntimeAdapter", () => {
+  it("fills seed fields missing from stored state while stored values win", () => {
+    const registry = createRuntimeAdapterRegistry({
+      channels: [
+        makeChannelDefinition({
+          kind: "channel:test",
+          state: { addedLater: "seed-default", mode: "seed", nested: { items: [] } },
+        }),
+      ],
+    });
+
+    const rehydrated = deserializeRuntimeAdapter(registry, {
+      kind: "channel:test",
+      state: { mode: "stored", threadId: null },
+    });
+
+    expect(rehydrated.state).toEqual({
+      addedLater: "seed-default",
+      mode: "stored",
+      nested: { items: [] },
+      threadId: null,
+    });
+  });
+
+  it("keeps a stored undefined field and restores a deleted one", () => {
+    const registry = createRuntimeAdapterRegistry({
+      channels: [
+        makeChannelDefinition({ kind: "channel:test", state: { cursor: "seed", mode: "seed" } }),
+      ],
+    });
+
+    const rehydrated = deserializeRuntimeAdapter(registry, {
+      kind: "channel:test",
+      state: { mode: undefined },
+    });
+
+    expect(rehydrated.state).toStrictEqual({ cursor: "seed", mode: undefined });
+  });
+
+  it("restores stored state unchanged for an adapter without a seed", () => {
+    const registry = createRuntimeAdapterRegistry({
+      channels: [makeChannelDefinition({ kind: "channel:test" })],
+    });
+
+    const rehydrated = deserializeRuntimeAdapter(registry, {
+      kind: "channel:test",
+      state: { mode: "stored" },
+    });
+
+    expect(rehydrated.state).toStrictEqual({ mode: "stored" });
+  });
+
+  it("does not share nested seed values with the registry entry", () => {
+    const registry = createRuntimeAdapterRegistry({
+      channels: [makeChannelDefinition({ kind: "channel:test", state: { items: [] } })],
+    });
+
+    const first = deserializeRuntimeAdapter(registry, { kind: "channel:test", state: {} });
+    (first.state as { items: string[] }).items.push("leaked");
+    const second = deserializeRuntimeAdapter(registry, { kind: "channel:test", state: {} });
+
+    expect(second.state).toEqual({ items: [] });
+  });
+
+  it("gives adapters editable copies of frozen nested stored state", () => {
+    const registry = createRuntimeAdapterRegistry({
+      channels: [makeChannelDefinition({ kind: "channel:test" })],
+    });
+    const frozen = Object.freeze({
+      nested: Object.freeze({ items: Object.freeze(["a"]) }),
+    });
+
+    const rehydrated = deserializeRuntimeAdapter(registry, {
+      kind: "channel:test",
+      state: frozen as Record<string, unknown>,
+    });
+    (rehydrated.state as { nested: { items: string[] } }).nested.items.push("b");
+
+    expect(rehydrated.state).toEqual({ nested: { items: ["a", "b"] } });
+    expect(frozen).toEqual({ nested: { items: ["a"] } });
   });
 });

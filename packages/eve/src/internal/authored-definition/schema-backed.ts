@@ -1,107 +1,138 @@
 import {
-  isDisabledToolSentinel,
-  isExperimentalWorkflowToolDefinition,
-} from "#public/definitions/tool.js";
-import { isWebSearchToolDefinition } from "#public/tools/web-search.js";
+  isWorkflowToolDefinition,
+  readWorkflowToolEntryPoints,
+  type WorkflowToolEntryPoint,
+} from "#tools/workflow-definition.js";
+import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
+import { randomUUID } from "node:crypto";
+import { isInProcessCompile } from "#internal/in-process-compile-scope.js";
+import { withTaskIdSchema } from "#execution/tasks/task-id-input.js";
+import type { JsonObject } from "#shared/json.js";
+import { isDisabledToolSentinel } from "#tools/definition.js";
+import { isWebSearchToolDefinition } from "#tools/provided/web-search.js";
 import {
+  WEB_SEARCH_FALLBACK_PROVIDERS,
+  WEB_SEARCH_PROVIDERS,
+  type WebSearchSelection,
+} from "#shared/web-search.js";
+import {
+  expectBoolean,
   expectFunction,
   expectObjectRecord,
   expectOnlyKnownKeys,
-  expectPositiveInteger,
   expectString,
 } from "#internal/authored-module.js";
-import type { InternalToolDefinitionWithExecuteFn } from "#shared/tool-definition.js";
+import type { InternalToolDefinition, ToolExecuteFn } from "#tools/definition.js";
+import { readToolBehavior, type CompiledToolBehavior } from "#tools/behavior.js";
+import {
+  readWorkflowProgramOptions,
+  type WorkflowProgramOptions,
+} from "#tools/workflow-program-input.js";
 import {
   serializeInputSchema,
+  serializeModelInputSchema,
   serializeOutputSchema,
+  toInputSchema,
   type ToolSchemaSource,
-} from "#shared/tool-schema.js";
+  UNSPECIFIED_INPUT_SCHEMA,
+} from "#tools/schema.js";
 import { normalizeApproval } from "#internal/authored-definition/approval.js";
-import {
-  assertResolverOnlyDynamicSentinel,
-  isDynamicSentinel,
-  type DynamicToolEventName,
-} from "#shared/dynamic-tool-definition.js";
+import { assertDynamicSentinelKeys, isDynamicSentinel } from "#dynamic/definition.js";
 
-/**
- * Canonical normalized shape of one authored tool default export.
- *
- * Identity is path-derived — the compiler stamps the filename slug onto
- * the compiled entry. This shape never carries an authored `name`.
- */
-type NormalizedAuthoredTool = Readonly<Omit<InternalToolDefinitionWithExecuteFn, "name">>;
+type NormalizedAuthoredTool = Readonly<
+  Omit<InternalToolDefinition, "name"> & {
+    readonly behavior?: CompiledToolBehavior;
+    readonly execute?: ToolExecuteFn;
+    readonly hasApproval: boolean;
+    readonly hasExecute: boolean;
+    readonly hasModelOutputProjection: boolean;
+    readonly modelInputSchema: JsonObject;
+    readonly workflow?: CompiledWorkflowEntry;
+    readonly workflowProgram?: WorkflowProgramOptions;
+  }
+>;
+
+interface CompiledWorkflowEntry {
+  readonly entryPoint: WorkflowToolEntryPoint;
+  readonly workflowId: string;
+}
 type MutableNormalizedAuthoredTool = {
   -readonly [K in keyof NormalizedAuthoredTool]: NormalizedAuthoredTool[K];
 };
 
-/**
- * Result of normalizing one authored tool default export. Either a real tool
- * definition, a sentinel that disables a framework default, or a dynamic
- * tool resolver. In all cases the disable target / runtime name is the
- * authored file's slug, supplied by the compiler — this layer never sees
- * a name.
- */
 type NormalizedToolEntry =
   | { readonly kind: "tool"; readonly definition: NormalizedAuthoredTool }
   | { readonly kind: "disabled" }
-  | { readonly kind: "workflow-tool"; readonly maxSubagents?: number }
-  | { readonly kind: "web-search-tool"; readonly provider: "exa" | "parallel" }
-  | {
-      readonly kind: "dynamic-tool";
-      readonly eventNames: readonly DynamicToolEventName[];
-    };
+  | { readonly kind: "web-search-tool"; readonly selection: WebSearchSelection }
+  | { readonly kind: "dynamic-tool" };
 
-/**
- * Normalizes one authored tool default export. Recognizes real tool
- * definitions (`defineTool(...)`), disable sentinels (`disableTool()`), and the
- * experimental `Workflow` tool definition.
- *
- * Authored `name` fields are rejected — tool identity is path-derived.
- */
 export function normalizeToolDefinition(value: unknown, message: string): NormalizedToolEntry {
   if (isDynamicSentinel(value)) {
-    assertResolverOnlyDynamicSentinel(value, message);
-    return {
-      kind: "dynamic-tool",
-      eventNames: Object.keys(value.events) as DynamicToolEventName[],
-    };
+    assertDynamicSentinelKeys(value, message);
+    return { kind: "dynamic-tool" };
   }
   if (isDisabledToolSentinel(value)) {
     return { kind: "disabled" };
   }
-  if (isExperimentalWorkflowToolDefinition(value)) {
-    const record = expectObjectRecord(value, message);
-    expectOnlyKnownKeys(record, ["kind", "maxSubagents"], message);
-    return {
-      kind: "workflow-tool",
-      maxSubagents:
-        record.maxSubagents === undefined
-          ? undefined
-          : expectPositiveInteger(record.maxSubagents, message),
-    };
-  }
   if (isWebSearchToolDefinition(value)) {
     const record = expectObjectRecord(value, message);
-    expectOnlyKnownKeys(record, ["kind", "provider"], message);
-    const provider = expectString(record.provider, message);
-    if (provider !== "exa" && provider !== "parallel") {
-      throw new Error(`${message} Expected "provider" to be one of: exa, parallel.`);
+    if (record.deferred !== undefined) {
+      throw new Error(
+        `${message} Provider tools can't be deferred: the provider has to see their definition. Remove "deferred".`,
+      );
     }
-    return { kind: "web-search-tool", provider };
+    expectOnlyKnownKeys(record, ["fallback", "kind", "provider"], message);
+    const provider = expectOneOf(record.provider, WEB_SEARCH_PROVIDERS, "provider", message);
+    if (record.fallback === undefined) {
+      return { kind: "web-search-tool", selection: { provider } };
+    }
+    if (provider !== "native") {
+      throw new Error(
+        `${message} "fallback" applies only to provider "native"; provider "${provider}" serves every AI Gateway model.`,
+      );
+    }
+    const fallback = expectOneOf(
+      record.fallback,
+      WEB_SEARCH_FALLBACK_PROVIDERS,
+      "fallback",
+      message,
+    );
+    return { kind: "web-search-tool", selection: { fallback, provider } };
   }
 
   const record = expectObjectRecord(value, message);
+  const workflow = isWorkflowToolDefinition(value)
+    ? readCompiledWorkflowEntry(record, message)
+    : undefined;
+  if (workflow === undefined && readWorkflowFunctionId(record.execute) !== undefined) {
+    throw new Error(
+      `${message} Workflow executors require defineWorkflowTool() from "eve/tools". Replace defineTool() or the bare tool object with defineWorkflowTool().`,
+    );
+  }
+  if (
+    workflow !== undefined &&
+    workflow.entryPoint !== "execute" &&
+    record.endsTurn !== undefined
+  ) {
+    throw new Error(
+      `${message} "endsTurn" applies only to execute(); task() calls return a receipt and serve() calls settle later, so they can't end the turn.`,
+    );
+  }
   expectOnlyKnownKeys(
     record,
     [
+      "availableInSubagents",
+      "deferred",
+      "endsTurn",
+      "label",
       "auth",
       "description",
       "execute",
-      "execution",
       "inputSchema",
       "approval",
       "outputSchema",
       "toModelOutput",
+      ...(workflow === undefined ? [] : [workflow.entryPoint]),
     ],
     message,
   );
@@ -109,29 +140,59 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
     record.inputSchema === undefined
       ? null
       : serializeInputSchema(record.inputSchema as ToolSchemaSource);
+  if (workflow?.entryPoint === "serve") assertNoOwnTaskIdInput(inputSchema, message);
   const outputSchema = serializeOutputSchema(record.outputSchema as ToolSchemaSource | undefined);
+  const behavior = readToolBehavior(value);
+  const workflowProgram = readWorkflowProgramOptions(value);
+  const hasExecute = workflow !== undefined || record.execute !== undefined;
+  if (!hasExecute && behavior?.handling?.kind !== "dispatch") {
+    expectFunction(record.execute, message);
+  }
   const definition: MutableNormalizedAuthoredTool = {
+    availableInSubagents:
+      record.availableInSubagents === undefined
+        ? undefined
+        : expectBoolean(record.availableInSubagents, message),
+    deferred: record.deferred === undefined ? undefined : expectBoolean(record.deferred, message),
     description: expectString(record.description, message),
-    execute: expectFunction(record.execute, message),
+    endsTurn:
+      record.endsTurn === undefined || typeof record.endsTurn === "boolean"
+        ? record.endsTurn
+        : (expectFunction(record.endsTurn, message) as (
+            output: unknown,
+          ) => boolean | Promise<boolean>),
+    hasApproval: record.approval !== undefined,
+    hasExecute,
+    hasModelOutputProjection: record.toModelOutput !== undefined,
     inputSchema,
+    modelInputSchema: modelInputSchemaOf(
+      record.inputSchema,
+      workflow?.entryPoint === "serve" || behavior?.handling?.kind === "dispatch",
+    ),
   };
-  if (record.execution !== undefined) {
-    const execution = expectString(record.execution, message);
-    if (execution !== "background") {
-      throw new Error(`${message} Expected "execution" to be "background".`);
-    }
-    definition.execution = execution;
+  if (behavior !== undefined) {
+    definition.behavior = behavior;
+  }
+  if (workflowProgram !== undefined) {
+    definition.workflowProgram = workflowProgram;
+  }
+  if (workflow !== undefined) {
+    definition.workflow = workflow;
+  } else if (hasExecute) {
+    definition.execute = expectFunction(record.execute, message) as ToolExecuteFn;
   }
   if (outputSchema !== undefined) {
     definition.outputSchema = outputSchema;
   }
 
-  /*
-   * The compiler runs at build time and only validates that optional hooks
-   * (`approval`), when present, have the expected shape. The live
-   * references are captured later by `resolve-agent.ts` when it materializes
-   * the module export and attaches them to the ResolvedToolDefinition.
-   */
+  if (record.label !== undefined && record.label !== false) {
+    const label = expectObjectRecord(record.label, message);
+    expectOnlyKnownKeys(label, ["start", "complete", "delta"], message);
+    expectFunction(label.start, message);
+    if (label.complete !== undefined) expectFunction(label.complete, message);
+    if (label.delta !== undefined) expectFunction(label.delta, message);
+  }
+
   if (record.approval !== undefined) {
     normalizeApproval(record.approval, message);
   }
@@ -149,4 +210,44 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
     kind: "tool",
     definition,
   };
+}
+
+function readCompiledWorkflowEntry(
+  record: Record<string, unknown>,
+  message: string,
+): CompiledWorkflowEntry {
+  const [entryPoint] = readWorkflowToolEntryPoints(record);
+  const fn = entryPoint === undefined ? undefined : record[entryPoint];
+  let workflowId = typeof fn === "function" ? readWorkflowFunctionId(fn) : undefined;
+  if (workflowId === undefined && typeof fn === "function" && isInProcessCompile()) {
+    workflowId = `in-process-workflow:${entryPoint}:${randomUUID()}`;
+  }
+  if (entryPoint === undefined || workflowId === undefined) {
+    throw new Error(
+      `${message} defineWorkflowTool() requires a compiled workflow executor. Start execute, task, or serve with "use workflow" and export defineWorkflowTool() as the default export of a static tool module.`,
+    );
+  }
+  return { entryPoint, workflowId };
+}
+
+function modelInputSchemaOf(source: unknown, serve: boolean): JsonObject {
+  const schema = toInputSchema(source as ToolSchemaSource | undefined) ?? UNSPECIFIED_INPUT_SCHEMA;
+  return serializeModelInputSchema(serve ? withTaskIdSchema(schema) : schema);
+}
+
+import { assertNoOwnTaskIdInput } from "#internal/authored-guards.js";
+
+export { assertNoOwnTaskIdInput };
+
+function expectOneOf<const T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+  field: string,
+  message: string,
+): T {
+  const text = expectString(value, message);
+  if (!(allowed as readonly string[]).includes(text)) {
+    throw new Error(`${message} Expected "${field}" to be one of: ${allowed.join(", ")}.`);
+  }
+  return text as T;
 }

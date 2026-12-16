@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
   cleanupCreatedConnectionConnector,
   setupConnectionConnector,
+  type ConnectPrincipalType,
   type SetupConnectionConnectorOptions,
 } from "#setup/connection-connector.js";
 import {
@@ -10,18 +11,21 @@ import {
   type EnsureVercelProjectDeps,
 } from "#setup/flows/ensure-vercel-project.js";
 import { createHeadlessPrompter } from "#setup/headless.js";
-import { SetupPrerequisiteRequired } from "#setup/integrations/shared/prerequisite.js";
 import { resolveIntegrationVercelProject } from "#setup/integrations/shared/vercel-project.js";
 import { readProjectLink } from "#setup/project-resolution.js";
 import { createPrompter, type Prompter } from "#setup/prompter.js";
 import { createRegistrySetupClient } from "#setup/registry-setup-client.js";
+import { requireAuth } from "#setup/vercel-project.js";
 import { updateConnectionConnectorUid } from "#setup/scaffold/update/update-connection-connector.js";
 import { WizardCancelledError } from "#setup/step.js";
 
 import type { RegistryCommandLogger } from "./registry.js";
-import { serializeHeadlessSetupEvent } from "./setup-headless.js";
+import { serializeHeadlessSetupEvent, setupFailureEvent } from "./setup-headless.js";
 
 export interface IntegrationConnectOptions {
+  creationType?: string;
+  connectionMethod?: "mcp" | "oauth";
+  principalType?: ConnectPrincipalType;
   nonInteractive?: boolean;
   signal?: AbortSignal;
 }
@@ -31,6 +35,7 @@ export interface IntegrationConnectDependencies {
   ensureVercelProject: typeof ensureVercelProject;
   ensureVercelProjectDeps?: Partial<EnsureVercelProjectDeps>;
   readProjectLink: typeof readProjectLink;
+  requireAuth: typeof requireAuth;
   setupConnectionConnector: typeof setupConnectionConnector;
   cleanupCreatedConnectionConnector: typeof cleanupCreatedConnectionConnector;
   updateConnectionConnectorUid: typeof updateConnectionConnectorUid;
@@ -39,12 +44,12 @@ export interface IntegrationConnectDependencies {
 const defaultDependencies: IntegrationConnectDependencies = {
   ensureVercelProject,
   readProjectLink,
+  requireAuth,
   setupConnectionConnector,
   cleanupCreatedConnectionConnector,
   updateConnectionConnectorUid,
 };
 
-/** Configures the Vercel Connect connector referenced by an installed connection item. */
 export async function runIntegrationConnect(input: {
   appRoot: string;
   slug: string;
@@ -62,7 +67,11 @@ export async function runIntegrationConnect(input: {
   prompter.intro(`Set up ${input.slug}`);
 
   let project = await dependencies.readProjectLink(input.appRoot);
-  if (project === undefined) {
+  if (project !== undefined) {
+    await dependencies.requireAuth(input.appRoot, nonInteractive ? undefined : prompter, {
+      signal,
+    });
+  } else {
     if (nonInteractive) {
       project = await resolveIntegrationVercelProject({
         appRoot: input.appRoot,
@@ -93,6 +102,9 @@ export async function runIntegrationConnect(input: {
     projectRoot: input.appRoot,
     slug: input.slug,
     service: input.service,
+    creationType: input.options?.creationType,
+    connectionMethod: input.options?.connectionMethod,
+    principalType: input.options?.principalType,
     canonicalConnectorName: input.canonicalConnectorName ?? input.slug,
     project,
     signal,
@@ -114,7 +126,6 @@ export async function runIntegrationConnect(input: {
   prompter.outro(`Connection ${input.slug} set up.`);
 }
 
-/** CLI adapter for the hidden integration command used by trusted registry items. */
 export async function runIntegrationConnectCommand(
   logger: RegistryCommandLogger,
   appRoot: string,
@@ -145,16 +156,14 @@ export async function runIntegrationConnectCommand(
   } catch (error) {
     client?.fail(error);
     if (client !== undefined) return;
-    if (options.nonInteractive && error instanceof SetupPrerequisiteRequired) {
-      logger.error(
-        serializeHeadlessSetupEvent({
-          version: 1,
-          type: "blocked",
-          status: "prerequisite_required",
-          prerequisite: error.prerequisite,
-        }),
-      );
-      process.exitCode = 2;
+    if (options.nonInteractive) {
+      const failure = setupFailureEvent(error, {
+        kind: "integration",
+        item: slug,
+        command: `eve integration connect ${slug} ${service}`,
+      });
+      logger.error(serializeHeadlessSetupEvent(failure.event));
+      process.exitCode = failure.exitCode;
       return;
     }
     logger.error(error instanceof Error ? error.message : String(error));

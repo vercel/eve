@@ -1,4 +1,5 @@
 import { relative } from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
 
 import {
   buildOpaqueTypesStub,
@@ -7,17 +8,17 @@ import {
   createDeclarationCopier,
 } from "../_shared.mjs";
 
+const WORKFLOW_VM_DECLARATION = "_workflow-vm.d.ts";
+
 async function discoverDeclarationFiles({ distDir }) {
   const files = await collectFilesRecursively(distDir, [".d.ts"]);
-  return (
-    files
-      .map((file) => relative(distDir, file).replaceAll("\\", "/"))
-      // eve flattens dist/workflow/index.js to workflow.js, so workflow.d.ts
-      // is owned by the shim entry below instead of upstream's VM-runner file.
-      .filter((file) => file !== "workflow.d.ts")
-      .sort()
-      .map((file) => ({ source: file, output: file }))
-  );
+  return files
+    .map((file) => relative(distDir, file).replaceAll("\\", "/"))
+    .sort()
+    .map((file) => ({
+      source: file,
+      output: file === "workflow.d.ts" ? WORKFLOW_VM_DECLARATION : file,
+    }));
 }
 
 function buildMsStub(names, moduleName) {
@@ -87,6 +88,10 @@ const copyDeclarations = createDeclarationCopier({
       kind: "vendored",
       compiledPath: "@workflow/world",
     },
+    "@workflow/world/attributes-validation": {
+      kind: "vendored",
+      compiledPath: "@workflow/world",
+    },
     devalue: {
       kind: "stub",
       stubBaseName: "_devalue",
@@ -97,6 +102,10 @@ const copyDeclarations = createDeclarationCopier({
       stubBaseName: "_ms",
       build: buildMsStub,
     },
+    zod: {
+      kind: "vendored",
+      compiledPath: "zod",
+    },
     "quickjs-wasi": {
       kind: "stub",
       stubBaseName: "_quickjs-wasi",
@@ -105,12 +114,6 @@ const copyDeclarations = createDeclarationCopier({
   },
 });
 
-// @workflow/core@5.0.0-beta.38 restored runtime world selection: its
-// `createWorld()` statically imports both first-party world packages. eve
-// never calls that factory — worlds are selected and wired explicitly at
-// build time — so those imports would only drag the local world into hosted
-// Vercel output (and the Vercel world into local-only builds). Stub them
-// inside core; each world package keeps its own vendored entry.
 const CORE_WORLD_FACTORY_STUB_ID = "\0eve-core-world-factory-stub";
 
 function stubCoreWorldFactories() {
@@ -135,17 +138,13 @@ function stubCoreWorldFactories() {
   };
 }
 
-// @workflow/core@5.0.0-beta.40 lazy-loads the optional QuickJS runtime, but
-// Rolldown still emits it as a reachable chunk and Nitro packages that chunk
-// into every eve function. eve only supports the Node.js workflow VM, so keep
-// the lazy boundary while replacing its target with a small, explicit error.
 const CORE_QUICKJS_ENTRYPOINT_STUB_ID = "\0eve-core-quickjs-entrypoint-stub";
 
 function stubCoreQuickJSEntrypoint() {
   return {
     name: "eve:stub-core-quickjs-entrypoint",
     resolveId(source, importer) {
-      if (source !== "./runtime/quickjs-entrypoint.js") return null;
+      if (!/^\.\/(?:runtime\/)?quickjs-entrypoint\.js$/u.test(source)) return null;
       if (typeof importer !== "string") return null;
       if (!importer.replaceAll("\\", "/").includes("/@workflow/core/")) return null;
       return CORE_QUICKJS_ENTRYPOINT_STUB_ID;
@@ -153,6 +152,7 @@ function stubCoreQuickJSEntrypoint() {
     load(id) {
       if (id !== CORE_QUICKJS_ENTRYPOINT_STUB_ID) return null;
       return [
+        "export const quickjsWasiVersion = undefined;",
         "export async function runWorkflowWithQuickJS() {",
         '  throw new Error("Unsupported in eve: QuickJS workflow VM. ' +
           'eve uses the Node.js workflow VM.");',
@@ -166,16 +166,17 @@ function stubCoreQuickJSEntrypoint() {
 export default {
   packageName: "@workflow/core",
   compiledPath: "@workflow/core",
-  chunkGroup: "workflow",
   plugins: [stubCoreWorldFactories(), stubCoreQuickJSEntrypoint()],
   entries: [
+    { entry: "dist/serialization.js", outputPath: "serialization" },
+    { entry: "dist/runtime/helpers.js", outputPath: "runtime/helpers" },
     {
       outputPath: "index",
     },
     {
       entry: "dist/workflow/index.js",
       outputPath: "workflow",
-      declaration: `export * from "./workflow/index.js";\n`,
+      declaration: `export * from "./workflow/index.js";\nexport type { PendingQueueDrain } from "./_workflow-vm.js";\n`,
     },
     {
       input: "@workflow/core/runtime",
@@ -186,5 +187,12 @@ export default {
       outputPath: "private",
     },
   ],
-  copyDeclarations,
+  async copyDeclarations(context) {
+    await copyDeclarations(context);
+    for (const path of await collectFilesRecursively(context.destinationRoot, [".d.ts"])) {
+      const source = await readFile(path, "utf8");
+      const portable = source.replace(/Request\[(?:"duplex"|'duplex')\]/g, '"half"');
+      if (source !== portable) await writeFile(path, portable);
+    }
+  },
 };

@@ -1,0 +1,47 @@
+{
+  "asOfDate": "2026-08-28",
+  "customer": "FixtureCo Beacon",
+  "plan": "enterprise",
+  "contractType": "flex_commit",
+  "annualRecurringRevenue": 480000,
+  "flexPoolDollars": 360000,
+  "consumption": {
+    "unit": "flex_credits",
+    "committed": 300000,
+    "consumed": 225000,
+    "utilizationPercent": 75,
+    "averageDailyBurn": 7500,
+    "periodStart": "2026-07-29",
+    "periodEnd": "2026-08-27"
+  },
+  "seats": {
+    "entitled": 150,
+    "billed": 132,
+    "utilizationPercent": 88
+  },
+  "topProducts": [
+    {
+      "product": "Functions",
+      "flexCreditsConsumed": 92000
+    },
+    {
+      "product": "AI Gateway",
+      "flexCreditsConsumed": 61000
+    },
+    {
+      "product": "Edge Network",
+      "flexCreditsConsumed": 44000
+    },
+    {
+      "product": "Web Analytics",
+      "flexCreditsConsumed": 28000
+    }
+  ],
+  "adoption": {
+    "v0": true,
+    "aiGateway": true,
+    "secureCompute": false,
+    "eaa": true
+  },
+  "dataFreshnessDate": "2026-08-28"
+}

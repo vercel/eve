@@ -1,168 +1,175 @@
-/**
- * Tool-hosted authorization wiring for authored tools that resolve auth
- * providers inline with {@link ToolContext.getToken} and
- * {@link ToolContext.requireAuth}.
- *
- * Mirrors the connection authorization flow (see
- * `runtime/framework-tools/connection-search-dynamic.ts`) but scopes the
- * per-step token cache and framework-owned callback URL by the tool's
- * path-derived name and provider key instead of a connection name. All the shared
- * machinery — principal resolution, cache reads/writes, the park/resume
- * webhook dance, and the loop guard — lives in
- * `runtime/connections/scoped-authorization.ts`; this module is the thin
- * execution-layer adapter that wraps one tool's `execute`.
- */
-
 import { buildBaseToolContext } from "#context/build-base-tool-context.js";
-import type { SessionAuthContext } from "#channel/types.js";
-import {
-  ConnectionAuthorizationFailedError,
-  ConnectionAuthorizationRequiredError,
-  isConnectionAuthorizationRequiredError,
-} from "#public/connections/errors.js";
-import type { ApprovalResponseAuth } from "#public/definitions/approval.js";
-import type { ToolAuthOptions, ToolAuthProvider, ToolContext } from "#public/definitions/tool.js";
-import { type AuthorizationChallenge, requestAuthorization } from "#harness/authorization.js";
-import {
-  type AuthorizationDefinition,
-  supportsInteractiveAuthorization,
-  type TokenResult,
-} from "#runtime/connections/types.js";
-import { normalizeAuthorizationSpec } from "#runtime/connections/validate-authorization.js";
-import {
-  completeScopedAuthorization,
-  evictScopedToken,
-  resolveScopedToken,
-  startScopedAuthorization,
-  type ScopedAuthorization,
-} from "#runtime/connections/scoped-authorization.js";
-import type { ToolExecuteOptions } from "#shared/tool-definition.js";
-import type { TaskExec } from "#shared/tool-task.js";
+import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
+import type { AlsContext } from "#context/container.js";
+import { HandleEventKey, SandboxKey, ToolChannelKey } from "#context/keys.js";
+import { commitDataFact } from "#harness/session-machine/data.js";
+import type { JsonValue } from "#protocol/session-events/envelope.js";
+import { validateCustomDataPayload } from "#protocol/session-events/custom-data.js";
+import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
+import type { SessionAuthContext } from "#channel/types.js";
+import type { ApprovalResponseAuth } from "#approval/definition.js";
+import type {
+  ApprovedCall,
+  ToolAuthOptions,
+  ToolAuthProvider,
+  ToolContext,
+  ToolExecuteOptions,
+} from "#tools/definition.js";
+import {
+  createAuthorizationContext,
+  createPrewarmTokenResolver,
+} from "#runtime/authorization-context.js";
 
-/**
- * Wraps one authored tool's `execute` with a context that supports inline
- * provider auth (`ctx.getToken(connect("..."))`).
- *
- * On a thrown provider-scoped authorization request — implicit from
- * `ctx.getToken(provider)` or explicit via `ctx.requireAuth(provider)` — the
- * wrapper either fails terminally (token rejected immediately after sign-in)
- * or evicts the rejected token from the per-step cache and starts the
- * interactive flow, returning an `AuthorizationSignal` to park the turn.
- * Interactive strategies never rethrow the raw `Required` into the model: if
- * no callback URL can be minted, they fail with a classified
- * {@link ConnectionAuthorizationFailedError} instead. Non-interactive
- * strategies rethrow the original error because they have no consent flow to
- * park on.
- */
+const TOOL_PREWARM = Symbol.for("eve.tool-prewarm");
+
+export type ToolPrewarmFn = (ctx: {
+  readonly abortSignal: AbortSignal;
+  getSandbox(): Promise<void>;
+  getToken(provider: ToolAuthProvider, options?: ToolAuthOptions): Promise<void>;
+}) => void | Promise<void>;
+
+export function readToolPrewarm(value: unknown): ToolPrewarmFn | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const prewarm = Reflect.get(value, TOOL_PREWARM);
+  return typeof prewarm === "function" ? (prewarm as ToolPrewarmFn) : undefined;
+}
+
 type ToolExecuteWithAuthInput<TInput> = {
   readonly scope: string;
-} & (
-  | {
-      readonly execution: "background";
-      readonly execute: (toolInput: TInput, ctx: ToolContext, task: TaskExec) => unknown;
-    }
-  | {
-      readonly execution?: never;
-      readonly execute: (toolInput: TInput, ctx: ToolContext, task?: TaskExec) => unknown;
-    }
-);
+  readonly execute: (toolInput: TInput, ctx: ToolContext) => unknown;
+};
 
-export function createToolExecuteWithAuth<TInput>(
-  input: ToolExecuteWithAuthInput<TInput>,
-): (
-  toolInput: TInput,
-  options: ToolExecuteOptions,
-  task?: TaskExec,
-) => Promise<unknown> | AsyncIterable<unknown> {
-  const { scope } = input;
-
-  // An async wrapper would turn an async generator into Promise<AsyncIterable>,
-  // which the AI SDK treats as one non-serializable terminal output.
-  return (
-    toolInput: TInput,
-    options: ToolExecuteOptions,
-    task?: TaskExec,
-  ): Promise<unknown> | AsyncIterable<unknown> => {
-    const justAuthorizedScopes = new Set<string>();
-    const ctx = buildToolContext({
-      inlineAuthState: {},
-      justAuthorizedScopes,
-      options,
-      scope,
-    });
-
-    try {
-      let output: unknown;
-      if (input.execution === "background") {
-        if (task === undefined) {
-          throw new Error("Background tool execution requires a task runtime.");
+export function createToolExecuteWithAuth<TInput>(input: ToolExecuteWithAuthInput<TInput>) {
+  return (toolInput: TInput, options: ToolExecuteOptions) => {
+    const auth = createAuthorizationContext({ scope: input.scope });
+    const base = buildBaseToolContext({ options, toolName: input.scope });
+    const alsCtx = options.ctx;
+    const handleEvent = alsCtx?.get(HandleEventKey);
+    let settled = false;
+    const pendingEmissions: Promise<void>[] = [];
+    const ctx: ToolContext = {
+      ...base,
+      messages: options.messages,
+      ...(alsCtx?.get(ToolChannelKey) ?? {
+        channel: { kind: "unknown", metadata: {} },
+        to: unavailableChannelTo,
+      }),
+      getToken: auth.getToken,
+      requireAuth: auth.requireAuth,
+      emitData: (kind: string, value: JsonValue, emitOptions?: EmitDataOptions) => {
+        if (settled) {
+          throw new Error(
+            `Tool "${input.scope}" called ctx.emitData() after its execution settled. Await the work that calls it before returning.`,
+          );
         }
-        output = input.execute(toolInput, ctx, task);
-      } else {
-        output = input.execute(toolInput, ctx, task);
-      }
-      if (isAsyncIterable(output)) {
-        return handleToolIterableErrors(output);
-      }
-      return Promise.resolve(output).catch(handleToolError);
-    } catch (err) {
-      return handleToolError(err);
-    }
-
-    async function handleToolError(error: unknown): Promise<unknown> {
-      if (isToolAuthorizationRequiredError(error)) {
-        return await handleAuthorizationRequests(error.requests);
-      }
-      throw error;
-    }
-
-    async function* handleToolIterableErrors(
-      output: AsyncIterable<unknown>,
-    ): AsyncIterable<unknown> {
+        if (emitOptions?.scope === "turn" && base.session.turn?.id === undefined) {
+          throw new Error(
+            `Tool "${input.scope}" called ctx.emitData() with { scope: "turn" } while no turn is active. Omit scope or pass { scope: "session" }.`,
+          );
+        }
+        const turnId = emitOptions?.scope === "session" ? undefined : base.session.turn?.id;
+        const publication = commitDataFact(
+          validateCustomDataPayload(kind, value, emitOptions),
+          turnId === undefined ? undefined : { turnId },
+        );
+        if (handleEvent !== undefined) {
+          let pending: Promise<void>;
+          try {
+            pending = Promise.resolve(handleEvent(publication));
+          } catch (error) {
+            pending = Promise.reject(error);
+          }
+          pending.catch(() => undefined);
+          pendingEmissions.push(pending);
+        }
+      },
+      ...(options.approval !== undefined && {
+        approval: approvalOf(options.approval.responder, auth),
+      }),
+    };
+    const settle = (ok: boolean): Promise<void> | undefined => {
+      settled = true;
+      if (pendingEmissions.length === 0) return undefined;
+      return Promise.allSettled(pendingEmissions).then((results) => {
+        if (!ok) return;
+        const failure = results.find(
+          (result): result is PromiseRejectedResult => result.status === "rejected",
+        );
+        if (failure !== undefined) throw failure.reason;
+      });
+    };
+    const wrapIterable = async function* (iterable: AsyncIterable<unknown>) {
+      let ok = false;
       try {
-        for await (const value of output) {
-          yield value;
-        }
-      } catch (error) {
-        yield await handleToolError(error);
+        yield* iterable;
+        ok = true;
+      } finally {
+        await settle(ok);
       }
-    }
+    };
+    return auth.run(() => {
+      try {
+        const result = input.execute(toolInput, ctx);
+        if (isAsyncIterable(result)) return wrapIterable(result);
+        if (result instanceof Promise) {
+          return result.then(
+            (value) => settle(true)?.then(() => value) ?? value,
+            (error) => settle(false)?.then(() => Promise.reject(error)) ?? Promise.reject(error),
+          );
+        }
+        return settle(true)?.then(() => result) ?? result;
+      } catch (error) {
+        const pending = settle(false);
+        if (pending !== undefined) return pending.then(() => Promise.reject(error));
+        throw error;
+      }
+    });
   };
 }
 
-/** Builds the narrow token capability used by approval response authorizers. */
+export function createToolPrewarmWithAuth(input: {
+  readonly prewarm: ToolPrewarmFn;
+  readonly scope: string;
+}): (options: { readonly abortSignal: AbortSignal; readonly ctx?: AlsContext }) => Promise<void> {
+  return async ({ abortSignal, ctx }) => {
+    await input.prewarm({
+      abortSignal,
+      getSandbox: async () => {
+        if (abortSignal.aborted) return;
+        await ctx?.get(SandboxKey)?.open();
+      },
+      getToken: createPrewarmTokenResolver({ ctx, scope: input.scope }),
+    });
+  };
+}
+
+const unavailableChannelTo: CrossChannelToFn = () => {
+  throw new Error("ctx.to() is only available while a session's turn runs the tool.");
+};
+
+function approvalOf(
+  responder: SessionAuthContext,
+  auth: ReturnType<typeof createAuthorizationContext>,
+): ApprovedCall {
+  return {
+    responder: {
+      ...responder,
+      getToken: (provider, options) => auth.getResponderToken(responder, provider, options),
+    },
+  };
+}
+
 export function buildApprovalResponseAuth(input: {
   readonly responder: SessionAuthContext;
   readonly scope: string;
 }): ApprovalResponseAuth {
-  const inlineAuthState: InlineAuthState = {};
-  const justAuthorizedScopes = new Set<string>();
+  const auth = createAuthorizationContext({ scope: input.scope, boundResponder: input.responder });
   return {
-    async getToken(provider?: ToolAuthProvider, options?: ToolAuthOptions): Promise<TokenResult> {
-      if (provider === undefined) throw missingProviderError("ctx.getToken");
-      return await resolveInlineToken({
-        boundResponder: input.responder,
-        inlineAuthState,
-        justAuthorizedScopes,
-        options: namespaceApprovalAuthOptions(input.scope, options),
-        provider,
-        toolScope: input.scope,
-      });
-    },
-    requireAuth(provider?: ToolAuthProvider, options?: ToolAuthOptions): never {
-      if (provider === undefined) throw missingProviderError("ctx.requireAuth");
-      const scoped = buildInlineScopedAuthorization({
-        boundResponder: input.responder,
-        inlineAuthState,
-        options: namespaceApprovalAuthOptions(input.scope, options),
-        provider,
-        toolScope: input.scope,
-      });
-      throw new ToolAuthorizationRequiredError([
-        { justAuthorized: justAuthorizedScopes.has(scoped.scope), scoped },
-      ]);
-    },
+    getToken: (provider, options) =>
+      auth.getToken(provider, namespaceApprovalAuthOptions(input.scope, options)),
+    requireAuth: (provider, options) =>
+      auth.requireAuth(provider, namespaceApprovalAuthOptions(input.scope, options)),
   };
 }
 
@@ -173,247 +180,4 @@ function namespaceApprovalAuthOptions(
   return options?.authKey === undefined
     ? options
     : { ...options, authKey: `${scope}:${options.authKey}` };
-}
-
-/** Starts authorization requested by an approval response authorizer. */
-export async function handleApprovalResponsePolicyError(error: unknown): Promise<unknown> {
-  if (!isToolAuthorizationRequiredError(error)) throw error;
-  return await handleAuthorizationRequests(error.requests);
-}
-
-function buildToolContext(input: {
-  readonly options: ToolExecuteOptions;
-  readonly scope: string;
-  readonly justAuthorizedScopes: Set<string>;
-  readonly inlineAuthState: InlineAuthState;
-}): ToolContext {
-  const { scope, justAuthorizedScopes, inlineAuthState } = input;
-  const base = buildBaseToolContext({ options: input.options, toolName: scope });
-  return {
-    ...base,
-    async getToken(provider?: ToolAuthProvider, options?: ToolAuthOptions): Promise<TokenResult> {
-      if (provider === undefined) throw missingProviderError("ctx.getToken");
-      return await resolveInlineToken({
-        inlineAuthState,
-        justAuthorizedScopes,
-        options,
-        provider,
-        toolScope: scope,
-      });
-    },
-    requireAuth(provider?: ToolAuthProvider, options?: ToolAuthOptions): never {
-      if (provider === undefined) throw missingProviderError("ctx.requireAuth");
-      const scoped = buildInlineScopedAuthorization({
-        inlineAuthState,
-        options,
-        provider,
-        toolScope: scope,
-      });
-      throw new ToolAuthorizationRequiredError([
-        {
-          justAuthorized: justAuthorizedScopes.has(scoped.scope),
-          scoped,
-        },
-      ]);
-    },
-  };
-}
-
-async function resolveInlineToken(input: {
-  readonly boundResponder?: SessionAuthContext;
-  readonly toolScope: string;
-  readonly provider: ToolAuthProvider;
-  readonly options?: ToolAuthOptions;
-  readonly justAuthorizedScopes: Set<string>;
-  readonly inlineAuthState: InlineAuthState;
-}): Promise<TokenResult> {
-  const { justAuthorizedScopes } = input;
-  const scoped = buildInlineScopedAuthorization(input);
-  if (!justAuthorizedScopes.has(scoped.scope) && (await completeScopedAuthorization(scoped))) {
-    justAuthorizedScopes.add(scoped.scope);
-  }
-
-  try {
-    return await resolveScopedToken(scoped);
-  } catch (err) {
-    if (!isConnectionAuthorizationRequiredError(err)) throw err;
-    throw new ToolAuthorizationRequiredError([
-      {
-        cause: err,
-        justAuthorized: justAuthorizedScopes.has(scoped.scope),
-        scoped,
-      },
-    ]);
-  }
-}
-
-async function handleAuthorizationRequests(
-  requests: readonly ToolAuthorizationRequiredRequest[],
-): Promise<unknown> {
-  const challenges: AuthorizationChallenge[] = [];
-  let nonInteractiveError: Error | undefined;
-
-  for (const request of requests) {
-    const { scoped } = request;
-
-    // Loop guard: a token minted this turn that is still rejected
-    // means the grant itself is broken — fail terminally instead of
-    // re-prompting into an infinite sign-in loop.
-    if (request.justAuthorized) {
-      throw new ConnectionAuthorizationFailedError(scoped.scope, {
-        message: `Tool "${scoped.scope}" rejected the token immediately after authorization.`,
-        reason: "token_rejected_after_authorization",
-        retryable: false,
-      });
-    }
-
-    // The resolved bearer was rejected (a downstream 401 mapped to
-    // requireAuth, or getToken re-reporting Required). Drop it from
-    // every cache layer — eve's per-step cache and the strategy's own
-    // (e.g. the @vercel/connect token cache) — so the
-    // re-authorization re-resolves a genuinely fresh token instead of
-    // re-reading the rejected one. Mirrors the MCP client.
-    await evictScopedToken(scoped);
-
-    const signal = await startScopedAuthorization(scoped);
-    if (signal !== undefined) {
-      challenges.push(...signal.challenges);
-      continue;
-    }
-
-    // No park signal. For an interactive strategy this means the
-    // framework could not mint a callback URL (no session id / base
-    // URL in context). Never let the raw `Required` reach the model —
-    // it improvises by surfacing the auth URL as text and loops
-    // (see research/per-tool-auth-known-issues.md, issue 2). Fail with
-    // a classified, terminal authorization error instead. Non-interactive
-    // strategies have no consent flow, so their original error is the
-    // right thing for the model to see.
-    if (supportsInteractiveAuthorization(scoped.authorization)) {
-      throw new ConnectionAuthorizationFailedError(scoped.scope, {
-        message:
-          `Tool "${scoped.scope}" requires sign-in, but no authorization callback URL ` +
-          `could be minted for this run (missing session context).`,
-        reason: "authorization_callback_unavailable",
-        retryable: false,
-      });
-    }
-
-    nonInteractiveError ??=
-      request.cause instanceof Error
-        ? request.cause
-        : new ConnectionAuthorizationRequiredError(scoped.scope);
-  }
-
-  if (challenges.length > 0) {
-    return requestAuthorization(challenges);
-  }
-
-  throw nonInteractiveError ?? new Error("Tool authorization is required.");
-}
-
-function buildInlineScopedAuthorization(input: {
-  readonly boundResponder?: SessionAuthContext;
-  readonly toolScope: string;
-  readonly provider: ToolAuthProvider;
-  readonly options?: ToolAuthOptions;
-  readonly inlineAuthState: InlineAuthState;
-}): ScopedAuthorization {
-  const authorization = normalizeInlineProvider(input.provider, input.options);
-  return {
-    authorization,
-    boundResponder: input.boundResponder,
-    connection: input.options?.connection ?? { url: "" },
-    scope:
-      input.options?.authKey === undefined
-        ? deriveInlineScope({
-            authorization,
-            inlineAuthState: input.inlineAuthState,
-            provider: input.provider,
-            toolScope: input.toolScope,
-          })
-        : validateInlineAuthKey(input.options.authKey),
-  };
-}
-
-function normalizeInlineProvider(
-  provider: ToolAuthProvider,
-  options: ToolAuthOptions | undefined,
-): AuthorizationDefinition {
-  const authorization = normalizeAuthorizationSpec(provider, "ctx.getToken:", "provider");
-  if (options?.displayName === undefined) {
-    return authorization;
-  }
-  if (options.displayName.length === 0) {
-    throw new Error(`ctx.getToken: The "options.displayName" field must be a non-empty string.`);
-  }
-  return { ...authorization, displayName: options.displayName };
-}
-
-function deriveInlineScope(input: {
-  readonly toolScope: string;
-  readonly authorization: AuthorizationDefinition;
-  readonly provider: ToolAuthProvider;
-  readonly inlineAuthState: InlineAuthState;
-}): string {
-  const connector = input.authorization.vercelConnect?.connector;
-  if (connector !== undefined) {
-    return `${input.toolScope}__${sanitizeScopeSegment(connector)}`;
-  }
-
-  if (input.inlineAuthState.anonymousProvider === undefined) {
-    input.inlineAuthState.anonymousProvider = input.provider;
-  } else if (input.inlineAuthState.anonymousProvider !== input.provider) {
-    throw new Error(
-      `ctx.getToken: Multiple inline auth providers without provider metadata need explicit auth keys. ` +
-        `Pass options.authKey for each provider, for example ` +
-        `ctx.getToken(auth, { authKey: "github" }).`,
-    );
-  }
-
-  return `${input.toolScope}__inline_auth`;
-}
-
-function validateInlineAuthKey(authKey: string): string {
-  if (!/^[A-Za-z0-9_.:-]+$/u.test(authKey)) {
-    throw new Error(
-      `ctx.getToken: The "options.authKey" field must contain only letters, digits, "_", "-", ".", or ":".`,
-    );
-  }
-  return authKey;
-}
-
-function sanitizeScopeSegment(value: string): string {
-  const sanitized = value.replace(/[^A-Za-z0-9_.:-]+/gu, "_").replace(/^_+|_+$/gu, "");
-  return sanitized.length > 0 ? sanitized : "provider";
-}
-
-interface ToolAuthorizationRequiredRequest {
-  readonly scoped: ScopedAuthorization;
-  readonly justAuthorized: boolean;
-  readonly cause?: unknown;
-}
-
-interface InlineAuthState {
-  anonymousProvider?: ToolAuthProvider;
-}
-
-class ToolAuthorizationRequiredError extends Error {
-  readonly requests: readonly ToolAuthorizationRequiredRequest[];
-
-  constructor(requests: readonly ToolAuthorizationRequiredRequest[]) {
-    super("Tool authorization required.");
-    this.name = "ToolAuthorizationRequiredError";
-    this.requests = requests;
-  }
-}
-
-function isToolAuthorizationRequiredError(err: unknown): err is ToolAuthorizationRequiredError {
-  return err instanceof Error && err.name === "ToolAuthorizationRequiredError";
-}
-
-function missingProviderError(method: "ctx.getToken" | "ctx.requireAuth"): Error {
-  return new Error(
-    `${method}: Pass an auth provider, for example ${method}(connect("github/myagent")).`,
-  );
 }

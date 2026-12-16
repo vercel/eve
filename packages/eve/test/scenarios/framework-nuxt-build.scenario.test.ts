@@ -1,14 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { createNuxtEveServiceDescriptor } from "../../src/internal/testing/scenario-apps/nuxt-eve-service.js";
-import { useScenarioApp } from "../../src/internal/testing/scenario-app.js";
-import { runPnpmCommand } from "../../src/internal/testing/run-pnpm-command.js";
+import { createNuxtEveServiceDescriptor } from "#testing/scenario-apps/nuxt-eve-service.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 
-const REPO_ROOT = fileURLToPath(new URL("../../../..", import.meta.url));
 const scenarioApp = useScenarioApp();
 
 const NUXT_EVE_SERVICE_DESCRIPTOR = createNuxtEveServiceDescriptor({
@@ -58,24 +56,9 @@ function isFilesystemHandle(route: unknown): boolean {
 }
 
 describe("framework-nuxt build", () => {
-  it("builds the Nuxt framework fixture against the workspace eve dist", async () => {
-    await runPnpmCommand({
-      args: ["--filter", "framework-nuxt", "build"],
-      cwd: REPO_ROOT,
-    });
-  }, 300_000);
-
   it("emits the eve service and route into the Vercel Build Output", async () => {
     const app = await scenarioApp(NUXT_EVE_SERVICE_DESCRIPTOR);
 
-    // Build the Nuxt app directly with the env a real Vercel build container
-    // always provides. `VERCEL` triggers both Nitro's Vercel preset (via
-    // std-env provider detection) and the eve module's service generation;
-    // `NITRO_PRESET` pins the preset so the assertion does not depend on
-    // detection heuristics. `vercel build` is intentionally not used here: run
-    // unauthenticated it strips these system env vars, so Nitro would fall back
-    // to the node-server preset and emit no Build Output. Vercel's own
-    // assembly of the generated service is covered by the Next.js scenario.
     await runPnpmCommand({
       args: ["exec", "nuxt", "build"],
       cwd: app.appRoot,

@@ -1,8 +1,408 @@
 {
   "$schema": "https://turborepo.com/schema.json",
   "envMode": "strict",
-  "globalDependencies": [".nvmrc", "pnpm-workspace.yaml", "tsconfig.json"],
+  "futureFlags": {
+    "affectedUsingTaskInputs": true
+  },
+  "globalDependencies": [
+    ".nvmrc",
+    "pnpm-workspace.yaml",
+    "packages/tsconfig.extension.json",
+    "scripts/install-ci-tools.mjs",
+    "tsconfig.json"
+  ],
+  "globalPassThroughEnv": ["EVE_TELEMETRY_DISABLED", "PNPM_CONFIG_VIRTUAL_STORE_TYPE"],
   "tasks": {
+    "//#check:deps": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,vue,svelte,md,mdx,css,sql,wgsl,py,png,svg,webp,woff2}"
+      ],
+      "tags": ["ci"]
+    },
+    "//#check:sandbox-image-tag": {
+      "inputs": [
+        "packages/eve/Dockerfile",
+        "packages/eve/Dockerfile.git",
+        "packages/eve/src/sandbox/runtime/bindings/eve-image.ts",
+        "scripts/sandbox-image-tag.mjs"
+      ],
+      "tags": ["ci"]
+    },
+    "//#check:templates": {
+      "cache": false,
+      "dependsOn": ["eve#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.changeset/**",
+        "!.github/**",
+        "!apps/bench-agent/**",
+        "!apps/docs/**",
+        "!apps/eve-bench/**",
+        "!apps/fixtures/**",
+        "!apps/frameworks/**",
+        "!apps/package-artifacts/**",
+        "!docs/**",
+        "!e2e/**",
+        "!examples/**",
+        "!packages/**",
+        "!research/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"]
+    },
+    "//#check:templates:lockfile": {
+      "cache": true,
+      "inputs": [
+        "apps/templates/**",
+        "scripts/check-template-compatibility.mjs",
+        "pnpm-lock.yaml",
+        "!apps/templates/**/node_modules/**",
+        "!apps/templates/**/.next/**",
+        "!apps/templates/**/.nuxt/**",
+        "!apps/templates/**/.output/**",
+        "!apps/templates/**/.eve/**",
+        "!apps/templates/**/.vercel/**"
+      ],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#check:templates:1": {
+      "cache": false,
+      "dependsOn": ["eve#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.changeset/**",
+        "!.github/**",
+        "!apps/bench-agent/**",
+        "!apps/benchmarks/**",
+        "!apps/docs/**",
+        "!apps/eve-bench/**",
+        "!apps/fixtures/**",
+        "!apps/frameworks/**",
+        "!apps/package-artifacts/**",
+        "!docs/**",
+        "!e2e/**",
+        "!examples/**",
+        "!packages/**",
+        "!research/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#check:templates:2": {
+      "cache": false,
+      "dependsOn": ["eve#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.changeset/**",
+        "!.github/**",
+        "!apps/bench-agent/**",
+        "!apps/benchmarks/**",
+        "!apps/docs/**",
+        "!apps/eve-bench/**",
+        "!apps/fixtures/**",
+        "!apps/frameworks/**",
+        "!apps/package-artifacts/**",
+        "!docs/**",
+        "!e2e/**",
+        "!examples/**",
+        "!packages/**",
+        "!research/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#check:templates:3": {
+      "cache": false,
+      "dependsOn": ["eve#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.changeset/**",
+        "!.github/**",
+        "!apps/bench-agent/**",
+        "!apps/benchmarks/**",
+        "!apps/docs/**",
+        "!apps/eve-bench/**",
+        "!apps/fixtures/**",
+        "!apps/frameworks/**",
+        "!apps/package-artifacts/**",
+        "!docs/**",
+        "!e2e/**",
+        "!examples/**",
+        "!packages/**",
+        "!research/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#check:templates:4": {
+      "cache": false,
+      "dependsOn": ["eve#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.changeset/**",
+        "!.github/**",
+        "!apps/bench-agent/**",
+        "!apps/benchmarks/**",
+        "!apps/docs/**",
+        "!apps/eve-bench/**",
+        "!apps/fixtures/**",
+        "!apps/frameworks/**",
+        "!apps/package-artifacts/**",
+        "!docs/**",
+        "!e2e/**",
+        "!examples/**",
+        "!packages/**",
+        "!research/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG", "GITHUB_REF", "VERCEL_GIT_COMMIT_REF"],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#check:templates:5": {
+      "cache": false,
+      "dependsOn": ["eve#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.changeset/**",
+        "!.github/**",
+        "!apps/bench-agent/**",
+        "!apps/benchmarks/**",
+        "!apps/docs/**",
+        "!apps/eve-bench/**",
+        "!apps/fixtures/**",
+        "!apps/frameworks/**",
+        "!apps/package-artifacts/**",
+        "!docs/**",
+        "!e2e/**",
+        "!examples/**",
+        "!packages/**",
+        "!research/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#check:templates:6": {
+      "cache": false,
+      "dependsOn": ["eve#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.changeset/**",
+        "!.github/**",
+        "!apps/bench-agent/**",
+        "!apps/benchmarks/**",
+        "!apps/docs/**",
+        "!apps/eve-bench/**",
+        "!apps/fixtures/**",
+        "!apps/frameworks/**",
+        "!apps/package-artifacts/**",
+        "!docs/**",
+        "!e2e/**",
+        "!examples/**",
+        "!packages/**",
+        "!research/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#check:templates:7": {
+      "cache": false,
+      "dependsOn": ["eve#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.changeset/**",
+        "!.github/**",
+        "!apps/bench-agent/**",
+        "!apps/benchmarks/**",
+        "!apps/docs/**",
+        "!apps/eve-bench/**",
+        "!apps/fixtures/**",
+        "!apps/frameworks/**",
+        "!apps/package-artifacts/**",
+        "!docs/**",
+        "!e2e/**",
+        "!examples/**",
+        "!packages/**",
+        "!research/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#check:templates:8": {
+      "cache": false,
+      "dependsOn": ["eve#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.changeset/**",
+        "!.github/**",
+        "!apps/bench-agent/**",
+        "!apps/benchmarks/**",
+        "!apps/docs/**",
+        "!apps/eve-bench/**",
+        "!apps/fixtures/**",
+        "!apps/frameworks/**",
+        "!apps/package-artifacts/**",
+        "!docs/**",
+        "!e2e/**",
+        "!examples/**",
+        "!packages/**",
+        "!research/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#check:templates:9": {
+      "cache": false,
+      "dependsOn": ["eve#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.changeset/**",
+        "!.github/**",
+        "!apps/bench-agent/**",
+        "!apps/benchmarks/**",
+        "!apps/docs/**",
+        "!apps/eve-bench/**",
+        "!apps/fixtures/**",
+        "!apps/frameworks/**",
+        "!apps/package-artifacts/**",
+        "!docs/**",
+        "!e2e/**",
+        "!examples/**",
+        "!packages/**",
+        "!research/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#check:templates:10": {
+      "cache": false,
+      "dependsOn": ["eve#build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.changeset/**",
+        "!.github/**",
+        "!apps/bench-agent/**",
+        "!apps/benchmarks/**",
+        "!apps/docs/**",
+        "!apps/eve-bench/**",
+        "!apps/fixtures/**",
+        "!apps/frameworks/**",
+        "!apps/package-artifacts/**",
+        "!docs/**",
+        "!e2e/**",
+        "!examples/**",
+        "!packages/**",
+        "!research/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:16"]
+    },
+    "//#check:template-files": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.changeset/**",
+        "!.github/**",
+        "!apps/bench-agent/**",
+        "!apps/eve-bench/**",
+        "!apps/fixtures/**",
+        "!apps/frameworks/**",
+        "!apps/package-artifacts/**",
+        "!docs/**",
+        "!e2e/**",
+        "!examples/**",
+        "!packages/**",
+        "!research/**"
+      ],
+      "tags": ["ci"]
+    },
+    "//#docs:check": {
+      "dependsOn": ["eve#build:compiled"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.changeset/**",
+        "!.github/**",
+        "!apps/**",
+        "!e2e/**",
+        "!examples/**",
+        "!research/**"
+      ],
+      "tags": ["ci"]
+    },
+    "//#guard:docs-budget": {
+      "cache": false,
+      "tags": ["ci"]
+    },
+    "//#guard:eve-core": {
+      "dependsOn": ["eve#build:compiled"],
+      "inputs": ["packages/eve/src/**", "packages/eve/package.json", "scripts/guard-eve-core.mjs"],
+      "tags": ["ci"]
+    },
+    "//#guard:fixtures": {
+      "inputs": ["packages/eve/test/fixtures/**", "scripts/guard-test-fixtures.mjs"],
+      "tags": ["ci"]
+    },
+    "//#guard:invariants": {
+      "tags": ["ci"]
+    },
+    "//#guard:safety-mutations": {
+      "dependsOn": ["eve#build:compiled"],
+      "inputs": [
+        "packages/eve/src/**",
+        "scripts/guard-safety-mutations.mjs",
+        "scripts/safety-mutations.vitest.config.mjs",
+        "scripts/safety-mutations.d/**"
+      ],
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#lint": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!**/*.{md,mdx,yaml,yml,sql,css,wgsl,py,png,svg,webp,woff2,txt}"
+      ],
+      "tags": ["ci", "ci:cpus:4"]
+    },
+    "//#test:eval-benchmark": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!.changeset/**",
+        "!apps/**",
+        "!docs/**",
+        "!e2e/fixtures/**",
+        "!examples/**",
+        "!research/**"
+      ],
+      "tags": ["ci"]
+    },
+    "//#test:scripts": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.agents/**",
+        "!apps/bench-agent/**",
+        "!apps/docs/**",
+        "!apps/eve-bench/**",
+        "!apps/fixtures/**",
+        "!apps/frameworks/**",
+        "!apps/package-artifacts/**",
+        "!apps/templates/**",
+        "!docs/**",
+        "!e2e/**",
+        "!examples/**",
+        "!research/**"
+      ],
+      "tags": ["ci"]
+    },
     "build": {
       "dependsOn": ["^build"],
       "env": ["VERCEL"],
@@ -14,9 +414,20 @@
         "!.output/**",
         "!.svelte-kit/**",
         "!.turbo/**",
+        "!.package/**",
+        "!.package-staging-*/**",
         "!node_modules/**"
       ],
-      "outputs": ["dist/**", ".next/**", "!.next/cache/**", ".output/**", ".vercel/output/**"]
+      "outputs": [
+        "dist/**",
+        ".package/**",
+        ".next/**",
+        "!.next/cache/**",
+        ".output/**",
+        ".vercel/output/**",
+        "LICENSE",
+        "NOTICE"
+      ]
     },
     "build:types": {
       "dependsOn": ["^build:types"],
@@ -56,8 +467,40 @@
       ],
       "outputs": []
     },
+    "e2e:postgres": {
+      "cache": false,
+      "dependsOn": ["e2e:dependencies"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/e2e/fixtures/e2e-postgres/**",
+        "!$TURBO_ROOT$/e2e/fixtures/e2e-postgres/node_modules/**",
+        "!$TURBO_ROOT$/e2e/fixtures/e2e-postgres/.turbo/**",
+        "$TURBO_ROOT$/e2e/matrix.json",
+        "$TURBO_ROOT$/scripts/resolve-sandbox-image.mjs",
+        "$TURBO_ROOT$/scripts/run-e2e-postgres.mjs",
+        "$TURBO_ROOT$/scripts/sandbox-image-tag.mjs"
+      ],
+      "passThroughEnv": ["CI", "EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:8"],
+      "with": ["@eve-e2e/postgres#postgres"]
+    },
+    "e2e:dependencies": {
+      "cache": false,
+      "dependsOn": ["^build"]
+    },
     "test:e2e": {
       "cache": false,
+      "dependsOn": ["e2e:dependencies"],
+      "env": [
+        "AI_GATEWAY_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "EVE_E2E_DUMP_CONTEXT",
+        "EVE_E2E_MODEL",
+        "EVE_E2E_WORKFLOW_WORLD",
+        "EVE_SANDBOX_IMAGE_TAG",
+        "GOOGLE_GENERATIVE_AI_API_KEY",
+        "OPENAI_API_KEY"
+      ],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.eve/**",
@@ -72,6 +515,7 @@
     },
     "test:integration": {
       "cache": false,
+      "tags": ["ci"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.eve/**",
@@ -86,6 +530,8 @@
     },
     "test:scenario": {
       "cache": false,
+      "dependsOn": ["^build"],
+      "env": ["EVE_SANDBOX_IMAGE_TAG"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.eve/**",
@@ -99,7 +545,8 @@
       "outputs": []
     },
     "test:unit": {
-      "cache": false,
+      "dependsOn": ["^build"],
+      "tags": ["ci"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.eve/**",
@@ -112,8 +559,15 @@
       ],
       "outputs": []
     },
+    "@eve/core#typecheck": {
+      "dependsOn": ["eve#build:compiled"],
+      "tags": ["ci"],
+      "inputs": ["$TURBO_DEFAULT$", "../../packages/eve/src/**", "../../packages/eve/package.json"],
+      "outputs": []
+    },
     "typecheck": {
       "dependsOn": ["^build"],
+      "tags": ["ci"],
       "inputs": [
         "**/*.ts",
         "**/*.tsx",

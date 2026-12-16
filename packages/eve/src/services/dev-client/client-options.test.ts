@@ -17,7 +17,7 @@ afterEach(() => {
 describe("resolveDevelopmentClientOptions", () => {
   it("targets the given host without inferring credentials from locality", () => {
     const options = resolveDevelopmentClientOptions("http://localhost:3000");
-    expect(options.host).toBe("http://localhost:3000");
+    expect(options.baseUrl).toBe("http://localhost:3000");
     expect(options.auth).toBeUndefined();
     expect(options.headers).toBeUndefined();
 
@@ -43,9 +43,24 @@ describe("resolveDevelopmentClientOptions", () => {
 
     expect(options).toMatchObject({
       auth: { bearer: token },
-      host: "http://127.0.0.1:3000",
+      baseUrl: "http://127.0.0.1:3000",
       redirect: "manual",
     });
+  });
+
+  it("marks requests from an attached local TUI as interactive", async () => {
+    const options = resolveLocalDevelopmentClientOptions({
+      headers: { "x-eve-dev-interactive-client": "0" },
+      interactiveClient: true,
+      serverUrl: "http://127.0.0.1:3000",
+      token: async () => "user-oidc-token",
+    });
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
+    await new Client(options).fetch("/eve/v1/info");
+
+    const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+    expect(headers.get("x-eve-dev-interactive-client")).toBe("1");
   });
 
   it("does not override explicit local authorization with the linked Vercel bearer", async () => {
@@ -97,10 +112,9 @@ describe("resolveDevelopmentClientOptions", () => {
       serverUrl: "https://verified.example.com",
     });
 
-    expect(options.host).toBe("https://verified.example.com");
+    expect(options.baseUrl).toBe("https://verified.example.com");
     expect(options.redirect).toBe("manual");
     expect(options.headers).toBe(credentials.resolveBypassHeaders);
-    // The token flows through the higher-level vercelOidc auth, never headers.
     expect(options.auth).toEqual({ vercelOidc: { token: expect.any(Function) } });
   });
 

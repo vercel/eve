@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 import { resolveInitTarget } from "./init-target.js";
 
@@ -58,12 +58,26 @@ describe("resolveInitTarget", () => {
     });
   });
 
-  it("requires explicit current-directory syntax for an existing package", async () => {
-    const projectPath = await createScratchDirectory("eve-init-target-package-");
+  it.each([undefined, ".", "./", "nested/../."] as const)(
+    "adds to an existing package when target is %j",
+    async (target) => {
+      const projectPath = await createScratchDirectory("eve-init-target-package-");
+      await writeFile(join(projectPath, "package.json"), "{}\n");
+
+      await expect(resolveTarget(projectPath, target)).resolves.toEqual({
+        kind: "existing",
+        projectPath,
+      });
+    },
+  );
+
+  it("adds to an existing package addressed by a relative path", async () => {
+    const parentDirectory = await createScratchDirectory("eve-init-target-parent-package-");
+    const projectPath = join(parentDirectory, "existing-app");
+    await mkdir(projectPath);
     await writeFile(join(projectPath, "package.json"), "{}\n");
 
-    await expect(resolveTarget(projectPath)).rejects.toThrow("explicit `eve init .`");
-    await expect(resolveTarget(projectPath, ".")).resolves.toEqual({
+    await expect(resolveTarget(parentDirectory, "existing-app")).resolves.toEqual({
       kind: "existing",
       projectPath,
     });
@@ -78,11 +92,31 @@ describe("resolveInitTarget", () => {
     await expect(resolveTarget(projectPath, ".")).rejects.toThrow("An eve project already exists");
   });
 
-  it("lists arbitrary content instead of guessing how to integrate it", async () => {
+  it("stops when a path target is an eve agent workspace", async () => {
+    const parentDirectory = await createScratchDirectory("eve-init-target-workspace-parent-");
+    const projectPath = join(parentDirectory, "workspace");
+    await mkdir(join(projectPath, "agents", "support", "agent"), { recursive: true });
+    await writeFile(join(projectPath, "agents", "support", "agent", "agent.ts"), "export {};\n");
+    await writeFile(join(projectPath, "package.json"), "{}\n");
+
+    await expect(resolveTarget(parentDirectory, "workspace")).rejects.toThrow(
+      "An eve project already exists",
+    );
+  });
+
+  it("lists arbitrary content with a runnable init hint and caps long entry lists", async () => {
     const projectPath = await createScratchDirectory("eve-init-target-content-");
     await writeFile(join(projectPath, "README.md"), "# Existing\n");
     await writeFile(join(projectPath, ".unknown"), "value\n");
 
-    await expect(resolveTarget(projectPath, ".")).rejects.toThrow("  - .unknown\n  - README.md");
+    await expect(resolveTarget(projectPath, ".")).rejects.toThrow(
+      /eve init my-agent[\s\S]*  - \.unknown\n  - README\.md$/u,
+    );
+
+    for (const name of ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]) {
+      await writeFile(join(projectPath, name), "x\n");
+    }
+
+    await expect(resolveTarget(projectPath, ".")).rejects.toThrow("  - and 2 more");
   });
 });

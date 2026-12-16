@@ -1,16 +1,14 @@
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import type { ScenarioAppDescriptor } from "../../src/internal/testing/scenario-app.js";
-import { createNextEveProxyDescriptor } from "../../src/internal/testing/scenario-apps/next-eve-proxy.js";
-import { useScenarioApp } from "../../src/internal/testing/scenario-app.js";
-import { runPnpmCommand } from "../../src/internal/testing/run-pnpm-command.js";
+import type { ScenarioAppDescriptor } from "#testing/scenario-app.js";
+import { createNextEveProxyDescriptor } from "#testing/scenario-apps/next-eve-proxy.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 
-const REPO_ROOT = fileURLToPath(new URL("../../../..", import.meta.url));
-const VERCEL_GENERATED_SERVICES_VERSION = "56.4.0";
+const VERCEL_GENERATED_SERVICES_VERSION = "65.14.0";
 const VERCEL_PNPM_10_PROJECT_CREATED_AT = Date.UTC(2026, 6, 13);
 const scenarioApp = useScenarioApp();
 
@@ -22,6 +20,7 @@ const NEXT_EVE_MIDDLEWARE_DESCRIPTOR = {
   ...NEXT_EVE_PROXY_DESCRIPTOR,
   files: {
     ...NEXT_EVE_PROXY_DESCRIPTOR.files,
+    "next.config.mjs": `import { withEve } from "eve/next";\n\nexport default withEve({ experimental: { turbopackDetectGlobalVirtualStore: true } }, { eveBuildCommand: "pnpm exec eve build --skip-sandbox-prewarm" });\n`,
     ".vercel/project.json": `${JSON.stringify(
       {
         orgId: "team_eve_scenario",
@@ -31,7 +30,7 @@ const NEXT_EVE_MIDDLEWARE_DESCRIPTOR = {
           buildCommand: "pnpm exec next build",
           createdAt: VERCEL_PNPM_10_PROJECT_CREATED_AT,
           framework: "nextjs",
-          nodeVersion: "24.x",
+          nodeVersion: "26.x",
           outputDirectory: null,
           rootDirectory: null,
         },
@@ -55,7 +54,7 @@ const NEXT_EVE_NAMED_SCHEDULES_DESCRIPTOR = {
           buildCommand: "pnpm exec next build",
           createdAt: VERCEL_PNPM_10_PROJECT_CREATED_AT,
           framework: "nextjs",
-          nodeVersion: "24.x",
+          nodeVersion: "26.x",
           outputDirectory: null,
           rootDirectory: null,
         },
@@ -87,7 +86,12 @@ Triage the support queue.
 `,
     "next.config.mjs": `import { withEve } from "eve/next";
 
-export default withEve({}, {
+export default withEve({
+  experimental: {
+    turbopackDetectGlobalVirtualStore: true,
+  },
+}, {
+  eveBuildCommand: "pnpm exec eve build --skip-sandbox-prewarm",
   agents: {
     billing: "./agents/billing",
     support: "./agents/support",
@@ -127,21 +131,23 @@ async function readVercelOutputRoutes(outputRoot: string): Promise<readonly unkn
   return config.routes;
 }
 
-describe("framework-next build", () => {
-  it("builds the Next.js framework fixture against the workspace eve dist", async () => {
-    await runPnpmCommand({
-      args: ["--filter", "framework-next", "build"],
-      cwd: REPO_ROOT,
-    });
-  }, 180_000);
+async function runVercelBuild(appRoot: string): Promise<void> {
+  await runPnpmCommand({
+    args: ["exec", "./node_modules/.bin/vercel", "build", "--yes"],
+    cwd: appRoot,
+    env: {
+      ...process.env,
+      NPM_CONFIG_AUDIT: "false",
+      NPM_CONFIG_REGISTRY: "https://registry.npmjs.org/",
+    },
+  });
+}
 
+describe("framework-next build", () => {
   it("preserves Next middleware when Vercel assembles the generated eve service", async () => {
     const app = await scenarioApp(NEXT_EVE_MIDDLEWARE_DESCRIPTOR);
 
-    await runPnpmCommand({
-      args: ["exec", "vercel", "build", "--yes"],
-      cwd: app.appRoot,
-    });
+    await runVercelBuild(app.appRoot);
 
     const outputRoot = join(app.appRoot, ".vercel", "output");
     const routes = await readVercelOutputRoutes(outputRoot);
@@ -171,26 +177,22 @@ describe("framework-next build", () => {
   it("publishes named eve schedules into the assembled host output", async () => {
     const app = await scenarioApp(NEXT_EVE_NAMED_SCHEDULES_DESCRIPTOR);
 
-    await runPnpmCommand({
-      args: ["exec", "vercel", "build", "--yes"],
-      cwd: app.appRoot,
-    });
+    await runVercelBuild(app.appRoot);
 
     const outputRoot = join(app.appRoot, ".vercel", "output");
     const config = await readVercelOutputConfig(outputRoot);
-    expect(config.crons).toHaveLength(3);
-    expect(config.crons).toEqual(
-      expect.arrayContaining([
-        { path: "/api/user-cleanup", schedule: "0 0 * * *" },
-        {
-          path: expect.stringMatching(/^\/eve\/agents\/billing\/eve\/v1\/cron\/[A-Za-z0-9_-]+$/),
-          schedule: "*/10 * * * *",
-        },
-        {
-          path: expect.stringMatching(/^\/eve\/agents\/support\/eve\/v1\/cron\/[A-Za-z0-9_-]+$/),
-          schedule: "*/5 * * * *",
-        },
-      ]),
-    );
+    expect(config.crons).toEqual([{ path: "/api/user-cleanup", schedule: "0 0 * * *" }]);
+    expect(config.schedules).toEqual({
+      "eve.billing.sweep": {
+        function: "_vercel/tasks",
+        schedule: "*/10 * * * *",
+        service: "eve-billing",
+      },
+      "eve.support.triage": {
+        function: "_vercel/tasks",
+        schedule: "*/5 * * * *",
+        service: "eve-support",
+      },
+    });
   }, 240_000);
 });

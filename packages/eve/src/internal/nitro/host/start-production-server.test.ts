@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   existsSync: vi.fn(() => true),
   loadDevelopmentEnvironmentFiles: vi.fn(),
-  prewarmBuiltAppSandboxes: vi.fn(async () => undefined),
   spawn: vi.fn(),
 }));
 
@@ -21,12 +20,8 @@ vi.mock("node:child_process", async (importOriginal) => ({
   spawn: mocks.spawn,
 }));
 
-vi.mock("#cli/dev/environment.js", () => ({
+vi.mock("#internal/development-environment.js", () => ({
   loadDevelopmentEnvironmentFiles: mocks.loadDevelopmentEnvironmentFiles,
-}));
-
-vi.mock("#execution/sandbox/prewarm.js", () => ({
-  prewarmBuiltAppSandboxes: mocks.prewarmBuiltAppSandboxes,
 }));
 
 function createChildProcess(): ChildProcess {
@@ -58,14 +53,22 @@ function createChildProcess(): ChildProcess {
 describe("startProductionServer", () => {
   const originalFetch = globalThis.fetch;
   const originalPort = process.env.PORT;
+  let stdoutWrites: string[] = [];
 
   beforeEach(() => {
     vi.clearAllMocks();
+    stdoutWrites = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      stdoutWrites.push(String(chunk));
+      return true;
+    });
     delete process.env.PORT;
     globalThis.fetch = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     globalThis.fetch = originalFetch;
     if (originalPort === undefined) {
       delete process.env.PORT;
@@ -88,6 +91,7 @@ describe("startProductionServer", () => {
   it("starts the built server with Nitro host and port environment", async () => {
     const { startProductionServer } = await import("./start-production-server.js");
     const child = createChildProcess();
+    (child.stdout as PassThrough).write("Listening on http://127.0.0.1:4321/\n");
     mocks.spawn.mockReturnValueOnce(child);
 
     const server = await startProductionServer("/tmp/app", {
@@ -96,11 +100,8 @@ describe("startProductionServer", () => {
     });
 
     expect(server.url).toBe("http://127.0.0.1:4321/");
+    expect(stdoutWrites).toContain("Listening on http://127.0.0.1:4321/\n");
     expect(mocks.loadDevelopmentEnvironmentFiles).toHaveBeenCalledWith("/tmp/app");
-    expect(mocks.prewarmBuiltAppSandboxes).toHaveBeenCalledWith({
-      appRoot: "/tmp/app",
-      log: expect.any(Function),
-    });
     expect(mocks.spawn).toHaveBeenCalledWith(
       process.execPath,
       ["/tmp/app/.output/server/index.mjs"],
@@ -115,20 +116,76 @@ describe("startProductionServer", () => {
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
-    expect(globalThis.fetch).toHaveBeenCalledWith(
-      "http://127.0.0.1:4321/eve/v1/health",
-      expect.any(Object),
-    );
-
     await server.close();
 
     expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+  });
+
+  it("stops a built server that stays alive after its port turned out to be taken", async () => {
+    const { startProductionServer } = await import("./start-production-server.js");
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const child = createChildProcess();
+    (child.stderr as PassThrough).write(
+      "[srvx] Failed to start server: Error: listen EADDRINUSE: address already in use 127.0.0.1:4321\n",
+    );
+    mocks.spawn.mockReturnValueOnce(child);
+
+    await expect(
+      startProductionServer("/tmp/app", { host: "127.0.0.1", port: 4321 }),
+    ).rejects.toThrow(
+      "Port 4321 on 127.0.0.1 is already in use. Another process is listening there; stop it or choose another port with --port or the PORT environment variable.",
+    );
+    expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+  });
+
+  it.each([
+    { schedules: undefined, inherited: undefined, expected: undefined },
+    { schedules: false, inherited: undefined, expected: "1" },
+    { schedules: undefined, inherited: "true", expected: "true" },
+    { schedules: false, inherited: "false", expected: "1" },
+  ])(
+    "passes EVE_SCHEDULES_DISABLED=$expected for schedules=$schedules over $inherited",
+    async ({ schedules, inherited, expected }) => {
+      vi.stubEnv("EVE_SCHEDULES_DISABLED", inherited);
+      const { startProductionServer } = await import("./start-production-server.js");
+      const child = createChildProcess();
+      (child.stdout as PassThrough).write("Listening on http://127.0.0.1:4321/\n");
+      mocks.spawn.mockReturnValueOnce(child);
+
+      const server = await startProductionServer("/tmp/app", { schedules });
+      const spawnOptions = mocks.spawn.mock.calls[0]?.[2] as { env: NodeJS.ProcessEnv };
+      expect(spawnOptions.env.EVE_SCHEDULES_DISABLED).toBe(expected);
+      expect(process.env.EVE_SCHEDULES_DISABLED).toBe(inherited);
+      await server.close();
+    },
+  );
+
+  it("keeps inherited variables that change how the built server listens or shuts down out of it", async () => {
+    vi.stubEnv("CI", "1");
+    vi.stubEnv("NITRO_UNIX_SOCKET", "/tmp/eve.sock");
+    vi.stubEnv("SERVER_SHUTDOWN_TIMEOUT", "60");
+    vi.stubEnv("TEST", "1");
+    const { startProductionServer } = await import("./start-production-server.js");
+    const child = createChildProcess();
+    (child.stdout as PassThrough).write("Listening on http://127.0.0.1:4321/\n");
+    mocks.spawn.mockReturnValueOnce(child);
+
+    const server = await startProductionServer("/tmp/app", { host: "127.0.0.1", port: 4321 });
+    const { env } = mocks.spawn.mock.calls[0]?.[2] as { env: NodeJS.ProcessEnv };
+    expect({
+      CI: env.CI,
+      NITRO_UNIX_SOCKET: env.NITRO_UNIX_SOCKET,
+      SERVER_SHUTDOWN_TIMEOUT: env.SERVER_SHUTDOWN_TIMEOUT,
+      TEST: env.TEST,
+    }).toEqual({});
+    await server.close();
   });
 
   it("uses PORT when no explicit port is provided", async () => {
     const { startProductionServer } = await import("./start-production-server.js");
     const child = createChildProcess();
     process.env.PORT = "4567";
+    (child.stdout as PassThrough).write("Listening on http://0.0.0.0:4567/\n");
     mocks.spawn.mockReturnValueOnce(child);
 
     const server = await startProductionServer("/tmp/app");
@@ -151,7 +208,11 @@ describe("startProductionServer", () => {
   it("resolves port 0 before spawning the built server", async () => {
     const { startProductionServer } = await import("./start-production-server.js");
     const child = createChildProcess();
-    mocks.spawn.mockReturnValueOnce(child);
+    mocks.spawn.mockImplementationOnce((_command, _args, options) => {
+      const port = (options as { env?: NodeJS.ProcessEnv }).env?.PORT;
+      (child.stdout as PassThrough).write(`Listening on http://127.0.0.1:${port}/\n`);
+      return child;
+    });
 
     const server = await startProductionServer("/tmp/app", {
       host: "127.0.0.1",
@@ -168,5 +229,57 @@ describe("startProductionServer", () => {
     expect(server.url).toBe(`http://127.0.0.1:${port}/`);
 
     await server.close();
+  });
+
+  it("retries a resolved port that another process claimed before the built server bound it", async () => {
+    const { startProductionServer } = await import("./start-production-server.js");
+    const stderrWrite = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const children = [createChildProcess(), createChildProcess()];
+    mocks.spawn
+      .mockImplementationOnce((_command, _args, options) => {
+        const port = (options as { env?: NodeJS.ProcessEnv }).env?.PORT;
+        (children[0]!.stderr as PassThrough).write(
+          `[srvx] Failed to start server: Error: listen EADDRINUSE: address already in use 127.0.0.1:${port}\n`,
+        );
+        return children[0]!;
+      })
+      .mockImplementationOnce((_command, _args, options) => {
+        const port = (options as { env?: NodeJS.ProcessEnv }).env?.PORT;
+        (children[1]!.stdout as PassThrough).write(`Listening on http://127.0.0.1:${port}/\n`);
+        return children[1]!;
+      });
+
+    const server = await startProductionServer("/tmp/app", { host: "127.0.0.1", port: 0 });
+    const retryPort = (mocks.spawn.mock.calls[1]?.[2] as { env: NodeJS.ProcessEnv }).env.PORT;
+
+    expect(mocks.spawn).toHaveBeenCalledTimes(2);
+    expect(server.url).toBe(`http://127.0.0.1:${retryPort}/`);
+    expect(children[0]!.kill).toHaveBeenCalledWith("SIGTERM");
+    expect(stderrWrite.mock.calls.map(([chunk]) => String(chunk)).join("")).not.toContain(
+      "EADDRINUSE",
+    );
+
+    await server.close();
+  });
+
+  it("reports a taken port once after the last ephemeral attempt", async () => {
+    const { startProductionServer } = await import("./start-production-server.js");
+    const { BuiltServerPortInUseError } = await import("#shared/built-server-start-failure.js");
+    const stderrWrite = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    mocks.spawn.mockImplementation((_command, _args, options) => {
+      const child = createChildProcess();
+      const port = (options as { env?: NodeJS.ProcessEnv }).env?.PORT;
+      (child.stderr as PassThrough).write(
+        `[srvx] Failed to start server: Error: listen EADDRINUSE: address already in use 127.0.0.1:${port}\n`,
+      );
+      return child;
+    });
+
+    await expect(
+      startProductionServer("/tmp/app", { host: "127.0.0.1", port: 0 }),
+    ).rejects.toBeInstanceOf(BuiltServerPortInUseError);
+    expect(mocks.spawn).toHaveBeenCalledTimes(3);
+    const written = stderrWrite.mock.calls.map(([chunk]) => String(chunk)).join("");
+    expect(written.match(/EADDRINUSE/g)).toHaveLength(1);
   });
 });

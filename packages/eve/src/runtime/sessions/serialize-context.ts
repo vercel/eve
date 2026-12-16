@@ -1,0 +1,61 @@
+import { adoptLegacyStateLayout } from "#backcompat/state-layout/adopt-legacy-state-layout.js";
+import { type AlsContext, ContextContainer } from "#context/container.js";
+import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import {
+  assertCompatibleStateLayout,
+  deserializeValidatedCoreEntries,
+  IncompatibleStateLayoutError,
+  serializeCoreEntries,
+  STATE_LAYOUT_KEY,
+  STATE_LAYOUT_VERSION,
+} from "#context/serialize.js";
+import { resolveSessionAgent } from "#runtime/sessions/runtime-context-keys.js";
+import {
+  readAgentReference,
+  SessionAgentKey,
+  writeAgentReference,
+} from "#runtime/sessions/session-agent-key.js";
+import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+
+export { IncompatibleStateLayoutError };
+
+const AGENT_FIELDS: ReadonlySet<string> = new Set([
+  BUNDLE_CONTEXT_KEY_NAME,
+  SESSION_AGENT_CONTEXT_KEY_NAME,
+]);
+
+export function serializeContext(ctx: AlsContext): Record<string, unknown> {
+  const data = serializeCoreEntries(ctx, AGENT_FIELDS);
+  let agent: SessionAgent | undefined;
+  for (const [key, value] of ctx.entries()) {
+    if (key.name === SessionAgentKey.name) {
+      agent = value as SessionAgent;
+      break;
+    }
+  }
+  if (agent !== undefined) {
+    const [name, reference] = writeAgentReference(agent.reference);
+    data[name] = reference;
+    data[STATE_LAYOUT_KEY] = STATE_LAYOUT_VERSION;
+  }
+  return data;
+}
+
+export async function deserializeContext(
+  serialized: Record<string, unknown>,
+): Promise<ContextContainer> {
+  let data = serialized;
+  const ctx = new ContextContainer();
+
+  assertCompatibleStateLayout(data);
+  const reference = readAgentReference(data);
+  if (reference !== undefined) {
+    const agent = await resolveSessionAgent(reference);
+    if (agent.compiled !== undefined && data[STATE_LAYOUT_KEY] === undefined) {
+      data = await adoptLegacyStateLayout(data, agent.compiled);
+    }
+    ctx.set(SessionAgentKey, agent);
+  }
+
+  return await deserializeValidatedCoreEntries(data, ctx, AGENT_FIELDS);
+}

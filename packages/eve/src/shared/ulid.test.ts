@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createUlid, createUlidFactory, isUlid, ULID_LENGTH } from "#shared/ulid.js";
+import { createUlid, createUlidFactory, ULID_LENGTH } from "#shared/ulid.js";
 
 const CROCKFORD = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 const TIME_MAX = 2 ** 48 - 1;
@@ -37,8 +37,6 @@ describe("createUlid", () => {
 
 describe("createUlidFactory", () => {
   it("matches the ULID spec's canonical full encoding", () => {
-    // The spec's 01ARZ3NDEKTSV4RRFFQ69G5FAV example decodes to this
-    // timestamp and 80-bit random value.
     stubRandomBytes([0xd6, 0x76, 0x4c, 0x61, 0xef, 0xb9, 0x93, 0x02, 0xbd, 0x5b]);
     vi.useFakeTimers();
     vi.setSystemTime(1_469_922_850_259);
@@ -47,8 +45,6 @@ describe("createUlidFactory", () => {
   });
 
   it("encodes the timestamp exactly as the ULID spec does", () => {
-    // Golden vectors from the reference `ulid` package's `encodeTime`, so an
-    // encoder change cannot silently produce ids other tooling misreads.
     vi.useFakeTimers();
     const mint = createUlidFactory();
 
@@ -133,27 +129,9 @@ describe("createUlidFactory", () => {
     const settled = createUlidFactory();
     settled();
 
-    // A fresh generator has observed no clock, so it may mint an earlier
-    // timestamp than one that already ran past it.
     vi.setSystemTime(new Date("2026-07-27T00:00:00.000Z"));
     const fresh = createUlidFactory();
 
     expect(fresh() < settled()).toBe(true);
-  });
-});
-
-describe("isUlid", () => {
-  it("accepts values this module mints", () => {
-    expect(isUlid(createUlid())).toBe(true);
-  });
-
-  it("rejects a wrong length or a non-Crockford character", () => {
-    const ulid = createUlid();
-
-    expect(isUlid(ulid.slice(1))).toBe(false);
-    expect(isUlid(`${ulid}0`)).toBe(false);
-    expect(isUlid(`8${"0".repeat(25)}`)).toBe(false);
-    // U is excluded from the Crockford alphabet.
-    expect(isUlid(`U${ulid.slice(1)}`)).toBe(false);
   });
 });

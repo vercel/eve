@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 
 import {
   confirm,
@@ -13,7 +13,6 @@ import {
   text,
   withAnswers,
   withPolicy,
-  withRequired,
   type Asker,
   type MultiSelectOption,
   type MultiSelectQuestion,
@@ -24,7 +23,6 @@ import {
 import type { MultiSelectOptions, PrompterValue, SingleSelectOptions } from "./prompter.js";
 import { WizardCancelledError } from "./step.js";
 
-/** Proves a rung resolved the question without reaching the rung below. */
 function untouchableAsker(): Asker {
   return {
     ask(question): Promise<never> {
@@ -60,6 +58,7 @@ function colorQuestion(
   extra: Partial<Pick<Question<Color>, "detected" | "recommended" | "required">> & {
     search?: boolean;
     placeholder?: string;
+    hintLayout?: "stacked" | "inline";
   } = {},
 ): Question<Color> {
   return select({ key: "color", message: "Pick a color", options: COLOR_OPTIONS, ...extra });
@@ -119,11 +118,22 @@ describe("interactiveAsker", () => {
     const { single, prompter } = selectPrompter(() => "red");
 
     await interactiveAsker(prompter).ask(
-      colorQuestion({ detected: BLUE, recommended: RED, search: true, placeholder: "filter" }),
+      colorQuestion({
+        detected: BLUE,
+        recommended: RED,
+        search: true,
+        placeholder: "filter",
+        hintLayout: "inline",
+      }),
     );
 
     expect(single).toHaveBeenCalledWith(
-      expect.objectContaining({ initialValue: "blue", search: true, placeholder: "filter" }),
+      expect.objectContaining({
+        initialValue: "blue",
+        search: true,
+        placeholder: "filter",
+        hintLayout: "inline",
+      }),
     );
   });
 
@@ -455,8 +465,6 @@ describe("withAnswers", () => {
 
     const value = await asker.askMany(colorsQuestion());
 
-    // The locked value joins the answer even though it was not named, exactly
-    // as the interactive picker always returns its locked rows.
     expect(value).toEqual([BLUE, RED, WHITE]);
     expect(events.resolutions).toEqual([
       { key: "colors", value: [BLUE, RED, WHITE], source: "answer" },
@@ -522,6 +530,24 @@ describe("withAnswers", () => {
       'Invalid answer for "colors": green is unavailable (out of stock).',
     );
   });
+
+  it("rejects an empty array when requireSelection is true and no option is locked", async () => {
+    const asker = withAnswers({ events: [] })(untouchableAsker());
+    const question: MultiSelectQuestion<string> = {
+      key: "events",
+      message: "Select events",
+      options: [
+        { id: "issues", label: "Issues", value: "issues" },
+        { id: "pr", label: "Pull requests", value: "pr" },
+      ],
+      requireSelection: true,
+    };
+
+    await expect(asker.askMany(question)).rejects.toBeInstanceOf(InvalidAnswerError);
+    await expect(asker.askMany(question)).rejects.toThrow(
+      'Invalid answer for "events": select at least one option. Expected at least one of: issues, pr.',
+    );
+  });
 });
 
 describe("withPolicy", () => {
@@ -561,8 +587,6 @@ describe("withPolicy", () => {
     expect(single).toHaveBeenCalledWith(
       expect.objectContaining({ message: 'Use the detected value for "color"?' }),
     );
-    // The synthesized confirm is interaction mechanics: only the policy's own
-    // "detected" resolution is announced, never an "asked" for the confirm.
     expect(events.resolutions).toEqual([{ key: "color", value: BLUE, source: "detected" }]);
   });
 
@@ -631,34 +655,6 @@ describe("withPolicy", () => {
   });
 });
 
-describe("withRequired", () => {
-  it("marks only the listed keys required for the rungs below", async () => {
-    const asker = withRequired(["color"])(headlessAsker());
-
-    await expect(asker.ask(colorQuestion())).rejects.toBeInstanceOf(InteractionRequired);
-    await expect(
-      asker.ask(confirm({ key: "deploy", message: "Deploy now?" })),
-    ).rejects.toBeInstanceOf(SkippedSignal);
-  });
-
-  it("leaves box-intrinsic requiredness in place", async () => {
-    const asker = withRequired([])(headlessAsker());
-
-    await expect(asker.ask(colorQuestion({ required: true }))).rejects.toBeInstanceOf(
-      InteractionRequired,
-    );
-  });
-
-  it("marks listed multi-select keys required for the rungs below", async () => {
-    const asker = withRequired(["colors"])(headlessAsker());
-
-    await expect(asker.askMany(colorsQuestion())).rejects.toBeInstanceOf(InteractionRequired);
-    await expect(asker.askMany({ ...colorsQuestion(), key: "shades" })).rejects.toBeInstanceOf(
-      SkippedSignal,
-    );
-  });
-});
-
 describe("decorator stacking", () => {
   it("resolves answers before policy, and policy before the base", async () => {
     const events = recordingEvents();
@@ -667,9 +663,7 @@ describe("decorator stacking", () => {
       events,
     )(withPolicy("assume", events)(untouchableAsker()));
 
-    // The flag answer outranks the detected value.
     await expect(stack.ask(colorQuestion({ detected: BLUE }))).resolves.toBe(RED);
-    // Without an answer, the policy resolves before the base is reached.
     await expect(
       stack.ask(
         select({

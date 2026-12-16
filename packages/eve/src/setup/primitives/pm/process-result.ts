@@ -11,7 +11,6 @@ export type PackageManagerProcessTermination =
 export interface PackageManagerProcessResult {
   command: { executable: string; args: readonly string[]; cwd: string };
   termination: PackageManagerProcessTermination;
-  /** Byte-bounded stdout for commands whose caller needs to interpret it. */
   stdout: string;
 }
 
@@ -19,7 +18,7 @@ export function resultSucceeded(result: PackageManagerProcessResult): boolean {
   return result.termination.kind === "exit" && result.termination.code === 0;
 }
 
-export interface PackageProcessStdoutCollector {
+interface PackageProcessStdoutCollector {
   end(): void;
   result(termination: PackageManagerProcessTermination): PackageManagerProcessResult;
   write(chunk: Buffer): void;

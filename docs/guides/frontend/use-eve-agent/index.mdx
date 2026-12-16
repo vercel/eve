@@ -1,0 +1,152 @@
+---
+title: "useEveAgent Reference"
+description: "Every value, option, and behavior of useEveAgent, shared by the React, Vue, Svelte, and Solid bindings."
+---
+
+This page lists every value, option, and behavior of `useEveAgent`. Use it when you need exact behavior. For a guided introduction, start with the [frontend overview](/docs/guides/frontend).
+
+React, [Vue](/docs/guides/frontend/use-eve-agent-vue), [Svelte](/docs/guides/frontend/use-eve-agent-svelte), and [Solid](/docs/guides/frontend/use-eve-agent-solid) share the behavior described here. Their pages cover only how each binding exposes it.
+
+## Returned state
+
+| Field              | What it is                                                                     |
+| ------------------ | ------------------------------------------------------------------------------ |
+| `messages`         | The current conversation, and your submitted messages before eve confirms them |
+| `status`           | Outstanding work: `"idle"`, `"busy"`, or `"resuming"`. See [Status](#status)   |
+| `error`            | The latest session creation, stream, resume, or turn failure                   |
+| `view`             | Immutable session snapshot. Query it with functions from `eve/events`          |
+| `agents`           | Child sessions this store follows. See [Child agents](#child-agents)           |
+| `events`           | The session's raw stream events, deduplicated and in order                     |
+| `session`          | Serializable session cursor: `sessionId` and `streamIndex`                     |
+| `send`, `respond`  | Send a message or answers. Resolve with a `Delivery` receipt when accepted     |
+| `cancel`           | Ask the server to cancel the active turn                                       |
+| `prewarm`          | Create a session, or prepare an idle one, without starting a turn              |
+| `resume`           | Catch up to the end of the stream. Later following obeys `followWhile`         |
+| `follow`           | Follow a delivery receipt from this or another store on the same session       |
+| `clear`, `compact` | Queue a context change and return its delivery                                 |
+| `end`              | Retire the server-side session and return its delivery                         |
+| `newSession`       | Clear local state and the local session cursor                                 |
+
+About snapshots:
+
+- A snapshot publishes after every event in a recorded stream line has been applied.
+- A view you keep, and its observations, never change after later updates.
+- Internal tables and preview dictionaries are not public fields.
+
+## Options
+
+| Option                                                        | Default       | Purpose                                                                                                                           |
+| ------------------------------------------------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `agent`                                                       | none          | Named agent mounted at `/eve/<name>/v1/*`. Don't combine with `baseUrl`                                                           |
+| `baseUrl`                                                     | `""`          | Where the eve routes are mounted: a same-origin prefix or another origin                                                          |
+| `auth`, `headers`                                             | none          | Credentials and headers. Function values are resolved before every request, including reconnects                                  |
+| `credentials`                                                 | fetch default | Browser credentials mode for agent requests. Use `"include"` for [cross-origin cookies](/docs/guides/client#cross-origin-cookies) |
+| `session`                                                     | none          | An existing `ClientSession` to bind. It stays owned by your code                                                                  |
+| `initialSession`                                              | none          | A saved session cursor to restore                                                                                                 |
+| `initialEvents`                                               | `[]`          | Saved events to render before catch-up. See [Resume a saved session](#resume-a-saved-session)                                     |
+| `resume`                                                      | `false`       | Replay the session after mount and follow a running turn. Needs `initialSession` or `session`                                     |
+| `prewarm`                                                     | `false`       | Create or prepare the session before the first send. See [Prewarming](#prewarming)                                                |
+| `optimistic`                                                  | `true`        | Show submitted messages before eve confirms them                                                                                  |
+| `followAgents`                                                | `false`       | Follow child sessions. See [Child agents](#child-agents)                                                                          |
+| `followWhile`                                                 | `() => true`  | Keep the stream open only while this returns true. See [Stream lifetime](#stream-lifetime)                                        |
+| `prepareSend`                                                 | none          | Adjust each turn just before it is sent, for example to add `clientContext`                                                       |
+| `onData`, `onEvent`, `onError`, `onFinish`, `onSessionChange` | none          | See [Lifecycle callbacks](#lifecycle-callbacks). Pass `useEveAgent<MyData>()` to type `onData`                                    |
+
+`agent`, `baseUrl`, `session`, `initialEvents`, `initialSession`, `auth`, `headers`, `credentials`, `optimistic`, `followAgents`, and `resume` are read once, when the hook creates its store. Remount the component, for example with `key={chat.id}`, to change them. React reads `prewarm`, `followWhile`, and the callbacks on every render. Vue, Svelte, and Solid read `prewarm` when the binding is created and `followWhile` from their options object.
+
+## Status
+
+| Status       | Meaning                                                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------------------------ |
+| `"idle"`     | Nothing is pending. A turn waiting only on a person can still be open                                        |
+| `"busy"`     | A command or answer is pending, a followed receipt hasn't settled, or the session has running or queued work |
+| `"resuming"` | Catching up on an attached session. Disable sending and answering                                            |
+
+- `status` describes outstanding work, not whether a turn is open. Use `activeTurn(view)` from `eve/events` to decide whether a turn can be steered or cancelled.
+- A failure sets `error` without changing `status`.
+- After `followWhile` closes the stream, `status` reflects the last observed view, not the current server state.
+
+## Messages
+
+`messages` are eve's own `EveMessage[]`. To pass them to an API typed as AI SDK `UIMessage[]`, adapt them first.
+
+| Part type     | What it is                                                                                               |
+| ------------- | -------------------------------------------------------------------------------------------------------- |
+| `text`        | Message text                                                                                             |
+| `reasoning`   | Model reasoning                                                                                          |
+| `file`        | An attachment a person sent. `url` can be absent                                                         |
+| `tool`        | A call the turn made                                                                                     |
+| `interaction` | Something the turn asked a person that no call carries: a sign-in, the budget prompt, or a free question |
+| `data`        | Turn-scoped custom data emitted via `ctx.emitData()`, carrying `kind`, `value`, and optional `id`        |
+
+- **Keys:** assistant text and reasoning parts carry a stable `id` that survives appends and completion. Use `part.id` as the React key. Older events without an ID get a best-effort fallback. User text parts may not have an ID.
+- **Steps:** each assistant part carries its turn's `stepIndex`.
+- **Follow-ups split replies:** each message a person sends is its own bubble, placed where its turn took it in. A message that arrives while the agent works splits the response around it, and both pieces share `metadata.turnId`. A single event that combines several deliveries stays one bubble.
+- **Attachments:** after `delivery.consumed` confirms an attachment turn, each attachment shows as a `file` part with `mediaType`, optional `filename` and `size`, and a `url` only when the original was browser-resolvable.
+
+### Tool parts
+
+A `tool` part shows a call's shared state, with partial input while it streams.
+
+| Field                      | What it is                                                                                                                             |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `callId`, `name`           | The call, and the tool, agent, or skill it invokes                                                                                     |
+| `kind`                     | `tool`, `agent`, `skill`, or `control`. Task controls are usually hidden in activity displays                                          |
+| `label`                    | The tool's authored label, its latest output label, or a readable name                                                                 |
+| `state`                    | `streaming` while input arrives, then `requested`, `approval`, `running`, `blocked`, `completed`, `failed`, `rejected`, or `cancelled` |
+| `inputText`                | Partial input, only while `state` is `streaming`                                                                                       |
+| `input`, `output`, `error` | Validated input, current or final output, and error details                                                                            |
+| `interaction`              | The latest approval or question about the call. It stays `open` after an answer is submitted, until eve decides it                     |
+| `parentCallId`             | The call this call runs inside, such as a `workflow()` program call. Absent for a call the model made itself                           |
+
+- Read outcomes, reasons, and task identities from `call(view, part.callId)`, not from the part.
+- A call stays open if your stream stopped following before it finished. Decide what an open call shows after the stream ends.
+- A call that a model retry replaced isn't shown; the replacement asks again.
+- A delegated call stays `running` until `call.settled`. Its child's detail is on a separate stream; see [Child agents](#child-agents).
+
+## Sending
+
+- `send(message, options)` and `respond(answers, options)` resolve when the server accepts the request, before the agent replies. They reject if preparation or submission fails. Later execution failures arrive through `view`, `error`, and `onError`.
+- The returned `Delivery` has its own `stream({ signal })` and `result({ signal })` reads. These can open another HTTP stream and keep working after `newSession()` or unmount, so pass a signal that ends with your component.
+- Headers passed to `send()` apply to that request and become the stream's credentials on its next reconnect, until a later send replaces them.
+- Answers are accepted while other work runs.
+
+### Messages during a running turn
+
+| `turnPolicy`        | Behavior                                   |
+| ------------------- | ------------------------------------------ |
+| `"steer"` (default) | Corrects the current turn with the message |
+| `"queue"`           | Waits for the current turn to finish       |
+
+You don't need to pass `"steer"`; omit `turnPolicy` unless you want to queue.
+
+Steering timing depends on what the turn is doing:
+
+- Until answer output or a local tool call's input starts streaming, eve interrupts model generation and continues the same turn with the correction.
+- Running tools finish and save their results first.
+- After the reply starts streaming, a steering message waits until the current step is saved.
+- Reasoning and search progress don't count as answer output.
+
+### Optimistic messages
+
+With `optimistic: true`, the default, a submitted message shows in `messages` before eve confirms it with `delivery.consumed`.
+
+- The placeholder keeps its message ID when confirmed, so an unrelated or identical message can't replace it.
+- A follow-up sent while a turn works appears at the end and stays there once the turn takes it in.
+- If the send fails, the placeholder stays in place with `metadata.status: "failed"`.
+- Placeholders appear only in `messages`; `events` stays the authoritative stream.
+- While a POST acknowledgement is pending, stream-driven snapshots wait for its identity. `onEvent` still receives events.
+
+### Prepare each send
+
+`prepareSend` runs right before each send and returns the turn to send, for example with added `clientContext`. The optimistic message is already visible while it runs.
+
+## Cancelling
+
+- `cancel()` targets the turn this store is observing and keeps the stream attached until the turn ends.
+- If no turn is active, it waits for a submission that was pending when you called it, including preparation, session creation, and POST acceptance, then cancels that turn. It never stops an unrelated later turn.
+- It doesn't withdraw a queued message. If the message never reaches a running turn, `cancel()` does nothing. An idle `cancel()` doesn't arm a future request.
+- Cancellation is cooperative: a turn can finish before it takes effect.
+- Unmounting or closing the page disconnects the local stream but doesn't cancel the turn. Call `cancel()` first when the user wants to stop it.
+
+[Stream Lifetime, Prewarming, Session Resume, Callbacks, Interactions, and Child Agents](./_parts/use-eve-agent/lifecycle-interactions-subagents.mdx "eve:include")

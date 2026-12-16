@@ -1,26 +1,21 @@
-import { ToolLoopAgent } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Runtime } from "#channel/types.js";
-import { ContextContainer, contextStorage } from "#context/container.js";
-import { AuthKey, InitiatorAuthKey, SessionIdKey, SessionKey } from "#context/keys.js";
-import { BundleKey, ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
-import { getPendingRuntimeActionBatch } from "#harness/runtime-actions.js";
 import type { RuntimeTurnAgent } from "#runtime/agent/bootstrap.js";
-import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID, type ResolvedRuntimeAgentNode } from "#runtime/graph.js";
-import { createEmptyHookRegistry } from "#runtime/hooks/registry.js";
 import type { RuntimeToolRegistry } from "#runtime/tools/registry.js";
 import { createRuntimeToolRegistry } from "#runtime/tools/registry.js";
-import { createExecutionNodeStep, createNodeHarnessTools } from "#execution/node-step.js";
-import { countLocalSubagentCalls } from "#runtime/framework-tools/subagent/local.js";
-import { createSession } from "#execution/session.js";
-import { createStubSandboxRegistry } from "#internal/testing/stub-sandbox-registry.js";
-import { toInputSchema } from "#shared/tool-schema.js";
+import { createPreparedRuntimeSubagentTool } from "#runtime/subagents/registry.js";
+import { createNodeHarnessTools } from "#execution/node-step.js";
+import { createStubSandboxRegistry } from "#testing/sandbox/stub-sandbox-registry.js";
+import {
+  AGENT_TOOL_DESCRIPTION,
+  AGENT_TOOL_NAME,
+  SUBAGENT_TOOL_INPUT_SCHEMA,
+} from "#tools/framework/agent-contract.js";
+import { labelCallbacks } from "#testing/tool-labels.js";
 
-vi.mock("ai", () => ({
+vi.mock("ai", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("ai")>()),
   ToolLoopAgent: vi.fn(),
-  jsonSchema: vi.fn((schema: unknown) => schema),
   isStepCount: vi.fn((count: number) => count),
   tool: vi.fn((definition: unknown) => definition),
 }));
@@ -34,143 +29,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-function setupMockAgentForToolExecution(toolName: string, args: unknown): void {
-  vi.mocked(ToolLoopAgent).mockImplementation(function (
-    this: Record<string, unknown>,
-    settings: Record<string, unknown>,
-  ) {
-    const prepareStep = settings.prepareStep as
-      | ((...args: unknown[]) => Promise<unknown>)
-      | undefined;
-    const onStepFinish = settings.onStepFinish as
-      | ((...args: unknown[]) => Promise<unknown>)
-      | undefined;
-
-    this.generate = vi.fn().mockImplementation(async (options: { messages: unknown[] }) => {
-      if (prepareStep) {
-        await prepareStep({
-          messages: options.messages,
-          steps: [],
-          stepNumber: 0,
-          model: {},
-          context: undefined,
-        });
-      }
-
-      const tools = (
-        settings as {
-          readonly tools: Record<
-            string,
-            {
-              execute: (
-                input: unknown,
-                options: { readonly toolCallId: string },
-              ) => Promise<unknown>;
-            }
-          >;
-        }
-      ).tools;
-      const tool = tools[toolName];
-
-      if (tool === undefined) {
-        throw new Error(`Missing test tool "${toolName}".`);
-      }
-
-      const output = await tool.execute(args, { toolCallId: `call-${toolName}` });
-
-      const result = {
-        finishReason: "stop",
-        response: { messages: [{ content: String(output), role: "assistant" }] },
-        text: String(output),
-        toolCalls: [],
-        toolResults: [],
-        usage: undefined,
-      };
-
-      if (onStepFinish) await onStepFinish(result);
-      return { ...result, responseMessages: result.response.messages };
-    });
-
-    return this as unknown as ToolLoopAgent;
-  } as unknown as ConstructorParameters<typeof ToolLoopAgent> extends [infer S]
-    ? (settings: S) => ToolLoopAgent
-    : never);
-}
-
-function setupMockAgentForToolCall(toolName: string, args: unknown): void {
-  vi.mocked(ToolLoopAgent).mockImplementation(function (
-    this: Record<string, unknown>,
-    settings: Record<string, unknown>,
-  ) {
-    const prepareStep = settings.prepareStep as
-      | ((...args: unknown[]) => Promise<unknown>)
-      | undefined;
-    const onStepFinish = settings.onStepFinish as
-      | ((...args: unknown[]) => Promise<unknown>)
-      | undefined;
-
-    this.generate = vi.fn().mockImplementation(async (options: { messages: unknown[] }) => {
-      if (prepareStep) {
-        await prepareStep({
-          context: undefined,
-          messages: options.messages,
-          model: {},
-          stepNumber: 0,
-          steps: [],
-        });
-      }
-
-      const result = {
-        content: [
-          {
-            input: args,
-            toolCallId: "call-subagent-1",
-            toolName,
-            type: "tool-call",
-          },
-        ],
-        finishReason: "tool-calls",
-        response: {
-          messages: [
-            {
-              content: [
-                {
-                  input: args,
-                  toolCallId: "call-subagent-1",
-                  toolName,
-                  type: "tool-call",
-                },
-              ],
-              role: "assistant",
-            },
-          ],
-        },
-        text: undefined,
-        toolCalls: [
-          {
-            input: args,
-            toolCallId: "call-subagent-1",
-            toolName,
-            type: "tool-call",
-          },
-        ],
-        toolResults: [],
-        usage: undefined,
-      };
-
-      if (onStepFinish) {
-        await onStepFinish(result);
-      }
-
-      return { ...result, responseMessages: result.response.messages };
-    });
-
-    return this as unknown as ToolLoopAgent;
-  } as unknown as ConstructorParameters<typeof ToolLoopAgent> extends [infer S]
-    ? (settings: S) => ToolLoopAgent
-    : never);
-}
-
 function createEmptyToolRegistry(): RuntimeToolRegistry {
   return {
     preparedTools: [],
@@ -183,7 +41,6 @@ type StaticRuntimeTurnAgent = Extract<RuntimeTurnAgent, { readonly model: unknow
 function createTestTurnAgent(overrides?: Partial<StaticRuntimeTurnAgent>): RuntimeTurnAgent {
   return {
     id: "test-agent",
-    instructions: ["You are a test agent."],
     model: { id: "test-model" },
     tools: [],
     workspaceSpec: { rootEntries: [] },
@@ -198,12 +55,8 @@ function createTestNode(
   const agent = {} as ResolvedRuntimeAgentNode["agent"];
 
   return {
-    agent: {
-      ...agent,
-      disabledFrameworkTools: [],
-    },
+    agent,
     channels: [],
-    hookRegistry: createEmptyHookRegistry(),
     nodeId: ROOT_RUNTIME_AGENT_NODE_ID,
     sandboxRegistry: createStubSandboxRegistry(),
     subagentRegistry: {
@@ -219,325 +72,130 @@ function createTestNode(
   };
 }
 
-function createNoopRuntime(): Runtime {
+async function createNodeWithSourceOwnedTools(input: {
+  readonly names: readonly string[];
+  readonly owner?:
+    | { readonly kind: "application" }
+    | { readonly feature: string; readonly kind: "framework" };
+  readonly turnTools?: StaticRuntimeTurnAgent["tools"];
+}): Promise<ResolvedRuntimeAgentNode> {
+  const toolRegistry = await createRuntimeToolRegistry(
+    {
+      tools: input.names.map((name) => {
+        const frameworkAgent = name === AGENT_TOOL_NAME && input.owner?.kind !== "application";
+        return {
+          behavior: frameworkAgent
+            ? {
+                availability: ["root-session"] as const,
+                handling: { action: "self-agent" as const, kind: "dispatch" as const },
+              }
+            : undefined,
+          description: frameworkAgent ? AGENT_TOOL_DESCRIPTION : `${name} programmatic tool.`,
+          execute: async () => `${name}-sentinel`,
+          inputSchema: frameworkAgent ? SUBAGENT_TOOL_INPUT_SCHEMA : null,
+          logicalPath: `tools/${name}.ts`,
+          name,
+          owner: input.owner ?? { feature: "test", kind: "framework" },
+          sourceId: `framework:tools/${name}.ts`,
+          sourceKind: "module",
+        };
+      }),
+    },
+    { nodeId: ROOT_RUNTIME_AGENT_NODE_ID },
+  );
+  const node = createTestNode(
+    createTestTurnAgent({
+      tools: [...toolRegistry.preparedTools, ...(input.turnTools ?? [])],
+    }),
+    { toolRegistry },
+  );
   return {
-    createSession: vi
-      .fn()
-      .mockRejectedValue(new Error("runtime.createSession should not be called in this test")),
-    dispatchContinuation: vi.fn(),
-    dispatchSession: vi.fn(),
-    getEventStream: vi
-      .fn()
-      .mockRejectedValue(new Error("runtime.getEventStream should not be called in this test")),
-    getStreamTailIndex: vi
-      .fn()
-      .mockRejectedValue(new Error("runtime.getStreamTailIndex should not be called in this test")),
-    resolveContinuation: vi.fn(),
+    ...node,
+    agent: {
+      ...node.agent,
+      config: {
+        model: { id: "test-model" },
+        name: "test",
+      },
+    },
   };
 }
 
 describe("createNodeHarnessTools", () => {
-  it("guides the model to split large tasks across parallel agent calls", () => {
-    const agentTool = createNodeHarnessTools({ node: createTestNode() }).get("agent");
+  it("adds the framework label start callback to provider-managed web search", async () => {
+    const node = await createNodeWithSourceOwnedTools({ names: ["web_search"] });
+    const label = labelCallbacks(createNodeHarnessTools({ node }).get("web_search")?.label)?.start;
 
-    expect(agentTool?.description).toContain("split a large task into independent pieces");
-    expect(agentTool?.description).toContain("multiple `agent` calls in one response");
-    expect(agentTool?.description).toContain("run a small fixed set in parallel");
-    expect(agentTool?.description).toContain("include essential context");
-    expect(agentTool?.description).toContain("non-overlapping scopes");
-    expect(agentTool?.description).not.toContain("eve");
-    expect(agentTool?.runtimeAction).toEqual({
-      kind: "subagent-call",
-      nodeId: ROOT_RUNTIME_AGENT_NODE_ID,
-      subagentName: "agent",
-    });
+    expect(label?.({ query: "Slack plan blocks" })).toBe("Search Slack plan blocks");
   });
 
-  it("does not give declared subagent nodes the built-in agent tool", () => {
-    const tools = createNodeHarnessTools({
-      node: createTestNode(undefined, { nodeId: "subagents/researcher" }),
+  it("does not add the framework label to an authored web_search override", async () => {
+    const node = await createNodeWithSourceOwnedTools({
+      names: ["web_search"],
+      owner: { kind: "application" },
     });
 
-    expect(tools.has("agent")).toBe(false);
+    expect(
+      labelCallbacks(createNodeHarnessTools({ node }).get("web_search")?.label)?.start,
+    ).toBeUndefined();
   });
 
-  it("does not give the root node the built-in agent tool when it is disabled", () => {
-    const node = createTestNode();
-    const tools = createNodeHarnessTools({
-      node: {
-        ...node,
-        agent: {
-          ...node.agent,
-          disabledFrameworkTools: ["agent"],
-        },
-      },
+  it("lowers the compiled framework agent tool as a workflow tool", async () => {
+    const node = await createNodeWithSourceOwnedTools({ names: ["agent"] });
+    const agentTool = createNodeHarnessTools({ node }).get("agent");
+
+    expect(agentTool?.description).toContain(AGENT_TOOL_DESCRIPTION);
+    expect(agentTool?.description).toContain("no prior conversation context");
+    expect(agentTool?.description).not.toMatch(/\beve\b/);
+    expect(agentTool?.execute).toBeUndefined();
+    expect(agentTool?.workflowId).toBe("workflow//eve//agentToolServeWorkflow");
+  });
+
+  it("keeps an authored agent tool separate from self-delegation", async () => {
+    const node = await createNodeWithSourceOwnedTools({
+      names: ["agent"],
+      owner: { kind: "application" },
     });
+    const agentTool = createNodeHarnessTools({ node }).get("agent");
 
-    expect(tools.has("agent")).toBe(false);
+    expect(agentTool?.availableInSubagents).toBeUndefined();
+    expect(agentTool).not.toHaveProperty("resultKind");
+    expect(agentTool?.rootOnly).toBeUndefined();
+    expect(agentTool?.workflowId).toBeUndefined();
   });
 
-  it("does not inject task tools without experimental.tasks", () => {
-    const tools = createNodeHarnessTools({ node: createTestNode() });
-
-    for (const name of ["task_cancel", "task_update"]) {
-      expect(tools.has(name)).toBe(false);
-    }
-  });
-
-  it("injects the task tools when experimental.tasks is on", () => {
-    const node = createTestNode();
-    const tools = createNodeHarnessTools({
-      node: {
-        ...node,
-        agent: {
-          ...node.agent,
-          config: { experimental: { tasks: true }, model: { id: "test-model" }, name: "test" },
-        },
-      },
-    });
-
-    for (const name of ["task_cancel", "task_update"]) {
-      expect(tools.get(name)?.runtimeAction).toEqual({ kind: "task-control" });
-      expect(tools.get(name)?.execute).toBeUndefined();
-    }
-    expect(tools.has("task_sleep")).toBe(false);
-  });
-
-  it("executes local and remote subagents as background tools only with experimental.tasks", () => {
+  it("lowers compiled local and remote delegation tools as workflow tools", async () => {
     const delegationTools: StaticRuntimeTurnAgent["tools"] = [
-      {
+      createPreparedRuntimeSubagentTool({
         description: "Delegate local research.",
-        inputSchema: { type: "object" },
         kind: "subagent",
         logicalPath: "subagents/research",
         name: "research",
         nodeId: "subagents/research",
         sourceId: "subagents/research",
-      },
-      {
+        sourceKind: "module",
+      }),
+      createPreparedRuntimeSubagentTool({
         description: "Delegate remote review.",
-        inputSchema: { type: "object" },
         kind: "remote",
         logicalPath: "remote-agents/reviewer",
         name: "reviewer",
         nodeId: "remote-agents/reviewer",
+        path: "/eve/v1/session",
         sourceId: "remote-agents/reviewer",
-      },
+        sourceKind: "module",
+        url: "https://review.example.com",
+      }),
     ];
-    const createNode = (tasks: boolean) => {
-      const node = createTestNode(createTestTurnAgent({ tools: delegationTools }));
-      return {
-        ...node,
-        agent: {
-          ...node.agent,
-          config: {
-            experimental: { tasks },
-            model: { id: "test-model" },
-            name: "test",
-          },
-        },
-      };
-    };
-
-    const legacy = createNodeHarnessTools({ node: createNode(false) });
-    expect(legacy.get("research")?.runtimeAction?.kind).toBe("subagent-call");
-    expect(legacy.get("reviewer")?.runtimeAction?.kind).toBe("remote-agent-call");
-    expect(legacy.get("research")?.execution).toBeUndefined();
-    expect(legacy.get("reviewer")?.execution).toBeUndefined();
-
-    const background = createNodeHarnessTools({ node: createNode(true) });
-    for (const name of ["agent", "research", "reviewer"]) {
-      expect(background.get(name)?.execution).toBe("background");
-      expect(background.get(name)?.execute).toBeDefined();
-      expect(background.get(name)?.runtimeAction).toBeUndefined();
-    }
-    expect(
-      countLocalSubagentCalls(
-        ["agent", "research", "reviewer"].map((name) => {
-          const execute = background.get(name)?.execute;
-          if (execute === undefined) throw new Error(`Missing background executor for ${name}.`);
-          return { definition: { execute } };
-        }),
-      ),
-    ).toBe(2);
-  });
-
-  it("respects disableTool for individual task tools", () => {
-    const node = createTestNode();
     const tools = createNodeHarnessTools({
-      node: {
-        ...node,
-        agent: {
-          ...node.agent,
-          config: { experimental: { tasks: true }, model: { id: "test-model" }, name: "test" },
-          disabledFrameworkTools: ["task_cancel"],
-        },
-      },
-    });
-
-    expect(tools.has("task_update")).toBe(true);
-    expect(tools.has("task_cancel")).toBe(false);
-  });
-});
-
-describe("createExecutionNodeStep", () => {
-  it("builds a usable harness step for the root node", async () => {
-    setupMockAgentForToolExecution("regular-tool", { question: "Run the tool." });
-
-    const toolRegistry = await createRuntimeToolRegistry({
-      tools: [
-        {
-          description: "A regular tool.",
-          execute: async () => "tool-output",
-          inputSchema: toInputSchema({ type: "object" }),
-          logicalPath: "tools/regular-tool.ts",
-          name: "regular-tool",
-          sourceId: "tools/regular-tool.ts",
-          sourceKind: "module",
-        },
-      ],
-    });
-    const rootNode = createTestNode(
-      createTestTurnAgent({
-        tools: toolRegistry.preparedTools,
+      node: await createNodeWithSourceOwnedTools({
+        names: ["agent"],
+        turnTools: delegationTools,
       }),
-      {
-        toolRegistry,
-      },
-    );
-    const modelResolutionScope = {
-      moduleMap: { nodes: {} },
-      nodeId: undefined,
-    };
-    const step = createExecutionNodeStep({
-      createRuntime: () => createNoopRuntime(),
-      mode: "task",
-      modelResolutionScope,
-      node: rootNode,
     });
-
-    const ctx = new ContextContainer();
-    ctx.set(AuthKey, null);
-    ctx.set(InitiatorAuthKey, null);
-    ctx.set(BundleKey, {
-      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-    } as never);
-    ctx.set(ChannelKey, { kind: "http" });
-    ctx.set(SessionIdKey, "sess-root");
-    ctx.set(SessionKey, {
-      auth: { current: null, initiator: null },
-      sessionId: "sess-root",
-      turn: { id: "root-turn", sequence: 0 },
-    });
-
-    const result = await contextStorage.run(ctx, () =>
-      step(
-        createSession({
-          continuationToken: "test-root",
-          sessionId: "sess-root",
-          turnAgent: rootNode.turnAgent,
-        }),
-        {
-          message: "Run the tool.",
-        },
-      ),
-    );
-
-    expect(result.next).toEqual({ done: true, output: "tool-output" });
-    expect(resolveRuntimeModelReference).toHaveBeenCalledWith(
-      rootNode.turnAgent.model,
-      modelResolutionScope,
-    );
-  });
-
-  it("records visible subagent tools as pending runtime actions", async () => {
-    setupMockAgentForToolCall("child-agent", { task: "Delegate this." });
-
-    const createRuntime = vi.fn();
-
-    const testCompiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-    const rootNode = createTestNode(
-      createTestTurnAgent({
-        tools: [
-          {
-            description: "Delegate work to the child agent.",
-            inputSchema: { type: "object" },
-            kind: "subagent",
-            logicalPath: "subagents/child",
-            name: "child-agent",
-            nodeId: "child-node",
-            sourceId: "subagents/child",
-          },
-        ],
-      }),
-    );
-    const step = createExecutionNodeStep({
-      createRuntime,
-      mode: "task",
-      modelResolutionScope: {
-        moduleMap: { nodes: {} },
-        nodeId: undefined,
-      },
-      node: rootNode,
-    });
-
-    const ctx = new ContextContainer();
-    ctx.set(AuthKey, null);
-    ctx.set(InitiatorAuthKey, null);
-    ctx.set(BundleKey, { compiledArtifactsSource: testCompiledArtifactsSource } as never);
-    ctx.set(ChannelKey, { kind: "http" });
-    ctx.set(SessionIdKey, "parent-session");
-    ctx.set(SessionKey, {
-      auth: { current: null, initiator: null },
-      sessionId: "parent-session",
-      turn: { id: "parent-turn", sequence: 0 },
-    });
-
-    const result = await contextStorage.run(ctx, async () =>
-      step(
-        createSession({
-          continuationToken: "test-root",
-          sessionId: "sess-root",
-          turnAgent: rootNode.turnAgent,
-        }),
-        {
-          message: "Delegate this.",
-        },
-      ),
-    );
-
-    expect(result.next).toBeNull();
-    expect(createRuntime).not.toHaveBeenCalled();
-    expect(getPendingRuntimeActionBatch(result.session.state)).toEqual({
-      actions: [
-        {
-          callId: "call-subagent-1",
-          description: "Delegate work to the child agent.",
-          input: { task: "Delegate this." },
-          kind: "subagent-call",
-          name: "child-agent",
-          nodeId: "child-node",
-          subagentName: "child-agent",
-        },
-      ],
-      event: {
-        sequence: 0,
-        stepIndex: 0,
-        turnId: "",
-      },
-      responseMessages: [
-        {
-          content: [
-            {
-              input: { task: "Delegate this." },
-              toolCallId: "call-subagent-1",
-              toolName: "child-agent",
-              type: "tool-call",
-            },
-          ],
-          role: "assistant",
-        },
-      ],
-    });
+    for (const name of ["research", "reviewer"]) {
+      expect(tools.get(name)?.execute).toBeUndefined();
+      expect(tools.get(name)?.workflowId).toBe("workflow//eve//agentToolServeWorkflow");
+    }
   });
 });

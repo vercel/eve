@@ -10,10 +10,7 @@ type CliMessageTone =
   | "success"
   | "warning";
 
-/**
- * Shared color palette used by the eve CLI.
- */
-export interface CliTheme {
+interface CliTheme {
   readonly color: boolean;
   accent(text: string): string;
   danger(text: string): string;
@@ -27,9 +24,6 @@ export interface CliTheme {
   warning(text: string): string;
 }
 
-/**
- * One labeled value rendered inside a CLI section.
- */
 export interface CliRow {
   readonly label: string;
   readonly tone?: CliMessageTone;
@@ -237,9 +231,6 @@ function renderOrangeText(input: { color: boolean; text: string }): string {
   return `\u001B[38;5;208m${input.text}\u001B[39m`;
 }
 
-/**
- * Creates the theme used by CLI commands and the interactive REPL.
- */
 export function createCliTheme(input: { color?: boolean } = {}): CliTheme {
   const colors = picocolors.createColors(input.color ?? Boolean(process.stdout.isTTY));
 
@@ -258,29 +249,6 @@ export function createCliTheme(input: { color?: boolean } = {}): CliTheme {
   };
 }
 
-/**
- * Renders a CLI banner with an optional subtitle.
- */
-export function renderCliBanner(
-  theme: CliTheme,
-  input: {
-    readonly subtitle?: string;
-    readonly title: string;
-  },
-): string {
-  const title = sanitizeForTerminal(input.title);
-  const lines = [theme.heading(title), theme.muted("=".repeat(title.length))];
-
-  if (input.subtitle) {
-    lines.push(theme.muted(sanitizeForTerminal(input.subtitle)));
-  }
-
-  return lines.join("\n");
-}
-
-/**
- * Renders one labeled section with aligned values.
- */
 export function renderCliSection(
   theme: CliTheme,
   input: {
@@ -310,9 +278,6 @@ export function renderCliSection(
   return lines.join("\n");
 }
 
-/**
- * Renders one prefixed line used by the interactive dev REPL.
- */
 export function renderCliTaggedLine(
   theme: CliTheme,
   input: {
@@ -323,30 +288,6 @@ export function renderCliTaggedLine(
 ): string {
   const message = sanitizeForTerminal(input.message);
   const prefix = `[${sanitizeForTerminal(input.tag).toUpperCase()}]`;
-  const valueLines = renderIndentedLines(
-    applyTone(theme, input.tone ?? "default", message).split("\n"),
-    `${" ".repeat(prefix.length)} `,
-  );
-  const [firstLine = "", ...rest] = valueLines;
-
-  return (
-    [theme.muted(prefix), firstLine].join(" ") + (rest.length > 0 ? `\n${rest.join("\n")}` : "")
-  );
-}
-
-/**
- * Renders one speaker-prefixed line such as `agent>`.
- */
-export function renderCliSpeakerLine(
-  theme: CliTheme,
-  input: {
-    readonly message: string;
-    readonly speaker: string;
-    readonly tone?: CliMessageTone;
-  },
-): string {
-  const message = sanitizeForTerminal(input.message);
-  const prefix = `${sanitizeForTerminal(input.speaker)}>`;
   const valueLines = renderIndentedLines(
     applyTone(theme, input.tone ?? "default", message).split("\n"),
     `${" ".repeat(prefix.length)} `,

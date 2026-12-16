@@ -1,3 +1,4 @@
+import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
 import type { H3Event } from "nitro";
 import {
   context as apiContext,
@@ -13,7 +14,10 @@ import {
 } from "@opentelemetry/sdk-trace-base";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { trace as vendoredTrace } from "#compiled/@opentelemetry/api/index.js";
+import {
+  context as vendoredContext,
+  trace as vendoredTrace,
+} from "#compiled/@opentelemetry/api/index.js";
 
 import {
   CHANNEL_SENTINEL,
@@ -21,18 +25,19 @@ import {
   setChannelInstrumentationKind,
 } from "#channel/compiled-channel.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";
-import {
-  getInstrumentationConfig,
-  registerInstrumentationConfig,
-} from "#harness/instrumentation/config.js";
+import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
+import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
 import type { Runtime } from "#channel/types.js";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
-import { resolveVercelOidcCurrentProject } from "#runtime/governance/auth/vercel-oidc-project.js";
+import { resolveVercelOidcCurrentProject } from "#channel/auth/vercel-oidc-project.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
+import { isAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 import {
+  dispatchChannelPreflightRequest,
   dispatchChannelRequest,
   dispatchChannelWebSocketRequest,
 } from "#internal/nitro/routes/channel-dispatch.js";
+import { HttpError } from "#channel/http-error.js";
 import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
 
 vi.mock("#internal/nitro/routes/runtime-stack.js", () => ({
@@ -43,15 +48,22 @@ vi.mock("#internal/vercel/project-link.js", () => ({
   readVercelProjectLink: vi.fn(),
 }));
 
+vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
+  getWorld: async () => ({ getDeploymentId: async () => "dpl_test" }),
+}));
+
 const mockedResolveNitroChannelRuntimeBundle = vi.mocked(resolveNitroChannelRuntimeBundle);
 const mockedReadVercelProjectLink = vi.mocked(readVercelProjectLink);
 const runtime = {} as Runtime;
 const DEVELOPMENT_ARTIFACTS_CONFIG = {
   appRoot: "/app/agent",
-  devRuntimeArtifactsPointerPath: "/app/agent/.eve/dev-runtime/current.json",
   kind: "development",
   moduleMapLoaderPath: "/eve/src/internal/authored-module-map-loader.ts",
 } as const;
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 function createRuntime(overrides: Partial<Runtime> = {}): Runtime {
   return {
@@ -59,6 +71,7 @@ function createRuntime(overrides: Partial<Runtime> = {}): Runtime {
     dispatchContinuation: vi.fn(),
     dispatchSession: vi.fn(),
     getEventStream: vi.fn().mockResolvedValue(new ReadableStream()),
+    getLineStream: vi.fn().mockResolvedValue(new ReadableStream()),
     getStreamTailIndex: vi.fn().mockResolvedValue(-1),
     resolveContinuation: vi.fn(),
     ...overrides,
@@ -80,10 +93,25 @@ function createDeferred<T>() {
   };
 }
 
+function registerChannelRequestTracing(enabled: boolean): void {
+  registerInstrumentationRuntime({
+    forceFlush: async () => undefined,
+    idGenerator: new AgentSpanIdGenerator(),
+    hooks: createInstrumentationHooks([]),
+    otelSettings: {
+      functionId: undefined,
+      traceChannelRequests: enabled,
+    },
+    runInContext: (_operation, execute) => execute(),
+    shutdown: async () => undefined,
+  });
+}
+
 function createEvent(input?: {
   readonly body?: string;
   readonly headers?: Record<string, string>;
   readonly method?: string;
+  readonly params?: Record<string, string>;
   readonly requestIp?: string;
   readonly url?: string;
   readonly waitUntil?: (task: Promise<unknown>) => void;
@@ -99,12 +127,211 @@ function createEvent(input?: {
 
   return {
     context: {
-      params: {},
+      params: input?.params ?? {},
     },
     req: request,
+    res: { errHeaders: new Headers(), headers: new Headers() },
     waitUntil: input?.waitUntil,
   } as H3Event;
 }
+
+describe("selected agent CORS", () => {
+  function mockServedChannels(cors: ResolvedChannelDefinition["cors"]) {
+    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "served-agent",
+      compiledArtifactsSource: { appRoot: "/served", kind: "disk" },
+      channels: [
+        {
+          ...(cors !== undefined && { cors }),
+          fetch: async () => new Response("ok"),
+          logicalPath: "agent/channels/eve.ts",
+          method: "GET",
+          name: "eve",
+          sourceId: "channel-eve",
+          sourceKind: "module",
+          urlPath: "/stream",
+        } satisfies ResolvedChannelDefinition,
+      ],
+      runtime,
+    });
+  }
+
+  it("applies the selected agent's CORS policy to a response", async () => {
+    mockServedChannels({ origin: ["https://allowed.test"] });
+
+    const allowedEvent = createEvent({
+      headers: { origin: "https://allowed.test" },
+      url: "https://eve.test/stream",
+    });
+    const otherEvent = createEvent({
+      headers: { origin: "https://other.test" },
+      url: "https://eve.test/stream",
+    });
+
+    await dispatchChannelRequest(allowedEvent, "GET /stream", {} as never);
+    await dispatchChannelRequest(otherEvent, "GET /stream", {} as never);
+
+    expect(allowedEvent.res.headers.get("access-control-allow-origin")).toBe(
+      "https://allowed.test",
+    );
+    expect(otherEvent.res.headers.get("access-control-allow-origin")).toBeNull();
+  });
+
+  it("answers a preflight with the selected agent's policy", async () => {
+    mockServedChannels({ origin: ["https://allowed.test"], methods: ["GET"] });
+    const preflight = async (origin: string) => {
+      const event = createEvent({
+        headers: { origin, "access-control-request-method": "GET" },
+        method: "OPTIONS",
+        url: "https://eve.test/stream",
+      });
+      const response = await dispatchChannelPreflightRequest(event, "/stream", {} as never);
+      return { event, status: response.status };
+    };
+
+    const allowed = await preflight("https://allowed.test");
+    const other = await preflight("https://other.test");
+
+    expect(allowed.status).toBe(204);
+    expect(allowed.event.res.headers.get("access-control-allow-origin")).toBe(
+      "https://allowed.test",
+    );
+    expect(other.event.res.headers.get("access-control-allow-origin")).toBeNull();
+  });
+
+  it("answers 404 to a preflight when the selected agent has no CORS on that path", async () => {
+    mockServedChannels(undefined);
+
+    const response = await dispatchChannelPreflightRequest(
+      createEvent({
+        headers: { origin: "https://allowed.test", "access-control-request-method": "GET" },
+        method: "OPTIONS",
+        url: "https://eve.test/stream",
+      }),
+      "/stream",
+      {} as never,
+    );
+
+    expect(response.status).toBe(404);
+  });
+});
+
+describe("agent bundle resolution failures", () => {
+  const failure = new Error("materialize failed for ref:private at /srv/secret");
+
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    [
+      "a channel request",
+      async () => await dispatchChannelRequest(createEvent(), "GET /slack", {} as never),
+    ],
+    [
+      "a preflight",
+      async () =>
+        await dispatchChannelPreflightRequest(
+          createEvent({ method: "OPTIONS", url: "https://eve.test/stream" }),
+          "/stream",
+          {} as never,
+        ),
+    ],
+  ])("answers %s with a structured 500 that hides the cause", async (_label, run) => {
+    mockedResolveNitroChannelRuntimeBundle.mockRejectedValue(failure);
+
+    const response = await run();
+
+    expect(response.status).toBe(500);
+    const body = (await response.json()) as { errorId: unknown };
+    expect(body).toMatchObject({
+      error: "The agent could not be loaded for this request.",
+      ok: false,
+    });
+    expect(typeof body.errorId).toBe("string");
+    expect(JSON.stringify(body)).not.toContain("secret");
+  });
+
+  it("rejects a websocket upgrade with the same structured 500", async () => {
+    mockedResolveNitroChannelRuntimeBundle.mockRejectedValue(failure);
+
+    const hooks = await dispatchChannelWebSocketRequest(
+      createEvent(),
+      "WEBSOCKET /ws",
+      {} as never,
+    );
+
+    let thrown: unknown;
+    try {
+      hooks.upgrade?.(new Request("https://eve.test/ws"));
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Response);
+    expect((thrown as Response).status).toBe(500);
+    expect(await (thrown as Response).json()).toMatchObject({
+      error: "The agent could not be loaded for this request.",
+      ok: false,
+    });
+  });
+});
+
+describe("agent bundle resolution rejected with an HttpError", () => {
+  const rejection = new HttpError(422, {
+    code: "snapshot_missing",
+    message: "No snapshot published.",
+  });
+
+  it.each([
+    [
+      "a channel request",
+      async () => await dispatchChannelRequest(createEvent(), "GET /slack", {} as never),
+    ],
+    [
+      "a preflight",
+      async () =>
+        await dispatchChannelPreflightRequest(
+          createEvent({ method: "OPTIONS", url: "https://eve.test/stream" }),
+          "/stream",
+          {} as never,
+        ),
+    ],
+  ])("answers %s with the error's own status and body", async (_label, run) => {
+    mockedResolveNitroChannelRuntimeBundle.mockRejectedValue(rejection);
+
+    const response = await run();
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({
+      code: "snapshot_missing",
+      error: "No snapshot published.",
+      ok: false,
+    });
+  });
+
+  it("rejects a websocket upgrade with the error's own status", async () => {
+    mockedResolveNitroChannelRuntimeBundle.mockRejectedValue(rejection);
+
+    const hooks = await dispatchChannelWebSocketRequest(
+      createEvent(),
+      "WEBSOCKET /ws",
+      {} as never,
+    );
+
+    let thrown: unknown;
+    try {
+      hooks.upgrade?.(new Request("https://eve.test/ws"));
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Response);
+    expect((thrown as Response).status).toBe(422);
+  });
+});
 
 describe("dispatchChannelRequest", () => {
   it("supplies the current linked project to Vercel OIDC during local development", async () => {
@@ -113,6 +340,8 @@ describe("dispatchChannelRequest", () => {
       .mockResolvedValueOnce({ orgId: "team_1", projectId: "prj_second" });
     const currentProjects: Array<Awaited<ReturnType<typeof resolveVercelOidcCurrentProject>>> = [];
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [
         {
           handler: async (request) => {
@@ -155,6 +384,8 @@ describe("dispatchChannelRequest", () => {
     const waitUntil = vi.fn<(task: Promise<unknown>) => void>();
 
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [
         {
           fetch: async (_request: Request, ctx: { waitUntil: (t: Promise<unknown>) => void }) => {
@@ -214,8 +445,11 @@ describe("dispatchChannelRequest", () => {
       async clear() {
         return { sessionId: "sess_target", status: "accepted" };
       },
-      async reset() {
+      async end() {
         return { previousSessionId: "sess_target", status: "reset" };
+      },
+      async getLineStream() {
+        return new ReadableStream();
       },
       async getEventStream() {
         return new ReadableStream();
@@ -233,6 +467,8 @@ describe("dispatchChannelRequest", () => {
 
     let capturedArgs: RouteHandlerArgs | undefined;
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [
         {
           handler: async (_req, args) => {
@@ -297,6 +533,8 @@ describe("dispatchChannelRequest", () => {
     });
 
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [
         {
           handler: async (_req, args) => {
@@ -333,7 +571,109 @@ describe("dispatchChannelRequest", () => {
     );
   });
 
-  it("supplies a channel-scoped reset helper", async () => {
+  it("tags route sends with the Vercel deployment that accepted them", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_current");
+    const runtimeForTest = createRuntime({
+      dispatchContinuation: vi.fn().mockResolvedValue({
+        sessionId: "sess_route",
+        status: "accepted",
+      }),
+    });
+
+    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
+      channels: [
+        {
+          handler: async (_req, args) => {
+            await args.from("route-token").send("hello", { auth: null });
+            return new Response("ok");
+          },
+          fetch: async () => new Response("ok"),
+          adapter: { kind: "channel:webhook" },
+          logicalPath: "agent/channels/webhook.ts",
+          method: "POST",
+          name: "webhook",
+          sourceId: "channel-webhook",
+          sourceKind: "module",
+          urlPath: "/webhook",
+        } satisfies ResolvedChannelDefinition,
+      ],
+      runtime: runtimeForTest,
+    });
+
+    await dispatchChannelRequest(createEvent({ waitUntil: vi.fn() }), "POST /webhook", {} as never);
+
+    expect(vi.mocked(runtimeForTest.dispatchContinuation).mock.calls[0]?.[0].command).toMatchObject(
+      { delivery: { acceptedDeploymentId: "dpl_current" } },
+    );
+  });
+
+  it("tags ctx.to() sends with the Vercel deployment that accepted them", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_current");
+    const runtimeForTest = createRuntime({
+      dispatchContinuation: vi.fn().mockResolvedValue({
+        sessionId: "sess_alert",
+        status: "accepted",
+      }),
+    });
+    const alerts: CompiledChannel = {
+      __kind: CHANNEL_SENTINEL,
+      routes: [],
+      adapter: { kind: "channel:alerts" },
+      receive: async ({ auth, message, target }, { from }) =>
+        await from(String(target.address)).send(message, { auth }),
+    };
+
+    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
+      channels: [
+        {
+          handler: async (_req, args) => {
+            await args.to(alerts, { address: "alert-42" }).send("alert reopened", { auth: null });
+            return new Response("ok");
+          },
+          fetch: async () => new Response("ok"),
+          adapter: { kind: "channel:webhook" },
+          logicalPath: "agent/channels/webhook.ts",
+          method: "POST",
+          name: "webhook",
+          sourceId: "channel-webhook",
+          sourceKind: "module",
+          urlPath: "/webhook",
+        } satisfies ResolvedChannelDefinition,
+        {
+          handler: async () => new Response("ok"),
+          fetch: async () => new Response("ok"),
+          adapter: alerts.adapter,
+          definition: alerts,
+          receive: alerts.receive,
+          logicalPath: "agent/channels/alerts.ts",
+          method: "POST",
+          name: "alerts",
+          sourceId: "channel-alerts",
+          sourceKind: "module",
+          urlPath: "/alerts",
+        } satisfies ResolvedChannelDefinition,
+      ],
+      runtime: runtimeForTest,
+    });
+
+    await dispatchChannelRequest(createEvent({ waitUntil: vi.fn() }), "POST /webhook", {} as never);
+
+    expect(vi.mocked(runtimeForTest.dispatchContinuation).mock.calls[0]?.[0].command).toMatchObject(
+      {
+        delivery: {
+          acceptedDeploymentId: "dpl_current",
+          channelKind: "channel:alerts",
+          channelName: "alerts",
+        },
+      },
+    );
+  });
+
+  it("supplies a channel-scoped end helper", async () => {
     const runtimeForTest = createRuntime({
       dispatchContinuation: vi.fn().mockResolvedValue({
         previousSessionId: "sess_previous",
@@ -342,11 +682,13 @@ describe("dispatchChannelRequest", () => {
     });
 
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [
         {
           handler: async (_req, args) =>
             Response.json(
-              await args.from("direct:+15551234567:+15557654321").reset({
+              await args.from("direct:+15551234567:+15557654321").end({
                 reason: "User requested /new",
               }),
             ),
@@ -369,11 +711,11 @@ describe("dispatchChannelRequest", () => {
     );
 
     await expect(response.json()).resolves.toEqual({
-      previousSessionId: "sess_previous",
-      status: "reset",
+      sessionId: "sess_previous",
+      deliveryId: expect.any(String),
     });
     expect(runtimeForTest.dispatchContinuation).toHaveBeenCalledWith({
-      command: { kind: "reset", reason: "User requested /new" },
+      command: { deliveryId: expect.any(String), kind: "reset", reason: "User requested /new" },
       continuationToken: "imessage:direct:+15551234567:+15557654321",
     });
   });
@@ -386,6 +728,8 @@ describe("dispatchChannelRequest", () => {
     });
 
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [
         {
           handler: async (_req, args) =>
@@ -410,10 +754,10 @@ describe("dispatchChannelRequest", () => {
 
     await expect(response.json()).resolves.toEqual({
       sessionId: "sess_active",
-      status: "accepted",
+      deliveryId: expect.any(String),
     });
     expect(runtimeForTest.dispatchContinuation).toHaveBeenCalledWith({
-      command: { kind: "clear" },
+      command: { deliveryId: expect.any(String), kind: "clear" },
       continuationToken: "imessage:direct:+15551234567:+15557654321",
     });
   });
@@ -427,6 +771,8 @@ describe("dispatchChannelRequest", () => {
     });
 
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [
         {
           handler: async (_req, args) => {
@@ -465,6 +811,8 @@ describe("dispatchChannelRequest", () => {
     let capturedArgs: RouteHandlerArgs | undefined;
 
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [
         {
           fetch: async () => new Response("not used"),
@@ -509,6 +857,8 @@ describe("dispatchChannelRequest", () => {
 
   it("rejects websocket upgrades when no websocket channel matches", async () => {
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [],
       runtime,
     });
@@ -529,9 +879,79 @@ describe("dispatchChannelRequest", () => {
     expect((thrown as Response).status).toBe(404);
   });
 
+  it("answers 400 without calling the handler when a route param is malformed", async () => {
+    const fetch = vi.fn(async () => new Response("ok"));
+    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
+      channels: [
+        {
+          fetch,
+          logicalPath: "agent/channels/callback.ts",
+          method: "GET",
+          name: "callback",
+          sourceId: "channel-callback",
+          sourceKind: "module",
+          urlPath: "/callback/:token",
+        } satisfies ResolvedChannelDefinition,
+      ],
+      runtime,
+    });
+
+    const response = await dispatchChannelRequest(
+      createEvent({ params: { token: "%ZZ" }, url: "https://eve.test/callback/%ZZ" }),
+      "GET /callback/:token",
+      {} as never,
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: "Malformed request path.", ok: false });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects a websocket upgrade with 400 when a route param is malformed", async () => {
+    const websocket = vi.fn(async () => ({ upgrade: () => ({ context: {} }) }));
+    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
+      channels: [
+        {
+          fetch: async () => new Response("not used"),
+          websocket,
+          logicalPath: "agent/channels/voice.ts",
+          method: "WEBSOCKET",
+          name: "voice",
+          sourceId: "channel-voice",
+          sourceKind: "module",
+          urlPath: "/ws/:token",
+        } satisfies ResolvedChannelDefinition,
+      ],
+      runtime,
+    });
+
+    const event = createEvent({ params: { token: "%ZZ" }, url: "https://eve.test/ws/%ZZ" });
+    const hooks = await dispatchChannelWebSocketRequest(event, "WEBSOCKET /ws/:token", {} as never);
+
+    let thrown: unknown;
+    try {
+      hooks.upgrade?.(event.req);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Response);
+    expect((thrown as Response).status).toBe(400);
+    await expect((thrown as Response).json()).resolves.toEqual({
+      error: "Malformed request path.",
+      ok: false,
+    });
+    expect(websocket).not.toHaveBeenCalled();
+  });
+
   it("logs and returns a 500 with an errorId when a handler throws", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [
         {
           fetch: async () => {
@@ -575,6 +995,8 @@ describe("dispatchChannelRequest", () => {
     });
 
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [
         {
           fetch: async (_req, ctx: { waitUntil: (t: Promise<unknown>) => void }) => {
@@ -610,10 +1032,110 @@ describe("dispatchChannelRequest", () => {
     errorSpy.mockRestore();
   });
 
+  it("accepts a non-promise value passed to waitUntil", async () => {
+    const waitUntil = vi.fn<(task: Promise<unknown>) => void>();
+    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
+      channels: [
+        {
+          fetch: async (_req, ctx: { waitUntil: (t: Promise<unknown>) => void }) => {
+            ctx.waitUntil("not a promise" as never);
+            return new Response("ok");
+          },
+          logicalPath: "agent/channels/slack.ts",
+          method: "POST",
+          name: "slack",
+          sourceId: "channel-slack",
+          sourceKind: "module",
+          urlPath: "/slack",
+        } satisfies ResolvedChannelDefinition,
+      ],
+      runtime,
+    });
+
+    const response = await dispatchChannelRequest(
+      createEvent({ waitUntil }),
+      "POST /slack",
+      {} as never,
+    );
+
+    expect(await response.text()).toBe("ok");
+    await expect(waitUntil.mock.calls[0]?.[0]).resolves.toBe("not a promise");
+  });
+
+  it("hands Nitro background work a streamed body registers after the handler returns", async () => {
+    const deferred = createDeferred<void>();
+    const waitUntil = vi.fn<(task: Promise<unknown>) => void>();
+
+    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
+      channels: [
+        slackChannel(
+          async (_request, ctx: { waitUntil: (t: Promise<unknown>) => void }) =>
+            new Response(
+              new ReadableStream(
+                {
+                  pull(controller) {
+                    ctx.waitUntil(deferred.promise);
+                    controller.enqueue(new TextEncoder().encode("ok"));
+                    controller.close();
+                  },
+                },
+                { highWaterMark: 0 },
+              ),
+            ),
+        ),
+      ],
+      runtime,
+    });
+
+    const response = await dispatchChannelRequest(
+      createEvent({ waitUntil }),
+      "POST /slack",
+      {} as never,
+    );
+    await expect(response.text()).resolves.toBe("ok");
+
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    let settled = false;
+    const backgroundWork = waitUntil.mock.calls[0]![0].then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    deferred.resolve();
+    await backgroundWork;
+    expect(settled).toBe(true);
+  });
+
+  it("decodes route params but keeps encoded path separators encoded", async () => {
+    const handler = vi.fn(async (_request: Request, args: RouteHandlerArgs) =>
+      Response.json(args.params),
+    );
+    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
+      channels: [slackChannel(async () => new Response("unused"), { handler })],
+      runtime: createRuntime(),
+    });
+
+    const response = await dispatchChannelRequest(
+      createEvent({ params: { file: "notes%2Fcaf%C3%A9.md", user: "a%5Cb" }, waitUntil: vi.fn() }),
+      "POST /slack",
+      {} as never,
+    );
+
+    await expect(response.json()).resolves.toEqual({ file: "notes%2Fcafé.md", user: "a%5Cb" });
+  });
+
   it("does not call waitUntil when no background work is registered", async () => {
     const waitUntil = vi.fn<(task: Promise<unknown>) => void>();
 
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [
         {
           fetch: async () => new Response("ok"),
@@ -639,19 +1161,6 @@ describe("dispatchChannelRequest", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Inbound HTTP tracing
-//
-// The vendored `#compiled/@opentelemetry/api` and the real `@opentelemetry/api`
-// share one process-global registry (same major version), so a provider, the
-// official `AsyncLocalStorageContextManager`, and a propagator registered
-// through the real package are what the production code's vendored calls
-// observe. That lets these unit tests assert real recording spans,
-// active-context inheritance across awaits, and W3C extraction without a live
-// exporter.
-// ---------------------------------------------------------------------------
-
-/** Minimal W3C `traceparent` extractor — enough to model an inbound trace context. */
 const w3cPropagator = {
   fields: () => ["traceparent"],
   inject: () => {},
@@ -694,10 +1203,30 @@ function slackChannel(
   } satisfies ResolvedChannelDefinition;
 }
 
+function mockRouteSendRuntime(): Runtime {
+  const tracedRuntime = createRuntime({
+    dispatchContinuation: vi.fn().mockResolvedValue({ sessionId: "session-1", status: "accepted" }),
+  });
+  mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+    agentName: "test-agent",
+    compiledArtifactsSource: { kind: "bundled" },
+    channels: [
+      slackChannel(async () => new Response("unused"), {
+        adapter: { kind: "channel:slack" },
+        handler: async (_request, args) => {
+          await args.from("thread-1").send("hello", { auth: null });
+          return new Response("ok");
+        },
+      }),
+    ],
+    runtime: tracedRuntime,
+  });
+  return tracedRuntime;
+}
+
 describe("dispatchChannelRequest tracing", () => {
   let exporter: InMemorySpanExporter;
   let provider: BasicTracerProvider;
-  let priorConfig: ReturnType<typeof getInstrumentationConfig>;
 
   beforeEach(() => {
     exporter = new InMemorySpanExporter();
@@ -705,13 +1234,11 @@ describe("dispatchChannelRequest tracing", () => {
     apiContext.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
     apiPropagation.setGlobalPropagator(w3cPropagator as never);
     apiTrace.setGlobalTracerProvider(provider);
-    // Request spans are opt-in; enable them for this suite.
-    priorConfig = getInstrumentationConfig();
-    registerInstrumentationConfig({ traceChannelRequests: true }, { agentName: "test" });
+    registerChannelRequestTracing(true);
   });
 
   afterEach(() => {
-    registerInstrumentationConfig(priorConfig ?? {}, { agentName: "test" });
+    registerChannelRequestTracing(false);
     apiTrace.disable();
     apiContext.disable();
     apiPropagation.disable();
@@ -722,12 +1249,41 @@ describe("dispatchChannelRequest tracing", () => {
     return exporter.getFinishedSpans();
   }
 
-  it("emits one SERVER span named for the route with method, channel, and status attributes", async () => {
+  async function dispatchAndConsume(
+    ...args: Parameters<typeof dispatchChannelRequest>
+  ): Promise<Response> {
+    const response = await dispatchChannelRequest(...args);
+    await response.clone().arrayBuffer();
+    return response;
+  }
+
+  it("uses the semantic request name", async () => {
+    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
+      channels: [slackChannel(async () => new Response("ok"))],
+      runtime,
+    });
+
+    await dispatchAndConsume(createEvent({ waitUntil: vi.fn() }), "POST /slack", {} as never);
+
+    const [span] = await finishedSpans();
+    expect(span!.name).toBe("agent.channel.request");
+    expect(span!.attributes["http.route"]).toBe("/slack");
+    expect(span!.attributes["operation.name"]).toBe("agent.channel.request");
+    expect(span!.attributes["resource.name"]).toBe("agent.channel.request");
+  });
+
+  it("emits one semantic SERVER span with route, method, channel, and status attributes", async () => {
+    let agentContextDuringHandler = false;
     let spansDuringHandler = -1;
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [
         slackChannel(
           async () => {
+            agentContextDuringHandler = isAgentTraceContext(vendoredContext.active());
             spansDuringHandler = exporter.getFinishedSpans().length;
             return new Response("ok");
           },
@@ -737,21 +1293,21 @@ describe("dispatchChannelRequest tracing", () => {
       runtime,
     });
 
-    const response = await dispatchChannelRequest(
+    const response = await dispatchAndConsume(
       createEvent({ method: "POST", waitUntil: vi.fn() }),
       "POST /slack",
       {} as never,
     );
 
     expect(response.status).toBe(200);
-    // The span had not ended while the handler was still running.
+    expect(agentContextDuringHandler).toBe(true);
     expect(spansDuringHandler).toBe(0);
 
     const spans = await finishedSpans();
     expect(spans).toHaveLength(1);
     const [span] = spans;
-    expect(span!.name).toBe("POST /slack");
-    expect(span!.kind).toBe(1 /* SpanKind.SERVER */);
+    expect(span!.name).toBe("agent.channel.request");
+    expect(span!.kind).toBe(1);
     expect(span!.attributes).toMatchObject({
       "eve.channel.kind": "channel:slack",
       "eve.channel.name": "slack",
@@ -761,12 +1317,10 @@ describe("dispatchChannelRequest tracing", () => {
       "server.address": "eve.test",
       "url.scheme": "https",
     });
-    expect(span!.status.code).toBe(0 /* SpanStatusCode.UNSET */);
+    expect(span!.status.code).toBe(0);
   });
 
   it("stamps the instrumentation kind for a behaviorless authored channel, not the http adapter kind", async () => {
-    // Behaviorless authored channels keep adapter kind "http"; the stamped
-    // instrumentation kind carries the real channel:<name>.
     const definition: CompiledChannel = {
       __kind: CHANNEL_SENTINEL,
       routes: [],
@@ -775,6 +1329,8 @@ describe("dispatchChannelRequest tracing", () => {
     setChannelInstrumentationKind(definition, "channel:support");
 
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [
         slackChannel(async () => new Response("ok"), {
           adapter: { kind: "http" },
@@ -784,17 +1340,76 @@ describe("dispatchChannelRequest tracing", () => {
       runtime,
     });
 
-    await dispatchChannelRequest(createEvent({ waitUntil: vi.fn() }), "POST /slack", {} as never);
+    await dispatchAndConsume(createEvent({ waitUntil: vi.fn() }), "POST /slack", {} as never);
 
     const [span] = await finishedSpans();
     expect(span!.attributes["eve.channel.kind"]).toBe("channel:support");
   });
 
+  it("keeps the request span open until a streamed response body is consumed", async () => {
+    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
+      channels: [
+        slackChannel(
+          async () =>
+            new Response(
+              new ReadableStream({
+                pull(controller) {
+                  controller.enqueue(new TextEncoder().encode("event"));
+                  controller.close();
+                },
+              }),
+            ),
+        ),
+      ],
+      runtime,
+    });
+
+    const response = await dispatchChannelRequest(
+      createEvent({ waitUntil: vi.fn() }),
+      "POST /slack",
+      {} as never,
+    );
+
+    expect((await finishedSpans()).map((span) => span.name)).toEqual([]);
+    expect(await response.text()).toBe("event");
+    expect((await finishedSpans()).map((span) => span.name)).toEqual(["agent.channel.request"]);
+  });
+
+  it("ends the request span when a streamed response body is cancelled", async () => {
+    const sourceCancelled = createDeferred<unknown>();
+    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
+      channels: [
+        slackChannel(
+          async () =>
+            new Response(
+              new ReadableStream({ cancel: (reason) => sourceCancelled.resolve(reason) }),
+            ),
+        ),
+      ],
+      runtime,
+    });
+
+    const response = await dispatchChannelRequest(
+      createEvent({ waitUntil: vi.fn() }),
+      "POST /slack",
+      {} as never,
+    );
+    await response.body!.cancel("client gone");
+
+    expect(await sourceCancelled.promise).toBe("client gone");
+    expect((await finishedSpans()).map((span) => span.name)).toEqual(["agent.channel.request"]);
+  });
+
   it("makes a span created inside the handler a child of the request span", async () => {
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [
         slackChannel(async () => {
-          // Model hook.resume: a nested span opened under the active context.
           await Promise.resolve();
           vendoredTrace.getTracer("test.nested").startSpan("hook.resume").end();
           return new Response("ok");
@@ -803,10 +1418,10 @@ describe("dispatchChannelRequest tracing", () => {
       runtime,
     });
 
-    await dispatchChannelRequest(createEvent({ waitUntil: vi.fn() }), "POST /slack", {} as never);
+    await dispatchAndConsume(createEvent({ waitUntil: vi.fn() }), "POST /slack", {} as never);
 
     const spans = await finishedSpans();
-    const server = spans.find((span) => span.name === "POST /slack");
+    const server = spans.find((span) => span.name === "agent.channel.request");
     const nested = spans.find((span) => span.name === "hook.resume");
     expect(server).toBeDefined();
     expect(nested).toBeDefined();
@@ -815,25 +1430,9 @@ describe("dispatchChannelRequest tracing", () => {
   });
 
   it("captures the created SERVER span context on channel delivery metadata", async () => {
-    const tracedRuntime = createRuntime({
-      dispatchContinuation: vi
-        .fn()
-        .mockResolvedValue({ sessionId: "session-1", status: "accepted" }),
-    });
-    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
-      channels: [
-        slackChannel(async () => new Response("unused"), {
-          adapter: { kind: "channel:slack" },
-          handler: async (_request, args) => {
-            await args.from("thread-1").send("hello", { auth: null });
-            return new Response("ok");
-          },
-        }),
-      ],
-      runtime: tracedRuntime,
-    });
+    const tracedRuntime = mockRouteSendRuntime();
 
-    await dispatchChannelRequest(
+    await dispatchAndConsume(
       createEvent({
         headers: {
           traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
@@ -866,11 +1465,13 @@ describe("dispatchChannelRequest tracing", () => {
     const traceId = "0af7651916cd43dd8448eb211c80319c";
     const parentId = "b7ad6b7169203331";
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [slackChannel(async () => new Response("ok"))],
       runtime,
     });
 
-    await dispatchChannelRequest(
+    await dispatchAndConsume(
       createEvent({
         headers: { traceparent: `00-${traceId}-${parentId}-01` },
         waitUntil: vi.fn(),
@@ -884,9 +1485,11 @@ describe("dispatchChannelRequest tracing", () => {
     expect(parentSpanId(span!)).toBe(parentId);
   });
 
-  it("marks the span an error and records the exception once for a handler that throws", async () => {
+  it("marks failed request spans without exporting exception content", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [
         slackChannel(async () => {
           throw new Error("handler exploded");
@@ -895,13 +1498,12 @@ describe("dispatchChannelRequest tracing", () => {
       runtime,
     });
 
-    const response = await dispatchChannelRequest(
+    const response = await dispatchAndConsume(
       createEvent({ waitUntil: vi.fn() }),
       "POST /slack",
       {} as never,
     );
 
-    // The existing JSON 500 conversion is unchanged.
     expect(response.status).toBe(500);
     const body = (await response.json()) as { errorId: string; ok: boolean };
     expect(body.ok).toBe(false);
@@ -909,31 +1511,43 @@ describe("dispatchChannelRequest tracing", () => {
 
     const [span] = await finishedSpans();
     expect(span!.attributes["http.response.status_code"]).toBe(500);
-    expect(span!.status.code).toBe(2 /* SpanStatusCode.ERROR */);
+    expect(span!.status.code).toBe(2);
     const exceptions = span!.events.filter((event) => event.name === "exception");
-    expect(exceptions).toHaveLength(1);
+    expect(exceptions).toHaveLength(0);
+    expect(span!.status.message).toBeUndefined();
     errorSpy.mockRestore();
   });
 
-  it("records the exception and rethrows when runtime-bundle resolution fails", async () => {
+  it("records failure status and answers 500 when runtime-bundle resolution fails", async () => {
     mockedResolveNitroChannelRuntimeBundle.mockRejectedValue(new Error("bundle boom"));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    await expect(
-      dispatchChannelRequest(createEvent({ waitUntil: vi.fn() }), "POST /slack", {} as never),
-    ).rejects.toThrow("bundle boom");
+    const response = await dispatchAndConsume(
+      createEvent({ waitUntil: vi.fn() }),
+      "POST /slack",
+      {} as never,
+    );
+    expect(response.status).toBe(500);
+    errorSpy.mockRestore();
 
     const [span] = await finishedSpans();
-    expect(span!.name).toBe("POST /slack");
-    expect(span!.status.code).toBe(2 /* SpanStatusCode.ERROR */);
-    expect(span!.events.filter((event) => event.name === "exception")).toHaveLength(1);
-    // No channel was resolved, so no channel identity is attached.
+    expect(span!.name).toBe("agent.channel.request");
+    expect(span!.attributes["http.response.status_code"]).toBe(500);
+    expect(span!.status.code).toBe(2);
+    expect(span!.events.filter((event) => event.name === "exception")).toHaveLength(0);
+    expect(span!.status.message).toBeUndefined();
     expect(span!.attributes["eve.channel.name"]).toBeUndefined();
   });
 
   it("still emits a 404 span with the route but no channel identity when nothing matches", async () => {
-    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({ channels: [], runtime });
+    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
+      channels: [],
+      runtime,
+    });
 
-    const response = await dispatchChannelRequest(
+    const response = await dispatchAndConsume(
       createEvent({ waitUntil: vi.fn() }),
       "POST /missing",
       {} as never,
@@ -942,11 +1556,11 @@ describe("dispatchChannelRequest tracing", () => {
     expect(response.status).toBe(404);
 
     const [span] = await finishedSpans();
-    expect(span!.name).toBe("POST /missing");
+    expect(span!.name).toBe("agent.channel.request");
     expect(span!.attributes["http.response.status_code"]).toBe(404);
     expect(span!.attributes["http.route"]).toBe("/missing");
     expect(span!.attributes["eve.channel.name"]).toBeUndefined();
-    expect(span!.status.code).toBe(0 /* SpanStatusCode.UNSET */);
+    expect(span!.status.code).toBe(0);
   });
 
   it("keeps session ids, tokens, auth headers, bodies, and query strings off the span", async () => {
@@ -956,6 +1570,8 @@ describe("dispatchChannelRequest tracing", () => {
     const bodySecret = "body_payload_secret";
 
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [
         {
           fetch: async () => new Response("ok"),
@@ -977,10 +1593,10 @@ describe("dispatchChannelRequest tracing", () => {
       url: `https://eve.test/eve/v1/session/${sessionId}?token=${hookToken}`,
     });
 
-    await dispatchChannelRequest(event, "POST /eve/v1/session/:sessionId", {} as never);
+    await dispatchAndConsume(event, "POST /eve/v1/session/:sessionId", {} as never);
 
     const [span] = await finishedSpans();
-    expect(span!.name).toBe("POST /eve/v1/session/:sessionId");
+    expect(span!.name).toBe("agent.channel.request");
     const serialized = JSON.stringify({
       attributes: span!.attributes,
       events: span!.events,
@@ -996,29 +1612,26 @@ describe("dispatchChannelRequest tracing", () => {
 describe("dispatchChannelRequest without an OTel provider", () => {
   let exporter: InMemorySpanExporter;
   let provider: BasicTracerProvider;
-  let priorConfig: ReturnType<typeof getInstrumentationConfig>;
 
   beforeEach(() => {
-    // Register an exporter to prove nothing reaches it, but leave the global
-    // tracer provider as the no-op default. Enable the opt-in flag so this
-    // exercises the no-provider path rather than the disabled-flag bypass.
     exporter = new InMemorySpanExporter();
     provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
     apiTrace.disable();
     apiContext.disable();
     apiPropagation.disable();
-    priorConfig = getInstrumentationConfig();
-    registerInstrumentationConfig({ traceChannelRequests: true }, { agentName: "test" });
+    registerChannelRequestTracing(true);
   });
 
   afterEach(() => {
-    registerInstrumentationConfig(priorConfig ?? {}, { agentName: "test" });
+    registerChannelRequestTracing(false);
     apiTrace.disable();
   });
 
   it("handles the request identically and records no spans", async () => {
     const waitUntil = vi.fn<(task: Promise<unknown>) => void>();
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [slackChannel(async () => new Response("ok"))],
       runtime,
     });
@@ -1039,22 +1652,18 @@ describe("dispatchChannelRequest without an OTel provider", () => {
 describe("dispatchChannelRequest with request tracing not enabled", () => {
   let exporter: InMemorySpanExporter;
   let provider: BasicTracerProvider;
-  let priorConfig: ReturnType<typeof getInstrumentationConfig>;
 
   beforeEach(() => {
-    // A live provider proves the opt-in flag — not a missing provider — is what
-    // gates the span.
     exporter = new InMemorySpanExporter();
     provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
     apiContext.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
     apiPropagation.setGlobalPropagator(w3cPropagator as never);
     apiTrace.setGlobalTracerProvider(provider);
-    priorConfig = getInstrumentationConfig();
+    registerChannelRequestTracing(false);
   });
 
   afterEach(() => {
-    // Restore the process-global config so the toggle does not leak.
-    registerInstrumentationConfig(priorConfig ?? {}, { agentName: "test" });
+    registerChannelRequestTracing(false);
     apiTrace.disable();
     apiContext.disable();
     apiPropagation.disable();
@@ -1063,6 +1672,8 @@ describe("dispatchChannelRequest with request tracing not enabled", () => {
   async function expectNoSpan(): Promise<void> {
     const waitUntil = vi.fn<(task: Promise<unknown>) => void>();
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [slackChannel(async () => new Response("ok"))],
       runtime,
     });
@@ -1079,13 +1690,37 @@ describe("dispatchChannelRequest with request tracing not enabled", () => {
     expect(exporter.getFinishedSpans()).toHaveLength(0);
   }
 
+  it("carries the active platform context without emitting an eve request span", async () => {
+    const tracedRuntime = mockRouteSendRuntime();
+    const platformSpan = apiTrace.getTracer("vercel").startSpan("vercel.function");
+
+    await apiContext.with(apiTrace.setSpan(apiContext.active(), platformSpan), () =>
+      dispatchChannelRequest(
+        createEvent({ method: "POST", waitUntil: vi.fn() }),
+        "POST /slack",
+        {} as never,
+      ),
+    );
+    platformSpan.end();
+
+    const command = vi.mocked(tracedRuntime.dispatchContinuation).mock.calls[0]?.[0].command;
+    const delivery = command?.kind === "send" ? command.delivery : undefined;
+    expect(delivery?.requestTraceContext).toEqual({
+      spanId: platformSpan.spanContext().spanId,
+      traceFlags: platformSpan.spanContext().traceFlags,
+      traceId: platformSpan.spanContext().traceId,
+    });
+    await provider.forceFlush();
+    expect(exporter.getFinishedSpans().map((span) => span.name)).toEqual(["vercel.function"]);
+  });
+
   it("emits no request span by default when the flag is unset", async () => {
-    registerInstrumentationConfig({}, { agentName: "test" });
+    registerChannelRequestTracing(false);
     await expectNoSpan();
   });
 
   it("emits no request span when the flag is explicitly false", async () => {
-    registerInstrumentationConfig({ traceChannelRequests: false }, { agentName: "test" });
+    registerChannelRequestTracing(false);
     await expectNoSpan();
   });
 });

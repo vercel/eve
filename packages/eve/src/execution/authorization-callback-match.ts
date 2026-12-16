@@ -1,16 +1,14 @@
 import type { DeliverPayload } from "#channel/types.js";
-import type { AuthorizationResult, PendingAuthorizationState } from "#harness/authorization.js";
-import type { ConnectionAuthorizationChallenge } from "#public/connections/errors.js";
-import type { AuthorizationCallback } from "#runtime/connections/types.js";
+import type { AuthorizationChallenge, AuthorizationResult } from "#harness/authorization.js";
+import type { AuthorizationCallback } from "#shared/connection-types.js";
 
 export interface MatchedAuthorizationCallback {
-  readonly authorization: ConnectionAuthorizationChallenge;
-  readonly result: { readonly name: string } & AuthorizationResult;
+  readonly challenge: AuthorizationChallenge;
+  readonly result: { readonly name: string; readonly attemptId: string } & AuthorizationResult;
 }
 
-/** Matches current callbacks by attempt ID and legacy callbacks only to legacy state. */
 export function matchAuthorizationCallbacks(
-  pending: PendingAuthorizationState,
+  signIns: readonly AuthorizationChallenge[],
   payloads: readonly DeliverPayload[],
 ): {
   readonly matches: readonly MatchedAuthorizationCallback[];
@@ -26,7 +24,6 @@ export function matchAuthorizationCallbacks(
           attemptId?: string;
           callback: AuthorizationCallback;
           connectionName: string;
-          legacy?: true;
         }
       | undefined;
     if (callback === undefined) {
@@ -34,17 +31,15 @@ export function matchAuthorizationCallbacks(
       continue;
     }
 
-    const challenge = pending.challenges.find((candidate) => {
+    const challenge = signIns.find((candidate) => {
       if (candidate.name !== callback.connectionName) return false;
-      return callback.legacy === true
-        ? candidate.attemptId === undefined
-        : candidate.attemptId === callback.attemptId;
+      return typeof callback.attemptId === "string" && candidate.attemptId === callback.attemptId;
     });
-    const attemptKey = challenge?.attemptId ?? challenge?.name;
+    const attemptKey = challenge?.attemptId;
     if (
       challenge === undefined ||
       attemptKey === undefined ||
-      (challenge.principal === undefined && callback.legacy !== true) ||
+      challenge.principal === undefined ||
       matchedAttemptKeys.has(attemptKey)
     ) {
       continue;
@@ -52,11 +47,12 @@ export function matchAuthorizationCallbacks(
 
     matchedAttemptKeys.add(attemptKey);
     matches.push({
-      authorization: challenge.challenge,
+      challenge,
       result: {
-        attemptId: challenge.attemptId,
+        attemptId: attemptKey,
         callback: callback.callback,
         hookUrl: challenge.hookUrl,
+        instanceId: challenge.instanceId,
         name: challenge.name,
         principal: challenge.principal,
         resume: challenge.resume,

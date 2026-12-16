@@ -1,5 +1,5 @@
 {
   "title": "Tools",
   "defaultOpen": false,
-  "pages": ["overview", "human-in-the-loop"]
+  "pages": ["../human-in-the-loop", "code-mode", "workflows", "tasks"]
 }

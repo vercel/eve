@@ -1,18 +1,31 @@
-import type { FilePart, ModelMessage, UserContent } from "ai";
+import type { ModelMessage, UserContent } from "ai";
+import type { DeliverHookPayload } from "#channel/types.js";
+
+import type { MessageFilePart } from "#shared/message-content.js";
+import type { HarnessStepInput } from "#harness/types.js";
 import { describe, expect, it } from "vitest";
 import {
-  coalesceDeliveries,
   coalesceTurnInputs,
+  createFrameworkUserMessage,
+  createUserMessage,
+  isFrameworkMessageKind,
+  isFrameworkUserMessage,
+  isUserMessageKind,
+  isUserModelMessage,
+  markFrameworkStepInput,
   normalizeModelMessages,
-  normalizeUserContent,
+  normalizeMessage,
   resolveAssistantStepText,
+  validateHarnessModelMessages,
 } from "#harness/messages.js";
+import { coalesceDeliveries, selectDeliveryPayloads } from "#execution/session/delivery-batches.js";
 import type { StepInput } from "#harness/types.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
 
 function textFilePart(overrides: {
   readonly filename: string;
   readonly payload: string;
-}): FilePart {
+}): MessageFilePart {
   return {
     data: Buffer.from(overrides.payload, "utf8"),
     filename: overrides.filename,
@@ -31,14 +44,71 @@ describe("coalesceDeliveries", () => {
   it("preserves the only caller in a delivery batch", () => {
     expect(
       coalesceDeliveries([
-        { kind: "deliver", payloads: [{ context: ["background"] }] },
+        { kind: "deliver", payloads: [{ context: ["earlier context"] }] },
         { caller, kind: "deliver", payloads: [{ message: "question" }] },
       ]),
     ).toEqual({
       caller,
       kind: "deliver",
-      payloads: [{ context: ["background"] }, { message: "question" }],
+      payloads: [{ context: ["earlier context"] }, { message: "question" }],
     });
+  });
+
+  it("preserves receipt identities through filtering and rebatching", () => {
+    const metadata = (deliveryId: string) => ({
+      channelKind: "subagent",
+      channelName: "research",
+      deliveryId,
+      payloadIndex: 0,
+    });
+    const batch = coalesceDeliveries<DeliverHookPayload>([
+      {
+        kind: "deliver" as const,
+        caller,
+        payloads: [{ message: "First." }],
+        deliveryMetadata: [metadata("d1")],
+      },
+      {
+        kind: "deliver" as const,
+        payloads: [{ message: "A person's correction." }],
+        deliveryMetadata: [metadata("d2")],
+      },
+      {
+        kind: "deliver" as const,
+        caller,
+        payloads: [{ message: "Second." }],
+        deliveryMetadata: [metadata("d3")],
+      },
+    ]);
+    const selected = selectDeliveryPayloads(batch, [
+      { index: 2, payload: batch.payloads[2]! },
+      { index: 1, payload: batch.payloads[1]! },
+    ]);
+    const replayed: typeof selected = JSON.parse(JSON.stringify(selected));
+    const latest = {
+      ...caller,
+      replyTo: { kind: "hook" as const, token: "third-reply" },
+    };
+    const result = coalesceDeliveries<DeliverHookPayload>([
+      replayed,
+      {
+        kind: "deliver" as const,
+        caller: latest,
+        payloads: [{ message: "Third." }],
+        deliveryMetadata: [metadata("d4")],
+      },
+    ]);
+    expect(result.caller).toEqual(latest);
+    expect(
+      result.deliveryMetadata?.map(({ deliveryId, payloadIndex }) => ({
+        deliveryId,
+        payloadIndex,
+      })),
+    ).toEqual([
+      { deliveryId: "d3", payloadIndex: 0 },
+      { deliveryId: "d2", payloadIndex: 1 },
+      { deliveryId: "d4", payloadIndex: 2 },
+    ]);
   });
 
   it("rejects a batch with more than one turn caller", () => {
@@ -83,6 +153,45 @@ describe("coalesceDeliveries", () => {
 });
 
 describe("coalesceTurnInputs", () => {
+  it("keeps only common upload types when one policy includes parameters", () => {
+    const result = coalesceTurnInputs<HarnessStepInput>(
+      { uploadPolicy: { allowedMediaTypes: ["text/csv", "image/png"], maxBytes: 256 } },
+      {
+        uploadPolicy: {
+          allowedMediaTypes: ["TEXT/CSV; charset=utf-8", "text/plain"],
+          maxBytes: 64,
+        },
+      },
+    );
+    expect(result.uploadPolicy).toEqual({ allowedMediaTypes: ["text/csv"], maxBytes: 64 });
+  });
+
+  it("keeps answers that carry their responder", () => {
+    const bob = {
+      attributes: {},
+      authenticator: "test",
+      principalId: "bob",
+      principalType: "user",
+    };
+    const first = {
+      deliveryId: "d1",
+      interactionId: "approval-1",
+      optionId: "approve",
+      responseId: "r1",
+    };
+    const second = {
+      deliveryId: "d2",
+      interactionId: "approval-2",
+      optionId: "cancel",
+      responder: bob,
+      responseId: "r2",
+    };
+
+    expect(coalesceTurnInputs({ answers: [first] }, { answers: [second] })).toEqual({
+      answers: [first, second],
+    });
+  });
+
   it("joins two messages with a double newline", () => {
     const result = coalesceTurnInputs({ message: "hello" }, { message: "world" });
 
@@ -96,28 +205,58 @@ describe("coalesceTurnInputs", () => {
     expect(result).toEqual({ message: "a\n\nb\n\nc" });
   });
 
-  it("merges inputResponses from both payloads", () => {
+  it("preserves a framework kind only when all merged message content shares it", () => {
+    expect(
+      coalesceTurnInputs(
+        markFrameworkStepInput({ message: "first" }, "execution.continuation"),
+        markFrameworkStepInput({ message: "second" }, "execution.continuation"),
+      ),
+    ).toEqual(markFrameworkStepInput({ message: "first\n\nsecond" }, "execution.continuation"));
+    expect(
+      coalesceTurnInputs(markFrameworkStepInput({ message: "first" }, "execution.continuation"), {
+        message: "second",
+      }),
+    ).toEqual({ message: "first\n\nsecond" });
+    expect(
+      coalesceTurnInputs(
+        markFrameworkStepInput({ message: "first" }, "context.instruction"),
+        markFrameworkStepInput({ message: "second" }, "execution.continuation"),
+      ),
+    ).toEqual({ message: "first\n\nsecond" });
+  });
+
+  it("merges answers from both payloads", () => {
     const result = coalesceTurnInputs(
-      { inputResponses: [{ requestId: "r1", optionId: "approve" }] },
-      { inputResponses: [{ requestId: "r2", text: "yes" }] },
+      { answers: [{ interactionId: "r1", optionId: "approve" }] },
+      { answers: [{ interactionId: "r2", text: "yes" }] },
     );
 
     expect(result).toEqual({
-      inputResponses: [
-        { requestId: "r1", optionId: "approve" },
-        { requestId: "r2", text: "yes" },
+      answers: [
+        { interactionId: "r1", optionId: "approve" },
+        { interactionId: "r2", text: "yes" },
       ],
     });
   });
 
-  it("combines messages and inputResponses", () => {
+  it("coalesces ephemeral context without making it durable context", () => {
+    const result = coalesceTurnInputs<HarnessStepInput>(
+      attachClientContext({}, ["first"]),
+      attachClientContext({}, ["second"]),
+    );
+
+    expect(readClientContext(result)).toEqual(["first", "second"]);
+    expect(result.context).toBeUndefined();
+  });
+
+  it("combines messages and answers", () => {
     const result = coalesceTurnInputs(
-      { message: "hello", inputResponses: [{ requestId: "r1", optionId: "approve" }] },
+      { message: "hello", answers: [{ interactionId: "r1", optionId: "approve" }] },
       { message: "world" },
     );
 
     expect(result).toEqual({
-      inputResponses: [{ requestId: "r1", optionId: "approve" }],
+      answers: [{ interactionId: "r1", optionId: "approve" }],
       message: "hello\n\nworld",
     });
   });
@@ -129,13 +268,13 @@ describe("coalesceTurnInputs", () => {
         context: ["from-channel"],
       },
       {
-        inputResponses: [{ requestId: "r1", text: "yes" }],
+        answers: [{ interactionId: "r1", text: "yes" }],
         context: ["from-hook"],
       },
     );
 
     expect(result).toEqual({
-      inputResponses: [{ requestId: "r1", text: "yes" }],
+      answers: [{ interactionId: "r1", text: "yes" }],
       message: "hello",
       context: ["from-channel", "from-hook"],
     });
@@ -191,7 +330,7 @@ describe("coalesceTurnInputs", () => {
   });
 });
 
-describe("normalizeUserContent", () => {
+describe("normalizeMessage", () => {
   it.each([
     ["empty string", ""],
     ["whitespace-only string", "   \n\t "],
@@ -201,19 +340,19 @@ describe("normalizeUserContent", () => {
   ] satisfies ReadonlyArray<readonly [string, string | UserContent]>)(
     "returns undefined for %s",
     (_name, content) => {
-      expect(normalizeUserContent(content)).toBeUndefined();
+      expect(normalizeMessage(content)).toBeUndefined();
     },
   );
 
   it("preserves visible text", () => {
-    expect(normalizeUserContent("hello")).toBe("hello");
+    expect(normalizeMessage("hello")).toBe("hello");
   });
 
   it("keeps file parts while removing blank text parts", () => {
     const attachment = textFilePart({ filename: "notes.txt", payload: "contents" });
 
     expect(
-      normalizeUserContent([{ text: "", type: "text" }, attachment, { text: "  ", type: "text" }]),
+      normalizeMessage([{ text: "", type: "text" }, attachment, { text: "  ", type: "text" }]),
     ).toEqual([attachment]);
   });
 
@@ -243,6 +382,51 @@ describe("normalizeModelMessages", () => {
         visible,
       ]),
     ).toEqual([{ content: [toolCall], role: "assistant" }, visible]);
+  });
+});
+
+describe("createFrameworkUserMessage", () => {
+  it.each([
+    "context.instruction",
+    "context.state",
+    "context.compaction",
+    "memory.load",
+    "execution.continuation",
+    "execution.continuation",
+    "execution.retry",
+  ] as const)("recognizes %s as a framework message kind", (kind) => {
+    expect(isFrameworkMessageKind(kind)).toBe(true);
+  });
+
+  it("brands framework-authored user-role messages", () => {
+    const message = createFrameworkUserMessage(
+      "execution.continuation",
+      "Continue the interrupted turn.",
+    );
+
+    expect(message).toEqual({
+      content: "Continue the interrupted turn.",
+      kind: "execution.continuation",
+      role: "user",
+    });
+    expect(isFrameworkUserMessage(message)).toBe(true);
+    expect(isFrameworkUserMessage({ content: "A user message", role: "user" })).toBe(false);
+    expect(isFrameworkMessageKind("synthetic")).toBe(false);
+  });
+
+  it("brands real user messages with the user kind", () => {
+    const message = createUserMessage("user", "A user message");
+
+    expect(message).toEqual({ content: "A user message", kind: "user", role: "user" });
+    expect(isUserMessageKind("user")).toBe(true);
+    expect(isUserModelMessage(message)).toBe(true);
+    expect(isFrameworkUserMessage(message)).toBe(false);
+  });
+
+  it("rejects unclassified user messages before history retention", () => {
+    expect(() =>
+      validateHarnessModelMessages([{ content: "A user message", role: "user" }]),
+    ).toThrow("Expected every user-role model message to have a kind.");
   });
 });
 

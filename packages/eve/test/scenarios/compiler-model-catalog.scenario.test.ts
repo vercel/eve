@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { compileAgent } from "../../src/compiler/compile-agent.js";
 import { resolveCompiledRuntimeModelCatalogCachePath } from "../../src/compiler/model-catalog.js";
-import { useTemporaryAppRoots } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
+import { createDiskRuntimeCompiledArtifactsSource } from "../../src/runtime/compiled-artifacts-source.js";
+import { loadModelMetadata } from "../../src/runtime/loaders/model-metadata.js";
 
 const createAppRoot = useTemporaryAppRoots();
 
@@ -52,7 +54,12 @@ describe("compiler model catalog", () => {
 
     await writeFile(
       join(agentRoot, "agent.ts"),
-      ["export default {", '  model: "example/default-compaction-model",', "};", ""].join("\n"),
+      [
+        "import { defineAgent } from 'eve';\nexport default defineAgent({",
+        '  model: "example/default-compaction-model",',
+        "});",
+        "",
+      ].join("\n"),
     );
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
@@ -78,7 +85,7 @@ describe("compiler model catalog", () => {
       await readFile(resolveCompiledRuntimeModelCatalogCachePath(appRoot), "utf8"),
     );
 
-    expect(result.manifest.config).toMatchObject({
+    expect(result.graph.root.agent.config!).toMatchObject({
       compaction: {},
       model: {
         contextWindowTokens: 123_456,
@@ -106,6 +113,52 @@ describe("compiler model catalog", () => {
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
   });
 
+  it("bakes the model metadata snapshot that runtime selections read", async () => {
+    const { agentRoot, appRoot } = await createAppRoot(
+      "eve-model-catalog-snapshot-",
+      APP_ROOT_OPTIONS,
+    );
+
+    await writeFile(
+      join(agentRoot, "agent.ts"),
+      [
+        "import { defineAgent } from 'eve';\nexport default defineAgent({",
+        '  model: "example/primary-model",',
+        "});",
+        "",
+      ].join("\n"),
+    );
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      mockCatalogResponse([
+        {
+          slug: "example/primary-model",
+          providers: [
+            {
+              provider: "example",
+              providerModelId: "primary-model",
+              contextWindowTokens: 123_456,
+              maxOutputTokens: 32_000,
+            },
+          ],
+        },
+      ]),
+    );
+
+    const result = await compileAgent({ startPath: appRoot });
+
+    await expect(
+      loadModelMetadata(createDiskRuntimeCompiledArtifactsSource(appRoot)),
+    ).resolves.toMatchObject({
+      fetchedAt: expect.any(String),
+      models: [expect.objectContaining({ slug: "example/primary-model" })],
+    });
+    expect(result.diagnostics).not.toContainEqual(
+      expect.objectContaining({ code: "compile/model-metadata-unavailable" }),
+    );
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("hydrates compiled compaction limits from AI Gateway and persists the cache", async () => {
     const { agentRoot, appRoot } = await createAppRoot(
       "eve-model-catalog-fetch-",
@@ -115,12 +168,13 @@ describe("compiler model catalog", () => {
     await writeFile(
       join(agentRoot, "agent.ts"),
       [
-        "export default {",
+        'import { defineAgent } from "eve";',
+        "export default defineAgent({",
         '  model: "example/primary-model",',
         "  compaction: {",
         '    model: "example/summary-model",',
         "  },",
-        "};",
+        "});",
         "",
       ].join("\n"),
     );
@@ -159,11 +213,11 @@ describe("compiler model catalog", () => {
       await readFile(resolveCompiledRuntimeModelCatalogCachePath(appRoot), "utf8"),
     );
 
-    expect(result.manifest.config.model).toMatchObject({
+    expect(result.graph.root.agent.config!.model).toMatchObject({
       contextWindowTokens: 123_456,
       id: "example/primary-model",
     });
-    expect(result.manifest.config.compaction).toMatchObject({
+    expect(result.graph.root.agent.config!.compaction).toMatchObject({
       model: {
         contextWindowTokens: 65_536,
         id: "example/summary-model",
@@ -177,6 +231,82 @@ describe("compiler model catalog", () => {
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
   });
 
+  it("reuses fresh metadata and refreshes early for a missing model", async () => {
+    const { agentRoot, appRoot } = await createAppRoot(
+      "eve-model-catalog-refresh-",
+      APP_ROOT_OPTIONS,
+    );
+
+    await writeFile(
+      join(agentRoot, "agent.ts"),
+      [
+        "import { defineAgent } from 'eve';\nexport default defineAgent({",
+        '  model: "example/cached-model",',
+        "});",
+        "",
+      ].join("\n"),
+    );
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    fetchSpy.mockImplementationOnce(async () =>
+      mockCatalogResponse([
+        {
+          slug: "example/cached-model",
+          providers: [
+            {
+              provider: "example",
+              providerModelId: "cached-model",
+              contextWindowTokens: 100_000,
+              maxOutputTokens: 10_000,
+            },
+          ],
+        },
+      ]),
+    );
+    fetchSpy.mockImplementationOnce(async () =>
+      mockCatalogResponse([
+        {
+          slug: "example/new-model",
+          providers: [
+            {
+              provider: "example",
+              providerModelId: "new-model",
+              contextWindowTokens: 200_000,
+              maxOutputTokens: 20_000,
+            },
+          ],
+        },
+      ]),
+    );
+
+    const first = await compileAgent({ startPath: appRoot });
+    const second = await compileAgent({ startPath: appRoot });
+    await writeFile(
+      join(agentRoot, "agent.ts"),
+      [
+        "import { defineAgent } from 'eve';\nexport default defineAgent({",
+        '  model: "example/new-model",',
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const third = await compileAgent({ startPath: appRoot });
+
+    expect(first.graph.root.agent.config!.model).toMatchObject({
+      contextWindowTokens: 100_000,
+      id: "example/cached-model",
+    });
+    expect(second.graph.root.agent.config!.model).toMatchObject({
+      contextWindowTokens: 100_000,
+      id: "example/cached-model",
+    });
+    expect(third.graph.root.agent.config!.model).toMatchObject({
+      contextWindowTokens: 200_000,
+      id: "example/new-model",
+    });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("hydrates compaction limits when model IDs end in -thinking", async () => {
     const { agentRoot, appRoot } = await createAppRoot(
       "eve-model-catalog-thinking-",
@@ -186,12 +316,13 @@ describe("compiler model catalog", () => {
     await writeFile(
       join(agentRoot, "agent.ts"),
       [
-        "export default {",
+        'import { defineAgent } from "eve";',
+        "export default defineAgent({",
         '  model: "example/primary-model-thinking",',
         "  compaction: {",
         '    model: "example/summary-model-thinking",',
         "  },",
-        "};",
+        "});",
         "",
       ].join("\n"),
     );
@@ -227,11 +358,11 @@ describe("compiler model catalog", () => {
       startPath: appRoot,
     });
 
-    expect(result.manifest.config.model).toMatchObject({
+    expect(result.graph.root.agent.config!.model).toMatchObject({
       contextWindowTokens: 123_456,
       id: "example/primary-model-thinking",
     });
-    expect(result.manifest.config.compaction).toMatchObject({
+    expect(result.graph.root.agent.config!.compaction).toMatchObject({
       model: {
         contextWindowTokens: 65_536,
         id: "example/summary-model-thinking",
@@ -249,12 +380,13 @@ describe("compiler model catalog", () => {
     await writeFile(
       join(agentRoot, "agent.ts"),
       [
-        "export default {",
+        'import { defineAgent } from "eve";',
+        "export default defineAgent({",
         '  model: "example/stale-primary-model",',
         "  compaction: {",
         '    model: "example/stale-summary-model",',
         "  },",
-        "};",
+        "});",
         "",
       ].join("\n"),
     );
@@ -306,16 +438,58 @@ describe("compiler model catalog", () => {
       startPath: appRoot,
     });
 
-    expect(result.manifest.config.model).toMatchObject({
+    expect(result.graph.root.agent.config!.model).toMatchObject({
       contextWindowTokens: 111_111,
       id: "example/stale-primary-model",
     });
-    expect(result.manifest.config.compaction).toMatchObject({
+    expect(result.graph.root.agent.config!.compaction).toMatchObject({
       model: {
         contextWindowTokens: 22_222,
         id: "example/stale-summary-model",
       },
     });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses fresh cached metadata when a cache-miss refresh fails", async () => {
+    const { agentRoot, appRoot } = await createAppRoot(
+      "eve-model-catalog-cache-miss-",
+      APP_ROOT_OPTIONS,
+    );
+
+    await writeFile(
+      join(agentRoot, "agent.ts"),
+      [
+        "import { defineAgent } from 'eve';\nexport default defineAgent({",
+        '  model: "example/missing-model",',
+        "});",
+        "",
+      ].join("\n"),
+    );
+    await mkdir(join(appRoot, ".eve", "cache"), {
+      recursive: true,
+    });
+    await writeFile(
+      resolveCompiledRuntimeModelCatalogCachePath(appRoot),
+      `${JSON.stringify(
+        {
+          fetchedAt: new Date().toISOString(),
+          kind: "eve-model-catalog-cache",
+          models: [],
+          providerAliases: {},
+          version: 2,
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+
+    await expect(compileAgent({ startPath: appRoot })).rejects.toThrow(
+      'Cannot compile agent compaction because the primary compaction trigger model "example/missing-model" does not have known AI Gateway context window metadata.',
+    );
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
   });
 
@@ -327,7 +501,12 @@ describe("compiler model catalog", () => {
 
     await writeFile(
       join(agentRoot, "agent.ts"),
-      ["export default {", '  model: "example/missing-model",', "};", ""].join("\n"),
+      [
+        "import { defineAgent } from 'eve';\nexport default defineAgent({",
+        '  model: "example/missing-model",',
+        "});",
+        "",
+      ].join("\n"),
     );
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => mockCatalogResponse([]));
@@ -349,7 +528,12 @@ describe("compiler model catalog", () => {
 
     await writeFile(
       join(agentRoot, "agent.ts"),
-      ["export default {", '  model: "example/uncached-model",', "};", ""].join("\n"),
+      [
+        "import { defineAgent } from 'eve';\nexport default defineAgent({",
+        '  model: "example/uncached-model",',
+        "});",
+        "",
+      ].join("\n"),
     );
 
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("catalog offline"));
@@ -363,41 +547,7 @@ describe("compiler model catalog", () => {
     );
   });
 
-  it("compiles source-backed models with built-in metadata when the catalog is unavailable", async () => {
-    const { agentRoot, appRoot } = await createAppRoot(
-      "eve-model-catalog-built-in-source-model-",
-      APP_ROOT_OPTIONS,
-    );
-
-    await writeFile(
-      join(agentRoot, "agent.ts"),
-      [
-        "const sourceModel = {",
-        '  specificationVersion: "v3",',
-        '  provider: "openai.responses",',
-        '  modelId: "gpt-5.4",',
-        "  supportedUrls: {},",
-        '  async doGenerate() { throw new Error("not implemented"); },',
-        '  async doStream() { throw new Error("not implemented"); },',
-        "};",
-        "",
-        "export default { model: sourceModel };",
-        "",
-      ].join("\n"),
-    );
-
-    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("catalog offline"));
-
-    const result = await compileAgent({ startPath: appRoot });
-
-    expect(result.manifest.config.model).toMatchObject({
-      contextWindowTokens: 400_000,
-      id: "openai/gpt-5.4",
-      maxOutputTokens: 128_000,
-    });
-  });
-
-  it("uses authored modelContextWindowTokens and skips the AI Gateway lookup", async () => {
+  it("uses authored modelContextWindowTokens and warns when the catalog is unavailable", async () => {
     const { agentRoot, appRoot } = await createAppRoot(
       "eve-model-catalog-authored-window-",
       APP_ROOT_OPTIONS,
@@ -406,30 +556,34 @@ describe("compiler model catalog", () => {
     await writeFile(
       join(agentRoot, "agent.ts"),
       [
-        "export default {",
+        'import { defineAgent } from "eve";',
+        "export default defineAgent({",
         '  model: "example/unlisted-model",',
         "  modelContextWindowTokens: 128_000,",
-        "};",
+        "});",
         "",
       ].join("\n"),
     );
 
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockRejectedValue(new Error("fetch should not be called"));
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
 
     const result = await compileAgent({
       startPath: appRoot,
     });
 
-    expect(result.manifest.config.model).toMatchObject({
+    expect(result.graph.root.agent.config!.model).toMatchObject({
       contextWindowTokens: 128_000,
       id: "example/unlisted-model",
     });
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({ code: "compile/model-metadata-unavailable", severity: "warning" }),
+    );
+    await expect(
+      loadModelMetadata(createDiskRuntimeCompiledArtifactsSource(appRoot)),
+    ).resolves.toMatchObject({ fetchedAt: null, models: [] });
   });
 
-  it("uses authored modelContextWindowTokens for source-backed models and skips the AI Gateway lookup", async () => {
+  it("uses authored modelContextWindowTokens for source-backed models when the catalog is unavailable", async () => {
     const { agentRoot, appRoot } = await createAppRoot(
       "eve-model-catalog-authored-window-source-model-",
       APP_ROOT_OPTIONS,
@@ -451,23 +605,22 @@ describe("compiler model catalog", () => {
         "  },",
         "};",
         "",
-        "export default {",
+        'import { defineAgent } from "eve";',
+        "export default defineAgent({",
         "  model: sourceModel,",
         "  modelContextWindowTokens: 128_000,",
-        "};",
+        "});",
         "",
       ].join("\n"),
     );
 
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockRejectedValue(new Error("fetch should not be called"));
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
 
     const result = await compileAgent({
       startPath: appRoot,
     });
 
-    expect(result.manifest.config.model).toMatchObject({
+    expect(result.graph.root.agent.config!.model).toMatchObject({
       contextWindowTokens: 128_000,
       id: "openai/gpt-4o-mini",
       source: {
@@ -476,10 +629,9 @@ describe("compiler model catalog", () => {
         sourceId: "agent.ts",
       },
     });
-    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("uses authored compaction modelContextWindowTokens and skips the AI Gateway lookup", async () => {
+  it("uses authored compaction modelContextWindowTokens when the catalog is unavailable", async () => {
     const { agentRoot, appRoot } = await createAppRoot(
       "eve-model-catalog-authored-compaction-window-",
       APP_ROOT_OPTIONS,
@@ -488,36 +640,63 @@ describe("compiler model catalog", () => {
     await writeFile(
       join(agentRoot, "agent.ts"),
       [
-        "export default {",
+        'import { defineAgent } from "eve";',
+        "export default defineAgent({",
         '  model: "example/unlisted-primary-model",',
         "  modelContextWindowTokens: 128_000,",
         "  compaction: {",
         '    model: "example/unlisted-summary-model",',
         "    modelContextWindowTokens: 64_000,",
         "  },",
-        "};",
+        "});",
         "",
       ].join("\n"),
     );
 
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockRejectedValue(new Error("fetch should not be called"));
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
 
     const result = await compileAgent({
       startPath: appRoot,
     });
 
-    expect(result.manifest.config.model).toMatchObject({
+    expect(result.graph.root.agent.config!.model).toMatchObject({
       contextWindowTokens: 128_000,
       id: "example/unlisted-primary-model",
     });
-    expect(result.manifest.config.compaction).toMatchObject({
+    expect(result.graph.root.agent.config!.compaction).toMatchObject({
       model: {
         contextWindowTokens: 64_000,
         id: "example/unlisted-summary-model",
       },
     });
-    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("compiles the one-line mockModel fixture without an authored context window", async () => {
+    const { agentRoot, appRoot } = await createAppRoot(
+      "eve-model-catalog-mock-model-",
+      APP_ROOT_OPTIONS,
+    );
+
+    await writeFile(
+      join(agentRoot, "agent.ts"),
+      [
+        'import { defineAgent } from "eve";',
+        'import { mockModel } from "eve/evals";',
+        "",
+        "export default defineAgent({",
+        '  model: mockModel("A deterministic reply"),',
+        "});",
+        "",
+      ].join("\n"),
+    );
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => mockCatalogResponse([]));
+
+    const result = await compileAgent({ startPath: appRoot });
+
+    expect(result.graph.root.agent.config!.model).toMatchObject({
+      contextWindowTokens: expect.any(Number),
+      id: "eve-mock/model",
+    });
   });
 });

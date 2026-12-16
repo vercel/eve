@@ -1,3 +1,4 @@
+import { registrySetupBlocker } from "#setup/registry-setup-client.js";
 import type {
   RegistrySetupBlocker,
   RegistrySetupCompletion,
@@ -42,6 +43,9 @@ export type HeadlessSetupEvent =
       item: string;
       completedItems: readonly string[];
       message: string;
+      failureCode?: "pnpm_build_policy" | "dependency_install";
+      rolledBack?: boolean;
+      changed?: readonly string[];
       next?: HeadlessSetupCommand;
     }
   | {
@@ -55,9 +59,14 @@ export type HeadlessSetupEvent =
 export function headlessSetupContinuation(input: {
   item: string;
   installed: boolean;
+  answers?: Readonly<Record<string, unknown>>;
   question?: Extract<RegistrySetupBlocker, { status: "input_required" }>["question"];
 }): HeadlessSetupCommand {
-  const answer =
+  const answers = Object.entries(input.answers ?? {}).flatMap(([key, value]) => [
+    "--answer",
+    `${key}=${JSON.stringify(value)}`,
+  ]);
+  const nextAnswer =
     input.question?.kind === "environment"
       ? []
       : input.question === undefined
@@ -70,12 +79,13 @@ export function headlessSetupContinuation(input: {
       input.item,
       "--non-interactive",
       ...(input.installed ? ["--skip-install"] : []),
-      ...answer,
+      ...answers,
+      ...nextAnswer,
     ],
   };
 }
 
-export type HeadlessIntegrationSetupEvent =
+type HeadlessIntegrationSetupEvent =
   | {
       version: 1;
       type: "external_action";
@@ -88,7 +98,78 @@ export type HeadlessIntegrationSetupEvent =
   | { version: 1; type: "external_action_resolved"; id: string }
   | { version: 1; type: "completed"; item: string }
   | { version: 1; type: "cancelled"; item: string }
+  | { version: 1; type: "failed"; item: string; message: string }
   | ({ version: 1; type: "blocked" } & RegistrySetupBlocker);
+
+export type SetupFailureContext =
+  | { kind: "integration"; item: string; command: string }
+  | {
+      kind: "registry";
+      item: string;
+      installed: boolean;
+      completedItems?: readonly string[];
+      answers?: Readonly<Record<string, unknown>>;
+      command: string;
+    };
+
+export function setupFailureEvent(
+  error: unknown,
+  context: SetupFailureContext,
+): { event: HeadlessSetupEvent | HeadlessIntegrationSetupEvent; exitCode: 1 | 2 } {
+  const blocker = registrySetupBlocker(error, { command: context.command });
+  if (context.kind === "integration") {
+    if (blocker !== undefined) {
+      return {
+        event: { version: 1, type: "blocked", ...blocker },
+        exitCode: 2,
+      };
+    }
+    return {
+      event: {
+        version: 1,
+        type: "failed",
+        item: context.item,
+        message: error instanceof Error ? error.message : String(error),
+      },
+      exitCode: 1,
+    };
+  }
+  const completedItems = context.completedItems ?? [];
+  if (blocker !== undefined) {
+    return {
+      event: {
+        version: 1,
+        type: "blocked",
+        item: context.item,
+        installed: context.installed,
+        completedItems,
+        ...blocker,
+        next: headlessSetupContinuation({
+          item: context.item,
+          installed: context.installed,
+          answers: context.answers,
+          question: blocker.status === "input_required" ? blocker.question : undefined,
+        }),
+      },
+      exitCode: 2,
+    };
+  }
+  return {
+    event: {
+      version: 1,
+      type: "failed",
+      item: context.item,
+      completedItems,
+      message: error instanceof Error ? error.message : String(error),
+      next: headlessSetupContinuation({
+        item: context.item,
+        installed: context.installed,
+        answers: context.answers,
+      }),
+    },
+    exitCode: 1,
+  };
+}
 
 export function reportHeadlessSetupCompletion(input: {
   logger: { log(message: string): void };
@@ -98,16 +179,22 @@ export function reportHeadlessSetupCompletion(input: {
 }): RegistrySetupCompletion | undefined {
   if (input.completion === false) return undefined;
   if (input.nonInteractive === true) {
+    const base = {
+      version: 1 as const,
+      type: "completed" as const,
+      item: input.item,
+      completedItems: [input.item],
+    };
     input.logger.log(
-      serializeHeadlessSetupEvent({
-        version: 1,
-        type: "completed",
-        item: input.item,
-        completedItems: [input.item],
-        ...(input.completion.deploymentRequired === true
-          ? { deploymentRequired: true as const, next: { command: "eve", args: ["deploy"] } }
-          : {}),
-      }),
+      serializeHeadlessSetupEvent(
+        input.completion.deploymentRequired === true
+          ? {
+              ...base,
+              deploymentRequired: true as const,
+              next: { command: "eve", args: ["deploy"] },
+            }
+          : base,
+      ),
     );
   }
   return input.completion;

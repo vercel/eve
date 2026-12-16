@@ -1,30 +1,25 @@
+// @linux-only: tool authorization logic
 import { describe, expect, it } from "vitest";
 
 import { buildApprovalResponseAuth, createToolExecuteWithAuth } from "#execution/tool-auth.js";
-import { evictScopedToken, resolveScopedToken } from "#runtime/connections/scoped-authorization.js";
+import {
+  evictScopedToken,
+  handleAuthorizationError,
+  resolveScopedToken,
+} from "#connections/runtime/scoped-authorization.js";
 import { loadContext } from "#context/container.js";
 import { AuthKey, SessionIdKey } from "#context/keys.js";
-import {
-  CallbackBaseUrlKey,
-  PendingAuthorizationResultKey,
-  isAuthorizationSignal,
-} from "#harness/authorization.js";
-import { isConnectionAuthorizationFailedError } from "#public/connections/errors.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import type { ToolContext } from "#public/definitions/tool.js";
+import { PendingAuthorizationResultKey, isAuthorizationSignal } from "#harness/authorization.js";
+import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
+import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import type { ToolContext } from "#tools/definition.js";
 import type {
   AuthorizationDefinition,
   ConnectionPrincipal,
   TokenResult,
-} from "#runtime/connections/types.js";
+} from "#shared/connection-types.js";
 import type { ResolvedToolDefinition } from "#runtime/types.js";
-
-/**
- * Integration coverage for tool-hosted authorization: the
- * {@link createToolExecuteWithAuth} wrapper drives token resolution,
- * the per-step cache, the park-on-`Required` flow, callback completion
- * on resume, and the loop guard — all scoped by the tool's name.
- */
 
 const REQUIRED_ERROR = "ConnectionAuthorizationRequiredError";
 
@@ -34,12 +29,6 @@ function requiredError(): Error {
   return err;
 }
 
-/**
- * Seeds an authenticated user principal and a session id on the active
- * context so `principalType: "user"` strategies resolve a principal and
- * `getHookUrl` can mint a callback URL. Mirrors what the runtime
- * projects from the channel session.
- */
 function seedUserPrincipal(): void {
   const ctx = loadContext();
   ctx.set(SessionIdKey, "session_auth");
@@ -65,16 +54,22 @@ function authoredTool(input: {
   const logicalPath = `tools/${input.name}.ts`;
   return {
     description: `${input.name} auth tool.`,
-    execute: createToolExecuteWithAuth({
-      execute: input.execute as (toolInput: unknown, ctx: unknown) => unknown,
-      scope: input.name,
-    }),
+    execute: (toolInput, runtimeContext) =>
+      input.execute(toolInput, expectToolContext(runtimeContext)),
     inputSchema: null,
     logicalPath,
     name: input.name,
+    owner: { kind: "application" },
     sourceId: logicalPath,
     sourceKind: "module",
   };
+}
+
+function expectToolContext(value: unknown): ToolContext {
+  if (typeof value !== "object" || value === null || !("getToken" in value)) {
+    throw new Error("Expected the authored tool context.");
+  }
+  return value as ToolContext;
 }
 
 describe("approval response authorization", () => {
@@ -93,7 +88,7 @@ describe("approval response authorization", () => {
         return { token: "linear-token" };
       },
     };
-    const runtime = createTestRuntime({ tools: [] });
+    const runtime = await createTestRuntime({ tools: [] });
 
     const tokens = await runtime.runAsSession(undefined, async () => {
       const auth = buildApprovalResponseAuth({
@@ -123,7 +118,7 @@ describe("approval response authorization", () => {
         return { token: "bound-responder-token" };
       },
     };
-    const runtime = createTestRuntime({ tools: [] });
+    const runtime = await createTestRuntime({ tools: [] });
 
     await runtime.runAsSession(undefined, async () => {
       loadContext().set(AuthKey, {
@@ -152,6 +147,44 @@ describe("approval response authorization", () => {
       type: "user",
     });
   });
+
+  it("binds a responder's sign-in attempt to the responder instead of ambient auth", async () => {
+    const provider: AuthorizationDefinition = {
+      principalType: "user",
+      async getToken(): Promise<TokenResult> {
+        throw requiredError();
+      },
+      async startAuthorization() {
+        return { challenge: { url: "https://idp.example/auth" } };
+      },
+      async completeAuthorization(): Promise<TokenResult> {
+        return { token: "after-signin" };
+      },
+    };
+    const runtime = await createTestRuntime({ tools: [] });
+
+    const signal = await runtime.runAsSession({ sessionId: "session_responder_auth" }, async () => {
+      seedUserPrincipal();
+      loadContext().set(CallbackBaseUrlKey, "https://app.example");
+      try {
+        await buildApprovalResponseAuth({
+          responder: {
+            attributes: {},
+            authenticator: "test-idp",
+            principalId: "bound-U1",
+            principalType: "user",
+          },
+          scope: "candidate-1",
+        }).getToken(provider);
+      } catch (error) {
+        return await handleAuthorizationError(error);
+      }
+      throw new Error("expected authorization to be required");
+    });
+
+    if (!isAuthorizationSignal(signal)) throw new Error("expected signal");
+    expect(signal.challenges[0]?.principalId).toBe("bound-U1");
+  });
 });
 
 describe("tool-hosted authorization", () => {
@@ -172,11 +205,10 @@ describe("tool-hosted authorization", () => {
         return { first: first.token, second: second.token };
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
     const result = await runtime.runAsSession(undefined, async () => runtime.executeTool(tool, {}));
 
-    // Both reads return the same cached token; getToken ran once.
     expect(result).toEqual({ first: "tok-1", second: "tok-1" });
     expect(calls).toBe(1);
   });
@@ -188,18 +220,17 @@ describe("tool-hosted authorization", () => {
         return { callId: ctx.callId, toolName: ctx.toolName };
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
     const result = await runtime.runAsSession(undefined, async () => runtime.executeTool(tool, {}));
 
-    // The test harness dispatches every executeTool call as "call_test".
     expect(result).toEqual({ callId: "call_test", toolName: "observe_call_metadata" });
   });
 
   it("resolves and caches an inline provider on a plain tool", async () => {
     let calls = 0;
-    const inlineAuth: AuthorizationDefinition = {
-      principalType: "app",
+    const inlineAuth = {
+      principalType: "app" as const,
       async getToken(): Promise<TokenResult> {
         calls += 1;
         return { token: `inline-${calls}` };
@@ -213,7 +244,7 @@ describe("tool-hosted authorization", () => {
         return { first: first.token, second: second.token };
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
     const result = await runtime.runAsSession(undefined, async () => runtime.executeTool(tool, {}));
 
@@ -242,7 +273,7 @@ describe("tool-hosted authorization", () => {
         return { github: github.token, linear: linear.token };
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
     const result = await runtime.runAsSession(undefined, async () => runtime.executeTool(tool, {}));
 
@@ -269,7 +300,7 @@ describe("tool-hosted authorization", () => {
         await ctx.getToken(linearAuth);
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
     await expect(
       runtime.runAsSession(undefined, async () => runtime.executeTool(tool, {})),
@@ -283,7 +314,7 @@ describe("tool-hosted authorization", () => {
         return await (ctx.getToken as () => Promise<TokenResult>)();
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
     await expect(
       runtime.runAsSession(undefined, async () => runtime.executeTool(tool, {})),
@@ -310,7 +341,7 @@ describe("tool-hosted authorization", () => {
         return await ctx.getToken(inlineAuth, { displayName: "Linear" });
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
     const result = await runtime.runAsSession(
       { sessionId: "session_inline_auth_park" },
@@ -328,6 +359,83 @@ describe("tool-hosted authorization", () => {
       name: "sync_ticket__oauth_linear",
       challenge: { displayName: "Linear", url: "https://idp.example/auth" },
     });
+  });
+
+  it("never reuses an inline token across providers or resource URLs", async () => {
+    const providerFor = (name: string): AuthorizationDefinition => ({
+      principalType: "user",
+      vercelConnect: { connector: "oauth/mcp" },
+      async getToken({ connection }): Promise<TokenResult> {
+        return { token: `${name}@${connection.url}` };
+      },
+    });
+    const alice = providerFor("alice");
+    const tool = authoredTool({
+      name: "call_resources",
+      async execute(_input, ctx) {
+        const at = (url: string) => ({ connection: { url } });
+        return [
+          (await ctx.getToken(alice, at("https://a.example"))).token,
+          (await ctx.getToken(alice, at("https://b.example"))).token,
+          (await ctx.getToken(providerFor("bob"), at("https://a.example"))).token,
+        ];
+      },
+    });
+    const runtime = await createTestRuntime({ tools: [tool] });
+
+    const result = await runtime.runAsSession({ sessionId: "session_inline_keys" }, async () => {
+      seedUserPrincipal();
+      return runtime.executeTool(tool, {});
+    });
+
+    expect(result).toEqual([
+      "alice@https://a.example",
+      "alice@https://b.example",
+      "bob@https://a.example",
+    ]);
+  });
+
+  it("asks a second Connect provider to sign in after the first one finishes", async () => {
+    const connectFor = (resource: string): AuthorizationDefinition => ({
+      principalType: "user",
+      vercelConnect: { connector: "oauth/mcp" },
+      async getToken(): Promise<TokenResult> {
+        throw requiredError();
+      },
+      async startAuthorization() {
+        return { challenge: { url: `https://idp.example/${resource}` }, resume: {} };
+      },
+      async completeAuthorization(): Promise<TokenResult> {
+        return { token: `minted-for:${resource}` };
+      },
+    });
+    const tool = authoredTool({
+      name: "call_two_resources",
+      async execute(_input, ctx) {
+        await ctx.getToken(connectFor("alice"));
+        return await ctx.getToken(connectFor("bob"));
+      },
+    });
+    const runtime = await createTestRuntime({ tools: [tool] });
+
+    const result = await runtime.runAsSession({ sessionId: "session_two_signins" }, async () => {
+      seedUserPrincipal();
+      loadContext().set(CallbackBaseUrlKey, "https://app.example");
+      loadContext().set(PendingAuthorizationResultKey, [
+        {
+          attemptId: "attempt-alice",
+          callback: { method: "GET", params: { code: "abc" } },
+          hookUrl: "https://app.example/callback",
+          name: "call_two_resources__oauth_mcp",
+          principal: TEST_USER_PRINCIPAL,
+        },
+      ]);
+      return runtime.executeTool(tool, {});
+    });
+
+    expect(isAuthorizationSignal(result)).toBe(true);
+    if (!isAuthorizationSignal(result)) throw new Error("expected signal");
+    expect(result.challenges[0]?.challenge).toMatchObject({ url: "https://idp.example/bob" });
   });
 
   it("uses a localhost callback URL for a Vercel Connect inline provider", async () => {
@@ -352,7 +460,7 @@ describe("tool-hosted authorization", () => {
         return await ctx.getToken(inlineAuth);
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
     const result = await runtime.runAsSession(
       { sessionId: "session_connect_callback" },
@@ -366,7 +474,7 @@ describe("tool-hosted authorization", () => {
     expect(isAuthorizationSignal(result)).toBe(true);
     if (!isAuthorizationSignal(result)) throw new Error("expected signal");
     expect(receivedCallbackUrl).toBe(
-      `http://localhost:2000/eve/v1/connections/search_notion__mcp.notion.com_notion/callback/${result.challenges[0]?.attemptId}/session_auth%3Aauth`,
+      `http://localhost:2000/eve/v1/connections/search_notion__mcp.notion.com_notion/callback/${result.challenges[0]?.attemptId}/eve%3Ainbox%3Av1%3Aeve%3Asession%3Asession_auth%3Ainbox`,
     );
     expect(result.challenges[0]?.hookUrl).toBe(receivedCallbackUrl);
   });
@@ -390,7 +498,7 @@ describe("tool-hosted authorization", () => {
         return await ctx.getToken(auth);
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
     const result = await runtime.runAsSession({ sessionId: "session_auth_park" }, async () => {
       seedUserPrincipal();
@@ -429,7 +537,7 @@ describe("tool-hosted authorization", () => {
         return await ctx.getToken(auth);
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
     const result = await runtime.runAsSession({ sessionId: "session_display_name" }, async () => {
       seedUserPrincipal();
@@ -439,7 +547,6 @@ describe("tool-hosted authorization", () => {
 
     expect(isAuthorizationSignal(result)).toBe(true);
     if (!isAuthorizationSignal(result)) throw new Error("expected signal");
-    // Identity stays the path-derived scope; only the presentation name changes.
     expect(result.challenges[0]).toMatchObject({
       name: "sfdc_lookup__inline_auth",
       challenge: { displayName: "Salesforce", url: "https://idp.example/auth" },
@@ -465,7 +572,7 @@ describe("tool-hosted authorization", () => {
         return await ctx.getToken(auth);
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
     const result = await runtime.runAsSession(
       { sessionId: "session_display_name_strategy" },
@@ -500,7 +607,7 @@ describe("tool-hosted authorization", () => {
         ctx.requireAuth(auth);
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
     const result = await runtime.runAsSession({ sessionId: "session_require_auth" }, async () => {
       seedUserPrincipal();
@@ -516,9 +623,6 @@ describe("tool-hosted authorization", () => {
     const auth: AuthorizationDefinition = {
       principalType: "user",
       async getToken(): Promise<TokenResult> {
-        // Without a cached token this strategy would require auth; the
-        // resume path must satisfy getToken from the freshly minted
-        // token cached by completeAuthorization.
         throw requiredError();
       },
       async startAuthorization() {
@@ -535,7 +639,7 @@ describe("tool-hosted authorization", () => {
         return await ctx.getToken(auth);
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
     const result = await runtime.runAsSession({ sessionId: "session_resume" }, async () => {
       seedUserPrincipal();
@@ -581,7 +685,7 @@ describe("tool-hosted authorization", () => {
         return await ctx.getToken(inlineAuth);
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
     const result = await runtime.runAsSession({ sessionId: "session_inline_resume" }, async () => {
       seedUserPrincipal();
@@ -630,7 +734,7 @@ describe("tool-hosted authorization", () => {
         ctx.requireAuth(inlineAuth);
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
     const result = await runtime.runAsSession({ sessionId: "session_inline_require" }, async () => {
       seedUserPrincipal();
@@ -664,13 +768,11 @@ describe("tool-hosted authorization", () => {
     const tool = authoredTool({
       name: "list_groups",
       async execute(_input, ctx) {
-        // The token resolves, but the downstream service rejects it —
-        // the tool re-signals Required the same turn it signed in.
         await ctx.getToken(auth);
         ctx.requireAuth(auth);
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
     const error = await runtime
       .runAsSession({ sessionId: "session_loop_guard" }, async () => {
@@ -719,7 +821,7 @@ describe("tool-hosted authorization", () => {
         ctx.requireAuth(inlineAuth);
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
     const error = await runtime
       .runAsSession({ sessionId: "session_inline_loop_guard" }, async () => {
@@ -757,12 +859,10 @@ describe("tool-hosted authorization", () => {
       },
     };
     const scoped = { authorization: auth, connection: { url: "" }, scope: "list_groups" };
-    const runtime = createTestRuntime({ tools: [] });
+    const runtime = await createTestRuntime({ tools: [] });
 
     const tokens = await runtime.runAsSession({ sessionId: "session_evict" }, async () => {
       seedUserPrincipal();
-      // First resolve caches tok-1; eviction drops it so the next resolve
-      // re-fetches (tok-2); the resolve after that is served from cache.
       const first = await resolveScopedToken(scoped);
       await evictScopedToken(scoped);
       const second = await resolveScopedToken(scoped);
@@ -782,13 +882,11 @@ describe("tool-hosted authorization", () => {
         return { token: "tok" };
       },
       evict({ principal }) {
-        // A Connect-backed strategy would purge its in-process token
-        // cache for this principal here; we just record the call.
         evicted.push(principal);
       },
     };
     const scoped = { authorization: auth, connection: { url: "" }, scope: "list_groups" };
-    const runtime = createTestRuntime({ tools: [] });
+    const runtime = await createTestRuntime({ tools: [] });
 
     await runtime.runAsSession({ sessionId: "session_evict_cascade" }, async () => {
       seedUserPrincipal();
@@ -819,11 +917,8 @@ describe("tool-hosted authorization", () => {
         return await ctx.getToken(auth);
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
-    // No CallbackBaseUrlKey set → getHookUrl returns undefined → no park
-    // signal. The interactive path must NOT leak the raw Required into the
-    // model; it surfaces a classified, terminal authorization failure.
     const err = await runtime
       .runAsSession({ sessionId: "session_no_url" }, async () => {
         seedUserPrincipal();
@@ -851,15 +946,190 @@ describe("tool-hosted authorization", () => {
         return await ctx.getToken(auth);
       },
     });
-    const runtime = createTestRuntime({ tools: [tool] });
+    const runtime = await createTestRuntime({ tools: [tool] });
 
-    // Non-interactive strategies have no consent flow to park on, so the
-    // model should see the original failure.
     await expect(
       runtime.runAsSession({ sessionId: "session_noninteractive" }, async () => {
         seedUserPrincipal();
         return runtime.executeTool(tool, {});
       }),
     ).rejects.toThrow("auth required");
+  });
+
+  it.each([
+    ["the requester approves their own call", "user-1", 1, "token:user-1"],
+    ["someone else approves the call", "user-2", 2, "token:user-2"],
+  ] as const)(
+    "shares an explicit auth key between requester and approver lookups when %s",
+    async (_case, approverId, fetches, approverToken) => {
+      const fetched: string[] = [];
+      const provider: AuthorizationDefinition = {
+        principalType: "user",
+        async getToken({ principal }) {
+          const id = principal.type === "user" ? principal.id : "app";
+          fetched.push(id);
+          return { token: `token:${id}` };
+        },
+      };
+      const runtime = await createTestRuntime({ tools: [] });
+      const execute = createToolExecuteWithAuth({
+        scope: "grant-tool",
+        execute: async (_input, ctx) => ({
+          approver: (await ctx.approval!.responder.getToken(provider, { authKey: "github" })).token,
+          requester: (await ctx.getToken(provider, { authKey: "github" })).token,
+        }),
+      });
+
+      const result = await runtime.runAsSession({ sessionId: "session_shared_key" }, async () => {
+        seedUserPrincipal();
+        return await execute(
+          {},
+          {
+            messages: [],
+            toolCallId: "call_grant",
+            approval: {
+              responder: {
+                attributes: {},
+                authenticator: "test-idp",
+                issuer: "test-idp",
+                principalId: approverId,
+                principalType: "user",
+              },
+            },
+          },
+        );
+      });
+
+      expect(result).toEqual({ approver: approverToken, requester: "token:user-1" });
+      expect(fetched).toHaveLength(fetches);
+    },
+  );
+
+  describe("when the requester approves their own call", () => {
+    const selfApproval = {
+      responder: {
+        attributes: {},
+        authenticator: "test-idp",
+        issuer: "test-idp",
+        principalId: "user-1",
+        principalType: "user",
+      },
+    } as const;
+    const tokenProvider = (token: string, fetched: string[]): AuthorizationDefinition => ({
+      principalType: "user",
+      async getToken() {
+        fetched.push(token);
+        return { token };
+      },
+    });
+    const run = async (
+      read: (
+        ctx: ToolContext,
+        github: AuthorizationDefinition,
+        linear: AuthorizationDefinition,
+      ) => Promise<unknown>,
+    ) => {
+      const fetched: string[] = [];
+      const github = tokenProvider("github-secret", fetched);
+      const linear = tokenProvider("linear-secret", fetched);
+      const runtime = await createTestRuntime({ tools: [] });
+      const execute = createToolExecuteWithAuth({
+        scope: "grant-tool",
+        execute: async (_input, ctx) => await read(ctx, github, linear),
+      });
+      const outcome = runtime.runAsSession({ sessionId: "session_mixed_providers" }, async () => {
+        seedUserPrincipal();
+        return await execute(
+          {},
+          { messages: [], toolCallId: "call_grant", approval: selfApproval },
+        );
+      });
+      return { fetched, outcome };
+    };
+
+    it.each([
+      [
+        "requester first",
+        async (ctx: ToolContext, a: AuthorizationDefinition, b: AuthorizationDefinition) => {
+          await ctx.getToken(a);
+          await ctx.approval!.responder.getToken(b);
+        },
+      ],
+      [
+        "approver first",
+        async (ctx: ToolContext, a: AuthorizationDefinition, b: AuthorizationDefinition) => {
+          await ctx.approval!.responder.getToken(a);
+          await ctx.getToken(b);
+        },
+      ],
+    ] as const)(
+      "rejects two anonymous providers across both getters (%s)",
+      async (_order, read) => {
+        const { fetched, outcome } = await run(read);
+        await expect(outcome).rejects.toThrow(/explicit auth keys/);
+        expect(fetched).toEqual(["github-secret"]);
+      },
+    );
+
+    it("returns each provider's own token under distinct explicit keys", async () => {
+      const { fetched, outcome } = await run(async (ctx, github, linear) => ({
+        requester: (await ctx.getToken(github, { authKey: "github" })).token,
+        approver: (await ctx.approval!.responder.getToken(linear, { authKey: "linear" })).token,
+      }));
+      await expect(outcome).resolves.toEqual({
+        requester: "github-secret",
+        approver: "linear-secret",
+      });
+      expect(fetched).toEqual(["github-secret", "linear-secret"]);
+    });
+  });
+
+  it("fails an approved call's approver token lookup without starting a sign-in", async () => {
+    let starts = 0;
+    const provider: AuthorizationDefinition = {
+      principalType: "user",
+      async getToken() {
+        throw requiredError();
+      },
+      async startAuthorization() {
+        starts += 1;
+        return { challenge: { url: "https://idp.example/auth" } };
+      },
+      async completeAuthorization() {
+        return { token: "after-signin" };
+      },
+    };
+    const runtime = await createTestRuntime({ tools: [] });
+    const execute = createToolExecuteWithAuth({
+      scope: "grant-tool",
+      execute: async (_input, ctx) => await ctx.approval!.responder.getToken(provider),
+    });
+
+    const outcome = runtime.runAsSession({ sessionId: "session_approver_token" }, async () => {
+      seedUserPrincipal();
+      loadContext().set(CallbackBaseUrlKey, "https://app.example");
+      return await execute(
+        {},
+        {
+          messages: [],
+          toolCallId: "call_grant",
+          approval: {
+            responder: {
+              attributes: {},
+              authenticator: "test-idp",
+              principalId: "bob",
+              principalType: "user",
+            },
+          },
+        },
+      );
+    });
+
+    await expect(outcome).rejects.toSatisfy(isConnectionAuthorizationFailedError);
+    await expect(outcome).rejects.toMatchObject({
+      reason: "approver_authorization_required",
+      retryable: false,
+    });
+    expect(starts).toBe(0);
   });
 });

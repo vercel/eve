@@ -4,14 +4,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { compileAgent } from "../../src/compiler/compile-agent.js";
-import { prewarmAppSandboxes } from "../../src/execution/sandbox/prewarm.js";
+import { prewarmAppSandboxes } from "../../src/runtime/sandbox/prewarm.js";
 import { runVercelBuildPrewarm } from "../../src/internal/nitro/host/vercel-build-prewarm.js";
-import type {
-  SandboxBackendPrewarmInput,
-  SandboxBackendPrewarmResult,
-} from "../../src/public/definitions/sandbox-backend.js";
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
-import { stubSpawnProcess } from "../_helpers/sandbox-session-stub.js";
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "../../src/runtime/graph.js";
+import { populatedPaths } from "#testing/sandbox/sandbox-provider-harness.js";
+import type { SandboxPrepareContext } from "../../src/sandbox/provider.js";
+import type { SandboxPreparedArtifactEntry } from "../../src/shared/sandbox-prepared-artifacts.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 
@@ -19,53 +18,6 @@ describe("Vercel build-time sandbox prewarm", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
-  });
-
-  it("prewarms root and subagent sandbox templates without running onSession", async () => {
-    vi.stubEnv("VERCEL", "1");
-    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_test_build_prewarm");
-
-    const appRoot = await createScenarioAppRoot();
-    const events = createPrewarmEvents();
-    const log = vi.fn();
-
-    await compileAgent({
-      startPath: appRoot,
-    });
-    await prewarmAppSandboxes({
-      appRoot,
-      log,
-      dispatch: createRecordingDispatch(events),
-    });
-
-    expect(events.templateKeys).toHaveLength(2);
-    expect(events.templateKeys.every((templateKey) => templateKey.startsWith("eve-sbx-tpl-"))).toBe(
-      true,
-    );
-    expect([...events.commands].sort()).toEqual(["echo child-bootstrap", "echo root-bootstrap"]);
-    expect(log.mock.calls.map(([message]) => message)).toEqual([
-      "eve: initializing 2 sandbox templates...",
-      "eve: initialized 2 sandbox templates (0 reused, 2 built).",
-    ]);
-  });
-
-  it("fails the hosted build when sandbox bootstrap fails during prewarm", async () => {
-    vi.stubEnv("VERCEL", "1");
-    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
-    vi.stubEnv("VERCEL_OIDC_TOKEN", createVercelOidcToken("prj_hosted_build"));
-
-    const appRoot = await createScenarioAppRoot();
-
-    await compileAgent({
-      startPath: appRoot,
-    });
-
-    await expect(
-      runVercelBuildPrewarm({
-        appRoot,
-        dispatch: createFailingBootstrapDispatch(),
-      }),
-    ).rejects.toThrow("bootstrap command failed");
   });
 
   it("skips sandbox prewarm outside a Vercel build", async () => {
@@ -76,7 +28,7 @@ describe("Vercel build-time sandbox prewarm", () => {
     ).resolves.toBe(false);
   });
 
-  it("rejects Vercel output that requires sandbox templates without an OIDC token", async () => {
+  it("rejects Vercel output whose sandbox templates need preparation without an OIDC token", async () => {
     vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
     vi.stubEnv("VERCEL_OIDC_TOKEN", "");
@@ -92,15 +44,17 @@ describe("Vercel build-time sandbox prewarm", () => {
         appRoot,
       }),
     ).rejects.toThrow(
-      "Cannot build deployable Vercel output because this app requires sandbox templates and VERCEL_OIDC_TOKEN is missing. Run `vercel link` and `vercel pull`, then retry `vercel build`. Do not deploy the generated .vercel/output.",
+      "Cannot build deployable Vercel output because this app's sandbox templates need preparation and VERCEL_OIDC_TOKEN is missing. Run `vercel link` and `vercel pull`, then retry `vercel build`. Do not deploy the generated .vercel/output.",
     );
   });
 
-  it("allows a Vercel build without OIDC when no sandbox template is required", async () => {
+  it("prepares empty sandbox templates without an OIDC token", async () => {
     vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
     vi.stubEnv("VERCEL_OIDC_TOKEN", "");
 
-    const appRoot = await createTemplateFreeScenarioAppRoot();
+    const appRoot = await createScenarioAppRoot({ withSandbox: false });
+    const entries: SandboxPreparedArtifactEntry[] = [];
 
     await compileAgent({
       startPath: appRoot,
@@ -109,8 +63,89 @@ describe("Vercel build-time sandbox prewarm", () => {
     await expect(
       runVercelBuildPrewarm({
         appRoot,
+        preparedArtifactStore: {
+          async write(input) {
+            entries.push(...input.entries);
+          },
+        },
       }),
     ).resolves.toBe(true);
+    expect(entries).toEqual([
+      {
+        artifact: { artifact: {}, provider: "vercel" },
+        nodeId: ROOT_RUNTIME_AGENT_NODE_ID,
+        providerName: "default",
+      },
+    ]);
+  });
+
+  it("rejects source snapshots without an OIDC token before contacting Vercel", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
+    vi.stubEnv("VERCEL_OIDC_TOKEN", "");
+    const appRoot = await createScenarioAppRoot({ withSandbox: false });
+    await writeFile(
+      join(appRoot, "agent", "sandbox.ts"),
+      [
+        'import { defineSandbox } from "eve/sandbox";',
+        'import { VercelSandbox } from "eve/sandbox/vercel";',
+        "export const environment = VercelSandbox.environment({",
+        '  source: { type: "snapshot", snapshotId: "snap_source" },',
+        '  token: "test-token", teamId: "team_test", projectId: "prj_test",',
+        "  fetch: (...args) => globalThis.fetch(...args),",
+        "});",
+        "export default defineSandbox(() => environment.open());",
+      ].join("\n"),
+    );
+    await compileAgent({ startPath: appRoot });
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("Unexpected Vercel request"));
+    const write = vi.fn();
+
+    await expect(
+      runVercelBuildPrewarm({
+        appRoot,
+        preparedArtifactStore: { write },
+      }),
+    ).rejects.toThrow("VERCEL_OIDC_TOKEN is missing");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("preserves unrelated empty-template provider errors without an OIDC token", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
+    vi.stubEnv("VERCEL_OIDC_TOKEN", "");
+    const appRoot = await createScenarioAppRoot({ withSandbox: false });
+    await writeFile(
+      join(appRoot, "agent", "sandbox.ts"),
+      [
+        'import { defineSandbox } from "eve/sandbox";',
+        'import { defineSandboxProvider } from "eve/sandbox/provider";',
+        "const provider = defineSandboxProvider({",
+        '  name: "custom",',
+        "  environment: () => ({",
+        '    async prepare() { throw new Error("Custom provider API unavailable; retry later."); },',
+        '    async start() { throw new Error("Unused"); },',
+        '    async resume() { throw new Error("Unused"); },',
+        "    async onSessionEnd() {},",
+        "  }),",
+        "});",
+        "export const environment = provider.environment();",
+        "export default defineSandbox(() => environment.open());",
+      ].join("\n"),
+    );
+    await compileAgent({ startPath: appRoot });
+    const log = vi.fn();
+
+    await expect(runVercelBuildPrewarm({ appRoot, log })).rejects.toThrow(
+      "Custom provider API unavailable; retry later.",
+    );
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining("Custom provider API unavailable; retry later."),
+    );
+    expect(log.mock.calls.flat().join("\n")).not.toContain("VERCEL_OIDC_TOKEN is missing");
   });
 
   it("prewarms sandbox templates for a local Vercel build without a deployment id", async () => {
@@ -153,8 +188,56 @@ describe("Vercel build-time sandbox prewarm", () => {
 
     expect(events.seededTemplates).toEqual(["default", "default"]);
     expect([...events.writtenFilePaths].sort()).toEqual([
-      "$HOME/.agents/skills/research/SKILL.md",
-      "$HOME/.agents/skills/route-weather/SKILL.md",
+      "/home/agent/.agents/skills/research/SKILL.md",
+      "/home/agent/.agents/skills/route-weather/SKILL.md",
+    ]);
+  });
+
+  it("prepares just-bash templates on Vercel without an OIDC token", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
+    vi.stubEnv("VERCEL_OIDC_TOKEN", "");
+
+    const appRoot = await createScenarioAppRoot({ withSandbox: false });
+    await mkdir(join(appRoot, "agent", "skills"), { recursive: true });
+    await writeFile(
+      join(appRoot, "agent", "skills", "probe.md"),
+      ["---", "description: Probe.", "---", "Probe skill."].join("\n"),
+    );
+    await writeFile(
+      join(appRoot, "agent", "sandbox.ts"),
+      [
+        'import { defineSandbox } from "eve/sandbox";',
+        'import { JustBashSandbox } from "eve/sandbox/just-bash";',
+        "export const environment = JustBashSandbox.environment({",
+        "  prepare: async (sandbox) => {",
+        '    await sandbox.writeTextFile({ content: "ready", path: "ready.txt" });',
+        "  },",
+        "});",
+        "export default defineSandbox(() => environment.open());",
+        "",
+      ].join("\n"),
+    );
+    const entries: SandboxPreparedArtifactEntry[] = [];
+
+    await compileAgent({ startPath: appRoot });
+
+    await expect(
+      runVercelBuildPrewarm({
+        appRoot,
+        preparedArtifactStore: {
+          async write(input) {
+            entries.push(...input.entries);
+          },
+        },
+      }),
+    ).resolves.toBe(true);
+    expect(entries).toEqual([
+      {
+        artifact: { templateKey: expect.any(String) },
+        nodeId: ROOT_RUNTIME_AGENT_NODE_ID,
+        providerName: "just-bash",
+      },
     ]);
   });
 });
@@ -166,34 +249,14 @@ function createVercelOidcToken(projectId: string): string {
   return `header.${payload}.signature`;
 }
 
-async function createTemplateFreeScenarioAppRoot(): Promise<string> {
-  const appRoot = await createScratchDirectory("eve-vercel-build-without-prewarm-");
-  const agentRoot = join(appRoot, "agent");
-
-  await mkdir(agentRoot, { recursive: true });
-  await writeFile(
-    join(appRoot, "package.json"),
-    JSON.stringify({ name: "vercel-build-without-prewarm", type: "module" }, null, 2),
-  );
-  await writeFile(join(agentRoot, "agent.ts"), 'export default { model: "openai/gpt-5.4" };\n');
-  await writeFile(join(agentRoot, "instructions.md"), "Root system prompt.\n");
-
-  return appRoot;
-}
-
 async function createScenarioAppRoot(
-  input: { readonly withSkills?: boolean } = {},
+  input: { readonly withSandbox?: boolean; readonly withSkills?: boolean } = {},
 ): Promise<string> {
   const appRoot = await createScratchDirectory("eve-vercel-build-prewarm-");
   const agentRoot = join(appRoot, "agent");
   const subagentRoot = join(agentRoot, "subagents", "researcher");
 
-  await mkdir(join(agentRoot, "sandbox"), {
-    recursive: true,
-  });
-  await mkdir(join(subagentRoot, "sandbox"), {
-    recursive: true,
-  });
+  await mkdir(agentRoot, { recursive: true });
   if (input.withSkills) {
     await mkdir(join(agentRoot, "skills"), {
       recursive: true,
@@ -213,8 +276,14 @@ async function createScenarioAppRoot(
       2,
     ),
   );
-  await writeFile(join(agentRoot, "agent.ts"), 'export default { model: "openai/gpt-5.4" };\n');
+  await writeFile(
+    join(agentRoot, "agent.ts"),
+    'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+  );
   await writeFile(join(agentRoot, "instructions.md"), "Root system prompt.\n");
+  if (input.withSandbox === false) return appRoot;
+  await mkdir(join(agentRoot, "sandbox"), { recursive: true });
+  await mkdir(join(subagentRoot, "sandbox"), { recursive: true });
   if (input.withSkills) {
     await writeFile(
       join(agentRoot, "skills", "route-weather.md"),
@@ -223,27 +292,16 @@ async function createScenarioAppRoot(
   }
   await writeFile(
     join(agentRoot, "sandbox", "sandbox.ts"),
-    [
-      "export default {",
-      '  revalidationKey: () => "root-bootstrap-v1",',
-      "  async bootstrap({ use }) {",
-      "    const sandbox = await use();",
-      '    await sandbox.run({ command: "echo root-bootstrap" });',
-      "  },",
-      "  onSession() {",
-      '    throw new Error("root onSession should not run during build prewarm");',
-      "  },",
-      "};",
-      "",
-    ].join("\n"),
+    preparedSandboxSource("echo root-bootstrap"),
   );
   await writeFile(
     join(subagentRoot, "agent.ts"),
     [
-      "export default {",
+      'import { defineAgent } from "eve";',
+      "export default defineAgent({",
       '  model: "openai/gpt-5.4",',
       '  description: "Research one topic.",',
-      "};",
+      "});",
       "",
     ].join("\n"),
   );
@@ -256,116 +314,35 @@ async function createScenarioAppRoot(
   }
   await writeFile(
     join(subagentRoot, "sandbox", "sandbox.ts"),
-    [
-      "export default {",
-      '  revalidationKey: () => "child-bootstrap-v1",',
-      "  async bootstrap({ use }) {",
-      "    const sandbox = await use();",
-      '    await sandbox.run({ command: "echo child-bootstrap" });',
-      "  },",
-      "  onSession() {",
-      '    throw new Error("child onSession should not run during build prewarm");',
-      "  },",
-      "};",
-      "",
-    ].join("\n"),
+    preparedSandboxSource("echo child-bootstrap"),
   );
 
   return appRoot;
 }
 
-function createRecordingDispatch(events: ReturnType<typeof createPrewarmEvents>) {
-  return async ({
-    input,
-  }: {
-    input: SandboxBackendPrewarmInput;
-  }): Promise<SandboxBackendPrewarmResult> => {
-    events.templateKeys.push(input.templateKey);
-
-    const seedFiles = input.seedFiles ?? [];
-    if (seedFiles.length > 0) {
-      events.seededTemplates.push("default");
-      events.writtenFilePaths.push(...seedFiles.map((file) => file.path));
-    }
-
-    if (input.bootstrap !== undefined) {
-      await input.bootstrap({
-        use: async () => ({
-          id: input.templateKey,
-          async readFile() {
-            return null;
-          },
-          async readBinaryFile() {
-            return null;
-          },
-          async readTextFile() {
-            return null;
-          },
-          async setNetworkPolicy() {},
-          async removePath() {},
-          resolvePath(path: string) {
-            return path;
-          },
-          async run({ command }: { command: string }) {
-            events.commands.push(command);
-            return {
-              exitCode: 0,
-              stderr: "",
-              stdout: "",
-            };
-          },
-          async spawn() {
-            return stubSpawnProcess();
-          },
-          async writeFile() {},
-          async writeBinaryFile() {},
-          async writeTextFile() {},
-        }),
-      });
-    }
-
-    return { reused: false };
-  };
+function preparedSandboxSource(command: string): string {
+  return [
+    'import { DefaultSandbox, defineSandbox } from "eve/sandbox";',
+    "export const environment = DefaultSandbox.environment({",
+    "  prepare: async (sandbox) => {",
+    `    await sandbox.run({ command: ${JSON.stringify(command)} });`,
+    "  },",
+    "});",
+    "export default defineSandbox(() => environment.open());",
+    "",
+  ].join("\n");
 }
 
-function createFailingBootstrapDispatch() {
-  return async ({
-    input,
-  }: {
-    input: SandboxBackendPrewarmInput;
-  }): Promise<SandboxBackendPrewarmResult> => {
-    if (input.bootstrap !== undefined) {
-      await input.bootstrap({
-        use: async () => ({
-          id: input.templateKey,
-          async readFile() {
-            return null;
-          },
-          async readBinaryFile() {
-            return null;
-          },
-          async readTextFile() {
-            return null;
-          },
-          async setNetworkPolicy() {},
-          async removePath() {},
-          resolvePath(path: string) {
-            return path;
-          },
-          async run() {
-            throw new Error("bootstrap command failed");
-          },
-          async spawn() {
-            return stubSpawnProcess();
-          },
-          async writeFile() {},
-          async writeBinaryFile() {},
-          async writeTextFile() {},
-        }),
-      });
+function createRecordingDispatch(events: ReturnType<typeof createPrewarmEvents>) {
+  return async ({ context }: { context: SandboxPrepareContext }) => {
+    events.templateKeys.push(context.storagePath);
+    const paths = await populatedPaths(context);
+    if (paths.length > 0) {
+      events.seededTemplates.push("default");
+      events.writtenFilePaths.push(...paths);
     }
 
-    return { reused: false };
+    return { storagePath: context.storagePath };
   };
 }
 

@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { channelEntries } from "@eve/catalog";
@@ -14,6 +14,7 @@ interface RegistryItem {
   files?: RegistryFile[];
   meta?: {
     eve?: {
+      hidden?: boolean;
       setup?:
         | {
             command?: string;
@@ -39,15 +40,19 @@ const registrySlugsByCatalogSlug: Readonly<Record<string, string>> = {
   eve: "web",
   linq: "linq",
   photon: "photon-imessage",
+  "linear-agent": "linear",
 };
 
 const setupKindsByCatalogSlug: Readonly<Record<string, string>> = {
+  slack: "slack",
   discord: "discord",
   github: "github",
   "linear-agent": "linear",
   eve: "web",
   linq: "linq",
   photon: "photon",
+  teams: "teams",
+  telegram: "telegram",
 };
 
 const adapterDependenciesByCatalogSlug: Readonly<Record<string, string>> = {
@@ -66,6 +71,7 @@ const adapterDependenciesByCatalogSlug: Readonly<Record<string, string>> = {
   "chat-sdk-lark": "@larksuite/vercel-chat-adapter",
   "chat-sdk-beeper": "@beeper/chat-adapter-matrix",
   "chat-sdk-resend": "@resend/chat-sdk-adapter",
+  "chat-sdk-inkbox": "@inkbox/chat-sdk-adapter",
 };
 
 const targetSlugsByCatalogSlug: Readonly<Record<string, string>> = {
@@ -85,13 +91,36 @@ const targetSlugsByCatalogSlug: Readonly<Record<string, string>> = {
   "chat-sdk-lark": "lark",
   "chat-sdk-beeper": "beeper",
   "chat-sdk-resend": "resend",
+  "chat-sdk-inkbox": "inkbox",
 };
 
-const nonStreamingCatalogSlugs = new Set(["chat-sdk-sendblue"]);
+const fileValidationExemptCatalogSlugs = new Set(["chat-sdk-gmail"]);
+
+// Adapters that can't edit a sent message; their templates must post each reply once.
+const nonStreamingCatalogSlugs = new Set([
+  "chat-sdk-agentphone",
+  "chat-sdk-dial",
+  "chat-sdk-inkbox",
+  "chat-sdk-kapso",
+  "chat-sdk-messenger",
+  "chat-sdk-resend",
+  "chat-sdk-sendblue",
+  "chat-sdk-whatsapp",
+  "chat-sdk-x",
+  "chat-sdk-zernio",
+]);
 
 const docsRoot = join(import.meta.dirname, "..");
 const registry = JSON.parse(await readFile(join(docsRoot, "registry.json"), "utf8")) as Registry;
-const items = registry.items.filter((item) => item.name.startsWith("channel/"));
+const channelItems = registry.items.filter((item) => item.name.startsWith("channel/"));
+
+// Framework and auth variants of Web Chat derived from @eve/catalog. They share
+// the Web Chat catalog identity and stay hidden in registry.json.
+const eveCatalogEntry = channelEntries().find((entry) => entry.slug === "eve");
+const webChatVariantSlugs = eveCatalogEntry?.variants ?? [];
+const webChatVariantNames = new Set(webChatVariantSlugs.map((variant) => `channel/${variant}`));
+const items = channelItems.filter((item) => !webChatVariantNames.has(item.name));
+const webChatVariants = channelItems.filter((item) => webChatVariantNames.has(item.name));
 const registryEntries = channelEntries().filter((entry) => entry.surfaces.registry);
 const expectedSlugs = registryEntries.map(
   (entry) => registrySlugsByCatalogSlug[entry.slug] ?? entry.slug,
@@ -104,14 +133,96 @@ if (JSON.stringify(actualSlugs) !== JSON.stringify(expectedSlugs)) {
   );
 }
 
-for (const [index, item] of items.entries()) {
+async function listFilesRecursively(dir: string, prefix = ""): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      files.push(...(await listFilesRecursively(join(dir, entry.name), rel)));
+    } else if (entry.isFile()) {
+      files.push(rel);
+    }
+  }
+  return files;
+}
+
+const channelDirs = (await readdir(join(docsRoot, "registry/channel"), { withFileTypes: true }))
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name)
+  .sort();
+const expectedChannelDirs = ["web", ...webChatVariantSlugs].sort();
+if (JSON.stringify(channelDirs) !== JSON.stringify(expectedChannelDirs)) {
+  throw new Error(
+    `apps/docs/registry/channel directories do not match @eve/catalog Web Chat variants.\nExpected: ${expectedChannelDirs.join(", ")}\nActual: ${channelDirs.join(", ")}`,
+  );
+}
+
+function declaredSetups(item: RegistryItem) {
   const declaredSetup = item.meta?.eve?.setup;
-  const setups =
-    declaredSetup === undefined
-      ? undefined
-      : Array.isArray(declaredSetup)
-        ? declaredSetup
-        : [declaredSetup];
+  return declaredSetup === undefined
+    ? undefined
+    : Array.isArray(declaredSetup)
+      ? declaredSetup
+      : [declaredSetup];
+}
+
+function assertDelegatesSetup(item: RegistryItem, setupKind: string): void {
+  const expectedArgs = ["integration", "setup", setupKind];
+  if (
+    JSON.stringify(declaredSetups(item)) !==
+    JSON.stringify([{ command: "eve", package: "eve", bin: "eve", args: expectedArgs }])
+  ) {
+    throw new Error(
+      `Registry item "${item.name}" must delegate setup to eve integration setup ${setupKind}.`,
+    );
+  }
+}
+
+function assertWebChatItem(item: RegistryItem): void {
+  if (
+    item.dependencies?.some((dependency) => dependency === "ai" || dependency.startsWith("ai@"))
+  ) {
+    throw new Error(
+      `Registry item "${item.name}" must preserve the agent's existing AI SDK dependency.`,
+    );
+  }
+  if (item.files?.some((file) => file.target === "tsconfig.json")) {
+    throw new Error(
+      `Registry item "${item.name}" must let eve prepare tsconfig.json before shadcn installs files.`,
+    );
+  }
+}
+
+for (const slug of webChatVariantSlugs) {
+  const name = `channel/${slug}`;
+  const item = webChatVariants.find((candidate) => candidate.name === name);
+  if (item === undefined) throw new Error(`apps/docs/registry.json must define ${name}.`);
+  if (item.meta?.eve?.hidden !== true) {
+    throw new Error(
+      `Registry item "${name}" must be hidden; users install it through channel/web.`,
+    );
+  }
+  assertWebChatItem(item);
+  assertDelegatesSetup(item, "web");
+
+  const variantPrefix = `registry/channel/${slug}/`;
+  const declaredVariantFiles = (item.files ?? [])
+    .map((file) => file.path)
+    .filter((filePath) => filePath.startsWith(variantPrefix))
+    .sort();
+  const diskVariantFiles = (
+    await listFilesRecursively(join(docsRoot, "registry/channel", slug), `registry/channel/${slug}`)
+  ).sort();
+  if (JSON.stringify(declaredVariantFiles) !== JSON.stringify(diskVariantFiles)) {
+    throw new Error(
+      `Registry item "${name}" files do not match apps/docs/registry/channel/${slug}.\nExpected: ${diskVariantFiles.join(", ")}\nActual: ${declaredVariantFiles.join(", ")}`,
+    );
+  }
+}
+
+for (const [index, item] of items.entries()) {
+  const setups = declaredSetups(item);
   if (
     setups?.some(
       (setup) =>
@@ -128,47 +239,15 @@ for (const [index, item] of items.entries()) {
 
   const entry = registryEntries[index];
   if (entry === undefined) throw new Error(`Unexpected channel registry item "${item.name}".`);
-  const registrySlug = expectedSlugs[index];
+  if (entry.slug === "eve") assertWebChatItem(item);
 
-  if (entry.slug === "eve") {
-    if (
-      item.dependencies?.some((dependency) => dependency === "ai" || dependency.startsWith("ai@"))
-    ) {
-      throw new Error(
-        `Registry item "${item.name}" must preserve the agent's existing AI SDK dependency.`,
-      );
-    }
-    if (item.files?.some((file) => file.target === "tsconfig.json")) {
-      throw new Error(
-        `Registry item "${item.name}" must let eve prepare tsconfig.json before shadcn installs files.`,
-      );
-    }
-  }
-
-  if (
-    entry.slug === "slack" ||
-    entry.slug === "discord" ||
-    entry.slug === "github" ||
-    entry.slug === "linear-agent" ||
-    entry.slug === "eve" ||
-    entry.slug === "linq" ||
-    entry.slug === "photon"
-  ) {
-    const expectedArgs = [
-      "integration",
-      "setup",
-      setupKindsByCatalogSlug[entry.slug] ?? registrySlug,
-    ];
-    if (
-      JSON.stringify(setups) !==
-      JSON.stringify([{ command: "eve", package: "eve", bin: "eve", args: expectedArgs }])
-    ) {
-      throw new Error(
-        `Registry item "${item.name}" must delegate setup to eve integration setup ${expectedArgs[2]}.`,
-      );
-    }
+  const setupKind = setupKindsByCatalogSlug[entry.slug];
+  if (setupKind !== undefined) {
+    assertDelegatesSetup(item, setupKind);
     continue;
   }
+
+  if (fileValidationExemptCatalogSlugs.has(entry.slug)) continue;
 
   const expectedPath = `registry/channels/${entry.slug}.ts`;
   const expectedTarget = `agent/channels/${targetSlugsByCatalogSlug[entry.slug] ?? entry.slug}.ts`;
