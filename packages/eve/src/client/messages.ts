@@ -55,23 +55,37 @@ export function assistantMessages(
     else entries.push(entry);
   };
 
+  const placeInteraction = (interaction: Interaction) => {
+    const row = view.interactions[interaction.interactionId];
+    if (row === undefined || !shows(interaction.turnId)) return;
+    place(interaction.turnId, {
+      at: row.introducedAt,
+      part: { ...interaction, type: "interaction" },
+      rank: 2,
+    });
+  };
+
   const onCall = new Map<string, Interaction>();
   for (const interaction of Object.values(interactions)) {
     const row = view.interactions[interaction.interactionId];
     const callId = row !== undefined && "callId" in row.subject ? row.subject.callId : undefined;
+    const call = callId === undefined ? undefined : view.calls[callId];
     const kind = interaction.request.kind;
     if (
       callId !== undefined &&
-      view.calls[callId] !== undefined &&
+      call !== undefined &&
       (kind === "approval" || kind === "question")
     ) {
+      const previous = onCall.get(callId);
+      if (
+        call.capability.kind === "agent" &&
+        previous !== undefined &&
+        view.interactions[previous.interactionId]?.origin !== undefined
+      )
+        placeInteraction(previous);
       onCall.set(callId, interaction);
-    } else if (row !== undefined && shows(interaction.turnId)) {
-      place(interaction.turnId, {
-        at: row.introducedAt,
-        part: { ...interaction, type: "interaction" },
-        rank: 2,
-      });
+    } else {
+      placeInteraction(interaction);
     }
   }
 
