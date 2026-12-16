@@ -55,6 +55,7 @@ function fixture(root: readonly SessionEvent[], followAgents: FollowAgents = tru
   const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (request, init) => {
     const url = new URL(String(request));
     expect(url.origin).toBe("https://eve.test");
+    expect(init?.credentials).toBe("include");
     expect(init?.redirect).toBe("error");
     const path = (JSON.parse(url.searchParams.get("children")!) as { sessionId: string }[]).map(
       (hop) => hop.sessionId,
@@ -97,6 +98,7 @@ function fixture(root: readonly SessionEvent[], followAgents: FollowAgents = tru
   });
   const store = new SessionStore({
     baseUrl: "https://eve.test",
+    credentials: "include",
     initialSession: { sessionId: "root", streamIndex: 0 },
     initialEvents: prefix(root),
     followAgents,

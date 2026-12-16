@@ -125,40 +125,43 @@ describe("eve/nuxt module", () => {
     });
   });
 
-  it("stamps the real socket peer on dev requests and detaches on close", async () => {
-    const nuxt = await setupModule({ dev: true });
-    const server = new EventEmitter();
-    const seen: (string | string[] | undefined)[] = [];
-    server.on("request", (req: IncomingMessage) => {
-      seen.push(req.headers[DEVELOPMENT_PROXY_PEER_HEADER]);
-    });
+  it.each([undefined, "https://agent.example.com"])(
+    "stamps the real socket peer on dev requests and detaches on close (remote: %s)",
+    async (remote) => {
+      const nuxt = await setupModule({ dev: true, options: { remote } });
+      const server = new EventEmitter();
+      const seen: (string | string[] | undefined)[] = [];
+      server.on("request", (req: IncomingMessage) => {
+        seen.push(req.headers[DEVELOPMENT_PROXY_PEER_HEADER]);
+      });
 
-    await nuxt.runHook("listen", server);
+      await nuxt.runHook("listen", server);
 
-    server.emit("request", {
-      headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "127.0.0.1" },
-      rawHeaders: ["X-Eve-Dev-Proxy-Peer", "127.0.0.1"],
-      socket: { remoteAddress: "192.0.2.10" },
-      url: "/eve/v1/session",
-    });
-    server.emit("request", {
-      headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "127.0.0.1" },
-      rawHeaders: [],
-      socket: { remoteAddress: "192.0.2.11" },
-      url: "/EVE/V1/session",
-    });
+      server.emit("request", {
+        headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "127.0.0.1" },
+        rawHeaders: ["X-Eve-Dev-Proxy-Peer", "127.0.0.1"],
+        socket: { remoteAddress: "192.0.2.10" },
+        url: "/eve/v1/session",
+      });
+      server.emit("request", {
+        headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "127.0.0.1" },
+        rawHeaders: [],
+        socket: { remoteAddress: "192.0.2.11" },
+        url: "/EVE/V1/session",
+      });
 
-    expect(seen).toEqual(["192.0.2.10", "192.0.2.11"]);
+      expect(seen).toEqual(["192.0.2.10", "192.0.2.11"]);
 
-    await nuxt.runHook("close");
-    server.emit("request", {
-      headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "after-close" },
-      rawHeaders: [],
-      socket: { remoteAddress: "192.0.2.10" },
-      url: "/eve/v1/session",
-    });
-    expect(seen.at(-1)).toBe("after-close");
-  });
+      await nuxt.runHook("close");
+      server.emit("request", {
+        headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "after-close" },
+        rawHeaders: [],
+        socket: { remoteAddress: "192.0.2.10" },
+        url: "/eve/v1/session",
+      });
+      expect(seen.at(-1)).toBe("after-close");
+    },
+  );
 
   it("forwards eveRoot and devServerTimeoutMs and stops spawned servers on Nuxt close", async () => {
     const child = new ChildProcess();
@@ -305,6 +308,77 @@ describe("eve/nuxt module", () => {
       functions,
     });
     expect(extendRouteRules).not.toHaveBeenCalled();
+  });
+
+  it("prepends a Vercel edge rewrite without generating a service for a remote agent", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("EVE_BASE_URL", "https://dev-agent.example.com");
+    const existingRoute = { src: "/(.*)", dest: "/api" };
+    const functions = { maxDuration: 60 };
+
+    const nuxt = await setupModule({
+      dev: false,
+      nitro: { vercel: { config: { routes: [existingRoute], version: 3 }, functions } },
+      options: { remote: "  https://agent.example.com/  " },
+    });
+
+    expect(nuxt.options.nitro.vercel).toEqual({
+      config: {
+        routes: [
+          { src: "^/eve/v1/(.*)$", dest: "https://agent.example.com/eve/v1/$1" },
+          existingRoute,
+        ],
+        version: 3,
+      },
+      functions,
+    });
+    expect(addEveVercelServices).not.toHaveBeenCalled();
+    expect(extendRouteRules).not.toHaveBeenCalled();
+    expect(resolveEveAgents).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { dev: false, baseUrl: "https://dev-agent.example.com", origin: "https://agent.example.com" },
+    { dev: true, baseUrl: undefined, origin: "https://agent.example.com" },
+    {
+      dev: true,
+      baseUrl: "https://dev-agent.example.com/path",
+      origin: "https://dev-agent.example.com",
+    },
+  ])(
+    "proxies without a local agent (dev: $dev, EVE_BASE_URL: $baseUrl)",
+    async ({ dev, baseUrl, origin }) => {
+      vi.stubEnv("VERCEL", dev ? "1" : undefined);
+      vi.stubEnv("EVE_BASE_URL", baseUrl);
+      vi.stubEnv("EVE_NUXT_PRODUCTION_ORIGIN", "https://other-agent.example.com");
+
+      const nuxt = await setupModule({
+        dev,
+        options: { remote: " https://agent.example.com/path " },
+      });
+
+      expect(extendRouteRules).toHaveBeenCalledExactlyOnceWith("/eve/v1/**", {
+        proxy: `${origin}/eve/v1/**`,
+      });
+      expect(nuxt.options.nitro.vercel).toBeUndefined();
+      expect(resolveEveAgents).not.toHaveBeenCalled();
+      expect(resolveEveAgentDevServer).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["", " \t "])("uses the local agent when remote is blank (%j)", async (remote) => {
+    await setupModule({ dev: true, options: { remote } });
+
+    expect(resolveEveAgents).toHaveBeenCalledWith("/app");
+    expect(extendRouteRules).toHaveBeenCalledExactlyOnceWith("/eve/v1/**", {
+      proxy: "http://127.0.0.1:49152/eve/v1/**",
+    });
+  });
+
+  it("rejects non-HTTP remote URLs", async () => {
+    await expect(
+      setupModule({ dev: false, options: { remote: "file:///tmp/agent" } }),
+    ).rejects.toThrow(/eve\.remote must be an absolute http\(s\) URL/);
   });
 
   it("leaves the Nitro Vercel config alone when vercel.json owns routing", async () => {

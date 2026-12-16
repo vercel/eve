@@ -18,6 +18,7 @@ import { resolveEveAgentBaseUrl } from "#client/agent-base-url.js";
 import type { ClientSession } from "#client/session.js";
 import type {
   ClientAuth,
+  ClientCredentialsPolicy,
   HeadersValue,
   RespondTurnOptions,
   SendTurnOptions,
@@ -124,6 +125,8 @@ export interface UseEveAgentOptions<
   readonly auth?: ClientAuth;
   /** Custom headers; a function value is resolved per request. */
   readonly headers?: HeadersValue;
+  /** Fetch credentials mode for agent requests, including stream reconnects. */
+  readonly credentials?: ClientCredentialsPolicy;
   /**
    * Base URL used for eve client requests. Do not combine with `agent`.
    *
@@ -182,6 +185,7 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
   }
   const store = new SessionStore<TData>({
     auth: options.auth,
+    credentials: options.credentials,
     headers: options.headers,
     baseUrl: resolveEveAgentBaseUrl({ agent: options.agent, baseUrl: options.baseUrl }),
     initialEvents: options.initialEvents,
