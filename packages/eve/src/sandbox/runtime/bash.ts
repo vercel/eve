@@ -31,14 +31,23 @@ export function resolveBashYieldSeconds(yieldSeconds: number | undefined): numbe
 
 const JOB_ROOT = "/tmp/.eve/jobs";
 const MAX_LOG_COMMAND_LENGTH = 240;
-const KEEP_OUTPUT_BYTES = MAX_OUTPUT_BYTES - 1;
-const KEEP_OUTPUT_LINES = MAX_OUTPUT_LINES - 1;
 const MAX_BASH_INTERNAL_OUTPUT_BYTES = MAX_OUTPUT_BYTES + 8 * 1024;
 const MAX_BASH_CONTROL_OUTPUT_BYTES = 4 * 1024;
 const STREAM_TAIL_THRESHOLD_BYTES = 512 * 1024;
 const STREAM_TAIL_BYTES = MAX_OUTPUT_BYTES * 2;
 const FALLBACK_KILL_GRACE_MS = 500;
 const FALLBACK_FINISH_GRACE_MS = 2_000;
+
+const MEASURE_STREAM = `_eve_keep=0
+_eve_measure_stream() {
+  [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] || return 1
+  _eve_bytes=$(wc -c 2>/dev/null < "$1") || { _eve_bytes=0; _eve_keep=1; }
+  if [ "$_eve_bytes" -ge ${MAX_OUTPUT_BYTES} ]; then
+    _eve_keep=1
+  elif [ "$_eve_keep" -eq 0 ] && [ "$_eve_bytes" -gt ${Math.min(MAX_OUTPUT_LINES, MAX_LINE_LENGTH)} ]; then
+    LC_ALL=C awk 'NR > ${MAX_OUTPUT_LINES} || length($0) > ${MAX_LINE_LENGTH} { exit 1 }' 2>/dev/null < "$1" || _eve_keep=1
+  fi
+}`;
 
 const LAUNCHER = `_eve_d=$1 _eve_cmd=$2 _eve_retained=$3
 shift 3
@@ -61,12 +70,10 @@ wait "$pid" 2> /dev/null
 code=$?
 trap - TERM HUP
 mkdir "$_eve_d/claimed" 2> /dev/null || exit 0
-_eve_keep=0
+${MEASURE_STREAM}
 for _eve_s in stdout stderr; do
-  if [ -s "$_eve_d/$_eve_s" ]; then
-    set -- $(wc -cl < "$_eve_d/$_eve_s")
-    [ "$2" -gt ${KEEP_OUTPUT_BYTES} ] || [ "$1" -gt ${KEEP_OUTPUT_LINES} ] && _eve_keep=1
-    if [ "$2" -gt ${STREAM_TAIL_THRESHOLD_BYTES} ]; then
+  if _eve_measure_stream "$_eve_d/$_eve_s"; then
+    if [ "$_eve_bytes" -gt ${STREAM_TAIL_THRESHOLD_BYTES} ]; then
       if [ "$_eve_s" = stdout ]; then tail -c ${STREAM_TAIL_BYTES} "$_eve_d/$_eve_s"; else tail -c ${STREAM_TAIL_BYTES} "$_eve_d/$_eve_s" >&2; fi
     else
       if [ "$_eve_s" = stdout ]; then cat "$_eve_d/$_eve_s"; else cat "$_eve_d/$_eve_s" >&2; fi
@@ -202,15 +209,14 @@ const byteTail = (text: string, totalBytes: number): BoundedTail => ({
 
 function buildStreamReadCommands(marker: string, quotedDir: string, codeExpr: string): string[] {
   return [
-    `out_bytes=0; out_lines=0; err_bytes=0; err_lines=0`,
-    `if [ -f stdout ] && [ ! -L stdout ]; then set -- $(wc -cl < stdout 2>/dev/null || echo 0 0); out_lines=$1; out_bytes=$2; fi`,
-    `if [ -f stderr ] && [ ! -L stderr ]; then set -- $(wc -cl < stderr 2>/dev/null || echo 0 0); err_lines=$1; err_bytes=$2; fi`,
-    `keep=0`,
-    `[ "$out_bytes" -gt ${KEEP_OUTPUT_BYTES} ] || [ "$out_lines" -gt ${KEEP_OUTPUT_LINES} ] || [ "$err_bytes" -gt ${KEEP_OUTPUT_BYTES} ] || [ "$err_lines" -gt ${KEEP_OUTPUT_LINES} ] && keep=1`,
-    `printf '%s done %s %s %s %s\\n' ${marker} ${codeExpr} "$out_bytes" "$err_bytes" "$keep"`,
+    MEASURE_STREAM,
+    `out_bytes=0; err_bytes=0`,
+    `_eve_measure_stream stdout && out_bytes=$_eve_bytes`,
+    `_eve_measure_stream stderr && err_bytes=$_eve_bytes`,
+    `printf '%s done %s %d %d %s\\n' ${marker} ${codeExpr} "$out_bytes" "$err_bytes" "$_eve_keep"`,
     `[ -f stdout ] && [ ! -L stdout ] && tail -c ${MAX_OUTPUT_BYTES} stdout 2>/dev/null`,
     `[ -f stderr ] && [ ! -L stderr ] && tail -c ${MAX_OUTPUT_BYTES} stderr >&2 2>/dev/null`,
-    `[ "$keep" -eq 0 ] && rm -rf ${quotedDir}`,
+    `[ "$_eve_keep" -eq 0 ] && rm -rf ${quotedDir}`,
   ];
 }
 
@@ -603,12 +609,11 @@ function formatStream(
       ? ""
       : `; full output: ${outputDirectory}/${name}`;
   if (!tail.overflowed && !result.truncated) {
-    return result.lineTruncated && rest !== ""
-      ? {
-          output: `[${name} truncated: line exceeded ${MAX_LINE_LENGTH} chars${rest}]\n${result.output}`,
-          truncated: true,
-        }
-      : { output: result.output, truncated: false };
+    const note =
+      result.lineTruncated && rest !== ""
+        ? `[${name} truncated: line exceeded ${MAX_LINE_LENGTH} chars${rest}]\n`
+        : "";
+    return { output: note + result.output, truncated: result.lineTruncated };
   }
   return {
     output: `[${name} truncated: showing last ${result.outputLines} lines${rest}]\n${result.output}`,

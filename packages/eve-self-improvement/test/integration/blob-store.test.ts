@@ -547,3 +547,23 @@ test("Blob observations name single-observation objects from before batching", a
     "Turn telemetry could not read 1 of 2 stored objects: 1× single-observation object from before batching",
   ]);
 });
+
+test("weekly friction membership is scoped, retry-safe and paginated; concurrent readers seal one snapshot", async () => {
+  const { db, objects } = fixture();
+  const start = Math.floor(epoch / 1000);
+  const other = new BlobStore(objects, "another");
+  const marks = Array.from({ length: 49 }, (_, i) => `people.${i.toString(16).padStart(32, "0")}`);
+  await db.markFriction(start, marks);
+  await db.markFriction(start, marks.slice(0, 3));
+  await other.markFriction(start, ["gap"]);
+  await db.markFriction(start + 604800, ["gap"]);
+  assert.deepEqual(await db.frictionMarks(start, 100), marks);
+  assert.equal((await db.frictionMarks(start, 11)).length, 11);
+  const window = { from: start, to: start + 604800 };
+  const [one, two] = await Promise.all([
+    db.sealFriction({ window, status: "withheld" }),
+    db.sealFriction({ window, status: "ready", people: 25, top: [], unlinked: [], discovery: [] }),
+  ]);
+  assert.deepEqual(one, two);
+  assert.deepEqual(await db.get(`friction:${start}`), one);
+});

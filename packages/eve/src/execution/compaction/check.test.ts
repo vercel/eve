@@ -193,6 +193,37 @@ describe("checkHistory", () => {
     expect(() => checkHistory(history, [latest], { limit: 1 })).toThrow("the limit is ~1");
   });
 
+  it("compares calibrated token counts directly against the limit when scaled", () => {
+    const denseTool: HarnessModelMessage = {
+      content: [
+        {
+          output: {
+            type: "json",
+            value: Array.from({ length: 400 }, (_, i) => ({
+              id: 339731 + i,
+              value: 584113 + i * 113,
+            })),
+          },
+          toolCallId: "call-dense",
+          toolName: "lookup",
+          type: "tool-result",
+        },
+      ],
+      role: "tool",
+    };
+    const call: HarnessModelMessage = {
+      content: [{ input: {}, toolCallId: "call-dense", toolName: "lookup", type: "tool-call" }],
+      role: "assistant",
+    };
+    const before = [...history, call, denseTool];
+    const kept = [latest, call, denseTool];
+    const uncalibrated = checkHistory(before, kept, { limit: 100_000, scale: 1.3 });
+    expect(uncalibrated).toHaveLength(3);
+    expect(() => checkHistory(before, kept, { limit: 3_500, scale: 1.3 })).toThrow(
+      "the limit is ~3500",
+    );
+  });
+
   it("allows a checkpoint immediately after a leading Anthropic compaction block", () => {
     const anthropicBlock: HarnessModelMessage = {
       content: [

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -18,6 +18,7 @@ import {
 } from "./bash.js";
 import { withSessionFastPaths } from "./internal-shell.js";
 import { createConnectionSession } from "./session.js";
+import { MAX_LINE_LENGTH } from "./truncate-output.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 
@@ -96,6 +97,47 @@ describe("executeBashOnSandbox with a real shell", () => {
     }
     expect(small).toMatchObject({ exitCode: 0, truncated: false });
     expect(small.stdout).not.toContain("full output");
+  });
+
+  it("cleans up lines at the limit and retains a clipped final line without a newline", async () => {
+    const { home, sandbox } = await createHostSandbox();
+    const jobsRoot = join(home, "jobs");
+    const session = withSessionFastPaths(sandbox, { jobsRoot });
+    const intact = await executeBashOnSandbox(session, {
+      command: `printf '%${MAX_LINE_LENGTH}s\\n%${MAX_LINE_LENGTH}s' x y`,
+    });
+    expect(intact.truncated).toBe(false);
+    expect(readdirSync(jobsRoot)).toEqual([]);
+
+    const clipped = await executeBashOnSandbox(session, {
+      command: `printf '%${MAX_LINE_LENGTH + 1}s' x`,
+    });
+    expect(clipped).toMatchObject({
+      status: "completed",
+      exitCode: 0,
+      stderr: "",
+      truncated: true,
+    });
+    expect(clipped.stdout).toContain("[truncated]");
+    const path = /full output: (.+)\]\n/u.exec(clipped.stdout)?.[1];
+    expect(path).toBeDefined();
+    expect(readFileSync(path!, "utf8")).toBe(" ".repeat(MAX_LINE_LENGTH) + "x");
+  });
+
+  it("retains a clipped multibyte stderr line when polling a completed job", async () => {
+    const { home, sandbox } = await createHostSandbox();
+    const directory = join(home, "completed-job");
+    const stderr = "🌍".repeat(MAX_LINE_LENGTH / 2 + 1) + "\n";
+    await mkdir(directory);
+    await writeFile(join(directory, "exit"), "0\n");
+    await writeFile(join(directory, "stderr"), stderr);
+    await symlink("stderr", join(directory, "stdout"));
+
+    const polled = await pollBashJobOnSandbox(sandbox, { directory, pid: process.pid });
+    if (polled.status !== "completed") throw new Error("expected completed job");
+    expect(polled.result).toMatchObject({ exitCode: 0, stdout: "", truncated: true });
+    expect(polled.result.stderr).toContain(`full output: ${directory}/stderr`);
+    expect(readFileSync(join(directory, "stderr"), "utf8")).toBe(stderr);
   });
 
   it("returns truncated output without a full output path when the jobs directory cannot be created", async () => {

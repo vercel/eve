@@ -1,6 +1,7 @@
 export interface GitHubWebhookScope {
   readonly repo: boolean;
   readonly numbers: readonly string[];
+  readonly commitHead?: boolean;
 }
 
 export const GITHUB_WEBHOOK_SCOPES = {
@@ -221,7 +222,7 @@ export const GITHUB_WEBHOOK_SCOPES = {
   security_and_analysis: { repo: true, numbers: [] },
   "star.created": { repo: true, numbers: [] },
   "star.deleted": { repo: true, numbers: [] },
-  status: { repo: true, numbers: [] },
+  status: { repo: true, numbers: [], commitHead: true },
   "sub_issues.parent_issue_added": { repo: true, numbers: [] },
   "sub_issues.parent_issue_removed": { repo: true, numbers: [] },
   "sub_issues.sub_issue_added": { repo: true, numbers: [] },
