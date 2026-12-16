@@ -91,6 +91,8 @@ export default eveChannel({
 
 Stream a session as newline-delimited JSON from `GET /eve/v1/session/:sessionId/stream`. The [session protocol](/docs/concepts/sessions-runs-and-streaming#stream-a-session) defines the event set, envelopes, cursors, and reconnection behavior.
 
+To serve the same stream from your own route, for example after your own access checks, return `sessionStreamResponse(request, session)` from `eve/channels/eve`. Read it from any URL with `followSessionStream` from `eve/client`. It sends your headers on every connection, resumes from the last cursor, throws a `ClientError` at once for statuses such as 401 and 403, and throws after `reconnect.maxAttempts` failed or empty connections.
+
 Following a stranded session's stream returns `409 session_stranded`, and the TypeScript client reports `ClientSessionStrandedError` without retrying. Pass `follow=false` to read the recorded history instead. The response ends at the last recorded event and carries the `x-eve-stream-tail-index` header. It doesn't change the session, so it works before you end the session.
 
 Ending a stranded session tries to append these events, then closes the stream so existing readers finish:

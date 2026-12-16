@@ -79,6 +79,7 @@ import {
   rememberCurrentSession,
   requireSessionId,
 } from "#eve-channel/request.js";
+export { createSessionStreamResponse as sessionStreamResponse } from "#eve-channel/request.js";
 import { prepareSessionHistory } from "#channel/send-input.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { attachClientContext } from "#shared/client-context.js";

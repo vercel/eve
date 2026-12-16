@@ -85,6 +85,11 @@ interface FollowStreamInput {
   readonly signal?: AbortSignal;
   readonly startIndex: number;
   readonly follow?: boolean;
+  /**
+   * Throws once `maxAttempts` connections in a row close without delivering a line or ending, as
+   * a read with `follow: false` does. Without it a following read reconnects until stopped.
+   */
+  readonly failAfterMaxAttempts?: boolean;
   readonly opened?: PendingStream;
 }
 
@@ -230,8 +235,15 @@ export async function* followStreamLines(input: FollowStreamInput): AsyncGenerat
     if (leaseEnded || (!disconnected && requestTailIndex && passedTail())) continue;
 
     failures += 1;
-    if (input.follow === false && failures >= retryPolicy.maxAttempts) {
-      throw new Error("The session stream kept disconnecting before the read reached its tail.");
+    if (
+      (input.follow === false || input.failAfterMaxAttempts === true) &&
+      failures >= retryPolicy.maxAttempts
+    ) {
+      throw new Error(
+        input.follow === false
+          ? "The session stream kept disconnecting before the read reached its tail."
+          : "The session stream kept closing without delivering an event.",
+      );
     }
     await sleep(reconnectDelayMs, input.signal);
     if (input.signal?.aborted) return;

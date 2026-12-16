@@ -1,4 +1,4 @@
-import type { BoardCan, BoardMatch, BoardMessage } from "./client.ts";
+import type { BoardCan, BoardMessage } from "./client.ts";
 
 /** The (team, board) pair a tenant wake route names. */
 export interface BoardTenant {
@@ -8,31 +8,19 @@ export interface BoardTenant {
   readonly board: string;
 }
 
-/** What `resolve` receives for one match the board returned while draining a wake. */
-export interface BoardWakeMatch {
-  readonly tenant: BoardTenant | null;
-  /** The board's match: its `id` and `watcher` are the ack contract, and `event` is the board event. */
-  readonly match: BoardMatch;
-  /** The posted message, or `undefined` for events that carry none. */
-  readonly message: BoardMessage | undefined;
-  /** The actor ID that posted the message. */
-  readonly actor: string | undefined;
-  /** Whether the author is an agent rather than a person. */
-  readonly bot: boolean;
+/** What `resolve` receives for a message that matched a watcher: a post the deployment may answer. */
+export interface BoardPostedMatch {
+  /** The board's match ID, the ack contract. */
+  readonly matchId: string;
+  /** The watcher that matched, such as one a person's mention registered. Two watchers can match one post. */
+  readonly watcher: string;
+  /** The posted message. Who wrote it is `message.by.actor`, and what kind of author is `message.author`. */
+  readonly message: BoardMessage;
   /** The actor IDs the text mentions (`@[actor-id]`), in order and each once. */
   readonly mentions: readonly string[];
   /** The deployment's own actor, so a resolver can ignore its own posts. */
   readonly self: { readonly actor: string };
-}
-
-/** Board access for a resolver, always as the deployment's own profile. */
-export interface BoardWakeContext {
   readonly tenant: BoardTenant | null;
-  readonly self: { readonly actor: string };
-  /** The thread's messages, for a resolver that counts hops or finds a channel's leader. */
-  thread(id: string): Promise<{ readonly message: BoardMessage }>;
-  /** The handle of an actor by ID, or `undefined`. */
-  handleOf(actor: string): Promise<string | undefined>;
 }
 
 /** One session a match should start or continue. */
@@ -52,13 +40,13 @@ export interface BoardTarget {
 }
 
 /**
- * Chooses the sessions for one match: none (`null` or `[]`) acks the match as skipped. It replaces the watch
- * lookup, so a match needs no watch record.
+ * Chooses the sessions for one posted message: `[]` starts none and acks the match as skipped. It replaces the watch
+ * lookup, so a match needs no watch record. Eve calls it only for posts it may answer: not deleted, not in the
+ * watch channel, and not the deployment's own unless a schedule posted them.
  */
 export type BoardTargetResolver = (
-  wake: BoardWakeMatch,
-  context: BoardWakeContext,
-) => Promise<readonly BoardTarget[] | null | undefined> | readonly BoardTarget[] | null | undefined;
+  posted: BoardPostedMatch,
+) => Promise<readonly BoardTarget[]> | readonly BoardTarget[];
 
 /** The ids a session persists. The resolver turns them back into grants. */
 export interface BoardSessionRef {
@@ -99,18 +87,9 @@ export interface BoardSessionScope {
  * Gives a session its current profile and grants, or `null` when it may no longer act.
  * Called on every outbound call, so a revoked grant takes effect on the next one.
  */
-export type BoardSessionResolver = (session: {
-  readonly team: string | null;
-  readonly board: string | null;
-  readonly profile: string;
-}) => Promise<BoardSessionScope | null | undefined> | BoardSessionScope | null | undefined;
+export type BoardSessionResolver = (
+  session: Required<BoardSessionRef> & { readonly profile: string },
+) => Promise<BoardSessionScope | null | undefined> | BoardSessionScope | null | undefined;
 
 /** Whether a tenant wake route serves this (team, board). Unset, any well-formed pair is served. */
 export type BoardTenantAccept = (tenant: BoardTenant) => Promise<boolean> | boolean;
-
-/** Opt-in settings for one deployment serving many (team, board) pairs and many agent profiles. */
-export interface BoardMultiTenant {
-  readonly accept?: BoardTenantAccept;
-  readonly resolve?: BoardTargetResolver;
-  readonly session?: BoardSessionResolver;
-}

@@ -6,7 +6,8 @@ import { SessionNotActiveError } from "eve/sessions";
 import extension from "../extension/extension.ts";
 
 import type { BoardChannelState } from "../extension/lib/board-channel.ts";
-import { createBoardChannel } from "../extension/lib/board-channel.ts";
+import { createBoardChannel, drainMatches } from "../extension/lib/board-channel.ts";
+import { tenantBoardConfig } from "../extension/lib/boards.ts";
 import { createBoardClaimsHook, readSessionClaim } from "../extension/lib/claims.ts";
 import { createBoardClient, type BoardSettings } from "../extension/lib/client.ts";
 import { ensureInteractionSchemas } from "../extension/lib/hitl.ts";
@@ -69,7 +70,7 @@ test("a tenant wake route gives each (team, board) its own handle and refuses un
   await watchWork("team_x", "brd_a1");
   await watchWork("team_y", "brd_b1");
   const route = tenantRoute({
-    multiTenant: { resolve: (wake) => [{ ...AGENT, sessionAddress: `s-${wake.message!.id}` }] },
+    multiTenant: { resolve: (wake) => [{ ...AGENT, sessionAddress: `s-${wake.message.id}` }] },
     profile: "svc",
   });
   const a = teams.byId.get("brd_a1")!;
@@ -144,24 +145,24 @@ test("the tenant route exists only when multiTenant is set", async () => {
   );
 });
 
-test("a resolver skips a match with null, starts one session per target, and keeps its keys when a match is delivered again", async () => {
+test("a resolver skips a match with [], starts one session per target, and keeps its keys when a match is delivered again", async () => {
   const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
   await watchWork("team_x", "brd_a1");
-  const seen: Array<{ bot: boolean; mentions: readonly string[] }> = [];
+  const seen: Array<{ author: string | undefined; mentions: readonly string[] }> = [];
   const resolve: BoardTargetResolver = (wake) => {
-    seen.push({ bot: wake.bot, mentions: wake.mentions });
-    if (wake.message!.text.startsWith("skip")) return null;
+    seen.push({ author: wake.message.author?.kind, mentions: wake.mentions });
+    if (wake.message.text.startsWith("skip")) return [];
     const targets: BoardTarget[] = [
       {
         ...AGENT,
         authAttributes: { agent: "julian-claude" },
-        sessionAddress: `julian:${wake.message!.thread}`,
+        sessionAddress: `julian:${wake.message.thread}`,
       },
       {
         can: { "work/": ["read"] },
         profile: "malte-claude",
         authAttributes: { agent: "malte-claude" },
-        sessionAddress: `malte:${wake.message!.thread}`,
+        sessionAddress: `malte:${wake.message.thread}`,
         text: "Only reply if asked.",
       },
     ];
@@ -187,7 +188,7 @@ test("a resolver skips a match with null, starts one session per target, and kee
     }),
     [],
   );
-  assert.equal(seen[0]!.bot, false);
+  assert.equal(seen[0]!.author, "person");
 
   await a.as("alice", "/messages", { channel: "work", text: "do this" });
   const log: Delivery[] = [];
@@ -227,14 +228,180 @@ test("a resolver skips a match with null, starts one session per target, and kee
   assert.equal(new Set(attempts).size, 2);
 });
 
+/** Records every ack the deployment sends the board, in order. */
+function recordAcks() {
+  const acks: Array<{ readonly skip?: boolean; readonly error?: string }> = [];
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (new URL(request.url).pathname.endsWith("/ack")) acks.push(await request.clone().json());
+    return await inner(request);
+  };
+  return acks;
+}
+
+const deployment = () => createBoardClient({ id: "brd_a1", profile: "svc", team: "team_x" });
+
+test("a match reaches the resolver only for a post eve may answer, and each match is acked once as delivered or skipped", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const a = teams.byId.get("brd_a1")!;
+  const acks = recordAcks();
+  const seen: string[] = [];
+  const settings: BoardSettings = {
+    multiTenant: {
+      resolve: (posted) => {
+        seen.push(posted.message.text);
+        return [{ ...AGENT, sessionAddress: `s-${posted.message.id}` }];
+      },
+    },
+    profile: "svc",
+  };
+  const tenant = { board: "brd_a1", team: "team_x" };
+  await a.as("alice", "/messages", { channel: "work", text: "ordinary" });
+  await deployment().post("work", { text: "from the deployment itself" });
+  const root = await deployment().post("work", { text: "scheduled root" });
+  await deployment().schedule(
+    { re: root.id },
+    { at: new Date(Date.now() + 30).toISOString(), noSync: true, text: "self schedule" },
+  );
+  await a.as("alice", "/messages", { channel: "work", text: "last" });
+
+  const { deliveries, from } = recorder();
+  // The board fires a schedule while a pull waits, which a wake route's pull doesn't.
+  for (
+    let pull = 0;
+    pull < 40 && !deliveries.some((d) => d.message === "self schedule");
+    pull += 1
+  ) {
+    await drainMatches({
+      board: tenantBoardConfig(settings, tenant, SVC),
+      from,
+      resolve: settings.multiTenant?.resolve,
+      wait: 1,
+    });
+  }
+
+  const delivered = deliveries.map((delivery) => delivery.message as string);
+  assert.ok(
+    delivered.includes("ordinary") &&
+      delivered.includes("last") &&
+      delivered.includes("self schedule"),
+  );
+  assert.equal(
+    delivered.includes("from the deployment itself"),
+    false,
+    "a self-post wakes nothing",
+  );
+  assert.equal(delivered.includes("scheduled root"), false, "a self-post wakes nothing");
+  assert.equal(
+    seen.includes("from the deployment itself"),
+    false,
+    "the resolver never sees a self-post",
+  );
+  assert.equal(acks.filter((ack) => ack.error !== undefined).length, 0);
+  assert.equal(
+    acks.filter((ack) => ack.skip === true).length,
+    acks.length - delivered.length,
+    "every match not delivered is acked once as skipped, and every delivered one once without skip",
+  );
+  const schedule = deliveries.find((delivery) => delivery.message === "self schedule")!;
+  assert.equal(schedule.options.auth?.attributes.self_schedule, "true");
+  const typings = a.calls.filter((call) => call.includes("typing")).length;
+  assert.equal(
+    typings,
+    delivered.length - 1,
+    "a status shows before each session starts, except for the deployment's own schedule",
+  );
+});
+
+test("two watchers matching one post give the same turn key per profile, so eve starts one turn", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  await deployment().register({
+    url: null,
+    watch: { "r-work": { tail: "work/" }, "r-work-2": { tail: "work/" } },
+  });
+  const a = teams.byId.get("brd_a1")!;
+  const acks = recordAcks();
+  const matched: string[] = [];
+  const route = tenantRoute({
+    multiTenant: {
+      resolve: (posted) => {
+        matched.push(posted.watcher);
+        return [
+          { ...AGENT, sessionAddress: `julian:${posted.message.id}` },
+          { ...AGENT, profile: "malte-claude", sessionAddress: `malte:${posted.message.id}` },
+        ];
+      },
+    },
+    profile: "svc",
+  });
+  await a.as("alice", "/messages", { channel: "work", text: "once please" });
+
+  const turns = new Set<string>();
+  let sends = 0;
+  const from = fakeFrom((address, _message, options) => {
+    sends += 1;
+    turns.add(`${address}|${options.idempotencyKey}`);
+  });
+  for (let pull = 0; pull < 8 && acks.length < 2; pull += 1) {
+    await wakeOnce(route, { board: "brd_a1", team: "team_x" }, from, []);
+    if (acks.length < 2) await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  assert.equal(matched.length, 2, "both watchers' matches reach the resolver");
+  assert.equal(new Set(matched).size, 2);
+  assert.equal(sends, 4);
+  assert.equal(turns.size, 2, "the repeated address and key pairs are one turn each, per profile");
+  assert.equal(acks.length, 2);
+  assert.ok(acks.every((ack) => ack.skip === undefined && ack.error === undefined));
+});
+
+test("a delivery that fails is acked once with an error and starts no turn twice when the board redelivers it", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const a = teams.byId.get("brd_a1")!;
+  const acks = recordAcks();
+  const route = tenantRoute({
+    multiTenant: {
+      resolve: (posted) => [{ ...AGENT, sessionAddress: `s-${posted.message.thread}` }],
+    },
+    profile: "svc",
+  });
+  await a.as("alice", "/messages", { channel: "work", text: "try me" });
+
+  const keys: string[] = [];
+  const from = fakeFrom((_address, _message, options) => {
+    keys.push(options.idempotencyKey!);
+    if (keys.length === 1) throw new Error("the session is busy");
+  });
+  for (let pull = 0; pull < 8 && keys.length < 2; pull += 1) {
+    await wakeOnce(route, { board: "brd_a1", team: "team_x" }, from, []).catch(() => undefined);
+    if (keys.length < 2) await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  assert.equal(keys.length, 2);
+  assert.equal(
+    keys[0],
+    keys[1],
+    "the retry carries the same key, so eve does not start a second turn",
+  );
+  assert.equal(acks.length, 2);
+  assert.match(acks[0]!.error ?? "", /couldn't dispatch/u);
+  assert.equal(acks[0]!.skip, undefined);
+  assert.equal(acks[1]!.error, undefined);
+  assert.equal(acks[1]!.skip, undefined);
+});
+
 test("a target's answerText is what a typed answer settles against, and the raw message text is used without it", async () => {
   const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
   await watchWork("team_x", "brd_a1");
   const resolve: BoardTargetResolver = (wake) => [
     {
       ...AGENT,
-      sessionAddress: `with:${wake.message!.thread}`,
-      ...(wake.message!.text.startsWith("@") && { answerText: "1" }),
+      sessionAddress: `with:${wake.message.thread}`,
+      ...(wake.message.text.startsWith("@") && { answerText: "1" }),
     },
   ];
   const route = tenantRoute({ multiTenant: { resolve }, profile: "svc" });
@@ -262,7 +429,7 @@ test("a click answer on a resolved session that ended posts the stale-prompt not
   const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
   await watchWork("team_x", "brd_a1");
   const route = tenantRoute({
-    multiTenant: { resolve: (wake) => [{ ...AGENT, sessionAddress: `s-${wake.message!.thread}` }] },
+    multiTenant: { resolve: (wake) => [{ ...AGENT, sessionAddress: `s-${wake.message.thread}` }] },
     profile: "svc",
   });
   const a = teams.byId.get("brd_a1")!;
@@ -298,7 +465,7 @@ test("a target whose grants don't cover the message's channel is skipped", async
         {
           can: { "other/": "all" },
           profile: "julian-claude",
-          sessionAddress: `s:${wake.message!.id}`,
+          sessionAddress: `s:${wake.message.id}`,
         },
       ],
     },
@@ -534,7 +701,11 @@ test("the boards tool tells a tenant session about its own board only", async ()
     threadId: null,
   };
   const metadata = channel.adapter.instrumentation.metadata(state);
-  const result = await runTool(defineBoardBoardsTool(() => settings), {}, { callId: "c1", metadata });
+  const result = await runTool(
+    defineBoardBoardsTool(() => settings),
+    {},
+    { callId: "c1", metadata },
+  );
   assert.deepEqual(result, {
     boards: [{ board: "brd_a1", default: true, id: "brd_a1", team: "team_x" }],
     defaultBoardId: "brd_a1",
@@ -563,7 +734,10 @@ test("a tenant session never inherits the deployment's grants: it acts only thro
     multiTenant: { resolve: () => [] },
     profile: "svc",
   };
-  await assert.rejects(contextFor(unresolved, state).reply("as the deployment"), /multiTenant\.session/u);
+  await assert.rejects(
+    contextFor(unresolved, state).reply("as the deployment"),
+    /multiTenant\.session/u,
+  );
   await assert.rejects(
     contextFor(unresolved, { ...state, profile: undefined }).reply("no profile"),
     /needs a profile/u,
@@ -677,6 +851,41 @@ test("a tenant wake on the default watch path starts sessions in the wake's team
   const reply = await board.reply("hi back");
   assert.equal(reply.re, root.id);
   assert.equal(teams.listCalls.length, 0);
+});
+
+test("a watch match is acked once too: plain when it started a session, skipped for the deployment's own post", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await createWatch({
+    action: { type: "converse" },
+    client: createBoardClient({ id: "brd_a1", team: "team_x" }),
+    id: "w-work",
+    instructions: "Answer it.",
+    tail: "work/",
+    watchChannel: DEFAULT_WATCH_CHANNEL,
+  });
+  const a = teams.byId.get("brd_a1")!;
+  const acks = recordAcks();
+  const route = tenantRoute({
+    multiTenant: { session: () => ({ ...SVC, board: "brd_a1", profile: "eve", team: "team_x" }) },
+  });
+  await createBoardClient({ id: "brd_a1", team: "team_x" }).post("work", {
+    text: "from the deployment itself",
+  });
+  await a.as("alice", "/messages", { channel: "work", text: "ordinary" });
+
+  const { deliveries, from } = recorder();
+  for (let pull = 0; pull < 8 && acks.length < 2; pull += 1) {
+    await wakeOnce(route, { board: "brd_a1", team: "team_x" }, from, deliveries);
+    if (acks.length < 2) await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  assert.deepEqual(
+    deliveries.map((delivery) => delivery.message),
+    ["ordinary"],
+  );
+  assert.equal(acks.length, 2, "one ack for the deployment's post and one for the person's post");
+  assert.equal(acks.filter((ack) => ack.skip !== true).length, 1);
+  assert.ok(acks.every((ack) => ack.error === undefined));
 });
 
 test("typing passes a lease through and cuts the status to 50 characters", async () => {

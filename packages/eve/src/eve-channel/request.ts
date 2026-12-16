@@ -341,6 +341,14 @@ export function requireSessionId(params: Readonly<Record<string, string>>): stri
   return sessionId || Response.json({ error: "Missing session id.", ok: false }, { status: 400 });
 }
 
+/**
+ * Serves a session's resumable NDJSON event stream, the same response eve gives at
+ * `GET <session path>/:sessionId/stream`, so a custom route can serve it after its own access
+ * checks. Exported from `eve/channels/eve` as `sessionStreamResponse`.
+ *
+ * It reads `startIndex`, `follow` and `includeTailIndex` from `request`'s URL and stops when
+ * `request.signal` aborts. Read it with `followSessionStream` from `eve/client`.
+ */
 export async function createSessionStreamResponse(
   request: Request,
   session: Session,

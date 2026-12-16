@@ -61,7 +61,6 @@ import {
   formatTaskContext,
   formatTaskFollowUpContext,
   formatWatchContext,
-  isPersonAuthor,
 } from "./inbound.ts";
 import type { BoardTarget, BoardTargetResolver, BoardTenant } from "./tenancy.ts";
 import {
@@ -468,7 +467,7 @@ export function createBoardChannel(
         await liveTyping.progress(ctx.channel, ctx.view, event.data);
       },
       async "call.started"(event, ctx) {
-        liveTyping.holdDuring(ctx.channel, event.data.callId);
+        liveTyping.callStarted(ctx.channel, event.data.callId);
         await liveTyping.refresh(ctx.channel);
         if (event.data.taskId === undefined) {
           renewDuringCall(
@@ -481,7 +480,7 @@ export function createBoardChannel(
         }
       },
       async "call.settled"(event, ctx) {
-        liveTyping.release(ctx.channel.state, event.data.callId);
+        liveTyping.callSettled(ctx.channel.state, event.data.callId);
         await liveTyping.refresh(ctx.channel);
         endRenewal(ctx.channel.state, event.data.callId);
         if (ctx.channel.state.task == null) return;
@@ -516,8 +515,10 @@ interface LiveTyping {
   text: string | undefined;
   /** When the indicator was last sent, or `null` when none is showing. */
   sentAtMs: number | null;
-  /** One timer per running call, so a tool that emits nothing for minutes still keeps the lease alive. */
-  readonly holds: Map<string, ReturnType<typeof setInterval>>;
+  /** The calls running now. */
+  readonly activeCalls: Set<string>;
+  /** Renews the lease while any call runs, so a tool that emits nothing for minutes still keeps the indicator alive. */
+  renewal: ReturnType<typeof setInterval> | undefined;
 }
 
 const typingByState = new WeakMap<BoardChannelState, LiveTyping>();
@@ -527,7 +528,8 @@ function liveTypingOf(state: BoardChannelState): LiveTyping {
   if (typing === undefined) {
     typing = {
       live: new LiveTurnStatus({ maxLength: TYPING_STATUS_MAX_LENGTH, now: () => Date.now() }),
-      holds: new Map(),
+      activeCalls: new Set(),
+      renewal: undefined,
       sentAtMs: null,
       text: undefined,
     };
@@ -608,33 +610,37 @@ export const liveTyping = {
     else await liveTyping.refresh(channel);
   },
 
-  /** Renews the indicator on a timer until `release` ends the call, because a quiet tool sends no event to renew it. */
-  holdDuring(channel: BoardEventContext, callId: string): void {
-    const { holds } = liveTypingOf(channel.state);
-    if (holds.has(callId)) return;
-    const timer = setInterval(() => void liveTyping.refresh(channel), TYPING_REFRESH_MS);
-    timer.unref?.();
-    holds.set(callId, timer);
+  /** Starts the one renewal timer if no call was running, because a quiet tool sends no event to renew the indicator. */
+  callStarted(channel: BoardEventContext, callId: string): void {
+    const typing = liveTypingOf(channel.state);
+    typing.activeCalls.add(callId);
+    if (typing.renewal !== undefined) return;
+    typing.renewal = setInterval(() => void liveTyping.refresh(channel), TYPING_REFRESH_MS);
+    typing.renewal.unref?.();
   },
 
-  /** Stops the timer of one call, or of every call when the turn ends. */
-  release(state: BoardChannelState, callId?: string): void {
-    const { holds } = liveTypingOf(state);
-    for (const id of callId === undefined ? [...holds.keys()] : [callId]) {
-      clearInterval(holds.get(id));
-      holds.delete(id);
-    }
+  /** Stops the timer when the last running call settles. */
+  callSettled(state: BoardChannelState, callId: string): void {
+    const typing = liveTypingOf(state);
+    typing.activeCalls.delete(callId);
+    if (typing.activeCalls.size === 0) stopRenewal(typing);
   },
 
   async clear(channel: BoardEventContext): Promise<void> {
-    liveTyping.release(channel.state);
     const typing = liveTypingOf(channel.state);
+    typing.activeCalls.clear();
+    stopRenewal(typing);
     typing.live.reset();
     typing.text = undefined;
     typing.sentAtMs = null;
     await sendTyping(channel, undefined, TYPING_CLEAR_LEASE_SECONDS);
   },
 };
+
+function stopRenewal(typing: LiveTyping): void {
+  clearInterval(typing.renewal);
+  typing.renewal = undefined;
+}
 
 function typingLapsing(typing: LiveTyping, now: number): boolean {
   return typing.sentAtMs !== null && now - typing.sentAtMs >= TYPING_REFRESH_MS;
@@ -731,37 +737,23 @@ export async function drainMatches(
         throw error;
       });
     for (const match of matches) {
-      if (
-        await (wake.resolve === undefined ? handleMatch(wake, match) : handleResolved(wake, match))
-      ) {
-        dispatched += 1;
-      }
+      if (await handleMatch(wake, match)) dispatched += 1;
     }
     if (wait > 0 || matches.length === 0) break;
   }
   return dispatched;
 }
 
+/**
+ * Starts or continues the sessions one match calls for, then acks it once: delivered, skipped when no session was
+ * started (a retired watch, an ineligible post, no recipient), or failed.
+ */
 async function handleMatch(wake: Wake, match: BoardMatch): Promise<boolean> {
   const { deployment } = wake;
   try {
-    const record = await wake.recordOf(match.watcher);
-    if (record.retired) {
-      await deployment.ack(match, { skip: true });
-      return false;
-    }
-    if (record.action.type === "claim") {
-      try {
-        checkQueueScope(record.action.queue, wake);
-      } catch (error) {
-        throw new BoardWatchConfigError(
-          `Board watch ${record.id} claims outside this agent's scope: ${(error as Error).message}`,
-        );
-      }
-    }
-    const dispatched = await dispatch(wake, match, record);
-    await deployment.ack(match);
-    return dispatched;
+    const delivered = await deliverMatch(wake, match);
+    await deployment.ack(match, delivered ? undefined : { skip: true });
+    return delivered;
   } catch (error) {
     const misconfigured = error instanceof BoardWatchConfigError;
     if (misconfigured) log.warn(error.message, { match: match.id });
@@ -777,89 +769,158 @@ async function handleMatch(wake: Wake, match: BoardMatch): Promise<boolean> {
   }
 }
 
-async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord): Promise<boolean> {
-  const { boardKey, can, deployment, self } = wake;
-  const posted = match.event.message;
-  if (posted !== undefined && coversChannel(wake.watchChannel, posted.channel)) return false;
-  const idempotencyPrefix = boardKey === undefined ? "board" : `board:${boardKey}`;
-  const start = async (
-    message: BoardMessage,
-    context: string,
-    idempotencyKey: string,
-    options?: {
-      readonly selfSchedule?: boolean;
-      readonly task?: BoardClaim;
-      /** A person's reply, whose text can answer a pending question or approval. */
-      readonly reply?: boolean;
-    },
-  ) => {
-    const auth = defaultBoardAuth(message, {
-      key: wake.key,
-      name: wake.name,
-      selfSchedule: options?.selfSchedule ?? false,
-      shorthand: wake.shorthand,
-      watch: record.id,
-    });
-    const state = {
-      ...(boardKey !== undefined && { board: boardKey }),
-      channel: message.channel,
-      noSync: message.noSync,
-      threadId: boardThreadId(message),
-      ...(wake.tenant !== undefined && {
-        profile: wake.profile,
-        team: wake.tenant.team,
-      }),
-      watch: record.id,
-      ...(options?.task !== undefined && { task: options.task }),
-    };
-    return deliverToSession(wake.from(boardSessionAddress(record.id, message, boardKey)), message, {
-      auth,
-      boardKey,
-      context: [formatWatchContext(record, boardKey), context],
-      notice: wake.model,
-      idempotencyKey,
-      reply: options?.reply === true,
-      selfSchedule: options?.selfSchedule === true,
-      state,
-    });
-  };
+/** One session a match starts or continues, whichever way it was chosen. */
+interface Delivery {
+  readonly address: string;
+  /** The grants the session acts with; the message's channel must be readable under them. */
+  readonly can: BoardCan | undefined;
+  readonly context: readonly string[];
+  readonly idempotencyKey: string;
+  /** Whether the message is a person's or agent's post that can answer a pending prompt, rather than a task. */
+  readonly reply: boolean;
+  readonly profile?: string;
+  readonly watch?: string;
+  readonly task?: BoardClaim;
+  readonly attributes?: Readonly<Record<string, string>>;
+  readonly text?: string;
+  readonly answerText?: string;
+  /** Shows the thinking status as soon as the wake arrives, before the session has started. */
+  readonly typing?: BoardClient;
+}
 
-  if (match.event.type === "message.posted") {
-    if (posted === undefined || posted.deleted) return false;
-    const selfSchedule = posted.by.actor === self.actor && posted.schedule !== undefined;
-    if (posted.by.actor === self.actor && !selfSchedule) return false;
-    if (!boardAllows(can, posted.channel, "read")) {
-      log.warn("board watch matched a channel outside the agent's read scope; skipped it", {
-        ...(boardKey !== undefined && { board: boardKey }),
-        channel: posted.channel,
-        watch: record.id,
-      });
-      return false;
-    }
-    if (record.action.type !== "claim") {
-      await start(
-        posted,
-        formatBoardContext(posted, boardKey),
-        `${idempotencyPrefix}:${match.id}`,
-        { reply: true, selfSchedule },
-      );
-      return true;
-    }
-    if (posted.re === null) return false;
-    const root = (await deployment.thread(posted.re)).message;
-    const held = root.task?.claim;
-    if (held?.actor !== self.actor || Date.parse(held.until) <= Date.now()) return false;
-    if (root.labels[CLAIM_WATCH_LABEL] !== record.id) return false;
-    await start(
-      posted,
-      formatTaskFollowUpContext(posted, boardKey),
-      `${idempotencyPrefix}:${match.id}`,
-      { reply: true, selfSchedule },
-    );
-    return true;
+/** Whether the match started or continued at least one session. */
+async function deliverMatch(wake: Wake, match: BoardMatch): Promise<boolean> {
+  const { event } = match;
+  if (event.message !== undefined && coversChannel(wake.watchChannel, event.message.channel)) {
+    return false;
   }
+  if (event.type !== "message.posted") {
+    return wake.resolve === undefined && (await claimTask(wake, match));
+  }
+  const posted = event.message;
+  if (posted === undefined || posted.deleted) return false;
+  // Only a schedule's post is answered when it comes from the deployment itself.
+  if (posted.by.actor === wake.self.actor && posted.schedule === undefined) return false;
+  const deliveries =
+    wake.resolve === undefined
+      ? await watchDeliveries(wake, match, posted)
+      : await resolvedDeliveries(wake, wake.resolve, match, posted);
+  let delivered = false;
+  for (const delivery of deliveries) {
+    if (await deliver(wake, posted, delivery)) delivered = true;
+  }
+  return delivered;
+}
 
-  if (record.action.type !== "claim" || !CLAIM_EVENTS.has(match.event.type)) return false;
+function keyPrefix(wake: Wake): string {
+  return wake.boardKey === undefined ? "board" : `board:${wake.boardKey}`;
+}
+
+/** The match's watch record, or `undefined` when it is retired. */
+async function watchOf(wake: Wake, match: BoardMatch): Promise<BoardWatchRecord | undefined> {
+  const record = await wake.recordOf(match.watcher);
+  if (record.retired) return undefined;
+  if (record.action.type === "claim") {
+    try {
+      checkQueueScope(record.action.queue, wake);
+    } catch (error) {
+      throw new BoardWatchConfigError(
+        `Board watch ${record.id} claims outside this agent's scope: ${(error as Error).message}`,
+      );
+    }
+  }
+  return record;
+}
+
+function watchDelivery(
+  wake: Wake,
+  record: BoardWatchRecord,
+  message: BoardMessage,
+  context: string,
+  idempotencyKey: string,
+  extra: { readonly reply: boolean; readonly task?: BoardClaim },
+): Delivery {
+  return {
+    address: boardSessionAddress(record.id, message, wake.boardKey),
+    can: wake.can,
+    context: [formatWatchContext(record, wake.boardKey), context],
+    idempotencyKey,
+    ...(wake.tenant !== undefined && { profile: wake.profile }),
+    watch: record.id,
+    ...extra,
+  };
+}
+
+/** The watch's own session, or for a claim watch the thread it holds, which a reply continues. */
+async function watchDeliveries(
+  wake: Wake,
+  match: BoardMatch,
+  posted: BoardMessage,
+): Promise<readonly Delivery[]> {
+  const { boardKey } = wake;
+  const record = await watchOf(wake, match);
+  if (record === undefined) return [];
+  const key = `${keyPrefix(wake)}:${match.id}`;
+  if (record.action.type !== "claim") {
+    return [
+      watchDelivery(wake, record, posted, formatBoardContext(posted, boardKey), key, {
+        reply: true,
+      }),
+    ];
+  }
+  if (posted.re === null) return [];
+  const root = (await wake.deployment.thread(posted.re)).message;
+  const held = root.task?.claim;
+  if (held?.actor !== wake.self.actor || Date.parse(held.until) <= Date.now()) return [];
+  if (root.labels[CLAIM_WATCH_LABEL] !== record.id) return [];
+  return [
+    watchDelivery(wake, record, posted, formatTaskFollowUpContext(posted, boardKey), key, {
+      reply: true,
+    }),
+  ];
+}
+
+/** One session per target the resolver names, each with its own profile's idempotency key. */
+async function resolvedDeliveries(
+  wake: Wake,
+  resolve: BoardTargetResolver,
+  match: BoardMatch,
+  posted: BoardMessage,
+): Promise<readonly Delivery[]> {
+  const targets = await resolve({
+    matchId: match.id,
+    mentions: mentionedActors(posted.text),
+    message: posted,
+    self: wake.self,
+    tenant: wake.tenant ?? null,
+    watcher: match.watcher,
+  });
+  return targets.map((target) => ({
+    address: target.sessionAddress,
+    can: target.can,
+    context: [formatBoardContext(posted, wake.boardKey)],
+    // Keyed by message and profile, not match, so two watchers matching one post start one turn.
+    idempotencyKey: `${keyPrefix(wake)}:${posted.id}:${target.profile}`,
+    profile: target.profile,
+    reply: true,
+    typing: wake.modelFor(target),
+    ...(target.authAttributes !== undefined && { attributes: target.authAttributes }),
+    ...(target.text !== undefined && { text: target.text }),
+    ...(target.answerText !== undefined && { answerText: target.answerText }),
+  }));
+}
+
+/** Claims the next ready task of a claim watch when a task event arrives, and starts a session on it. */
+async function claimTask(wake: Wake, match: BoardMatch): Promise<boolean> {
+  const { boardKey, can, deployment } = wake;
+  const record = await watchOf(wake, match);
+  if (
+    record === undefined ||
+    record.action.type !== "claim" ||
+    !CLAIM_EVENTS.has(match.event.type)
+  ) {
+    return false;
+  }
   const claimed = await wake.model.claimReady({
     ...record.action.queue,
     lease: CLAIM_LEASE_SECONDS,
@@ -877,11 +938,17 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
   }
   try {
     await deployment.label(task.id, { set: { [CLAIM_WATCH_LABEL]: record.id } });
-    await start(
+    return await deliver(
+      wake,
       task,
-      formatTaskContext(claimed, boardKey),
-      `${idempotencyPrefix}:task:${task.id}:${claim.epoch}`,
-      { selfSchedule: false, task: claim },
+      watchDelivery(
+        wake,
+        record,
+        task,
+        formatTaskContext(claimed, boardKey),
+        `${keyPrefix(wake)}:task:${task.id}:${claim.epoch}`,
+        { reply: false, task: claim },
+      ),
     );
   } catch (error) {
     await deployment
@@ -892,6 +959,54 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
       );
     throw error;
   }
+}
+
+/** The one path into a session: its auth, state, early status and idempotency key. `false` when it is out of scope. */
+async function deliver(wake: Wake, message: BoardMessage, delivery: Delivery): Promise<boolean> {
+  const { boardKey } = wake;
+  if (!boardAllows(delivery.can, message.channel, "read")) {
+    log.warn("board match is outside the session's read scope; skipped it", {
+      ...(boardKey !== undefined && { board: boardKey }),
+      channel: message.channel,
+      ...(delivery.watch !== undefined && { watch: delivery.watch }),
+      ...(delivery.profile !== undefined && { profile: delivery.profile }),
+    });
+    return false;
+  }
+  const selfSchedule = delivery.reply && message.by.actor === wake.self.actor;
+  const defaults = defaultBoardAuth(message, {
+    key: wake.key,
+    name: wake.name,
+    selfSchedule,
+    shorthand: wake.shorthand,
+    ...(delivery.watch !== undefined && { watch: delivery.watch }),
+  });
+  if (delivery.typing !== undefined && !selfSchedule) {
+    await delivery.typing
+      .typing(boardThreadId(message), THINKING_STATUS, { lease: WAKE_TYPING_LEASE_SECONDS })
+      .catch((error) => logError("board.typing.error", error, { thread: boardThreadId(message) }));
+  }
+  await deliverToSession(wake.from(delivery.address), message, {
+    auth: { ...defaults, attributes: { ...defaults.attributes, ...delivery.attributes } },
+    boardKey,
+    context: delivery.context,
+    idempotencyKey: delivery.idempotencyKey,
+    notice: wake.model,
+    reply: delivery.reply,
+    selfSchedule,
+    state: {
+      ...(boardKey !== undefined && { board: boardKey }),
+      channel: message.channel,
+      noSync: message.noSync,
+      ...(delivery.profile !== undefined && { profile: delivery.profile }),
+      ...(wake.tenant !== undefined && { team: wake.tenant.team }),
+      threadId: boardThreadId(message),
+      ...(delivery.watch !== undefined && { watch: delivery.watch }),
+      ...(delivery.task !== undefined && { task: delivery.task }),
+    },
+    ...(delivery.text !== undefined && { text: delivery.text }),
+    ...(delivery.answerText !== undefined && { answerText: delivery.answerText }),
+  });
   return true;
 }
 
@@ -934,99 +1049,6 @@ async function deliverToSession(
     state,
     ...(input.reply && { answerText: input.answerText ?? message.text }),
   });
-}
-
-/**
- * Drains one match through `multiTenant.resolve` instead of a watch record: each target it returns starts or
- * continues its own session, and the match is acked once every target has been handed to eve.
- */
-async function handleResolved(wake: Wake, match: BoardMatch): Promise<boolean> {
-  const { boardKey, deployment, self } = wake;
-  try {
-    const posted = match.event.message;
-    const eligible =
-      match.event.type === "message.posted" &&
-      posted !== undefined &&
-      !posted.deleted &&
-      !coversChannel(wake.watchChannel, posted.channel) &&
-      (posted.by.actor !== self.actor || posted.schedule !== undefined);
-    const targets = eligible
-      ? ((await wake.resolve!(
-          {
-            actor: posted.by.actor,
-            bot: !isPersonAuthor(posted),
-            match,
-            mentions: mentionedActors(posted.text),
-            message: posted,
-            self,
-            tenant: wake.tenant ?? null,
-          },
-          {
-            handleOf: async (actor) =>
-              (await deployment.actors()).find((entry) => entry.id === actor)?.handle,
-            self,
-            tenant: wake.tenant ?? null,
-            thread: (id) => deployment.thread(id),
-          },
-        )) ?? [])
-      : [];
-    let dispatched = 0;
-    for (const target of targets) {
-      if (!boardAllows(target.can, posted!.channel, "read")) {
-        log.warn("board target is outside the profile's read scope; skipped it", {
-          channel: posted!.channel,
-          profile: target.profile,
-        });
-        continue;
-      }
-      const message = posted!;
-      const selfSchedule = message.by.actor === self.actor;
-      const defaults = defaultBoardAuth(message, {
-        key: wake.key,
-        name: wake.name,
-        selfSchedule,
-        shorthand: wake.shorthand,
-      });
-      if (!selfSchedule) {
-        await wake
-          .modelFor(target)
-          .typing(boardThreadId(message), THINKING_STATUS, { lease: WAKE_TYPING_LEASE_SECONDS })
-          .catch((error) => logError("board.typing.error", error, { thread: boardThreadId(message) }));
-      }
-      await deliverToSession(wake.from(target.sessionAddress), message, {
-        auth: {
-          ...defaults,
-          attributes: { ...defaults.attributes, ...target.authAttributes },
-        },
-        boardKey,
-        context: [formatBoardContext(message, boardKey)],
-        notice: wake.model,
-        idempotencyKey: `${boardKey === undefined ? "board" : `board:${boardKey}`}:${message.id}:${target.profile}`,
-        reply: true,
-        selfSchedule,
-        state: {
-          ...(boardKey !== undefined && { board: boardKey }),
-          channel: message.channel,
-          noSync: message.noSync,
-          profile: target.profile,
-          ...(wake.tenant !== undefined && { team: wake.tenant.team }),
-          threadId: boardThreadId(message),
-        },
-        ...(target.text !== undefined && { text: target.text }),
-        ...(target.answerText !== undefined && { answerText: target.answerText }),
-      });
-      dispatched += 1;
-    }
-    await deployment.ack(match, dispatched === 0 ? { skip: true } : undefined);
-    return dispatched > 0;
-  } catch (error) {
-    await deployment
-      .ack(match, {
-        error: `eve couldn't dispatch this match (error id ${logError("board match failed", error, { match: match.id })})`,
-      })
-      .catch((ackError) => logError("board ack failed", ackError, { match: match.id }));
-    return false;
-  }
 }
 
 async function sendRecovering(
