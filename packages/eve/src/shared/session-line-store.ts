@@ -11,7 +11,6 @@ export interface SessionLineStore {
   readable(sessionId: string, startIndex?: number): ReadableStream<Uint8Array>;
   tail(sessionId: string): Promise<number>;
   tailInfo?(sessionId: string): Promise<SessionStreamTailInfo>;
-  failedTail?(sessionId: string): Promise<SessionStreamTailInfo | undefined>;
   assertReadable(sessionId: string): Promise<SessionStreamTailInfo | void>;
   streamVersion?(sessionId: string): Promise<string | undefined>;
 }

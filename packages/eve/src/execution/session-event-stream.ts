@@ -1,6 +1,7 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { parseNdjsonStream } from "#execution/ndjson-stream.js";
 import { sessionLineStore } from "#execution/hosts.js";
+import { isRunNotFound } from "#shared/run-errors.js";
 import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
 import { createEventReader } from "#protocol/session-lines.js";
 import { createV26HistoryReader, type V26HistoryReader } from "#backcompat/v26/history.js";
@@ -210,7 +211,10 @@ export async function* streamSessionEvents(
   if (signal?.aborted) return;
   const failedTail =
     options.failedTail === undefined
-      ? await sessionLineStore(sessionId).failedTail?.(sessionId)
+      ? await assertSessionHistoryReadable(sessionId).catch((error: unknown) => {
+          if (isRunNotFound(error)) return undefined;
+          throw error;
+        })
       : (options.failedTail ?? undefined);
   if (signal?.aborted) return;
   const synthetic = failedTail?.syntheticSessionEnded;

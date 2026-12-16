@@ -8,7 +8,6 @@ import { parseNdjsonStream } from "#execution/ndjson-stream.js";
 import { syntheticSessionEndedLine } from "#harness/session-machine/deliveries.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import type { SessionLineStore, SessionStreamTailInfo } from "#shared/session-line-store.js";
-import { isRunNotFound } from "#shared/run-errors.js";
 import { resumeSignInCallback } from "#hosts/workflow/session-inbox/owner.js";
 import { resumeSessionInbox } from "#hosts/workflow/session-inbox/resume.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
@@ -22,30 +21,26 @@ import {
 } from "#hosts/workflow/subscriptions/owner.js";
 import { cancelRun, getRun, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
 
-function recordEndsSession(value: unknown): boolean {
-  if (isStoredLine(value)) {
-    return (
-      "facts" in value &&
-      value.facts.some(
-        (fact) =>
-          fact !== null &&
-          typeof fact === "object" &&
-          (fact as { readonly type?: unknown }).type === "session.ended",
-      )
-    );
-  }
-  if (value === null || typeof value !== "object") return false;
-  const type = (value as { readonly type?: unknown }).type;
-  return type === "session.ended" || type === "session.completed" || type === "session.failed";
+function hasSessionEndedFact(value: unknown): boolean {
+  return (
+    isStoredLine(value) &&
+    "facts" in value &&
+    value.facts.some(
+      (fact) =>
+        fact !== null &&
+        typeof fact === "object" &&
+        (fact as { readonly type?: unknown }).type === "session.ended",
+    )
+  );
 }
 
-async function tailRecordEndsSession(sessionId: string, physicalTail: number): Promise<boolean> {
+async function tailHasSessionEnded(sessionId: string, physicalTail: number): Promise<boolean> {
   const reader = parseNdjsonStream<unknown>(() =>
     getRun(sessionId).getReadable({ startIndex: physicalTail }),
   ).getReader();
   try {
     const { done, value } = await reader.read();
-    return !done && recordEndsSession(value);
+    return !done && hasSessionEndedFact(value);
   } catch {
     return false;
   } finally {
@@ -86,7 +81,7 @@ async function failedTailOf(
     }
   }
   const streamVersion = resolveSessionStreamVersion(run.attributes);
-  if (physicalTail >= 0 && (await tailRecordEndsSession(sessionId, physicalTail))) {
+  if (physicalTail >= 0 && (await tailHasSessionEnded(sessionId, physicalTail))) {
     return { streamVersion, tailIndex: physicalTail };
   }
   const at = (run.completedAt ?? run.updatedAt)?.toISOString();
@@ -117,14 +112,6 @@ const workflowLineStore: SessionLineStore = {
       );
     } finally {
       await readable.cancel().catch(() => {});
-    }
-  },
-  async failedTail(sessionId) {
-    try {
-      return await failedTailOf(sessionId, await readReadableRun(sessionId));
-    } catch (error) {
-      if (isRunNotFound(error)) return undefined;
-      throw error;
     }
   },
   async assertReadable(sessionId) {

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 
-import { v26LineStream } from "#backcompat/v26/history.js";
 import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
 import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import {
@@ -317,31 +316,6 @@ describe("sessions.attach().stream()", () => {
     expect(events.at(-1)).toMatchObject({
       type: "session.ended",
       data: { outcome: "completed" },
-    });
-  });
-
-  it("does not duplicate terminal events on a v26 stream ending in session.failed", async () => {
-    const v26Failed = {
-      type: "session.failed",
-      timestamp: "2026-10-15T00:01:00.000Z",
-      error: { message: "Session stranded." },
-    };
-    mockSessionStream([KITCHEN_SINK[0], v26Failed], { open: true });
-    getRunMetadataMock.mockResolvedValue({ status: "failed" });
-
-    const tailInfo = await readSessionStreamTailInfo("wrun_v26_failed");
-    expect(tailInfo.tailIndex).toBe(1);
-
-    const translated: unknown[] = [];
-    for await (const line of v26LineStream(
-      readSessionRecordHistory("wrun_v26_failed", 0, tailInfo.tailIndex),
-      0,
-    )) {
-      translated.push(line);
-    }
-    expect(translated).toHaveLength(2);
-    expect(translated.at(-1)).toMatchObject({
-      facts: [{ type: "session.ended", data: { outcome: "failed" } }],
     });
   });
 
