@@ -29,7 +29,7 @@ describe("packed host build", () => {
     const manifestsBefore = await Promise.all(
       manifestFiles.map(async (file) => await readFile(join(app.appRoot, file))),
     );
-    const { CI: _ci, ...env } = process.env;
+    const { CI: _ci, VERCEL: _vercel, ...env } = process.env;
 
     const { stderr, stdout } = await runFile(
       process.execPath,

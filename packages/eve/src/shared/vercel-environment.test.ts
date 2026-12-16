@@ -21,6 +21,9 @@ describe("vercel environment detection", () => {
       { VERCEL: "1", VERCEL_CI: "1", VERCEL_DEPLOYMENT_ID: "dpl_123" },
       { VERCEL: "1", VERCEL_DEPLOYMENT_ID: "dpl_123" },
       { CI: "true", GITHUB_ACTIONS: "true", VERCEL: "1" },
+      { CI: "true", GITLAB_CI: "true", VERCEL: "1" },
+      { CI: "true", NOW_BUILDER: "1", VERCEL: "1" },
+      { CI: "true", VERCEL: "1", __VERCEL_BUILD_RUNNING: "1" },
     ]) {
       expect(isVercelCiEnvironment(env)).toBe(false);
       expect(isVercelEnvironment(env)).toBe(true);

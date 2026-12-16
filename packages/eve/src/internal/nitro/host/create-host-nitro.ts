@@ -14,7 +14,6 @@ import {
   resolveWorkflowModulePath,
   WORKFLOW_MODULE_SPECIFIERS,
 } from "#internal/application/package.js";
-import { isVercelCiEnvironment } from "#shared/vercel-environment.js";
 import { createProductionNitroArtifactsConfig } from "#internal/nitro/host/artifacts-config.js";
 import { resolveRolldownPackageDir } from "#internal/bundler/rolldown.js";
 import { onVendoredDependencyLog } from "#internal/bundler/vendored-dependency-log.js";
@@ -167,9 +166,7 @@ function toNitroConfig(
       EVE_RUNTIME_PLUGIN_ID,
       ...spec.runtimePlugins.map((plugin) => resolveRuntimePluginPath(plugin, compiledArtifacts)),
     ],
-    preset:
-      spec.preset ??
-      (isVercelCiEnvironment() ? process.env.NITRO_PRESET || "node-server" : undefined),
+    preset: spec.preset ?? (process.env.NITRO_PRESET || "node-server"),
     publicAssets: [],
     renderer: false,
     rolldownConfig: {
