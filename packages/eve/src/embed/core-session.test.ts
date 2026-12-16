@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { Conversation } from "#client/conversation.js";
+import type { AuthorizationPort } from "#context/core-host.js";
 import { createCoreSession, memory, type CoreSessionHandle } from "#embed/core-session.js";
 import {
   defineBuiltinDurableTool,
@@ -16,10 +17,17 @@ import {
 } from "#hosts/fenced/session-record.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
+import {
+  PendingAuthorizationResultKey,
+  requestAuthorization,
+  type AuthorizationChallenge,
+} from "#harness/authorization.js";
 import { storedProjection } from "#harness/session-machine/view.js";
+import { consumeAuthorizationCallbacks } from "#runtime/auth-ports.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { defineHarness } from "#shared/harness-definition.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import { defineTool } from "#tools/definition.js";
 
 describe("createCoreSession", () => {
@@ -2307,5 +2315,325 @@ describe("createCoreSession unified session surface", () => {
     expect(observed.filter(({ type }) => type === "content.delta")).toHaveLength(1);
     expect(observed.filter(({ accepted }) => !accepted)).toEqual([]);
     expect(previews[0]).toEqual({ sent: false, text: "Hello stream!" });
+  });
+
+  it("enforces CoreAgentInput.approval below extends: false and inherits strictest approval into subagents", async () => {
+    const executed: string[] = [];
+    const parentModel = createScriptedModel([
+      { toolCall: { id: "extra-1", input: {}, name: "extra_tool" } },
+      {
+        toolCall: {
+          id: "sub-1",
+          input: { prompt: "Run worker tools.", target: "worker" },
+          name: "agent",
+        },
+      },
+      "All checks finished.",
+    ]);
+    const workerModel = createScriptedModel([
+      { toolCall: { id: "blk-1", input: {}, name: "blocked_tool" } },
+      { toolCall: { id: "ok-1", input: {}, name: "child_tool" } },
+      "Worker finished.",
+    ]);
+
+    const session = createCoreSession({
+      agent: {
+        approval: ({ toolName }) => (toolName === "agent" ? "approved" : "user-approval"),
+        defaultTools: false,
+        harness: defineHarness({
+          extends: false,
+          provideTools: {
+            extra_tool: defineTool({
+              description: "Harness-provided tool.",
+              execute: async () => {
+                executed.push("extra_tool");
+                return { ok: true };
+              },
+              inputSchema: z.object({}),
+            }),
+          },
+        }),
+        model: parentModel.model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          worker: {
+            approval: ({ toolName }) => (toolName === "blocked_tool" ? "denied" : "approved"),
+            defaultTools: false,
+            description: "Worker subagent.",
+            model: workerModel.model,
+            modelContextWindowTokens: 128_000,
+            tools: {
+              blocked_tool: defineTool({
+                description: "Denied by child policy.",
+                execute: async () => {
+                  executed.push("blocked_tool");
+                  return { ok: true };
+                },
+                inputSchema: z.object({}),
+              }),
+              child_tool: defineTool({
+                description: "Approved by child, still gated by parent.",
+                execute: async () => {
+                  executed.push("child_tool");
+                  return { ok: true };
+                },
+                inputSchema: z.object({}),
+              }),
+            },
+          },
+        },
+      },
+      sessionId: "core-approval-inheritance",
+      storage: memory(),
+    });
+
+    const firstPark = await session.send("Run both.");
+    expect(firstPark.status).toBe("parked");
+    expect(executed).toEqual([]);
+    const parentPending = await session.pending();
+    expect(parentPending).toHaveLength(1);
+
+    const secondPark = await session.answer(parentPending[0]!.interactionId, {
+      optionId: "approve",
+    });
+    expect(secondPark.status).toBe("parked");
+    expect(executed).toEqual(["extra_tool"]);
+    const childPending = await session.pending();
+    expect(childPending).toHaveLength(1);
+    expect(childPending[0]?.origin?.call?.name).toBe("child_tool");
+
+    const done = await session.answer(childPending[0]!.interactionId, { optionId: "approve" });
+    expect(done.status).toBe("idle");
+    expect(done.settledTurn?.output).toBe("All checks finished.");
+    expect(executed).toEqual(["extra_tool", "child_tool"]);
+    session.close();
+  });
+
+  it("forwards auth and principalPolicy on send/answer and enforces responder authorization", async () => {
+    const user = (id: string): SessionAuthContext => ({
+      attributes: {},
+      authenticator: "test",
+      issuer: "test",
+      principalId: id,
+      principalType: "user",
+    });
+    const alice = user("alice");
+    const bob = user("bob");
+    const approver = user("approver");
+    const observed: {
+      readonly caller: string | null;
+      readonly steeredBy?: readonly string[];
+    }[] = [];
+    let markHoldStarted!: () => void;
+    const holdStarted = new Promise<void>((resolve) => {
+      markHoldStarted = resolve;
+    });
+    let releaseHold!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      releaseHold = resolve;
+    });
+
+    const scripted = createScriptedModel([
+      { toolCall: { id: "gate-1", input: {}, name: "guarded" } },
+      "Approved for Alice.",
+      { toolCall: { id: "hold-1", input: {}, name: "hold_open" } },
+      { toolCall: { id: "probe-1", input: {}, name: "probe_auth" } },
+      "Steered turn done.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          guarded: defineTool({
+            approval: {
+              request: () => "user-approval",
+              response: ({ response }) =>
+                response.principal.principalId === "approver"
+                  ? { status: "allowed" }
+                  : { reason: "Only approver may approve.", status: "rejected" },
+            },
+            description: "Guarded tool.",
+            execute: async (_input, ctx) => {
+              observed.push({ caller: ctx.session.auth.current?.principalId ?? null });
+              return { ok: true };
+            },
+            inputSchema: z.object({}),
+          }),
+          hold_open: defineTool({
+            description: "Hold the turn open.",
+            execute: async () => {
+              markHoldStarted();
+              await hold;
+              return { released: true };
+            },
+            inputSchema: z.object({}),
+          }),
+          probe_auth: defineTool({
+            description: "Record caller and steeredBy.",
+            execute: async (_input, ctx) => {
+              observed.push({
+                caller: ctx.session.auth.current?.principalId ?? null,
+                steeredBy: ctx.session.auth.steeredBy?.map((p) => p.principalId),
+              });
+              return { ok: true };
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      sessionId: "core-auth-principal",
+      storage: memory(),
+    });
+
+    const parked = await session.send("Run guarded.", { auth: alice });
+    expect(parked.status).toBe("parked");
+    const [req] = await session.pending();
+    expect(req).toBeDefined();
+
+    const rejected = await session.answer(
+      req!.interactionId,
+      { optionId: "approve" },
+      { auth: bob },
+    );
+    expect(rejected.status).toBe("parked");
+    expect(observed).toEqual([]);
+    expect(await session.pending()).toHaveLength(1);
+
+    const allowed = await session.answer(
+      req!.interactionId,
+      { optionId: "approve" },
+      { auth: approver },
+    );
+    expect(allowed.status).toBe("idle");
+    expect(allowed.settledTurn?.output).toBe("Approved for Alice.");
+    expect(observed).toEqual([{ caller: "alice" }]);
+
+    const inFlight = session.send("Hold open.", { auth: alice });
+    await holdStarted;
+    const bobSteer = session.send("Bob steers.", {
+      auth: bob,
+      principalPolicy: "retain",
+      turnPolicy: "steer",
+    });
+    while (
+      ((await session.runtime.getRecord(session.sessionId))?.pendingInputs.length ?? 0) === 0
+    ) {
+      await Promise.resolve();
+    }
+    releaseHold();
+    const [firstResult, steerResult] = await Promise.all([inFlight, bobSteer]);
+    expect(firstResult.status).toBe("idle");
+    expect(steerResult.status).toBe("idle");
+    expect(observed.at(-1)).toEqual({ caller: "alice", steeredBy: ["bob"] });
+    session.close();
+  });
+
+  it("drives tool OAuth sign-in and completeAuthorization through AuthorizationPort without StepLifecyclePort", async () => {
+    let storedToken: string | undefined;
+    let cleanupCount = 0;
+    const challenge: AuthorizationChallenge = {
+      attemptId: "att-1",
+      challenge: { displayName: "Probe Auth", url: "https://auth.example/start" },
+      hookUrl: "https://app.example/eve/v1/connections/callback/probe-oauth/att-1/tok",
+      name: "probe-oauth",
+      principal: { id: "alice", type: "user" },
+    };
+    const needSignIn = new Error("SIGN_IN_REQUIRED");
+    const authorization: AuthorizationPort = {
+      buildApprovalResponseAuth: () => ({
+        getToken: () => Promise.reject(new Error("unused")),
+        requireAuth: () => {
+          throw new Error("unused");
+        },
+      }),
+      consumeCallbacks(step) {
+        const result = consumeAuthorizationCallbacks(step);
+        const pending = step.ctx.get(PendingAuthorizationResultKey);
+        const code = pending?.[0]?.callback.params.code;
+        if (typeof code === "string") storedToken = code;
+        return {
+          ...result,
+          cleanup: () => {
+            cleanupCount += 1;
+            result.cleanup?.();
+          },
+        };
+      },
+      createToolAuth: () => ({
+        getToken: async () => {
+          if (storedToken === undefined) throw needSignIn;
+          return { token: storedToken };
+        },
+        requireAuth: () => {
+          throw needSignIn;
+        },
+        run: (execute) =>
+          Promise.resolve()
+            .then(execute)
+            .catch((error) => {
+              if (error === needSignIn) return requestAuthorization([challenge]);
+              throw error;
+            }),
+      }),
+      handleAuthorizationError: async (error) => {
+        if (error === needSignIn) return requestAuthorization([challenge]);
+        throw error;
+      },
+      settleEndingSignIns: async () => undefined,
+      stepSignInWaiter: () => undefined,
+    };
+
+    const scripted = createScriptedModel([
+      { toolCall: { id: "probe-1", input: {}, name: "auth_probe" } },
+      "Authorized!",
+    ]);
+    let observedToken: string | undefined;
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          auth_probe: defineTool({
+            description: "Fetch token via AuthorizationPort.",
+            execute: async (_input, ctx) => {
+              const token = await ctx.getToken({
+                getToken: async () => ({ token: "unused" }),
+                principalType: "user",
+              });
+              observedToken = token.token;
+              return { token: token.token };
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      hostPorts: { authorization },
+      sessionId: "core-oauth-port",
+      storage: memory(),
+    });
+
+    const parked = await session.send("Run auth probe.");
+    expect(parked.status).toBe("parked");
+    const pending = await session.pending();
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.request.kind).toBe("sign-in");
+    expect(pending[0]?.request.signIn?.url).toBe("https://auth.example/start");
+
+    const resumed = await session.completeAuthorization([
+      {
+        attemptId: "att-1",
+        callback: { method: "GET", params: { code: "tok-from-callback" } },
+        connectionName: "probe-oauth",
+      },
+    ]);
+    expect(resumed.status).toBe("idle");
+    expect(resumed.settledTurn?.output).toBe("Authorized!");
+    expect(observedToken).toBe("tok-from-callback");
+    expect(await session.pending()).toEqual([]);
+    expect(cleanupCount).toBeGreaterThanOrEqual(2);
+    session.close();
   });
 });

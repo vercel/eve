@@ -27,6 +27,45 @@ import type { UploadPolicy } from "#shared/upload-policy.js";
 export const AnswerRespondersKey = /*#__PURE__*/ new ContextKey<
   Readonly<Record<string, SessionAuthContext | null>>
 >("eve.answerResponders");
+
+export function recordAnswerResponders(
+  ctx: Pick<ContextContainer, "get" | "set">,
+  view: Pick<ReturnType<typeof currentProjection>["view"], "interactions" | "responses">,
+  answers: readonly {
+    readonly interactionId: string;
+    readonly responder?: SessionAuthContext | null;
+    readonly responseId: string;
+  }[],
+  defaultResponder: SessionAuthContext | null,
+): void {
+  if (answers.length === 0) return;
+  const map = new Map<string, SessionAuthContext | null>(
+    Object.entries(ctx.get(AnswerRespondersKey) ?? {}),
+  );
+  const liveIds = new Set<string>();
+  for (const response of Object.values(view.responses)) {
+    if (view.interactions[response.interactionId]?.status === "open") {
+      liveIds.add(response.responseId);
+    }
+  }
+  for (const answer of answers) {
+    map.set(
+      answer.responseId,
+      answer.responder !== undefined ? answer.responder : defaultResponder,
+    );
+    if (view.interactions[answer.interactionId]?.status === "open") {
+      liveIds.add(answer.responseId);
+    }
+  }
+  const kept = new Map<string, SessionAuthContext | null>();
+  const closed: [string, SessionAuthContext | null][] = [];
+  for (const [id, responder] of map.entries()) {
+    if (liveIds.has(id)) kept.set(id, responder);
+    else closed.push([id, responder]);
+  }
+  for (const [id, responder] of closed.slice(-32)) kept.set(id, responder);
+  ctx.set(AnswerRespondersKey, Object.fromEntries(kept));
+}
 import {
   assertCompatibleStateLayout,
   deserializeValidatedCoreEntries,
@@ -451,18 +490,20 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             ),
           };
         }
-        const prevMap = ctx.get(AnswerRespondersKey) ?? {};
-        const entries = Object.entries(prevMap);
-        for (const a of effectiveInput.answers!) {
-          entries.push([
-            a.responseId,
-            a.responder !== undefined ? a.responder : (explicitResponder ?? null),
-          ]);
-        }
-        ctx.set(AnswerRespondersKey, Object.fromEntries(entries.slice(-32)));
+        recordAnswerResponders(ctx, proj.view, effectiveInput.answers!, explicitResponder ?? null);
       }
 
       const wasEnded = beforeView.session.status === "ended";
+      const authStep = hostPorts.authorization?.consumeCallbacks?.({
+        ctx,
+        input: effectiveInput,
+        session,
+      });
+      if (authStep !== undefined) {
+        session = authStep.session;
+        effectiveInput = authStep.stepInput;
+        currentHistory = session.history;
+      }
       if (stepLifecycle?.openStep !== undefined) {
         lifecycleScope = await stepLifecycle.openStep({
           abortSignal: effectiveAbortSignal,
@@ -479,10 +520,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         currentHistory = session.history;
       }
 
+      const signInCompletions = lifecycleScope?.signInCompletions ?? authStep?.signInCompletions;
       const activeKernelConfig: KernelConfig =
-        lifecycleScope?.signInCompletions === undefined
-          ? kernelConfig
-          : { ...kernelConfig, signInCompletions: lifecycleScope.signInCompletions };
+        signInCompletions === undefined ? kernelConfig : { ...kernelConfig, signInCompletions };
       const activeStep = createKernel(activeKernelConfig);
 
       const runBody = async (): Promise<void> => {
@@ -698,6 +738,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       let idleWakeAt: number | undefined;
       try {
         await runBody();
+        authStep?.cleanup?.();
         if (
           lifecycleScope !== undefined &&
           !wasEnded &&

@@ -503,12 +503,19 @@ export function askInteractions(view: SessionView, asks: readonly InteractionOpe
   return unchanged(view, asks.map(interactionOpened));
 }
 
-export function acceptAnswers(view: SessionView, answers: readonly ResponseRow[]) {
+export function acceptAnswers(
+  view: SessionView,
+  answers: readonly ResponseRow[],
+  outcomeOf?: (answer: ResponseRow) => "accepted" | "declined",
+) {
   return unchanged(
     view,
-    answers.flatMap(({ interactionId, responseId, value }) => [
-      responseSettled(responseId, "applied"),
-      interactionSettled(interactionId, "accepted", { cause: { responseId }, response: value }),
+    answers.flatMap((answer) => [
+      responseSettled(answer.responseId, "applied"),
+      interactionSettled(answer.interactionId, outcomeOf?.(answer) ?? "accepted", {
+        cause: { responseId: answer.responseId },
+        response: answer.value,
+      }),
     ]),
   );
 }

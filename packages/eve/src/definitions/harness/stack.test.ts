@@ -123,6 +123,7 @@ describe("defineHarness and stack composition", () => {
       tools: {},
     };
     const makeCtx = vi.fn((): HarnessRequestContext => ({
+      announce: () => {},
       attempt: 1,
       channel: { kind: "unknown", metadata: {} },
       history: [],
@@ -289,6 +290,7 @@ describe("defineHarness and stack composition", () => {
     expect(hasStage(stack, "call")).toBe(true);
     expect(hasStage(stack, "compact")).toBe(true);
     expect(hasStage(stack, "next")).toBe(true);
+    expect(hasStage(stack, "request")).toBe(true);
 
     const order: string[] = [];
     const customized = createCoreAgent({
@@ -331,6 +333,7 @@ describe("defineHarness and stack composition", () => {
     expect(hasStage(nakedStack, "call")).toBe(false);
     expect(hasStage(nakedStack, "compact")).toBe(false);
     expect(hasStage(nakedStack, "next")).toBe(false);
+    expect(hasStage(nakedStack, "request")).toBe(false);
     expect(nakedStack.layers.map((l) => l.id)).toContain("eve.tools");
   });
 
@@ -650,6 +653,7 @@ describe("sectionsOf", () => {
 
 describe("runRequestStage", () => {
   const makeRequestCtx = (): HarnessRequestContext => ({
+    announce: () => {},
     attempt: 1,
     channel: { kind: "unknown", metadata: {} },
     history: [],
@@ -674,6 +678,19 @@ describe("runRequestStage", () => {
   it("normalizes instructions and validates layer output with DefinitionFailedError, field, and message/part index while enforcing read-only state", async () => {
     const reqState = defineState("wave1b-run-request-stage", () => 0);
     const ctx = new ContextContainer();
+
+    const passThroughStack = stackOf([
+      {
+        harness: defineHarness({
+          request: async (_ctx, below) => await below(),
+        }),
+        label: "pass.ts",
+      },
+    ]);
+    const untouched = await baseRequest();
+    expect(await runRequestStage(passThroughStack, makeRequestCtx, async () => untouched)).toBe(
+      untouched,
+    );
 
     const normalizeStack = stackOf([
       {

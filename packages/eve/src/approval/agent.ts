@@ -12,16 +12,20 @@ import {
   isSteeredResponseContext,
   markSteeredApprovalPolicy,
 } from "#approval/steered-marker.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
-import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 
 function rank(status: ApprovalStatus): number {
   const normalized = normalizeApprovalStatus(status);
   const type = typeof normalized === "object" ? normalized.type : normalized;
-  if (type === "denied") return 3;
-  if (type === "user-approval") return 2;
-  if (type === "approved") return 1;
-  return 0;
+  return type === "denied" ? 3 : type === "user-approval" ? 2 : type === "approved" ? 1 : 0;
+}
+
+export function combineApproval(
+  inherited: ApprovalPolicy | undefined,
+  own: ApprovalPolicy | undefined,
+): ApprovalPolicy | undefined {
+  if (inherited === undefined) return own;
+  if (own === undefined || own === inherited) return inherited;
+  return strictestApproval([inherited, own]);
 }
 
 export function strictestApproval(policies: readonly ApprovalPolicy[]): ApprovalPolicy {
@@ -82,14 +86,4 @@ export function withAgentApprovalOnEntries<
         : { ...entry, approval: withAgentApproval(agent, entry.approval) },
     ]),
   );
-}
-
-export function resolveAgentApproval(
-  bundle: Pick<CompiledBundle, "graph" | "nodeId" | "resolvedAgent">,
-): ApprovalPolicy | undefined {
-  const root = bundle.graph.nodesByNodeId.get(ROOT_RUNTIME_AGENT_NODE_ID)?.agent.config?.approval;
-  if (bundle.nodeId === undefined || bundle.nodeId === ROOT_RUNTIME_AGENT_NODE_ID) return root;
-  const own = bundle.resolvedAgent.config?.approval;
-  if (own === undefined) return root;
-  return root === undefined ? own : strictestApproval([root, own]);
 }
