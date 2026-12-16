@@ -16,6 +16,7 @@ import {
   type SessionEndRequest,
 } from "#shared/continuation.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
+import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
@@ -103,36 +104,22 @@ export const mergeCancelRequested = (
       : incoming;
 
 export function alarmWakeAtOf(record: SessionRecord, ended: boolean): number | undefined {
-  if (ended) {
-    if (hasUndispatchedChannelLines(record)) {
-      return record.ownerId !== undefined && record.leaseExpiresAt !== undefined
-        ? record.leaseExpiresAt
-        : 0;
-    }
-    return undefined;
-  }
-  if (record.ownerId !== undefined && record.leaseExpiresAt !== undefined) {
-    return record.leaseExpiresAt;
-  }
-  if (record.wakeAt !== undefined) return record.wakeAt;
-  if (
-    record.hasRunnableWork === true ||
+  const leased = record.ownerId !== undefined ? record.leaseExpiresAt : undefined;
+  if (ended) return hasUndispatchedChannelLines(record) ? (leased ?? 0) : undefined;
+  return (
+    leased ??
+    record.wakeAt ??
+    (record.hasRunnableWork === true ||
     hasAdmittablePendingInput(record) ||
     hasActiveCancel(record) ||
     hasUndispatchedChannelLines(record)
-  ) {
-    return 0;
-  }
-  return undefined;
+      ? 0
+      : undefined)
+  );
 }
 
-function alarmOwnerIdOf(record: SessionRecord, ended: boolean): string | undefined {
-  if (ended) return undefined;
-  if (record.ownerId !== undefined && record.leaseExpiresAt !== undefined) {
-    return record.ownerId;
-  }
-  return undefined;
-}
+const alarmOwnerIdOf = (record: SessionRecord, ended: boolean): string | undefined =>
+  !ended && record.leaseExpiresAt !== undefined ? record.ownerId : undefined;
 
 export async function syncAlarmIndex(
   storage: SessionStorage,
@@ -161,13 +148,28 @@ export async function syncAlarmIndex(
   return false;
 }
 
+function syncRecordAlarm(
+  storage: SessionStorage,
+  record: SessionRecord,
+  ended: boolean,
+  wakeAt = alarmWakeAtOf(record, ended),
+): Promise<boolean> {
+  return syncAlarmIndex(
+    storage,
+    record.sessionId,
+    record.fence,
+    wakeAt,
+    undefined,
+    alarmOwnerIdOf(record, ended),
+  );
+}
+
 async function ensureAlarmIndexBackfilled(
   storage: SessionStorage,
   isEnded: (record: SessionRecord) => boolean,
   onError?: (error: unknown, key: string) => void,
 ): Promise<void> {
-  const marker = await storage.get(ALARM_INDEXED_SENTINEL);
-  if (marker !== undefined) return;
+  if ((await storage.get(ALARM_INDEXED_SENTINEL)) !== undefined) return;
   let allSucceeded = true;
   for (const key of await storage.list(SESSION_KEY_PREFIX)) {
     try {
@@ -176,16 +178,8 @@ async function ensureAlarmIndexBackfilled(
       const record = parseSessionRecord(entry.value);
       const ended = isEnded(record);
       const wakeAt = alarmWakeAtOf(record, ended);
-      if (wakeAt !== undefined) {
-        const synced = await syncAlarmIndex(
-          storage,
-          record.sessionId,
-          record.fence,
-          wakeAt,
-          undefined,
-          alarmOwnerIdOf(record, ended),
-        );
-        if (!synced) allSucceeded = false;
+      if (wakeAt !== undefined && !(await syncRecordAlarm(storage, record, ended, wakeAt))) {
+        allSucceeded = false;
       }
     } catch (error) {
       allSucceeded = false;
@@ -222,6 +216,7 @@ export async function scanAlarmIndex(
     const parsedKey = parseAlarmStorageKey(key);
     if (parsedKey === undefined) continue;
     const { fence, sessionId } = parsedKey;
+    const drop = () => storage.delete(key).catch(() => undefined);
     try {
       const alarmEntry = await storage.get(key);
       if (alarmEntry === undefined) continue;
@@ -231,62 +226,45 @@ export async function scanAlarmIndex(
         readonly wakeAt?: unknown;
       };
       if (typeof parsed.wakeAt !== "number") continue;
-      if (parsed.wakeAt > at) {
-        const deadAlarmOwner =
-          typeof parsed.ownerId === "string" && (await ownerDead(parsed.ownerId));
-        if (!deadAlarmOwner) continue;
+      if (
+        parsed.wakeAt > at &&
+        !(typeof parsed.ownerId === "string" && (await ownerDead(parsed.ownerId)))
+      ) {
+        continue;
       }
       const freshIntent =
         typeof parsed.intentAt === "number" && at - parsed.intentAt < ORPHAN_INTENT_GRACE_MS;
       const sessionEntry = await storage.get(sessionStorageKey(sessionId));
       if (sessionEntry === undefined) {
-        if (!freshIntent) await storage.delete(key).catch(() => undefined);
+        if (!freshIntent) await drop();
         continue;
       }
       const record = parseSessionRecord(sessionEntry.value);
       const ended = isEnded(record);
       if (ended && !hasUndispatchedChannelLines(record)) {
-        await storage.delete(key).catch(() => undefined);
+        await drop();
         checked.add(sessionId);
         continue;
       }
       if (record.fence < fence) {
-        if (!freshIntent) await storage.delete(key).catch(() => undefined);
+        if (!freshIntent) await drop();
         continue;
       }
       if (record.fence > fence) {
         const nextWake = alarmWakeAtOf(record, false);
-        let replacementSynced = nextWake === undefined;
-        if (nextWake !== undefined) {
-          replacementSynced = await syncAlarmIndex(
-            storage,
-            sessionId,
-            record.fence,
-            nextWake,
-            undefined,
-            alarmOwnerIdOf(record, false),
-          ).catch(() => false);
+        if (
+          nextWake === undefined ||
+          (await syncRecordAlarm(storage, record, false, nextWake).catch(() => false))
+        ) {
+          await drop();
         }
-        if (replacementSynced) {
-          await storage.delete(key).catch(() => undefined);
-        }
-        if (!checked.has(sessionId) && (await isRecordDue(record))) {
-          due.add(record.sessionId);
-        }
+        if (!checked.has(sessionId) && (await isRecordDue(record))) due.add(record.sessionId);
         checked.add(sessionId);
         continue;
       }
       checked.add(sessionId);
       if (!(await isRecordDue(record))) {
-        const nextWake = alarmWakeAtOf(record, false);
-        await syncAlarmIndex(
-          storage,
-          sessionId,
-          fence,
-          nextWake,
-          undefined,
-          alarmOwnerIdOf(record, false),
-        ).catch(() => undefined);
+        await syncRecordAlarm(storage, record, false).catch(() => undefined);
         continue;
       }
       due.add(record.sessionId);
@@ -343,7 +321,7 @@ export interface PendingDelivery extends HarnessStepInput {
   readonly channelMeta?: ChannelDeliveryMeta;
 }
 
-const EPHEMERAL_CONTEXT_KEYS: ReadonlySet<string> = new Set([
+const EPHEMERAL_CONTEXT_KEYS: ReadonlySet<string> = /*#__PURE__*/ new Set([
   SESSION_AGENT_CONTEXT_KEY_NAME,
   BUNDLE_CONTEXT_KEY_NAME,
   "eve.stateLayout",
@@ -353,6 +331,29 @@ const EPHEMERAL_CONTEXT_KEYS: ReadonlySet<string> = new Set([
 const AUTH_CONTEXT_KEY = "eve.auth";
 const INITIATOR_AUTH_CONTEXT_KEY = "eve.initiatorAuth";
 const STEERED_BY_CONTEXT_KEY = "eve.steeredBy";
+const SPLIT_SKIP_KEYS: ReadonlySet<string> = /*#__PURE__*/ new Set([
+  ...EPHEMERAL_CONTEXT_KEYS,
+  AUTH_CONTEXT_KEY,
+  INITIATOR_AUTH_CONTEXT_KEY,
+  STEERED_BY_CONTEXT_KEY,
+]);
+
+const PENDING_DELIVERY_KEYS = [
+  "message",
+  "context",
+  "history",
+  "outputSchema",
+  "answers",
+  "authorizationCallbacks",
+  "runtimeActionResults",
+  "delegatedUsage",
+  "deliveries",
+  "auth",
+  "initiator",
+  "steeredBy",
+  "principalPolicy",
+  "turnPolicy",
+] as const;
 
 export function toPendingDelivery(input: HarnessStepInput | PendingDelivery): PendingDelivery {
   const deliveryId = deliveryIdOf(input);
@@ -376,33 +377,17 @@ export function toPendingDelivery(input: HarnessStepInput | PendingDelivery): Pe
             maxBytes: input.uploadPolicy.maxBytes,
           }
         : undefined;
-  const channelMeta =
-    "channelMeta" in input && input.channelMeta !== undefined ? input.channelMeta : undefined;
-  return {
-    ...(deliveryId !== undefined && { deliveryId }),
-    ...(channelMeta !== undefined && { channelMeta }),
-    ...(input.message !== undefined && { message: input.message }),
-    ...(inputText !== undefined && { inputText }),
-    ...(clientContext !== undefined && { clientContext }),
-    ...(input.context !== undefined && { context: input.context }),
-    ...(input.history !== undefined && { history: input.history }),
-    ...(input.outputSchema !== undefined && { outputSchema: input.outputSchema }),
-    ...(input.answers !== undefined && { answers: input.answers }),
-    ...(input.authorizationCallbacks !== undefined && {
-      authorizationCallbacks: input.authorizationCallbacks,
-    }),
-    ...(input.runtimeActionResults !== undefined && {
-      runtimeActionResults: input.runtimeActionResults,
-    }),
-    ...(input.delegatedUsage !== undefined && { delegatedUsage: input.delegatedUsage }),
-    ...(input.deliveries !== undefined && { deliveries: input.deliveries }),
-    ...(input.auth !== undefined && { auth: input.auth }),
-    ...(input.initiator !== undefined && { initiator: input.initiator }),
-    ...(input.steeredBy !== undefined && { steeredBy: input.steeredBy }),
-    ...(input.principalPolicy !== undefined && { principalPolicy: input.principalPolicy }),
-    ...(input.turnPolicy !== undefined && { turnPolicy: input.turnPolicy }),
-    ...(uploadPolicy !== undefined && { uploadPolicy }),
+  const out: Record<string, unknown> = {};
+  const put = (key: string, value: unknown) => {
+    if (value !== undefined) out[key] = value;
   };
+  put("deliveryId", deliveryId);
+  if ("channelMeta" in input) put("channelMeta", input.channelMeta);
+  put("inputText", inputText);
+  put("clientContext", clientContext);
+  put("uploadPolicy", uploadPolicy);
+  for (const key of PENDING_DELIVERY_KEYS) put(key, input[key]);
+  return out as PendingDelivery;
 }
 
 export function fromPendingDelivery(
@@ -423,21 +408,17 @@ export function splitSessionContext(
   serialized: Readonly<Record<string, unknown>> | undefined,
 ): SessionContextSlice {
   if (serialized === undefined) return {};
-  const hasAuth = AUTH_CONTEXT_KEY in serialized;
-  const hasInitiator = INITIATOR_AUTH_CONTEXT_KEY in serialized;
-  const currentAuth =
-    (serialized[AUTH_CONTEXT_KEY] as SessionAuthContext | null | undefined) ?? null;
-  const initiatorAuth = hasInitiator
-    ? ((serialized[INITIATOR_AUTH_CONTEXT_KEY] as SessionAuthContext | null | undefined) ?? null)
-    : currentAuth;
+  const current = (serialized[AUTH_CONTEXT_KEY] as SessionAuthContext | null | undefined) ?? null;
+  const initiator =
+    INITIATOR_AUTH_CONTEXT_KEY in serialized
+      ? ((serialized[INITIATOR_AUTH_CONTEXT_KEY] as SessionAuthContext | null | undefined) ?? null)
+      : current;
   const steeredBy = serialized[STEERED_BY_CONTEXT_KEY] as readonly SessionAuthContext[] | undefined;
   const auth: SessionAuthRecord | undefined =
-    hasAuth || hasInitiator || (steeredBy !== undefined && steeredBy.length > 0)
-      ? {
-          current: currentAuth,
-          initiator: initiatorAuth,
-          ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
-        }
+    AUTH_CONTEXT_KEY in serialized ||
+    INITIATOR_AUTH_CONTEXT_KEY in serialized ||
+    (steeredBy !== undefined && steeredBy.length > 0)
+      ? { current, initiator, ...(steeredBy?.length && { steeredBy }) }
       : undefined;
 
   let reactions: SessionReactionsRecord | undefined;
@@ -445,37 +426,21 @@ export function splitSessionContext(
   const userState: Record<string, unknown> = {};
 
   for (const [key, value] of Object.entries(serialized)) {
-    if (
-      value === undefined ||
-      EPHEMERAL_CONTEXT_KEYS.has(key) ||
-      key === AUTH_CONTEXT_KEY ||
-      key === INITIATOR_AUTH_CONTEXT_KEY ||
-      key === STEERED_BY_CONTEXT_KEY
-    ) {
-      continue;
-    }
-    if (key === REACTIONS_STATE_KEY && typeof value === "object" && value !== null) {
-      const { continuation, sessionEnd, ...restReactions } = value as Record<string, unknown>;
+    if (value === undefined || SPLIT_SKIP_KEYS.has(key)) continue;
+    if (key === REACTIONS_STATE_KEY && isObject(value)) {
+      const { continuation, sessionEnd, ...rest } = value as Record<string, unknown>;
       if (continuation !== undefined || sessionEnd !== undefined) {
         reactions = {
           ...(continuation !== undefined && {
             continuation: continuation as SessionReactionsRecord["continuation"],
           }),
-          ...(sessionEnd !== undefined && {
-            sessionEnd: sessionEnd as SessionEndRequest,
-          }),
+          ...(sessionEnd !== undefined && { sessionEnd: sessionEnd as SessionEndRequest }),
         };
       }
-      if (Object.keys(restReactions).length > 0) {
-        harnessState[key] = restReactions;
-      }
+      if (Object.keys(rest).length > 0) harnessState[key] = rest;
       continue;
     }
-    if (key.startsWith("eve.") || key.startsWith("eve:")) {
-      harnessState[key] = value;
-    } else {
-      userState[key] = value;
-    }
+    (key.startsWith("eve.") || key.startsWith("eve:") ? harnessState : userState)[key] = value;
   }
 
   return {
@@ -490,36 +455,22 @@ export function joinSessionContext(
   slice: SessionContextSlice,
 ): Record<string, unknown> | undefined {
   const out: Record<string, unknown> = {};
-  if (slice.harnessState !== undefined) {
-    for (const [key, value] of Object.entries(slice.harnessState)) {
+  for (const map of [slice.harnessState, slice.userState]) {
+    for (const [key, value] of Object.entries(map ?? {})) {
       if (value !== undefined && !EPHEMERAL_CONTEXT_KEYS.has(key)) out[key] = value;
     }
   }
-  if (slice.userState !== undefined) {
-    for (const [key, value] of Object.entries(slice.userState)) {
-      if (value !== undefined && !EPHEMERAL_CONTEXT_KEYS.has(key)) out[key] = value;
-    }
+  const { auth, reactions } = slice;
+  if (auth !== undefined) {
+    out[AUTH_CONTEXT_KEY] = auth.current;
+    out[INITIATOR_AUTH_CONTEXT_KEY] = auth.initiator;
+    if (auth.steeredBy?.length) out[STEERED_BY_CONTEXT_KEY] = auth.steeredBy;
   }
-  if (slice.auth !== undefined) {
-    out[AUTH_CONTEXT_KEY] = slice.auth.current;
-    out[INITIATOR_AUTH_CONTEXT_KEY] = slice.auth.initiator;
-    if (slice.auth.steeredBy !== undefined && slice.auth.steeredBy.length > 0) {
-      out[STEERED_BY_CONTEXT_KEY] = slice.auth.steeredBy;
-    }
-  }
-  if (slice.reactions !== undefined) {
-    const existing =
-      typeof out[REACTIONS_STATE_KEY] === "object" && out[REACTIONS_STATE_KEY] !== null
-        ? (out[REACTIONS_STATE_KEY] as Record<string, unknown>)
-        : {};
+  if (reactions !== undefined) {
     out[REACTIONS_STATE_KEY] = {
-      ...existing,
-      ...(slice.reactions.continuation !== undefined && {
-        continuation: slice.reactions.continuation,
-      }),
-      ...(slice.reactions.sessionEnd !== undefined && {
-        sessionEnd: slice.reactions.sessionEnd,
-      }),
+      ...(isObject(out[REACTIONS_STATE_KEY]) ? out[REACTIONS_STATE_KEY] : {}),
+      ...(reactions.continuation !== undefined && { continuation: reactions.continuation }),
+      ...(reactions.sessionEnd !== undefined && { sessionEnd: reactions.sessionEnd }),
     };
   }
   return Object.keys(out).length > 0 ? out : undefined;
@@ -736,30 +687,33 @@ export async function deleteHistoryChunks(
   await Promise.all(chunkIds.map((chunkId) => storage.delete(chunkStorageKey(chunkId))));
 }
 
+const LEGACY_PART_TYPES = /*#__PURE__*/ new Set([
+  "image",
+  "custom",
+  "reasoning-file",
+  "tool-approval-request",
+  "tool-approval-response",
+]);
+
 function decodeHistoryChunkMessage(value: unknown): HarnessModelMessage {
   if (
-    value !== null &&
-    typeof value === "object" &&
+    isObject(value) &&
     ("providerOptions" in value ||
-      (Array.isArray((value as { readonly content?: unknown }).content) &&
-        (value as { readonly content: readonly unknown[] }).content.some(
-          (p) =>
-            p !== null &&
-            typeof p === "object" &&
-            ("providerOptions" in p ||
-              ((p as { readonly type?: unknown }).type === "file" && !("source" in p)) ||
-              (((p as { readonly type?: unknown }).type === "tool-call" ||
-                (p as { readonly type?: unknown }).type === "tool-result") &&
-                typeof (p as { readonly toolCallId?: unknown }).toolCallId === "string" &&
-                !("callId" in p)) ||
-              (p as { readonly type?: unknown }).type === "image" ||
-              (p as { readonly type?: unknown }).type === "custom" ||
-              (p as { readonly type?: unknown }).type === "reasoning-file" ||
-              (p as { readonly type?: unknown }).type === "tool-approval-request" ||
-              (p as { readonly type?: unknown }).type === "tool-approval-response"),
-        )))
+      (Array.isArray(value.content) &&
+        value.content.some((p) => {
+          if (!isObject(p)) return false;
+          const t = p.type;
+          return (
+            "providerOptions" in p ||
+            (t === "file" && !("source" in p)) ||
+            ((t === "tool-call" || t === "tool-result") &&
+              typeof p.toolCallId === "string" &&
+              !("callId" in p)) ||
+            (typeof t === "string" && LEGACY_PART_TYPES.has(t))
+          );
+        })))
   ) {
-    return value as HarnessModelMessage;
+    return value as never;
   }
   return toAiSdkMessage(value as EveModelMessage) as HarnessModelMessage;
 }
@@ -788,15 +742,14 @@ export async function hydrateHarnessSession(
   record: SessionRecord,
   tail: readonly HarnessModelMessage[] = [],
 ): Promise<HarnessSession> {
-  const history = [...(await loadHistoryChunks(storage, record.historyChunkIds)), ...tail];
   return {
     compaction: record.compaction,
     continuationToken: record.continuationToken,
-    history,
-    ...(record.outputSchema !== undefined && { outputSchema: record.outputSchema }),
-    ...(record.rootSessionId !== undefined && { rootSessionId: record.rootSessionId }),
+    history: [...(await loadHistoryChunks(storage, record.historyChunkIds)), ...tail],
+    outputSchema: record.outputSchema,
+    rootSessionId: record.rootSessionId,
     sessionId: record.sessionId,
-    ...(record.state !== undefined && { state: record.state }),
+    state: record.state,
   };
 }
 

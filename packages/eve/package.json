@@ -395,6 +395,12 @@
       "import": "./dist/src/public/internal/programmatic-source-loader.js",
       "default": "./dist/src/public/internal/programmatic-source-loader.js"
     },
+    "./internal": {
+      "eve-source": "./src/public/internal/index.ts",
+      "types": "./dist/src/public/internal/index.d.ts",
+      "import": "./dist/src/public/internal/index.js",
+      "default": "./dist/src/public/internal/index.js"
+    },
     "./internal/mount-state": {
       "eve-source": "./src/public/internal/mount-state.ts",
       "types": "./dist/src/public/internal/mount-state.d.ts",

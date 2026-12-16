@@ -40,7 +40,9 @@ export async function requestPublicUrl(
         continue;
       }
 
-      return await readBoundedResponse(response, options.maxResponseSize);
+      return await readBoundedResponse(response, options.maxResponseSize, {
+        signal: options.signal,
+      });
     } finally {
       await dispatcher.close();
     }

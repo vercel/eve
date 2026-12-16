@@ -94,7 +94,9 @@ async function requestCallback(
       method: "POST",
       redirect: "error",
     });
-    return await readBoundedResponse(response, MAX_CALLBACK_RESPONSE_BYTES);
+    return await readBoundedResponse(response, MAX_CALLBACK_RESPONSE_BYTES, {
+      signal: init.signal,
+    });
   } finally {
     await dispatcher.close();
   }

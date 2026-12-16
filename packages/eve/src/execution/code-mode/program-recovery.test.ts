@@ -2,13 +2,13 @@ import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { memory } from "#embed/core-session.js";
-import { codeModeContinuationDriver } from "#execution/code-mode/continuation-driver.js";
 import { codeModeHarness } from "#execution/code-mode/harness.js";
 import {
-  newProgram,
-  programAsContinuation,
-  type ProgramRun,
-} from "#execution/code-mode/programs.js";
+  BUILTIN_DURABLE_CONTINUATION_KIND,
+  durableChildCallId,
+  durableContinuationRecoveryHooks,
+  readDurableState,
+} from "#execution/durable/continuation.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import {
   interruptStartedCalls,
@@ -139,9 +139,9 @@ describe("program step crash recovery", () => {
     expect(scenario.ran).toEqual(["first", "second", "third"]);
     expect(await requestedCallIds(successor)).toEqual([
       "program",
-      "program/1",
-      "program/2",
-      "program/3",
+      durableChildCallId("program", "batch:0", "1"),
+      durableChildCallId("program", "batch:1", "2"),
+      durableChildCallId("program", "batch:2", "3"),
     ]);
     expect(programToolResult(scenario.scripted.calls)).toEqual({
       type: "json",
@@ -177,7 +177,9 @@ describe("program step crash recovery", () => {
     expect((await successor.wake())?.status).toBe("parked");
 
     const pending = await successor.pending();
-    expect(pending.map((row) => row.subject)).toEqual([{ callId: "program/3" }]);
+    expect(pending.map((row) => row.subject)).toEqual([
+      { callId: durableChildCallId("program", "batch:1", "3") },
+    ]);
 
     const settled = await successor.answer(pending[0]!.interactionId, { optionId: "approve" });
     expect(settled.status).toBe("idle");
@@ -186,9 +188,9 @@ describe("program step crash recovery", () => {
     expect(scenario.ran).toEqual(["first", "second", "gated"]);
     expect(await requestedCallIds(successor)).toEqual([
       "program",
-      "program/1",
-      "program/2",
-      "program/3",
+      durableChildCallId("program", "batch:0", "1"),
+      durableChildCallId("program", "batch:1", "2"),
+      durableChildCallId("program", "batch:1", "3"),
     ]);
     expect(programToolResult(scenario.scripted.calls)).toEqual({
       type: "json",
@@ -221,7 +223,7 @@ describe("program step crash recovery", () => {
       [1, "first"],
       [2, "second"],
     ] as const) {
-      const callId = `program/${index}`;
+      const callId = durableChildCallId("program", "batch:0", String(index));
       fold("call.requested", {
         callId,
         capability: { kind: "tool", name },
@@ -251,25 +253,38 @@ describe("program step crash recovery", () => {
       ],
       tasks: [],
     });
-    const program = newProgram("program", "workflow", { js: "return 1;" }, coords, 10);
     const saved = saveContinuations({ ...base, turn: suspended.turn }, [
-      programAsContinuation(program),
+      {
+        callId: "program",
+        kind: BUILTIN_DURABLE_CONTINUATION_KIND,
+        onSteer: "cancel",
+        state: {
+          answers: {},
+          completedSteps: {},
+          event: coords,
+          input: { js: "return 1;" },
+          sleepWakeAtByIndex: {},
+          toolName: "workflow",
+          turnId: coords.turnId,
+        },
+        version: 1,
+      },
     ]);
     const withDriver = { ...base, turn: saved.turn };
 
-    const firstRecovery = interruptStartedCalls(withDriver, [codeModeContinuationDriver]);
+    const firstRecovery = interruptStartedCalls(withDriver, [durableContinuationRecoveryHooks]);
     expect(firstRecovery).toBeDefined();
     const recoveredPhase = firstRecovery!.turn.batches[0]?.work.program?.phase;
     expect(recoveredPhase?.kind).toBe("running_driver");
     if (recoveredPhase?.kind === "running_driver") {
-      expect((recoveredPhase.driver.state as ProgramRun).recovered).toEqual({
-        "program/1": {
+      expect(readDurableState({ callId: "program", ...recoveredPhase.driver })?.recovered).toEqual({
+        [durableChildCallId("program", "batch:0", "1")]: {
           name: "first",
           outcome: "completed",
           output: { done: "first" },
           started: true,
         },
-        "program/2": {
+        [durableChildCallId("program", "batch:0", "2")]: {
           name: "second",
           outcome: "completed",
           output: { done: "second" },
@@ -278,7 +293,9 @@ describe("program step crash recovery", () => {
       });
     }
     expect(
-      interruptStartedCalls({ ...base, turn: firstRecovery!.turn }, [codeModeContinuationDriver]),
+      interruptStartedCalls({ ...base, turn: firstRecovery!.turn }, [
+        durableContinuationRecoveryHooks,
+      ]),
     ).toBeUndefined();
   });
 });

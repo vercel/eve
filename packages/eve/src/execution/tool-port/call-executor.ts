@@ -194,14 +194,14 @@ export async function executeToolCall(
     message: string,
     options?: { readonly denied?: boolean; readonly failure?: string },
   ): Promise<CallOutcome> => {
-    const failed = failedCall({ callId, message, toolName });
     await input.beforeResult?.({ failure: options?.failure, invoked: false });
-    await input.publish(settleCall(failed.result));
-    return {
-      ...(options?.denied === true && { denied: true }),
-      settled: [{ part: failed.part }],
+    const failed = await settleFailedCall(
+      { callId, toolName },
+      message,
+      input.publish,
       toolResults,
-    };
+    );
+    return options?.denied === true ? { ...failed, denied: true } : failed;
   };
   if (approval === "recheck" && changedSinceOffered(call, definition)) {
     return deniedOutcome(changedToolMessage(toolName), { denied: true });
@@ -402,8 +402,9 @@ export async function runClearedToolCall(
     const promotion = failed ? undefined : coreHost().inspectTaskPromotion?.(output);
     if (promotion !== undefined) {
       const { onCancel } = promotion;
+      const runCancel = () => Promise.resolve(onCancel?.()).catch(() => {});
       if (input.allowTaskPromotion !== true) {
-        await Promise.resolve(onCancel?.()).catch(() => {});
+        await runCancel();
         throw new Error(
           `Tool "${toolName}" attempted to promote call "${callId}" to a task outside a promotable turn step.`,
         );
@@ -411,7 +412,7 @@ export async function runClearedToolCall(
       try {
         await input.beforeResult?.({ failure: undefined, invoked });
       } catch (error) {
-        await Promise.resolve(onCancel?.()).catch(() => {});
+        await runCancel();
         throw error;
       }
       return {
@@ -674,6 +675,38 @@ export interface CallBatch {
   readonly clearances: Readonly<Record<string, Clearance>>;
 }
 
+export class BatchResultBudgetError extends Error {
+  readonly actualBytes: number;
+  readonly limitBytes: number;
+  constructor(actualBytes: number, limitBytes: number) {
+    super(`Tool batch results exceeded ${String(limitBytes)} bytes (${String(actualBytes)}).`);
+    this.name = "BatchResultBudgetError";
+    this.actualBytes = actualBytes;
+    this.limitBytes = limitBytes;
+  }
+}
+
+const batchTextEncoder = /*#__PURE__*/ new TextEncoder();
+
+function measureBatchOutcomeBytes(outcome: CallOutcome): number {
+  let bytes = 0;
+  for (const item of outcome.settled ?? []) {
+    try {
+      bytes += batchTextEncoder.encode(JSON.stringify(item.part.output)).byteLength;
+    } catch {
+      continue;
+    }
+  }
+  for (const item of outcome.toolResults ?? []) {
+    try {
+      bytes += batchTextEncoder.encode(JSON.stringify(item.output)).byteLength;
+    } catch {
+      continue;
+    }
+  }
+  return bytes;
+}
+
 export interface ExecuteCallsOptions {
   readonly mode: CallApproval;
   readonly abortSignal: AbortSignal | undefined;
@@ -682,10 +715,13 @@ export interface ExecuteCallsOptions {
   readonly beforeExecute?: () => void;
   readonly beforeToolStart?: () => Promise<void>;
   readonly continuations?: readonly ContinuationDriver[];
+  readonly shouldStop?: () => boolean;
   readonly ctx: AlsContext;
   readonly eager?: EagerInlineCalls;
   readonly event?: StepCoordinates;
   readonly excludedTools?: readonly string[];
+  readonly maxConcurrency?: number;
+  readonly maxResultBytes?: number;
   readonly messages: readonly ModelMessage[];
   readonly modelCallId?: string;
   readonly publish: HandleEventFn;
@@ -735,12 +771,39 @@ async function failToolCall(
   return await settleFailedCall(action, failure, input.publish, toolResults);
 }
 
+async function drainCancelledCalls(pending: ReadonlySet<Promise<unknown>>): Promise<void> {
+  const deadline = Promise.withResolvers<void>();
+  const timer = setTimeout(deadline.resolve, 5_000);
+  try {
+    await Promise.race([Promise.allSettled(pending), deadline.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function executeCalls(
   calls: readonly ExecutableCall[],
   options: ExecuteCallsOptions,
 ): Promise<CallBatch> {
+  const maxResultBytes = options.maxResultBytes;
+  const budgetController = maxResultBytes !== undefined ? new AbortController() : undefined;
+  const onParentAbort =
+    budgetController !== undefined
+      ? () => budgetController.abort(options.abortSignal?.reason)
+      : undefined;
+  if (budgetController !== undefined && options.abortSignal !== undefined) {
+    if (options.abortSignal.aborted) budgetController.abort(options.abortSignal.reason);
+    else options.abortSignal.addEventListener("abort", onParentAbort!, { once: true });
+  }
+  const effectiveAbortSignal = budgetController?.signal ?? options.abortSignal;
   const searchable = options.tools.get(SEARCH_TOOL_NAME) !== undefined;
   const allowTaskPromotion = options.allowTaskPromotion ?? options.mode === "evaluate";
+  const pendingExecutions = new Set<Promise<unknown>>();
+  const trackExecution = (execution: Promise<unknown>) => {
+    pendingExecutions.add(execution);
+    const remove = () => pendingExecutions.delete(execution);
+    void execution.then(remove, remove);
+  };
   const runCall = async (call: ExecutableCall) => {
     const { callId, input, toolName } = call;
     const definition = options.tools.get(toolName);
@@ -764,7 +827,7 @@ export async function executeCalls(
         } else if (resolution.kind === "error") {
           throw resolution.error;
         } else {
-          throwIfTurnAborted(options.abortSignal);
+          throwIfTurnAborted(effectiveAbortSignal);
           outcome = {
             settled: [interruptedResult(callId, toolName)],
             toolResults: [],
@@ -775,9 +838,11 @@ export async function executeCalls(
           call,
           {
             ...options,
+            abortSignal: effectiveAbortSignal,
             allowTaskPromotion,
             definition,
             searchable,
+            trackExecution,
             ...(call.responder !== undefined && { responder: call.responder }),
             ...(call.beforeResult !== undefined && { beforeResult: call.beforeResult }),
           },
@@ -794,7 +859,7 @@ export async function executeCalls(
       };
     } catch (error) {
       throwIfSessionStreamDead(error);
-      throwIfTurnAborted(options.abortSignal);
+      throwIfTurnAborted(effectiveAbortSignal);
       if (options.mode === "recheck") throw error;
       return {
         callId,
@@ -802,23 +867,76 @@ export async function executeCalls(
       };
     }
   };
-  const runBatch = async (): Promise<
-    PromiseSettledResult<Awaited<ReturnType<typeof runCall>>>[]
-  > => {
-    if (hasNativeAsyncContext || calls.length <= 1) {
-      return await Promise.allSettled(calls.map(runCall));
+  let retainedResultBytes = 0;
+  let budgetError: BatchResultBudgetError | undefined;
+  const checkBudget = (value: Awaited<ReturnType<typeof runCall>>): boolean => {
+    if (maxResultBytes === undefined || budgetError !== undefined) return budgetError === undefined;
+    retainedResultBytes += measureBatchOutcomeBytes(value.outcome);
+    if (retainedResultBytes > maxResultBytes) {
+      budgetError = new BatchResultBudgetError(retainedResultBytes, maxResultBytes);
+      budgetController?.abort(budgetError);
+      return false;
     }
-    const results: PromiseSettledResult<Awaited<ReturnType<typeof runCall>>>[] = [];
-    for (const call of calls) {
-      try {
-        results.push({ status: "fulfilled", value: await runCall(call) });
-      } catch (reason) {
-        results.push({ reason, status: "rejected" });
-      }
-    }
-    return results;
+    return true;
   };
-  const finished = await runBatch();
+  const max = !hasNativeAsyncContext
+    ? 1
+    : options.maxConcurrency && options.maxConcurrency > 0
+      ? Math.floor(options.maxConcurrency)
+      : calls.length;
+  const runBatch = async () => {
+    if (options.shouldStop?.()) return [];
+    const results: PromiseSettledResult<Awaited<ReturnType<typeof runCall>>>[] = [];
+    if (calls.length <= 1 || max >= calls.length) {
+      const settledBatch = await Promise.allSettled(
+        calls.map((c) =>
+          runCall(c).then((value) => {
+            if (!checkBudget(value)) throw budgetError!;
+            return value;
+          }),
+        ),
+      );
+      if (budgetError !== undefined) return [];
+      return settledBatch;
+    }
+    let cursor = 0;
+    const worker = async () => {
+      while (
+        !effectiveAbortSignal?.aborted &&
+        !options.shouldStop?.() &&
+        budgetError === undefined &&
+        cursor < calls.length
+      ) {
+        const i = cursor++;
+        const settledOne = await runCall(calls[i]!).then(
+          (value) => {
+            if (!checkBudget(value)) return { reason: budgetError!, status: "rejected" as const };
+            return { status: "fulfilled" as const, value };
+          },
+          (reason) => ({ reason, status: "rejected" as const }),
+        );
+        if (budgetError !== undefined) {
+          results.length = 0;
+          break;
+        }
+        results[i] = settledOne;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(max, calls.length) }, worker));
+    return budgetError !== undefined ? [] : results.filter(Boolean);
+  };
+  let finished: PromiseSettledResult<Awaited<ReturnType<typeof runCall>>>[];
+  try {
+    finished = await runBatch();
+  } finally {
+    if (onParentAbort !== undefined) {
+      options.abortSignal?.removeEventListener("abort", onParentAbort);
+    }
+  }
+  if (budgetError !== undefined) {
+    if (pendingExecutions.size > 0) await drainCancelledCalls(pendingExecutions);
+    throw budgetError;
+  }
   const completed = finished.flatMap((entry) =>
     entry.status === "fulfilled" ? [entry.value] : [],
   );
@@ -827,6 +945,7 @@ export async function executeCalls(
   );
   const rejected = finished.find((entry) => entry.status === "rejected");
   const aborted = options.abortSignal?.aborted === true;
+  if (aborted && pendingExecutions.size > 0) await drainCancelledCalls(pendingExecutions);
   if (rejected?.status === "rejected" && (options.mode === "evaluate" || !aborted)) {
     await cancelPromotedTasks(promoted);
     throw rejected.reason;

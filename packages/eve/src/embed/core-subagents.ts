@@ -120,9 +120,8 @@ function subtractUsage(
     out[key] = val;
     if (val > 0) any = true;
   }
-  const costUsd =
-    total.costUsd === undefined ? undefined : Math.max(0, total.costUsd - (charged?.costUsd ?? 0));
-  if (costUsd !== undefined) {
+  if (total.costUsd !== undefined) {
+    const costUsd = Math.max(0, total.costUsd - (charged?.costUsd ?? 0));
     out.costUsd = costUsd;
     if (costUsd > 0) any = true;
   }
@@ -130,6 +129,16 @@ function subtractUsage(
 }
 const addUsage = (a: TokenUsage | undefined, b: TokenUsage | undefined): TokenUsage | undefined =>
   a === undefined ? b : b === undefined ? a : addTokenUsage(a, b);
+const originOf = (
+  row: InteractionRow,
+  view: ReturnType<typeof storedProjection>["view"] | undefined,
+  sessionId: string,
+  interactionId: string,
+) => {
+  if (row.origin !== undefined) return row.origin;
+  const call = view !== undefined ? askedCall(view, row) : undefined;
+  return { ...(call !== undefined && { call }), interactionId, sessionId };
+};
 const err = (value: string): ToolResultPart["output"] => ({ type: "error-text", value });
 const text = (value: string): ToolResultPart["output"] => ({ type: "text", value });
 const tasksKey = (sessionId: string) => `tasks:${sessionId}`;
@@ -230,29 +239,24 @@ type SubagentState =
       readonly turnId?: string;
     });
 
-const isString = (value: unknown): value is string => typeof value === "string";
-const isNumber = (value: unknown): value is number => typeof value === "number";
-const isStringArray = (value: unknown): value is readonly string[] =>
-  Array.isArray(value) && value.every(isString);
-const optional = <T>(value: unknown, is: (candidate: unknown) => candidate is T) =>
-  value === undefined || is(value);
-const optionalTrue = (value: unknown) => value === undefined || value === true;
+const isString = (v: unknown): v is string => typeof v === "string";
+const isStringArray = (v: unknown): v is readonly string[] => Array.isArray(v) && v.every(isString);
+const opt = <T>(v: unknown, fn: (c: unknown) => c is T) => v === undefined || fn(v);
+const isTokenUsage = (v: unknown): v is TokenUsage =>
+  isObject(v) &&
+  USAGE_KEYS.every((k) => typeof v[k] === "number") &&
+  (v.costUsd === undefined || typeof v.costUsd === "number");
 
-const isTokenUsage = (value: unknown): value is TokenUsage =>
-  isObject(value) &&
-  USAGE_KEYS.every((key) => isNumber(value[key])) &&
-  optional(value.costUsd, isNumber);
-
-const isCoreTask = (value: unknown): value is CoreTask =>
-  isObject(value) &&
-  isString(value.prompt) &&
-  isString(value.target) &&
-  optional(value.chargedUsage, isTokenUsage) &&
-  optional(value.childSessionId, isString) &&
-  optional(value.deliveryId, isString) &&
-  optional(value.error, isString) &&
-  optional(value.route, isStringArray) &&
-  optionalTrue(value.collected);
+const isCoreTask = (v: unknown): v is CoreTask =>
+  isObject(v) &&
+  isString(v.prompt) &&
+  isString(v.target) &&
+  opt(v.chargedUsage, isTokenUsage) &&
+  opt(v.childSessionId, isString) &&
+  opt(v.deliveryId, isString) &&
+  opt(v.error, isString) &&
+  opt(v.route, isStringArray) &&
+  (v.collected === undefined || v.collected === true);
 
 function parseCoreTasks(raw: string, sessionId: string): Readonly<Record<string, CoreTask>> {
   const parsed: unknown = JSON.parse(raw);
@@ -267,15 +271,15 @@ function parseCoreTasks(raw: string, sessionId: string): Readonly<Record<string,
 
 const isSubagentState = (raw: unknown): raw is SubagentState =>
   isObject(raw) &&
-  optional(raw.childSessionId, isString) &&
-  optional(raw.interactionIds, isStringArray) &&
+  opt(raw.childSessionId, isString) &&
+  opt(raw.interactionIds, isStringArray) &&
   (raw.op === "cancel" || raw.op === "wait"
     ? isString(raw.taskId)
     : raw.op === undefined &&
       isString(raw.prompt) &&
       isString(raw.target) &&
-      optional(raw.turnId, isString) &&
-      optionalTrue(raw.background));
+      opt(raw.turnId, isString) &&
+      (raw.background === undefined || raw.background === true));
 
 const parseSubagentState = (raw: unknown): SubagentState | undefined =>
   isSubagentState(raw) ? raw : undefined;
@@ -320,11 +324,7 @@ async function backgroundRootOf(
   ) {
     return undefined;
   }
-  let root = owner;
-  while (root.includes(SUBAGENT_SESSION_MARKER)) {
-    root = root.slice(0, root.lastIndexOf(SUBAGENT_SESSION_MARKER));
-  }
-  return root;
+  return rootSessionIdOf(owner) ?? owner;
 }
 
 async function readRecordDirect(
@@ -335,24 +335,31 @@ async function readRecordDirect(
   return entry === undefined ? undefined : parseSessionRecord(entry.value);
 }
 
-async function unchargedTaskUsage(
-  storage: SessionStorage,
-  sessionId: string,
-): Promise<TokenUsage | undefined> {
+async function listTaskGroups(storage: SessionStorage, sessionId: string) {
   const directPrefix = tasksKey(sessionId);
   const nestedPrefix = `${directPrefix}${SUBAGENT_SESSION_MARKER}`;
   const keys = (await storage.list(directPrefix)).filter(
     (key) => key === directPrefix || key.startsWith(nestedPrefix),
   );
+  return await Promise.all(
+    keys.map(async (key) => {
+      const ownerId = key.slice("tasks:".length);
+      return { ownerId, tasks: (await readTasks(storage, ownerId)).tasks };
+    }),
+  );
+}
+
+async function unchargedTaskUsage(
+  storage: SessionStorage,
+  sessionId: string,
+): Promise<TokenUsage | undefined> {
   let total: TokenUsage | undefined;
-  for (const key of keys) {
-    const ownerId = key.slice("tasks:".length);
-    const { tasks } = await readTasks(storage, ownerId);
+  for (const { ownerId, tasks } of await listTaskGroups(storage, sessionId)) {
     for (const [id, task] of Object.entries(tasks)) {
-      const childSessionId = task.childSessionId ?? childIdOf(ownerId, id);
-      const childTotal = positiveUsageOf(await readRecordDirect(storage, childSessionId));
-      const delta = subtractUsage(childTotal, task.chargedUsage);
-      total = addUsage(total, delta);
+      const childTotal = positiveUsageOf(
+        await readRecordDirect(storage, task.childSessionId ?? childIdOf(ownerId, id)),
+      );
+      total = addUsage(total, subtractUsage(childTotal, task.chargedUsage));
     }
   }
   return total;
@@ -495,27 +502,21 @@ export function withSubagentTasks<R extends FencedActorRuntime>(
         const childRecord = await child.getRecord(childSessionId);
         const childView = childRecord?.state ? storedProjection(childRecord.state).view : undefined;
         for (const entry of await child.pending(childSessionId)) {
-          const targetInteractionId = entry.targetInteractionId ?? entry.row.interactionId;
-          const call =
-            entry.row.origin?.call ??
-            (childView !== undefined ? askedCall(childView, entry.row) : undefined);
-          const origin = entry.row.origin ?? {
-            ...(call !== undefined && { call }),
-            interactionId: targetInteractionId,
-            sessionId: entry.sessionId,
-          };
+          const { row: childRow } = entry;
+          const targetInteractionId = entry.targetInteractionId ?? childRow.interactionId;
+          const origin = originOf(childRow, childView, entry.sessionId, targetInteractionId);
           const key = `${origin.sessionId}:${origin.interactionId}`;
           if (seen.has(key)) continue;
           seen.add(key);
           const mirror = own.find(
-            (row) =>
-              row.origin?.sessionId === origin.sessionId &&
-              row.origin.interactionId === origin.interactionId,
+            (r) =>
+              r.origin?.sessionId === origin.sessionId &&
+              r.origin.interactionId === origin.interactionId,
           );
           if (mirror !== undefined) adopted.add(mirror.interactionId);
           const row = {
-            ...entry.row,
-            interactionId: `${ownerPrefix}${taskId}~${entry.row.interactionId}`,
+            ...childRow,
+            interactionId: `${ownerPrefix}${taskId}~${childRow.interactionId}`,
             origin,
           };
           found.push(
@@ -544,8 +545,7 @@ export function withSubagentTasks<R extends FencedActorRuntime>(
     async stopTasks(sessionId) {
       let allStopped = true;
       for (const { child, childSessionId } of await tasksOf(sessionId)) {
-        const stopped = await stopChild(child, childSessionId);
-        if (!stopped) allStopped = false;
+        if (!(await stopChild(child, childSessionId))) allStopped = false;
       }
       return allStopped;
     },
@@ -613,63 +613,35 @@ export function createCoreActorRuntime(
     boundStepLifecycle === undefined
       ? optHostPorts
       : { ...optHostPorts, stepLifecycle: boundStepLifecycle };
-  const {
-    actorName,
-    agentIdentity,
-    cacheScope,
-    defaultSettings,
-    eagerToolExecution,
-    harness,
-    sessionUsageLimit,
-  } = core;
   const fenced = createFencedActorRuntime({
     ...options,
-    ...(actorName !== undefined && { actorName }),
-    agentIdentity,
-    cacheScope,
+    ...core,
     continuations,
-    ...(defaultSettings !== undefined && { defaultSettings }),
-    ...(eagerToolExecution === true && { eagerToolExecution: true }),
-    ...(subagents !== undefined && { externalUsage: (sid) => unchargedTaskUsage(storage, sid) }),
-    harness,
-    ...(hostPorts !== undefined && { hostPorts }),
+    externalUsage: subagents !== undefined ? (sid) => unchargedTaskUsage(storage, sid) : undefined,
+    hostPorts,
     resolveModel: composeModelResolver(core.resolveModel, resolveModel),
     rootSessionIdOf,
-    ...(sessionUsageLimit !== undefined && { sessionUsageLimit }),
   });
-  const resolveByRoute = (route: readonly string[]): CoreActorRuntime | undefined => {
-    let cur: CoreActorRuntime | undefined = self;
-    for (const step of route) cur = cur?.subagent?.(step);
-    return cur;
-  };
-  const tasksOf = async (sessionId: string) => {
-    const directPrefix = tasksKey(sessionId);
-    const nestedPrefix = `${directPrefix}${SUBAGENT_SESSION_MARKER}`;
-    const keys = (await storage.list(directPrefix)).filter(
-      (key) => key === directPrefix || key.startsWith(nestedPrefix),
-    );
-    const found: SubagentTaskRef[] = [];
-    for (const key of keys) {
-      const ownerId = key.slice("tasks:".length);
-      const { tasks } = await readTasks(storage, ownerId);
-      for (const [id, task] of Object.entries(tasks)) {
-        const relativeRoute =
+  const tasksOf = async (sessionId: string) =>
+    (await listTaskGroups(storage, sessionId)).flatMap(({ ownerId, tasks }) =>
+      Object.entries(tasks).flatMap(([taskId, task]) => {
+        const route =
           task.route !== undefined && task.route.length > baseRoute.length
             ? task.route.slice(baseRoute.length)
             : [task.target];
-        const child = resolveByRoute(relativeRoute);
-        if (child) {
-          found.push({
-            child,
-            childSessionId: task.childSessionId ?? childIdOf(ownerId, id),
-            ownerId,
-            taskId: id,
-          });
-        }
-      }
-    }
-    return found;
-  };
+        const child = route.reduce<CoreActorRuntime | undefined>((c, s) => c?.subagent?.(s), self);
+        return child
+          ? [
+              {
+                child,
+                childSessionId: task.childSessionId ?? childIdOf(ownerId, taskId),
+                ownerId,
+                taskId,
+              },
+            ]
+          : [];
+      }),
+    );
   const self: CoreActorRuntime = withSubagentTasks(fenced, {
     now,
     rootOf: (id) => backgroundRootOf(storage, id),
@@ -869,18 +841,23 @@ export function createSubagentDriver(
         return subtractUsage(childTotal, targetTask.chargedUsage);
       };
       const parentAuth = runtime.ctx.get(AuthKey);
-      const parentInitiator = runtime.ctx.has(InitiatorAuthKey)
-        ? (runtime.ctx.get(InitiatorAuthKey) ?? null)
-        : parentAuth;
-      const parentSteeredBy = runtime.ctx.get(SteeredByKey);
       const inheritedAuth = task.auth !== undefined ? task.auth : parentAuth;
-      const inheritedInitiator = task.initiator !== undefined ? task.initiator : parentInitiator;
-      const inheritedSteeredBy = task.steeredBy !== undefined ? task.steeredBy : parentSteeredBy;
-      const promptInput = (): HarnessStepInput => ({
+      const inheritedInitiator =
+        task.initiator !== undefined
+          ? task.initiator
+          : runtime.ctx.has(InitiatorAuthKey)
+            ? (runtime.ctx.get(InitiatorAuthKey) ?? null)
+            : parentAuth;
+      const inheritedSteeredBy =
+        task.steeredBy !== undefined ? task.steeredBy : runtime.ctx.get(SteeredByKey);
+      const authFields = {
         ...(inheritedAuth !== undefined && { auth: inheritedAuth }),
         ...(inheritedInitiator !== undefined && { initiator: inheritedInitiator }),
         ...(inheritedSteeredBy !== undefined &&
           inheritedSteeredBy.length > 0 && { steeredBy: inheritedSteeredBy }),
+      };
+      const promptInput = (): HarnessStepInput => ({
+        ...authFields,
         deliveries: [
           { deliveryId: promptDeliveryId, parts: [{ kind: "text" as const, text: task.prompt }] },
         ],
@@ -913,9 +890,10 @@ export function createSubagentDriver(
         );
       };
 
+      const outside = <T>(fn: () => T) => withoutActiveContextScope(fn, runtime.ctx);
       if (state.op === "cancel") {
         await stopChild(child, childSessionId, runtime.ctx);
-        await withoutActiveContextScope(() => running.get(childSessionId), runtime.ctx);
+        await outside(() => running.get(childSessionId));
         return await done(
           text(`Cancelled task ${taskId}.`),
           await collectTaskUsage(task, undefined, false),
@@ -941,14 +919,11 @@ export function createSubagentDriver(
           childSessionId = childIdOf(parentId, taskId);
         }
         const storedTask: CoreTask = {
-          ...(inheritedAuth !== undefined && { auth: inheritedAuth }),
+          ...authFields,
           childSessionId,
           deliveryId: promptDeliveryId,
-          ...(inheritedInitiator !== undefined && { initiator: inheritedInitiator }),
           prompt: task.prompt,
           route: [...baseRoute, task.target],
-          ...(inheritedSteeredBy !== undefined &&
-            inheritedSteeredBy.length > 0 && { steeredBy: inheritedSteeredBy }),
           target: task.target,
         };
         await ensureChildOpened();
@@ -959,24 +934,22 @@ export function createSubagentDriver(
         }
         if (!running.has(childSessionId)) {
           const fields = { sessionId: childSessionId, taskId };
-          const recordFailure = async (error: unknown) => {
-            log.error("a background subagent task failed", { ...fields, error });
-            try {
-              const latest = (await host.readTasks(parentId))[taskId];
-              await host.writeTask(parentId, taskId, {
-                ...(latest ?? storedTask),
-                error: error instanceof Error ? error.message : String(error),
-              });
-            } catch (writeError) {
-              log.error("failed to record a background subagent failure", {
-                ...fields,
-                error: writeError,
-              });
-            }
-          };
           const work = child
             .deliver(childSessionId, promptInput())
-            .catch(recordFailure)
+            .catch(async (error: unknown) => {
+              log.error("a background subagent task failed", { ...fields, error });
+              await host
+                .writeTask(parentId, taskId, {
+                  ...((await host.readTasks(parentId))[taskId] ?? storedTask),
+                  error: error instanceof Error ? error.message : String(error),
+                })
+                .catch((writeError) =>
+                  log.error("failed to record a background subagent failure", {
+                    ...fields,
+                    error: writeError,
+                  }),
+                );
+            })
             .finally(() => running.delete(childSessionId));
           running.set(childSessionId, work);
         }
@@ -990,9 +963,8 @@ export function createSubagentDriver(
       const abortSignal = runtime.config.abortSignal;
       await ensureChildOpened();
       const opts = host.childDriveOptions?.(parentId, abortSignal) ?? { abortSignal };
-      await withoutActiveContextScope(
-        () => untilSettledOrAborted(running.get(childSessionId) ?? Promise.resolve(), abortSignal),
-        runtime.ctx,
+      await outside(() =>
+        untilSettledOrAborted(running.get(childSessionId) ?? Promise.resolve(), abortSignal),
       );
       throwIfTurnAborted(abortSignal);
       const failed = state.op === "wait" ? (await host.readTasks(parentId))[taskId] : undefined;
@@ -1038,16 +1010,10 @@ export function createSubagentDriver(
               }),
               ...(matchedCallbacks.length > 0 && { authorizationCallbacks: matchedCallbacks }),
             };
-      let delivered = await withoutActiveContextScope(
-        () => child.deliver(childSessionId, childInput, opts),
-        runtime.ctx,
-      );
+      let delivered = await outside(() => child.deliver(childSessionId, childInput, opts));
       throwIfTurnAborted(abortSignal);
       if (delivered.duplicate && delivered.status !== "idle") {
-        const woken = await withoutActiveContextScope(
-          () => child.wake(childSessionId, opts),
-          runtime.ctx,
-        );
+        const woken = await outside(() => child.wake(childSessionId, opts));
         throwIfTurnAborted(abortSignal);
         if (woken) delivered = woken;
       }
@@ -1056,66 +1022,54 @@ export function createSubagentDriver(
       const view = record?.state ? storedProjection(record.state).view : undefined;
       const openInChild = view === undefined ? [] : openInteractions(view);
       const stillOpen = new Set(openInChild.map((row) => row.interactionId));
-      const settledRelayed = answered.filter(({ interactionId }) => !stillOpen.has(interactionId));
-      const outcomeByResponseId = new Map(
-        settledRelayed.map(({ answer, interactionId }) => [
-          answer.responseId,
-          view?.interactions[interactionId]?.outcome === "declined"
-            ? ("declined" as const)
-            : ("accepted" as const),
-        ]),
-      );
+      const settledRelayed = answered
+        .filter(({ interactionId }) => !stillOpen.has(interactionId))
+        .map((e) => ({
+          ...e,
+          outcome:
+            view?.interactions[e.interactionId]?.outcome === "declined"
+              ? ("declined" as const)
+              : ("accepted" as const),
+        }));
       await settleAsks(
         store,
-        settledRelayed.map(({ answer }) => answer),
-        (answer) => outcomeByResponseId.get(answer.responseId) ?? "accepted",
+        settledRelayed.map((e) => e.answer),
+        (a) => settledRelayed.find((e) => e.answer === a)?.outcome ?? "accepted",
       );
-      if (
-        settledRelayed.some(
-          ({ answer, kind }) =>
-            kind === "budget" && outcomeByResponseId.get(answer.responseId) === "declined",
-        )
-      ) {
+      if (settledRelayed.some((e) => e.kind === "budget" && e.outcome === "declined")) {
         throw new SessionLimitDeclinedError();
       }
       const refusedAnswers = answered
         .filter(
-          ({ answer, interactionId }) =>
-            stillOpen.has(interactionId) &&
-            view?.responses[answer.responseId]?.status !== "admitted",
+          (e) =>
+            stillOpen.has(e.interactionId) &&
+            view?.responses[e.answer.responseId]?.status !== "admitted",
         )
-        .map(({ answer }) => answer);
+        .map((e) => e.answer);
       if (refusedAnswers.length > 0) {
         await refuseAsks(store, refusedAnswers, "The child session refused this response.");
       }
       if (delivered.status !== "idle") {
         const open = delivered.status === "running" ? [] : openInChild;
+        const openIds = new Set(open.map((r) => r.interactionId));
         const live = relayed();
+        const liveIds = new Set(live.map((e) => e.childId));
         await withdrawAsks(
           store,
-          live
-            .filter(({ childId }) => !open.some((row) => row.interactionId === childId))
-            .map(({ row }) => row),
+          live.filter(({ childId }) => !openIds.has(childId)).map(({ row }) => row),
           "asker-ended",
         );
         await openAsks(
           store,
           open
-            .filter((row) => !live.some(({ childId }) => childId === row.interactionId))
-            .map((row) => {
-              const call = view !== undefined ? askedCall(view, row) : undefined;
-              return {
-                ...(row.audience !== undefined && { audience: row.audience }),
-                interactionId: prefix + row.interactionId,
-                origin: row.origin ?? {
-                  ...(call !== undefined && { call }),
-                  interactionId: row.interactionId,
-                  sessionId: childSessionId,
-                },
-                request: row.request,
-                subject: { callId },
-              };
-            }),
+            .filter((row) => !liveIds.has(row.interactionId))
+            .map((row) => ({
+              ...(row.audience !== undefined && { audience: row.audience }),
+              interactionId: prefix + row.interactionId,
+              origin: originOf(row, view, childSessionId, row.interactionId),
+              request: row.request,
+              subject: { callId },
+            })),
         );
         const admittedInChild =
           view === undefined ? new Set<string>() : answeredInteractionIds(view);
@@ -1164,21 +1118,19 @@ export function createSubagentDriver(
           : input.toolName === CORE_TASK_CANCEL_TOOL_NAME
             ? "cancel"
             : undefined;
-      let state: JsonValue | undefined;
-      if (op !== undefined && typeof taskId === "string") {
-        state = { op, taskId };
-      } else if (
-        input.toolName === CORE_SUBAGENT_TOOL_NAME &&
-        typeof target === "string" &&
-        typeof prompt === "string"
-      ) {
-        state = {
-          prompt,
-          target,
-          turnId: input.event.turnId,
-          ...(background === true && { background: true }),
-        };
-      }
+      const state: JsonValue | undefined =
+        op !== undefined && typeof taskId === "string"
+          ? { op, taskId }
+          : input.toolName === CORE_SUBAGENT_TOOL_NAME &&
+              typeof target === "string" &&
+              typeof prompt === "string"
+            ? {
+                prompt,
+                target,
+                turnId: input.event.turnId,
+                ...(background === true && { background: true }),
+              }
+            : undefined;
       return state === undefined
         ? undefined
         : {
