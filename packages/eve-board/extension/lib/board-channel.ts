@@ -62,7 +62,7 @@ import {
   formatWatchContext,
   isPersonAuthor,
 } from "./inbound.ts";
-import type { BoardTargetResolver, BoardTenant } from "./tenancy.ts";
+import type { BoardTarget, BoardTargetResolver, BoardTenant } from "./tenancy.ts";
 import {
   parseInteractionAnswer,
   parseInteractionCard,
@@ -505,6 +505,8 @@ export function createBoardChannel(
 const TYPING_LEASE_SECONDS = 60;
 const TYPING_CLEAR_LEASE_SECONDS = 1;
 const TYPING_REFRESH_MS = 30_000;
+/** Long enough to cover a session starting after a wake; the turn's own status replaces it, and a wake that starts no turn lets it lapse. */
+const WAKE_TYPING_LEASE_SECONDS = 8;
 const TYPING_STATUS_MAX_LENGTH = 50;
 
 interface LiveTyping {
@@ -655,8 +657,11 @@ interface Wake {
   readonly deployment: BoardClient;
   readonly key: string;
   readonly model: BoardClient;
+  /** The client a resolved target acts as on this board. */
+  readonly modelFor: (target: BoardTarget) => BoardClient;
   readonly from: ChannelFrom<BoardChannelState>;
   readonly name: string | undefined;
+  readonly profile: string | undefined;
   readonly resolve: BoardTargetResolver | undefined;
   readonly tenant: BoardTenant | undefined;
   readonly self: { readonly actor: string };
@@ -695,7 +700,10 @@ export async function drainMatches(
     from: options.from,
     key: target.key,
     model,
+    modelFor: (resolved) =>
+      boardClients({ ...target, can: resolved.can, profile: resolved.profile }).model,
     name: target.name,
+    profile: target.profile,
     resolve:
       options.resolve ??
       ("settings" in options ? options.settings.multiTenant?.resolve : undefined),
@@ -796,7 +804,10 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
       channel: message.channel,
       noSync: message.noSync,
       threadId: boardThreadId(message),
-      ...(wake.tenant !== undefined && { team: wake.tenant.team }),
+      ...(wake.tenant !== undefined && {
+        ...(wake.profile !== undefined && { profile: wake.profile }),
+        team: wake.tenant.team,
+      }),
       watch: record.id,
       ...(options?.task !== undefined && { task: options.task }),
     };
@@ -975,6 +986,12 @@ async function handleResolved(wake: Wake, match: BoardMatch): Promise<boolean> {
         selfSchedule,
         shorthand: wake.shorthand,
       });
+      if (!selfSchedule) {
+        await wake
+          .modelFor(target)
+          .typing(boardThreadId(message), THINKING_STATUS, { lease: WAKE_TYPING_LEASE_SECONDS })
+          .catch((error) => logError("board.typing.error", error, { thread: boardThreadId(message) }));
+      }
       await deliverToSession(wake.from(target.sessionAddress), message, {
         auth: {
           ...defaults,

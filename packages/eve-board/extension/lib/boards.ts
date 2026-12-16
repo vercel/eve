@@ -634,9 +634,8 @@ export function tenantBoardConfig(
  * `selectBoardAsync` for a session, and the one board selection every outbound call of a session uses: replies,
  * typing, cards, tools, and held task claims. A session with a `team` or a `profile` is a tenant session: it
  * may reach only its own board, in its own team. Its profile and grants come from `multiTenant.session`, fresh
- * on every call. Without that hook, a session with no profile acts as the deployment's `profile` and `can`, and
- * a session with another profile fails, because nothing can turn that profile back into grants. Any other
- * session resolves as `selectBoardAsync` does.
+ * on every call. Without that hook a tenant session fails: nothing can turn it into grants, and it never
+ * inherits the deployment's own `profile` and `can`. Any other session resolves as `selectBoardAsync` does.
  */
 export async function selectSessionBoard(
   settings: BoardSettings,
@@ -649,24 +648,21 @@ export async function selectSessionBoard(
     return await selectBoardAsync(settings, requestedKey, session.board, options);
   }
   const resolve = settings.multiTenant?.session;
-  let scope: BoardSessionScope | undefined;
-  if (profile !== undefined && !(resolve === undefined && profile === settings.profile)) {
-    if (resolve === undefined) {
-      throw new Error(
-        `Profile "${profile}" can't act on this board: \`multiTenant.session\` isn't set to turn it into grants.`,
-      );
-    }
-    const granted = await resolve({
-      board: session.board ?? null,
-      profile,
-      team: session.team ?? null,
-    });
-    if (granted == null) throw new Error(`Profile "${profile}" may no longer act on this board.`);
-    if (granted.profile !== profile) {
-      throw new Error("The session's grants belong to a different profile or board.");
-    }
-    scope = granted;
+  if (resolve === undefined || profile === undefined) {
+    throw new Error(
+      "A tenant session can't act on this board: it needs a profile and `multiTenant.session` to turn it into grants.",
+    );
   }
+  const granted = await resolve({
+    board: session.board ?? null,
+    profile,
+    team: session.team ?? null,
+  });
+  if (granted == null) throw new Error("This session may no longer act on this board.");
+  if (granted.profile !== profile) {
+    throw new Error("The session's grants belong to a different profile or board.");
+  }
+  const scope: BoardSessionScope = granted;
   const team = scope?.team ?? session.team;
   const board = scope?.board ?? session.board;
   if (

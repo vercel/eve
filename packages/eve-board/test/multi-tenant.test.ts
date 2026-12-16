@@ -30,6 +30,7 @@ import {
 } from "./helpers.ts";
 
 const TENANT_ROUTE = "/eve/v1/board/:team/:board/wake";
+const SVC = { can: { "work/": "all" }, profile: "svc" } as const;
 const AGENT = { can: { "work/": "all" }, profile: "julian-claude" } as const;
 
 function tenantRoute(settings: BoardSettings) {
@@ -82,6 +83,11 @@ test("a tenant wake route gives each (team, board) its own handle and refuses un
   assert.equal(first.deliveries[0]!.message, "for A");
   assert.equal(first.deliveries[0]!.options.state?.board, "brd_a1");
   assert.equal(first.deliveries[0]!.options.state?.team, "team_x");
+  assert.equal(
+    a.calls.some((call) => call.includes("typing")),
+    true,
+    "the wake shows the agent's status before its session starts",
+  );
   assert.equal(
     b.calls.some((call) => call.includes("/matches")),
     false,
@@ -514,11 +520,16 @@ test("the boards tool tells a tenant session about its own board only", async ()
     { id: "brd_a1", name: "A", team: "team_x" },
     { id: "brd_b1", name: "B", team: "team_x" },
   ]);
-  const settings: BoardSettings = { can: { "work/": "all" }, multiTenant: {}, profile: "svc" };
+  const settings: BoardSettings = {
+    can: { "work/": "all" },
+    multiTenant: { session: () => ({ ...SVC, board: "brd_a1", team: "team_x" }) },
+    profile: "svc",
+  };
   const channel = compiledChannel(createBoardChannel(() => settings));
   const state: BoardChannelState = {
     board: "brd_a1",
     channel: "work",
+    profile: "svc",
     team: "team_x",
     threadId: null,
   };
@@ -530,15 +541,10 @@ test("the boards tool tells a tenant session about its own board only", async ()
   });
 });
 
-test("a resolved session keeps its tenant team on replies and typing when multiTenant.session isn't set, and refuses a profile it can't turn into grants", async () => {
+test("a tenant session never inherits the deployment's grants: it acts only through multiTenant.session", async () => {
   const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
   const a = teams.byId.get("brd_a1")!;
   const root = (await a.as("alice", "/messages", { channel: "work", text: "hi" })).message;
-  const settings: BoardSettings = {
-    multiTenant: { resolve: () => [] },
-    profile: "svc",
-  };
-  const channel = compiledChannel(createBoardChannel(() => settings));
   const state: BoardChannelState = {
     board: "brd_a1",
     channel: "work",
@@ -546,19 +552,41 @@ test("a resolved session keeps its tenant team on replies and typing when multiT
     team: "team_x",
     threadId: root.id,
   };
-  const { board } = channel.adapter.createAdapterContext({ session: {}, state });
+  const contextFor = (settings: BoardSettings, session: BoardChannelState) =>
+    compiledChannel(createBoardChannel(() => settings)).adapter.createAdapterContext({
+      session: {},
+      state: session,
+    }).board;
 
+  const unresolved: BoardSettings = {
+    can: { "work/": "all" },
+    multiTenant: { resolve: () => [] },
+    profile: "svc",
+  };
+  await assert.rejects(contextFor(unresolved, state).reply("as the deployment"), /multiTenant\.session/u);
+  await assert.rejects(
+    contextFor(unresolved, { ...state, profile: undefined }).reply("no profile"),
+    /needs a profile/u,
+  );
+
+  const resolved: BoardSettings = {
+    multiTenant: {
+      resolve: () => [],
+      session: (session) =>
+        session.profile === "svc" ? { ...SVC, board: "brd_a1", team: "team_x" } : null,
+    },
+    profile: "svc",
+  };
+  const board = contextFor(resolved, state);
   const reply = await board.reply("in team_x");
   assert.equal(reply.by.profile, "svc");
   await board.typing("working");
   assert.ok(a.calls.some((call) => call.includes("typing")));
   assert.equal(teams.listCalls.length, 0);
-
-  const other = channel.adapter.createAdapterContext({
-    session: {},
-    state: { ...state, profile: "julian-claude" },
-  });
-  await assert.rejects(other.board.reply("as someone else"), /multiTenant\.session/u);
+  await assert.rejects(
+    contextFor(resolved, { ...state, profile: "julian-claude" }).reply("as someone else"),
+    /no longer act/u,
+  );
 });
 
 test("a task claimed in a tenant session renews and settles under the session's team and profile", async () => {
@@ -626,7 +654,10 @@ test("a tenant wake on the default watch path starts sessions in the wake's team
     watchChannel: DEFAULT_WATCH_CHANNEL,
   });
   const a = teams.byId.get("brd_a1")!;
-  const settings: BoardSettings = { multiTenant: {}, profile: "svc" };
+  const settings: BoardSettings = {
+    multiTenant: { session: () => ({ ...SVC, board: "brd_a1", team: "team_x" }) },
+    profile: "svc",
+  };
   const route = tenantRoute(settings);
   const root = (await a.as("alice", "/messages", { channel: "work", text: "hello" })).message;
 
