@@ -14,6 +14,7 @@ import {
   withObservedPrincipals,
   withoutRoots,
 } from "./analyze.js";
+import { frictionFindings } from "./friction.js";
 import { readAgentRuns } from "./agent-runs.js";
 import { transcriptInsights } from "./transcripts.js";
 import { readTraces, traceFindings } from "./traces.js";
@@ -359,6 +360,7 @@ export async function prepare(
       ? transcriptInsights(withoutRoots(evidence.observations, excludedRoots))
       : undefined;
     if (transcripts) extraFindings.push(...transcripts.patterns);
+    if (evidence.complete) extraFindings.push(...(await frictionFindings(c)));
     let signalCount = 0;
     let signalsCheck: Check | undefined;
     if (c.signals) {

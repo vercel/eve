@@ -8,6 +8,7 @@ import {
   type Config,
 } from "./config.js";
 import { store, storageBackend, type Storage } from "./store.js";
+import type { FrictionIssue, FrictionPattern } from "./friction-types.js";
 import type { Observation } from "./types.js";
 
 const PURGE_INTERVAL_MS = 3_600_000;
@@ -35,6 +36,7 @@ export const feedbackScope = defineState<{
   currentTargets: string[];
   previousTargets: string[];
   pendingObservations?: Observation[];
+  friction?: { answer: "previous" | "current"; issue?: FrictionIssue; pattern?: FrictionPattern };
 }>("feedback-scope", () => ({
   current: null,
   previous: null,
@@ -100,7 +102,7 @@ export type ObserveBatchResult = {
   readonly unwritten: number;
 };
 
-export function awaitWithSignal<T>(
+export function awaitChunkWithSignal<T>(
   work: Promise<T>,
   signal: AbortSignal | undefined,
 ): Promise<{ readonly aborted: true } | { readonly aborted: false; readonly value: T }> {
@@ -136,7 +138,7 @@ export async function observeBatch(
   if (samples.length === 0) return { status: "ok", unwritten: 0 };
   if (options.signal?.aborted) return { status: "aborted", unwritten: samples.length };
   const backend = store(c);
-  const settled = await awaitWithSignal(
+  const settled = await awaitChunkWithSignal(
     backend.observeMany(samples).then(
       () => true,
       () => false,
@@ -145,6 +147,7 @@ export async function observeBatch(
   );
   if (settled.aborted) return { status: "aborted", unwritten: samples.length };
   if (!settled.value) return { status: "failed", unwritten: samples.length };
-  if (!options.signal?.aborted) await awaitWithSignal(purgeExpired(c, backend), options.signal);
+  if (!options.signal?.aborted)
+    await awaitChunkWithSignal(purgeExpired(c, backend), options.signal);
   return { status: "ok", unwritten: 0 };
 }

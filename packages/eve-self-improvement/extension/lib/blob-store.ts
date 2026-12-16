@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { BlobNotFoundError, BlobPreconditionFailedError, del, get, list, put } from "@vercel/blob";
+import type { FrictionReport } from "./friction-types.js";
 import { digest } from "./config.js";
 import type { Storage } from "./storage.js";
 import type { Active, Experiment, Lease, Observation } from "./types.js";
@@ -334,6 +335,37 @@ export class BlobStore implements Storage {
   private async index(sample: { expiresAt: number; index: string }) {
     if (sample.expiresAt > this.now())
       await this.objects.write(sample.index, "{}", null, this.ttl(sample.expiresAt) + 1);
+  }
+  async markFriction(week: number, marks: readonly string[]): Promise<void> {
+    const prefix = `${this.prefix}friction/${week}/`;
+    const ttl = this.ttl(week * 1000 + 14 * DAY);
+    await Promise.all(
+      marks.map(async (mark) => {
+        const path = prefix + mark;
+        if (!(await this.objects.write(path, "{}", null, ttl)) && !(await this.objects.read(path)))
+          throw new Error("Friction membership was not recorded");
+      }),
+    );
+  }
+  async frictionMarks(week: number, limit: number): Promise<string[]> {
+    const prefix = `${this.prefix}friction/${week}/`;
+    const marks: string[] = [];
+    for await (const page of this.pages(prefix)) {
+      for (const item of page) {
+        marks.push(item.path.slice(prefix.length));
+        if (marks.length >= limit) return marks;
+      }
+    }
+    return marks;
+  }
+  async sealFriction(report: FrictionReport): Promise<FrictionReport> {
+    const key = `friction:${report.window.from}`;
+    return this.change<FrictionReport>((state) => {
+      const saved = state.records[key];
+      if (saved) return { value: saved.value as FrictionReport, write: false };
+      state.records[key] = { value: report, expiresAt: this.now() + this.ledgerDays * DAY };
+      return { value: report, write: true };
+    });
   }
   async observe(value: Observation): Promise<void> {
     await this.observeMany([value]);

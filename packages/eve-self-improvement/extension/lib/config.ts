@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AccessOperation, AccessRequest, SelfImprovementOptions } from "./types.js";
+import { issueCodes, type FrictionOptions } from "./friction-types.js";
 import type { AgentStaticModelDefinition } from "eve";
 
 type TranscriptOptions = NonNullable<
@@ -137,6 +138,15 @@ export const configSchema = z
     signals: callback<NonNullable<SelfImprovementOptions["signals"]>>().optional(),
     telemetry: z
       .object({
+        friction: z
+          .object({
+            include: callback<FrictionOptions["include"]>(),
+            authorize: callback<FrictionOptions["authorize"]>(),
+            classify: callback<NonNullable<FrictionOptions["classify"]>>().optional(),
+            fileTool: segment.max(128).optional(),
+            shareWithCycles: z.array(z.enum(issueCodes)).max(issueCodes.length).optional(),
+          })
+          .optional(),
         classify:
           callback<
             NonNullable<NonNullable<SelfImprovementOptions["telemetry"]>["classify"]>

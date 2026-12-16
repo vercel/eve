@@ -22,3 +22,9 @@ export type {
   Verdict,
   Window,
 } from "./types.js";
+export type {
+  FrictionIssue,
+  FrictionOptions,
+  FrictionPattern,
+  FrictionReport,
+} from "./friction-types.js";
