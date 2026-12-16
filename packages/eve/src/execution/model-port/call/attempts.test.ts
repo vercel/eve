@@ -1,113 +1,56 @@
-// @linux-only: model attempt retry accounting
+import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { APICallError, jsonSchema, TypeValidationError } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AgentSessionRuntimeOverridesKey, SandboxKey } from "#context/keys.js";
-import { createTestKernel } from "#testing/kernel.js";
-import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
-import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import type { HarnessSession } from "#harness/types.js";
-import { eachEvent } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-
-type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
-type StreamPart = StreamResult["stream"] extends ReadableStream<infer Part> ? Part : never;
+import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
+import { createTestKernel } from "#testing/kernel.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import {
+  streamChunks,
+  textStreamResult,
+  toolCallStreamResult,
+  type EdgeStreamResult,
+} from "#testing/scripted-model.js";
+import { eachEvent } from "#testing/session-machine.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const smallUsage = { inputTokens: 10, outputTokens: 2 };
 const usage = {
   inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 10, total: 10 },
   outputTokens: { reasoning: 0, text: 2, total: 2 },
 };
+const spent = { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 10, outputTokens: 2 };
+const billed = {
+  cacheReadTokens: 2_000,
+  cacheWriteTokens: 0,
+  costUsd: 0.05,
+  inputTokens: 12_000,
+  outputTokens: 300,
+};
 
-function streamOf(parts: readonly StreamPart[]): StreamResult {
-  return {
-    stream: new ReadableStream<StreamPart>({
-      start(controller) {
-        for (const part of parts) controller.enqueue(part);
-        controller.close();
-      },
-    }),
-  };
-}
+const reply = (text: string): EdgeStreamResult => textStreamResult(text, smallUsage);
+const lookupCall = (): EdgeStreamResult =>
+  toolCallStreamResult({ input: "{}", toolCallId: "call_0", toolName: "lookup" }, smallUsage);
 
-const reply = (text: string): StreamPart[] => [
-  { type: "stream-start", warnings: [] },
-  { id: "t", type: "text-start" },
-  { delta: text, id: "t", type: "text-delta" },
-  { id: "t", type: "text-end" },
-  { finishReason: { raw: undefined, unified: "stop" }, type: "finish", usage },
-];
-
-const overloaded = (): StreamResult =>
-  streamOf([
+const overloaded = (): EdgeStreamResult =>
+  streamChunks([
     { type: "stream-start", warnings: [] },
     { error: { message: "Overloaded", type: "overloaded_error" }, type: "error" },
   ]);
 
-async function runStep(
-  doStream: MockLanguageModelV4["doStream"],
-  options: {
-    readonly execute?: () => Promise<string>;
-    readonly onEvent?: (event: SessionEvent) => void;
-    readonly steeringSignal?: AbortSignal;
-  } = {},
-) {
-  vi.spyOn(Math, "random").mockReturnValue(0);
-  vi.spyOn(console, "warn").mockImplementation(() => {});
-  const events: SessionEvent[] = [];
-  const session: HarnessSession = {
-    compaction: {},
-    continuationToken: "http:attempts",
-    history: [],
-    sessionId: "attempts",
-  };
-  const result = await createTestKernel({
-    agent: { model: { id: "m" } },
-    handleEvent: eachEvent(async (event) => {
-      events.push(event);
-      options.onEvent?.(event);
-    }),
-    resolveModel: async () => new MockLanguageModelV4({ doStream }),
-    steeringSignal: options.steeringSignal,
-    tools: new Map([
-      [
-        "lookup",
-        {
-          description: "Looks up a report.",
-          execute: options.execute ?? (async () => "The weekly summary."),
-          inputSchema: jsonSchema({ type: "object" }),
-          name: "lookup",
-        },
-      ],
-    ]),
-  })(session, { message: "Alice asks for the weekly summary." });
-  return {
-    facts: events.filter(
-      (event) => event.type.startsWith("model.") || event.type === "usage.recorded",
-    ),
-    result,
-  };
-}
-
-async function runTurn(
-  doStream: MockLanguageModelV4["doStream"],
-  execute?: () => Promise<string>,
-): Promise<SessionEvent[]> {
-  return (await runStep(doStream, { execute })).facts;
-}
-
-const spent = { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 10, outputTokens: 2 };
-
 const billedEmpty = (
-  finish: "other" | "content-filter",
-  before: readonly StreamPart[] = [],
-): StreamResult =>
-  streamOf([
+  finish: "content-filter" | "other",
+  before: readonly LanguageModelV4StreamPart[] = [],
+): EdgeStreamResult =>
+  streamChunks([
     { type: "stream-start", warnings: [] },
     ...before,
     {
@@ -120,16 +63,9 @@ const billedEmpty = (
       },
     },
   ]);
-const billed = {
-  cacheReadTokens: 2_000,
-  cacheWriteTokens: 0,
-  costUsd: 0.05,
-  inputTokens: 12_000,
-  outputTokens: 300,
-};
 
-const terminated = (before: readonly StreamPart[] = []): StreamResult =>
-  streamOf([
+const terminated = (before: readonly LanguageModelV4StreamPart[] = []): EdgeStreamResult =>
+  streamChunks([
     { type: "stream-start", warnings: [] },
     ...before,
     {
@@ -143,8 +79,8 @@ const terminated = (before: readonly StreamPart[] = []): StreamResult =>
     },
   ]);
 
-const malformed = (): StreamResult => ({
-  stream: new ReadableStream<StreamPart>({
+const malformed = (): EdgeStreamResult => ({
+  stream: new ReadableStream<LanguageModelV4StreamPart>({
     start(controller) {
       controller.enqueue({ type: "stream-start", warnings: [] });
       controller.error(
@@ -156,6 +92,73 @@ const malformed = (): StreamResult => ({
     },
   }),
 });
+
+const badRequest = (url = "https://provider.example/v1/messages", responseBody?: string) =>
+  new APICallError({
+    isRetryable: false,
+    message: "Bad Request",
+    requestBodyValues: {},
+    ...(responseBody !== undefined && { responseBody }),
+    statusCode: 400,
+    url,
+  });
+
+const sessionOf = (sessionId: string): HarnessSession => ({
+  compaction: {},
+  continuationToken: `http:${sessionId}`,
+  history: [],
+  sessionId,
+});
+
+const lookupTools = (execute = async () => "The weekly summary.") =>
+  new Map([
+    [
+      "lookup",
+      {
+        description: "Looks up a report.",
+        execute,
+        inputSchema: jsonSchema({ type: "object" }),
+        name: "lookup",
+      },
+    ],
+  ]);
+
+async function runStep(
+  doStream: MockLanguageModelV4["doStream"],
+  options: {
+    readonly execute?: () => Promise<string>;
+    readonly onEvent?: (event: SessionEvent) => void;
+    readonly steeringSignal?: AbortSignal;
+  } = {},
+) {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const events: SessionEvent[] = [];
+  const result = await createTestKernel({
+    agent: { model: { id: "m" } },
+    handleEvent: eachEvent(async (event) => {
+      events.push(event);
+      options.onEvent?.(event);
+    }),
+    resolveModel: async () => new MockLanguageModelV4({ doStream }),
+    steeringSignal: options.steeringSignal,
+    tools: lookupTools(options.execute),
+  })(sessionOf("attempts"), { message: "Alice asks for the weekly summary." });
+  return {
+    facts: events.filter(
+      (event) => event.type.startsWith("model.") || event.type === "usage.recorded",
+    ),
+    result,
+  };
+}
+
+const runTurn = async (
+  doStream: MockLanguageModelV4["doStream"],
+  execute?: () => Promise<string>,
+) => (await runStep(doStream, { execute })).facts;
+
+const flatFacts = (facts: readonly SessionEvent[]) =>
+  facts.map(({ data, type }) => ({ type, ...data }));
 
 describe("model attempts", () => {
   it("retries a native web search history rejection with plain text and no search tool", async () => {
@@ -174,7 +177,7 @@ describe("model attempts", () => {
           url: "https://gateway.test",
         }),
       )
-      .mockImplementation(async () => streamOf(reply("Recovered.")));
+      .mockImplementation(async () => reply("Recovered."));
     const kernel = createTestKernel({
       agent: { model: { id: "anthropic/claude-sonnet-5-5" } },
       resolveModel: async () =>
@@ -287,8 +290,8 @@ describe("model attempts", () => {
   });
 
   it("records the model the AI Gateway served on the settled run", async () => {
-    const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async () =>
-      streamOf([
+    const facts = await runTurn(async () =>
+      streamChunks([
         { type: "stream-start", warnings: [] },
         { id: "t", type: "text-start" },
         { delta: "Here it is.", id: "t", type: "text-delta" },
@@ -303,8 +306,6 @@ describe("model attempts", () => {
         },
       ]),
     );
-
-    const facts = await runTurn(doStream);
 
     expect(facts.find((fact) => fact.type === "model.settled")?.data).toMatchObject({
       generationId: "gen_1",
@@ -323,11 +324,11 @@ describe("model attempts", () => {
       const doStream = vi
         .fn<MockLanguageModelV4["doStream"]>()
         .mockResolvedValueOnce(failure())
-        .mockImplementation(async () => streamOf(reply("Here it is.")));
+        .mockImplementation(async () => reply("Here it is."));
 
       const facts = await runTurn(doStream);
 
-      expect(facts.map(({ data, type }) => ({ type, ...data }))).toMatchObject([
+      expect(flatFacts(facts)).toMatchObject([
         { runId: "run_0", type: "model.requested" },
         { attempt: 0, runId: "run_0", type: "model.started" },
         {
@@ -354,12 +355,12 @@ describe("model attempts", () => {
           { input: "{}", toolCallId: "call_0", toolName: "lookup", type: "tool-call" },
         ]),
       )
-      .mockImplementation(async () => streamOf(reply("Here it is.")));
+      .mockImplementation(async () => reply("Here it is."));
 
     const facts = await runTurn(doStream, execute);
 
     expect(execute).not.toHaveBeenCalled();
-    expect(facts.map(({ data, type }) => ({ type, ...data }))).toMatchObject([
+    expect(flatFacts(facts)).toMatchObject([
       { runId: "run_0", type: "model.requested" },
       { attempt: 0, runId: "run_0", type: "model.started" },
       { outcome: "abandoned", runId: "run_0", type: "model.settled" },
@@ -374,11 +375,9 @@ describe("model attempts", () => {
     const doStream = vi
       .fn<MockLanguageModelV4["doStream"]>()
       .mockResolvedValueOnce(billedEmpty("other"))
-      .mockImplementation(async () => streamOf(reply("Here it is.")));
+      .mockImplementation(async () => reply("Here it is."));
 
-    const facts = await runTurn(doStream);
-
-    expect(facts.map(({ data, type }) => ({ type, ...data }))).toEqual([
+    expect(flatFacts(await runTurn(doStream))).toEqual([
       { owner: { turnId: "turn_0" }, runId: "run_0", type: "model.requested" },
       { attempt: 0, modelId: "m", runId: "run_0", type: "model.started" },
       { attempt: 0, error: expect.anything(), runId: "run_0", type: "model.retried" },
@@ -399,11 +398,9 @@ describe("model attempts", () => {
           { id: "r", type: "reasoning-end" },
         ]),
       )
-      .mockImplementation(async () => streamOf(reply("Here it is.")));
+      .mockImplementation(async () => reply("Here it is."));
 
-    const facts = await runTurn(doStream);
-
-    expect(facts.map(({ data, type }) => ({ type, ...data }))).toMatchObject([
+    expect(flatFacts(await runTurn(doStream))).toMatchObject([
       { runId: "run_0", type: "model.requested" },
       { attempt: 0, runId: "run_0", type: "model.started" },
       { outcome: "abandoned", runId: "run_0", type: "model.settled" },
@@ -419,7 +416,7 @@ describe("model attempts", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const facts = await runTurn(async () => billedEmpty("content-filter"));
 
-    expect(facts.slice(-2).map(({ data, type }) => ({ type, ...data }))).toMatchObject([
+    expect(flatFacts(facts.slice(-2))).toMatchObject([
       { outcome: "failed", runId: "run_0", type: "model.settled" },
       { owner: { runId: "run_0" }, type: "usage.recorded", usage: billed },
     ]);
@@ -435,7 +432,7 @@ describe("model attempts", () => {
           { delta: '{"query":', id: "call_0", type: "tool-input-delta" },
         ]),
       )
-      .mockImplementation(async () => streamOf(reply("Should not run.")));
+      .mockImplementation(async () => reply("Should not run."));
 
     const { facts, result } = await runStep(doStream, {
       onEvent: (event) => {
@@ -445,36 +442,15 @@ describe("model attempts", () => {
     });
 
     expect(steering.signal.aborted).toBe(true);
-
     expect(result.outcome).toEqual({ kind: "continue", checkpoint: true });
     expect(doStream).toHaveBeenCalledTimes(1);
-    expect(facts.map(({ data, type }) => ({ type, ...data }))).toMatchObject([
+    expect(flatFacts(facts)).toMatchObject([
       { runId: "run_0", type: "model.requested" },
       { attempt: 0, runId: "run_0", type: "model.started" },
       { outcome: "abandoned", runId: "run_0", type: "model.settled" },
     ]);
   });
 });
-
-const lookupCall = (): StreamResult =>
-  streamOf([
-    { type: "stream-start", warnings: [] },
-    { input: "{}", toolCallId: "call_0", toolName: "lookup", type: "tool-call" },
-    { finishReason: { raw: undefined, unified: "tool-calls" }, type: "finish", usage },
-  ]);
-
-const lookupTools = (execute = async () => "The weekly summary.") =>
-  new Map([
-    [
-      "lookup",
-      {
-        description: "Looks up a report.",
-        execute,
-        inputSchema: jsonSchema({ type: "object" }),
-        name: "lookup",
-      },
-    ],
-  ]);
 
 describe("run attributes", () => {
   it("tags the turn's run with what its model call spent, through the sink it's given", async () => {
@@ -483,18 +459,10 @@ describe("run attributes", () => {
       agent: { model: { id: "m" } },
       handleEvent: async () => {},
       resolveModel: async () =>
-        new MockLanguageModelV4({ doStream: async () => streamOf(reply("Here it is.")) }),
+        new MockLanguageModelV4({ doStream: async () => reply("Here it is.") }),
       setAttributes,
       tools: lookupTools(),
-    })(
-      {
-        compaction: {},
-        continuationToken: "http:attributes",
-        history: [],
-        sessionId: "attributes",
-      },
-      { message: "Alice asks for the weekly summary." },
-    );
+    })(sessionOf("attributes"), { message: "Alice asks for the weekly summary." });
 
     expect(setAttributes).toHaveBeenCalledTimes(1);
     expect(setAttributes).toHaveBeenCalledWith(
@@ -516,15 +484,7 @@ describe("run attributes", () => {
         new MockLanguageModelV4({ doStream: async () => billedEmpty("content-filter") }),
       setAttributes,
       tools: new Map(),
-    })(
-      {
-        compaction: {},
-        continuationToken: "http:failed-attributes",
-        history: [],
-        sessionId: "failed-attributes",
-      },
-      { message: "Alice asks for the weekly summary." },
-    );
+    })(sessionOf("failed-attributes"), { message: "Alice asks for the weekly summary." });
 
     expect(setAttributes).toHaveBeenCalledTimes(1);
     expect(setAttributes).toHaveBeenCalledWith(
@@ -558,15 +518,7 @@ describe("run attributes", () => {
           abortController.abort();
           return "The weekly summary.";
         }),
-      })(
-        {
-          compaction: {},
-          continuationToken: "http:early-cancel-attributes",
-          history: [],
-          sessionId: "early-cancel-attributes",
-        },
-        { message: "Alice asks for the weekly summary." },
-      ),
+      })(sessionOf("early-cancel-attributes"), { message: "Alice asks for the weekly summary." }),
     ).rejects.toThrow();
 
     expect(setAttributes).toHaveBeenCalledTimes(1);
@@ -586,15 +538,7 @@ describe("run attributes", () => {
     const doStream = vi
       .fn<MockLanguageModelV4["doStream"]>()
       .mockResolvedValueOnce(lookupCall())
-      .mockRejectedValueOnce(
-        new APICallError({
-          isRetryable: false,
-          message: "Bad Request",
-          requestBodyValues: {},
-          statusCode: 400,
-          url: "https://provider.example/v1/messages",
-        }),
-      );
+      .mockRejectedValueOnce(badRequest());
     const kernel = createTestKernel({
       agent: { model: { id: "m" } },
       handleEvent: async () => {},
@@ -603,15 +547,9 @@ describe("run attributes", () => {
       tools: lookupTools(),
     });
 
-    const first = await kernel(
-      {
-        compaction: {},
-        continuationToken: "http:later-step-zero-spend",
-        history: [],
-        sessionId: "later-step-zero-spend",
-      },
-      { message: "Alice asks for the weekly summary." },
-    );
+    const first = await kernel(sessionOf("later-step-zero-spend"), {
+      message: "Alice asks for the weekly summary.",
+    });
     expect(first.outcome.kind).toBe("continue");
     setAttributes.mockClear();
 
@@ -629,32 +567,16 @@ describe("a failed model call", () => {
     const message = "Alice asks for the weekly summary.";
     const result = await createTestKernel({
       agent: { model: { id: "m" } },
-      handleEvent: eachEvent(async (event) => {
-        events.push(event);
-      }),
+      handleEvent: eachEvent(async (event) => void events.push(event)),
       resolveModel: async () =>
         new MockLanguageModelV4({
           doStream: async () => {
-            throw new APICallError({
-              isRetryable: false,
-              message: "Bad Request",
-              requestBodyValues: {},
-              statusCode: 400,
-              url: "https://provider.example/v1/messages",
-            });
+            throw badRequest();
           },
         }),
       setAttributes,
       tools: new Map(),
-    })(
-      {
-        compaction: {},
-        continuationToken: "http:failed-call",
-        history: [],
-        sessionId: "failed-call",
-      },
-      { message },
-    );
+    })(sessionOf("failed-call"), { message });
 
     expect(setAttributes).not.toHaveBeenCalled();
     expect(events.find((event) => event.type === "model.settled")).toMatchObject({
@@ -680,11 +602,9 @@ describe("image rejection recovery", () => {
         ).length,
       );
       if (fileCounts.length === 1) {
-        throw new APICallError({
-          isRetryable: false,
-          message: "Bad Request",
-          requestBodyValues: {},
-          responseBody: JSON.stringify({
+        throw badRequest(
+          "https://api.anthropic.com/v1/messages",
+          JSON.stringify({
             error: {
               message:
                 "messages.0.content.1.image: image dimensions exceed max allowed size for many-image requests: 3000 pixels",
@@ -692,11 +612,9 @@ describe("image rejection recovery", () => {
             },
             type: "error",
           }),
-          statusCode: 400,
-          url: "https://api.anthropic.com/v1/messages",
-        });
+        );
       }
-      return streamOf(reply("Recovered."));
+      return reply("Recovered.");
     });
 
     const ctx = new ContextContainer();
@@ -707,15 +625,9 @@ describe("image rejection recovery", () => {
       resolveModel: async () => new MockLanguageModelV4({ doStream }),
       tools: new Map(),
     });
-    const initial: HarnessSession = {
-      compaction: {},
-      continuationToken: "http:image-recovery",
-      history: [],
-      sessionId: "image-recovery",
-    };
 
     const first = await contextStorage.run(ctx, () =>
-      kernel(initial, {
+      kernel(sessionOf("image-recovery"), {
         message: [
           { text: "Compare these screenshots.", type: "text" },
           {
@@ -748,7 +660,7 @@ describe("image rejection recovery", () => {
     const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async (options) => {
       seenReasoning.push((options as { readonly reasoning?: unknown }).reasoning);
       if (seenReasoning.length === 1) {
-        return streamOf([
+        return streamChunks([
           { type: "stream-start", warnings: [] },
           { id: "r", type: "reasoning-start" },
           { delta: "Still working through the outline.", id: "r", type: "reasoning-delta" },
@@ -756,7 +668,7 @@ describe("image rejection recovery", () => {
           { finishReason: { raw: "max_tokens", unified: "length" }, type: "finish", usage },
         ]);
       }
-      return streamOf(reply("Finished."));
+      return reply("Finished.");
     });
 
     const ctx = new ContextContainer();
@@ -767,15 +679,9 @@ describe("image rejection recovery", () => {
       resolveModel: async () => new MockLanguageModelV4({ doStream }),
       tools: new Map(),
     });
-    const session: HarnessSession = {
-      compaction: {},
-      continuationToken: "http:reasoning-precedence",
-      history: [],
-      sessionId: "reasoning-precedence",
-    };
 
     const result = await contextStorage.run(ctx, () =>
-      kernel(session, { message: "Summarize the release checklist." }),
+      kernel(sessionOf("reasoning-precedence"), { message: "Summarize the release checklist." }),
     );
     expect(result.outcome).toEqual({ kind: "settled", turn: { output: "Finished." } });
     expect(seenReasoning).toEqual(["xhigh", "low"]);

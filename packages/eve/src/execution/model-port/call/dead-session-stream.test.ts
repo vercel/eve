@@ -1,67 +1,38 @@
-// @linux-only: dead stream during model step
 import { jsonSchema } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import type { HarnessSession } from "#harness/types.js";
-import { createTestKernel } from "#testing/kernel.js";
-import { eachEvent } from "#testing/session-machine.js";
+import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-
-type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
-type StreamPart = StreamResult["stream"] extends ReadableStream<infer Part> ? Part : never;
+import { createTestKernel } from "#testing/kernel.js";
+import {
+  finishChunk,
+  streamChunks,
+  textStreamResult,
+  toolCallStreamResult,
+} from "#testing/scripted-model.js";
+import { eachEvent } from "#testing/session-machine.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const usage = {
-  inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 10, total: 10 },
-  outputTokens: { reasoning: 0, text: 2, total: 2 },
-};
-
-function streamOf(parts: readonly StreamPart[]): StreamResult {
-  return {
-    stream: new ReadableStream<StreamPart>({
-      start(controller) {
-        for (const part of parts) controller.enqueue(part);
-        controller.close();
-      },
-    }),
-  };
-}
-
-const finish = (unified: "stop" | "tool-calls"): StreamPart => ({
-  finishReason: { raw: undefined, unified },
-  type: "finish",
-  usage,
-});
-
-const reply = (text: string): StreamPart[] => [
-  { type: "stream-start", warnings: [] },
-  { id: "t", type: "text-start" },
-  { delta: text, id: "t", type: "text-delta" },
-  { id: "t", type: "text-end" },
-  finish("stop"),
-];
-
-const reasonedReply = (text: string): StreamPart[] => [
-  { type: "stream-start", warnings: [] },
-  { id: "r", type: "reasoning-start" },
-  { delta: "Alice wants this week's numbers.", id: "r", type: "reasoning-delta" },
-  { id: "r", type: "reasoning-end" },
-  ...reply(text).slice(1),
-];
-
-const empty = (): StreamPart[] => [{ type: "stream-start", warnings: [] }];
-
-const lookupCall = (): StreamPart[] => [
-  { type: "stream-start", warnings: [] },
-  { input: "{}", toolCallId: "lookup-1", toolName: "lookup", type: "tool-call" },
-  finish("tool-calls"),
-];
+const reply = () => textStreamResult("Here is your summary.");
+const reasonedReply = () =>
+  streamChunks([
+    { type: "stream-start", warnings: [] },
+    { id: "r", type: "reasoning-start" },
+    { delta: "Alice wants this week's numbers.", id: "r", type: "reasoning-delta" },
+    { id: "r", type: "reasoning-end" },
+    { id: "t", type: "text-start" },
+    { delta: "Here is your summary.", id: "t", type: "text-delta" },
+    { id: "t", type: "text-end" },
+    finishChunk("stop"),
+  ]);
+const empty = () => streamChunks([{ type: "stream-start", warnings: [] }]);
+const lookupCall = () =>
+  toolCallStreamResult({ input: "{}", toolCallId: "lookup-1", toolName: "lookup" });
 
 const unavailable = () =>
   Object.assign(new Error("Stream write failed: HTTP 503"), { statusCode: 503 });
@@ -79,12 +50,6 @@ async function runDeadStep(options: {
   vi.spyOn(console, "error").mockImplementation(() => {});
   let dead: SessionStreamWriteError | undefined;
   let writesAfterDeath = 0;
-  const session: HarnessSession = {
-    compaction: {},
-    continuationToken: "http:dead-stream",
-    history: options.history ?? [],
-    sessionId: "dead-stream",
-  };
   const step = createTestKernel({
     agent: options.agent ?? { model: { id: "m" } },
     handleEvent: eachEvent(async (event) => {
@@ -112,7 +77,15 @@ async function runDeadStep(options: {
       ],
     ]),
   });
-  const outcome = await step(session, { message: "Alice asks for her weekly summary." }).then(
+  const outcome = await step(
+    {
+      compaction: {},
+      continuationToken: "http:dead-stream",
+      history: options.history ?? [],
+      sessionId: "dead-stream",
+    },
+    { message: "Alice asks for her weekly summary." },
+  ).then(
     () => ({ rejected: undefined }),
     (error: unknown) => ({ rejected: error }),
   );
@@ -121,7 +94,7 @@ async function runDeadStep(options: {
 
 describe("a session stream that dies during a model step", () => {
   it("rethrows when a model call's first content write fails, without retrying it", async () => {
-    const doStream = vi.fn(async () => streamOf(reply("Here is your summary.")));
+    const doStream = vi.fn(async () => reply());
     const run = await runDeadStep({
       diesAt: (event) => event.type.startsWith("content."),
       doStream,
@@ -134,9 +107,7 @@ describe("a session stream that dies during a model step", () => {
 
   it("rethrows when the recovery call after an empty response can't write", async () => {
     let calls = 0;
-    const doStream = vi.fn(async () =>
-      streamOf(++calls === 1 ? empty() : reply("Here is your summary.")),
-    );
+    const doStream = vi.fn(async () => (++calls === 1 ? empty() : reply()));
     const run = await runDeadStep({
       diesAt: (event) => event.type.startsWith("content."),
       doStream,
@@ -149,7 +120,7 @@ describe("a session stream that dies during a model step", () => {
 
   it("rethrows a dead stream even when steering cuts the call during the write", async () => {
     const steering = new AbortController();
-    const doStream = vi.fn(async () => streamOf(reasonedReply("Here is your summary.")));
+    const doStream = vi.fn(async () => reasonedReply());
     const run = await runDeadStep({
       diesAt: (event) => event.type.startsWith("content."),
       doStream,
@@ -163,7 +134,7 @@ describe("a session stream that dies during a model step", () => {
   });
 
   it("rethrows an aborted write as is, not as a stalled model stream", async () => {
-    const doStream = vi.fn(async () => streamOf(reply("Here is your summary.")));
+    const doStream = vi.fn(async () => reply());
     const run = await runDeadStep({
       cause: () => new DOMException("The write was aborted.", "AbortError"),
       diesAt: (event) => event.type.startsWith("content."),
@@ -177,11 +148,8 @@ describe("a session stream that dies during a model step", () => {
   });
 
   it("rethrows when the attempt's start can't write, without retrying it", async () => {
-    const doStream = vi.fn(async () => streamOf(reply("Here is your summary.")));
-    const run = await runDeadStep({
-      diesAt: (event) => event.type === "model.started",
-      doStream,
-    });
+    const doStream = vi.fn(async () => reply());
+    const run = await runDeadStep({ diesAt: (event) => event.type === "model.started", doStream });
 
     expect(run.rejected).toBe(run.dead);
     expect(doStream).not.toHaveBeenCalled();
@@ -191,7 +159,7 @@ describe("a session stream that dies during a model step", () => {
   it.each(["call.started", "call.settled"])(
     "rethrows when an inline call's %s can't write, without settling it again",
     async (diesAt) => {
-      const doStream = vi.fn(async () => streamOf(lookupCall()));
+      const doStream = vi.fn(async () => lookupCall());
       const run = await runDeadStep({ diesAt: (event) => event.type === diesAt, doStream });
 
       expect(run.rejected).toBe(run.dead);
@@ -201,7 +169,7 @@ describe("a session stream that dies during a model step", () => {
   );
 
   it("rethrows when a compaction's start can't write, without failing the compaction", async () => {
-    const doStream = vi.fn(async () => streamOf(reply("Here is your summary.")));
+    const doStream = vi.fn(async () => reply());
     const run = await runDeadStep({
       agent: {
         compactionModel: { id: "compaction-model" },

@@ -1,61 +1,49 @@
-// @linux-only: tool loop cancellation
-import type { SessionEvent } from "#protocol/session-event.js";
-import { eachEvent } from "#testing/session-machine.js";
+import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { jsonSchema, type LanguageModel } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
-import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
 import { TurnCancelledError } from "#harness/turn-cancellation.js";
 import type { HarnessEmitFn, HarnessSession } from "#harness/types.js";
-import type { ToolExecuteOptions } from "#tools/definition.js";
+import type { SessionEvent } from "#protocol/session-event.js";
+import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
 import { captureLogRecords } from "#testing/log-records.js";
-
-type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
-type StreamPart = StreamResult["stream"] extends ReadableStream<infer Part> ? Part : never;
+import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
+import { eachEvent } from "#testing/session-machine.js";
+import type { ToolExecuteOptions } from "#tools/definition.js";
 
 const FAILURE_EVENT_TYPES = ["step.failed", "turn.failed", "session.failed"] as const;
 
-function createSession(): HarnessSession {
-  return {
-    compaction: {},
-    continuationToken: "http:integration-session",
-    history: [],
-    sessionId: "integration-session",
-  };
-}
+const createSession = (): HarnessSession => ({
+  compaction: {},
+  continuationToken: "http:integration-session",
+  history: [],
+  sessionId: "integration-session",
+});
 
-function createEventCollector(): {
-  emit: HarnessEmitFn;
-  events: SessionEvent[];
-} {
+function createEventCollector(): { emit: HarnessEmitFn; events: SessionEvent[] } {
   const events: SessionEvent[] = [];
-  const emit: HarnessEmitFn = eachEvent(async (event) => {
-    events.push(event);
-  });
-  return { emit, events };
+  return { emit: eachEvent(async (event) => void events.push(event)), events };
 }
 
-function createConfig(
+const createConfig = (
   model: LanguageModel,
   emit: HarnessEmitFn,
   overrides?: Partial<TestKernelConfig>,
-): TestKernelConfig {
-  return {
-    agent: { model: { id: "integration-model" } },
-    handleEvent: emit,
-    resolveModel: vi.fn().mockResolvedValue(model),
-    tools: new Map(),
-    ...overrides,
-  };
-}
+): TestKernelConfig => ({
+  agent: { model: { id: "integration-model" } },
+  handleEvent: emit,
+  resolveModel: vi.fn().mockResolvedValue(model),
+  tools: new Map(),
+  ...overrides,
+});
 
-function createHangingStreamModel(onStreamStarted: () => void): MockLanguageModelV4 {
-  return new MockLanguageModelV4({
+const createHangingStreamModel = (onStreamStarted: () => void) =>
+  new MockLanguageModelV4({
     modelId: "integration-model",
     provider: "eve-integration-mock",
     doStream: async () => ({
-      stream: new ReadableStream<StreamPart>({
+      stream: new ReadableStream<LanguageModelV4StreamPart>({
         start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
           controller.enqueue({ id: "text-1", type: "text-start" });
@@ -65,16 +53,12 @@ function createHangingStreamModel(onStreamStarted: () => void): MockLanguageMode
       }),
     }),
   });
-}
 
 describe("tool loop cancellation (real AI SDK)", () => {
   it("aborting mid-stream settles with the canonical cancellation and no failure events", async () => {
     const abortController = new AbortController();
     const cancellation = new TurnCancelledError();
-    const model = createHangingStreamModel(() => {
-      abortController.abort(cancellation);
-    });
-
+    const model = createHangingStreamModel(() => abortController.abort(cancellation));
     const { emit, events } = createEventCollector();
     const runStep = createTestKernel(
       createConfig(model, emit, { abortSignal: abortController.signal }),
@@ -83,11 +67,8 @@ describe("tool loop cancellation (real AI SDK)", () => {
     await expect(runStep(createSession(), { message: "Do a lot of work" })).rejects.toBe(
       cancellation,
     );
-
     const eventTypes = events.map((event) => event.type);
-    for (const failureType of FAILURE_EVENT_TYPES) {
-      expect(eventTypes).not.toContain(failureType);
-    }
+    for (const failureType of FAILURE_EVENT_TYPES) expect(eventTypes).not.toContain(failureType);
   });
 
   it("neither fails nor retries the model call a cancellation cuts short", async () => {
@@ -131,7 +112,6 @@ describe("tool loop cancellation (real AI SDK)", () => {
     );
 
     await expect(runStep(createSession(), { message: "Hi" })).rejects.toBe(cancellation);
-
     expect(events.map((event) => event.type)).not.toContain("session.ended");
     expect(logs.records).not.toContainEqual(
       expect.objectContaining({ message: "model selection failed terminally" }),
@@ -164,38 +144,17 @@ describe("tool loop cancellation (real AI SDK)", () => {
     const logs = captureLogRecords();
     const abortController = new AbortController();
     const cancellation = new TurnCancelledError();
-
     let toolSignal: AbortSignal | undefined;
     let toolSignalAborted = false;
 
-    const doStream = vi.fn().mockImplementation(async () => ({
-      stream: new ReadableStream<StreamPart>({
-        start(controller) {
-          controller.enqueue({ type: "stream-start", warnings: [] });
-          controller.enqueue({
-            input: JSON.stringify({}),
-            toolCallId: "call-wait-1",
-            toolName: "wait_for_cancel",
-            type: "tool-call",
-          });
-          controller.enqueue({
-            finishReason: { raw: undefined, unified: "tool-calls" },
-            type: "finish",
-            usage: {
-              inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1, total: 1 },
-              outputTokens: { reasoning: 0, text: 1, total: 1 },
-            },
-          });
-          controller.close();
-        },
-      }),
-    }));
+    const doStream = vi.fn(async () =>
+      toolCallStreamResult({ input: "{}", toolCallId: "call-wait-1", toolName: "wait_for_cancel" }),
+    );
     const model = new MockLanguageModelV4({
       modelId: "integration-model",
       provider: "eve-integration-mock",
       doStream,
     });
-
     const tools: TestKernelConfig["tools"] = new Map([
       [
         "wait_for_cancel",
@@ -226,49 +185,26 @@ describe("tool loop cancellation (real AI SDK)", () => {
       createConfig(model, emit, { abortSignal: abortController.signal, tools }),
     );
 
-    const session: HarnessSession = {
-      ...createSession(),
-    };
-
-    await expect(runStep(session, { message: "wait for cancel" })).rejects.toBe(cancellation);
+    await expect(runStep(createSession(), { message: "wait for cancel" })).rejects.toBe(
+      cancellation,
+    );
 
     expect(doStream).toHaveBeenCalledTimes(1);
     expect(toolSignal).toBeInstanceOf(AbortSignal);
     expect(toolSignalAborted).toBe(true);
-
     const eventTypes = events.map((event) => event.type);
-    for (const failureType of FAILURE_EVENT_TYPES) {
-      expect(eventTypes).not.toContain(failureType);
-    }
+    for (const failureType of FAILURE_EVENT_TYPES) expect(eventTypes).not.toContain(failureType);
     expect(logs.records).not.toContainEqual(
       expect.objectContaining({ message: "tool execution failed" }),
     );
   });
 
   it("leaves behavior unchanged when the signal never aborts", async () => {
-    const buildModel = (): MockLanguageModelV4 =>
+    const buildModel = () =>
       new MockLanguageModelV4({
         modelId: "integration-model",
         provider: "eve-integration-mock",
-        doStream: async () => ({
-          stream: new ReadableStream<StreamPart>({
-            start(controller) {
-              controller.enqueue({ type: "stream-start", warnings: [] });
-              controller.enqueue({ id: "text-1", type: "text-start" });
-              controller.enqueue({ delta: "All done.", id: "text-1", type: "text-delta" });
-              controller.enqueue({ id: "text-1", type: "text-end" });
-              controller.enqueue({
-                finishReason: { raw: undefined, unified: "stop" },
-                type: "finish",
-                usage: {
-                  inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1, total: 1 },
-                  outputTokens: { reasoning: 0, text: 1, total: 1 },
-                },
-              });
-              controller.close();
-            },
-          }),
-        }),
+        doStream: async () => textStreamResult("All done."),
       });
 
     const inert = createEventCollector();
@@ -279,9 +215,7 @@ describe("tool loop cancellation (real AI SDK)", () => {
     const bare = createEventCollector();
     const bareResult = await createTestKernel(createConfig(buildModel(), bare.emit))(
       createSession(),
-      {
-        message: "Hi",
-      },
+      { message: "Hi" },
     );
 
     expect(inertResult.outcome).toEqual(bareResult.outcome);

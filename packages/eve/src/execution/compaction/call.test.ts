@@ -3,13 +3,16 @@ import { describe, expect, it } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
 import { createCoreAgent, defineTool } from "#embed/core-agent.js";
-import { createTestKernel } from "#testing/kernel.js";
-import { foldingHandler } from "#testing/session-machine.js";
+import { withoutInjected } from "#execution/compaction/strategies/injected.js";
+import type { CompactionStrategy } from "#shared/compaction-strategy.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import {
   defineHarness,
   type Harness,
   type HarnessCompactionStrategy,
 } from "#shared/harness-definition.js";
+import type { StoredHistoryMessage } from "#shared/history-message.js";
+import { createTestKernel } from "#testing/kernel.js";
 import {
   INJECTED,
   type ResponsesBody,
@@ -19,10 +22,7 @@ import {
   textReply,
   turn,
 } from "#testing/openai-responses.js";
-import { withoutInjected } from "#execution/compaction/strategies/injected.js";
-import type { CompactionStrategy } from "#shared/compaction-strategy.js";
-import type { EveModelMessage } from "#shared/eve-message.js";
-import type { StoredHistoryMessage } from "#shared/history-message.js";
+import { foldingHandler } from "#testing/session-machine.js";
 
 const INJECTED_KINDS = new Set([
   "memory.load",
@@ -50,32 +50,34 @@ function withoutInjectedEve(history: readonly EveModelMessage[]): EveModelMessag
 
 const SUMMARIZE_PUBLIC: CompactionStrategy = async (ctx) => {
   if (!ctx.requested && !ctx.overflow && ctx.tokens <= 80) return undefined;
-  const { history } = ctx;
-  const sendable = withoutInjected(history);
   const { text } = await ctx.call({
-    messages: sendable,
+    messages: withoutInjected(ctx.history),
     providerOptions: { openai: { store: false } },
   });
   return [
     { content: "Summary:", kind: "context.compaction", role: "user" },
     { content: text, role: "assistant" },
-    ...history.slice(-1),
+    ...ctx.history.slice(-1),
   ] satisfies StoredHistoryMessage[];
 };
 
 const SUMMARIZE: HarnessCompactionStrategy = async (ctx) => {
   if (!ctx.requested && !ctx.overflow && ctx.tokens <= 80) return undefined;
-  const { history } = ctx;
-  const sendable = withoutInjectedEve(history);
   const { text } = await ctx.call({
-    messages: sendable,
+    messages: withoutInjectedEve(ctx.history),
     providerOptions: { openai: { store: false } },
   });
   return [
     { content: "Summary:", kind: "context.compaction", role: "user" },
     { content: text, role: "assistant" },
-    ...history.slice(-1),
+    ...ctx.history.slice(-1),
   ] satisfies EveModelMessage[];
+};
+
+const runInContext = <T>(fn: () => Promise<T>, sessionId?: string) => {
+  const ctx = new ContextContainer();
+  if (sessionId !== undefined) ctx.set(SessionIdKey, sessionId);
+  return contextStorage.run(ctx, fn);
 };
 
 function withHarness(
@@ -96,12 +98,11 @@ function withHarness(
     tools: {
       lookup: defineTool({
         description: "Find sources.",
-        inputSchema: {},
         execute: async () => "Two cases.",
+        inputSchema: {},
       }),
     },
   });
-  const ctx = new ContextContainer();
   const kernel = createTestKernel({
     agent: { model: modelReference },
     ...(compactOnly && { compactOnly: true as const }),
@@ -111,9 +112,37 @@ function withHarness(
     tools,
   });
   return (input?: string) =>
-    contextStorage.run(ctx, async () =>
+    runInContext(async () =>
       input === undefined ? (await kernel(fresh(), {})).session : turn(kernel, fresh(), input),
     );
+}
+
+function runCoreHarness(options: {
+  readonly agent: Parameters<typeof createCoreAgent>[0];
+  readonly compactOnly?: boolean;
+  readonly input?: string;
+  readonly modelReferenceOverrides?: Partial<ReturnType<typeof createCoreAgent>["modelReference"]>;
+  readonly resolveModel: NonNullable<Parameters<typeof createTestKernel>[0]["resolveModel"]>;
+  readonly session?: ReturnType<typeof fresh>;
+  readonly sessionId: string;
+}) {
+  const { harness, tools, modelReference } = createCoreAgent(options.agent);
+  const kernel = createTestKernel({
+    agent: { model: { ...modelReference, ...options.modelReferenceOverrides } },
+    ...(options.compactOnly === true && { compactOnly: true as const }),
+    handleEvent: foldingHandler(),
+    harness,
+    resolveModel: options.resolveModel,
+    tools,
+  });
+  const session = options.session ?? fresh();
+  return runInContext(
+    async () =>
+      options.input === undefined
+        ? (await kernel(session, {})).session
+        : turn(kernel, session, options.input),
+    options.sessionId,
+  );
 }
 
 describe("a strategy that calls the model with ctx.call()", () => {
@@ -121,7 +150,7 @@ describe("a strategy that calls the model with ctx.call()", () => {
     const bodies: ResponsesBody[] = [];
     const providers: string[] = [];
 
-    await contextStorage.run(new ContextContainer(), () =>
+    await runInContext(() =>
       turn(
         kernelFor(SUMMARIZE_PUBLIC, openaiWithFetch(bodies), providers),
         fresh(),
@@ -144,15 +173,14 @@ describe("a strategy that calls the model with ctx.call()", () => {
     const bodies: ResponsesBody[] = [];
     const model = openaiWithFetch(bodies);
 
-    await contextStorage.run(new ContextContainer(), () =>
+    await runInContext(() =>
       kernelFor(SUMMARIZE_PUBLIC, model, [], { compactOnly: true })(fresh(), {}),
     );
-    await contextStorage.run(new ContextContainer(), () =>
+    await runInContext(() =>
       turn(kernelFor(SUMMARIZE_PUBLIC, model), fresh(), "Which sources back the claim?"),
     );
 
-    const [manual, ofTurn] = bodies;
-    expect(manual!.input[0]).toEqual(ofTurn!.input[0]);
+    expect(bodies[0]!.input[0]).toEqual(bodies[1]!.input[0]);
   });
 
   it("rejects a second below() after a successful compaction attempt", async () => {
@@ -232,10 +260,7 @@ describe("a strategy that calls the model with ctx.call()", () => {
         providerOptions: { openai: { user: "compact-empty-prefix" } },
         reasoning: "low",
       });
-      await ctx.call({
-        messages: sendable,
-        tools: "turn",
-      });
+      await ctx.call({ messages: sendable, tools: "turn" });
     };
 
     await withHarness(openaiWithFetch(bodies), harness, compact, true)();
@@ -252,11 +277,7 @@ describe("a strategy that calls the model with ctx.call()", () => {
     expect(JSON.stringify(bodies[1]?.input[0])).toContain("You help Alice.");
     expect(seenRequests).toEqual([
       { instructions: [], purpose: "compaction", toolNames: [] },
-      {
-        instructions: [{ text: "You help Alice." }],
-        purpose: "compaction",
-        toolNames: ["lookup"],
-      },
+      { instructions: [{ text: "You help Alice." }], purpose: "compaction", toolNames: ["lookup"] },
     ]);
   });
 
@@ -305,28 +326,17 @@ describe("a strategy that calls the model with ctx.call()", () => {
         return await below();
       },
     });
-    const { harness, tools, modelReference } = createCoreAgent({
-      defaultTools: false,
-      harness: defineHarness({
-        compact: SUMMARIZE,
-        use: [outerFallback, innerObserver],
-      }),
-      instructions: "You help Alice.",
-      model: "openai/gpt-5",
-    });
-    const ctx = new ContextContainer();
-    ctx.set(SessionIdKey, "compaction-fallback-2-layer");
     let fallbackResolutions = 0;
-    const kernel = createTestKernel({
+
+    const session = await runCoreHarness({
       agent: {
-        model: {
-          ...modelReference,
-          providerOptions: { openai: { user: "primary-only-tag" } },
-        },
+        defaultTools: false,
+        harness: defineHarness({ compact: SUMMARIZE, use: [outerFallback, innerObserver] }),
+        instructions: "You help Alice.",
+        model: "openai/gpt-5",
       },
       compactOnly: true,
-      handleEvent: foldingHandler(),
-      harness,
+      modelReferenceOverrides: { providerOptions: { openai: { user: "primary-only-tag" } } },
       resolveModel: async (reference) => {
         if (reference.id === "openai/gpt-5-mini") {
           fallbackResolutions += 1;
@@ -334,18 +344,13 @@ describe("a strategy that calls the model with ctx.call()", () => {
         }
         return primaryModel;
       },
-      tools,
+      sessionId: "compaction-fallback-2-layer",
     });
-
-    const result = await contextStorage.run(ctx, () => kernel(fresh(), {}));
 
     expect(fallbackResolutions).toBe(1);
     expect(primaryBodies).toHaveLength(1);
     expect(fallbackBodies).toHaveLength(1);
-    expect(fallbackBodies[0]).toMatchObject({
-      reasoning: { effort: "low" },
-      user: "fallback-tag",
-    });
+    expect(fallbackBodies[0]).toMatchObject({ reasoning: { effort: "low" }, user: "fallback-tag" });
     expect(downstreamSeen).toEqual([
       {
         modelId: "openai/gpt-5",
@@ -360,7 +365,7 @@ describe("a strategy that calls the model with ctx.call()", () => {
         user: "fallback-tag",
       },
     ]);
-    expect(JSON.stringify(result.session.history)).toContain("Fallback compaction summary.");
+    expect(JSON.stringify(session.history)).toContain("Fallback compaction summary.");
   });
 });
 
@@ -440,33 +445,26 @@ describe("unified model stage with purpose: compaction", () => {
       textReply("Compaction harness summary."),
     );
     const seenPurposes: { readonly purpose: string; readonly turnModelId?: string }[] = [];
-    const { harness, tools, modelReference } = createCoreAgent({
-      defaultTools: false,
-      harness: defineHarness({
-        compact: SUMMARIZE,
-        model: async (ctx, below) => {
-          seenPurposes.push({ purpose: ctx.purpose, turnModelId: ctx.turnModel?.id });
-          if (ctx.purpose === "compaction") return "anthropic/claude-haiku-4.5";
-          return await below();
-        },
-      }),
-      instructions: "You help Alice.",
-      model: "openai/gpt-5",
-    });
-    const ctx = new ContextContainer();
-    ctx.set(SessionIdKey, "send-test");
-    const kernel = createTestKernel({
-      agent: { model: modelReference },
-      harness,
-      handleEvent: foldingHandler(),
+
+    const session = await runCoreHarness({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({
+          compact: SUMMARIZE,
+          model: async (ctx, below) => {
+            seenPurposes.push({ purpose: ctx.purpose, turnModelId: ctx.turnModel?.id });
+            if (ctx.purpose === "compaction") return "anthropic/claude-haiku-4.5";
+            return await below();
+          },
+        }),
+        instructions: "You help Alice.",
+        model: "openai/gpt-5",
+      },
+      input: "Which sources back the claim?",
       resolveModel: async (reference) =>
         reference.id === "anthropic/claude-haiku-4.5" ? compactionModel : turnModel,
-      tools,
+      sessionId: "send-test",
     });
-
-    const session = await contextStorage.run(ctx, () =>
-      turn(kernel, fresh(), "Which sources back the claim?"),
-    );
 
     expect(compactionBodies).toHaveLength(1);
     expect(turnBodies).toHaveLength(1);
@@ -479,42 +477,32 @@ describe("unified model stage with purpose: compaction", () => {
     const turnBodies: ResponsesBody[] = [];
     const turnModel = openaiWithFetch(turnBodies, () => textReply("Turn answer."));
     const seenPurposes: string[] = [];
-    const { harness, tools, modelReference } = createCoreAgent({
-      harness: defineHarness({
-        model: async (ctx, below) => {
-          seenPurposes.push(ctx.purpose);
-          if (ctx.purpose === "compaction") {
-            throw new Error("Compaction model selector should not run below threshold.");
-          }
-          return await below();
-        },
-      }),
-      instructions: "You help Alice.",
-      model: "openai/gpt-5",
-      modelContextWindowTokens: 200_000,
-    });
-    const ctx = new ContextContainer();
-    ctx.set(SessionIdKey, "lazy-compaction-model");
-    const kernel = createTestKernel({
-      agent: { model: modelReference },
-      harness,
-      handleEvent: foldingHandler(),
-      resolveModel: async () => turnModel,
-      tools,
-    });
 
-    const session = await contextStorage.run(ctx, () =>
-      turn(
-        kernel,
-        {
-          compaction: {},
-          continuationToken: "http:lazy",
-          history: [],
-          sessionId: "lazy-compaction-model",
-        },
-        "Hello.",
-      ),
-    );
+    const session = await runCoreHarness({
+      agent: {
+        harness: defineHarness({
+          model: async (ctx, below) => {
+            seenPurposes.push(ctx.purpose);
+            if (ctx.purpose === "compaction") {
+              throw new Error("Compaction model selector should not run below threshold.");
+            }
+            return await below();
+          },
+        }),
+        instructions: "You help Alice.",
+        model: "openai/gpt-5",
+        modelContextWindowTokens: 200_000,
+      },
+      input: "Hello.",
+      resolveModel: async () => turnModel,
+      session: {
+        compaction: {},
+        continuationToken: "http:lazy",
+        history: [],
+        sessionId: "lazy-compaction-model",
+      },
+      sessionId: "lazy-compaction-model",
+    });
 
     expect(turnBodies).toHaveLength(1);
     expect(seenPurposes).not.toContain("compaction");
@@ -525,40 +513,33 @@ describe("unified model stage with purpose: compaction", () => {
     const turnBodies: ResponsesBody[] = [];
     const turnModel = openaiWithFetch(turnBodies, () => textReply("Summary from live turn model."));
     let resolvedIds = 0;
-    const { harness, tools, modelReference } = createCoreAgent({
-      defaultTools: false,
-      harness: defineHarness({
-        compact: SUMMARIZE,
-        model: async (ctx, below) => {
-          const base = await below();
-          if (ctx.purpose === "compaction" && base !== undefined) {
-            return {
-              model: (typeof base === "object" && "model" in base ? base.model : base) as never,
-              modelOptions: { providerOptions: { openai: { user: "compaction-tag" } } },
-            };
-          }
-          return base;
-        },
-      }),
-      instructions: "You help Alice.",
-      model: turnModel,
-    });
-    const ctx = new ContextContainer();
-    ctx.set(SessionIdKey, "live-compaction-options");
-    const kernel = createTestKernel({
-      agent: { model: modelReference },
-      harness,
-      handleEvent: foldingHandler(),
+
+    const session = await runCoreHarness({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({
+          compact: SUMMARIZE,
+          model: async (ctx, below) => {
+            const base = await below();
+            if (ctx.purpose === "compaction" && base !== undefined) {
+              return {
+                model: (typeof base === "object" && "model" in base ? base.model : base) as never,
+                modelOptions: { providerOptions: { openai: { user: "compaction-tag" } } },
+              };
+            }
+            return base;
+          },
+        }),
+        instructions: "You help Alice.",
+        model: turnModel,
+      },
+      input: "Which sources back the claim?",
       resolveModel: async () => {
         resolvedIds += 1;
         throw new Error("Should not re-resolve live turn model by ID.");
       },
-      tools,
+      sessionId: "live-compaction-options",
     });
-
-    const session = await contextStorage.run(ctx, () =>
-      turn(kernel, fresh(), "Which sources back the claim?"),
-    );
 
     expect(resolvedIds).toBe(0);
     expect(turnBodies).toHaveLength(2);
@@ -573,31 +554,22 @@ describe("unified model stage with purpose: compaction", () => {
     const compactionModel = openaiWithFetch(compactionBodies, () =>
       textReply("Compaction summary with reasoning."),
     );
-    const { harness, tools, modelReference } = createCoreAgent({
-      defaultTools: false,
-      harness: defineHarness({
-        compact: SUMMARIZE,
-        model: async (ctx, below) => {
-          if (ctx.purpose === "compaction") {
-            return { model: compactionModel, reasoning: "high" };
-          }
-          return below();
-        },
-      }),
-      instructions: "You help Alice.",
-      model: turnModel,
-    });
-    const ctx = new ContextContainer();
-    ctx.set(SessionIdKey, "compaction-model-reasoning");
-    const kernel = createTestKernel({
-      agent: { model: modelReference },
-      harness,
-      handleEvent: foldingHandler(),
-      resolveModel: async () => turnModel,
-      tools,
-    });
 
-    await contextStorage.run(ctx, () => turn(kernel, fresh(), "Summarize this."));
+    await runCoreHarness({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({
+          compact: SUMMARIZE,
+          model: async (ctx, below) =>
+            ctx.purpose === "compaction" ? { model: compactionModel, reasoning: "high" } : below(),
+        }),
+        instructions: "You help Alice.",
+        model: turnModel,
+      },
+      input: "Summarize this.",
+      resolveModel: async () => turnModel,
+      sessionId: "compaction-model-reasoning",
+    });
 
     expect(compactionBodies).toHaveLength(1);
     expect(compactionBodies[0]?.reasoning).toMatchObject({ effort: "high" });
@@ -610,65 +582,51 @@ describe("unified model stage with purpose: compaction", () => {
         ? textReply("Compacted with reply tool.")
         : textReply("Final answer."),
     );
-    const { harness, tools, modelReference } = createCoreAgent({
-      defaultTools: false,
-      harness: defineHarness({
-        compact: async (ctx) => {
-          if (ctx.history.some((m) => m.kind === "context.compaction")) return undefined;
-          const result = await ctx.call({
-            instructions: "turn",
-            messages: ctx.history,
-            tools: "turn",
-          });
-          return [
-            { content: result.text, kind: "context.compaction", role: "user" },
-            ...ctx.history.slice(-1),
-          ];
-        },
-        provideTools: {
-          lookup: defineTool({
-            description: "Look up a record.",
-            execute: async () => "found",
-            inputSchema: {},
-          }),
-        },
-      }),
-      instructions: "You help Alice.",
-      model: turnModel,
-    });
-    const ctx = new ContextContainer();
-    ctx.set(SessionIdKey, "compaction-turn-tools-reply");
-    const kernel = createTestKernel({
-      agent: { model: modelReference },
-      harness,
-      handleEvent: foldingHandler(),
-      resolveModel: async () => turnModel,
-      tools,
-    });
 
-    await contextStorage.run(ctx, () =>
-      turn(
-        kernel,
-        {
-          ...fresh(),
-          outputSchema: {
-            properties: { answer: { type: "string" } },
-            required: ["answer"],
-            type: "object",
+    await runCoreHarness({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({
+          compact: async (ctx) => {
+            if (ctx.history.some((m) => m.kind === "context.compaction")) return undefined;
+            const result = await ctx.call({
+              instructions: "turn",
+              messages: ctx.history,
+              tools: "turn",
+            });
+            return [
+              { content: result.text, kind: "context.compaction", role: "user" },
+              ...ctx.history.slice(-1),
+            ];
           },
+          provideTools: {
+            lookup: defineTool({
+              description: "Look up a record.",
+              execute: async () => "found",
+              inputSchema: {},
+            }),
+          },
+        }),
+        instructions: "You help Alice.",
+        model: turnModel,
+      },
+      input: "Answer in JSON.",
+      resolveModel: async () => turnModel,
+      session: {
+        ...fresh(),
+        outputSchema: {
+          properties: { answer: { type: "string" } },
+          required: ["answer"],
+          type: "object",
         },
-        "Answer in JSON.",
-      ),
-    );
+      },
+      sessionId: "compaction-turn-tools-reply",
+    });
 
     expect(turnBodies.length).toBeGreaterThanOrEqual(2);
-    const compactionToolNames = (
-      (turnBodies[0]?.tools as { name?: string }[] | undefined) ?? []
-    ).map((t) => t.name);
-    const turnToolNames = ((turnBodies[1]?.tools as { name?: string }[] | undefined) ?? []).map(
-      (t) => t.name,
-    );
-    expect(turnToolNames).toEqual(["lookup", "eve__reply"]);
-    expect(compactionToolNames).toEqual(["lookup", "eve__reply"]);
+    const namesOf = (body: ResponsesBody | undefined) =>
+      ((body?.tools as { name?: string }[] | undefined) ?? []).map((t) => t.name);
+    expect(namesOf(turnBodies[1])).toEqual(["lookup", "eve__reply"]);
+    expect(namesOf(turnBodies[0])).toEqual(["lookup", "eve__reply"]);
   });
 });
