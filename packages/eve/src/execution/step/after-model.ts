@@ -42,7 +42,7 @@ import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import { createLogger } from "#context/logging.js";
 
-const log = createLogger("harness.tool-loop");
+const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 
 function getInvalidToolCallInputErrors(input: {
   readonly toolCalls: readonly TypedToolCall<ToolSet>[];

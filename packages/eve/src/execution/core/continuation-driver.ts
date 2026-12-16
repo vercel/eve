@@ -1,5 +1,6 @@
 import type { ToolResultPart } from "ai";
 
+import type { HarnessStack } from "#definitions/harness/stack.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import {
@@ -33,6 +34,37 @@ export interface ContinuationDriver extends ContinuationTransitionHooks {
   ): readonly ContinuationSummary[];
   resume(runtime: StepRuntime, store: SessionStore, callId: string): Promise<StepResult>;
   cancel(runtime: StepRuntime, store: SessionStore, callId: string): Promise<void>;
+}
+
+export const STACK_CONTINUATION_BUILDER: unique symbol = Symbol.for(
+  "eve:stack-continuation-builder",
+);
+
+export type StackContinuationBuilder = (
+  continuations: readonly ContinuationDriver[] | undefined,
+  harness: HarnessStack,
+  now?: () => number,
+) => readonly ContinuationDriver[] | undefined;
+
+export function withAttachedStackContinuations(
+  continuations: readonly ContinuationDriver[] | undefined,
+  harness: HarnessStack,
+  now?: () => number,
+): readonly ContinuationDriver[] | undefined {
+  let result = continuations;
+  let seen: Set<StackContinuationBuilder> | undefined;
+  for (const layer of harness.layers) {
+    if (layer.staticTools === undefined) continue;
+    for (const entry of layer.staticTools.values()) {
+      const builder = Reflect.get(entry.definition, STACK_CONTINUATION_BUILDER);
+      if (typeof builder !== "function") continue;
+      seen ??= new Set();
+      if (seen.has(builder as StackContinuationBuilder)) continue;
+      seen.add(builder as StackContinuationBuilder);
+      result = (builder as StackContinuationBuilder)(result, harness, now);
+    }
+  }
+  return result;
 }
 
 export function startContinuation(

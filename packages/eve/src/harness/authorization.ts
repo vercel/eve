@@ -106,12 +106,14 @@ export interface NamedAuthorizationResult extends AuthorizationResult {
   readonly name: string;
 }
 
-export const PendingAuthorizationResultKey = new ContextKey<readonly NamedAuthorizationResult[]>(
-  "eve.pendingAuthorizationResult",
-);
+export const PendingAuthorizationResultKey = /*#__PURE__*/ new ContextKey<
+  readonly NamedAuthorizationResult[]
+>("eve.pendingAuthorizationResult");
 
 export type SignInCompleted = (result: AuthorizationResult, failure?: Error) => Promise<void>;
 
-export const SignInCompletedKey = new ContextKey<SignInCompleted>("eve.signInCompleted");
+export const SignInCompletedKey = /*#__PURE__*/ new ContextKey<SignInCompleted>(
+  "eve.signInCompleted",
+);
 
-export const CallbackBaseUrlKey = new ContextKey<string>("eve.callbackBaseUrl");
+export const CallbackBaseUrlKey = /*#__PURE__*/ new ContextKey<string>("eve.callbackBaseUrl");

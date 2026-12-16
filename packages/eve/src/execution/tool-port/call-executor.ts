@@ -77,7 +77,7 @@ export interface CallResult {
   readonly part: SkillLoadResultPart;
 }
 
-const log = createLogger("harness.tool-loop");
+const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 
 export const APPROVED_CALL_INTERRUPTED_MESSAGE =
   "The turn was cancelled while this approved tool call was running. It may have partially run; it was not retried.";
@@ -796,7 +796,10 @@ export async function executeCalls(
       throwIfSessionStreamDead(error);
       throwIfTurnAborted(options.abortSignal);
       if (options.mode === "recheck") throw error;
-      return { callId, outcome: await settleFailedCall({ callId, toolName }, error, options.publish) };
+      return {
+        callId,
+        outcome: await settleFailedCall({ callId, toolName }, error, options.publish),
+      };
     }
   };
   const runBatch = async (): Promise<

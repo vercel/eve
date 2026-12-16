@@ -13,7 +13,7 @@ import type { StepResult } from "#harness/types.js";
 import { createLogger, logError } from "#context/logging.js";
 import { nextChangeId, nextRunId } from "#protocol/session-projection.js";
 
-const log = createLogger("harness.tool-loop");
+const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 export async function compactHistory(
   runtime: StepRuntime,
   store: SessionStore,

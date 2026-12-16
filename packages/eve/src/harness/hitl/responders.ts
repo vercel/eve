@@ -43,7 +43,7 @@ const EXPIRED_REASON = "The approval response expired. Please submit a new respo
 const AUTHORIZER_TIMEOUT_MS = 10_000;
 const RESPONSE_TTL_MS = 10 * 60_000;
 
-const log = createLogger("harness.hitl");
+const log = /*#__PURE__*/ createLogger("harness.hitl");
 
 export interface PendingResponder {
   readonly responder: SessionAuthContext;
