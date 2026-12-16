@@ -9,4 +9,6 @@ Call step with action `next`. Follow its action:
 - `wait`: call step `next` once more if you just completed a local transition. If external checks, a new review round, evidence or provider work is pending, call step `finish`. The next cycle someone requests, ad-hoc or from their own schedule, resumes the same ledger/PR/head.
 - `done`: call step `finish`.
 
+If the report has `transcripts`, include review coverage, unavailable reviews and recurring patterns in the result. Report them as inferred patterns across distinct sessions, separate from explicit feedback. No reviews means no transcript evidence.
+
 On errors call step `abort`; it preserves evidence and releases the lease. Never claim a candidate shipped from a PR, successful CLI output, start receipt or delivery message alone. Finish returns the persisted status and verification. Return that status, useful links and any specific next action. Do not exceed four coding revisions in one session; the server's lower configured attempt limit always wins. Do not use shell, network or other tools to publish, deploy, change policy or circumvent the step tool.

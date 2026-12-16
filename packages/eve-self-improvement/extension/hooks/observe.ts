@@ -3,12 +3,15 @@ import { call, turn } from "eve/events";
 import { isScheduleAuth } from "eve/schedules";
 import extension from "../extension.js";
 import { recordFriction } from "../lib/friction.js";
+import { reviewExchange } from "../lib/transcripts.js";
 import { classifyCall, errorIdentity } from "../lib/classify.js";
 import {
+  awaitChunkWithSignal,
   ensurePseudonymKey,
   feedbackScope,
   fingerprint,
   observeBatch,
+  pseudonym,
   pseudonymizeObservation,
   type ObserveBatchResult,
 } from "../lib/observe.js";
@@ -250,8 +253,37 @@ export default defineHook({
       } catch {
         warnTelemetry();
       }
+      const review = extension.config.telemetry.transcripts;
+      const reviewAndFlush = async () => {
+        if (
+          sample &&
+          review &&
+          event.data.outcome === "completed" &&
+          !ctx.session.schedule &&
+          Number.parseInt(
+            pseudonym(extension.config, `${ctx.session.id}:${event.data.turnId}`).slice(0, 8),
+            16,
+          ) /
+            2 ** 32 <
+            review.sampleRate
+        ) {
+          try {
+            const signal = AbortSignal.any([ctx.occurrence.abortSignal, AbortSignal.timeout(2500)]);
+            signal.throwIfAborted();
+            const result = await awaitChunkWithSignal(
+              reviewExchange(review, ctx.view, event.data.turnId, ctx.session.auth, signal),
+              signal,
+            );
+            if (result.aborted) sample.transcript = "unavailable";
+            else if (result.value) sample.transcript = result.value;
+          } catch {
+            sample.transcript = "unavailable";
+          }
+        }
+        await flushObservations(ctx, event.data.turnId, sample);
+      };
       await Promise.all([
-        flushObservations(ctx, event.data.turnId, sample),
+        reviewAndFlush(),
         extension.config.telemetry.friction && event.data.outcome === "completed"
           ? recordFriction(extension.config, ctx, event.data.turnId, ctx.now.getTime())
           : undefined,
