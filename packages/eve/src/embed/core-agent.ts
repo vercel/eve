@@ -26,7 +26,7 @@ import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { Harness } from "#shared/harness-definition.js";
 import type { defineTool as DefineToolFn, ToolDefinition } from "#tools/definition.js";
-import { createCfworkerJsonSchemaValidator } from "#tools/json-schema-validator.js";
+import { createJsonSchemaValidator } from "#tools/json-schema-validator.js";
 import type { ToolSchema } from "#tools/schema.js";
 
 const DEFINITION_KEY = Symbol.for("eve.definition-source-key");
@@ -171,7 +171,7 @@ function builtinJsonSchema(
   check?: (value: unknown) => string | undefined,
 ): ToolSchema {
   const emit = (): Record<string, unknown> => ({ ...structuredClone(schema) });
-  const validate = createCfworkerJsonSchemaValidator(schema, check, { failClosed: true });
+  const validate = createJsonSchemaValidator(schema, check, { failClosed: true });
   return {
     "~standard": {
       jsonSchema: { input: emit, output: emit },
