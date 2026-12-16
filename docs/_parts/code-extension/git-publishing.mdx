@@ -108,10 +108,10 @@ export default git({
 
 The GitHub App is the author of commits that the `gh` tool makes. Return a verified user from
 `github.attribution` to add that person's `Co-authored-by` trailer. eve adds it to
-`gh-signed-commit` messages and to `gh pr create` bodies passed through `--body` or `--body-file`.
-The callback receives the tool context, including `ctx.session.auth.current` and `ctx.getToken`.
-Return `null` to omit attribution. eve keeps existing co-author trailers. Commands without a body
-flag and direct `gh api` calls get no attribution.
+`gh-signed-commit` messages, to `gh pr create`, `gh pr comment`, `gh pr review`, and
+`gh issue comment` bodies, and to the `body` field of `gh api` calls to comment, review, or reply
+endpoints. The callback receives the tool context, including `ctx.session.auth.current` and
+`ctx.getToken`. Return `null` to omit attribution. eve keeps existing co-author trailers.
 
 For example, resolve the author through your application's user mapping:
 
