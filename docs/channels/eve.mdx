@@ -102,6 +102,25 @@ export default eveChannel({
 
 Admit callers who answer approvals or share sessions across teammates this way: a pending approval's response policy runs only after the request reaches the session. A trusted forwarder may still speak for a principal that is already a member.
 
+A session that a channel started from an address, such as a Slack thread or a board thread, records that address. `sessionAccess` receives it as `channelAddress`, with the channel's name and the channel's own address, so a rule can check that the caller owns what the session is attached to. A session started through the eve routes without an address has no `channelAddress`.
+
+```ts title="agent/channels/eve.ts"
+import { eveChannel } from "eve/channels/eve";
+import { vercelOidc } from "eve/channels/auth";
+import { canReadBoardThread } from "../lib/board";
+
+export default eveChannel({
+  auth: vercelOidc(),
+  sessionAccess: async (caller, { channelAddress, request }) => {
+    if (channelAddress?.channel !== "board") return false;
+    const [boardId, , , threadId] = channelAddress.address.split(":");
+    return await canReadBoardThread(request, boardId, threadId);
+  },
+});
+```
+
+A leaked session ID then admits no one: each request must also pass the rule for the address its session belongs to. Sessions started before eve recorded addresses have no `channelAddress`, and so does a session whose address is longer than 256 bytes. For the long address, eve refuses non-members without calling `sessionAccess`.
+
 Sessions created before eve recorded members stay open to every caller the channel's `auth` admits until they age out; eve doesn't call `sessionAccess` for them, because it can't tell their creators from other callers.
 
 ## Web Chat with Sign in with Vercel

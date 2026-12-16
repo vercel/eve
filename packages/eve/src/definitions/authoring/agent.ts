@@ -5,7 +5,12 @@ import type {
 } from "#shared/agent-definition.js";
 import type { ExactDefinition } from "#definitions/authoring/exact.js";
 import type { RemoteAgentDefinition } from "#definitions/authoring/remote-agent.js";
-import { defineDynamic as defineDynamicBase } from "#dynamic/definition.js";
+import {
+  defineDynamic as defineDynamicBase,
+  type DynamicContext,
+  type DynamicModelContext,
+  type DynamicSentinel,
+} from "#dynamic/definition.js";
 
 /**
  * Cross-instance brand stamped by {@link defineAgent}. The compiler rejects an `agent.ts` export
@@ -59,7 +64,7 @@ type WithNamedExperimental<TAgent extends object> = "experimental" extends keyof
     } & (TAgent extends { readonly experimental: unknown }
       ? {
           readonly experimental:
-            | AgentExperimentalDefinition
+            | (TAgent["experimental"] extends undefined ? never : AgentExperimentalDefinition)
             | Extract<TAgent["experimental"], undefined>;
         }
       : { readonly experimental?: AgentExperimentalDefinition })
@@ -71,7 +76,12 @@ type WithNamedExperimental<TAgent extends object> = "experimental" extends keyof
  */
 export type DynamicLocalSubagentDefinition = DefinedAgent<
   Extract<AgentDefinition, { readonly model: PublicAgentStaticModelDefinition }> & {
+    readonly approval?: never;
+    readonly build?: never;
+    readonly defaultTools?: never;
     readonly description: string;
+    readonly experimental?: never;
+    readonly limits?: { readonly sessionUsage?: never };
   }
 >;
 
@@ -80,6 +90,12 @@ export type DynamicSubagentDefinition = DynamicLocalSubagentDefinition | RemoteA
 
 /** What a dynamic subagent resolves to: the subagent, or `null` to omit it. */
 export type DynamicSubagentResult = DynamicSubagentDefinition | null;
+
+type DynamicResolver<TResult, TContext> = (ctx: TContext) => TResult | Promise<TResult>;
+type CheckedDynamicResult<TResult> =
+  | DynamicSubagentResult
+  | Exclude<TResult, object>
+  | (TResult & object & { readonly [DEFINED_AGENT]?: never });
 
 /**
  * Defines a value that depends on the session; see `defineDynamic` from `eve/tools` and the other
@@ -95,7 +111,9 @@ export type DynamicSubagentResult = DynamicSubagentDefinition | null;
  * );
  * ```
  */
-export const defineDynamic = defineDynamicBase;
+export const defineDynamic: <TResult, TContext extends DynamicModelContext = DynamicContext>(
+  fn: DynamicResolver<CheckedDynamicResult<TResult>, TContext> & DynamicResolver<TResult, TContext>,
+) => DynamicSentinel<TResult, TContext> = defineDynamicBase;
 
 /**
  * Defines the agent configuration authored in `agent.ts`. Returns the same object, preserving its

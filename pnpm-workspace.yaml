@@ -70,7 +70,7 @@ catalog:
   "@vercel/connect": "2.9.2"
   "@vercel/otel": "2.3.0"
   "@vercel/sandbox": "4.0.0"
-  "@workflow/world-postgres": "5.7.0"
+  "@workflow/world-postgres": "5.8.0"
   ai: "^7.1.4"
   better-auth: "1.7.21"
   marked: "18.2.0"
@@ -128,5 +128,6 @@ minimumReleaseAgeExclude:
   - "@stripe/link-integrations-eve@0.5.0"
   - "@stripe/link-sdk@3.1.0"
   - "claude-mem@15.18.1"
+  - "quickjs-wasi@3.10.0"
 patchedDependencies:
   "@vercel/geistdocs@3.1.7": patches/@vercel__geistdocs@3.1.7.patch

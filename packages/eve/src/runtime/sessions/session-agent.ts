@@ -46,13 +46,16 @@ export interface HeldReference {
 
 export type SessionAgentReference = BundleReference | HeldReference;
 
+export interface AgentSandboxTemplate {
+  readonly appRoot?: string;
+  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
+  readonly prepareSandboxes?: () => Promise<void>;
+  readonly preparedArtifacts?: () => SandboxPreparedArtifactsManifest | null;
+}
+
 export interface AgentSandbox {
   readonly registry: RuntimeSandboxRegistry;
-  readonly template: {
-    readonly appRoot?: string;
-    readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
-    readonly preparedArtifacts?: () => SandboxPreparedArtifactsManifest | null;
-  };
+  readonly template: AgentSandboxTemplate;
 }
 
 export interface SessionAgent {

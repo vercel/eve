@@ -690,6 +690,43 @@ describe("createWorkflowRuntime#createSession", () => {
     expect(startMock.mock.calls[0]?.[2]?.attributes).not.toHaveProperty("$eve.session_agent");
   });
 
+  it("records the channel address a session starts under, without the served agent's scope", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_current");
+    const compiledArtifactsSource = {
+      agentId: "tenant-1/alpha",
+      appRoot: "/agents/alpha",
+      kind: "disk",
+    } satisfies RuntimeCompiledArtifactsSource;
+    mockBundleAndRun(compiledArtifactsSource);
+    startMock.mockResolvedValue({ runId: OWNER_RUN_ID });
+
+    await buildRuntime(compiledArtifactsSource).createSession({
+      adapter,
+      auth: null,
+      continuationToken: "board:b1:a1:thread:t1",
+      input: { message: "hello" },
+    });
+
+    expect(startMock.mock.calls[0]?.[2]?.attributes).toMatchObject({
+      "$eve.session_address": "board:b1:a1:thread:t1",
+    });
+  });
+
+  it("records no address for a session started without a continuation", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_current");
+    const compiledArtifactsSource = {} as RuntimeCompiledArtifactsSource;
+    mockBundleAndRun(compiledArtifactsSource);
+    startMock.mockResolvedValue({ runId: OWNER_RUN_ID });
+
+    await buildRuntime(compiledArtifactsSource).createSession({
+      adapter,
+      auth: null,
+      input: { message: "hello" },
+    });
+
+    expect(startMock.mock.calls[0]?.[2]?.attributes).not.toHaveProperty("$eve.session_address");
+  });
+
   it("refuses to start a session on a world without atomic start hooks", async () => {
     const compiledArtifactsSource = {} as RuntimeCompiledArtifactsSource;
     mockBundleAndRun(compiledArtifactsSource);

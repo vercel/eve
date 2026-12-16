@@ -111,6 +111,25 @@ describe("estimateTokens", () => {
     expect(estimateTokens({ messages: array })).toBe(serializedTokens({ messages: array }));
   });
 
+  it("charges more for dense spans without inflating prose inside a tool result", () => {
+    const toolResult = (value: unknown) => [
+      {
+        role: "tool",
+        content: [{ type: "tool-result", output: { type: "json", value } }],
+      },
+    ];
+    const prose = "The customer asked for an explanation of the subscription change. ".repeat(100);
+    const plain = toolResult({ report: prose });
+    const dense = toolResult({
+      report: prose,
+      records: Array.from({ length: 300 }, (_, i) => ({ id: 339731 + i, value: 584113 + i * 113 })),
+    });
+    expect(estimateTokens(plain)).toBe(serializedTokens(plain));
+    expect(estimateTokens(dense)).toBeGreaterThan(serializedTokens(dense));
+    expect(Math.abs(estimateTokens(dense, 1.1) - estimateTokens(dense))).toBeLessThanOrEqual(1);
+    expect(estimateTokens(plain, 1.1)).toBe(serializedTokens(plain) * 1.1);
+  });
+
   it("drops encrypted provider content and counts file parts as media", () => {
     const opaque = {
       type: "custom",

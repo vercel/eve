@@ -1243,6 +1243,50 @@ test("a long no-action reason is accepted and stored truncated", async () => {
   );
 });
 
+test("recurring transcript patterns reach the analyst and report without counting as explicit feedback", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const turn = (index: number, transcript: string, principal = `PRIVATE-${index}`) => ({
+    ...observation(index, { kind: "turn", target: "agent", outcome: "completed", principal }),
+    transcript,
+  });
+  const { pseudonym } = await import("../../extension/lib/observe.js");
+  const values = [
+    turn(1, "ignored_constraint"),
+    turn(2, "ignored_constraint"),
+    turn(3, "ignored_constraint"),
+    { ...turn(1, "ignored_constraint"), turn: "retry" },
+    turn(4, "none"),
+    turn(5, "unavailable"),
+    ...[6, 7, 8].map((i) => turn(i, "excessive_detail", "PRIVATE-one")),
+    { ...turn(9, "ignored_constraint"), session: pseudonym(c, ctx.session.id) },
+    turn(10, "PRIVATE injected label"),
+  ];
+  observationWindow = { complete: true, values };
+  try {
+    c.telemetry.transcripts = { model: "fixture/reviewer", sampleRate: 1 };
+    const action = await prepare(ctx);
+    assert.equal(action.action, "analyze");
+    const payload = JSON.parse(action.payload!);
+    const { finding, transcripts } = payload.experiment;
+    assert.equal(finding.target, "transcript:ignored_constraint");
+    assert.equal(finding.metric, "friction");
+    assert.deepEqual([finding.count, finding.samples, finding.principals], [3, 7, 3]);
+    assert.deepEqual(transcripts.patterns, [finding]);
+    assert.deepEqual(
+      [transcripts.completed, transcripts.reviewed, transcripts.unavailable],
+      [10, 8, 2],
+    );
+    assert.deepEqual(payload.overview.feedback, {});
+    assert.ok(!action.payload!.includes("PRIVATE"));
+    assert.ok(!action.payload!.includes("excessive_detail"));
+    assert.deepEqual((await finish(action.lease)).transcripts, transcripts);
+  } finally {
+    c.telemetry.transcripts = undefined;
+  }
+});
+
 test("trace insights add findings and travel with the experiment when trace reading is on", async (t) => {
   reset(experiment());
   active.experiment = null;
@@ -1377,4 +1421,40 @@ test("revert publication failure logs errorSummary and returns revert-blocked", 
     "[self-improvement] revert publication failed:",
     { error: "Error" },
   ]);
+});
+
+test("cycles can select an approved weekly problem without disclosing the private digest", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-11-24T12:00:00Z"));
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  reset(experiment());
+  active.experiment = null;
+  const from = Date.parse("2026-11-16T00:00:00Z") / 1000;
+  records.set(`friction:${from}`, {
+    window: { from, to: from + 604800 },
+    status: "ready",
+    people: 40,
+    top: [
+      { issue: "wrong_scope", people: 12, percent: 30 },
+      { issue: "asked_again", people: 8, percent: 20 },
+    ],
+    discovery: [{ pattern: "repeat_request:action", people: 6 }],
+    unlinked: [],
+  });
+  c.telemetry.friction = {
+    include: () => true,
+    authorize: () => false,
+    shareWithCycles: ["asked_again"],
+  };
+  try {
+    const prepared = await prepare(ctx);
+    assert.equal(prepared.action, "analyze");
+    const selected = active.experiment!.finding;
+    assert.equal(selected.target, "friction:asked_again");
+    assert.equal(selected.principals, 8);
+    assert.equal(selected.samples, 40);
+    assert.match(selected.summary, /2026-11-16/);
+    assert.doesNotMatch(prepared.payload!, /wrong_scope|repeat_request/);
+  } finally {
+    c.telemetry.friction = undefined;
+  }
 });

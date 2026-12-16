@@ -115,10 +115,25 @@ export function defaultEveAuth(ctx: EveMessageContext): SessionAuthContext | nul
   return ctx.eve.caller;
 }
 
+/** The channel address a session was started under, as recorded when the session was created. */
+export interface EveSessionChannelAddress {
+  /** The name of the channel that owns the address, such as `slack` or `board`. */
+  readonly channel: string;
+  /** The channel's own address, without the channel name. */
+  readonly address: string;
+}
+
 /** Request details passed to {@link EveChannelConfig.sessionAccess}. */
 export interface EveSessionAccessContext {
   /** The session the request names. */
   readonly sessionId: string;
+  /**
+   * The channel address the session was started under, so a rule can check that the caller owns
+   * what the session is attached to. Absent for sessions started through the eve routes with no
+   * address, and for sessions created before eve recorded it. An address too long to record
+   * makes the session unavailable to non-members, and the rule is not called.
+   */
+  readonly channelAddress?: EveSessionChannelAddress;
   readonly request: Request;
 }
 
