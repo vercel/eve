@@ -55,6 +55,10 @@ export function defaultBoardAuth(
   };
 }
 
+export function isPersonAuthor(message: BoardMessage): boolean {
+  return PERSON_KINDS.has(message.author?.kind ?? "unknown");
+}
+
 export function authorOf(message: BoardMessage): string {
   return message.author?.handle ?? message.by.actor;
 }

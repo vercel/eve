@@ -1,6 +1,6 @@
 import type { ToolContext } from "eve/tools";
 
-import { selectBoardAsync, type ResolvedBoardConfig } from "../boards.ts";
+import { selectSessionBoard, type ResolvedBoardConfig } from "../boards.ts";
 import {
   clearSessionClaim,
   readSessionClaim,
@@ -52,7 +52,7 @@ export async function settleSessionTask(
   stopClaimRenewal(held.claim.token);
   let resolved: ResolvedBoardConfig;
   try {
-    resolved = await selectBoardAsync(settings(), undefined, held.board);
+    resolved = await selectSessionBoard(settings(), undefined, held);
   } catch (error) {
     if (boardErrorCode(error) === undefined) clearSessionClaim();
     throw error;

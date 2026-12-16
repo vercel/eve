@@ -300,7 +300,14 @@ export function defineBoardClaimTaskTool(settings: Settings) {
           delete labels[CLAIM_WATCH_LABEL];
           returnedTask = { ...task, labels };
         }
-        writeSessionClaim({ board: resolved.key, channel: task.channel, claim });
+        const { boardProfile, boardTeam } = boardMetadata(ctx);
+        writeSessionClaim({
+          board: resolved.key,
+          channel: task.channel,
+          claim,
+          ...(boardTeam != null && { team: boardTeam }),
+          ...(boardProfile != null && boardProfile !== "" && { profile: boardProfile }),
+        });
         const summary = summarize(returnedTask);
         return resolved.shorthand
           ? { claimed: true, task: summary, until: claim.until }

@@ -11,6 +11,11 @@ import {
   normalizeBoardName,
 } from "./lib/client.ts";
 import { isValidBoardRouteBase } from "./lib/route.ts";
+import type {
+  BoardSessionResolver,
+  BoardTargetResolver,
+  BoardTenantAccept,
+} from "./lib/tenancy.ts";
 
 const fn = <T>() => z.custom<T>((value) => typeof value === "function", "expected a function");
 
@@ -119,6 +124,20 @@ export default defineExtension({
         )
         .optional(),
       /**
+       * One deployment for many (team, board) pairs and agent profiles. Adds the wake route
+       * `<route>/:team/:board/wake`; every hook is optional.
+       */
+      multiTenant: z
+        .object({
+          /** Whether a tenant wake route serves this (team, board). Unset serves any well-formed pair. */
+          accept: fn<BoardTenantAccept>().optional(),
+          /** Chooses the sessions for each posted message instead of looking up a watch; `[]` skips the match. */
+          resolve: fn<BoardTargetResolver>().optional(),
+          /** Gives a session its current profile and grants, so outbound calls and tools act as that profile only. Its `outgoing` vets each post and reply the session writes. Without it, sessions act as the deployment's `profile` and `can`, and a session with another profile fails. */
+          session: fn<BoardSessionResolver>().optional(),
+        })
+        .optional(),
+      /**
        * Per-board configuration overrides and static boards. Omitting `"*"` (or setting
        * `"*": false`) allows only the listed boards; use `"*"` to also discover team boards, with
        * its fields as fallback defaults for them. Cannot combine with top-level `id`, `name`, or `url`.
@@ -155,6 +174,12 @@ export default defineExtension({
       if (value.configurers !== undefined) fail(["configurers"], CONFIGURERS_REMOVED);
       checkIdConflicts(value, [], "Cannot ");
       if (value.boards === undefined) return;
+      if (value.multiTenant !== undefined) {
+        fail(
+          ["boards"],
+          "Cannot combine `boards` with `multiTenant`: tenant boards act with the top-level `profile`, `can`, and `authorize`, or what `multiTenant.session` grants, and would skip any per-board settings.",
+        );
+      }
       if (value.id !== undefined || value.name !== undefined || value.url !== undefined) {
         fail(
           ["boards"],

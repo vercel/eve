@@ -12,6 +12,8 @@ import {
   type TurnPolicy,
   type UploadPolicyInput,
 } from "eve/channels";
+import { mentionedActors } from "@vercel/board/schemas";
+import type { SessionAuthContext } from "eve/context";
 import { SessionNotActiveError } from "eve/sessions";
 import { call as callOf, type Interaction, type SessionView } from "eve/events";
 import {
@@ -29,13 +31,17 @@ import {
   matchesBoard,
   resolveBoards,
   resolveWakeBoard,
+  parseTenant,
   selectBoardAsync,
+  selectSessionBoard,
+  tenantBoardConfig,
   type ResolvedBoardConfig,
 } from "./boards.ts";
 import {
   BOARD_TEXT_LIMIT,
   boardAllows,
   boardErrorCode,
+  DEFAULT_BOARD_PROFILE,
   boardPostId,
   type BoardCan,
   type BoardClaim,
@@ -56,6 +62,7 @@ import {
   formatTaskFollowUpContext,
   formatWatchContext,
 } from "./inbound.ts";
+import type { BoardTarget, BoardTargetResolver, BoardTenant } from "./tenancy.ts";
 import {
   parseInteractionAnswer,
   parseInteractionCard,
@@ -120,6 +127,10 @@ export interface BoardChannelState {
   readonly threadId: string | null;
   /** The watch whose match started the session. */
   readonly watch?: string | null;
+  /** The team a tenant session belongs to, from the tenant wake route. Every outbound call of the session acts in it. */
+  readonly team?: string | null;
+  /** The profile a `multiTenant.resolve` session acts as. `multiTenant.session` turns it back into grants. */
+  readonly profile?: string | null;
   /** The task this session claimed, renewed while it works; `null` once it's settled or lost. */
   task?: BoardClaim | null;
   /** Whether the current turn answers a board-only message, so its automatic replies stay off synced platforms. */
@@ -175,7 +186,7 @@ export interface BoardChannelConfig {
   readonly privateChannelFor?: (
     principalId: string,
     state: BoardChannelState,
-  ) => string | undefined;
+  ) => Promise<string | undefined> | string | undefined;
 }
 
 /** What the board channel reports about a session to tools, hooks, and instrumentation. */
@@ -190,6 +201,9 @@ export interface BoardChannelMetadata extends Record<string, unknown> {
   readonly boardThread: string | null;
   /** The watch whose match started the session. */
   readonly boardWatch: string | null;
+  /** The team and profile of a `multiTenant` session, for tools to scope themselves. */
+  readonly boardTeam?: string | null;
+  readonly boardProfile?: string | null;
 }
 
 /** The board channel's type. */
@@ -204,7 +218,7 @@ export function createBoardChannel(
   options: BoardChannelConfig = {},
 ): BoardChannel {
   const deploymentFor = async (state: BoardChannelState) =>
-    boardClients(await selectBoardAsync(settings(), undefined, state.board)).deployment;
+    boardClients(await selectSessionBoard(settings(), undefined, state)).deployment;
   const keepClaim = async (state: BoardChannelState) => {
     if (state.task != null) await keepBoardClaim(await deploymentFor(state), state);
   };
@@ -245,7 +259,10 @@ export function createBoardChannel(
     from: ChannelFrom<BoardChannelState>,
     waitUntil: (promise: Promise<unknown>) => void,
   ) => {
-    const wake = coalesced(board.key, () => drainMatches({ board, from }));
+    const wake = coalesced(
+      board.tenant === undefined ? board.key : `${board.tenant.team}/${board.key}`,
+      () => drainMatches({ board, from, resolve: settings().multiTenant?.resolve }),
+    );
     if (wake !== undefined) {
       waitUntil(
         wake.catch((error) => logError("board wake-up failed", error, { board: board.key })),
@@ -285,7 +302,30 @@ export function createBoardChannel(
       return wakeTarget(target, from, waitUntil);
     };
   const handleShorthandWake = wakeHandler(false);
+  const tenantWakeHandler = async (
+    _request: Request,
+    {
+      from,
+      params,
+      waitUntil,
+    }: {
+      readonly from: ChannelFrom<BoardChannelState>;
+      readonly params?: Readonly<Record<string, string>>;
+      readonly waitUntil: (promise: Promise<unknown>) => void;
+    },
+  ) => {
+    const tenant = parseTenant(params?.team, params?.board);
+    const accepted =
+      tenant === null ? false : ((await settings().multiTenant?.accept?.(tenant)) ?? true);
+    if (tenant === null || !accepted) {
+      return Response.json({ error: "Unknown board.", ok: false }, { status: 404 });
+    }
+    return wakeTarget(tenantBoardConfig(settings(), tenant), from, waitUntil);
+  };
   const routes = [
+    ...(settings().multiTenant === undefined
+      ? []
+      : [POST<BoardChannelState>(`${routeBase}/:team/:board/wake`, tenantWakeHandler)]),
     POST<BoardChannelState>(`${routeBase}/wake`, handleShorthandWake),
     POST<BoardChannelState>(`${routeBase}/:board/wake`, wakeHandler(true)),
     ...(routeBase === DEFAULT_BOARD_ROUTE_BASE
@@ -305,8 +345,7 @@ export function createBoardChannel(
     context(state) {
       return {
         board: threadHandle(
-          async () =>
-            boardClients(await selectBoardAsync(settings(), undefined, state.board)).model,
+          async () => boardClients(await selectSessionBoard(settings(), undefined, state)).model,
           state,
         ),
         state,
@@ -320,6 +359,8 @@ export function createBoardChannel(
         boardTask: state.task == null ? null : { id: state.task.taskId, until: state.task.until },
         boardThread: state.threadId,
         boardWatch: state.watch ?? null,
+        ...(state.team != null && { boardTeam: state.team }),
+        ...(state.profile != null && { boardProfile: state.profile }),
       };
     },
 
@@ -377,7 +418,12 @@ export function createBoardChannel(
           if (boardKey !== undefined && set.shorthand) return undefined;
           let target: ResolvedBoardConfig;
           try {
-            target = await selectBoardAsync(current, boardKey, sessionBoard, { verify: true });
+            target = await selectSessionBoard(
+              current,
+              boardKey,
+              context?.state ?? { board: sessionBoard },
+              { verify: true },
+            );
           } catch {
             return undefined;
           }
@@ -458,6 +504,7 @@ export function createBoardChannel(
 const TYPING_LEASE_SECONDS = 60;
 const TYPING_CLEAR_LEASE_SECONDS = 1;
 const TYPING_REFRESH_MS = 30_000;
+/** Long enough to cover a session starting after a wake; the turn's own status replaces it, and a wake that starts no turn lets it lapse. */
 const WAKE_TYPING_LEASE_SECONDS = 8;
 const TYPING_STATUS_MAX_LENGTH = 50;
 
@@ -605,8 +652,13 @@ interface Wake {
   readonly deployment: BoardClient;
   readonly key: string;
   readonly model: BoardClient;
+  /** The client a resolved target acts as on this board. */
+  readonly modelFor: (target: BoardTarget) => BoardClient;
   readonly from: ChannelFrom<BoardChannelState>;
   readonly name: string | undefined;
+  readonly profile: string;
+  readonly resolve: BoardTargetResolver | undefined;
+  readonly tenant: BoardTenant | undefined;
   readonly self: { readonly actor: string };
   readonly shorthand: boolean;
   readonly watchChannel: string;
@@ -619,12 +671,14 @@ export async function drainMatches(
         readonly board: ResolvedBoardConfig;
         readonly from: ChannelFrom<BoardChannelState>;
         readonly wait?: number;
+        readonly resolve?: BoardTargetResolver;
       }
     | {
         readonly settings: BoardSettings;
         readonly board?: string;
         readonly from: ChannelFrom<BoardChannelState>;
         readonly wait?: number;
+        readonly resolve?: BoardTargetResolver;
       },
 ): Promise<number> {
   const target =
@@ -641,7 +695,14 @@ export async function drainMatches(
     from: options.from,
     key: target.key,
     model,
+    modelFor: (resolved) =>
+      boardClients({ ...target, can: resolved.can, profile: resolved.profile }).model,
     name: target.name,
+    profile: target.profile ?? DEFAULT_BOARD_PROFILE,
+    resolve:
+      options.resolve ??
+      ("settings" in options ? options.settings.multiTenant?.resolve : undefined),
+    tenant: target.tenant,
     recordOf(id) {
       let record = records.get(id);
       if (record === undefined) {
@@ -663,32 +724,24 @@ export async function drainMatches(
         if (boardErrorCode(error) === "no_registration") return [];
         throw error;
       });
-    for (const match of matches) if (await handleMatch(wake, match)) dispatched += 1;
+    for (const match of matches) {
+      if (await handleMatch(wake, match)) dispatched += 1;
+    }
     if (wait > 0 || matches.length === 0) break;
   }
   return dispatched;
 }
 
+/**
+ * Starts or continues the sessions one match calls for, then acks it once: delivered, skipped when no session was
+ * started (a retired watch, an ineligible post, no recipient), or failed.
+ */
 async function handleMatch(wake: Wake, match: BoardMatch): Promise<boolean> {
   const { deployment } = wake;
   try {
-    const record = await wake.recordOf(match.watcher);
-    if (record.retired) {
-      await deployment.ack(match, { skip: true });
-      return false;
-    }
-    if (record.action.type === "claim") {
-      try {
-        checkQueueScope(record.action.queue, wake);
-      } catch (error) {
-        throw new BoardWatchConfigError(
-          `Board watch ${record.id} claims outside this agent's scope: ${(error as Error).message}`,
-        );
-      }
-    }
-    const dispatched = await dispatch(wake, match, record);
-    await deployment.ack(match);
-    return dispatched;
+    const delivered = await deliverMatch(wake, match);
+    await deployment.ack(match, delivered ? undefined : { skip: true });
+    return delivered;
   } catch (error) {
     const misconfigured = error instanceof BoardWatchConfigError;
     if (misconfigured) log.warn(error.message, { match: match.id });
@@ -704,106 +757,159 @@ async function handleMatch(wake: Wake, match: BoardMatch): Promise<boolean> {
   }
 }
 
-async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord): Promise<boolean> {
-  const { boardKey, can, deployment, self } = wake;
-  const posted = match.event.message;
-  if (posted !== undefined && coversChannel(wake.watchChannel, posted.channel)) return false;
-  const idempotencyPrefix = boardKey === undefined ? "board" : `board:${boardKey}`;
-  const start = async (
-    message: BoardMessage,
-    context: string,
-    idempotencyKey: string,
-    options?: {
-      readonly selfSchedule?: boolean;
-      readonly task?: BoardClaim;
-      /** A person's reply, whose text can answer a pending question or approval. */
-      readonly reply?: boolean;
-    },
-  ) => {
-    const source = wake.from(boardSessionAddress(record.id, message, boardKey));
-    const auth = defaultBoardAuth(message, {
-      key: wake.key,
-      name: wake.name,
-      selfSchedule: options?.selfSchedule ?? false,
-      shorthand: wake.shorthand,
-      watch: record.id,
-    });
-    const state = {
-      ...(boardKey !== undefined && { board: boardKey }),
-      channel: message.channel,
-      noSync: message.noSync,
-      threadId: boardThreadId(message),
-      watch: record.id,
-      ...(options?.task !== undefined && { task: options.task }),
-    };
-    if (options?.selfSchedule !== true) {
-      await wake.model
-        .typing(boardThreadId(message), THINKING_STATUS, { lease: WAKE_TYPING_LEASE_SECONDS })
-        .catch((error) =>
-          logError("board.typing.error", error, { thread: boardThreadId(message) }),
-        );
-    }
-    // A click posts an answer block. It settles the request as the clicker, under the turn's own
-    // caller, whereas typed text from another person waits for the turn to end.
-    const answer =
-      options?.reply === true && options.selfSchedule !== true
-        ? parseInteractionAnswer(message.text)
-        : undefined;
-    if (answer !== undefined) {
-      const outcome = await respondToPrompt(source, answer, { auth, idempotencyKey, state });
-      if (outcome === "inactive") {
-        await wake.model.reply(boardThreadId(message), {
-          noSync: message.noSync,
-          text: STALE_PROMPT_NOTICE,
-        });
-      }
-      return true;
-    }
-    return sendRecovering(source, boardMessageContent(message, boardKey), {
-      auth,
-      context: [formatWatchContext(record, boardKey), context],
-      idempotencyKey,
-      state,
-      ...(options?.reply === true && { answerText: message.text }),
-    });
-  };
+/** One session a match starts or continues, whichever way it was chosen. */
+interface Delivery {
+  readonly address: string;
+  /** The grants the session acts with; the message's channel must be readable under them. */
+  readonly can: BoardCan | undefined;
+  readonly context: readonly string[];
+  readonly idempotencyKey: string;
+  /** Whether the message is a person's or agent's post that can answer a pending prompt, rather than a task. */
+  readonly reply: boolean;
+  readonly profile?: string;
+  readonly watch?: string;
+  readonly task?: BoardClaim;
+  readonly attributes?: Readonly<Record<string, string>>;
+  readonly text?: string;
+  readonly answerText?: string;
+  /** Shows the thinking status as soon as the wake arrives, before the session has started. */
+  readonly typing?: BoardClient;
+}
 
-  if (match.event.type === "message.posted") {
-    if (posted === undefined || posted.deleted) return false;
-    const selfSchedule = posted.by.actor === self.actor && posted.schedule !== undefined;
-    if (posted.by.actor === self.actor && !selfSchedule) return false;
-    if (!boardAllows(can, posted.channel, "read")) {
-      log.warn("board watch matched a channel outside the agent's read scope; skipped it", {
-        ...(boardKey !== undefined && { board: boardKey }),
-        channel: posted.channel,
-        watch: record.id,
-      });
-      return false;
-    }
-    if (record.action.type !== "claim") {
-      await start(
-        posted,
-        formatBoardContext(posted, boardKey),
-        `${idempotencyPrefix}:${match.id}`,
-        { reply: true, selfSchedule },
-      );
-      return true;
-    }
-    if (posted.re === null) return false;
-    const root = (await deployment.thread(posted.re)).message;
-    const held = root.task?.claim;
-    if (held?.actor !== self.actor || Date.parse(held.until) <= Date.now()) return false;
-    if (root.labels[CLAIM_WATCH_LABEL] !== record.id) return false;
-    await start(
-      posted,
-      formatTaskFollowUpContext(posted, boardKey),
-      `${idempotencyPrefix}:${match.id}`,
-      { reply: true, selfSchedule },
-    );
-    return true;
+/** Whether the match started or continued at least one session. */
+async function deliverMatch(wake: Wake, match: BoardMatch): Promise<boolean> {
+  const { event } = match;
+  if (event.message !== undefined && coversChannel(wake.watchChannel, event.message.channel)) {
+    return false;
   }
+  if (event.type !== "message.posted") {
+    return wake.resolve === undefined && (await claimTask(wake, match));
+  }
+  const posted = event.message;
+  if (posted === undefined || posted.deleted) return false;
+  // Only a schedule's post is answered when it comes from the deployment itself.
+  if (posted.by.actor === wake.self.actor && posted.schedule === undefined) return false;
+  const deliveries =
+    wake.resolve === undefined
+      ? await watchDeliveries(wake, match, posted)
+      : await resolvedDeliveries(wake, wake.resolve, match, posted);
+  let delivered = false;
+  for (const delivery of deliveries) {
+    if (await deliver(wake, posted, delivery)) delivered = true;
+  }
+  return delivered;
+}
 
-  if (record.action.type !== "claim" || !CLAIM_EVENTS.has(match.event.type)) return false;
+function keyPrefix(wake: Wake): string {
+  return wake.boardKey === undefined ? "board" : `board:${wake.boardKey}`;
+}
+
+/** The match's watch record, or `undefined` when it is retired. */
+async function watchOf(wake: Wake, match: BoardMatch): Promise<BoardWatchRecord | undefined> {
+  const record = await wake.recordOf(match.watcher);
+  if (record.retired) return undefined;
+  if (record.action.type === "claim") {
+    try {
+      checkQueueScope(record.action.queue, wake);
+    } catch (error) {
+      throw new BoardWatchConfigError(
+        `Board watch ${record.id} claims outside this agent's scope: ${(error as Error).message}`,
+      );
+    }
+  }
+  return record;
+}
+
+function watchDelivery(
+  wake: Wake,
+  record: BoardWatchRecord,
+  message: BoardMessage,
+  context: string,
+  idempotencyKey: string,
+  extra: { readonly reply: boolean; readonly task?: BoardClaim },
+): Delivery {
+  return {
+    address: boardSessionAddress(record.id, message, wake.boardKey),
+    can: wake.can,
+    context: [formatWatchContext(record, wake.boardKey), context],
+    idempotencyKey,
+    ...(wake.tenant !== undefined && { profile: wake.profile }),
+    watch: record.id,
+    typing: wake.model,
+    ...extra,
+  };
+}
+
+/** The watch's own session, or for a claim watch the thread it holds, which a reply continues. */
+async function watchDeliveries(
+  wake: Wake,
+  match: BoardMatch,
+  posted: BoardMessage,
+): Promise<readonly Delivery[]> {
+  const { boardKey } = wake;
+  const record = await watchOf(wake, match);
+  if (record === undefined) return [];
+  const key = `${keyPrefix(wake)}:${match.id}`;
+  if (record.action.type !== "claim") {
+    return [
+      watchDelivery(wake, record, posted, formatBoardContext(posted, boardKey), key, {
+        reply: true,
+      }),
+    ];
+  }
+  if (posted.re === null) return [];
+  const root = (await wake.deployment.thread(posted.re)).message;
+  const held = root.task?.claim;
+  if (held?.actor !== wake.self.actor || Date.parse(held.until) <= Date.now()) return [];
+  if (root.labels[CLAIM_WATCH_LABEL] !== record.id) return [];
+  return [
+    watchDelivery(wake, record, posted, formatTaskFollowUpContext(posted, boardKey), key, {
+      reply: true,
+    }),
+  ];
+}
+
+/** One session per target the resolver names, each with its own profile's idempotency key. */
+async function resolvedDeliveries(
+  wake: Wake,
+  resolve: BoardTargetResolver,
+  match: BoardMatch,
+  posted: BoardMessage,
+): Promise<readonly Delivery[]> {
+  const targets = await resolve({
+    matchId: match.id,
+    mentions: mentionedActors(posted.text),
+    message: posted,
+    self: wake.self,
+    tenant: wake.tenant ?? null,
+    watcher: match.watcher,
+  });
+  return targets.map((target) => ({
+    address: target.sessionAddress,
+    can: target.can,
+    context: [formatBoardContext(posted, wake.boardKey)],
+    // Keyed by message and profile, not match, so two watchers matching one post start one turn.
+    idempotencyKey: `${keyPrefix(wake)}:${posted.id}:${target.profile}`,
+    profile: target.profile,
+    reply: true,
+    typing: wake.modelFor(target),
+    ...(target.authAttributes !== undefined && { attributes: target.authAttributes }),
+    ...(target.text !== undefined && { text: target.text }),
+    ...(target.answerText !== undefined && { answerText: target.answerText }),
+  }));
+}
+
+/** Claims the next ready task of a claim watch when a task event arrives, and starts a session on it. */
+async function claimTask(wake: Wake, match: BoardMatch): Promise<boolean> {
+  const { boardKey, can, deployment } = wake;
+  const record = await watchOf(wake, match);
+  if (
+    record === undefined ||
+    record.action.type !== "claim" ||
+    !CLAIM_EVENTS.has(match.event.type)
+  ) {
+    return false;
+  }
   const claimed = await wake.model.claimReady({
     ...record.action.queue,
     lease: CLAIM_LEASE_SECONDS,
@@ -821,11 +927,17 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
   }
   try {
     await deployment.label(task.id, { set: { [CLAIM_WATCH_LABEL]: record.id } });
-    await start(
+    return await deliver(
+      wake,
       task,
-      formatTaskContext(claimed, boardKey),
-      `${idempotencyPrefix}:task:${task.id}:${claim.epoch}`,
-      { selfSchedule: false, task: claim },
+      watchDelivery(
+        wake,
+        record,
+        task,
+        formatTaskContext(claimed, boardKey),
+        `${keyPrefix(wake)}:task:${task.id}:${claim.epoch}`,
+        { reply: false, task: claim },
+      ),
     );
   } catch (error) {
     await deployment
@@ -836,7 +948,96 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
       );
     throw error;
   }
+}
+
+/** The one path into a session: its auth, state, early status and idempotency key. `false` when it is out of scope. */
+async function deliver(wake: Wake, message: BoardMessage, delivery: Delivery): Promise<boolean> {
+  const { boardKey } = wake;
+  if (!boardAllows(delivery.can, message.channel, "read")) {
+    log.warn("board match is outside the session's read scope; skipped it", {
+      ...(boardKey !== undefined && { board: boardKey }),
+      channel: message.channel,
+      ...(delivery.watch !== undefined && { watch: delivery.watch }),
+      ...(delivery.profile !== undefined && { profile: delivery.profile }),
+    });
+    return false;
+  }
+  const selfSchedule = delivery.reply && message.by.actor === wake.self.actor;
+  const defaults = defaultBoardAuth(message, {
+    key: wake.key,
+    name: wake.name,
+    selfSchedule,
+    shorthand: wake.shorthand,
+    ...(delivery.watch !== undefined && { watch: delivery.watch }),
+  });
+  if (delivery.typing !== undefined && !selfSchedule) {
+    await delivery.typing
+      .typing(boardThreadId(message), THINKING_STATUS, { lease: WAKE_TYPING_LEASE_SECONDS })
+      .catch((error) => logError("board.typing.error", error, { thread: boardThreadId(message) }));
+  }
+  await deliverToSession(wake.from(delivery.address), message, {
+    auth: { ...defaults, attributes: { ...defaults.attributes, ...delivery.attributes } },
+    boardKey,
+    context: delivery.context,
+    idempotencyKey: delivery.idempotencyKey,
+    notice: wake.model,
+    reply: delivery.reply,
+    selfSchedule,
+    state: {
+      ...(boardKey !== undefined && { board: boardKey }),
+      channel: message.channel,
+      noSync: message.noSync,
+      ...(delivery.profile !== undefined && { profile: delivery.profile }),
+      ...(wake.tenant !== undefined && { team: wake.tenant.team }),
+      threadId: boardThreadId(message),
+      ...(delivery.watch !== undefined && { watch: delivery.watch }),
+      ...(delivery.task !== undefined && { task: delivery.task }),
+    },
+    ...(delivery.text !== undefined && { text: delivery.text }),
+    ...(delivery.answerText !== undefined && { answerText: delivery.answerText }),
+  });
   return true;
+}
+
+async function deliverToSession(
+  source: ChannelSource<BoardChannelState>,
+  message: BoardMessage,
+  input: {
+    readonly auth: SessionAuthContext;
+    readonly boardKey: string | undefined;
+    readonly context: readonly string[];
+    readonly idempotencyKey: string;
+    readonly reply: boolean;
+    readonly selfSchedule: boolean;
+    readonly state: BoardChannelState;
+    readonly text?: string;
+    readonly answerText?: string;
+    /** Where the stale-prompt notice goes when a click answers a request whose session ended. */
+    readonly notice: BoardClient;
+  },
+) {
+  const { auth, idempotencyKey, state } = input;
+  // A click posts an answer block. It settles the request as the clicker, under the turn's own
+  // caller, whereas typed text from another person waits for the turn to end.
+  const answer =
+    input.reply && !input.selfSchedule ? parseInteractionAnswer(message.text) : undefined;
+  if (answer !== undefined) {
+    const outcome = await respondToPrompt(source, answer, { auth, idempotencyKey, state });
+    if (outcome === "inactive") {
+      await input.notice.reply(boardThreadId(message), {
+        noSync: message.noSync,
+        text: STALE_PROMPT_NOTICE,
+      });
+    }
+    return true;
+  }
+  return sendRecovering(source, input.text ?? boardMessageContent(message, input.boardKey), {
+    auth,
+    context: [...input.context],
+    idempotencyKey,
+    state,
+    ...(input.reply && { answerText: input.answerText ?? message.text }),
+  });
 }
 
 async function sendRecovering(
@@ -1102,12 +1303,12 @@ export function boardSignIns(
   channel: BoardEventContext,
   privateChannelFor: BoardChannelConfig["privateChannelFor"],
 ): SignInSurface {
-  const privateChannelOf = (signIn: SignIn) =>
+  const privateChannelOf = async (signIn: SignIn) =>
     signIn.principalId === undefined
       ? undefined
-      : privateChannelFor?.(signIn.principalId, channel.state);
-  const inPrivateChannel = (signIn: SignIn) => {
-    const target = privateChannelOf(signIn);
+      : await privateChannelFor?.(signIn.principalId, channel.state);
+  const inPrivateChannel = async (signIn: SignIn) => {
+    const target = await privateChannelOf(signIn);
     return target !== undefined && target === channel.state.channel;
   };
   const privateCards = postedIn(channel.state, "privateCards");
@@ -1128,8 +1329,8 @@ export function boardSignIns(
     },
     postChallenge: async () => undefined,
     async deliverPrivately(signIn) {
-      const target = privateChannelOf(signIn);
-      if (target === undefined || inPrivateChannel(signIn)) return false;
+      const target = await privateChannelOf(signIn);
+      if (target === undefined || (await inPrivateChannel(signIn))) return false;
       try {
         const id = await postCard(
           (text) => channel.board.post(target, { noSync: true, text }),
@@ -1143,12 +1344,15 @@ export function boardSignIns(
       }
     },
     async postStatus(signIn, delivered) {
-      const here = inPrivateChannel(signIn);
+      const here = await inPrivateChannel(signIn);
       const card = signInCard(
         signIn,
         here
           ? { private: true }
-          : { private: false, privateChannel: delivered ? privateChannelOf(signIn) : undefined },
+          : {
+              private: false,
+              privateChannel: delivered ? await privateChannelOf(signIn) : undefined,
+            },
       );
       return await postCard(
         (text) => channel.board.reply({ noSync: here || channel.state.noSync === true, text }),
