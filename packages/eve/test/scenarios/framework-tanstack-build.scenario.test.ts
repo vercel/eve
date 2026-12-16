@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { VERCEL_BUILD_TEST_ENV } from "#testing/vercel-env.js";
 import { describe, expect, it } from "vitest";
 
 import { createTanStackEveServiceDescriptor } from "#testing/scenario-apps/tanstack-eve-service.js";
@@ -45,8 +46,8 @@ describe("framework-tanstack build", () => {
       cwd: app.appRoot,
       env: {
         ...process.env,
+        ...VERCEL_BUILD_TEST_ENV,
         NITRO_PRESET: "vercel",
-        VERCEL: "1",
         VERCEL_ENV: "production",
       },
     });

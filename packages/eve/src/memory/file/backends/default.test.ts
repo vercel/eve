@@ -1,3 +1,4 @@
+import { stubVercelEnv } from "#testing/vercel-env.js";
 import { get, put } from "#compiled/@vercel/blob/index.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -39,7 +40,7 @@ describe("default file-memory backend", () => {
     const key = `mem_${crypto.randomUUID()}`;
     await backend.write({ content: "local", expectedVersion: null, key, signal });
     vi.stubEnv("EVE_DEV", undefined);
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
 
     await expect(backend.read({ key, signal })).resolves.toMatchObject({
       content: "local",
@@ -51,7 +52,7 @@ describe("default file-memory backend", () => {
     vi.stubEnv("EVE_DEV", undefined);
     vi.stubEnv("VERCEL", undefined);
     const backend = defaultFileMemoryBackend();
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("BLOB_STORE_ID", "store_test");
     vi.stubEnv("VERCEL_OIDC_TOKEN", "oidc_test");
     vi.mocked(get).mockResolvedValue(null);
@@ -86,7 +87,7 @@ describe("default file-memory backend", () => {
   );
 
   it("uses Vercel Blob with a read-write token", async () => {
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("EVE_DEV", undefined);
     vi.stubEnv("BLOB_READ_WRITE_TOKEN", "vercel_blob_rw_store_test_secret");
     vi.stubEnv("VERCEL_OIDC_TOKEN", undefined);
@@ -102,7 +103,7 @@ describe("default file-memory backend", () => {
   });
 
   it("prefers namespaced read-write credentials over generic Blob credentials", async () => {
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("EVE_DEV", undefined);
     vi.stubEnv("EVE_MEMORY_BLOB_READ_WRITE_TOKEN", "eve-memory-token");
     vi.stubEnv("BLOB_READ_WRITE_TOKEN", "application-token");
@@ -117,7 +118,7 @@ describe("default file-memory backend", () => {
   });
 
   it("uses namespaced store identity with Vercel OIDC", async () => {
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("EVE_DEV", undefined);
     vi.stubEnv("EVE_MEMORY_BLOB_READ_WRITE_TOKEN", undefined);
     vi.stubEnv("EVE_MEMORY_BLOB_STORE_ID", "store_eve_memory");
@@ -134,7 +135,7 @@ describe("default file-memory backend", () => {
   });
 
   it("uses namespaced store identity with request-scoped OIDC", async () => {
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("EVE_DEV", undefined);
     vi.stubEnv("EVE_MEMORY_BLOB_READ_WRITE_TOKEN", undefined);
     vi.stubEnv("EVE_MEMORY_BLOB_STORE_ID", "store_eve_memory");
@@ -153,7 +154,7 @@ describe("default file-memory backend", () => {
   it.each(["EVE_MEMORY_BLOB", "BLOB"])(
     "prefers %s store identity over static tokens without capturing OIDC credentials",
     async (prefix) => {
-      vi.stubEnv("VERCEL", "1");
+      stubVercelEnv();
       vi.stubEnv("EVE_DEV", undefined);
       vi.stubEnv(`${prefix}_STORE_ID`, "store_memory");
       vi.stubEnv(`${prefix}_READ_WRITE_TOKEN`, "static-token");
@@ -192,7 +193,7 @@ describe("default file-memory backend", () => {
   );
 
   it("uses Vercel Blob with an attached store and request-scoped OIDC", async () => {
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("EVE_DEV", undefined);
     vi.stubEnv("BLOB_READ_WRITE_TOKEN", undefined);
     vi.stubEnv("VERCEL_OIDC_TOKEN", undefined);
@@ -205,7 +206,7 @@ describe("default file-memory backend", () => {
   });
 
   it("gives Vercel selection precedence over eve dev", async () => {
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("EVE_DEV", "1");
     vi.stubEnv("BLOB_READ_WRITE_TOKEN", undefined);
     vi.stubEnv("VERCEL_OIDC_TOKEN", undefined);
@@ -222,7 +223,7 @@ describe("default file-memory backend", () => {
     { label: "OIDC without a store ID", oidcToken: "oidc", storeId: undefined, token: undefined },
     { label: "empty Blob values", oidcToken: " ", storeId: " ", token: " " },
   ])("rejects Vercel without usable Blob credentials: $label", async (environment) => {
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("EVE_DEV", undefined);
     vi.stubEnv("BLOB_READ_WRITE_TOKEN", environment.token);
     vi.stubEnv("VERCEL_OIDC_TOKEN", environment.oidcToken);

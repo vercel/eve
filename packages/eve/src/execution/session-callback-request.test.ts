@@ -1,3 +1,4 @@
+import { stubVercelEnv, VERCEL_BUILD_TEST_ENV } from "#testing/vercel-env.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { postSessionCallbackRequest } from "#execution/session-callback-request.js";
@@ -92,7 +93,7 @@ describe("postSessionCallbackRequest", () => {
   );
 
   it("uses the request OIDC token for a callback to the current Vercel deployment", async () => {
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "agent.example.com");
     requestContextGlobal[requestContextSymbol] = {
       get: () => ({ headers: { "x-vercel-oidc-token": " trusted-token " } }),
@@ -128,7 +129,7 @@ describe("postSessionCallbackRequest", () => {
   ] as const)(
     "scopes configured callback credentials to trusted origin %s",
     async (origin, attached) => {
-      vi.stubEnv("VERCEL", "1");
+      stubVercelEnv();
       vi.stubEnv("VERCEL_URL", "child.example.com");
       vi.stubEnv("VERCEL_OIDC_TOKEN", "test-only-child-oidc");
       vi.stubEnv(
@@ -157,7 +158,7 @@ describe("postSessionCallbackRequest", () => {
     "https://parent*.example.com",
     "https://*.*.example.com",
   ])("rejects invalid trusted-origin configuration %s before fetching", async (entry) => {
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_URL", "child.example.com");
     vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "child.example.com");
     vi.stubEnv("EVE_CALLBACK_TRUSTED_ORIGINS", entry);
@@ -171,7 +172,7 @@ describe("postSessionCallbackRequest", () => {
   });
 
   it("keeps same-deployment callbacks independent of external-origin configuration", async () => {
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_URL", "agent.example.com");
     vi.stubEnv("VERCEL_OIDC_TOKEN", "test-only-oidc");
     vi.stubEnv("EVE_CALLBACK_TRUSTED_ORIGINS", "invalid-config,");
@@ -185,7 +186,7 @@ describe("postSessionCallbackRequest", () => {
   });
 
   it("falls back to the deployment OIDC environment variable", async () => {
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_URL", "agent.example.com");
     vi.stubEnv("VERCEL_OIDC_TOKEN", "environment-token");
     const fetchMock = stubFetch();
@@ -201,12 +202,12 @@ describe("postSessionCallbackRequest", () => {
     ["a non-Vercel runtime", {}, callbackUrl],
     [
       "an external callback",
-      { VERCEL: "1", VERCEL_PROJECT_PRODUCTION_URL: "agent.example.com" },
+      { ...VERCEL_BUILD_TEST_ENV, VERCEL_PROJECT_PRODUCTION_URL: "agent.example.com" },
       "https://external.example.com/eve/v1/callback/token",
     ],
     [
       "a non-HTTPS callback",
-      { VERCEL: "1", VERCEL_ENV: "development", VERCEL_URL: "localhost:3000" },
+      { ...VERCEL_BUILD_TEST_ENV, VERCEL_ENV: "development", VERCEL_URL: "localhost:3000" },
       "http://localhost:3000/eve/v1/activity/token",
     ],
   ])("does not attach ambient credentials for %s", async (_name, env, url) => {

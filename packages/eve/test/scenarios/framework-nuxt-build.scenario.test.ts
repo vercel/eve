@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { VERCEL_BUILD_TEST_ENV } from "#testing/vercel-env.js";
 import { describe, expect, it } from "vitest";
 
 import { createNuxtEveServiceDescriptor } from "#testing/scenario-apps/nuxt-eve-service.js";
@@ -65,8 +66,8 @@ async function buildForVercel(appRoot: string): ReturnType<typeof readVercelOutp
     cwd: appRoot,
     env: {
       ...process.env,
+      ...VERCEL_BUILD_TEST_ENV,
       NITRO_PRESET: "vercel",
-      VERCEL: "1",
       VERCEL_ENV: "production",
     },
   });

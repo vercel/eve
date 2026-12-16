@@ -1,3 +1,4 @@
+import { stubVercelEnv } from "#testing/vercel-env.js";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -178,7 +179,7 @@ describe("withEve Vercel config", () => {
     vi.stubEnv("EVE_NEXT_PRODUCTION_ORIGIN", "https://agent.example.com");
     await withEve<TestConfig>({})("phase-production-server", { defaultConfig: {} });
     vi.stubEnv("EVE_NEXT_PRODUCTION_ORIGIN", "");
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_URL", "preview.example.com");
     await withEve<TestConfig>({})("phase-production-server", { defaultConfig: {} });
 
@@ -189,7 +190,7 @@ describe("withEve Vercel config", () => {
     const appRoot = await createTempAppRoot();
     process.chdir(appRoot);
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_URL", "preview.example.com");
 
     const config = await resolveConfig(withEve<TestConfig>({}));
@@ -236,7 +237,7 @@ describe("withEve Vercel config", () => {
     const appRoot = await createTempAppRoot();
     process.chdir(appRoot);
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_URL", "preview.example.com");
 
     await resolveConfig(withEve<TestConfig>({}));
@@ -269,7 +270,7 @@ describe("withEve Vercel config", () => {
     await mkdir(appRoot, { recursive: true });
     process.chdir(appRoot);
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_URL", "preview.example.com");
 
     await resolveConfig(withEve<TestConfig>({}));
@@ -318,7 +319,7 @@ describe("withEve Vercel config", () => {
     const appRoot = await createTempAppRoot();
     process.chdir(appRoot);
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_URL", "preview.example.com");
     await writeFile(
       join(appRoot, "vercel.json"),
@@ -351,7 +352,7 @@ describe("withEve Vercel config", () => {
     const appRoot = await createTempAppRoot();
     process.chdir(appRoot);
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_URL", "preview.example.com");
     await mkdir(join(appRoot, ".vercel", "output"), { recursive: true });
     await writeFile(join(appRoot, ".vercel", "project.json"), "{}\n");
@@ -443,7 +444,7 @@ describe("withEve Vercel config", () => {
       const appRoot = await createTempAppRoot();
       process.chdir(appRoot);
       vi.stubEnv("NODE_ENV", "production");
-      vi.stubEnv("VERCEL", "1");
+      stubVercelEnv();
       await mkdir(join(appRoot, ".vercel", "output"), { recursive: true });
       await writeFile(join(appRoot, ".vercel", "project.json"), "{}\n");
       const configPath = join(appRoot, ".vercel", "output", "config.json");
@@ -474,7 +475,7 @@ describe("withEve Vercel config", () => {
       writeFile(join(appRoot, "package.json"), JSON.stringify({ dependencies: { eve: "*" } })),
     ]);
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_URL", "preview.example.com");
 
     const config = await resolveConfig(withEve<TestConfig>({}));
@@ -523,7 +524,7 @@ describe("withEve Vercel config", () => {
       writeFile(join(appRoot, "package.json"), JSON.stringify({ dependencies: { eve: "*" } })),
     ]);
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_URL", "preview.example.com");
 
     await withEve<TestConfig>({})("phase-production-build", { defaultConfig: {} });
@@ -559,7 +560,7 @@ describe("withEve Vercel config", () => {
     ]);
     await writeFile(summaryPath, standaloneSummary);
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_URL", "preview.example.com");
 
     await withEve<TestConfig>({})("phase-production-build", { defaultConfig: {} });
@@ -581,7 +582,7 @@ describe("withEve Vercel config", () => {
     ]);
     process.chdir(nextRoot);
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_URL", "preview.example.com");
 
     await resolveConfig(withEve<TestConfig>({}, { eveRoot: "../.." }));
@@ -605,7 +606,7 @@ describe("withEve Vercel config", () => {
     await mkdir(join(appRoot, ".vercel"), { recursive: true });
     await writeFile(join(appRoot, ".vercel", "project.json"), "{}\n");
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_URL", "preview.example.com");
 
     await resolveConfig(
@@ -640,7 +641,7 @@ describe("withEve Vercel config", () => {
     await writeFile(join(appRoot, "agents", "a", "agent", "agent.ts"), "export default {};\n");
     await writeFile(join(appRoot, "agents", "b", "agent", "agent.ts"), "export default {};\n");
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
 
     await resolveConfig(withEve<TestConfig>({}, { eveRoot: `${appRoot}/` }));
     const outputConfig = (await readJsonFile(
@@ -654,7 +655,7 @@ describe("withEve Vercel config", () => {
     const appRoot = await createTempAppRoot();
     process.chdir(appRoot);
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_URL", "preview.example.com");
 
     const config = await resolveConfig(
@@ -777,7 +778,7 @@ describe("withEve Vercel config", () => {
       )}\n`,
     );
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_URL", "preview.example.com");
 
     const config = await resolveConfig(

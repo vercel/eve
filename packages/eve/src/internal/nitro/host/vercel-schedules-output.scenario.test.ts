@@ -1,3 +1,4 @@
+import { stubVercelEnv } from "#testing/vercel-env.js";
 import { readFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -28,7 +29,7 @@ async function buildForVercel(files: Record<string, string>): Promise<string> {
     packageName: "schedules-agent",
     files,
   });
-  vi.stubEnv("VERCEL", "1");
+  stubVercelEnv();
   vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
   return await buildApplication(appRoot, { skipSandboxPrewarm: true });
 }

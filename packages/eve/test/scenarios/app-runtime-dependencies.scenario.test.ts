@@ -1,3 +1,4 @@
+import { stubVercelEnv } from "#testing/vercel-env.js";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
@@ -261,7 +262,7 @@ describe("hosted Vercel output", () => {
   let outputDir: string;
 
   beforeAll(async () => {
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
     const appRoot = await writeApp({
       label: "hosted",
@@ -344,7 +345,7 @@ describe("hosted Vercel output", () => {
     expect(runtimeSource).not.toContain("[world-local]");
     expect(runtimeSource).not.toContain("[Unprintable QuickJS value]");
 
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_hosted_no_dev_runtime_test");
     const serverModule = (await import(
       `${pathToFileURL(join(outputDir, "functions", "__server.func", "index.mjs")).href}?test=${Date.now()}`

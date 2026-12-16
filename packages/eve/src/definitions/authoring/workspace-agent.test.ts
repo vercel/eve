@@ -1,3 +1,4 @@
+import { stubVercelEnv } from "#testing/vercel-env.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { defineWorkspaceAgent } from "#public/experimental/workspace/index.js";
@@ -15,7 +16,7 @@ afterEach(() => {
 
 describe("defineWorkspaceAgent", () => {
   it("selects the named workspace route in a Vercel environment", async () => {
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_ENV", "preview");
     vi.stubEnv("VERCEL_URL", "preview.example.com");
     const subagent = defineWorkspaceAgent({ name: "research" });
@@ -43,7 +44,7 @@ describe("defineWorkspaceAgent", () => {
   });
 
   it("uses the local Vercel router without deployment credentials in development", async () => {
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_ENV", "development");
     vi.stubEnv("VERCEL_URL", "localhost:3000");
     const subagent = defineWorkspaceAgent({ name: "research" });
@@ -70,7 +71,7 @@ describe("defineWorkspaceAgent", () => {
     "preserves the caller's route namespace in $environment",
     async ({ callerRoutePrefix, environment, expected, host }) => {
       vi.stubEnv("EVE_PUBLIC_ROUTE_PREFIX", callerRoutePrefix);
-      vi.stubEnv("VERCEL", "1");
+      stubVercelEnv();
       vi.stubEnv("VERCEL_ENV", environment);
       vi.stubEnv("VERCEL_URL", host);
 

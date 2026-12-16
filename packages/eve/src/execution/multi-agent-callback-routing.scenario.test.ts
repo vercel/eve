@@ -1,3 +1,4 @@
+import { stubVercelEnv } from "#testing/vercel-env.js";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -142,7 +143,7 @@ describe("multi-agent callback routing", () => {
       expectedSessionIds.set(agent.serviceName, `${agent.name}-session`);
     }
 
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     try {
       await ensureEveVercelOutputConfig({
         agents: DEPLOYMENT_AGENTS.map((agent) => ({

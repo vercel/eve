@@ -1,3 +1,4 @@
+import { stubVercelEnv } from "#testing/vercel-env.js";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -35,7 +36,7 @@ describe("channel routes", () => {
       },
     });
 
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
     const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: true });
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_channel_route_extension");

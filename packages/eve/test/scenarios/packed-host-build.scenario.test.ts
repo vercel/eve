@@ -3,6 +3,7 @@ import { cp, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
+import { VERCEL_BUILD_TEST_ENV } from "#testing/vercel-env.js";
 import { describe, expect, it } from "vitest";
 
 import { useScenarioApp } from "#testing/scenario-app.js";
@@ -80,7 +81,7 @@ export default defineSandbox(() => environment.open());`,
       name: "packed-just-bash-vercel",
       packageManager: "npm",
     });
-    const env = { ...process.env, VERCEL: "1", VERCEL_DEPLOYMENT_ID: "" };
+    const env = { ...process.env, ...VERCEL_BUILD_TEST_ENV, VERCEL_DEPLOYMENT_ID: "" };
     await runFile(process.execPath, [join(app.appRoot, "node_modules/eve/bin/eve.js"), "build"], {
       cwd: app.appRoot,
       env,

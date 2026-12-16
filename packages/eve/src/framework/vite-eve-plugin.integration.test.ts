@@ -1,3 +1,4 @@
+import { stubVercelEnv } from "#testing/vercel-env.js";
 import { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -69,7 +70,7 @@ async function buildForVercel(
   root: string,
   build: { appType?: AppType; base?: string; outDir?: string; ssr?: boolean } = {},
 ): Promise<void> {
-  vi.stubEnv("VERCEL", "1");
+  stubVercelEnv();
   const plugin = createEveVitePlugin({ host, options: {} });
   await runConfig(plugin, root, buildEnv);
   const buildApp = plugin.buildApp as {
@@ -96,7 +97,7 @@ async function buildWithAdapterForVercel(
   isBuilt: boolean,
   adapter: () => Promise<void> = async () => {},
 ): Promise<void> {
-  vi.stubEnv("VERCEL", "1");
+  stubVercelEnv();
   const plugin = createEveVitePlugin({ adapterWritesVercelOutput: true, host, options: {} });
   await runConfig(plugin, root, buildEnv);
   const buildApp = plugin.buildApp as {
@@ -256,7 +257,7 @@ describe("createEveVitePlugin", () => {
     vi.stubEnv("VERCEL", "");
     expect(createEveVitePlugin({ host, options: {} })).not.toHaveProperty("buildApp");
 
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     expect(createEveVitePlugin({ host, options: {} })).toHaveProperty("buildApp.order", "post");
   });
 
@@ -416,7 +417,7 @@ describe("createEveVitePlugin", () => {
   });
 
   it("merges the generated eve service into the user's Nitro Vercel config", async () => {
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     const root = await createAgentProject();
     const plugin = createEveVitePlugin({ host, options: {} }) as EveVitePlugin;
     await runConfig(plugin, root, buildEnv);
@@ -435,7 +436,7 @@ describe("createEveVitePlugin", () => {
   });
 
   it("leaves routing to the user's services config when vercel.json declares services", async () => {
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     const root = await createAgentProject();
     await writeFile(
       join(root, "vercel.json"),

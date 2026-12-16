@@ -3,6 +3,7 @@ import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
+import { VERCEL_BUILD_TEST_ENV } from "#testing/vercel-env.js";
 import { describe, expect, it } from "vitest";
 
 import { createSolidEveServiceDescriptor } from "#testing/scenario-apps/solid-eve-service.js";
@@ -28,7 +29,7 @@ async function buildForVercel(
   await runPnpmCommand({
     args: ["exec", "vite", "build"],
     cwd: appRoot,
-    env: { ...process.env, ...env, VERCEL: "1" },
+    env: { ...process.env, ...env, ...VERCEL_BUILD_TEST_ENV },
   });
   return JSON.parse(
     await readFile(join(appRoot, ".vercel", "output", "config.json"), "utf8"),

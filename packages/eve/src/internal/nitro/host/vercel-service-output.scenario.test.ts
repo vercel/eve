@@ -1,3 +1,4 @@
+import { stubVercelEnv } from "#testing/vercel-env.js";
 import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -52,7 +53,7 @@ describe("Vercel service build output", () => {
       },
     });
 
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
     const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: true });
     const config = JSON.parse(await readFile(join(outputDir, "config.json"), "utf8")) as {
@@ -122,7 +123,7 @@ describe("Vercel service build output", () => {
     await mkdir(staleSessionDir, { recursive: true });
     await writeFile(join(staleSessionDir, "marker.txt"), "stale");
 
-    vi.stubEnv("VERCEL", "1");
+    stubVercelEnv();
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
     vi.stubEnv("VERCEL_OIDC_TOKEN", "");
     const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: false });

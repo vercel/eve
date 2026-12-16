@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { VERCEL_BUILD_TEST_ENV } from "#testing/vercel-env.js";
 import { describe, expect, it } from "vitest";
 
 import { createSvelteKitEveServiceDescriptor } from "#testing/scenario-apps/sveltekit-eve-service.js";
@@ -45,7 +46,7 @@ describe("framework-sveltekit build", () => {
         cwd: app.appRoot,
         env: {
           ...process.env,
-          VERCEL: "1",
+          ...VERCEL_BUILD_TEST_ENV,
           VERCEL_ENV: "production",
         },
       });
