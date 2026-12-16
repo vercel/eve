@@ -12,7 +12,11 @@ import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { throwIfAborted } from "#client/abort-signal.js";
 import { cancelUnlockedStream, isStreamDisconnectError, readNdjsonStream } from "#client/ndjson.js";
 import { readMessageStreamVersion } from "#client/stream-version.js";
-import type { ClientRedirectPolicy, ReconnectOptions } from "#client/types.js";
+import type {
+  ClientCredentialsPolicy,
+  ClientRedirectPolicy,
+  ReconnectOptions,
+} from "#client/types.js";
 import { createClientUrl } from "#client/url.js";
 import { waitWithSignal } from "#shared/wait-with-signal.js";
 
@@ -79,6 +83,7 @@ interface FollowStreamInput {
   /** @internal */
   readonly streamReadIdleTimeoutMs?: number;
   readonly resolveHeaders: () => Promise<Headers>;
+  readonly credentials?: ClientCredentialsPolicy;
   readonly redirect?: ClientRedirectPolicy;
   readonly path: string;
   readonly searchParams?: Readonly<Record<string, string>>;
@@ -337,6 +342,7 @@ export async function openStreamBody(
       response = await fetch(url, {
         cache: "no-store",
         headers,
+        credentials: input.credentials,
         redirect: input.redirect,
         signal,
       });
