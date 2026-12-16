@@ -1,5 +1,48 @@
 # eve
 
+## 1.17.0
+
+Released 2026-12-16 · [Compare with 1.16.0](https://github.com/vercel/eve/compare/eve%401.16.0...eve%401.17.0)
+
+### Features
+
+- Add per-turn `filter` to `SkillScope` and withhold non-shared scopes from dynamic prompt and skill projection during steered turns in `eve/experimental/extensions/custom-skills`. ([#7903](https://github.com/vercel/eve/pull/7903))
+- Add a `credentials` option to `Client`, `SessionStore`, and `useEveAgent` for cross-origin cookie authentication. ([#1022](https://github.com/vercel/eve/pull/1022))
+- Subscribe to GitHub commit statuses for a single pull request by setting `owner`, `repo`, and `number` on a `status` subscription.
+  eve shares one bounded commit lookup across subscribers and skips it when no one watches a PR in that repository. Only open PRs with a matching head receive the status. Grant the App `Pull requests: Read-only` and enable `pull_request` webhooks to retire subscriptions on merge.
+  Return `{ retire: true }` from `onEvent` to end a channel subscription without sending a message.
+  Thanks @mishdotdev for highlighting the gap in commit status support in #6935. ([#7852](https://github.com/vercel/eve/pull/7852))
+- `eve/nuxt` adds a `remote` option to connect a Nuxt app to a separately deployed eve agent without a local `agent/` directory.
+  On Vercel, the module rewrites `/eve/v1/**` at the edge so streams do not keep a Nuxt function open. ([#4103](https://github.com/vercel/eve/pull/4103))
+
+### Bug Fixes
+
+- Compact dense tool output earlier by estimating numeric, structured, and opaque text separately from ordinary prose.
+  Thanks @Syed-Ahmed02 for reporting [#7285](https://github.com/vercel/eve/issues/7285) and suggesting a content-sensitive estimate. ([#7848](https://github.com/vercel/eve/pull/7848))
+- Answer a request with the status and body of an `HttpError` that a compiled-artifacts override's `resolve` or `materialize` throws, so a host can refuse a request with a 4xx such as 422 instead of every failure becoming a structured 500.
+  Any other error still answers a structured 500 that hides the cause. Import `HttpError` from `eve/channels/auth`. ([#7913](https://github.com/vercel/eve/pull/7913))
+- Reject `experimental`, `build`, `defaultTools`, `approval`, and `limits.sessionUsage` in dynamic subagent return types to match runtime validation.
+  Thanks @Patrick3131 for reporting this in #7861. ([#7868](https://github.com/vercel/eve/pull/7868))
+- Stop following Workflow session streams whose underlying run has already ended (`completed`, `failed`, or `cancelled`) so clients terminate cleanly instead of hanging or looping on lease reconnects when a stream was never closed. ([#7935](https://github.com/vercel/eve/pull/7935))
+- Retry a model call that drops web search with earlier search results as plain text, so another provider can serve it. ([#6632](https://github.com/vercel/eve/pull/6632))
+- Credit the `github.attribution` co-author on comments and reviews the `gh` tool posts, not only on commits and pull request bodies. ([#7923](https://github.com/vercel/eve/pull/7923))
+- Accept `check_suite` and `check_run` subscriptions for GitHub Apps with write access to Checks, which GitHub subscribes to those webhooks without listing them in the App's events. ([#7921](https://github.com/vercel/eve/pull/7921))
+- Report clipped `bash` lines as truncated and retain the full output when job files are available.
+  Thanks @dasmer for the reproduction and proposed fix in #7842. ([#7864](https://github.com/vercel/eve/pull/7864))
+- Defer sandbox preparation in `eve dev` until first use or prewarming so sessions that never open a sandbox don't install `just-bash`.
+  Thanks @mrm007 for reporting this in [#7575](https://github.com/vercel/eve/issues/7575) and @mrm8n for tracing the `withEve` case in [#7870](https://github.com/vercel/eve/issues/7870). ([#7874](https://github.com/vercel/eve/pull/7874))
+- Fix session startup on Vercel for agents that select `JustBashSandbox`.
+  Thanks @brett713 for reporting this in #7946. ([#7950](https://github.com/vercel/eve/pull/7950))
+- Recover direct calls to known deferred tools through the catalog, preserving their input validation and approval requirements.
+  Thanks @Syed-Ahmed02 for reporting [#7283](https://github.com/vercel/eve/issues/7283) and proposing catalog-based recovery. ([#7851](https://github.com/vercel/eve/pull/7851))
+- Keep all parallel relayed approvals visible in client conversations, and deliver captionless Twilio MMS instead of dropping them as status callbacks.
+  Thanks @Syed-Ahmed02 for reporting [#7644](https://github.com/vercel/eve/issues/7644) and [#7586](https://github.com/vercel/eve/issues/7586). ([#7843](https://github.com/vercel/eve/pull/7843))
+- Retry a model call instead of ending the session when AI Gateway's fallback providers reject a provider-specific tool or history block while the primary provider is unavailable. ([#6633](https://github.com/vercel/eve/pull/6633))
+- Prevent Slack task cards and other replies from appearing at the top of the channel when someone deletes the original message before eve replies. ([#7925](https://github.com/vercel/eve/pull/7925))
+- Post a Slack reply as plain Markdown when Slack fails its Block Kit blocks with `fatal_error`, instead of dropping the reply.
+  Slack says a `fatal_error` call may have partly succeeded, so in rare cases the reply can appear twice. ([#6237](https://github.com/vercel/eve/pull/6237))
+- Withhold oversized inline values on `call.settled` and `content.completed` facts and drop oversized progress lines instead of failing commits with `SessionLineTooLargeError`. ([#5655](https://github.com/vercel/eve/pull/5655))
+
 ## 1.16.0
 
 Released 2026-12-15 · [Compare with 1.15.0](https://github.com/vercel/eve/compare/eve%401.15.0...eve%401.16.0)
