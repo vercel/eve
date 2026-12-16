@@ -81,8 +81,8 @@ export async function compactionContext(
       abortSignal: run.abortSignal,
       call,
       estimate: (messages: readonly EveModelMessage[]) =>
-        estimateTokens(toAiSdkMessages(messages) as HarnessModelMessage[]) * run.estimateRatio,
-      fixedTokens: run.fixedTokens * run.estimateRatio,
+        estimateTokens(toAiSdkMessages(messages) as HarnessModelMessage[], run.estimateRatio),
+      fixedTokens: run.fixedTokens,
       get history() {
         return (history ??= cloneValue(fromAiSdkMessages(input.history)));
       },

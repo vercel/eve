@@ -308,7 +308,8 @@ export async function decideHistory(
     );
   };
   const openChange = () => change.open();
-  const fixedTokens = aroundHistory(input);
+  const scale = estimateScale(compaction);
+  const fixedTokens = aroundHistory(input, scale);
   const allowsNative = (choice: Awaited<ReturnType<typeof compactionChoice>>): boolean =>
     choice === undefined ||
     (choice.reference.id === input.turnReference.id &&
@@ -360,7 +361,7 @@ export async function decideHistory(
     base: baseFor(history),
     call: run.call,
     ...(defaultThreshold !== undefined && { defaultThreshold }),
-    estimateRatio: estimateScale(compaction),
+    estimateRatio: scale,
     fixedTokens,
     getSandbox: async (options) => {
       const access = runtime.ctx.get(SandboxKey);
@@ -414,7 +415,8 @@ export async function decideHistory(
     if (deepEqual(next, before)) return undefined;
     await openChange();
     const checked = checkHistory(before, next, {
-      limit: fitLimit(input),
+      limit: fitLimit(compaction.contextWindowTokens, fixedTokens),
+      scale,
     });
     await assertFixpoint(
       checked,
@@ -428,7 +430,7 @@ export async function decideHistory(
           history,
           tokens,
         ),
-      input,
+      { fixedTokens, scale },
     );
     return checked;
   };
@@ -483,24 +485,24 @@ function refuseCall(): never {
   throw new Error("The compaction strategy compacts what it already returned.");
 }
 
-function fitLimit(input: {
-  readonly compaction: CompactionConfig;
-  readonly messages: readonly HarnessModelMessage[];
-  readonly promptMessages: readonly HarnessModelMessage[];
-  readonly requestEnvelopeTokens: number | undefined;
-}): number {
-  const window = input.compaction.contextWindowTokens;
+function fitLimit(window: number | undefined, fixedTokens: number): number {
   if (window === undefined) return Number.POSITIVE_INFINITY;
-  return Math.max(1, window / estimateScale(input.compaction) - aroundHistory(input));
+  return Math.max(1, window - fixedTokens);
 }
 
-function aroundHistory(input: {
-  readonly messages: readonly HarnessModelMessage[];
-  readonly promptMessages: readonly HarnessModelMessage[];
-  readonly requestEnvelopeTokens: number | undefined;
-}): number {
-  const around = Math.max(0, estimateTokens(input.promptMessages) - estimateTokens(input.messages));
-  return (input.requestEnvelopeTokens ?? 0) + around;
+function aroundHistory(
+  input: {
+    readonly messages: readonly HarnessModelMessage[];
+    readonly promptMessages: readonly HarnessModelMessage[];
+    readonly requestEnvelopeTokens: number | undefined;
+  },
+  scale = 1,
+): number {
+  const around = Math.max(
+    0,
+    estimateTokens(input.promptMessages, scale) - estimateTokens(input.messages, scale),
+  );
+  return (input.requestEnvelopeTokens ?? 0) * scale + around;
 }
 
 async function assertFixpoint(
@@ -510,17 +512,12 @@ async function assertFixpoint(
     tokens: number,
   ) => Promise<readonly EveModelMessage[] | undefined>,
   input: {
-    readonly compaction: CompactionConfig;
-    readonly messages: readonly HarnessModelMessage[];
-    readonly promptMessages: readonly HarnessModelMessage[];
-    readonly requestEnvelopeTokens: number | undefined;
+    readonly fixedTokens: number;
+    readonly scale: number;
   },
 ): Promise<void> {
   if (!checksSessionEvents()) return;
-  const kept = await again(
-    history,
-    estimateTokens(history) * estimateScale(input.compaction) + aroundHistory(input),
-  );
+  const kept = await again(history, estimateTokens(history, input.scale) + input.fixedTokens);
   if (kept !== undefined && !deepEqual(toAiSdkMessages(kept), history)) {
     throw new Error(
       "The compaction strategy changes what it returned when asked again. Return the history as it is when nothing needs to change.",
