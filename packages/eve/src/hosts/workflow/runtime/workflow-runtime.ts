@@ -52,7 +52,6 @@ import { assertStartClaims, pinRunId } from "#hosts/workflow/runtime/start-claim
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
 import { normalizeEveAttributes } from "#shared/normalize-attributes.js";
-import type { SessionStreamTerminalState } from "#shared/session-line-store.js";
 import {
   assertSessionHistoryReadable,
   readSessionEventHistory,
@@ -62,7 +61,6 @@ import {
   readSessionStreamTailIndex,
   readSessionStreamTailInfo,
   readSessionStreamVersion,
-  withSyntheticSessionEnd,
 } from "#execution/session-event-stream.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { prepareInitialEntry, type SessionRuntimeConfig } from "#execution/initial-entry.js";
@@ -299,8 +297,8 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
     ): Promise<ReadableStream<SessionStreamEvent>> {
       if (options?.follow === false)
         return readSessionEventHistory(sessionId, options.startIndex, options.signal);
-      const terminalState = await assertFollowableSession(sessionId);
-      return readSessionEventStream(sessionId, options?.startIndex, options?.signal, terminalState);
+      await assertFollowableSession(sessionId);
+      return readSessionEventStream(sessionId, options?.startIndex, options?.signal);
     },
 
     async getLineStream(
@@ -308,23 +306,15 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
       options?: LineStreamOptions,
     ): Promise<ReadableStream<unknown>> {
       if (options?.follow === false)
-        return readSessionRecordHistory(
-          sessionId,
-          options.startIndex,
-          options.tailInfo ?? options.tailIndex,
-        );
-      const records = readSessionRecords(sessionId, options?.startIndex ?? 0);
-      let terminalState: SessionStreamTerminalState | undefined;
+        return readSessionRecordHistory(sessionId, options.startIndex, options.tailIndex);
+      const records = readSessionRecords(sessionId, options?.startIndex);
       try {
-        terminalState = await assertFollowableSession(sessionId);
+        await assertFollowableSession(sessionId);
       } catch (error) {
         await records.cancel().catch(() => {});
         throw error;
       }
-      return withSyntheticSessionEnd(sessionId, records, {
-        startIndex: options?.startIndex,
-        terminalState,
-      });
+      return records;
     },
 
     async getStreamTailIndex(sessionId: string): Promise<number> {
@@ -456,15 +446,12 @@ async function settleStrandedCommand<TCommand extends SessionCommand>(
   }
 }
 
-export async function assertFollowableSession(
-  sessionId: string,
-): Promise<SessionStreamTerminalState | undefined> {
+export async function assertFollowableSession(sessionId: string): Promise<void> {
   try {
-    const [, terminalState] = await Promise.all([
+    await Promise.all([
       assertRunnableSessionInbox(sessionInboxHookToken(sessionCommandHookToken(sessionId))),
       assertSessionHistoryReadable(sessionId),
     ]);
-    return terminalState;
   } catch (error) {
     if (error instanceof StrandedSessionOwnerError) throw sessionStrandedError(error);
     throw error;

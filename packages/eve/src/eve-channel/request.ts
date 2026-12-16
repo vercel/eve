@@ -15,7 +15,6 @@ import type {
   TurnMode,
 } from "#channel/types.js";
 import type { Session } from "#channel/session.js";
-import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
 import { isV26Line } from "#backcompat/v26/lines.js";
 import { v26LineStream } from "#backcompat/v26/history.js";
@@ -368,7 +367,6 @@ export async function createSessionStreamResponse(
           follow,
           startIndex: requestedStart!,
           ...(tailIndexPromise !== undefined && { tailIndex: tailIndexPromise }),
-          ...(tailInfoPromise !== undefined && { tailInfo: tailInfoPromise }),
         })
       : undefined;
     early?.catch(() => {});
@@ -436,7 +434,6 @@ export async function createSessionStreamResponse(
             follow: live,
             startIndex: 0,
             ...(tailIndexPromise !== undefined && !live && { tailIndex: tailIndexPromise }),
-            ...(tailInfoPromise !== undefined && !live && { tailInfo: tailInfoPromise }),
           }),
           from,
         );
@@ -447,7 +444,6 @@ export async function createSessionStreamResponse(
           follow,
           startIndex: from,
           ...(tailIndexPromise !== undefined && { tailIndex: tailIndexPromise }),
-          ...(tailInfoPromise !== undefined && { tailInfo: tailInfoPromise }),
         }));
     }
     const headers = new Headers({
@@ -491,7 +487,9 @@ export function rememberCurrentSession(sessionId: string): void {
   currentSessions.add(sessionId);
 }
 
-async function readStreamTailInfo(session: Session): Promise<SessionStreamTailInfo> {
+async function readStreamTailInfo(
+  session: Session,
+): Promise<{ readonly tailIndex: number; readonly streamVersion?: string }> {
   const internal = internalSession(session);
   if (internal.getStreamTailInfo !== undefined) {
     return await internal.getStreamTailInfo();

@@ -14,7 +14,6 @@ import type {
   SessionEnded,
   SessionStartedData,
 } from "#protocol/session-events/families/session.js";
-import type { SessionStreamTerminalState } from "#shared/session-line-store.js";
 import { commitOf } from "./commit.js";
 
 export interface AdmittedDelivery extends DeliveryAdmittedData {
@@ -89,9 +88,10 @@ export function endSession(
   return commitOf(sessionEndedFacts(projection, ending));
 }
 
-export function syntheticSessionEndedLine(
-  state: SessionStreamTerminalState,
-): CommitLine<SessionEnded> {
+export function syntheticSessionEndedLine(state: {
+  readonly at?: string;
+  readonly status: "failed" | "cancelled";
+}): CommitLine<SessionEnded> {
   return {
     at: state.at ?? new Date().toISOString(),
     facts: [

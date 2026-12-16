@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 
+import { v26LineStream } from "#backcompat/v26/history.js";
 import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
 import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import {
@@ -326,14 +327,37 @@ describe("sessions.attach().stream()", () => {
     });
   });
 
+  it("does not duplicate terminal events on a v26 stream ending in session.failed", async () => {
+    const v26Failed = {
+      type: "session.failed",
+      timestamp: "2026-10-15T00:01:00.000Z",
+      error: { message: "Session stranded." },
+    };
+    mockSessionStream([KITCHEN_SINK[0], v26Failed], { open: true });
+    getRunMetadataMock.mockResolvedValue({ status: "cancelled" });
+
+    const tailInfo = await readSessionStreamTailInfo("wrun_v26_failed");
+    expect(tailInfo.tailIndex).toBe(1);
+
+    const translated: unknown[] = [];
+    for await (const line of v26LineStream(
+      readSessionRecordHistory("wrun_v26_failed", 0, tailInfo.tailIndex),
+      0,
+    )) {
+      translated.push(line);
+    }
+    expect(translated).toHaveLength(2);
+    expect(translated.at(-1)).toMatchObject({
+      facts: [{ type: "session.ended", data: { outcome: "failed" } }],
+    });
+  });
+
   it("exposes synthetic session.ended on HTTP line streams and tail info", async () => {
     mockSessionStream(storedLines(2), { open: true });
     const completedAt = new Date("2026-10-16T00:00:00.000Z");
     getRunMetadataMock.mockResolvedValue({ status: "failed", completedAt });
 
-    const tailInfo = await readSessionStreamTailInfo("wrun_http_bricked");
-    expect(tailInfo.tailIndex).toBe(2);
-    expect(tailInfo.syntheticSessionEnded).toMatchObject({
+    const expectedSynthetic = {
       at: completedAt.toISOString(),
       facts: [
         {
@@ -341,23 +365,32 @@ describe("sessions.attach().stream()", () => {
           data: { outcome: "failed", error: { code: "SESSION_STREAM_UNAVAILABLE" } },
         },
       ],
-    });
+    };
+    const tailInfo = await readSessionStreamTailInfo("wrun_http_bricked");
+    expect(tailInfo.tailIndex).toBe(2);
 
     const historyLines: unknown[] = [];
-    for await (const record of readSessionRecordHistory("wrun_http_bricked", 0, tailInfo)) {
+    for await (const record of readSessionRecordHistory(
+      "wrun_http_bricked",
+      0,
+      tailInfo.tailIndex,
+    )) {
       historyLines.push(record);
     }
     expect(historyLines).toHaveLength(3);
-    expect(historyLines.at(-1)).toEqual(tailInfo.syntheticSessionEnded);
+    expect(historyLines.at(-1)).toMatchObject(expectedSynthetic);
 
     const runtime = createWorkflowRuntime({
       compiledArtifactsSource: {} as RuntimeCompiledArtifactsSource,
     });
     const liveLines: unknown[] = [];
-    for await (const record of await runtime.getLineStream("wrun_http_bricked", { follow: true })) {
+    for await (const record of await runtime.getLineStream("wrun_http_bricked", {
+      follow: true,
+      startIndex: 0,
+    })) {
       liveLines.push(record);
     }
     expect(liveLines).toHaveLength(3);
-    expect(liveLines.at(-1)).toEqual(tailInfo.syntheticSessionEnded);
+    expect(liveLines.at(-1)).toMatchObject(expectedSynthetic);
   });
 });
