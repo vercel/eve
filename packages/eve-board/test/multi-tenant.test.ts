@@ -6,7 +6,11 @@ import { SessionNotActiveError } from "eve/sessions";
 import extension from "../extension/extension.ts";
 
 import type { BoardChannelState } from "../extension/lib/board-channel.ts";
-import { createBoardChannel, drainMatches } from "../extension/lib/board-channel.ts";
+import {
+  createBoardChannel,
+  drainMatches,
+  releaseIdleClaim,
+} from "../extension/lib/board-channel.ts";
 import { tenantBoardConfig } from "../extension/lib/boards.ts";
 import { createBoardClaimsHook, readSessionClaim } from "../extension/lib/claims.ts";
 import { createBoardClient, type BoardSettings } from "../extension/lib/client.ts";
@@ -26,6 +30,7 @@ import { createWatch, DEFAULT_WATCH_CHANNEL } from "../extension/lib/watches.ts"
 import { defineBoardClaimTaskTool, defineBoardCompleteTaskTool } from "../extension/lib/tools.ts";
 import {
   compiledChannel,
+  EVE_PRINCIPAL,
   fakeFrom,
   recorder,
   runTool,
@@ -1332,4 +1337,178 @@ test("a message match's thread() fetches the thread root once and only when call
     1,
     "the root is fetched once per match",
   );
+});
+
+const profileOf = (actor: string | null | undefined) => actor?.split("+")[1];
+
+test("an agent's task for another profile reaches that profile once its prerequisite completes", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const route = tenantRoute({
+    multiTenant: {
+      resolve: (match) =>
+        match.kind === "task"
+          ? [
+              {
+                ...AGENT,
+                profile: profileOf(match.task.task?.for) ?? AGENT.profile,
+                sessionAddress: `${profileOf(match.task.task?.for)}:${match.task.id}`,
+              },
+            ]
+          : [],
+    },
+    profile: "svc",
+  });
+  const julian = createBoardClient({ id: "brd_a1", profile: "julian-claude", team: "team_x" });
+  const first = await julian.createTask("work/a", {
+    for: `${EVE_PRINCIPAL}+julian-claude`,
+    text: "Fix it.",
+  });
+  const second = await julian.createTask("work/b", {
+    for: `${EVE_PRINCIPAL}+malte-claude`,
+    needs: [first.id],
+    text: "Review it.",
+  });
+  assert.equal(second.task?.state, "waiting");
+  assert.ok(teams.byId.has("brd_a1"));
+
+  const one = recorder();
+  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, one.from, one.deliveries);
+  assert.deepEqual(
+    one.deliveries.map((delivery) => delivery.address),
+    [`julian-claude:${first.id}`],
+  );
+  const claim = one.deliveries[0]!.options.state!.task!;
+  await julian.held(claim).complete("Fixed.");
+
+  const two = recorder();
+  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, two.from, two.deliveries);
+  assert.deepEqual(
+    two.deliveries.map((delivery) => delivery.address),
+    [`malte-claude:${second.id}`],
+  );
+  assert.equal(two.deliveries[0]!.options.state?.profile, "malte-claude");
+  assert.equal(two.deliveries[0]!.options.state?.releaseOnIdle, true);
+});
+
+test("a turn that ends holding its task releases it for another profile, and a blocked task stays blocked", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const a = teams.byId.get("brd_a1")!;
+  const route = tenantRoute({
+    multiTenant: {
+      resolve: (match) =>
+        match.kind === "task" ? [{ ...AGENT, sessionAddress: `julian:${match.task.id}` }] : [],
+    },
+    profile: "svc",
+  });
+  const { task } = await a.as("alice", "/tasks", { channel: "work/a", text: "Fix the cache." });
+  const julian = createBoardClient({ id: "brd_a1", profile: "julian-claude", team: "team_x" });
+  const read = async () => (await julian.thread(task.id)).message.task?.state;
+
+  const wake = recorder();
+  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, wake.from, wake.deliveries);
+  const state = {
+    channel: "work/a",
+    ...wake.deliveries[0]!.options.state,
+    threadId: task.id,
+  } as BoardChannelState;
+  assert.equal(await read(), "claimed");
+
+  await releaseIdleClaim(async () => julian, state);
+  assert.equal(state.task, null);
+  assert.equal(await read(), "ready");
+  const malte = createBoardClient({ id: "brd_a1", profile: "malte-claude", team: "team_x" });
+  const taken = await malte.claim(task.id, 300);
+  assert.equal(taken.taskId, task.id);
+
+  await malte.held(taken).block("Which database?");
+  const settled = { ...state, task: null } as BoardChannelState;
+  await releaseIdleClaim(async () => malte, settled);
+  assert.equal(await read(), "blocked");
+
+  const legacy = { ...state, releaseOnIdle: undefined, task: taken } as BoardChannelState;
+  await releaseIdleClaim(async () => malte, legacy);
+  assert.equal(legacy.task, taken);
+});
+
+async function heldTaskState(settings: BoardSettings, text: string) {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const { task } = await teams.byId
+    .get("brd_a1")!
+    .as("alice", "/tasks", { channel: "work/a", text });
+  const wake = recorder();
+  await wakeOnce(
+    tenantRoute(settings),
+    { board: "brd_a1", team: "team_x" },
+    wake.from,
+    wake.deliveries,
+  );
+  return {
+    id: task.id,
+    state: {
+      channel: "work/a",
+      ...wake.deliveries[0]!.options.state,
+      threadId: task.id,
+    } as BoardChannelState,
+  };
+}
+
+const idleSettings = (releaseOnIdle?: boolean): BoardSettings => ({
+  multiTenant: {
+    resolve: (match) =>
+      match.kind === "task"
+        ? [
+            {
+              ...AGENT,
+              sessionAddress: `julian:${match.task.id}`,
+              ...(releaseOnIdle !== undefined && { releaseOnIdle }),
+            },
+          ]
+        : [],
+    session: (scope) => ({
+      ...AGENT,
+      board: scope.board ?? "brd_a1",
+      team: scope.team ?? "team_x",
+    }),
+  },
+  profile: "svc",
+});
+
+test("an idle release that cannot get its client keeps the claim and rejects, so the turn's own handler can still post its notice", async () => {
+  const { id, state } = await heldTaskState(idleSettings(), "Fix the cache.");
+  const claim = state.task;
+  assert.notEqual(claim, null);
+  const julian = createBoardClient({ id: "brd_a1", profile: "julian-claude", team: "team_x" });
+
+  await assert.rejects(
+    releaseIdleClaim(async () => {
+      throw new Error("This session may no longer act on this board.");
+    }, state),
+    /no longer act/u,
+  );
+  assert.equal(state.task, claim);
+  assert.equal((await julian.thread(id)).message.task?.state, "claimed");
+
+  await releaseIdleClaim(async () => julian, state);
+  assert.equal(state.task, null);
+  assert.equal((await julian.thread(id)).message.task?.state, "ready");
+});
+
+test("a blocked task stays blocked when the turn ends", async () => {
+  const blocked = await heldTaskState(idleSettings(), "Pick a database.");
+  const julian = createBoardClient({ id: "brd_a1", profile: "julian-claude", team: "team_x" });
+  await julian.held(blocked.state.task!).block("Which database?");
+  await releaseIdleClaim(async () => julian, blocked.state);
+  assert.equal((await julian.thread(blocked.id)).message.task?.state, "blocked");
+});
+
+test("a target with releaseOnIdle false keeps its claim when the turn ends", async () => {
+  const kept = await heldTaskState(idleSettings(false), "Keep the claim.");
+  const julian = createBoardClient({ id: "brd_a1", profile: "julian-claude", team: "team_x" });
+  assert.equal(kept.state.releaseOnIdle, false);
+  await releaseIdleClaim(async () => julian, kept.state);
+  assert.notEqual(kept.state.task, null);
+  assert.equal((await julian.thread(kept.id)).message.task?.state, "claimed");
 });
