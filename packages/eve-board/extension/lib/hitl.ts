@@ -6,10 +6,14 @@
  */
 
 export const INTERACTION_SCHEMA = "eve-interaction";
+/** The name of the Board schema for an answer block. */
 export const INTERACTION_ANSWER_SCHEMA = "eve-interaction-answer";
+/** The version of both interaction schemas. */
 export const INTERACTION_SCHEMA_VERSION = 1;
 
+/** What a card asks for. */
 export type InteractionCardKind = "sign-in" | "approval" | "question" | "budget";
+/** How a settled card ended. */
 export type InteractionCardOutcome =
   | "answered"
   | "approved"
@@ -18,6 +22,7 @@ export type InteractionCardOutcome =
   | "cancelled"
   | "expired";
 
+/** A choice a person can click on a card. */
 export interface InteractionCardOption {
   readonly id: string;
   readonly label: string;
@@ -25,6 +30,7 @@ export interface InteractionCardOption {
   readonly style?: "primary" | "danger" | "default";
 }
 
+/** How a card ended, who answered, and when. */
 export interface InteractionCardSettlement {
   readonly outcome: InteractionCardOutcome;
   readonly optionId?: string;
@@ -182,9 +188,10 @@ const ANSWER_FENCE = `${INTERACTION_ANSWER_SCHEMA}@${INTERACTION_SCHEMA_VERSION}
 const TITLE_LIMIT = 300;
 const DESCRIPTION_LIMIT = 4_000;
 
+const escapeFenceBackticks = (json: string) => json.replaceAll("`", "\\u0060");
+
 function fenced(schema: string, data: object): string {
-  // A backtick only occurs inside a JSON string, where \u0060 reads the same and can't close the fence.
-  const json = JSON.stringify(data, null, 2).replaceAll("`", "\\u0060");
+  const json = escapeFenceBackticks(JSON.stringify(data, null, 2));
   return `\`\`\`json#${schema}\n${json}\n\`\`\``;
 }
 
@@ -274,9 +281,7 @@ function blocksOf(message: string, schema: string): unknown[] {
     if (match[1] !== schema) continue;
     try {
       found.push(JSON.parse(match[2] ?? ""));
-    } catch {
-      // A fence that isn't JSON is prose to this reader; the board rejects it on write.
-    }
+    } catch {}
   }
   return found;
 }
@@ -304,18 +309,20 @@ export function parseInteractionAnswer(message: string): InteractionAnswer | und
   return undefined;
 }
 
+function isInteractionCard(block: unknown): block is InteractionCard {
+  return (
+    isRecord(block) &&
+    typeof block.interactionId === "string" &&
+    typeof block.title === "string" &&
+    typeof block.kind === "string" &&
+    (block.status === "open" || block.status === "settled")
+  );
+}
+
 /** The `eve-interaction@1` card in a message, or `undefined` when it has none. */
 export function parseInteractionCard(message: string): InteractionCard | undefined {
   for (const block of blocksOf(message, CARD_FENCE)) {
-    if (
-      isRecord(block) &&
-      typeof block.interactionId === "string" &&
-      typeof block.title === "string" &&
-      typeof block.kind === "string" &&
-      (block.status === "open" || block.status === "settled")
-    ) {
-      return block as unknown as InteractionCard;
-    }
+    if (isInteractionCard(block)) return block;
   }
   return undefined;
 }
@@ -323,7 +330,6 @@ export function parseInteractionCard(message: string): InteractionCard | undefin
 /** The message text for a plain reader once the schemas are missing: the prose and how to reply. */
 export function renderInteractionFallback(card: InteractionCard): string {
   const prose = renderInteractionProse(card);
-  // A sign-in is finished in the person's private channel, so a reply here answers nothing.
   return card.status === "settled" || card.kind === "sign-in"
     ? prose
     : `${prose}\n\nReply in this thread to answer.`;
