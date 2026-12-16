@@ -101,6 +101,12 @@ import {
   type ClaimSlot,
 } from "./claims.ts";
 import {
+  laterMessageId,
+  threadContext,
+  threadContextLimits,
+  type ThreadContextOption,
+} from "./thread-context.ts";
+import {
   boardClients,
   BoardWatchConfigError,
   checkQueueScope,
@@ -143,9 +149,15 @@ export interface BoardChannelState {
   task?: BoardClaim | null;
   /** Whether the claim goes back to the queue when a turn ends with the task still held. Set on tasks a `multiTenant.resolve` wake claimed. */
   releaseOnIdle?: boolean;
+  /** The newest message of the thread this session has been shown, as the turn's message or as catch-up context. It only moves forward. */
+  lastDeliveredMessageId?: string | null;
+  /** The message the delivery being admitted carries; `deliver` turns it into `lastDeliveredMessageId` and clears it. */
+  incomingMessageId?: string;
   /** Whether the current turn answers a board-only message, so its automatic replies stay off synced platforms. */
   noSync?: boolean;
-  /** The request a plain-text prompt last showed, which a typed reply answers; unset while cards show every request. */
+  /** Whether each answered interaction's answer was a board-only message, by interaction ID, until its card settles. */
+  answeredNoSync?: Record<string, boolean>;
+  /** The request a typed reply answers: the one prompt shown now, while the others wait. */
   shownPromptId?: string;
   pendingSignIns?: Record<string, string>;
   /** The open approval, question, and budget cards in this thread, by interaction ID, for the edit when they settle. */
@@ -198,6 +210,21 @@ export interface BoardChannelConfig {
     principalId: string,
     state: BoardChannelState,
   ) => Promise<string | undefined> | string | undefined;
+  /**
+   * How much of its thread a session is shown on each wake: the latest `catchupLimit` messages (20)
+   * on its first wake, then only what others posted since, capped at `maxDeltaChars` (32768)
+   * characters. `false` sends the triggering message alone.
+   */
+  readonly threadContext?: ThreadContextOption;
+  /** Extra turn context for a wake, such as who the sender is or what the task belongs to. Return nothing to add none. */
+  readonly wakeContext?: (input: {
+    readonly message: BoardMessage;
+    readonly threadId: string;
+    readonly state: BoardChannelState;
+    readonly kind: "message" | "task";
+    readonly profile?: string;
+    readonly tenant?: BoardTenant | null;
+  }) => Promise<string | undefined> | string | undefined;
 }
 
 /** What the board channel reports about a session to tools, hooks, and instrumentation. */
@@ -228,6 +255,7 @@ export function createBoardChannel(
   settings: () => BoardSettings,
   options: BoardChannelConfig = {},
 ): BoardChannel {
+  const limits = threadContextLimits(options.threadContext);
   const deploymentFor = async (state: BoardChannelState) =>
     boardClients(await selectSessionBoard(settings(), undefined, state)).deployment;
   const keepClaim = async (state: BoardChannelState) => {
@@ -278,6 +306,7 @@ export function createBoardChannel(
           from,
           resolve: settings().multiTenant?.resolve,
           session: settings().multiTenant?.session,
+          wakeContext: options.wakeContext,
         }),
     );
     if (wake !== undefined) {
@@ -381,12 +410,49 @@ export function createBoardChannel(
       };
     },
 
-    deliver(payload, ctx) {
+    async deliver(payload, ctx) {
       if (payload.state?.task !== undefined) ctx.state.task = payload.state.task;
       if (payload.state?.releaseOnIdle !== undefined) {
         ctx.state.releaseOnIdle = payload.state.releaseOnIdle;
       }
       if (payload.state?.noSync !== undefined) ctx.state.noSync = payload.state.noSync;
+      if (payload.state?.answeredNoSync !== undefined) {
+        ctx.state.answeredNoSync = { ...ctx.state.answeredNoSync, ...payload.state.answeredNoSync };
+      }
+
+      const incoming = payload.state?.incomingMessageId;
+      delete ctx.state.incomingMessageId;
+      const { threadId } = ctx.state;
+      if (
+        incoming === undefined ||
+        limits === null ||
+        threadId == null ||
+        payload.message === undefined
+      ) {
+        return;
+      }
+      const client = boardClients(await selectSessionBoard(settings(), undefined, ctx.state)).model;
+      const cursor = ctx.state.lastDeliveredMessageId;
+      const { context, lost, seen } = await threadContext({
+        bounded: payload.state?.task === undefined,
+        client,
+        cursor,
+        limits,
+        self: (await client.me()).actor,
+        threadId,
+        trigger: incoming,
+      });
+      ctx.state.lastDeliveredMessageId =
+        lost && ctx.state.lastDeliveredMessageId === cursor
+          ? seen
+          : laterMessageId(ctx.state.lastDeliveredMessageId, seen);
+      if (context === undefined) return;
+      return {
+        ...(payload.answers !== undefined && { answers: payload.answers }),
+        context: [...(payload.context ?? []), context],
+        message: payload.message,
+        ...(payload.outputSchema !== undefined && { outputSchema: payload.outputSchema }),
+      };
     },
 
     routes,
@@ -416,6 +482,7 @@ export function createBoardChannel(
           state: {
             ...(boardKey !== undefined && { board: boardKey }),
             channel: root.channel,
+            incomingMessageId: root.id,
             noSync: false,
             threadId: root.id,
           },
@@ -756,6 +823,7 @@ interface Wake {
   readonly tenant: BoardTenant | undefined;
   readonly self: { readonly actor: string };
   readonly shorthand: boolean;
+  readonly wakeContext: BoardChannelConfig["wakeContext"];
   readonly watchChannel: string;
   recordOf(id: string): Promise<BoardWatchRecord>;
 }
@@ -768,6 +836,7 @@ export async function drainMatches(
         readonly wait?: number;
         readonly resolve?: BoardTargetResolver;
         readonly session?: BoardSessionResolver;
+        readonly wakeContext?: BoardChannelConfig["wakeContext"];
       }
     | {
         readonly settings: BoardSettings;
@@ -776,6 +845,7 @@ export async function drainMatches(
         readonly wait?: number;
         readonly resolve?: BoardTargetResolver;
         readonly session?: BoardSessionResolver;
+        readonly wakeContext?: BoardChannelConfig["wakeContext"];
       },
 ): Promise<number> {
   const target =
@@ -859,6 +929,7 @@ export async function drainMatches(
     },
     self,
     shorthand: target.shorthand,
+    wakeContext: options.wakeContext,
     watchChannel,
   };
   let dispatched = 0;
@@ -1216,25 +1287,35 @@ async function deliver(wake: Wake, message: BoardMessage, delivery: Delivery): P
       .typing(boardThreadId(message), THINKING_STATUS, { lease: WAKE_TYPING_LEASE_SECONDS })
       .catch((error) => logError("board.typing.error", error, { thread: boardThreadId(message) }));
   }
+  const state: BoardChannelState = {
+    ...(boardKey !== undefined && { board: boardKey }),
+    channel: message.channel,
+    incomingMessageId: message.id,
+    noSync: message.noSync,
+    ...(delivery.profile !== undefined && { profile: delivery.profile }),
+    ...(wake.tenant !== undefined && { team: wake.tenant.team }),
+    threadId: boardThreadId(message),
+    ...(delivery.watch !== undefined && { watch: delivery.watch }),
+    ...(delivery.task !== undefined && { task: delivery.task }),
+    ...(delivery.releaseOnIdle !== undefined && { releaseOnIdle: delivery.releaseOnIdle }),
+  };
+  const extra = await wake.wakeContext?.({
+    kind: delivery.task === undefined ? "message" : "task",
+    message,
+    ...(delivery.profile !== undefined && { profile: delivery.profile }),
+    state,
+    tenant: wake.tenant ?? null,
+    threadId: boardThreadId(message),
+  });
   await deliverToSession(wake.from(delivery.address), message, {
     auth: { ...defaults, attributes: { ...defaults.attributes, ...delivery.attributes } },
     boardKey,
-    context: delivery.context,
+    context: extra === undefined || extra === "" ? delivery.context : [...delivery.context, extra],
     idempotencyKey: delivery.idempotencyKey,
     notice: delivery.typing ?? wake.model,
     reply: delivery.reply,
     selfSchedule,
-    state: {
-      ...(boardKey !== undefined && { board: boardKey }),
-      channel: message.channel,
-      noSync: message.noSync,
-      ...(delivery.profile !== undefined && { profile: delivery.profile }),
-      ...(wake.tenant !== undefined && { team: wake.tenant.team }),
-      threadId: boardThreadId(message),
-      ...(delivery.watch !== undefined && { watch: delivery.watch }),
-      ...(delivery.task !== undefined && { task: delivery.task }),
-      ...(delivery.releaseOnIdle !== undefined && { releaseOnIdle: delivery.releaseOnIdle }),
-    },
+    state,
     ...(delivery.text !== undefined && { text: delivery.text }),
     ...(delivery.answerText !== undefined && { answerText: delivery.answerText }),
   });
@@ -1261,7 +1342,14 @@ async function deliverToSession(
   const answer =
     input.reply && !input.selfSchedule ? parseInteractionAnswer(message.text) : undefined;
   if (answer !== undefined) {
-    const outcome = await respondToPrompt(source, answer, { auth, idempotencyKey, state });
+    const outcome = await respondToPrompt(source, answer, {
+      auth,
+      idempotencyKey,
+      state: {
+        ...state,
+        answeredNoSync: { [answer.interactionId]: message.noSync },
+      },
+    });
     if (outcome === "inactive") {
       await input.notice.reply(boardThreadId(message), {
         noSync: message.noSync,
@@ -1492,16 +1580,10 @@ export async function showCard(channel: BoardEventContext, request: Interaction)
   return id !== undefined;
 }
 
-export async function showRequest(
-  channel: BoardEventContext,
-  request: Interaction,
-  batch: { readonly requests: readonly Interaction[] } = { requests: [request] },
-): Promise<void> {
+export async function showRequest(channel: BoardEventContext, request: Interaction): Promise<void> {
   if (channel.state.shownPromptId !== undefined) return;
-  const typedOnly = batch.requests.some((each) => !fitsCard(cardOf(each), BOARD_TEXT_LIMIT));
-  if (!(await showCard(channel, request)) || typedOnly) {
-    channel.state.shownPromptId = request.interactionId;
-  }
+  await showCard(channel, request);
+  channel.state.shownPromptId = request.interactionId;
 }
 
 export async function showNextPrompt(
@@ -1541,11 +1623,15 @@ export async function settleCard(
   const id = cards.get(settlement.interactionId);
   if (id === undefined) return;
   cards.set(settlement.interactionId, undefined);
+  const answeredNoSync = channel.state.answeredNoSync?.[settlement.interactionId];
+  if (channel.state.answeredNoSync !== undefined) {
+    delete channel.state.answeredNoSync[settlement.interactionId];
+  }
   await bestEffort("card edit", async () => {
     const message = await channel.board.read(id);
     const card = parseInteractionCard(message.text);
     if (card === undefined) return;
-    const redacted = !message.noSync && channel.state.noSync === true;
+    const redacted = !message.noSync && answeredNoSync !== false;
     const answer = redacted ? undefined : settlement.answer;
     const label = card.options?.find((option) => option.id === answer?.optionId)?.label;
     const answeredBy =

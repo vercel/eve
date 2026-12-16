@@ -121,6 +121,7 @@ test("an approval posts as a typed card in its thread and settles in place with 
   assert.equal(parseInteractionCard(open!)?.status, "open");
   assert.equal(parseInteractionCard(open!)?.title, "Run the migration?");
 
+  state.answeredNoSync = { "int-1": false };
   await settleCard(channel, {
     interactionId: "int-1",
     outcome: "accepted",

@@ -122,6 +122,7 @@ test("a watch the agent creates wakes one turn with its stored instructions, and
   assert.match(delivery!.options.context![0]!, new RegExp(incidents.instructions, "u"));
   assert.deepEqual(delivery!.options.state, {
     channel: "incidents",
+    incomingMessageId: posted.id,
     noSync: false,
     threadId: posted.id,
     watch: first.id,

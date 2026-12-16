@@ -94,7 +94,8 @@ test("a public question answered with a Board-only reply keeps the answer out of
   const channel = contextOf(state);
   await showCard(channel, questionOf("q-1"));
 
-  state.noSync = true;
+  state.noSync = false;
+  state.answeredNoSync = { "q-1": true };
   await settleCard(channel, {
     interactionId: "q-1",
     outcome: "accepted",
@@ -129,6 +130,7 @@ test("a Board-only question keeps its answer, and a public answer to a public qu
   const open = await thread(as, "ops");
   const publicChannel = contextOf(open.state);
   await showCard(publicChannel, questionOf("q-2"));
+  open.state.answeredNoSync = { "q-2": false };
   await settleCard(publicChannel, {
     interactionId: "q-2",
     outcome: "accepted",
@@ -179,7 +181,7 @@ test("without schemas, concurrent approvals show one at a time, in the order a t
   assert.equal(state.shownPromptId, undefined);
 });
 
-test("with schemas, every concurrent approval is shown as its own card", async () => {
+test("with schemas, concurrent approvals show one card at a time, so a typed reply answers the one in view", async () => {
   const { as } = await startBoard();
   await ensureInteractionSchemas({ createSchema: (input) => as("alice", "/schemas", input) });
   const { root, state } = await thread(as, "dev");
@@ -189,8 +191,21 @@ test("with schemas, every concurrent approval is shown as its own card", async (
     approvalOpened("approval-b", "b", "List the files?"),
   ]);
   for (const pending of interactions(both)) await showRequest(channel, pending);
-  assert.equal((await textsIn(root)).length, 2);
-  assert.equal(state.shownPromptId, undefined);
+  const [first] = await textsIn(root);
+  assert.equal((await textsIn(root)).length, 1);
+  assert.equal(parseInteractionCard(first!)?.title, "Delete the database?");
+  assert.equal(state.shownPromptId, "approval-a");
+
+  const afterFirst = viewWith([
+    approvalOpened("approval-a", "a", "Delete the database?"),
+    approvalOpened("approval-b", "b", "List the files?"),
+    settledFor("approval-a"),
+  ]);
+  await showNextPrompt({}, { channel, view: afterFirst });
+  const shown = await textsIn(root);
+  assert.equal(shown.length, 2);
+  assert.equal(parseInteractionCard(shown[1]!)?.title, "List the files?");
+  assert.equal(state.shownPromptId, "approval-b");
 });
 
 const draftNames = (count: number) =>
@@ -207,9 +222,8 @@ async function shownFor(prompts: readonly string[]) {
       approvalOpened(`ap-${String(index)}`, index === 0 ? "a" : "b", prompt),
     ),
   );
-  const batch = { requests: interactions(view) };
   const channel = contextOf(state);
-  for (const pending of batch.requests) await showRequest(channel, pending, batch);
+  for (const pending of interactions(view)) await showRequest(channel, pending);
   return { channel, root, state, texts: await textsIn(root) };
 }
 
