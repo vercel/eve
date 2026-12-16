@@ -1,9 +1,11 @@
 /* Asset processing shared by entry creation and field updates; no eve state dependency. */
+import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 
 import { z } from "zod";
 
+import type { JsonObject } from "../../json";
 import { isObject, isString } from "../../values";
 import { ContentfulApiError, callApi } from "../api";
 import { isLive, readString } from "../content";
@@ -57,11 +59,17 @@ export interface ContentfulAssetPlan {
   input: Pick<ContentfulCreateInput, "space" | "assets">;
 }
 
+const reservedAssetId = (recoveryId: string, index: number) =>
+  `contentful-${createHash("sha256")
+    .update(JSON.stringify(["asset", recoveryId, index]))
+    .digest("hex")
+    .slice(0, 32)}`;
+
 /**
- * Reserves deterministic asset IDs before any external write.
+ * Reserves deterministic, slot-independent asset IDs before any external write.
  *
  * @param input - Validated operation input containing optional asset declarations.
- * @param recoveryId - Stable operation ID used as the prefix for each reserved asset.
+ * @param recoveryId - Stable operation ID hashed with each slot index so earlier assets do not reveal later IDs.
  * @returns Asset checkpoints in declaration order, initially unattempted with no confirmed version.
  */
 export const reserveAssets = (
@@ -69,7 +77,7 @@ export const reserveAssets = (
   recoveryId: string
 ): ContentfulAssetPlan["assets"] =>
   (input.assets ?? []).map(({ key }, index) => ({
-    id: `${recoveryId}-asset-${index}`,
+    id: reservedAssetId(recoveryId, index),
     key,
     stage: "notAttempted",
     version: null,
@@ -134,12 +142,11 @@ const processedAssetUrl = (
   return parsed.success ? parsed.data : null;
 };
 
-const verifyCreationAsset = (
+const verifyCreationAssetMetadata = (
   raw: RawEntry,
   expected: z.infer<typeof newContentfulAssetSchema>,
-  upload?: AssetUploadState,
   localeContext?: LocaleContext
-) => {
+): JsonObject => {
   const file = raw.fields?.file?.[contentLocale(localeContext)];
   if (
     !(
@@ -156,15 +163,44 @@ const verifyCreationAsset = (
       `Asset ${raw.sys.id} no longer matches the requested file metadata.`
     );
   }
+  return file;
+};
+
+const verifyCreationAssetSource = (
+  raw: RawEntry,
+  file: JsonObject,
+  expected: z.infer<typeof newContentfulAssetSchema>,
+  upload?: AssetUploadState
+) => {
+  if ("url" in file && file.url !== undefined) {
+    throw new Error(
+      `Asset ${raw.sys.id} has an unexpected file URL before processing.`
+    );
+  }
+  if ("sourcePath" in expected && upload?.status !== "uploaded") {
+    throw new Error(
+      `${raw.sys.id} already exists without a confirmed upload from this operation. Inspect it in Contentful before recovery; no unverified asset will be blindly published.`
+    );
+  }
+  const source = assetFileSource(expected, upload);
+  const actual =
+    "sourceUrl" in expected
+      ? { upload: "upload" in file ? file.upload : null }
+      : { uploadFrom: "uploadFrom" in file ? file.uploadFrom : null };
+  if (!isDeepStrictEqual(actual, source)) {
+    throw new Error(`Asset ${raw.sys.id} no longer matches the file source.`);
+  }
+};
+
+const verifyCreationAsset = (
+  raw: RawEntry,
+  expected: z.infer<typeof newContentfulAssetSchema>,
+  upload?: AssetUploadState,
+  localeContext?: LocaleContext
+) => {
+  const file = verifyCreationAssetMetadata(raw, expected, localeContext);
   if (!processedAssetUrl(raw, localeContext)) {
-    const source = assetFileSource(expected, upload);
-    const actual =
-      "sourceUrl" in expected
-        ? { upload: "upload" in file ? file.upload : null }
-        : { uploadFrom: "uploadFrom" in file ? file.uploadFrom : null };
-    if (!isDeepStrictEqual(actual, source)) {
-      throw new Error(`Asset ${raw.sys.id} no longer matches the file source.`);
-    }
+    verifyCreationAssetSource(raw, file, expected, upload);
   }
 };
 
@@ -227,6 +263,48 @@ export const verifyCreationVersion = (
   }
 };
 
+const verifyExistingCreatedAsset = (
+  raw: Partial<RawEntry>,
+  id: string,
+  processed: boolean
+) => {
+  const { sys, version } = creationVersion(raw, id);
+  if (!isLive(sys) && !processed && version === 1) {
+    return { stage: "created" as const, version: 1 };
+  }
+  if (isLive(sys) && processed && version === 3 && sys.publishedVersion === 2) {
+    return { stage: "published" as const, version: 3 };
+  }
+  if (!isLive(sys) && processed) {
+    throw new Error(
+      `${id} was already processed before creation was confirmed, so its file source cannot be verified. Inspect it in Contentful before recovery; no unverified asset will be blindly published.`
+    );
+  }
+  if (isLive(sys)) {
+    throw new Error(`${id} has an unexpected publication state.`);
+  }
+  throw new Error(
+    `${id} changed outside this creation. Read it in Contentful before recovery; no newer version will be blindly published.`
+  );
+};
+
+const adoptCreatedAsset = (
+  plan: ContentfulAssetPlan,
+  index: number,
+  raw: RawEntry,
+  localeContext?: LocaleContext
+) => {
+  const asset = plan.assets[index];
+  const spec = (plan.input.assets ?? [])[index];
+  const processed = processedAssetUrl(raw, localeContext) !== null;
+  const file = verifyCreationAssetMetadata(raw, spec, localeContext);
+  const verified = verifyExistingCreatedAsset(raw, asset.id, processed);
+  if (!processed) {
+    verifyCreationAssetSource(raw, file, spec, asset.upload);
+  }
+  Object.assign(asset, verified);
+};
+
 /**
  * Updates a resource checkpoint from a previously verified CMA read.
  *
@@ -264,6 +342,10 @@ const refreshCreationAsset = async (
     signal
   );
   if (!raw) {
+    return;
+  }
+  if (asset.version === null) {
+    adoptCreatedAsset(plan, index, raw, localeContext);
     return;
   }
   verifyCreationAsset(
@@ -333,6 +415,8 @@ const waitForCreationAsset = async (
  * @param signal - Cancellation signal checked before the write.
  * @returns Completes after the response confirms identity and the expected publication increment.
  * @throws {@link Error} When publication fails or the returned version cannot confirm success.
+ * @remarks A version conflict counts as success only when a read shows this exact version was
+ * already published, as an identical concurrent call does.
  */
 export const publishCreationResource = async (
   plan: ContentfulAssetPlan,
@@ -345,21 +429,31 @@ export const publishCreationResource = async (
   resource.stage = "publishing";
   record();
   const { version } = resource;
-  const published = await callApi<RawEntry>(
-    `${creationResourcePath(plan, resource, kind)}/published`,
-    {},
-    signal,
-    { headers: { "X-Contentful-Version": String(version) }, method: "PUT" }
-  );
-  if (
-    published.sys?.id !== resource.id ||
-    published.sys.publishedVersion !== version ||
-    published.sys.version !== (version ?? 0) + 1
-  ) {
+  const path = creationResourcePath(plan, resource, kind);
+  const confirmsPublication = (raw: RawEntry) =>
+    raw.sys?.id === resource.id &&
+    raw.sys.publishedVersion === version &&
+    raw.sys.version === (version ?? 0) + 1;
+  let published: RawEntry;
+  try {
+    published = await callApi<RawEntry>(`${path}/published`, {}, signal, {
+      headers: { "X-Contentful-Version": String(version) },
+      method: "PUT",
+    });
+  } catch (error) {
+    if (!(error instanceof ContentfulApiError && error.status === 409)) {
+      throw error;
+    }
+    published = await callApi<RawEntry>(path, {}, signal);
+    if (!confirmsPublication(published)) {
+      throw error;
+    }
+  }
+  if (!confirmsPublication(published)) {
     throw new Error(`Publication of ${resource.id} could not be confirmed.`);
   }
   resource.stage = "published";
-  resource.version = published.sys.version;
+  resource.version = (version ?? 0) + 1;
   record();
 };
 
@@ -374,34 +468,53 @@ const createAndPublishAsset = async (
   const asset = plan.assets[index];
   const spec = (plan.input.assets ?? [])[index];
   const path = creationResourcePath(plan, asset, "assets");
+  if (asset.version === null && asset.upload?.status === "notAttempted") {
+    const existing = await readCreationResource(path, asset, signal);
+    if (existing) {
+      adoptCreatedAsset(plan, index, existing, localeContext);
+      record();
+    }
+  }
   if (asset.version === null) {
     await ensureAssetUpload(plan, index, files, record, signal);
     signal?.throwIfAborted();
     asset.stage = "creating";
     record();
-    const raw = await callApi<RawEntry>(path, {}, signal, {
-      body: JSON.stringify({
-        fields: {
-          file: {
-            [contentLocale(localeContext)]: {
-              contentType: spec.contentType,
-              fileName: spec.fileName,
-              ...assetFileSource(spec, asset.upload),
+    try {
+      const raw = await callApi<RawEntry>(path, {}, signal, {
+        body: JSON.stringify({
+          fields: {
+            file: {
+              [contentLocale(localeContext)]: {
+                contentType: spec.contentType,
+                fileName: spec.fileName,
+                ...assetFileSource(spec, asset.upload),
+              },
             },
+            title: { [contentLocale(localeContext)]: spec.title },
           },
-          title: { [contentLocale(localeContext)]: spec.title },
+        }),
+        headers: {
+          "Content-Type": "application/vnd.contentful.management.v1+json",
         },
-      }),
-      headers: {
-        "Content-Type": "application/vnd.contentful.management.v1+json",
-      },
-      method: "PUT",
-    });
-    verifyCreationAsset(raw, spec, asset.upload, localeContext);
-    verifyCreationVersion(raw, asset, false);
-    // SAFETY: verifyCreationVersion above checked this resource identity and positive safe-integer version.
-    asset.version = raw.sys.version as number;
-    asset.stage = "created";
+        method: "PUT",
+      });
+      verifyCreationAsset(raw, spec, asset.upload, localeContext);
+      verifyCreationVersion(raw, asset, false);
+      // SAFETY: verifyCreationVersion above checked this resource identity and positive safe-integer version.
+      asset.version = raw.sys.version as number;
+      asset.stage = "created";
+    } catch (error) {
+      if (!(error instanceof ContentfulApiError && error.status === 409)) {
+        throw error;
+      }
+      adoptCreatedAsset(
+        plan,
+        index,
+        await callApi<RawEntry>(path, {}, signal),
+        localeContext
+      );
+    }
     record();
   }
   if (asset.stage === "published") {

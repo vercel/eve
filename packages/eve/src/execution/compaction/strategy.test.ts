@@ -44,7 +44,7 @@ function run(overrides: Partial<StrategyRun> = {}): StrategyRun {
     base: async () => baseContext(),
     call: () => Promise.reject(new Error("unused")),
     estimateRatio: 1.3,
-    fixedTokens: 500,
+    fixedTokens: 650,
     identity: () => Promise.resolve({ modelId: "gpt-5", provider: "openai.responses" }),
     model: { contextWindowTokens: 200_000, maxOutputTokens: 8_000, reasoning: "medium" },
     overflow: false,

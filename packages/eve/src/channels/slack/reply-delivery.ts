@@ -22,6 +22,8 @@ const REFUSED_PAYLOAD_ERRORS = new Set([
   "msg_too_long",
 ]);
 
+const BLOCKS_FALLBACK_ERRORS = new Set([...REFUSED_PAYLOAD_ERRORS, "fatal_error"]);
+
 type ContentCompletedHandler = NonNullable<SlackChannelInternalEvents["content.completed"]>;
 
 /**
@@ -49,9 +51,9 @@ export type SlackCompletedReply =
  * 1. Your `blocks`, when given, with `text` as the notification text.
  * 2. `markdown` as one native Markdown message, when it fits in
  *    {@link SLACK_MARKDOWN_TEXT_MAX_LENGTH} characters. eve moves on from
- *    the blocks only when Slack refuses them as too large or malformed
- *    (`msg_too_long`, `msg_blocks_too_long`, `msg_blocks_too_many`,
- *    `invalid_blocks`, or `invalid_blocks_format`).
+ *    the blocks only on `fatal_error`, `msg_too_long`, `msg_blocks_too_long`,
+ *    `msg_blocks_too_many`, `invalid_blocks`, or `invalid_blocks_format`.
+ *    A `fatal_error` may mean the blocks posted, so a reply can appear twice.
  * 3. `markdown` uploaded unchanged as an `eve-response.md` snippet with a
  *    short note, when it is longer or Slack refuses the Markdown message.
  *    This requires the `files:write` bot scope. In a session without a
@@ -98,7 +100,7 @@ export async function deliverCompletedSlackReply(
       await channel.thread.post({ blocks, text: text ?? truncateMessageText(markdown) });
       return;
     } catch (error) {
-      slackError = refusedPayloadError(error);
+      slackError = slackErrorCode(error, (code) => BLOCKS_FALLBACK_ERRORS.has(code));
       if (slackError === undefined) throw error;
     }
   }
@@ -160,6 +162,10 @@ export function isRefusedPayloadCode(code: unknown): code is string {
 }
 
 export function refusedPayloadError(error: unknown): string | undefined {
+  return slackErrorCode(error, isRefusedPayloadCode);
+}
+
+function slackErrorCode(error: unknown, matches: (code: string) => boolean): string | undefined {
   let current = error;
   for (let depth = 0; depth < 5 && typeof current === "object" && current !== null; depth++) {
     const candidate = current as {
@@ -168,7 +174,7 @@ export function refusedPayloadError(error: unknown): string | undefined {
       readonly response?: { readonly error?: unknown };
     };
     const code = candidate.response?.error ?? candidate.data?.error;
-    if (isRefusedPayloadCode(code)) return code;
+    if (typeof code === "string" && matches(code)) return code;
     current = candidate.cause;
   }
   return undefined;

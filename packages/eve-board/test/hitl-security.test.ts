@@ -199,3 +199,94 @@ test("with schemas, every concurrent approval is shown as its own card", async (
   assert.equal((await textsIn(root)).length, 2);
   assert.equal(state.shownPromptId, undefined);
 });
+
+const draftNames = (count: number) =>
+  Array.from({ length: count }, (_, index) => `draft-skill-with-a-long-name-${String(index)}`);
+const removalPrompt = (names: readonly string[]) =>
+  `Delete skills ${names.map((name) => `"${name}"`).join(", ")} for everyone, with every version?\nThis cannot be undone.`;
+
+async function shownFor(prompts: readonly string[]) {
+  const { as } = await startBoard();
+  await ensureInteractionSchemas({ createSchema: (input) => as("alice", "/schemas", input) });
+  const { root, state } = await thread(as, "dev");
+  const view = viewWith(
+    prompts.map((prompt, index) =>
+      approvalOpened(`ap-${String(index)}`, index === 0 ? "a" : "b", prompt),
+    ),
+  );
+  const batch = { requests: interactions(view) };
+  const channel = contextOf(state);
+  for (const pending of batch.requests) await showRequest(channel, pending, batch);
+  return { channel, root, state, texts: await textsIn(root) };
+}
+
+test("a removal approval that lists 40 long draft names shows every name in full, not as a clipped card", async () => {
+  const names = draftNames(40);
+  const prompt = removalPrompt(names);
+  assert.ok(prompt.split("\n")[0]!.length > 300);
+  const { texts } = await shownFor([prompt]);
+
+  assert.deepEqual(
+    texts.map((text) => parseInteractionCard(text)),
+    texts.map(() => undefined),
+  );
+  const seen = texts.join("\n");
+  for (const name of names) assert.ok(seen.includes(`"${name}"`), `${name} is shown in full`);
+  assert.doesNotMatch(seen, /…/);
+  assert.match(seen, /Reply in this thread to answer\./);
+});
+
+test("a prompt too long for one message goes out in chunks that together hold every name", async () => {
+  const names = draftNames(500);
+  const { texts } = await shownFor([removalPrompt(names)]);
+
+  assert.ok(texts.length > 1);
+  assert.deepEqual(
+    texts.map((text) => parseInteractionCard(text)),
+    texts.map(() => undefined),
+  );
+  const seen = texts.join("\n");
+  for (const name of names) assert.ok(seen.includes(`"${name}"`), `${name} is shown in full`);
+});
+
+test("a short approval stays a card, and a long one in its batch waits and shows as text after it", async () => {
+  const names = draftNames(40);
+  const { channel, root, state, texts } = await shownFor([
+    "Run the migration?",
+    removalPrompt(names),
+  ]);
+
+  assert.equal(texts.length, 1, "only the first prompt, which a typed reply answers, is shown");
+  assert.equal(parseInteractionCard(texts[0]!)?.title, "Run the migration?");
+
+  const afterFirst = viewWith([
+    approvalOpened("ap-0", "a", "Run the migration?"),
+    approvalOpened("ap-1", "b", removalPrompt(names)),
+    settledFor("ap-0"),
+  ]);
+  await showNextPrompt({}, { channel, view: afterFirst });
+  const shown = await textsIn(root);
+  assert.equal(shown.length, 2);
+  assert.equal(parseInteractionCard(shown[1]!), undefined);
+  for (const name of names) assert.ok(shown[1]!.includes(`"${name}"`));
+  assert.equal(state.shownPromptId, "ap-1");
+});
+
+test("a title or description at the card limit is a card, and one character more is plain text", async () => {
+  const at = async (title: string, description?: string) => {
+    const prompt = description === undefined ? title : `${title}\n${description}`;
+    return (await shownFor([prompt])).texts;
+  };
+
+  const [atTitle] = await at("t".repeat(300));
+  assert.equal(parseInteractionCard(atTitle!)?.title, "t".repeat(300));
+  const [overTitle] = await at("t".repeat(301));
+  assert.equal(parseInteractionCard(overTitle!), undefined);
+  assert.ok(overTitle!.includes("t".repeat(301)));
+
+  const [atDescription] = await at("Run it?", "d".repeat(4_000));
+  assert.equal(parseInteractionCard(atDescription!)?.description?.length, 4_000);
+  const overDescription = await at("Run it?", "d".repeat(4_001));
+  assert.equal(parseInteractionCard(overDescription[0]!), undefined);
+  assert.ok(overDescription.join("\n").includes("d".repeat(4_001)));
+});

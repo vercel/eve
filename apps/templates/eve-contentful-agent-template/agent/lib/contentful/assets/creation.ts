@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import type { JsonValue } from "../../json";
-import { callApi } from "../api";
+import { ContentfulApiError, callApi } from "../api";
 /**
  * Recoverable page and asset-backed creation using reserved IDs and recorded resource progress.
  * State persistence is supplied by the caller; this module does not depend on eve.
@@ -9,7 +9,7 @@ import { callApi } from "../api";
  * @packageDocumentation
  */
 import { configurationKey } from "../config";
-import { prepareCreation } from "../create";
+import { prepareCreation, verifyExistingCreatedEntry } from "../create";
 import {
   contentfulCreateInputSchema,
   updateFieldIdSchema,
@@ -81,14 +81,25 @@ export interface ContentfulAssetCreationResult {
   };
   /** Operation failure or cancellation detail, rather than a thrown execution error. */
   error: string | null;
+  /** created when this call wrote the entry, existing when it was already confirmed, null when no entry is confirmed. */
+  outcome: "created" | "existing" | null;
   publicationTarget: "draft" | "published";
   recoveryId: string;
 }
 
-const normalize = (input: JsonValue) => ({
-  ...contentfulCreateInputSchema.parse(input),
-  resumeFrom: null,
-});
+const normalize = (input: JsonValue) => {
+  const parsed = contentfulCreateInputSchema.parse(input);
+  return {
+    ...parsed,
+    fields: parsed.fields.toSorted((left, right) => {
+      if (left.fieldId < right.fieldId) {
+        return -1;
+      }
+      return left.fieldId > right.fieldId ? 1 : 0;
+    }),
+    resumeFrom: null,
+  };
+};
 
 /**
  * Compare parsed creation inputs, ignoring only the recovery selector.
@@ -124,9 +135,11 @@ export const prepareContentfulAssetCreation = async (
   const parsed = contentfulCreateInputSchema.parse(input);
   updateFieldIdSchema.parse(recoveryId);
   const assets = reserveAssets(parsed, recoveryId);
-  const fields = resolveAssetFields(parsed.fields, assets);
   const prepared = await prepareCreation(
-    contentfulCreateInputSchema.parse({ ...parsed, fields }),
+    contentfulCreateInputSchema.parse({
+      ...parsed,
+      fields: resolveAssetFields(parsed.fields, assets),
+    }),
     signal,
     new Set(assets.map(({ id }) => id)),
     localeContext
@@ -159,6 +172,18 @@ const refreshCreationEntry = async (
   if (!raw) {
     return;
   }
+  if (plan.entry.version === null) {
+    Object.assign(
+      plan.entry,
+      verifyExistingCreatedEntry(raw, {
+        contentTypeId: plan.input.contentTypeId,
+        entryId: plan.entry.id,
+        fields: plan.fields,
+        publicationTarget: plan.publicationTarget ?? "published",
+      })
+    );
+    return;
+  }
   if (
     raw.sys.contentType?.sys.id !== plan.input.contentTypeId ||
     !isDeepStrictEqual(raw.fields, plan.fields)
@@ -171,15 +196,27 @@ const refreshCreationEntry = async (
   recordCreationRead(raw, plan.entry, false);
 };
 
+const creationOutcome = (
+  wroteEntry: boolean,
+  entryVersion: number | null
+): ContentfulAssetCreationResult["outcome"] => {
+  if (wroteEntry) {
+    return "created";
+  }
+  return entryVersion === null ? null : "existing";
+};
+
 /**
  * Report saved resource progress without reading or writing Contentful.
  *
  * @param plan - Saved plan, including the last error and confirmed versions.
+ * @param wroteEntry - Whether this call's create-only PUT wrote the entry.
  * @returns Resource IDs/stages and target; `complete` requires the target entry stage, published assets, and no error.
  * @remarks A reserved ID or in-progress stage does not confirm successful creation/publication.
  */
 export const contentfulAssetCreationResult = (
-  plan: ContentfulAssetCreationPlan
+  plan: ContentfulAssetCreationPlan,
+  wroteEntry: boolean
 ): ContentfulAssetCreationResult => {
   const publicationTarget = plan.publicationTarget ?? "published";
   const complete =
@@ -198,6 +235,7 @@ export const contentfulAssetCreationResult = (
       version: plan.entry.version,
     },
     error: plan.error,
+    outcome: creationOutcome(wroteEntry, plan.entry.version),
     publicationTarget,
     recoveryId: plan.recoveryId,
   };
@@ -228,6 +266,7 @@ export const executeContentfulAssetCreation = async (
 ): Promise<ContentfulAssetCreationResult> => {
   const record = () => save(structuredClone(plan));
   plan.error = null;
+  let wroteEntry = false;
   try {
     signal?.throwIfAborted();
     const prepared = await prepareCreation(
@@ -253,39 +292,63 @@ export const executeContentfulAssetCreation = async (
     record();
     const files = await prepareAssetUploads(plan, readFile, record, signal);
     await publishAssets(plan, files, record, signal, localeContext);
-    if (contentfulAssetCreationResult(plan).complete) {
-      return contentfulAssetCreationResult(plan);
+    if (contentfulAssetCreationResult(plan, wroteEntry).complete) {
+      return contentfulAssetCreationResult(plan, wroteEntry);
     }
     signal?.throwIfAborted();
     if (plan.entry.version === null) {
       plan.entry.stage = "creating";
       record();
-      const raw = await callApi<RawEntry>(
-        creationResourcePath(plan, plan.entry, "entries"),
-        {},
-        signal,
-        {
-          body: JSON.stringify({ fields: plan.fields }),
-          headers: {
-            "Content-Type": "application/vnd.contentful.management.v1+json",
-            "X-Contentful-Content-Type": plan.input.contentTypeId,
-          },
-          method: "PUT",
+      try {
+        const raw = await callApi<RawEntry>(
+          creationResourcePath(plan, plan.entry, "entries"),
+          {},
+          signal,
+          {
+            body: JSON.stringify({ fields: plan.fields }),
+            headers: {
+              "Content-Type": "application/vnd.contentful.management.v1+json",
+              "X-Contentful-Content-Type": plan.input.contentTypeId,
+            },
+            method: "PUT",
+          }
+        );
+        if (
+          raw.sys.contentType?.sys.id !== plan.input.contentTypeId ||
+          !isDeepStrictEqual(raw.fields, plan.fields)
+        ) {
+          throw new Error("Entry creation returned unexpected content.");
         }
-      );
-      if (
-        raw.sys.contentType?.sys.id !== plan.input.contentTypeId ||
-        !isDeepStrictEqual(raw.fields, plan.fields)
-      ) {
-        throw new Error("Entry creation returned unexpected content.");
+        verifyCreationVersion(raw, plan.entry, false);
+        // SAFETY: verifyCreationVersion above checked the entry identity and positive safe-integer version.
+        plan.entry.version = raw.sys.version as number;
+        plan.entry.stage = "created";
+        wroteEntry = true;
+        record();
+      } catch (error) {
+        if (!(error instanceof ContentfulApiError && error.status === 409)) {
+          throw error;
+        }
+        const existing = await callApi<RawEntry>(
+          creationResourcePath(plan, plan.entry, "entries"),
+          {},
+          signal
+        );
+        const verified = verifyExistingCreatedEntry(existing, {
+          contentTypeId: plan.input.contentTypeId,
+          entryId: plan.entry.id,
+          fields: plan.fields,
+          publicationTarget: prepared.publicationTarget,
+        });
+        plan.entry.version = verified.version;
+        plan.entry.stage = verified.stage;
+        record();
       }
-      verifyCreationVersion(raw, plan.entry, false);
-      // SAFETY: verifyCreationVersion above checked the entry identity and positive safe-integer version.
-      plan.entry.version = raw.sys.version as number;
-      plan.entry.stage = "created";
-      record();
     }
-    if (prepared.publicationTarget === "published") {
+    if (
+      prepared.publicationTarget === "published" &&
+      plan.entry.stage !== "published"
+    ) {
       await publishCreationResource(
         plan,
         plan.entry,
@@ -298,5 +361,5 @@ export const executeContentfulAssetCreation = async (
     plan.error = error instanceof Error ? error.message : String(error);
     record();
   }
-  return contentfulAssetCreationResult(plan);
+  return contentfulAssetCreationResult(plan, wroteEntry);
 };

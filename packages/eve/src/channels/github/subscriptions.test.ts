@@ -51,6 +51,7 @@ function payload(extra: Record<string, unknown>): Record<string, unknown> {
 }
 
 async function post(input: {
+  readonly fetch?: typeof fetch;
   readonly event: string | null;
   readonly body: Record<string, unknown>;
   readonly onEvent?: ChannelOnEvent | null;
@@ -60,6 +61,7 @@ async function post(input: {
   readonly emitError?: Error;
 }): Promise<{ response: Response; emit: ReturnType<typeof vi.fn<EmitChannelEventFn>> }> {
   const channel = githubChannel({
+    api: input.fetch ? { fetch: input.fetch } : undefined,
     botName: input.botName,
     experimental:
       input.onEvent === null
@@ -158,7 +160,7 @@ describe("GitHub channel subscriptions", () => {
         expect(Object.keys(properties)).toEqual([
           "owner",
           ...(scope.repo ? ["repo"] : []),
-          ...(scope.numbers.length > 0 ? ["number"] : []),
+          ...("commitHead" in scope || scope.numbers.length > 0 ? ["number"] : []),
         ]);
         expect(jsonSchemaOf(event)).toMatchObject({
           additionalProperties: false,
@@ -235,7 +237,9 @@ describe("GitHub channel subscriptions", () => {
         });
         const scopes = emit.mock.calls.flatMap(([, emitted]) => [emitted].flat());
         const widest = scopes.at(-1);
-        const offered = Object.keys(jsonSchemaOf(definition).properties);
+        const offered = Object.keys(jsonSchemaOf(definition).properties).filter(
+          (key) => definition.name !== "status" || key !== "number",
+        );
         expect(Object.keys(widest ?? {}), definition.name).toEqual(offered);
         for (const emitted of scopes) await checkEventInput(definition, emitted);
       }
@@ -552,6 +556,21 @@ describe("GitHub channel subscriptions", () => {
     ]);
   });
 
+  it("emits a status for the account and the repository without reading its pull requests", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    const emit = await deliver({
+      fetch: fetchMock,
+      event: "status",
+      body: payload({ id: 314, context: "build", sha: "a".repeat(40), state: "failure" }),
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(scopesOf(emit)).toEqual([
+      ["status", { owner: "vercel" }],
+      ["status", { owner: "vercel", repo: "eve" }],
+    ]);
+    expect(emit.mock.calls[0]![2].data).toMatchObject({ numbers: [] });
+  });
+
   it("emits nothing for a ping", async () => {
     expect(
       (await deliver({ event: "ping", body: payload({ zen: "x", hook: {} }) })).mock.calls,
@@ -731,12 +750,15 @@ describe("GitHub channel subscriptions", () => {
     function subscribeTo(input: {
       readonly credentials: GitHubChannelCredentials;
       readonly events: readonly string[] | Response;
+      readonly permissions?: Record<string, string>;
       readonly onSubscribe?: ChannelOnSubscribe;
       readonly event?: string;
       readonly botName?: GitHubBotName;
     }) {
       const fetchMock = vi.fn<typeof fetch>(async () =>
-        input.events instanceof Response ? input.events : Response.json({ events: input.events }),
+        input.events instanceof Response
+          ? input.events
+          : Response.json({ events: input.events, permissions: input.permissions ?? {} }),
       );
       const channel = githubChannel({
         api: { fetch: fetchMock },
@@ -746,7 +768,7 @@ describe("GitHub channel subscriptions", () => {
       });
       if (!isCompiledChannel(channel) || channel.onSubscribe === undefined)
         throw new Error("Expected a CompiledChannel with onSubscribe.");
-      expect(channel.onEvent).toBe(SEND_ALL);
+      expect(channel.onEvent).toEqual(expect.any(Function));
       const subscribe = () =>
         channel.onSubscribe!({
           auth: null,
@@ -773,6 +795,28 @@ describe("GitHub channel subscriptions", () => {
       const { subscribe } = subscribeTo({ credentials: connect, events: ["pull_request"] });
       await expect(subscribe()).rejects.toThrow(
         'This GitHub App does not receive the "check_run" webhook, so "check_run.completed" can\'t be delivered.',
+      );
+    });
+
+    it("accepts check_suite for an App with write access to Checks, which GitHub omits from its events", async () => {
+      const { subscribe } = subscribeTo({
+        credentials: connect,
+        event: "check_suite.completed",
+        events: ["check_run", "status"],
+        permissions: { checks: "write" },
+      });
+      await expect(subscribe()).resolves.toBeUndefined();
+    });
+
+    it("rejects check_suite for an App that can only read Checks without subscribing to it", async () => {
+      const { subscribe } = subscribeTo({
+        credentials: connect,
+        event: "check_suite.completed",
+        events: ["check_run", "status"],
+        permissions: { checks: "read" },
+      });
+      await expect(subscribe()).rejects.toThrow(
+        'This GitHub App does not receive the "check_suite" webhook',
       );
     });
 

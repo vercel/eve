@@ -27,9 +27,8 @@ function invokeToolRuntimeFromBundle(input: {
     compiledArtifactsSource: input.compiledArtifactsSource,
     manifest: { tools: node.agent.tools },
     nodeId: node.nodeId,
-    ...(input.bundle.sandboxPreparedArtifacts !== undefined && {
-      preparedArtifacts: input.bundle.sandboxPreparedArtifacts,
-    }),
+    prepareSandboxes: input.bundle.prepareSandboxes,
+    preparedArtifacts: input.bundle.sandboxPreparedArtifacts,
     sandboxRegistry: node.sandboxRegistry,
     tools,
   };
@@ -44,15 +43,12 @@ export function createRouteInvokeTool(input: {
 }): InvokeToolFn {
   let runtime: Promise<LoadedInvokeToolRuntime> | undefined;
   return async (name, toolInput, options) => {
-    const inProcess =
-      input.config.kind === "development" && input.config.inProcess !== undefined
-        ? input.config.inProcess
-        : undefined;
-    if (inProcess !== undefined) {
-      await inProcess.getAgent().sandbox();
-    }
     const callbackBaseUrl = resolveWorkflowCallbackBaseUrl(new URL(input.requestUrl).origin);
     runtime ??= loadInvokeToolRuntime({
+      bundle:
+        input.config.kind === "development"
+          ? input.config.inProcess?.getAgent().compiled
+          : undefined,
       callbackBaseUrl,
       compiledArtifactsSource: input.compiledArtifactsSource,
     }).catch((error: unknown) => {
@@ -72,13 +68,14 @@ export function createRouteInvokeTool(input: {
 export type LoadedInvokeToolRuntime = Omit<InvokeToolRuntime, "agentName" | "origin">;
 
 export async function loadInvokeToolRuntime(input: {
+  readonly bundle?: AgentNodeBundle;
   readonly callbackBaseUrl: string;
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
 }): Promise<LoadedInvokeToolRuntime> {
-  const compiledArtifactsSource = await materializeCompiledArtifactsSource(
-    input.compiledArtifactsSource,
-  );
-  const bundle = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
+  const compiledArtifactsSource =
+    input.bundle?.compiledArtifactsSource ??
+    (await materializeCompiledArtifactsSource(input.compiledArtifactsSource));
+  const bundle = input.bundle ?? (await getCompiledRuntimeAgentBundle({ compiledArtifactsSource }));
   return invokeToolRuntimeFromBundle({
     bundle,
     callbackBaseUrl: input.callbackBaseUrl,
