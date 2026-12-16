@@ -5,9 +5,9 @@ import { type CompiledChannel, isCompiledChannel } from "#channel/compiled-chann
 import type { Runtime } from "#channel/types.js";
 import { dispatchChannelRequest } from "#internal/nitro/routes/channel-dispatch.js";
 import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
-import { slackChannel } from "#public/channels/slack/index.js";
-import { ANSWER_ACTION_PREFIX } from "#public/channels/slack/hitl.js";
-import { teamsChannel } from "#public/channels/teams/index.js";
+import { slackChannel } from "#channels/slack/index.js";
+import { ANSWER_ACTION_PREFIX } from "#channels/slack/hitl.js";
+import { teamsChannel } from "#channels/teams/index.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import type { H3Event } from "nitro";
 
@@ -15,7 +15,7 @@ vi.mock("#internal/nitro/routes/runtime-stack.js", () => ({
   resolveNitroChannelRuntimeBundle: vi.fn(),
 }));
 
-vi.mock("#internal/workflow/runtime.js", () => ({
+vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
   getWorld: async () => ({ getDeploymentId: async () => "dpl_test" }),
 }));
 
@@ -34,10 +34,6 @@ function createDeferred<T>() {
   return { promise, resolve };
 }
 
-/**
- * A runtime whose sessions have all ended, as after a run cancelled outside
- * eve. Like a real one, it answers after the webhook has been acknowledged.
- */
 function runtimeWithNoActiveSession(acknowledged: Promise<void>): Runtime {
   return {
     createSession: vi.fn(),
@@ -54,7 +50,6 @@ function runtimeWithNoActiveSession(acknowledged: Promise<void>): Runtime {
 }
 
 describe("an inactive press through the production dispatcher", () => {
-  /** A card edit that starts, then waits until the test lets it finish. */
   function heldEdit() {
     const started = createDeferred<void>();
     const release = createDeferred<void>();
@@ -68,11 +63,6 @@ describe("an inactive press through the production dispatcher", () => {
     };
   }
 
-  /**
-   * Serves `request` with `channel`'s real route against a runtime that has no
-   * active session, and returns the one task handed to the platform. It is
-   * wrapped, since awaiting a returned promise would wait for the task itself.
-   */
   async function dispatchInactivePress(
     channel: CompiledChannel,
     request: Request,
@@ -83,6 +73,7 @@ describe("an inactive press through the production dispatcher", () => {
     };
     mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
       agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
       channels: [
         {
           adapter: channel.adapter,
@@ -142,7 +133,6 @@ describe("an inactive press through the production dispatcher", () => {
         credentials: { tokenProvider: () => "test-token", webhookVerifier: () => true },
       }),
     );
-    // An Action.Submit button posts a message activity carrying its data.
     const request = new Request("https://eve.test/press", {
       body: JSON.stringify({
         channelData: { tenant: { id: "TENANT" } },

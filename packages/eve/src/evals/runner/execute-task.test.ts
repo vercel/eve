@@ -16,7 +16,6 @@ function spent(inputTokens: number, costUsd?: number): SessionEvent {
   } as SessionEvent;
 }
 
-/** `events` as one handle read them, from line `firstLine`, one line each. */
 function handle(
   firstLine: number,
   events: readonly SessionEvent[],
@@ -70,8 +69,7 @@ describe("combineDerivedFacts", () => {
     expect(combineDerivedFacts([held]).parked).toBe(true);
   });
 
-  it("keeps a recaptured session's latest usage by time, not by capture order", () => {
-    // The second capture is an earlier snapshot of the same session.
+  it("dedupes overlapping captures of the same session regardless of order or timestamps", () => {
     const fuller = handle(0, [spent(10, 0.25), spent(20, 0.5)], {
       at: "2026-10-10T00:00:02.000Z",
     });
@@ -84,13 +82,94 @@ describe("combineDerivedFacts", () => {
       inputTokens: 30,
       outputTokens: 2,
     });
+    expect(combineDerivedFacts([earlier, fuller]).usage).toEqual({
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.75,
+      inputTokens: 30,
+      outputTokens: 2,
+    });
+  });
+
+  it("sums usage across disjoint re-attached captures of the same session", () => {
+    const initial = handle(0, [spent(10, 0.25)], {
+      at: "2026-10-10T00:00:01.000Z",
+    });
+    const reattached = handle(1, [spent(20, 0.5)], {
+      at: "2026-10-10T00:00:02.000Z",
+    });
+
+    expect(combineDerivedFacts([initial, reattached]).usage).toEqual({
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.75,
+      inputTokens: 30,
+      outputTokens: 2,
+    });
+  });
+
+  it("does not double-count messages, reasoning blocks, or usage across overlapping replays", () => {
+    const reasoningBlock: SessionEvent = {
+      data: { kind: "reasoning", partId: "r-1", phase: "progress", value: "thinking" },
+      type: "content.completed",
+    };
+    const firstReply: SessionEvent = {
+      data: { kind: "text", partId: "m-1", phase: "reply", value: "first" },
+      type: "content.completed",
+    };
+    const secondReply: SessionEvent = {
+      data: { kind: "text", partId: "m-2", phase: "reply", value: "second" },
+      type: "content.completed",
+    };
+
+    const firstCapture = handle(0, [reasoningBlock, firstReply, spent(10, 0.25)], {
+      at: "2026-10-10T00:00:01.000Z",
+    });
+    const replayedCapture = handle(
+      0,
+      [reasoningBlock, firstReply, spent(10, 0.25), secondReply, spent(20, 0.5)],
+      { at: "2026-10-10T00:00:02.000Z" },
+    );
+
+    const combined = combineDerivedFacts([firstCapture, replayedCapture]);
+    expect(combined.messageCount).toBe(2);
+    expect(combined.reasoningBlockCount).toBe(1);
+    expect(combined.usage).toEqual({
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.75,
+      inputTokens: 30,
+      outputTokens: 2,
+    });
+  });
+
+  it("excludes opened child sessions from aggregate usage", () => {
+    const parent = handle(
+      0,
+      [
+        {
+          data: { sessionId: "child-1" },
+          type: "child.opened",
+        } as SessionEvent,
+        spent(30, 0.75),
+      ],
+      { sessionId: "parent-1" },
+    );
+    const child = handle(0, [spent(10, 0.25)], { sessionId: "child-1" });
+
+    expect(combineDerivedFacts([parent, child]).usage).toEqual({
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.75,
+      inputTokens: 30,
+      outputTokens: 1,
+    });
   });
 
   it("reports tokens but no cost when a counted session reported no cost", () => {
     const priced = handle(0, [spent(5, 0.5)], { sessionId: "priced" });
     const unpriced = handle(0, [spent(7)], { sessionId: "unpriced" });
 
-    // 0.5 would read as the eval's cost while one session's spend is unknown.
     const usage = combineDerivedFacts([priced, unpriced]).usage;
     expect(usage).toEqual({
       cacheReadTokens: 0,

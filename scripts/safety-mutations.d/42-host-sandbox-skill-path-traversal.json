@@ -1,0 +1,9 @@
+{
+  "id": "42-host-sandbox-skill-path-traversal",
+  "invariant": "assertSafeRelativeSkillPath rejects traversing, absolute, backslash, or NUL-containing skill file paths in HostSandbox.",
+  "file": "packages/eve/src/sandbox/runtime/bindings/host.ts",
+  "find": "    throw new Error(`Invalid HostSandbox skill file path: \"${relativePath}\".`);",
+  "replace": "    return;",
+  "test": "src/sandbox/runtime/bindings/host.test.ts",
+  "filter": "rejects unsafe or traversing skill paths during preparation \\(backslash traversal\\)"
+}

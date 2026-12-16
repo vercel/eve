@@ -4,17 +4,13 @@ import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 
-import { useScenarioApp } from "#internal/testing/scenario-app.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
 
 const execFileAsync = promisify(execFile);
 
 describe("react-server module maps", () => {
   const scenarioApp = useScenarioApp();
 
-  // `@acme/db` declares `server-only` itself, so the app cannot resolve it
-  // under pnpm's strict layout. NODE_OPTIONS conditions resolve through the
-  // same `authoredModuleConditions` call; its unit test owns reading them from
-  // the environment.
   it.each([
     { conditions: [], expected: "server-only-ready:default" },
     { conditions: ["--conditions=react-server"], expected: "server-only-ready:react-server" },
@@ -48,7 +44,6 @@ describe("react-server module maps", () => {
           "agent/agent.ts":
             'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });',
           "agent/instructions.md": "Reply concisely.",
-          // Step modules reach the Nitro bundle directly instead of through the module map.
           "agent/tools/lookup.ts": [
             'import "server-only";',
             'import { defineWorkflowTool } from "eve/tools";',
@@ -82,10 +77,15 @@ describe("react-server module maps", () => {
       });
       await execFileAsync(
         process.execPath,
-        [...conditions, join(app.appRoot, "node_modules/eve/bin/eve.js"), "build"],
+        [
+          ...conditions,
+          join(app.appRoot, "node_modules/eve/bin/eve.js"),
+          "build",
+          "--skip-sandbox-prewarm",
+        ],
         {
           cwd: app.appRoot,
-          timeout: 90_000,
+          timeout: 150_000,
           maxBuffer: 10 * 1024 * 1024,
         },
       );

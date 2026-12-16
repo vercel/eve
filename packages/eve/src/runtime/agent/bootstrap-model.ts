@@ -1,5 +1,5 @@
 import type { LanguageModel } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 
 import {
   BOOTSTRAP_RUNTIME_MODEL_ID,
@@ -18,10 +18,6 @@ import {
 const BOOTSTRAP_MODEL_PROVIDER = "eve-bootstrap";
 const bootstrapRuntimeModels = new Map<string, LanguageModel>();
 
-/**
- * Resolves the framework-owned bootstrap model into a deterministic local
- * language model.
- */
 export function resolveBootstrapRuntimeModel(
   reference: RuntimeModelReference,
 ): LanguageModel | null {
@@ -35,7 +31,7 @@ export function resolveBootstrapRuntimeModel(
     return existingModel;
   }
 
-  const model = new MockLanguageModelV3({
+  const model = new MockLanguageModelV4({
     doGenerate: async (options) => createBootstrapModelResult(options.prompt, reference.id),
     doStream: async (options) =>
       createBootstrapStreamResult(createBootstrapModelResult(options.prompt, reference.id)),

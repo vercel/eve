@@ -2,8 +2,8 @@ import { expect, it, vi } from "vitest";
 import { normalizeMcpClientConnectionDefinition } from "#internal/authored-definition/connection.js";
 import { normalizeAuthorizationSpec } from "#shared/validate-authorization.js";
 import { extractVercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
-import { resolveDynamicConnectionValue } from "#runtime/resolve-connection.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
+import { resolveDynamicConnectionValue } from "#runtime/resolve-resources.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 
 const backend = { createAdapter: vi.fn(), verify: vi.fn() };
 const auth = {

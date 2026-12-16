@@ -11,7 +11,7 @@ import { initializeSessionInstrumentation } from "#instrumentation/session-init.
 import { registerInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import type { InstrumentationRuntime } from "#instrumentation/runtime.js";
 import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
-import type { TraceCapturePolicy } from "#tracing/eve/otel-declaration.js";
+import type { TraceCapturePolicy } from "#instrumentation/tracing/eve/otel-declaration.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -23,8 +23,6 @@ function createRuntime(tracePolicy: TraceCapturePolicy): InstrumentationRuntime 
     forceFlush: async () => undefined,
     hooks: { capturesContent: true, publish: async () => undefined },
     otelSettings: {
-      recordInputs: true,
-      recordOutputs: true,
       tracePolicy,
       traceChannelRequests: false,
     },

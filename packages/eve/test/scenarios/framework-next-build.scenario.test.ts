@@ -3,12 +3,11 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import type { ScenarioAppDescriptor } from "../../src/internal/testing/scenario-app.js";
-import { createNextEveProxyDescriptor } from "../../src/internal/testing/scenario-apps/next-eve-proxy.js";
-import { useScenarioApp } from "../../src/internal/testing/scenario-app.js";
-import { runPnpmCommand } from "../../src/internal/testing/run-pnpm-command.js";
+import type { ScenarioAppDescriptor } from "#testing/scenario-app.js";
+import { createNextEveProxyDescriptor } from "#testing/scenario-apps/next-eve-proxy.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 
-// The first CLI that accepts schedules in a service's Build Output.
 const VERCEL_GENERATED_SERVICES_VERSION = "65.14.0";
 const VERCEL_PNPM_10_PROJECT_CREATED_AT = Date.UTC(2026, 6, 13);
 const scenarioApp = useScenarioApp();
@@ -21,7 +20,7 @@ const NEXT_EVE_MIDDLEWARE_DESCRIPTOR = {
   ...NEXT_EVE_PROXY_DESCRIPTOR,
   files: {
     ...NEXT_EVE_PROXY_DESCRIPTOR.files,
-    "next.config.mjs": `import { withEve } from "eve/next";\n\nexport default withEve({}, { eveBuildCommand: "pnpm exec eve build --skip-sandbox-prewarm" });\n`,
+    "next.config.mjs": `import { withEve } from "eve/next";\n\nexport default withEve({ experimental: { turbopackDetectGlobalVirtualStore: true } }, { eveBuildCommand: "pnpm exec eve build --skip-sandbox-prewarm" });\n`,
     ".vercel/project.json": `${JSON.stringify(
       {
         orgId: "team_eve_scenario",
@@ -31,7 +30,7 @@ const NEXT_EVE_MIDDLEWARE_DESCRIPTOR = {
           buildCommand: "pnpm exec next build",
           createdAt: VERCEL_PNPM_10_PROJECT_CREATED_AT,
           framework: "nextjs",
-          nodeVersion: "24.x",
+          nodeVersion: "26.x",
           outputDirectory: null,
           rootDirectory: null,
         },
@@ -55,7 +54,7 @@ const NEXT_EVE_NAMED_SCHEDULES_DESCRIPTOR = {
           buildCommand: "pnpm exec next build",
           createdAt: VERCEL_PNPM_10_PROJECT_CREATED_AT,
           framework: "nextjs",
-          nodeVersion: "24.x",
+          nodeVersion: "26.x",
           outputDirectory: null,
           rootDirectory: null,
         },
@@ -87,7 +86,11 @@ Triage the support queue.
 `,
     "next.config.mjs": `import { withEve } from "eve/next";
 
-export default withEve({}, {
+export default withEve({
+  experimental: {
+    turbopackDetectGlobalVirtualStore: true,
+  },
+}, {
   eveBuildCommand: "pnpm exec eve build --skip-sandbox-prewarm",
   agents: {
     billing: "./agents/billing",
@@ -179,7 +182,6 @@ describe("framework-next build", () => {
     const outputRoot = join(app.appRoot, ".vercel", "output");
     const config = await readVercelOutputConfig(outputRoot);
     expect(config.crons).toEqual([{ path: "/api/user-cleanup", schedule: "0 0 * * *" }]);
-    // Vercel CLI lifts each service's schedules into the deployment and sets `service`.
     expect(config.schedules).toEqual({
       "eve.billing.sweep": {
         function: "_vercel/tasks",

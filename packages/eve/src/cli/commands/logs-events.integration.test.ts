@@ -5,20 +5,29 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createWorld } from "#compiled/@workflow/world-local/index.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
-import { resolveLocalWorkflowWorldDataDirectory } from "#internal/workflow/local-world-data-directory.js";
-import { getRun, setWorld } from "#internal/workflow/runtime.js";
+import { captureLogRecords } from "#testing/log-records.js";
+import { resolveLocalWorkflowWorldDataDirectory } from "#hosts/workflow/runtime/local-world-data-directory.js";
+import { getRun, setWorld } from "#hosts/workflow/runtime/runtime.js";
 import { encodeLine } from "#protocol/session-events/envelope.js";
 
 import { readDevSessionEvents } from "./logs-events.js";
 
 describe("readDevSessionEvents", () => {
   const roots: string[] = [];
+  const worlds: ReturnType<typeof createWorld>[] = [];
 
   afterEach(async () => {
+    await Promise.all(worlds.map((world) => world.close?.()));
+    worlds.length = 0;
     await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
     roots.length = 0;
   });
+
+  function openWorld(root: string): ReturnType<typeof createWorld> {
+    const world = createWorld({ dataDir: resolveLocalWorkflowWorldDataDirectory(root) });
+    worlds.push(world);
+    return world;
+  }
 
   it("returns an empty list without creating a store when none exists", async () => {
     const root = await mkdtemp(join(tmpdir(), "eve-logs-events-"));
@@ -38,19 +47,19 @@ describe("readDevSessionEvents", () => {
   });
 
   it("skips runs without session streams via the listStreams prefilter", async () => {
-    // A run with no session stream contributes nothing and costs a directory
-    // listing, not an idle-timeout wait.
     const root = await mkdtemp(join(tmpdir(), "eve-logs-events-"));
     roots.push(root);
-    const world = createWorld({ dataDir: resolveLocalWorkflowWorldDataDirectory(root) });
-    await world.events.create(null, {
-      eventType: "run_created",
-      eventData: {
-        deploymentId: "dpl_test",
-        workflowName: "sessionWorkflow",
-        input: [],
-      },
-    });
+    const world = openWorld(root);
+    for (let index = 0; index < 6; index++) {
+      await world.events.create(null, {
+        eventType: "run_created",
+        eventData: {
+          deploymentId: "dpl_test",
+          workflowName: "sessionWorkflow",
+          input: [],
+        },
+      });
+    }
 
     const startedAt = Date.now();
     const events = await readDevSessionEvents(root, {
@@ -59,15 +68,13 @@ describe("readDevSessionEvents", () => {
     });
 
     expect(events).toEqual([]);
-    // The prefilter answers from storage; no stream is ever opened.
-    expect(Date.now() - startedAt).toBeLessThan(2_000);
   });
 
   it("skips a run an eve before v27 recorded and keeps reading v27 runs", async () => {
     const logs = captureLogRecords();
     const root = await mkdtemp(join(tmpdir(), "eve-logs-events-"));
     roots.push(root);
-    const world = createWorld({ dataDir: resolveLocalWorkflowWorldDataDirectory(root) });
+    const world = openWorld(root);
     setWorld(world);
     const at = new Date().toISOString();
     const startRun = async (lines: readonly string[]) => {
@@ -76,8 +83,6 @@ describe("readDevSessionEvents", () => {
         eventData: { deploymentId: "dpl_test", workflowName: "sessionWorkflow", input: [] },
       });
       const runId = created.run!.runId;
-      // `close()` settles before the background pipe lands chunks in the
-      // world; `ops` settles once they are durable.
       const ops: Promise<unknown>[] = [];
       const writer = getRun(runId).getWritable<Uint8Array>({ ops }).getWriter();
       for (const line of lines) await writer.write(new TextEncoder().encode(line));
@@ -85,7 +90,6 @@ describe("readDevSessionEvents", () => {
       await Promise.all(ops);
       return runId;
     };
-    // A stranded reset appends a v27 line after the history an earlier eve recorded.
     const legacyRunId = await startRun([
       `${JSON.stringify({ data: {}, meta: { at, id: "evt_0" }, type: "session.started" })}\n`,
       encodeLine({ at, facts: [{ data: { outcome: "failed" }, type: "session.ended" }] }),

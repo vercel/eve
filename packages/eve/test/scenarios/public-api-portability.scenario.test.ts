@@ -4,9 +4,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { describe, it } from "vitest";
+import { beforeAll, describe, it } from "vitest";
 
-import type { ScenarioAppDescriptor } from "../../src/internal/testing/scenario-app.js";
+import type { ScenarioAppDescriptor } from "#testing/scenario-app.js";
 import {
   EVE_ROUTE_PORTABILITY_DESCRIPTOR,
   DISCORD_ROUTE_PORTABILITY_DESCRIPTOR,
@@ -15,11 +15,12 @@ import {
   TEAMS_ROUTE_PORTABILITY_DESCRIPTOR,
   TELEGRAM_ROUTE_PORTABILITY_DESCRIPTOR,
   TWILIO_ROUTE_PORTABILITY_DESCRIPTOR,
-} from "../../src/internal/testing/scenario-apps/index.js";
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
+} from "#testing/scenario-apps/index.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const runFile = promisify(execFile);
 const createScratchDirectory = useTemporaryDirectories();
+const createSharedDirectory = useTemporaryDirectories({ scope: "file" });
 const EVE_PACKAGE_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../../../..", import.meta.url));
 const ROOT_TYPE_DEFINITIONS = fileURLToPath(
@@ -30,6 +31,7 @@ const TSC_BIN_PATH = fileURLToPath(
 );
 const COMPILED_VENDOR_TYPES = join(EVE_PACKAGE_ROOT, ".generated", "compiled");
 const PORTABILITY_TEST_TIMEOUT_MS = 30_000;
+const DECLARATION_EMIT_TIMEOUT_MS = 120_000;
 
 interface PortabilityCase {
   readonly descriptor: ScenarioAppDescriptor;
@@ -68,6 +70,7 @@ export default withEve(config);
         "agent/sandbox.ts": `import { DefaultSandbox, defineSandbox } from "eve/sandbox";
 import { defineSandboxProvider } from "eve/sandbox/provider";
 import { DockerSandbox } from "eve/sandbox/docker";
+import { HostSandbox } from "eve/sandbox/host";
 import { JustBashSandbox } from "eve/sandbox/just-bash";
 import { VercelSandbox } from "eve/sandbox/vercel";
 
@@ -93,6 +96,7 @@ async function verifyMutableNetworkCapability() {
 }
 void verifyMutableNetworkCapability;
 void DockerSandbox.image("ghcr.io/acme/agent:latest");
+void HostSandbox.environment({ cwd: "/tmp", inheritEnv: false }).open({ cwd: "/tmp", env: { FOO: "bar", DROP: undefined } });
 void JustBashSandbox.environment();
 
 export default defineSandbox(() => environment.open());
@@ -104,6 +108,7 @@ export default defineSandbox(() => environment.open());
       "src/public/sandbox/index.ts",
       "src/public/sandbox/provider.ts",
       "src/public/sandbox/docker.ts",
+      "src/public/sandbox/host.ts",
       "src/public/sandbox/just-bash.ts",
       "src/public/sandbox/vercel.ts",
     ],
@@ -117,6 +122,9 @@ export default defineSandbox(() => environment.open());
       },
       "./sandbox/docker": {
         types: "./dist/src/public/sandbox/docker.d.ts",
+      },
+      "./sandbox/host": {
+        types: "./dist/src/public/sandbox/host.d.ts",
       },
       "./sandbox/just-bash": {
         types: "./dist/src/public/sandbox/just-bash.d.ts",
@@ -170,7 +178,7 @@ export default defineMemory({
   },
   {
     descriptor: SLACK_ROUTE_PORTABILITY_DESCRIPTOR,
-    include: ["src/public/channels/slack/index.ts", "src/public/definitions/channel.ts"],
+    include: ["src/public/channels/slack/index.ts", "src/definitions/authoring/channel.ts"],
     name: "lets tsc typecheck a default-exported slackChannel without extra annotations",
     packageExports: {
       "./channels/slack": {
@@ -180,7 +188,7 @@ export default defineMemory({
   },
   {
     descriptor: DISCORD_ROUTE_PORTABILITY_DESCRIPTOR,
-    include: ["src/public/channels/discord/index.ts", "src/public/definitions/channel.ts"],
+    include: ["src/public/channels/discord/index.ts", "src/definitions/authoring/channel.ts"],
     name: "lets tsc typecheck a default-exported discordChannel without extra annotations",
     packageExports: {
       "./channels/discord": {
@@ -190,8 +198,8 @@ export default defineMemory({
   },
   {
     descriptor: GITHUB_ROUTE_PORTABILITY_DESCRIPTOR,
-    include: ["src/public/channels/github/index.ts", "src/public/definitions/channel.ts"],
-    name: "lets tsc typecheck a default-exported githubChannel without extra annotations",
+    include: ["src/public/channels/github/index.ts", "src/definitions/authoring/channel.ts"],
+    name: "lets tsc typecheck a default-exported githubChannel and callGitHubApi without extra annotations",
     packageExports: {
       "./channels/github": {
         types: "./dist/src/public/channels/github/index.d.ts",
@@ -200,7 +208,7 @@ export default defineMemory({
   },
   {
     descriptor: TWILIO_ROUTE_PORTABILITY_DESCRIPTOR,
-    include: ["src/public/channels/twilio/index.ts", "src/public/definitions/channel.ts"],
+    include: ["src/public/channels/twilio/index.ts", "src/definitions/authoring/channel.ts"],
     name: "lets tsc typecheck a default-exported twilioChannel without extra annotations",
     packageExports: {
       "./channels/twilio": {
@@ -210,7 +218,7 @@ export default defineMemory({
   },
   {
     descriptor: TEAMS_ROUTE_PORTABILITY_DESCRIPTOR,
-    include: ["src/public/channels/teams/index.ts", "src/public/definitions/channel.ts"],
+    include: ["src/public/channels/teams/index.ts", "src/definitions/authoring/channel.ts"],
     name: "lets tsc typecheck a default-exported teamsChannel without extra annotations",
     packageExports: {
       "./channels/teams": {
@@ -220,7 +228,7 @@ export default defineMemory({
   },
   {
     descriptor: TELEGRAM_ROUTE_PORTABILITY_DESCRIPTOR,
-    include: ["src/public/channels/telegram/index.ts", "src/public/definitions/channel.ts"],
+    include: ["src/public/channels/telegram/index.ts", "src/definitions/authoring/channel.ts"],
     name: "lets tsc typecheck a default-exported telegramChannel without extra annotations",
     packageExports: {
       "./channels/telegram": {
@@ -241,25 +249,126 @@ export default defineMemory({
       },
     },
   },
+  {
+    descriptor: {
+      files: {
+        "agent/agent.ts": `import { defineAgent, type AgentExperimentalDefinition } from "eve";
+
+const base = {
+  experimental: {} as AgentExperimentalDefinition,
+  model: "openai/gpt-5",
+};
+
+export default defineAgent({
+  ...base,
+  experimental: { ...base.experimental },
+});
+`,
+      },
+      name: "agent-experimental-public-api-portability",
+    },
+    include: ["src/index.ts"],
+    name: "lets tsc typecheck a default-exported defineAgent that spreads experimental without extra annotations",
+    packageExports: {
+      ".": {
+        types: "./dist/src/index.d.ts",
+      },
+    },
+  },
+  {
+    descriptor: {
+      files: {
+        "agent/agent.ts": `import { defineAgent, type AgentExperimentalDefinition } from "eve";
+
+const base = {
+  experimental: (Math.random() > 0.5 ? {} : undefined) as AgentExperimentalDefinition | undefined,
+  model: "openai/gpt-5",
+};
+
+const agent = defineAgent(base);
+
+export const keepsUndefined: undefined extends (typeof agent)["experimental"] ? true : false = true;
+
+export default agent;
+`,
+      },
+      name: "agent-experimental-undefined-public-api-portability",
+    },
+    include: ["src/index.ts"],
+    name: "keeps undefined in the experimental type of a defineAgent whose experimental may be undefined",
+    packageExports: {
+      ".": {
+        types: "./dist/src/index.d.ts",
+      },
+    },
+  },
 ];
 
 describe("public API declaration portability", () => {
+  let emittedDistRoot: string;
+
+  beforeAll(async () => {
+    emittedDistRoot = await emitPublicDeclarations(
+      [...new Set(PORTABILITY_CASES.flatMap((testCase) => testCase.include))],
+      await createSharedDirectory("eve-public-api-portability-emit-"),
+    );
+  }, DECLARATION_EMIT_TIMEOUT_MS);
+
   for (const testCase of PORTABILITY_CASES) {
     it(
       testCase.name,
       async () => {
-        await expectPortableFixtureToTypecheck(testCase);
+        await expectPortableFixtureToTypecheck(testCase, emittedDistRoot);
       },
       PORTABILITY_TEST_TIMEOUT_MS,
     );
   }
 });
 
-async function expectPortableFixtureToTypecheck(testCase: PortabilityCase): Promise<void> {
-  const scratchRoot = await createScratchDirectory("eve-public-api-portability-");
-  const emittedPackageRoot = join(scratchRoot, "eve");
-  const appRoot = join(scratchRoot, "app");
+async function emitPublicDeclarations(
+  include: readonly string[],
+  scratchRoot: string,
+): Promise<string> {
+  const distRoot = join(scratchRoot, "dist");
   const emitTsconfigPath = join(scratchRoot, "tsconfig.emit.json");
+
+  await writeFile(
+    emitTsconfigPath,
+    `${JSON.stringify(
+      {
+        extends: join(EVE_PACKAGE_ROOT, "tsconfig.json"),
+        compilerOptions: {
+          declaration: true,
+          declarationMap: false,
+          emitDeclarationOnly: true,
+          noEmit: false,
+          noEmitOnError: true,
+          outDir: distRoot,
+          rootDir: EVE_PACKAGE_ROOT,
+          typeRoots: [ROOT_TYPE_DEFINITIONS],
+        },
+        include: include.map((path) => join(EVE_PACKAGE_ROOT, path)),
+      },
+      null,
+      2,
+    )}\n`,
+  );
+
+  await runFile(process.execPath, [TSC_BIN_PATH, "-p", emitTsconfigPath], {
+    cwd: REPO_ROOT,
+  });
+
+  await copyCompiledVendorTypes(join(distRoot, "compiled"));
+  return distRoot;
+}
+
+async function expectPortableFixtureToTypecheck(
+  testCase: PortabilityCase,
+  emittedDistRoot: string,
+): Promise<void> {
+  const scratchRoot = await createScratchDirectory("eve-public-api-portability-");
+  const appRoot = join(scratchRoot, "app");
+  const emittedPackageRoot = join(appRoot, "node_modules", "eve");
   const consumerTsconfigPath = join(appRoot, "tsconfig.json");
 
   await mkdir(emittedPackageRoot, { recursive: true });
@@ -279,42 +388,12 @@ async function expectPortableFixtureToTypecheck(testCase: PortabilityCase): Prom
       2,
     )}\n`,
   );
-  await writeFile(
-    emitTsconfigPath,
-    `${JSON.stringify(
-      {
-        extends: join(EVE_PACKAGE_ROOT, "tsconfig.json"),
-        compilerOptions: {
-          declaration: true,
-          declarationMap: false,
-          emitDeclarationOnly: true,
-          noEmit: false,
-          noEmitOnError: true,
-          outDir: join(emittedPackageRoot, "dist"),
-          rootDir: EVE_PACKAGE_ROOT,
-          typeRoots: [ROOT_TYPE_DEFINITIONS],
-        },
-        include: testCase.include.map((path) => join(EVE_PACKAGE_ROOT, path)),
-      },
-      null,
-      2,
-    )}\n`,
-  );
-
-  await runFile(process.execPath, [TSC_BIN_PATH, "-p", emitTsconfigPath], {
-    cwd: REPO_ROOT,
-  });
-
-  await copyCompiledVendorTypes(join(emittedPackageRoot, "dist", "compiled"));
+  await cp(emittedDistRoot, join(emittedPackageRoot, "dist"), { recursive: true });
 
   await mkdir(appRoot, { recursive: true });
   await writeDescriptorAppFiles({
     appRoot,
     descriptor: testCase.descriptor,
-  });
-  await mkdir(join(appRoot, "node_modules"), { recursive: true });
-  await cp(emittedPackageRoot, join(appRoot, "node_modules", "eve"), {
-    recursive: true,
   });
   await writeFile(
     join(appRoot, "package.json"),

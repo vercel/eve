@@ -1,22 +1,19 @@
 import { getVercelOidcToken } from "#compiled/@vercel/oidc/index.js";
-import { availableDirectModels } from "#internal/model-auth/available-models.js";
+import { availableDirectModels } from "#models/auth/available-models.js";
 import {
   modelKeySecretName,
   readVercelSession,
   writeModelSecret,
   type ModelConnectionSelection,
-} from "#internal/model-auth/store.js";
-import { resolveModelApiKey } from "#internal/model-auth/transport.js";
-import {
-  readVercelCliConnection,
-  refreshVercelCliConnection,
-} from "#internal/model-auth/vercel-cli.js";
+} from "#models/auth/store.js";
+import { resolveModelApiKey } from "#models/auth/transport.js";
+import { readVercelCliConnection, refreshVercelCliConnection } from "#models/auth/vercel-cli.js";
 import {
   resolveVercelSession,
   validateVercelAccess,
   VERCEL_MODEL_CLIENT_ID,
-} from "#internal/model-auth/vercel.js";
-import { getDefaultCodexTokenBroker } from "#public/models/openai/chatgpt/token-broker.js";
+} from "#models/auth/vercel.js";
+import { getDefaultCodexTokenBroker } from "#models/openai/chatgpt/token-broker.js";
 import type { Prompter } from "#setup/prompter.js";
 import { withLoginProgress } from "./model-login-progress.js";
 import { validateGatewayApiKey } from "#setup/validate-gateway-key.js";
@@ -26,7 +23,6 @@ import { CONNECTION_OPTIONS } from "./model-login-options.js";
 
 type Team = { teamId: string; teamName: string };
 
-/** Evidence from this login attempt; credentials stay with their existing owner. */
 export interface ValidatedModelConnection {
   selected: ModelConnectionSelection;
   team?: Team;

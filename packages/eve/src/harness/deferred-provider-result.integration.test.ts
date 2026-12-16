@@ -1,13 +1,15 @@
+// @linux-only: late provider results
 import { APICallError, jsonSchema, type LanguageModel } from "ai";
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { preserveCancelledTurnMessage } from "#execution/cancelled-turn-message.js";
+import { ContextContainer } from "#context/container.js";
 import { takeDeferredMessage } from "#harness/hitl/index.js";
 import { eventsOf } from "#harness/publication.js";
 import { cascade } from "#harness/session-machine/cascade.js";
-import { createTestKernel } from "#internal/testing/kernel.js";
-import type { HarnessSession, StepResult } from "#harness/types.js";
+import { createTestKernel } from "#testing/kernel.js";
+import type { HarnessSession, StepFn, StepResult } from "#harness/types.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
 
@@ -33,16 +35,12 @@ const searchResult: StreamPart = {
   type: "tool-result",
 };
 
-/**
- * A harness whose first response ends with a local call and a server tool call the provider
- * hasn't answered, then serves `later` responses; an error fails its model call. Records the
- * contract violations, the server call's facts, and each request's prompt.
- */
 function deferredHarness(later: (StreamPart[] | Error)[]) {
   const responses: (StreamPart[] | Error)[] = [
     [
       { input: '{"command":"ls"}', toolCallId: "toolu_bash", toolName: "bash", type: "tool-call" },
       {
+        dynamic: true,
         input: '{"query":"weather"}',
         providerExecuted: true,
         toolCallId: searchId,
@@ -74,7 +72,6 @@ function deferredHarness(later: (StreamPart[] | Error)[]) {
   const runStep = createTestKernel({
     agent: { model: { id: "deferred-result" } },
     handleEvent: async (publication) => {
-      // As the session's writer stores them: an owner's end closes what it still holds.
       const facts = cascade(written, eventsOf(publication));
       for (const fact of facts) foldReceivedEvent(written, { ...fact, meta: { endOfLine: false } });
       violations.push(...checker.check({ at: "2026-10-21T00:00:00.000Z", facts }, position++));
@@ -97,7 +94,6 @@ function deferredHarness(later: (StreamPart[] | Error)[]) {
 
 type Prompt = ReturnType<ReturnType<typeof deferredHarness>["prompts"]>[number];
 
-/** The content parts of every message in a request's prompt. */
 function partsOf(prompt: Prompt) {
   return prompt.flatMap(
     (message): { type: string; toolCallId?: string; providerExecuted?: boolean }[] =>
@@ -105,27 +101,22 @@ function partsOf(prompt: Prompt) {
   );
 }
 
-/** Runs steps from `result` until the turn stops. */
-async function untilStopped(result: StepResult): Promise<StepResult> {
-  for (let steps = 0; typeof result.next === "function" && steps < 5; steps += 1) {
-    result = await result.next(result.session);
+async function untilStopped(runStep: StepFn, result: StepResult): Promise<StepResult> {
+  for (let steps = 0; result.outcome.kind === "continue" && steps < 5; steps += 1) {
+    result = await runStep(result.session);
   }
   return result;
 }
 
 const start = "List the files and find a weather tool.";
 
-/**
- * Runs a turn on {@link deferredHarness} until it stops. A `steer` message reaches the turn right
- * after the first step. Returns the contract violations, the server call's facts, and the last
- * message of each request.
- */
 async function runLateResult(later: StreamPart[][], options: { readonly steer?: string } = {}) {
   const run = deferredHarness(later);
   const first = await run.runStep(run.session, { message: start });
-  if (typeof first.next !== "function") throw new TypeError("Expected the turn to continue.");
+  if (first.outcome.kind !== "continue") throw new TypeError("Expected the turn to continue.");
   await untilStopped(
-    await first.next(
+    run.runStep,
+    await run.runStep(
       first.session,
       options.steer === undefined ? undefined : { message: options.steer },
     ),
@@ -145,8 +136,6 @@ const reply: StreamPart[] = [
 ];
 
 describe("a provider result that arrives a step late", () => {
-  // Anthropic can end a response with a server tool call it hasn't answered yet, beside a local
-  // call, and open the next response with that call's result.
   it("settles the call the earlier step introduced", async () => {
     const { searchFacts, violations } = await runLateResult([[searchResult, ...reply]]);
 
@@ -154,14 +143,14 @@ describe("a provider result that arrives a step late", () => {
     expect(searchFacts).toEqual(["call.requested", "call.started", "call.settled"]);
   });
 
-  // Once the result arrives, the call keeps it: later requests replay both as the provider's.
   it("leaves the answered call to the provider in later requests", async () => {
     const run = deferredHarness([[searchResult, ...reply], reply]);
     const first = await run.runStep(run.session, { message: start });
-    if (typeof first.next !== "function") throw new TypeError("Expected the turn to continue.");
-    const answered = await untilStopped(await first.next(first.session));
+    if (first.outcome.kind !== "continue") throw new TypeError("Expected the turn to continue.");
+    const answered = await untilStopped(run.runStep, await run.runStep(first.session));
 
     await untilStopped(
+      run.runStep,
       await run.runStep(answered.session, { message: "Thanks, Bob will use it." }),
     );
 
@@ -191,8 +180,6 @@ describe("a provider result that arrives a step late", () => {
   });
 });
 
-// A request that adds anything after the local results, while the server call's result is still
-// to come, ends the turn early, and Anthropic rejects it.
 describe("input while a provider result is still to come", () => {
   const steer = "Also check whether it covers Lisbon.";
   const localResult = {
@@ -210,8 +197,6 @@ describe("input while a provider result is still to come", () => {
     expect(requests.map(({ last }) => last)).toEqual([expect.anything(), localResult, steered]);
   });
 
-  // A switched model, or a provider that dropped the call, never sends the result: the next
-  // response still moves history past the local results, so the message reaches the one after it.
   it("releases the message after a response without the result", async () => {
     const { requests } = await runLateResult([reply, reply], { steer });
 
@@ -229,11 +214,7 @@ describe("input while a provider result is still to come", () => {
   });
 });
 
-// A failed or cancelled turn leaves history on the local results with the server call unanswered,
-// and its result can't come once anything else follows them. The next request answers the call
-// instead, so it reads the person's message first and the provider accepts it.
 describe("a provider result that can no longer come", () => {
-  // Fails the turn but keeps the session, as running out of credits does.
   const failure = new APICallError({
     isRetryable: false,
     message: "The account is out of credits.",
@@ -243,7 +224,6 @@ describe("a provider result that can no longer come", () => {
   });
   const followUp = "Alice is back: which files were there?";
 
-  /** Server calls the prompt sends without a result anywhere in it. */
   function danglingServerCalls(prompt: Prompt) {
     const parts = partsOf(prompt);
     const answered = new Set(
@@ -260,10 +240,10 @@ describe("a provider result that can no longer come", () => {
   it("answers it for a new turn instead of holding the message", async () => {
     const run = deferredHarness([failure, reply]);
     const first = await run.runStep(run.session, { message: start });
-    if (typeof first.next !== "function") throw new TypeError("Expected the turn to continue.");
-    const failed = await untilStopped(await first.next(first.session));
+    if (first.outcome.kind !== "continue") throw new TypeError("Expected the turn to continue.");
+    const failed = await untilStopped(run.runStep, await run.runStep(first.session));
 
-    await untilStopped(await run.runStep(failed.session, { message: followUp }));
+    await untilStopped(run.runStep, await run.runStep(failed.session, { message: followUp }));
 
     const [, , request] = run.prompts();
     expect(run.prompts()).toHaveLength(3);
@@ -273,18 +253,23 @@ describe("a provider result that can no longer come", () => {
     expect(run.searchFacts).toEqual(["call.requested", "call.started", "call.settled"]);
   });
 
-  // A cancel during the step that waits for the result keeps the held message in history after
-  // the local results, as an interrupted step's retry note follows them.
   it("answers it once a message follows the local results", async () => {
     const steer = "Also check whether it covers Lisbon.";
     const run = deferredHarness([failure, reply]);
     const first = await run.runStep(run.session, { message: start });
-    if (typeof first.next !== "function") throw new TypeError("Expected the turn to continue.");
-    const stopped = await untilStopped(await first.next(first.session, { message: steer }));
+    if (first.outcome.kind !== "continue") throw new TypeError("Expected the turn to continue.");
+    const stopped = await untilStopped(
+      run.runStep,
+      await run.runStep(first.session, { message: steer }),
+    );
     const held = takeDeferredMessage(stopped.session);
-    const cancelled = await preserveCancelledTurnMessage(held.session, { message: held.message });
+    const cancelled = await preserveCancelledTurnMessage(
+      held.session,
+      { message: held.message },
+      new ContextContainer(),
+    );
 
-    await untilStopped(await run.runStep(cancelled, { message: followUp }));
+    await untilStopped(run.runStep, await run.runStep(cancelled, { message: followUp }));
 
     const request = run.prompts().at(-1)!;
     expect(held.message).toBe(steer);

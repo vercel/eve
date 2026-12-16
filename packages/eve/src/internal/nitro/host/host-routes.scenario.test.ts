@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 import { buildApplication } from "#internal/nitro/host.js";
-import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const createAppRoot = useTemporaryAppRoots();
 
@@ -16,8 +16,6 @@ interface HostedServer {
 }
 
 describe("channel routes", () => {
-  // vercel/eve#5742: the bundler typed each route's handler module by the
-  // extension its path ends in.
   it("builds and serves paths that end in a file extension", async () => {
     const paths = ["/.well-known/agent-card.json", "/robots.txt", "/legacy.cjs", "/theme.css"];
     const { appRoot } = await createAppRoot("eve-channel-route-extension-", {

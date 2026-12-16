@@ -1,6 +1,10 @@
 ---
 title: "Streaming"
 description: "Consume eve client stream events live, reconnect by line position, and aggregate turn results."
+related:
+  - /docs/guides/client/messages
+  - /docs/guides/client/continuations
+  - /docs/guides/client/output-schema
 ---
 
 A `Delivery` is the receipt `ClientSession.send()` returns once the server accepts a message. It carries a `sessionId` and `deliveryId` and doesn't wait for a reply. Call `result()` for its summary or `stream()` to watch it live. Each read is independent, and you can repeat either one. Import `Delivery` and its read types from `eve/sessions`.
@@ -266,72 +270,7 @@ and `snapshot.session.streamIndex` is the line a live reader continues from.
 The returned `session` is the handle's full `ClientSessionState`, including the
 opaque `inbox` value. Save it as is to restore the conversation later.
 
-## Follow a subagent
-
-A delegated subagent reports progress on its own child session. The parent stream announces each one with `child.opened`, whether a subagent tool or a [workflow tool](/docs/tools/workflows#delegate-work-ctxagent)'s `ctx.agent` opened it. Pass the event to `agent()` on the parent's handle to get the child's handle, then follow it with `stream()`:
-
-```ts
-import { endsTurn } from "eve/client";
-
-const session = client.sessions.attach(parentSessionId);
-const { events } = await session.snapshot();
-const opened = events.find((event) => event.type === "child.opened");
-
-if (opened?.type === "child.opened") {
-  const child = session.agent(opened);
-  for await (const event of child.stream()) {
-    console.log(child.name, event.type);
-    if (endsTurn(event)) break;
-  }
-}
-```
-
-Pass the event as you received it, including its position, because the parent's server checks that line before it returns child history. Cached events and their `stream` strings grant no access to another session or destination.
-
-- Local children are read only after verifying the recorded relationship on the same deployment.
-- Remote children use the parent deployment's proxy and the remote agent's authored `auth` and `headers`. The browser never needs the remote URL or its credentials. Foreign redirects are not followed.
-
-To read a deeper child, pass its `child.opened` event to `child.agent(opened)`. Each hop verifies its own relationship, including through remote proxies, and fails instead of attaching by ID when the relationship is unsupported or unavailable. Paths are limited to eight hops.
-
-The child has its own cursor, starting at `0`, and reading it never advances the parent's `streamIndex`. Pass `startIndex` to resume, `follow: false` for a bounded read, and `signal` to detach. A child waits for more input after it answers. To read only the current turn, stop at the turn's end with `endsTurn`. A remote child on an earlier agent protocol still returns its result, but its descendant reader reports unsupported history.
-
-## Observe nested traces without a framework
-
-Use `SessionStore` when you want eve to track nested conversations for you instead of managing readers yourself:
-
-```ts
-import { SessionStore } from "eve/client";
-
-const store = new SessionStore({
-  baseUrl: "https://agent.example.com",
-  initialSession: { sessionId, streamIndex: 0 },
-  followAgents: true,
-  followWhile: () => false,
-});
-const stop = store.observe();
-const unsubscribe = store.subscribe(() => {
-  for (const child of Object.values(store.snapshot.agents)) {
-    if (child.observation.status === "not-followed") continue;
-    console.log(child.observation.key, child.observation.position, child.observation.caughtUp);
-  }
-});
-
-try {
-  await store.resume(); // Root catch-up only; descendants progress through subscriptions.
-  await new Promise<void>((resolve) => setTimeout(resolve, 5_000)); // Bounded capture window.
-} finally {
-  unsubscribe();
-  stop(); // Abort observation, not accepted execution.
-}
-```
-
-Creating a store doesn't start any reads. `observe()` starts observation and returns a cleanup function that is safe to call more than once. Observation is reference-counted, so it stops after every caller cleans up. Streaming the root also starts following children, and framework bindings start observation on mount. While observation is active, admitted children keep refreshing even after `followWhile` closes the root stream. No call waits for the whole tree to catch up.
-
-`followAgents: true` recursively follows all eligible recorded children within fixed depth, admission, and request limits. A predicate such as `({ depth }) => depth === 1` selects only immediate children. See [child agents](../frontend/use-eve-agent#child-agents) for limits, states, and cursor semantics. Each child conversation shows the child's whole session. Use the parent's call results, not the child's messages, as the outcome of a call.
-
-When the signed-in user or tenant changes, stop the old observation and create a new store. Token callbacks run again for each request without changing the observation key. For a cross-origin browser connection, expose `x-eve-observation-key` in the channel's CORS configuration alongside the stream version and tail headers.
-
-To archive nested conversations, save their messages and each child's position in your own versioned format. `SessionView` is opaque and isn't an archive format. Children can advance while the root position stays the same. A failed observation keeps its last recorded data, so don't replace an existing archive with an empty failed read.
+[Follow a Subagent and Observe Nested Traces](./_parts/streaming/subagents-and-nested-traces.mdx "eve:include")
 
 ## Abort a request
 
@@ -357,9 +296,3 @@ clearTimeout(timeout);
 An interrupted read doesn't consume the `Delivery`, and other concurrent readers keep running.
 Call `response.stream()` or `response.result()` again without the aborted signal instead of
 sending the message again.
-
-## What to read next
-
-- [Messages](./messages): the send APIs that create streams
-- [Continuations](./continuations): how stream cursors are persisted
-- [Output schema](./output-schema): read a `content.completed` with `kind: "result"`

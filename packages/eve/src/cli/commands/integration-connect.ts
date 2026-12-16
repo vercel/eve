@@ -11,7 +11,6 @@ import {
   type EnsureVercelProjectDeps,
 } from "#setup/flows/ensure-vercel-project.js";
 import { createHeadlessPrompter } from "#setup/headless.js";
-import { setupPrerequisiteOf } from "#setup/integrations/shared/prerequisite.js";
 import { resolveIntegrationVercelProject } from "#setup/integrations/shared/vercel-project.js";
 import { readProjectLink } from "#setup/project-resolution.js";
 import { createPrompter, type Prompter } from "#setup/prompter.js";
@@ -21,7 +20,7 @@ import { updateConnectionConnectorUid } from "#setup/scaffold/update/update-conn
 import { WizardCancelledError } from "#setup/step.js";
 
 import type { RegistryCommandLogger } from "./registry.js";
-import { serializeHeadlessSetupEvent } from "./setup-headless.js";
+import { serializeHeadlessSetupEvent, setupFailureEvent } from "./setup-headless.js";
 
 export interface IntegrationConnectOptions {
   creationType?: string;
@@ -51,7 +50,6 @@ const defaultDependencies: IntegrationConnectDependencies = {
   updateConnectionConnectorUid,
 };
 
-/** Configures the Vercel Connect connector referenced by an installed connection item. */
 export async function runIntegrationConnect(input: {
   appRoot: string;
   slug: string;
@@ -70,9 +68,6 @@ export async function runIntegrationConnect(input: {
 
   let project = await dependencies.readProjectLink(input.appRoot);
   if (project !== undefined) {
-    // An existing link skips project provisioning and its login check, so
-    // verify the CLI session here: otherwise a logged-out CLI surfaces only as
-    // an opaque `vercel connect` exit code instead of the `vercel login` action.
     await dependencies.requireAuth(input.appRoot, nonInteractive ? undefined : prompter, {
       signal,
     });
@@ -131,7 +126,6 @@ export async function runIntegrationConnect(input: {
   prompter.outro(`Connection ${input.slug} set up.`);
 }
 
-/** CLI adapter for the hidden integration command used by trusted registry items. */
 export async function runIntegrationConnectCommand(
   logger: RegistryCommandLogger,
   appRoot: string,
@@ -162,17 +156,14 @@ export async function runIntegrationConnectCommand(
   } catch (error) {
     client?.fail(error);
     if (client !== undefined) return;
-    const prerequisite = setupPrerequisiteOf(error);
-    if (options.nonInteractive && prerequisite !== undefined) {
-      logger.error(
-        serializeHeadlessSetupEvent({
-          version: 1,
-          type: "blocked",
-          status: "prerequisite_required",
-          prerequisite,
-        }),
-      );
-      process.exitCode = 2;
+    if (options.nonInteractive) {
+      const failure = setupFailureEvent(error, {
+        kind: "integration",
+        item: slug,
+        command: `eve integration connect ${slug} ${service}`,
+      });
+      logger.error(serializeHeadlessSetupEvent(failure.event));
+      process.exitCode = failure.exitCode;
       return;
     }
     logger.error(error instanceof Error ? error.message : String(error));

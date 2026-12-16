@@ -12,37 +12,22 @@ import {
 import type { Dirent } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
+import { copyJustBashSandboxTemplates } from "#internal/just-bash-template-staging.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import type { HostRouteTable } from "#internal/nitro/host/host-routes.js";
 import { VERCEL_SCHEDULES_FUNCTION_ROUTE } from "#internal/nitro/host/vercel-build-output-config.js";
-
-// Named post-build shims for Vercel output. Each goes once Nitro covers it.
+import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { isErrnoCode } from "#shared/guards.js";
 
 const SHARED_SERVER_FUNCTION = "eve/__server";
 
-/**
- * The namespaces a service build publishes, as function directories and route
- * destinations without the leading `/`. Its output merges with the host app's,
- * so a root route such as `/` or an authored channel path could shadow the
- * host's own; those stay reachable only through the host's routing.
- */
 const SERVICE_NAMESPACES = [`${EVE_ROUTE_PREFIX.slice(1)}/`, ".well-known/workflow/"];
 
-/**
- * Publishes a Vercel service build through one eve-owned server function.
- * Upstream ask: a configurable or `serverDir`-derived catch-all fallback.
- *
- * Nitro emits a symlinked function and a route for every handler, all aimed
- * at the root `__server.func`, plus a `/(.*)` fallback to it. The root
- * function and its fallback would collide with the host's, so the shared
- * function moves to `eve/__server.func`. A route with its own Vercel function,
- * such as a queue consumer, keeps that function, its route, and its trigger;
- * those routes are static, so the function directory is the path itself.
- * Nitro's private schedules function keeps its own directory too: Vercel
- * invokes it through the service's schedules, never through a route.
- * Other functions and route destinations in {@link SERVICE_NAMESPACES} are
- * served by the shared function; everything else is pruned.
- */
+export function isForwardedVercelServiceRoute(urlPath: string): boolean {
+  const stripped = urlPath.replace(/^\/+/, "");
+  return SERVICE_NAMESPACES.some((namespace) => stripped.startsWith(namespace));
+}
+
 export async function normalizeVercelServiceOutput(
   outputDir: string,
   routeTable: Pick<HostRouteTable, "routes">,
@@ -78,23 +63,49 @@ export async function normalizeVercelServiceOutput(
   await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`);
 }
 
+export async function stageVercelSandboxTemplates(input: {
+  readonly appRoot: string;
+  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+  readonly outputDir: string;
+}): Promise<void> {
+  const functions = (await listFunctions(join(input.outputDir, "functions"))).filter(
+    (entry) => entry.isDirectory,
+  );
+  await copyJustBashSandboxTemplates({
+    compiledArtifactsSource: input.compiledArtifactsSource,
+    sourceAppRoot: input.appRoot,
+    targetAppRoots: functions.map((entry) => entry.path),
+  });
+}
+
 interface VercelRoute {
   readonly dest?: string;
   readonly [key: string]: unknown;
 }
 
-/** Every `.func` entry under `functionsDir`, without descending into one. */
 async function listFunctions(
   functionsDir: string,
-): Promise<{ readonly path: string; readonly functionPath: string }[]> {
-  const found: { path: string; functionPath: string }[] = [];
+): Promise<
+  { readonly isDirectory: boolean; readonly path: string; readonly functionPath: string }[]
+> {
+  const found: { isDirectory: boolean; path: string; functionPath: string }[] = [];
   const walk = async (directory: string) => {
-    const entries: Dirent<string>[] = await readdir(directory, { withFileTypes: true });
+    let entries: Dirent<string>[];
+    try {
+      entries = await readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      if (isErrnoCode(error, "ENOENT")) return;
+      throw error;
+    }
     for (const entry of entries) {
       const path = join(directory, entry.name);
       if (entry.name.endsWith(".func")) {
-        found.push({ path, functionPath: toPosix(relative(functionsDir, path)).slice(0, -5) });
-      } else if (entry.isDirectory()) {
+        found.push({
+          isDirectory: entry.isDirectory() && !entry.isSymbolicLink(),
+          path,
+          functionPath: toPosix(relative(functionsDir, path)).slice(0, -5),
+        });
+      } else if (entry.isDirectory() && !entry.isSymbolicLink()) {
         await walk(path);
       }
     }

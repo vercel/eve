@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import type { SandboxSession } from "eve/sandbox";
 
 import { commandFailureDetail } from "./command-failure.ts";
@@ -13,10 +15,19 @@ import { shellQuote } from "./shell.ts";
 type ComputerUseSandbox = Pick<SandboxSession, "resolvePath" | "run" | "writeTextFile">;
 
 const DRIVER_VERSION = "0.12.5";
-const DESKTOP_INSTALL_VERSION = "2026-11-03.1";
+const DESKTOP_INSTALL_VERSION = "2026-11-13.1";
+const DRIVER_SOURCE_HASH = createHash("sha256")
+  .update(
+    Object.entries(COMPUTER_USE_DRIVER_SOURCES)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([name, content]) => `${name}\0${content}`)
+      .join("\0"),
+  )
+  .digest("hex")
+  .slice(0, 12);
 
-/** Include this in the consumer sandbox revalidation key so cached templates rebuild when computer use changes. */
-export const COMPUTER_USE_REVALIDATION_KEY = `computer-use:${DRIVER_VERSION}:${DESKTOP_INSTALL_VERSION}`;
+/** Cache key that changes when the embedded computer-use driver or desktop install script changes. */
+export const COMPUTER_USE_REVALIDATION_KEY = `computer-use:${DRIVER_VERSION}:${DESKTOP_INSTALL_VERSION}:${DRIVER_SOURCE_HASH}`;
 
 /** Install the desktop packages and embedded driver required by computer use. */
 export async function installComputerUse(sandbox: ComputerUseSandbox): Promise<void> {
@@ -70,13 +81,6 @@ export async function startComputerUse(
   }
 }
 
-/**
- * Restart the desktop when a resumed sandbox lost its processes.
- *
- * Sandbox resume does not rerun consumer startup, so the display and driver
- * started there are gone after a stop. The check is one cheap command when
- * everything is already live.
- */
 export async function ensureComputerUse(
   sandbox: Pick<SandboxSession, "resolvePath" | "run">,
   abortSignal?: AbortSignal,

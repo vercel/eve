@@ -1,4 +1,4 @@
-import { APPROVE_OPTION_ID, DENY_OPTION_ID } from "#shared/input.js";
+import { APPROVE_OPTION_ID, DENY_OPTION_ID } from "#protocol/interaction-options.js";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
 import type { ResponseValue } from "#protocol/session-events/families/response.js";
 import type { JsonObject } from "#shared/json.js";
@@ -16,7 +16,6 @@ export function createSessionLimitContinuationRequest(input: {
 }): LimitAsk {
   const { sessionId, turnSequence, windowIndex } = input;
   return {
-    // Cost-only windows can advance without any token count changing.
     interactionId: `${sessionId}:${turnSequence}:limit:usage:${windowIndex}`,
     request: {
       allowFreeform: false,
@@ -43,12 +42,9 @@ export function toJsonUsage(usage: TokenUsage): JsonObject {
   return costUsd === undefined ? tokens : { ...tokens, costUsd };
 }
 
-export function isSessionLimitContinuationRequestId(requestId: string): boolean {
-  return (
-    /:limit:(?:usage|input|output):\d+$/u.test(requestId) ||
-    /:limit:token-cost:\d+(?:\.\d+)?(?:e[+-]?\d+)?$/iu.test(requestId)
-  );
-}
+import { isSessionLimitContinuationRequestId } from "#kernel/admission.js";
+
+export { isSessionLimitContinuationRequestId };
 
 export function limitDecision(answer: ResponseValue): { readonly granted: boolean } | undefined {
   if (answer.optionId === APPROVE_OPTION_ID) return { granted: true };

@@ -68,7 +68,7 @@ A flat markdown skill without `description` uses the body's first non-empty line
 
 ## How loading works
 
-eve lists each skill's name and description in the system prompt. When a request matches a description, or names the skill, the model loads it with `eve__skill({ name })`. The skill's markdown becomes that call's result in the current turn.
+eve lists each skill's name and description in the system prompt. When a request matches a description, or names the skill, the model loads it with `eve__skill({ name })`. The skill's markdown becomes that call's result in the current turn. If a deploy changes the instructions of a static skill the session still holds, eve asks the model to reload it. This includes skills from extensions and eve itself, but not dynamic skills.
 
 An agent with skills always has the [`eve__skill` tool](./concepts/built-in-tools#eve__search-eve__tool-and-eve__skill). Each load reports a `load-skill` action named for the skill, and `t.calledSkill` asserts it in [evals](./evals/assertions).
 
@@ -112,6 +112,8 @@ The system prompt says only that deferred skills exist, and lists their namespac
 To serve a different skill per user, tenant, or channel, wrap `defineSkill` in `defineDynamic`. Read the value it depends on, such as the caller's team, from `ctx.session.auth`. Dynamic skills accept `deferred` too. See [Dynamic capabilities](./guides/dynamic-capabilities#dynamic-skills).
 
 A parent agent keeps its dynamic skills when it resumes after delegating to a subagent.
+
+To let the people who talk to the agent save their own skills, mount the [experimental custom skills extension](./experimental/custom-skills). It stores versioned skills per person and per channel, and serves them as dynamic skills.
 
 ## Find and install community skills
 

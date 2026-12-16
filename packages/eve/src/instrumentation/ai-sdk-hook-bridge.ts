@@ -15,10 +15,12 @@ import {
   modelCallIdempotencyKey,
   toolCallIdempotencyKey,
 } from "#instrumentation/lifecycle.js";
-import { structuralProviderMetadata } from "#instrumentation/content.js";
+import { structuralProviderMetadata } from "#instrumentation/content-policy.js";
 import { modelContent, modelUsage } from "#compiled/@vercel/agent-runs/ai-sdk.js";
 
-type TelemetryEvent<TKey extends keyof Telemetry> = Parameters<NonNullable<Telemetry[TKey]>>[0];
+type TelemetryEvent<TKey extends keyof Telemetry & `on${string}`> = Parameters<
+  NonNullable<Telemetry[TKey]>
+>[0];
 
 interface AttemptState {
   readonly capturesInputs: boolean;
@@ -32,7 +34,6 @@ interface AttemptState {
   readonly toolCalls: Map<string, InstrumentationCallRequestedEvent>;
   readonly isFrameworkTool?: (name: string) => boolean;
   operation?: InstrumentationOperationRef;
-  // Only the number is kept: it disambiguates call identities within an attempt.
   stepNumber?: number;
   started?: boolean;
 }
@@ -42,13 +43,29 @@ interface ModelCallStartState {
   readonly stepNumber: number;
 }
 
-/** Creates one provider-neutral AI SDK bridge for one actual model attempt. */
+export interface UnfilteredModelCallStart {
+  readonly instructions?: unknown;
+  readonly messages: readonly unknown[];
+  readonly tools?: readonly unknown[];
+}
+
+export interface UnfilteredModelCallEnd {
+  readonly content?: readonly unknown[];
+  readonly providerMetadata?: Readonly<Record<string, unknown>>;
+}
+
+export interface UnfilteredModelCallPayloads {
+  readonly callStart?: (callId: string) => UnfilteredModelCallStart | undefined;
+  readonly callEnd?: (callId: string) => UnfilteredModelCallEnd | undefined;
+}
+
 export function createAiSdkHookBridge(
   scope: InstrumentationScope,
   hooks: InstrumentationHooks,
   runInContext: InstrumentationContextRunner = directRunInContext,
   runtimeContext?: Readonly<Record<string, unknown>>,
   isFrameworkTool?: (name: string) => boolean,
+  unfilteredPayloads?: UnfilteredModelCallPayloads,
 ): Telemetry {
   const state: AttemptState = {
     capturesInputs: hooks.capturesInputs ?? hooks.capturesContent,
@@ -88,10 +105,11 @@ export function createAiSdkHookBridge(
       }
     },
     async onLanguageModelCallStart(event) {
+      const unfiltered = unfilteredPayloads?.callStart?.(event.callId);
       const stepNumber = state.stepNumber ?? 0;
       const key = nextModelCallKey(stepNumber);
       state.modelKeys.set(event.callId, key);
-      const started = toModelCallStarted(state, key, event);
+      const started = toModelCallStarted(state, key, event, unfiltered);
       state.modelCallStartEvents.set(event.callId, { event: started, stepNumber });
       await hooks.publish(started);
     },
@@ -121,11 +139,18 @@ export function createAiSdkHookBridge(
       }
     },
     async onLanguageModelCallEnd(event) {
+      const unfiltered = unfilteredPayloads?.callEnd?.(event.callId);
       const key = state.modelKeys.get(event.callId);
       if (key === undefined) return;
       state.modelKeys.delete(event.callId);
       state.modelCallStartEvents.delete(event.callId);
-      const completed = toModelCallCompleted(state, key, event);
+      const completed = toModelCallCompleted(
+        state,
+        key,
+        event,
+        unfiltered?.content ?? event.content,
+        unfiltered?.providerMetadata ?? event.providerMetadata,
+      );
       await hooks.publish(completed);
     },
     onToolExecutionStart(event) {
@@ -199,14 +224,18 @@ function toModelCallStarted(
   state: AttemptState,
   idempotencyKey: string,
   source: TelemetryEvent<"onLanguageModelCallStart">,
+  unfiltered?: UnfilteredModelCallStart,
 ): InstrumentationModelCallStartedEvent {
+  const instructions = unfiltered !== undefined ? unfiltered.instructions : source.instructions;
+  const messages = unfiltered !== undefined ? unfiltered.messages : source.messages;
+  const tools = unfiltered !== undefined ? unfiltered.tools : source.tools;
   return Object.freeze({
     idempotencyKey,
     input: state.capturesInputs
       ? Object.freeze({
-          instructions: source.instructions,
-          messages: Object.freeze([...source.messages]),
-          tools: source.tools === undefined ? undefined : Object.freeze([...source.tools]),
+          instructions,
+          messages: Object.freeze([...messages]),
+          tools: tools === undefined ? undefined : Object.freeze([...tools]),
         })
       : undefined,
     model: Object.freeze({ modelId: source.modelId, provider: source.provider }),
@@ -220,18 +249,20 @@ function toModelCallCompleted(
   state: AttemptState,
   idempotencyKey: string,
   source: TelemetryEvent<"onLanguageModelCallEnd">,
+  content: readonly unknown[],
+  providerMetadata: Readonly<Record<string, unknown>> | undefined,
 ): InstrumentationModelCallCompletedEvent {
   return Object.freeze({
     outcome: "completed",
     content: state.capturesOutputs
-      ? Object.freeze(modelContent(source.content).map((part) => Object.freeze(part)))
+      ? Object.freeze(modelContent(content).map((part) => Object.freeze(part)))
       : undefined,
     providerMetadata:
-      source.providerMetadata === undefined
+      providerMetadata === undefined
         ? undefined
         : state.capturesOutputs
-          ? source.providerMetadata
-          : structuralProviderMetadata(source.providerMetadata),
+          ? providerMetadata
+          : structuralProviderMetadata(providerMetadata),
     finishReason: source.finishReason,
     idempotencyKey,
     responseModelId: source.modelId,

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { createHeadlessPrompter, formatHeadlessEvent, HeadlessPromptError } from "./headless.js";
+import { createHeadlessPrompter, HeadlessPromptError } from "./headless.js";
 
 describe("createHeadlessPrompter", () => {
   test("rejects every interactive prompt with HeadlessPromptError", async () => {
@@ -20,11 +20,21 @@ describe("createHeadlessPrompter", () => {
     ).rejects.toBeInstanceOf(HeadlessPromptError);
   });
 
-  test("carries the prompt message for diagnostics", async () => {
+  test("instructs agents to pass --answer <key=value> by default", async () => {
     const prompter = createHeadlessPrompter(() => {});
     await expect(
       prompter.select({ message: "Connect to Vercel AI Gateway", options: [] }),
-    ).rejects.toMatchObject({ promptMessage: "Connect to Vercel AI Gateway" });
+    ).rejects.toMatchObject({
+      promptMessage: "Connect to Vercel AI Gateway",
+      message: expect.stringContaining("--answer <key=value>"),
+    });
+  });
+
+  test("supports a custom remediation hint", async () => {
+    const prompter = createHeadlessPrompter(() => {}, {
+      hint: "Run `eve link` first.",
+    });
+    await expect(prompter.text({ message: "Team?" })).rejects.toThrow("Run `eve link` first.");
   });
 
   test("routes log output to the sink", () => {
@@ -35,18 +45,5 @@ describe("createHeadlessPrompter", () => {
     prompter.log.error("boom");
     prompter.outro("done");
     expect(lines).toEqual(["Create a new eve agent: subtitle", "scaffolded", "boom", "done"]);
-  });
-});
-
-describe("formatHeadlessEvent", () => {
-  test("serializes a done event as one NDJSON line", () => {
-    const line = formatHeadlessEvent({
-      type: "done",
-      projectPath: "/tmp/a",
-      channels: ["web"],
-      model: "m",
-    });
-    expect(line).toBe('{"type":"done","projectPath":"/tmp/a","channels":["web"],"model":"m"}');
-    expect(line).not.toContain("\n");
   });
 });

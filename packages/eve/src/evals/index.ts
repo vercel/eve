@@ -1,15 +1,7 @@
-// ---------------------------------------------------------------------------
-// Eval definition
-// ---------------------------------------------------------------------------
-
 export { defineEval } from "#evals/define-eval.js";
 export { defineEvalConfig } from "#evals/define-eval-config.js";
 export { EveEvalTurnFailedError } from "#evals/session.js";
 export { mockModel } from "#evals/mock-model.js";
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
 
 export type {
   EveEvalCountMatcher,
@@ -37,6 +29,7 @@ export type {
   EveEvalSession,
   EveEvalSendTiming,
   EveEvalSessionClock,
+  EveEvalSessionOptions,
   EveEvalSessionResult,
   EveEvalScheduleDispatchResult,
   EveEvalSkillLoad,
@@ -80,3 +73,13 @@ export type {
   MockModelUsage,
 } from "#evals/mock-model.js";
 export type { ToolStub, ToolStubOutcome } from "#tool-stubs/types.js";
+export type {
+  SessionHistoryAssistantMessage,
+  SessionHistoryAssistantPart,
+  SessionHistoryFilePart,
+  SessionHistoryMessage,
+  SessionHistoryTextPart,
+  SessionHistoryToolPart,
+  SessionHistoryUserMessage,
+  SessionHistoryUserPart,
+} from "#shared/session-history.js";

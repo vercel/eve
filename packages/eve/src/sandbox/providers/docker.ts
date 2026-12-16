@@ -1,21 +1,21 @@
-import type { DockerCli } from "#execution/sandbox/bindings/docker-cli.js";
-import type { DockerSandboxProviderOptions } from "#execution/sandbox/bindings/docker.js";
+import type { DockerCli } from "#sandbox/runtime/bindings/docker-cli.js";
+import type { DockerSandboxProviderOptions } from "#sandbox/runtime/bindings/docker.js";
 import {
   createDockerSandboxProvider,
   DOCKER_PROVIDER_NAME,
-} from "#execution/sandbox/bindings/local.js";
+} from "#sandbox/runtime/bindings/local.js";
 import type {
   DockerSandboxEnvironmentOptions,
   DockerSandboxRuntimeOptions,
   DockerSandboxSession,
-} from "#public/sandbox/docker-sandbox.js";
+} from "#sandbox/contracts/docker-sandbox.js";
 import { defineSandboxProvider, type SandboxProvider } from "#public/sandbox/provider.js";
-import type { SandboxEnvironment } from "#shared/sandbox-environment.js";
+import type { SandboxEnvironment } from "#context/sandbox-environment.js";
 
 export type {
   DockerSandboxEnvironmentOptions,
   DockerSandboxRuntimeOptions,
-} from "#public/sandbox/docker-sandbox.js";
+} from "#sandbox/contracts/docker-sandbox.js";
 
 type DockerfileEnvironmentInput = Omit<DockerSandboxEnvironmentOptions, "image">;
 
@@ -36,6 +36,10 @@ export function defineDockerSandboxProvider(
 
 const provider = defineDockerSandboxProvider();
 
+/**
+ * Sandbox provider that runs each sandbox in a local Docker container. Use `image(reference)` for
+ * an existing image, or `dockerfile()` for eve's default image or `agent/sandbox/Dockerfile`.
+ */
 export const DockerSandbox = {
   ...provider,
   dockerfile(

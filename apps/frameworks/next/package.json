@@ -23,13 +23,16 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "4.3.0",
+    "@tailwindcss/postcss": "4.3.5",
     "@types/node": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
-    "eslint": "10.4.0",
-    "eslint-config-next": "16.3.4",
-    "tailwindcss": "4.3.0",
+    "eslint": "10.14.0",
+    "eslint-config-next": "16.5.1",
+    "tailwindcss": "4.3.5",
     "typescript": "6.0.3"
+  },
+  "engines": {
+    "node": "26.x"
   }
 }

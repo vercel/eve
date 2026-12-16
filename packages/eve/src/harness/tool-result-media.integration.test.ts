@@ -1,3 +1,4 @@
+// @linux-only: tool result media; mock sandbox
 import { jsonSchema } from "ai";
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
@@ -5,9 +6,9 @@ import { describe, expect, it, vi } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
-import { createTestKernel } from "#internal/testing/kernel.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
-import { foldingHandler, withOpenTurn } from "#internal/testing/session-machine.js";
+import { createTestKernel } from "#testing/kernel.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { foldingHandler, withOpenTurn } from "#testing/session-machine.js";
 
 const usage = {
   inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1, total: 1 },
@@ -15,8 +16,6 @@ const usage = {
 };
 
 describe("tool-result media staging", () => {
-  // #4839: staging runs after the step's model call and tools, so a throw
-  // there fails the step and its retry replays both.
   it("keeps the step when the sandbox rejects the write of a returned file", async () => {
     const execute = vi.fn(async () => ({ chart: "iVBORw0KGgo=" }));
     const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async () => ({

@@ -1,70 +1,83 @@
-import { createLogger } from "#internal/logging.js";
-import { contextScopeValue, withContextScopeValue } from "#context/container.js";
+import { createLogger } from "#context/logging.js";
+import {
+  type AlsContext,
+  contextScopeValue,
+  contextStorage,
+  withContextScopeValue,
+} from "#context/container.js";
 import { usageOf } from "#harness/facts.js";
 import { recordUsage as recordUsageFact } from "#harness/session-machine/runs.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import type { Publish } from "#harness/session-machine/commit.js";
 
-/** Where usage a step's own code spends goes: the step's events, against the running call. */
 interface UsageSink {
   readonly publish: Publish;
-  /** What was published without waiting, which the step waits for before it returns. */
   readonly pending: Promise<unknown>[];
-  readonly callId?: string;
-  /**
-   * Set inside a reaction, such as a hook: its publish waits for the reactions queued behind the
-   * one running, so recording doesn't wait for it.
-   */
-  readonly inEffect?: true;
 }
 
-const SINK = Symbol.for("eve.usageSink");
+interface UsageCallScope {
+  readonly callId: string;
+  readonly publish?: Publish;
+}
+
+const USAGE_CALL = Symbol.for("eve.usageCall");
+const USAGE_IN_EFFECT = Symbol.for("eve.usageInEffect");
+
+const sinks = new WeakMap<AlsContext, UsageSink>();
 
 const log = createLogger("harness.usage-sink");
 
-/**
- * Runs `fn` with usage it records published as the step's. Usage a hook recorded without waiting
- * is written before the step returns, so its usage report counts it.
- */
-export async function withUsageSink<T>(publish: Publish, fn: () => Promise<T>): Promise<T> {
-  const pending: Promise<unknown>[] = [];
-  const result = await withContextScopeValue(SINK, { pending, publish } satisfies UsageSink, fn);
-  await Promise.all(pending);
+function activeSink(): UsageSink | undefined {
+  const ctx = contextStorage.getStore();
+  return ctx === undefined ? undefined : sinks.get(ctx);
+}
+
+export async function withUsageSink<T>(
+  ctx: AlsContext,
+  publish: Publish,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const sink: UsageSink = { pending: [], publish };
+  const previous = sinks.get(ctx);
+  sinks.set(ctx, sink);
+  let result: T;
+  try {
+    result = await fn();
+  } finally {
+    if (previous === undefined) sinks.delete(ctx);
+    else sinks.set(ctx, previous);
+  }
+  await Promise.all(sink.pending);
   return result;
 }
 
-/** Runs a tool's `fn` with usage it records owned by its call. */
-export function withUsageCall<T>(callId: string, fn: () => T): T {
-  const sink = contextScopeValue<UsageSink>(SINK);
-  return sink === undefined ? fn() : withContextScopeValue(SINK, { ...sink, callId }, fn);
-}
-
-/**
- * Runs a reaction's `fn`, where usage it records is published without waiting on reactions. A
- * reaction can start inside a tool's call, from its progress, but what it spends isn't the call's.
- */
-export function withUsageInEffect<T>(fn: () => T): T {
-  const sink = contextScopeValue<UsageSink>(SINK);
+export function withUsageCall<T>(callId: string, fn: () => T, publish?: Publish): T {
+  const sink = activeSink();
   if (sink === undefined) return fn();
-  const { callId: _callId, ...rest } = sink;
-  return withContextScopeValue(SINK, { ...rest, inEffect: true }, fn);
+  const scope: UsageCallScope =
+    publish === undefined || publish === sink.publish ? { callId } : { callId, publish };
+  return withContextScopeValue(USAGE_CALL, scope, fn);
 }
 
-/**
- * Records what a model call made outside eve's own model steps spent, so the session's usage and
- * its limits count it: inside a tool, against its call. Outside a session step it does nothing.
- */
+export function withUsageInEffect<T>(fn: () => T): T {
+  return activeSink() === undefined ? fn() : withContextScopeValue(USAGE_IN_EFFECT, true, fn);
+}
+
 export async function recordUsage(
   usage: Partial<Usage>,
   options: { readonly kind?: "auxiliary" | "decision" } = {},
 ): Promise<void> {
-  const sink = contextScopeValue<UsageSink>(SINK);
+  const sink = activeSink();
   if (sink === undefined) return;
+  const inEffect = contextScopeValue<true>(USAGE_IN_EFFECT) === true;
+  const callScope = inEffect ? undefined : contextScopeValue<UsageCallScope>(USAGE_CALL);
+  const callId = callScope?.callId;
+  const publish = callScope?.publish ?? sink.publish;
   const counted = usageOf(usage);
-  const published = sink.publish(
-    recordUsageFact({ callId: sink.callId, kind: options.kind ?? "auxiliary", usage: counted }),
+  const published = publish(
+    recordUsageFact({ callId, kind: options.kind ?? "auxiliary", usage: counted }),
   );
-  if (sink.inEffect !== true) return await published;
+  if (!inEffect) return await published;
   sink.pending.push(
     published.catch((error: unknown) => log.error("recording usage failed", { error })),
   );

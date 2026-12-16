@@ -4,8 +4,8 @@ import { AgentInfoResponseError } from "#client/agent-info-error.js";
 import { Client } from "#client/client.js";
 import { ClientError } from "#client/client-error.js";
 import { HealthResponseError } from "#client/health-response-error.js";
-import { createTestAgentInfoResult } from "#internal/testing/agent-info-fixture.js";
-import { resolveTestVercelTarget } from "#internal/testing/verified-vercel-target.js";
+import { createTestAgentInfoResult } from "#testing/channel-fixtures/agent-info-fixture.js";
+import { resolveTestVercelTarget } from "#testing/auth-oidc/verified-vercel-target.js";
 import { resolveRemoteDevelopmentClientOptions } from "#services/dev-client/client-options.js";
 import { createDevelopmentCredentialGate } from "#services/dev-client/credential-gate.js";
 import { EVE_MESSAGE_STREAM_VERSION, EVE_STREAM_VERSION_HEADER } from "#protocol/session-http.js";
@@ -34,7 +34,6 @@ function testBinding(
   };
 }
 
-/** A stream whose one line ends the session. */
 function endedStream(): Response {
   return new Response(
     encodeLine({
@@ -251,6 +250,14 @@ describe("Client request policy", () => {
       },
       { data: "https://files.test/note.txt", mediaType: "text/plain", type: "file" },
     ]);
+  });
+
+  it("preserves the original rejection from raw fetch", async () => {
+    const failure = new TypeError("fetch failed");
+    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(failure);
+    const client = new Client({ baseUrl: "https://eve.test" });
+
+    await expect(client.fetch("/custom")).rejects.toBe(failure);
   });
 
   it("includes response headers in info request errors", async () => {

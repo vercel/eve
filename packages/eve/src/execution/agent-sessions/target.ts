@@ -1,11 +1,12 @@
 import { normalizeAgentMessage } from "#execution/agent-sessions/message.js";
 import type { MessageContent } from "#shared/message-content.js";
-import { FatalError } from "#compiled/@workflow/core/index.js";
+import { NonRetryableError } from "#shared/run-errors.js";
 
-import type { DurableDynamicSubagentSelection } from "#context/keys.js";
-import { createLogger } from "#internal/logging.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
+import { createLogger } from "#context/logging.js";
+import type { DynamicRemoteBinding } from "#definitions/remote.js";
+import { findStaticAgentTarget } from "#runtime/subagents/registry.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
+import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
 import type { DynamicSubagentAgentConfig } from "#runtime/subagents/dynamic-agent-config.js";
 import type { DynamicRemoteAgentConfig } from "#runtime/subagents/dynamic-remote-agent-config.js";
 import type {
@@ -15,20 +16,34 @@ import type {
 } from "#shared/action-types.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SubagentInputSource } from "#subagents/tool.js";
-import { AGENT_TOOL_DESCRIPTION, AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
+import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
 
 const log = createLogger("execution.agent-target");
 
+export type DurableDynamicSubagentSelection =
+  | {
+      readonly agentConfig: DynamicSubagentAgentConfig;
+      readonly kind: "subagent";
+      readonly prepared: PreparedRuntimeDelegationTool;
+      readonly remoteAgent?: never;
+    }
+  | {
+      readonly agentConfig?: never;
+      readonly kind: "remote";
+      readonly prepared: PreparedRuntimeDelegationTool;
+      readonly remoteAgent: DynamicRemoteAgentConfig;
+      readonly binding?: DynamicRemoteBinding;
+    }
+  | null;
+
 export type DynamicSubagentSelections = Readonly<Record<string, DurableDynamicSubagentSelection>>;
 
-/** One message to an agent, addressed by its invocation name. */
 export interface AgentActionInput {
   readonly message: MessageContent<string | URL>;
   readonly outputSchema?: JsonObject;
   readonly target: string;
 }
 
-/** Where a new session with an agent starts: in this deployment, or at a remote agent. */
 export type SubagentStartTarget =
   | {
       readonly kind: "local";
@@ -42,10 +57,6 @@ export type SubagentStartTarget =
       readonly dynamicRemoteAgent?: DynamicRemoteAgentConfig;
     };
 
-/**
- * Resolves an agent name against the calling agent's registry, its dynamic
- * selections, and the built-in root copy, as a dispatch request.
- */
 export function resolveAgentAction(input: {
   readonly bundle: CompiledBundle;
   readonly callId: string;
@@ -54,16 +65,14 @@ export function resolveAgentAction(input: {
 }): RuntimeAgentDispatchRequest {
   const definition = findAgentDefinition(input.bundle, input.dynamicSelections, input.input.target);
   if (definition === undefined) {
-    throw new FatalError(`Agent target "${input.input.target}" is not available to this agent.`);
+    throw new NonRetryableError(
+      `Agent target "${input.input.target}" is not available to this agent.`,
+    );
   }
-  const actionInput: JsonObject = {
-    message: normalizeAgentMessage(input.input.message),
-    ...(input.input.outputSchema !== undefined && { outputSchema: input.input.outputSchema }),
-  };
   const common = {
     callId: input.callId,
     description: definition.description ?? "",
-    input: actionInput,
+    input: agentActionInput(input.input),
     name: definition.name,
     nodeId: definition.nodeId,
   };
@@ -72,32 +81,39 @@ export function resolveAgentAction(input: {
     : { ...common, kind: "subagent-call", subagentName: definition.name };
 }
 
+export function remoteAgentNames(
+  bundle: CompiledBundle,
+  dynamicSelections: DynamicSubagentSelections,
+): readonly string[] {
+  const names = new Set(bundle.subagentRegistry.subagentsByName.keys());
+  for (const selection of Object.values(dynamicSelections)) {
+    if (selection !== null) names.add(selection.prepared.name);
+  }
+  return [...names].filter(
+    (name) => findAgentDefinition(bundle, dynamicSelections, name)?.kind === "remote",
+  );
+}
+
+function agentActionInput(input: AgentActionInput): JsonObject {
+  return {
+    message: normalizeAgentMessage(input.message),
+    ...(input.outputSchema !== undefined && { outputSchema: input.outputSchema }),
+  };
+}
+
 function findAgentDefinition(
   bundle: CompiledBundle,
   dynamicSelections: DynamicSubagentSelections,
   name: string,
 ) {
-  const registered = bundle.subagentRegistry.subagentsByName.get(name);
-  if (registered !== undefined) return registered.definition;
-  const dynamic = Object.values(dynamicSelections).find(
-    (selection) => selection !== null && selection.prepared.name === name,
+  return (
+    findStaticAgentTarget(bundle.subagentRegistry, name, bundle.nodeId === undefined) ??
+    Object.values(dynamicSelections).find(
+      (selection) => selection !== null && selection.prepared.name === name,
+    )?.prepared
   );
-  if (dynamic != null) return dynamic.prepared;
-  if (name === AGENT_TOOL_NAME && bundle.nodeId === undefined) {
-    return {
-      description: AGENT_TOOL_DESCRIPTION,
-      kind: "subagent" as const,
-      name: AGENT_TOOL_NAME,
-      nodeId: ROOT_RUNTIME_AGENT_NODE_ID,
-    };
-  }
-  return undefined;
 }
 
-/**
- * Plans a fresh child for a dispatch request. A dynamic agent whose selection
- * changed and a root copy outside the root session can't start.
- */
 export function resolveAgentStartTarget(input: {
   readonly action: RuntimeAgentDispatchRequest;
   readonly bundle: CompiledBundle;
@@ -121,7 +137,7 @@ export function resolveAgentStartTarget(input: {
       nodeId: action.nodeId,
       subagentName: action.name,
     });
-    throw new FatalError(
+    throw new NonRetryableError(
       `Subagent "${action.name}" is not available in the current session context.`,
     );
   }
@@ -131,7 +147,7 @@ export function resolveAgentStartTarget(input: {
       nodeId: action.nodeId,
       subagentName: action.subagentName,
     });
-    throw new FatalError('The built-in "agent" tool is only available to the root session.');
+    throw new NonRetryableError('The built-in "agent" tool is only available to the root session.');
   }
   if (action.kind === "remote-agent-call") {
     return {

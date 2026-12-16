@@ -11,7 +11,7 @@ import {
   resolvePackageRoot,
 } from "../../src/internal/application/package.js";
 import { buildApplication } from "../../src/internal/nitro/host.js";
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 vi.mock("../../src/internal/nitro/host/vercel-build-prewarm.js", () => ({
   runVercelBuildPrewarm: async () => true,
@@ -22,10 +22,7 @@ const EVE_PACKAGE_ROOT = resolvePackageRoot();
 const createScratchDirectory = useTemporaryDirectories({ scope: "file" });
 const DEPLOYABLE_BUILD_OPTIONS = { skipSandboxPrewarm: false } as const;
 
-/** Every `.mjs`/`.js` file under `rootDirectory`, keyed by path. */
 async function readJavaScriptModules(rootDirectory: string): Promise<Map<string, string>> {
-  // `withFileTypes` so directories named like modules (for example the
-  // traced `sql.js` package directory) are not read as files.
   const entries = await readdir(rootDirectory, { recursive: true, withFileTypes: true });
   const modules = new Map<string, string>();
   for (const entry of entries) {
@@ -174,7 +171,6 @@ describe("self-hosted production output", () => {
         version: "1.0.0",
       },
       {
-        // Computed values, so Rolldown keeps the declarations instead of inlining them.
         "index.js": [
           'import { join } from "node:path";',
           "",
@@ -188,7 +184,7 @@ describe("self-hosted production output", () => {
       },
     );
     outputDir = await buildApplication(appRoot, DEPLOYABLE_BUILD_OPTIONS);
-  }, 60_000);
+  });
 
   it("bundles authored app runtime dependencies without traced node_modules copies", async () => {
     const tracedDependencies = await readTracedDependencies(outputDir);
@@ -204,7 +200,6 @@ describe("self-hosted production output", () => {
   });
 
   it("provides CommonJS path globals to bundled dependencies", async () => {
-    // Node names a module by its real path, and the scratch root can be a symlink.
     const serverDirectory = await realpath(join(outputDir, "server"));
     const chunks = [...(await readJavaScriptModules(serverDirectory)).entries()];
     const findChunk = (marker: string) => chunks.find(([, source]) => source.includes(marker))?.[0];
@@ -217,8 +212,6 @@ describe("self-hosted production output", () => {
       false,
     );
     const chunkUrls = [commonJsChunk!, ownChunk!].map((path) => pathToFileURL(path).href);
-    // A fresh process: compiling the app already evaluated both packages unbundled in this
-    // one. Rolldown exports a bundled CommonJS module as a function that evaluates it.
     const probe = spawnSync(
       process.execPath,
       [
@@ -247,8 +240,6 @@ process.stdout.write(JSON.stringify({
   });
 
   it("leaves out the generated JavaScript sandbox and just-bash when nothing selects them", async () => {
-    // The just-bash engine resolves in this workspace (it is an eve
-    // devDependency), but resolvability is not opt-in.
     const tracedDependencies = await readTracedDependencies(outputDir);
     const serverEntries = await readdir(join(outputDir, "server"), { recursive: true });
 
@@ -320,7 +311,7 @@ describe("hosted Vercel output", () => {
     );
     outputDir = await buildApplication(appRoot, DEPLOYABLE_BUILD_OPTIONS);
     vi.unstubAllEnvs();
-  }, 60_000);
+  });
 
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -330,7 +321,7 @@ describe("hosted Vercel output", () => {
     const functionEntries = await readdir(join(outputDir, "functions"), { recursive: true });
     const serverSource = await readJavaScriptSource(join(outputDir, "functions", "__server.func"));
 
-    expect(serverSource).not.toContain("../execution/sandbox/bash.js");
+    expect(serverSource).not.toContain("../sandbox/runtime/bash.js");
     expect(serverSource).not.toContain("../execution/skills/activate.js");
     expect(serverSource).not.toContain("../execution/web-fetch/execute.js");
     for (const bundler of ["esbuild", "rolldown"]) {
@@ -342,7 +333,7 @@ describe("hosted Vercel output", () => {
       );
       expect(serverSource).not.toContain(`import("${bundler}")`);
     }
-    expect(serverSource).toContain("Execute a shell command in the shared workspace environment.");
+    expect(serverSource).toContain("Execute a shell command in the workspace.");
     expect(serverSource).toContain("is a connection, not a skill.");
     expect(serverSource).toContain("URL must start with https://");
   });
@@ -350,11 +341,6 @@ describe("hosted Vercel output", () => {
   it("serves health without local-only runtime infrastructure", async () => {
     const runtimeSource = await readJavaScriptSource(join(outputDir, "functions"));
     expectNoLocalRuntimeInfrastructure(runtimeSource);
-    // The world-local canary is its log prefix, not names other packages
-    // legitimately mention without bundling world-local code: the
-    // semantic-error catalog embeds error-class names like
-    // `DataDirAccessError`, and @workflow/core's runtime world factory
-    // (stubbed out at vendor time) names `WORKFLOW_LOCAL_DATA_DIR`.
     expect(runtimeSource).not.toContain("[world-local]");
     expect(runtimeSource).not.toContain("[Unprintable QuickJS value]");
 
@@ -384,7 +370,6 @@ describe("hosted Vercel output", () => {
     );
 
     expect(instrumentationModule).toBeDefined();
-    // A fresh process: sibling tests may already have evaluated this chunk in-process.
     const probe = spawnSync(
       process.execPath,
       [
@@ -415,7 +400,7 @@ describe("the workflow factory", () => {
       },
     });
     outputDir = await buildApplication(appRoot, DEPLOYABLE_BUILD_OPTIONS);
-  }, 60_000);
+  });
 
   it("bundles the generated JavaScript sandbox inline, never traced", async () => {
     const tracedDependencies = await readTracedDependencies(outputDir);
@@ -433,7 +418,6 @@ describe("a just-bash sandbox config", () => {
     const appRoot = await writeApp({
       label: "just-bash",
       files: {
-        // The compiled sandbox config is the opt-in signal.
         "agent/sandbox.ts": [
           'import { defineSandbox } from "eve/sandbox";',
           'import { JustBashSandbox } from "eve/sandbox/just-bash";',
@@ -444,7 +428,6 @@ describe("a just-bash sandbox config", () => {
         ].join("\n"),
       },
     });
-    // Authored modules resolve `eve/sandbox` through the app's node_modules.
     await mkdir(join(appRoot, "node_modules"), { recursive: true });
     await symlink(EVE_PACKAGE_ROOT, join(appRoot, "node_modules", "eve"), "dir");
 
@@ -452,5 +435,5 @@ describe("a just-bash sandbox config", () => {
 
     expect(await readTracedDependencies(outputDir)).toHaveProperty("just-bash");
     expect(existsSync(join(outputDir, "server", "node_modules", "just-bash"))).toBe(true);
-  }, 60_000);
+  });
 });

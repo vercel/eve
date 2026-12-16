@@ -8,7 +8,7 @@ import {
 } from "#harness/messages.js";
 import { keptAnnouncements } from "#harness/announcements.js";
 import { announce, placeAnchored } from "./messages.js";
-import type { CallRecord } from "./definition.js";
+import type { CallRecord } from "./harness/stack.js";
 
 function input(content: string, turnId: string): UserModelMessage {
   return anchorToTurn({ content, kind: "user", role: "user" }, turnId);
@@ -20,7 +20,6 @@ function said(content: string): HarnessModelMessage {
 
 const texts = (messages: readonly HarnessModelMessage[]) => messages.map(({ content }) => content);
 
-/** One model call's messages: announcements join the record, recall sits ahead of its turn. */
 function call(
   history: readonly HarnessModelMessage[],
   turn: readonly UserModelMessage[],
@@ -100,6 +99,28 @@ describe("a call's messages", () => {
     ]);
   });
 
+  it("keeps a bottom checkpoint and its summary together and puts unanchored recall first", () => {
+    const latest = input("latest request", "turn_5");
+    const compacted: HarnessModelMessage[] = [
+      input("kept request", "turn_4"),
+      said("kept answer"),
+      { content: "checkpoint", kind: "context.compaction", role: "user" },
+      said("summary"),
+      latest,
+    ];
+
+    const { view } = call(compacted, [latest], [{ content: "memory A", turnId: "turn_0" }]);
+
+    expect(texts(view)).toEqual([
+      "memory A",
+      "kept request",
+      "kept answer",
+      "checkpoint",
+      "summary",
+      "latest request",
+    ]);
+  });
+
   it("holds announcements while a provider tool's result is still to come", () => {
     const history: HarnessModelMessage[] = [
       { role: "user", content: "search and date", kind: "user" },
@@ -131,7 +152,6 @@ describe("a call's messages", () => {
     const skills = { skills: { render: () => "skills changed", value: "v2" } };
     const baseline = { announcements: { skills: "v1" } };
 
-    // The request still ends on the local result, and the old baseline stays for the next one.
     const waiting = announce({ historyState: baseline, record: history }, new Set(), skills);
     expect(waiting.record).toEqual(history);
     expect(waiting.historyState).toEqual(baseline);
@@ -159,7 +179,6 @@ describe("a call's messages", () => {
       new Set([question]),
       announcements,
     );
-    // A rewrite that keeps the brief's message, as capping tool results does, and drops the catalog's.
     const history = first.record.filter(({ content }) => content !== "You have more tools.");
     const again = announce(
       { historyState: keptAnnouncements(first.historyState, history), record: history },

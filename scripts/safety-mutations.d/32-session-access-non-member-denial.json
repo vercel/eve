@@ -1,0 +1,9 @@
+{
+  "id": "32-session-access-non-member-denial",
+  "invariant": "admitToSession denies non-member callers when no custom sessionAccess policy explicitly grants access.",
+  "file": "packages/eve/src/eve-channel/session-access.ts",
+  "find": "if (input.sessionAccess === undefined) return input.unavailable();",
+  "replace": "if (input.sessionAccess === undefined) return undefined;",
+  "test": "src/eve-channel/session-access.test.ts",
+  "filter": "answers stream from a non-member the way it answers an unknown session"
+}

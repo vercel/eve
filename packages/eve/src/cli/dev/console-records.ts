@@ -1,5 +1,5 @@
 import { format } from "node:util";
-import { setLogRecordSubscriber, type LogLevel } from "#internal/logging.js";
+import { setLogRecordSubscriber, type LogLevel } from "#context/logging.js";
 
 export const CONSOLE_RECORD_PREFIX = "\u001eeve-console:";
 
@@ -65,7 +65,6 @@ export function parseConsoleRecord(line: string): ConsoleRecord | undefined {
   return undefined;
 }
 
-/** Runs in the dev child and its worker threads before application imports. */
 export function installConsoleRecords(): void {
   const write = (record: ConsoleRecord) =>
     process.stderr.write(`${CONSOLE_RECORD_PREFIX}${JSON.stringify(record)}\n`);

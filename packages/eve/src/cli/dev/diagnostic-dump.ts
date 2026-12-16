@@ -1,71 +1,48 @@
 import { access, readdir, stat, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
-import { delimiter, join, relative, sep } from "node:path";
+import { join, posix, relative, sep, win32 } from "node:path";
 
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   displayLocalWorkflowWorldDataDirectory,
   resolveLocalWorkflowWorldDataDirectory,
-} from "#internal/workflow/local-world-data-directory.js";
+} from "#hosts/workflow/world-dir.js";
 import { captureVercel, resolveVercelInvocation } from "#setup/primitives/run-vercel.js";
 
 const VERCEL_VERSION_TIMEOUT_MS = 5_000;
 
-/**
- * Environment facts captured once per `eve dev` process, written into the
- * diagnostic dump so a shared log always travels with the toolchain state
- * that produced it.
- */
 export interface DevEnvironmentInfo {
   readonly eveVersion: string;
   readonly nodeVersion: string;
   readonly platform: string;
   readonly vercelCliVersion?: string;
   readonly vercelCliPath?: string;
-  /** Local durable session store measurements; absent when the directory does not exist yet. */
   readonly sessionsDirectory?: {
     readonly path: string;
-    readonly files: number;
     readonly bytes: number;
   };
 }
 
-/**
- * Aggregate counters for the TUI process's session activity. Reported by
- * the renderer at each turn boundary so the dump stays current even if
- * the process dies mid-session.
- */
 export interface DevSessionStats {
   readonly prompts: number;
   readonly inputTokens: number;
   readonly outputTokens: number;
-  /** Tool invocations observed, keyed by tool name. */
   readonly toolCalls: Readonly<Record<string, number>>;
-  /** Distinct subagent dispatches that produced observable output. */
   readonly subagents: number;
 }
 
 export interface DevDiagnosticDump {
   readonly path: string;
-  /** Project-relative reference, forward slashes on every platform. */
   readonly displayPath: string;
   updateSessionStats(stats: DevSessionStats): void;
   close(): Promise<void>;
 }
 
 export interface CreateDevDiagnosticDumpOptions {
-  /** Injectable environment collector; defaults to {@link collectDevEnvironmentInfo}. */
   readonly environment?: () => Promise<DevEnvironmentInfo>;
   readonly now?: () => Date;
 }
 
-/**
- * Creates the environment dump paired with one dev diagnostic log: the same
- * instance name with a `.dump` extension. The environment section is
- * collected in the background and written as soon as it resolves; session
- * stats rewrite the file on every update. Like the log sink, write failures
- * disable the dump silently — never through stderr, which the TUI captures.
- */
 export function createDevDiagnosticDump(
   appRoot: string,
   logPath: string,
@@ -102,9 +79,7 @@ export function createDevDiagnosticDump(
       environment = collected;
       write();
     })
-    .catch(() => {
-      // Collection is best-effort; the dump keeps its pending marker.
-    });
+    .catch(() => {});
 
   return {
     path,
@@ -122,13 +97,6 @@ export function createDevDiagnosticDump(
   };
 }
 
-/**
- * One pretty-printed JSON document. `environment` is `null` until the
- * background collection resolves; `session` is `null` until the first
- * stats report. Parseable standalone (`jq . <file>.dump`) and, because a
- * JSON document followed by JSON Lines is a valid JSON value stream,
- * composable with the log by plain concatenation (`eve logs --dump`).
- */
 function formatDump(input: {
   readonly at: Date;
   readonly durationMs: number;
@@ -144,7 +112,6 @@ function formatDump(input: {
   return `${JSON.stringify(document, null, 2)}\n`;
 }
 
-/** Collects the real environment facts for {@link createDevDiagnosticDump}. */
 async function collectDevEnvironmentInfo(appRoot: string): Promise<DevEnvironmentInfo> {
   const [vercelCli, sessionsDirectory] = await Promise.all([
     detectVercelCli(appRoot),
@@ -166,9 +133,6 @@ async function collectDevEnvironmentInfo(appRoot: string): Promise<DevEnvironmen
 async function detectVercelCli(
   appRoot: string,
 ): Promise<{ vercelCliVersion?: string; vercelCliPath?: string }> {
-  // `captureVercel` owns the invocation resolution, capture, and hard
-  // deadline; the invocation is re-resolved only to report which binary
-  // answered (a workspace-local install beats the PATH lookup).
   const invocation = resolveVercelInvocation(appRoot);
   const [result, path] = await Promise.all([
     captureVercel(["--version"], {
@@ -176,7 +140,9 @@ async function detectVercelCli(
       nonInteractive: true,
       timeoutMs: VERCEL_VERSION_TIMEOUT_MS,
     }),
-    invocation.command === "vercel" ? findOnPath("vercel") : Promise.resolve(invocation.command),
+    invocation.executable === "vercel"
+      ? findOnPath("vercel")
+      : Promise.resolve(invocation.executable),
   ]);
   const output = result.ok ? result.stdout : `${result.failure.stdout}\n${result.failure.stderr}`;
   const version = /(\d+\.\d+\.\d+\S*)/.exec(output)?.[1];
@@ -186,25 +152,67 @@ async function detectVercelCli(
   return detected;
 }
 
-async function findOnPath(executable: string): Promise<string | undefined> {
-  const entries = (process.env.PATH ?? "").split(delimiter).filter((entry) => entry.length > 0);
+const DEFAULT_WINDOWS_PATHEXT = ".COM;.EXE;.BAT;.CMD";
+
+export interface FindOnPathOptions {
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly platform?: NodeJS.Platform;
+  readonly isExecutableFile?: (candidate: string) => Promise<boolean>;
+}
+
+function windowsPathExtensions(env: Readonly<Record<string, string | undefined>>): string[] {
+  const raw = env.PATHEXT ?? env.Pathext ?? DEFAULT_WINDOWS_PATHEXT;
+  const parsed = raw
+    .split(";")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+    .map((entry) => (entry.startsWith(".") ? entry : `.${entry}`));
+  return parsed.length > 0 ? parsed : DEFAULT_WINDOWS_PATHEXT.split(";");
+}
+
+function executableCandidates(
+  executable: string,
+  platform: NodeJS.Platform,
+  env: Readonly<Record<string, string | undefined>>,
+): string[] {
+  if (platform !== "win32") return [executable];
+  const extensions = windowsPathExtensions(env);
+  const lowered = executable.toLowerCase();
+  if (extensions.some((extension) => lowered.endsWith(extension.toLowerCase()))) {
+    return [executable];
+  }
+  return extensions.map((extension) => `${executable}${extension}`);
+}
+
+async function defaultIsExecutableFile(candidate: string): Promise<boolean> {
+  try {
+    await access(candidate, constants.F_OK | constants.X_OK);
+    return (await stat(candidate)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export async function findOnPath(
+  executable: string,
+  options: FindOnPathOptions = {},
+): Promise<string | undefined> {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const isExecutableFile = options.isExecutableFile ?? defaultIsExecutableFile;
+  const pathOps = platform === "win32" ? win32 : posix;
+  const rawPath = platform === "win32" ? (env.PATH ?? env.Path ?? "") : (env.PATH ?? "");
+  const entries = rawPath.split(pathOps.delimiter).filter((entry) => entry.length > 0);
+  const candidates = executableCandidates(executable, platform, env);
   for (const entry of entries) {
-    const candidate = join(entry, executable);
-    try {
-      await access(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      // Not here; keep scanning.
+    for (const name of candidates) {
+      const candidate = pathOps.join(entry, name);
+      if (await isExecutableFile(candidate)) return candidate;
     }
   }
   return undefined;
 }
 
-/**
- * Counts files and total bytes under the app's local durable session store
- * (`.eve/.workflow-data`). Returns `undefined` when the directory does not
- * exist yet.
- */
 export async function measureSessionsDirectory(
   appRoot: string,
 ): Promise<DevEnvironmentInfo["sessionsDirectory"]> {
@@ -216,16 +224,12 @@ export async function measureSessionsDirectory(
     return undefined;
   }
 
-  let files = 0;
   let bytes = 0;
   for (const entry of entries) {
     if (!entry.isFile()) continue;
-    files += 1;
     try {
       bytes += (await stat(join(entry.parentPath, entry.name))).size;
-    } catch {
-      // Entries can vanish while a live session compacts; count what remains.
-    }
+    } catch {}
   }
-  return { path: displayLocalWorkflowWorldDataDirectory(appRoot), files, bytes };
+  return { path: displayLocalWorkflowWorldDataDirectory(appRoot), bytes };
 }

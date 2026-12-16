@@ -3,9 +3,9 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { confirm, select, text } from "#setup/ask.js";
-import { appendEnv } from "#setup/append-env.js";
+import { appendEnv, readEnvValue } from "#setup/append-env.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
-import { deriveSlackConnectorSlug } from "#setup/scaffold/index.js";
+import { connectChannelTemplate, deriveSlackConnectorSlug } from "#setup/scaffold/index.js";
 import { pathExists, WriteFileExistsError, writeTextFile } from "#setup/scaffold/files.js";
 
 import { provisionTelegramConnector } from "./connect.js";
@@ -51,20 +51,8 @@ type TelegramSetupPlan =
       credentials: "portable";
       botToken: string;
       botUsername: string;
-      /** Overwrite a different `TELEGRAM_BOT_TOKEN` already in `.env.local`. */
       replaceBotToken: boolean;
     };
-
-/** Reads one unquoted or double-quoted value from dotenv text. */
-function envValue(contents: string | undefined, key: string): string | undefined {
-  for (const line of contents?.split("\n") ?? []) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith(`${key}=`)) continue;
-    const raw = trimmed.slice(key.length + 1);
-    return raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
-  }
-  return undefined;
-}
 
 function portableTemplate(botUsername: string): string {
   return `import { telegramChannel } from "eve/channels/telegram";
@@ -76,21 +64,19 @@ export default telegramChannel({
 }
 
 function connectTemplate(uid: string, botUsername: string): string {
-  return `import { connectTelegramCredentials } from "@vercel/connect/eve";
-import { telegramChannel } from "eve/channels/telegram";
-
-export default telegramChannel({
-  botUsername: ${JSON.stringify(botUsername)},
-  credentials: connectTelegramCredentials(${JSON.stringify(uid)}),
-});
-`;
+  return connectChannelTemplate({
+    channel: "telegram",
+    channelExport: "telegramChannel",
+    credentialsExport: "connectTelegramCredentials",
+    connectorUid: uid,
+    leadingProperties: [`  botUsername: ${JSON.stringify(botUsername)},`],
+  });
 }
 
 export async function prepareTelegramSetup(
   context: SetupPrepareContext,
   deps: TelegramSetupDeps = defaultDeps,
 ): Promise<TelegramSetupPlan> {
-  // Refuse an overwrite before setup creates a connector or edits `.env.local`.
   const channelPath = join(context.appRoot, CHANNEL_FILE);
   if (!context.force && (await deps.pathExists(channelPath))) {
     throw new WriteFileExistsError(channelPath);
@@ -140,7 +126,7 @@ export async function prepareTelegramSetup(
   }
 
   const bot = await askBotToken(context, deps);
-  const existingToken = envValue(
+  const existingToken = readEnvValue(
     await deps.readEnvFile(join(context.projectRoot, ".env.local")),
     "TELEGRAM_BOT_TOKEN",
   );
@@ -205,7 +191,6 @@ async function applyTelegramSetup(plan: TelegramSetupPlan, context: SetupApplyCo
       { TELEGRAM_BOT_TOKEN: plan.botToken },
       { force: plan.replaceBotToken },
     );
-    // An existing secret still matches whatever webhook was registered with it.
     await appendEnv(envPath, {
       TELEGRAM_WEBHOOK_SECRET_TOKEN: randomBytes(32).toString("hex"),
     });

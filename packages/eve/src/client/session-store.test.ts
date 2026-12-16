@@ -2,6 +2,7 @@ import {
   activeTurn,
   idle,
   delivery,
+  latestData,
   openInteractions,
   turn,
   position,
@@ -16,10 +17,13 @@ import {
   type SessionStoreInit,
 } from "#client/session-store.js";
 import { Client } from "#client/client.js";
-import { testTurnFacts } from "#internal/testing/events.js";
-import { convertLegacyEvents } from "#internal/legacy-events.js";
-import { KITCHEN_SINK } from "#execution/v26-history.fixtures.js";
-import { createV26HistoryReader } from "#execution/v26-history.js";
+import { SessionFailedError, TurnFailedError } from "#client/recorded-failure-error.js";
+import { EveError } from "#shared/eve-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
+import { testTurnFacts } from "#testing/events.js";
+import { convertLegacyEvents } from "#backcompat/v26/legacy-events.js";
+import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
+import { createV26HistoryReader } from "#backcompat/v26/history.js";
 import { eventsOfLine, linesOf } from "#protocol/session-lines.js";
 import {
   EVE_MESSAGE_STREAM_VERSION,
@@ -40,7 +44,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** An append-only agent stream, independent of when its POST acknowledgements arrive. */
 function agent(onPost?: (deliveryId: string, path: string) => Promise<void> | void) {
   const log: string[] = [];
   const open = new Set<ReadableStreamDefaultController<Uint8Array>>();
@@ -113,7 +116,11 @@ function agent(onPost?: (deliveryId: string, path: string) => Promise<void> | vo
       },
     );
   });
-  return { append, log, reads, posts, cancellations };
+  const failStreams = (error: unknown) => {
+    for (const controller of open) controller.error(error);
+    open.clear();
+  };
+  return { append, failStreams, log, reads, posts, cancellations };
 }
 function texts(current: SessionStore) {
   return current.snapshot.messages.map(
@@ -152,7 +159,6 @@ const personWait: SessionEvent[] = [
     data: { deliveryId: "asked", outcome: "awaiting-input", turnId: "turn_0" },
   },
 ];
-/** Turn 0 asks a person and its delivery settles, leaving no machine work. */
 function appendPersonWait(server: ReturnType<typeof agent>) {
   server.append(testTurnFacts(0, "Later.", ["asked"]).slice(0, 4));
   server.append(personWait, true);
@@ -203,7 +209,6 @@ describe("SessionStore acceptance and observation", () => {
     const before = current.snapshot.session;
     expect(before?.inbox).toBe("inbox_0");
 
-    // No stream facts arrive: the POST receipt must publish the refreshed state.
     await current.send({ message: "Alice starts the conversation." });
     expect(current.snapshot.session).toEqual({ ...initialSession, inbox: "inbox_1" });
     expect(changed).toHaveBeenLastCalledWith(current.snapshot.session);
@@ -478,6 +483,56 @@ describe("SessionStore acceptance and observation", () => {
     expect(server.reads).toHaveLength(1);
   });
 
+  it.each([false, true])(
+    "publishes a live stream's catch-up once instead of once per historical line (followAgents: %s)",
+    async (followAgents) => {
+      const server = agent();
+      for (let index = 0; index < 8; index += 1)
+        server.append(testTurnFacts(index, `Earlier ${index}.`, [`earlier_${index}`]));
+      const backlog = server.log.length;
+      const current = store({ initialSession, followAgents });
+      const onEvent = vi.fn();
+      const onSessionChange = vi.fn();
+      current.setCallbacks({ onEvent, onSessionChange });
+      const published: number[] = [];
+      current.subscribe(() => published.push(current.snapshot.events.length));
+
+      await current.send({ message: "later." });
+      await vi.waitFor(() => expect(current.snapshot.events).toHaveLength(backlog));
+
+      expect(onEvent).toHaveBeenCalledTimes(backlog);
+      expect(onSessionChange.mock.calls.length).toBeGreaterThanOrEqual(backlog);
+      expect(published.filter((count) => count > 0 && count < backlog)).toEqual([]);
+
+      const live = testTurnFacts(8, "Later.", ["d_0"]);
+      for (const event of live) server.append([event]);
+      await vi.waitFor(() => expect(current.snapshot.status).toBe("idle"));
+      expect(published).toContain(backlog + 1);
+      expect(current.snapshot.events).toHaveLength(backlog + live.length);
+    },
+  );
+
+  it("keeps a stopped catch-up's events in the snapshot after observation restarts", async () => {
+    const server = agent();
+    for (let index = 0; index < 8; index += 1)
+      server.append(testTurnFacts(index, `Earlier ${index}.`, [`earlier_${index}`]));
+    const current = store({ initialSession, followWhile: () => false });
+    const detached = Promise.withResolvers<void>();
+    let seen = 0;
+    current.setCallbacks({
+      onEvent: () => {
+        seen += 1;
+        if (seen !== 20) return;
+        detachSessionStore(current);
+        detached.resolve();
+      },
+    });
+    void current.send({ message: "later." }).catch(() => {});
+    await detached.promise;
+    attachSessionStore(current);
+    expect(current.snapshot.events).toHaveLength(20);
+  });
+
   it.each([2, 4])(
     "resumes a saved prefix of %i facts using line positions, not event counts",
     async (savedFacts) => {
@@ -716,7 +771,6 @@ describe("SessionStore acceptance and observation", () => {
     expect(current.snapshot.messages[0]?.metadata?.status).toBe("failed");
   });
 
-  // Browsers expose `crypto.randomUUID` only in secure contexts (#5415).
   it("sends where crypto.randomUUID is not exposed, as on a plain-HTTP origin", async () => {
     const server = agent();
     const webCrypto = globalThis.crypto;
@@ -728,6 +782,29 @@ describe("SessionStore acceptance and observation", () => {
     const [first, second] = current.snapshot.messages;
     expect(texts(current)).toEqual(["user: sunny.", "user: sunny."]);
     expect(first?.id).not.toBe(second?.id);
+  });
+
+  it("preserves a terminal SessionNotActiveError when the open stream later errors", async () => {
+    const server = agent();
+    appendPersonWait(server);
+    const current = store({ initialSession });
+    await current.resume();
+    vi.mocked(fetch).mockResolvedValueOnce(
+      Response.json(
+        { code: "session_not_active", error: "The session is no longer active.", ok: false },
+        { status: 409 },
+      ),
+    );
+    await expect(
+      current.send({ answers: [{ interactionId: "question", text: "Saturday" }] }),
+    ).rejects.toThrow(SessionNotActiveError);
+    expect(SessionNotActiveError.is(current.snapshot.error)).toBe(true);
+    expect((current.snapshot.error as SessionNotActiveError).code).toBe("session_not_active");
+
+    server.failStreams(new Error("stream transport error"));
+    await vi.waitFor(() => expect(server.reads[0]?.signal?.aborted).toBe(true));
+    expect(SessionNotActiveError.is(current.snapshot.error)).toBe(true);
+    expect((current.snapshot.error as SessionNotActiveError).code).toBe("session_not_active");
   });
 });
 
@@ -1132,6 +1209,84 @@ describe("SessionStore committed snapshots", () => {
     expect(seen.filter(({ cancelled, failed }) => cancelled && !failed)).toEqual([]);
     expect(turn(before.view, "turn_0")?.status).toBe("running");
   });
+
+  const recordedInfo = {
+    code: "MODEL_CALL_FAILED",
+    message: "The model provider is unavailable.",
+    name: "APICallError",
+    id: "err_support_1",
+    hint: "Try again in a minute.",
+  };
+  const failedTurnFacts = (deliveryId: string) =>
+    testTurnFacts(0, "Later.", [deliveryId]).map((event): SessionEvent =>
+      event.type === "turn.settled"
+        ? { ...event, data: { ...event.data, outcome: "failed", error: recordedInfo } }
+        : event,
+    );
+
+  it.each([
+    {
+      name: "a live failed turn",
+      isExpected: (error: unknown) => TurnFailedError.is(error),
+      expected: { name: "MODEL_CALL_FAILED", code: "turn_failed", turnId: "turn_0" },
+      reported: true,
+      run: async (server: ReturnType<typeof agent>, onError: () => void) => {
+        const current = store();
+        current.setCallbacks({ onError });
+        await current.send({ message: "sunny." });
+        await vi.waitFor(() => expect(server.reads).toHaveLength(1));
+        server.append(failedTurnFacts("d_0"));
+        return current;
+      },
+    },
+    {
+      name: "a live failed session",
+      isExpected: (error: unknown) => SessionFailedError.is(error),
+      expected: { name: "MODEL_CALL_FAILED", code: "session_failed" },
+      reported: true,
+      run: async (server: ReturnType<typeof agent>, onError: () => void) => {
+        const current = store();
+        current.setCallbacks({ onError });
+        await current.send({ message: "sunny." });
+        await vi.waitFor(() => expect(server.reads).toHaveLength(1));
+        server.append([
+          { type: "session.ended", data: { outcome: "failed", error: recordedInfo } },
+        ]);
+        return current;
+      },
+    },
+    {
+      name: "a failed turn read from resumed history",
+      isExpected: (error: unknown) => TurnFailedError.is(error),
+      expected: { name: "MODEL_CALL_FAILED", code: "turn_failed", turnId: "turn_0" },
+      reported: false,
+      run: async (server: ReturnType<typeof agent>, onError: () => void) => {
+        server.append(failedTurnFacts("old"));
+        const current = store({ initialSession, followWhile: () => false });
+        current.setCallbacks({ onError });
+        await current.resume();
+        current.follow({ sessionId: "session_1", deliveryId: "old" });
+        return current;
+      },
+    },
+  ])(
+    "surfaces $name with the recorded ErrorInfo",
+    async ({ isExpected, expected, reported, run }) => {
+      const server = agent();
+      const onError = vi.fn();
+      const current = await run(server, onError);
+      await vi.waitFor(() => expect(current.snapshot.error).toBeDefined());
+      const error = current.snapshot.error;
+      expect(isExpected(error)).toBe(true);
+      expect(EveError.is(error)).toBe(true);
+      expect(error).toMatchObject({
+        ...expected,
+        message: recordedInfo.message,
+        info: recordedInfo,
+      });
+      expect(onError.mock.calls).toEqual(reported ? [[error]] : []);
+    },
+  );
 });
 
 describe("SessionStore with a follow predicate", () => {
@@ -1254,7 +1409,6 @@ describe("SessionStore with a follow predicate", () => {
     await current.resume();
     server.append(testTurnFacts(1, "Arrived while closed.", ["d_1"]));
     for await (const _event of session.stream({ follow: false, startIndex: 0 })) {
-      /* bounded independent read */
     }
     expect(session.state.streamIndex).toBe(server.log.length);
     expect(current.snapshot.status).toBe("idle");
@@ -1272,7 +1426,7 @@ describe("SessionStore with a follow predicate", () => {
       true,
     );
     await receipt.result();
-    expect(texts(current)).toContain("assistant: Arrived while closed.");
+    await vi.waitFor(() => expect(texts(current)).toContain("assistant: Arrived while closed."));
   });
 
   it("keeps a paused turn's stream attached through unrelated delivery settlements", async () => {
@@ -1612,5 +1766,132 @@ describe("SessionStore with a follow predicate", () => {
     await current.resume();
     expect(current.snapshot.status).toBe("busy");
     expect(server.reads[0]?.signal?.aborted).toBe(true);
+  });
+
+  it("delivers live data.emitted events to onData while skipping catch-up replay", async () => {
+    const server = agent();
+    server.append([
+      { type: "session.started", data: {} },
+      {
+        type: "data.emitted",
+        data: { id: "current", kind: "session-title", value: { title: "Historical title" } },
+      },
+    ]);
+    const observed: unknown[] = [];
+    const current = store({ initialSession });
+    current.setCallbacks({ onData: (data) => observed.push(data) });
+    await current.resume();
+
+    expect(observed).toEqual([]);
+    expect(latestData(current.snapshot.view, "session-title")).toEqual({
+      title: "Historical title",
+    });
+
+    server.append([
+      {
+        type: "data.emitted",
+        data: { id: "current", kind: "session-title", value: { title: "Updated title" } },
+      },
+    ]);
+
+    await vi.waitFor(() =>
+      expect(latestData(current.snapshot.view, "session-title")).toEqual({
+        title: "Updated title",
+      }),
+    );
+    expect(observed).toEqual([
+      {
+        id: "current",
+        kind: "session-title",
+        value: { title: "Updated title" },
+      },
+    ]);
+  });
+
+  it("stops reading without locked-stream cancel errors when detached mid-line after a followed send", async () => {
+    const lockedCancels: string[] = [];
+    const cancelRejections: unknown[] = [];
+    const cancelPromises: Promise<unknown>[] = [];
+    const originalCancel = ReadableStream.prototype.cancel;
+    vi.spyOn(ReadableStream.prototype, "cancel").mockImplementation(function (
+      this: ReadableStream,
+      reason?: unknown,
+    ) {
+      if (this.locked) lockedCancels.push("locked");
+      const result = originalCancel.call(this, reason);
+      cancelPromises.push(
+        result.catch((error: unknown) => {
+          cancelRejections.push(error);
+        }),
+      );
+      return result;
+    });
+
+    const encoder = new TextEncoder();
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let streamBody: ReadableStream<Uint8Array> | undefined;
+    let upstreamCancelled = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+      if ((init?.method ?? "GET") === "POST") {
+        return Response.json(
+          { deliveryId: "d_0", sessionId: "session_1", status: "accepted" },
+          { status: 202 },
+        );
+      }
+      streamBody = new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller;
+        },
+        cancel() {
+          upstreamCancelled = true;
+        },
+      });
+      return new Response(streamBody, {
+        headers: {
+          [EVE_STREAM_TAIL_INDEX_HEADER]: "-1",
+          [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        },
+      });
+    });
+
+    const client = new Client({ baseUrl: "https://eve.test" });
+    const attached = client.sessions.attach("session_1");
+    const current = store({ session: attached });
+    attachSessionStore(current);
+
+    const observedTypes: string[] = [];
+    current.setCallbacks({
+      onEvent: (event) => {
+        observedTypes.push(event.type);
+        if (event.type === "delivery.admitted") detachSessionStore(current);
+      },
+    });
+
+    await current.send({ message: "Follow up on the report." });
+    await vi.waitFor(() => expect(streamController).toBeDefined());
+
+    const multiEventLine = linesOf(
+      [
+        { type: "delivery.admitted", data: { deliveryId: "d_0" } },
+        {
+          type: "turn.started",
+          data: { cause: { deliveryId: "d_0" }, follows: null, turnId: "turn_0" },
+          scope: { turnId: "turn_0" },
+        },
+      ],
+      "2026-10-10T00:00:00.000Z",
+    )
+      .map((line) => `${JSON.stringify(line)}\n`)
+      .join("");
+    streamController!.enqueue(encoder.encode(multiEventLine));
+
+    await vi.waitFor(() => expect(upstreamCancelled).toBe(true));
+    await vi.waitFor(() => expect(streamBody?.locked).toBe(false));
+    await Promise.allSettled(cancelPromises);
+
+    expect(observedTypes).toEqual(["delivery.admitted"]);
+    expect(attached.state.streamIndex).toBe(0);
+    expect(lockedCancels).toEqual([]);
+    expect(cancelRejections).toEqual([]);
   });
 });

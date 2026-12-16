@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 
 import type { Prompter } from "../prompter.js";
 import { createDefaultSetupState, type SetupState } from "../state.js";
@@ -39,7 +39,6 @@ describe("linkVercelProject box", () => {
     const deps = fakeDeps();
     const state = resolvedState();
     state.vercelProject = { kind: "new", project: "my-agent", team: "team" };
-    // A stale, mismatched link from a prior run must not win over the plan.
     state.project = { kind: "linked", projectId: "prj_stale" };
     const box = linkVercelProject({ prompter, deps });
 

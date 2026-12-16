@@ -17,7 +17,7 @@ import {
   EVE_STREAM_TAIL_INDEX_HEADER,
   EVE_STREAM_VERSION_HEADER,
 } from "#protocol/session-http.js";
-import { testTurnFacts } from "#internal/testing/events.js";
+import { testTurnFacts } from "#testing/events.js";
 import { position } from "#protocol/session-projection/public-view.js";
 
 const at = "2026-10-10T00:00:00.000Z";
@@ -164,7 +164,6 @@ describe("recursive child observations", () => {
 
   it.each([false, undefined])("does no following unless opted in: %s", async (policy) => {
     const f = fixture([opening("desk")], false);
-    // Also exercise the constructor's omitted default, rather than the fixture default.
     const current =
       policy === undefined
         ? new SessionStore({ initialEvents: prefix([opening("desk")]) })

@@ -1,0 +1,285 @@
+import {
+  estimateMediaTokens,
+  readImageDimensions,
+  type MediaMetadata,
+} from "#shared/attachments/media-metadata.js";
+import {
+  decodeSandboxRef,
+  inlinesSandboxRefAsBytes,
+  isSandboxRefUrl,
+} from "#shared/attachments/sandbox-refs.js";
+import { isDeeplyFrozenData } from "#shared/value-delta.js";
+import { base64ToBytes, utf8ByteLength } from "#shared/bytes.js";
+
+const HEADER_BASE64_CHARS = 96 * 1024;
+const REMOTE_URL = /^https?:\/\//i;
+
+export function measureValueTokens(value: unknown): Measurement {
+  return isPlainArray(value)
+    ? measureArray(value)
+    : isPlainRecord(value)
+      ? measureRecord(value)
+      : measure(value);
+}
+
+export function estimateTokens(value: unknown, scale = 1): number {
+  return estimateMeasuredTokens(measureValueTokens(value), scale);
+}
+
+export function estimateMeasuredTokens(measurement: Measurement, scale = 1): number {
+  const { bytes, mediaTokens, denseTools } = measurement;
+  const calibration = Math.max(1, scale);
+  let densityUplift = 0;
+  for (const { baseTokens, densityTokens } of denseTools ?? NO_DENSE_TOOLS) {
+    densityUplift += Math.max(0, densityTokens - baseTokens * (calibration - 1));
+  }
+  return (Math.ceil(bytes / 4) + mediaTokens) * calibration + Math.ceil(densityUplift);
+}
+
+function isPlainArray(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value) && !("toJSON" in value);
+}
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  if (value === null || typeof value !== "object" || "toJSON" in value) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return (
+    (prototype === Object.prototype || prototype === null) &&
+    !isOpaqueProviderPart(value) &&
+    estimateFilePartTokens(value) === undefined
+  );
+}
+
+function measureRecord(record: Readonly<Record<string, unknown>>): Measurement {
+  const shell: Record<string, unknown> = Object.create(null);
+  let bytes = 0;
+  if (record.role === "tool") return measure(record);
+  let mediaTokens = 0;
+  const denseTools: DenseToolMeasurement[] = [];
+  for (const [key, item] of Object.entries(record)) {
+    if (!isPlainArray(item)) {
+      shell[key] = item;
+      continue;
+    }
+    shell[key] = [];
+    const measured = measureArray(item);
+    bytes += measured.bytes - 2;
+    mediaTokens += measured.mediaTokens;
+    for (const tool of measured.denseTools ?? NO_DENSE_TOOLS) denseTools.push(tool);
+  }
+  const measured = measure(shell);
+  return {
+    bytes: bytes + measured.bytes,
+    mediaTokens: mediaTokens + measured.mediaTokens,
+    ...(denseTools.length > 0 && { denseTools }),
+  };
+}
+
+interface Measurement {
+  readonly bytes: number;
+  readonly mediaTokens: number;
+  readonly denseTools?: readonly DenseToolMeasurement[];
+}
+
+interface DenseToolMeasurement {
+  readonly baseTokens: number;
+  readonly densityTokens: number;
+}
+
+const NO_DENSE_TOOLS: readonly DenseToolMeasurement[] = [];
+const NULL_ITEM: Measurement = { bytes: 4, mediaTokens: 0 };
+
+const itemMeasurements = new WeakMap<object, Measurement>();
+
+function measureArray(items: readonly unknown[]): Measurement {
+  let bytes = 2 + Math.max(0, items.length - 1);
+  let mediaTokens = 0;
+  const denseTools: DenseToolMeasurement[] = [];
+  for (const item of items) {
+    const measured = measureItem(item);
+    bytes += measured.bytes;
+    mediaTokens += measured.mediaTokens;
+    for (const tool of measured.denseTools ?? NO_DENSE_TOOLS) denseTools.push(tool);
+  }
+  return { bytes, mediaTokens, ...(denseTools.length > 0 && { denseTools }) };
+}
+
+function measureItem(item: unknown): Measurement {
+  if (item === null || typeof item !== "object") return measureArrayItem(item);
+  const cached = itemMeasurements.get(item);
+  if (cached !== undefined) return cached;
+  const measured = measureArrayItem(item);
+  if (isDeeplyFrozenData(item)) itemMeasurements.set(item, measured);
+  return measured;
+}
+
+function measureArrayItem(item: unknown): Measurement {
+  const measured = measure(item);
+  return measured.bytes === 0 ? NULL_ITEM : measured;
+}
+
+function measure(value: unknown): Measurement {
+  let mediaTokens = 0;
+  const serialized = JSON.stringify(value, (_key, candidate: unknown) => {
+    if (isOpaqueProviderPart(candidate)) return withoutEncryptedContent(candidate);
+    const media = estimateFilePartTokens(candidate);
+    if (media === undefined) return candidate;
+    mediaTokens += media;
+    const { mediaType, type } = candidate as {
+      readonly mediaType?: unknown;
+      readonly type: unknown;
+    };
+    return { mediaType, type };
+  });
+  const densityTokens =
+    serialized !== undefined && serialized.length >= 1_024 && isToolMessage(value)
+      ? denseTextTokens(serialized)
+      : 0;
+  const bytes = utf8ByteLength(serialized ?? "");
+  return {
+    bytes,
+    mediaTokens,
+    ...(densityTokens > 0 && {
+      denseTools: [{ baseTokens: bytes / 4 + mediaTokens, densityTokens }],
+    }),
+  };
+}
+
+function isToolMessage(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return false;
+  const message = value as { readonly role?: unknown; readonly content?: unknown };
+  return message.role === "tool" && Array.isArray(message.content);
+}
+
+function denseTextTokens(text: string): number {
+  const spans =
+    /[A-Za-z0-9+/_=-]{20,}|\d+|[{}[\],":]+|\\[nrt]|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+  let bonus = 0;
+  for (const [span] of text.matchAll(spans)) {
+    const bytes = utf8ByteLength(span);
+    let tokens: number;
+    if (/^\d+$/.test(span)) tokens = Math.ceil(span.length / 3);
+    else if (span.length >= 20 && /[0-9]/.test(span) && /[A-Za-z]/.test(span)) {
+      tokens = span.length / 1.35;
+    } else if (/^[{}[\],":\\]/.test(span)) tokens = Math.ceil(span.length / 2);
+    else if (bytes !== span.length) tokens = bytes / 2.7;
+    else continue;
+    bonus += Math.max(0, tokens - bytes / 4);
+  }
+  return bonus >= 32 ? bonus : 0;
+}
+
+interface OpaqueProviderPart {
+  readonly type: "custom";
+  readonly providerOptions: Readonly<Record<string, unknown>>;
+}
+
+function isOpaqueProviderPart(value: unknown): value is OpaqueProviderPart {
+  if (value === null || typeof value !== "object") return false;
+  const part = value as { readonly type?: unknown; readonly providerOptions?: unknown };
+  return (
+    part.type === "custom" &&
+    part.providerOptions !== null &&
+    typeof part.providerOptions === "object"
+  );
+}
+
+function withoutEncryptedContent(part: OpaqueProviderPart): unknown {
+  return {
+    ...part,
+    providerOptions: Object.fromEntries(
+      Object.entries(part.providerOptions).map(([provider, options]) => [
+        provider,
+        options !== null && typeof options === "object"
+          ? Object.fromEntries(
+              Object.entries(options).filter(([key]) => key !== "encryptedContent"),
+            )
+          : options,
+      ]),
+    ),
+  };
+}
+
+function estimateFilePartTokens(value: unknown): number | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const part = value as {
+    readonly data?: unknown;
+    readonly image?: unknown;
+    readonly mediaType?: unknown;
+    readonly type?: unknown;
+  };
+  if (part.type === "image" && part.image !== undefined) {
+    return estimateFileDataTokens(
+      part.image,
+      typeof part.mediaType === "string" ? part.mediaType : "image/*",
+    );
+  }
+  if ((part.type !== "file" && part.type !== "media") || typeof part.mediaType !== "string") {
+    return undefined;
+  }
+  return estimateFileDataTokens(part.data, part.mediaType);
+}
+
+function estimateFileDataTokens(data: unknown, mediaType: string): number | undefined {
+  if (isSandboxRefUrl(data)) return estimateSandboxRefTokens(data);
+  if (data instanceof URL) return estimateRemoteTokens(mediaType);
+  if (isTaggedFileData(data)) {
+    switch (data.type) {
+      case "data":
+        return estimateInlineTokens(data.data, mediaType);
+      case "url":
+        return isSandboxRefUrl(data.url)
+          ? estimateSandboxRefTokens(data.url)
+          : estimateRemoteTokens(mediaType);
+      case "reference":
+        return estimateRemoteTokens(mediaType);
+      default:
+        return undefined;
+    }
+  }
+  return estimateInlineTokens(data, mediaType);
+}
+
+function estimateSandboxRefTokens(url: URL): number | undefined {
+  const ref = decodeSandboxRef(url);
+  return inlinesSandboxRefAsBytes(ref) ? estimateMediaTokens(ref) : undefined;
+}
+
+function isTaggedFileData(
+  value: unknown,
+): value is { readonly type: string; readonly data?: unknown; readonly url?: unknown } {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !(value instanceof Uint8Array) &&
+    !(value instanceof ArrayBuffer) &&
+    typeof (value as { readonly type?: unknown }).type === "string"
+  );
+}
+
+function estimateRemoteTokens(mediaType: string): number | undefined {
+  return mediaType.startsWith("image/") ? estimateMediaTokens({ mediaType, size: 0 }) : undefined;
+}
+
+function estimateInlineTokens(data: unknown, mediaType: string): number | undefined {
+  if (typeof data === "string") {
+    if (REMOTE_URL.test(data)) return estimateRemoteTokens(mediaType);
+    const base64 = data.startsWith("data:") ? data.slice(data.indexOf(",") + 1) : data;
+    const size = Math.floor((base64.length * 3) / 4);
+    return estimateMediaTokens(withHeaderMetadata(base64Header(base64), mediaType, size));
+  }
+  if (data instanceof Uint8Array || data instanceof ArrayBuffer) {
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    return estimateMediaTokens(withHeaderMetadata(bytes, mediaType, bytes.byteLength));
+  }
+  return undefined;
+}
+
+function base64Header(base64: string): Uint8Array {
+  return base64ToBytes(base64.slice(0, HEADER_BASE64_CHARS));
+}
+
+function withHeaderMetadata(header: Uint8Array, mediaType: string, size: number): MediaMetadata {
+  if (!mediaType.startsWith("image/")) return { mediaType, size };
+  return { ...readImageDimensions(header), mediaType, size };
+}

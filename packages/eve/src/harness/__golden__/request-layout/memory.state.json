@@ -1,13 +1,10 @@
 {
   "history": [
     {
-      "content": "Summary of our conversation so far:",
+      "content": "Summary of our conversation so far:\n\nAlice asked about QA; it passed.",
       "kind": "context.compaction",
-      "role": "user"
-    },
-    {
-      "content": "Alice asked about QA; it passed.",
-      "role": "assistant"
+      "role": "user",
+      "summary": true
     },
     {
       "content": [
@@ -75,6 +72,10 @@
       "principalType": "anonymous"
     },
     "eve.conversationId": "wrun_<ulid0>",
+    "eve.harness.stackShape": {
+      "revision": "bundled",
+      "shape": "8vLEoKR83DEC0MbejpFu4j"
+    },
     "eve.historyState": {},
     "eve.initiatorAuth": null,
     "eve.model": {
@@ -125,11 +126,12 @@
       "revision": "bundled",
       "slots": {
         "memory:team:recall": {
-          "digest": "cz-yMCAjCTREml52ys43ke",
+          "digest": "Bkto1d_kzgtwR6ziXBprB-",
           "since": 1,
           "value": {
             "batches": [
               {
+                "delimited": true,
                 "messages": [
                   {
                     "content": "Alice prefers short answers.",
@@ -173,11 +175,18 @@
     "snapshot": {
       "session": {
         "compaction": {
-          "estimateRatio": 0.000380517503805175,
+          "estimateRatio": 0.0006277463904582549,
           "lastKnownInputTokens": 1,
-          "lastKnownPromptMessageCount": 5,
-          "lastStage": "tail",
-          "requestEnvelopeTokens": 2549
+          "lastKnownPromptMessageCount": 3,
+          "measurementsByModel": {
+            "eve-test/layout": {
+              "inputTokens": 1,
+              "promptMessageCount": 3,
+              "requestEnvelopeTokens": 1518
+            }
+          },
+          "recentRewrite": true,
+          "requestEnvelopeTokens": 1518
         },
         "continuationToken": "http:layout-memory",
         "sandboxState": {
@@ -201,6 +210,7 @@
               "calls": {},
               "changes": {},
               "children": {},
+              "data": [],
               "deliveries": {
                 "<uuid1>": {
                   "closedAt": "<closedAt>",
@@ -249,6 +259,7 @@
                   "owner": {
                     "turnId": "turn_1"
                   },
+                  "responseModelId": "layout",
                   "runId": "run_2",
                   "startedAt": "<time>",
                   "status": "settled",

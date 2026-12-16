@@ -1,14 +1,9 @@
 import { isObject, readNonEmptyString } from "#shared/guards.js";
 
-/**
- * The session affinity report AI Gateway returns in `providerMetadata.gateway.routing`.
- *
- * Gateway documents that new `affinity.outcome` values may appear, so every
- * field stays an open string.
- */
 export interface GatewayRouting {
   readonly clientSessionId?: string;
   readonly clientSessionIdSource?: string;
+  readonly finalProvider?: string;
   readonly affinity?: {
     readonly displacedProvider?: string;
     readonly outcome?: string;
@@ -16,10 +11,6 @@ export interface GatewayRouting {
   };
 }
 
-/**
- * Reads the session affinity fields from an unknown-shaped
- * `providerMetadata.gateway.routing` value and drops every other key.
- */
 export function readGatewayRouting(value: unknown): GatewayRouting | undefined {
   if (!isObject(value)) return undefined;
   const routing = value;
@@ -30,7 +21,7 @@ export function readGatewayRouting(value: unknown): GatewayRouting | undefined {
     "pinnedProvider",
   ] as const);
   const result: { -readonly [K in keyof GatewayRouting]: GatewayRouting[K] } = {
-    ...pickStrings(routing, ["clientSessionId", "clientSessionIdSource"] as const),
+    ...pickStrings(routing, ["clientSessionId", "clientSessionIdSource", "finalProvider"] as const),
   };
   if (affinity !== undefined) result.affinity = affinity;
   return Object.keys(result).length === 0 ? undefined : result;

@@ -1,12 +1,15 @@
+import type { LanguageModel } from "ai";
+import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import type { TokenUsage } from "#shared/token-usage.js";
+import type { DefinedModel } from "#models/definition.js";
 import {
-  isDynamicSentinel,
+  hasDynamicSentinel,
   type DynamicModelContext,
   type DynamicSentinel,
-} from "#dynamic/definition.js";
+} from "#shared/dynamic-sentinel.js";
 
 /**
  * Optional overrides that eve forwards to the AI SDK model runtime call for
@@ -16,13 +19,22 @@ export interface AgentModelOptionsDefinition {
   readonly providerOptions?: Record<string, JsonObject>;
   /** Prompt-cache breakpoints eve places for this model. */
   readonly promptCache?: AgentPromptCacheDefinition;
+  /**
+   * Adds an `agent:<name>` tag to `providerOptions.gateway.tags` on this model's AI Gateway
+   * calls, so AI Gateway can report spend per agent when several agents share a project. The
+   * name is the agent name eve sends as the `x-title` header. Your own tags come first; eve
+   * skips the tag when they already hold it or fill AI Gateway's limit of 10, or when it would
+   * exceed AI Gateway's 64-character tag limit.
+   */
+  readonly gatewayAgentTag?: boolean;
 }
 
 /**
- * Prompt-cache breakpoints eve places for a model it calls directly. AI Gateway models cache
- * through `providerOptions.gateway.caching` instead and reject this option.
+ * Prompt caching for direct models and Anthropic models on AI Gateway.
  */
 export interface AgentPromptCacheDefinition {
+  /** Experimental: announce the active model's Anthropic prompt-cache wait budget in user-role context messages whenever model caching state changes. Off by default. */
+  readonly experimentalCacheAwareWaits?: boolean;
   /**
    * Places Anthropic cache breakpoints on every call. eve already does this for Anthropic models
    * it recognizes by provider or model id; set it for one it can't, such as a Bedrock application
@@ -44,37 +56,13 @@ export type AnthropicPromptCacheTtl = "5m" | "1h";
 
 export const ANTHROPIC_PROMPT_CACHE_TTLS: readonly AnthropicPromptCacheTtl[] = ["5m", "1h"];
 
-/**
- * Provider-agnostic reasoning effort forwarded to the AI SDK model call.
- * The AI SDK's `max` level is not supported yet: eve's manifest and agent info list the levels.
- */
-export type AgentReasoningDefinition =
-  | "provider-default"
-  | "none"
-  | "minimal"
-  | "low"
-  | "medium"
-  | "high"
-  | "xhigh";
+import type { AgentReasoningDefinition } from "#shared/reasoning.js";
+export {
+  EXPLICIT_REASONING_LEVELS,
+  type AgentReasoningDefinition,
+  type ExplicitReasoningLevel,
+} from "#shared/reasoning.js";
 
-/**
- * How an agent's model is reached at runtime, decided at compile time from the
- * authored model value.
- *
- * - `gateway`: routed through the Vercel AI Gateway. This covers a bare model
- *   id string (resolved via the AI SDK global default provider), a
- *   `gateway(...)` instance, and a gateway id whose provider key is forwarded
- *   to the gateway via `providerOptions.gateway.byok`. `target` is the upstream
- *   provider slug carried in the model id (e.g. `"anthropic"`), best-effort.
- *   `byok` is set to that provider slug when a `providerOptions.gateway.byok`
- *   block is present.
- * - `external`: a direct provider instance (e.g. `anthropic(...)`) that bypasses
- *   the gateway and talks to the provider's own endpoint. `provider` is the AI
- *   SDK provider name (e.g. `"anthropic"`).
- *
- * This is a routing fact, not a model-existence check; it does not assert the
- * model id names a real model.
- */
 export type ModelRouting =
   | { kind: "gateway"; target: string; byok?: string }
   | { kind: "external"; provider: string };
@@ -82,17 +70,26 @@ export type ModelRouting =
 export type InternalAgentModelDefinition = {
   id: string;
   contextWindowTokens?: number;
+  maxOutputTokens?: number;
   source?: ModuleSourceRef;
-  /** Field of the `source` agent config export that holds this model; absent means `model`. */
   sourceField?: "compaction.model";
-  /**
-   * Key of the `agent({ models })` option that holds this model, when `source` is that tool's
-   * export rather than an agent config.
-   */
   sourceModelOption?: string;
+  sourceModelResolver?: true;
   providerOptions?: Record<string, JsonObject>;
   promptCache?: AgentPromptCacheDefinition;
+  credentialed?: true;
+  gatewayAgentTag?: boolean;
 };
+
+export type RuntimeModel = LanguageModel | DefinedModel;
+
+export type RuntimeModelReference = Readonly<
+  InternalAgentModelDefinition & {
+    liveModelId?: string;
+    reasoning?: AgentReasoningDefinition;
+    sourceNodeId?: string;
+  }
+>;
 
 /**
  * A language model instance eve calls directly, such as one returned by `anthropic()` or
@@ -111,8 +108,19 @@ export interface EveLanguageModel {
 /** A concrete model handle: an AI Gateway model id string or an {@link EveLanguageModel}. */
 export type PublicAgentStaticModelDefinition = string | EveLanguageModel;
 
-export interface PublicAgentModelSelectionDefinition {
-  readonly model: PublicAgentStaticModelDefinition;
+/**
+ * A model for a session's turns: a static model, or a {@link DefinedModel} with its own `auth`.
+ */
+export type PublicAgentTurnModelDefinition = PublicAgentStaticModelDefinition | DefinedModel;
+
+/**
+ * A model together with settings that apply only when it is selected, such as reasoning effort
+ * and provider options.
+ */
+export interface PublicAgentModelSelectionDefinition<
+  TModel extends PublicAgentTurnModelDefinition = PublicAgentStaticModelDefinition,
+> {
+  readonly model: TModel;
   /** Override the agent reasoning effort for this selection; omitted values inherit it. */
   readonly reasoning?: AgentReasoningDefinition;
   /** Context window of the selected model, in tokens. */
@@ -121,9 +129,13 @@ export interface PublicAgentModelSelectionDefinition {
   readonly modelOptions?: AgentModelOptionsDefinition;
 }
 
+/**
+ * What a dynamic model function returns: a model ID, instance, or {@link DefinedModel}, or a
+ * {@link PublicAgentModelSelectionDefinition} holding one.
+ */
 export type PublicAgentDynamicModelResult =
-  | PublicAgentStaticModelDefinition
-  | PublicAgentModelSelectionDefinition;
+  | PublicAgentTurnModelDefinition
+  | PublicAgentModelSelectionDefinition<PublicAgentTurnModelDefinition>;
 
 /**
  * A `model` chosen per model call: `defineDynamic()` from `eve` or `eve/models`, or `auto()`. Its
@@ -137,7 +149,7 @@ export type PublicAgentDynamicModelDefinition = DynamicSentinel<
 export function isDynamicModelDefinition(
   value: unknown,
 ): value is PublicAgentDynamicModelDefinition {
-  return isDynamicSentinel(value);
+  return hasDynamicSentinel(value);
 }
 
 /**
@@ -149,17 +161,7 @@ export type PublicAgentModelDefinition =
   | PublicAgentDynamicModelDefinition;
 
 export interface InternalAgentCompactionDefinition {
-  /**
-   * Optional model used only for generating compaction summaries.
-   *
-   * When omitted, eve uses the active turn model for the summary call.
-   */
   model?: InternalAgentModelDefinition;
-  /**
-   * Fraction of the primary model context window that triggers compaction.
-   *
-   * eve defaults to `0.9` when this is omitted.
-   */
   thresholdPercent?: number;
 }
 
@@ -181,7 +183,8 @@ export interface PublicAgentCompactionDefinition {
   /**
    * Optional model used only for generating compaction summaries.
    *
-   * When omitted, eve uses the active turn model for the summary call.
+   * When omitted, eve uses the active turn model for the summary call. A summary call can't hold
+   * the turn for a sign-in, so it takes no `defineModel` value.
    */
   readonly model?: PublicAgentStaticModelDefinition;
   /**
@@ -238,6 +241,33 @@ export type SessionUsageLimit = (usage: {
  * These options are unstable and may change or be removed in any release.
  */
 export interface AgentExperimentalDefinition {
+  /**
+   * Replaces when and how eve compacts the history. eve calls it before every model call with the
+   * history and a `below()` that runs eve's built-in compaction, which `compaction` configures.
+   * Return the history to keep, or `undefined` to keep it as it is.
+   */
+  readonly compaction?: CompactionStrategy;
+  /**
+   * Starts auto-approved inline tool calls eagerly as each `tool-call` part
+   * arrives in the model stream instead of waiting for stream completion.
+   *
+   * Tools that require approval, are denied, declare `endsTurn`, or run as
+   * workflow tools continue waiting for stream completion. Inline tools that
+   * may promote to background tasks (such as `bash`) also run eagerly; if one
+   * promotes, it hands off after stream completion or is cancelled if the
+   * stream fails or ends early. Because execution begins before the finish
+   * reason is known, auto-approved inline tool calls emitted before a response
+   * ends early (`length`, `content-filter`, or a mid-stream failure) may
+   * already have executed. When an attempt fails mid-stream after an eager call
+   * has started, eve settles in-flight calls (cancelling any promoted tasks) and
+   * appends an interrupted-attempt note listing the executed calls and their
+   * completion status (without raw tool outputs) to session history so retries
+   * and later turns do not repeat completed side effects, suppressing automatic
+   * retries only if settlement fails or an eager call triggered authorization.
+   *
+   * @default false
+   */
+  readonly eagerToolExecution?: boolean;
   /**
    * Durable Workflow runtime configuration.
    */
@@ -346,19 +376,21 @@ export interface AgentWorkflowDefinition {
  */
 export type AgentToolExposure = boolean | "deferred";
 
-/**
- * Compiled-side agent definition. Carries a `name` because the compiler
- * stamps the path-derived `agentId` onto every compiled agent node.
- */
+export type InternalAgentExperimentalDefinition = Omit<
+  AgentExperimentalDefinition,
+  "compaction"
+> & {
+  readonly compaction?: true;
+};
+
 export type InternalAgentDefinition = {
   name: string;
-  /** Whether `agent.ts` authors an `approval`; the runtime loads it from `source`. */
   approval?: boolean;
   description?: string;
   build?: AgentBuildDefinition;
   compaction?: InternalAgentCompactionDefinition;
   defaultTools?: boolean;
-  experimental?: AgentExperimentalDefinition;
+  experimental?: InternalAgentExperimentalDefinition;
   model: InternalAgentModelDefinition;
   reasoning?: AgentReasoningDefinition;
   source?: ModuleSourceRef;
@@ -366,10 +398,6 @@ export type InternalAgentDefinition = {
   limits?: CompiledAgentLimitsDefinition;
 };
 
-/**
- * Compiled `limits`. `sessionUsage` is a function, so the manifest only marks that the agent
- * config module authors one; the runtime loads it from `source`.
- */
 export interface CompiledAgentLimitsDefinition {
   readonly sessionTimeoutMs?: number | false;
   readonly sessionUsage?: boolean;
@@ -457,6 +485,13 @@ export type PublicAgentDefinition = PublicAgentDefinitionBase &
         readonly modelOptions?: AgentModelOptionsDefinition;
       }
     | {
+        /** A model with its own `auth`; see `defineModel` in `eve/models`. */
+        readonly model: DefinedModel;
+        /** Optional context-window override for a model `id` outside the AI Gateway catalog. */
+        readonly modelContextWindowTokens?: number;
+        readonly modelOptions?: AgentModelOptionsDefinition;
+      }
+    | {
         /**
          * The model chosen per session. `render` returns the model with its context window,
          * options, and reasoning, so those fields don't sit beside it.
@@ -466,3 +501,8 @@ export type PublicAgentDefinition = PublicAgentDefinitionBase &
         readonly modelOptions?: never;
       }
   );
+
+export interface AgentSessionRuntimeOverrides {
+  readonly model?: RuntimeModelReference;
+  readonly reasoning?: AgentReasoningDefinition;
+}

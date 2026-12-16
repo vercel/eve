@@ -1,0 +1,9 @@
+{
+  "id": "39-vercel-sandbox-network-policy-forwarded",
+  "invariant": "VercelSandbox forwards the configured networkPolicy when creating a sandbox session so restricted policies are enforced from start.",
+  "file": "packages/eve/src/sandbox/runtime/bindings/vercel.ts",
+  "find": "      networkPolicy === undefined\n        ? baseCreateOptions\n        : { ...baseCreateOptions, networkPolicy: toVercelNetworkPolicy(networkPolicy) };",
+  "replace": "      baseCreateOptions;",
+  "test": "src/sandbox/runtime/bindings/vercel.test.ts",
+  "filter": "keeps a template-less sandbox restricted when base setup fails and is retried"
+}

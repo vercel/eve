@@ -9,7 +9,7 @@ import {
   ParentSessionKey,
 } from "#context/keys.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 
 const initiator: SessionAuthContext = {
   attributes: { email: "private@example.com" },

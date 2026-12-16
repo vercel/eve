@@ -4,22 +4,21 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { createViteEveServiceDescriptor } from "../../src/internal/testing/scenario-apps/vite-eve-service.js";
-import { useScenarioApp } from "../../src/internal/testing/scenario-app.js";
+import { createViteEveServiceDescriptor } from "#testing/scenario-apps/vite-eve-service.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
 import {
   fetchStatus,
   fetchText,
   findFreePort,
   stopChildProcess,
   waitForCondition,
-} from "./dev-server-harness.js";
+} from "#testing/dev-server-harness.js";
 
 const scenarioApp = useScenarioApp();
 
 describe("framework-vite dev", () => {
   it("proxies eve routes to EVE_BASE_URL", async () => {
     const app = await scenarioApp(createViteEveServiceDescriptor());
-    // Stands in for the eve server, so the plugin does not spawn `eve dev`.
     const eveServer = createServer((request, response) => {
       response.end(`eve ${request.method} ${request.url}`);
     });

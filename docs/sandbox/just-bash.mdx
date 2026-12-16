@@ -21,9 +21,19 @@ During `eve dev`, eve installs the `just-bash` package into your application whe
 
 With pnpm, automatic installation skips the optional native codecs `@mongodb-js/zstd` and `node-liblzma` unless they have an explicit package policy. It adds them to `ignoredOptionalDependencies` in the `pnpm-workspace.yaml` of the workspace that contains your app. Basic shell and filesystem operations don't need them, but commands that do may be unavailable. eve keeps your existing per-package build settings and doesn't approve build scripts.
 
+## Python and JavaScript
+
+just-bash bundles two interpreters that are off by default. Set `python: true` to enable `python3` and `python`, a stdlib-only CPython compiled to WebAssembly. Set `javascript: true` to enable `js-exec`, which runs JavaScript in QuickJS:
+
+```ts
+export const environment = JustBashSandbox.environment({ javascript: true, python: true });
+```
+
+Both work in `prepare` and in live sessions. Without them, the commands are not found and exit with status 127. Enabling either one gives the environment a new template.
+
 ## Experimental options
 
-`experimental.customCommands` and `experimental.filesystem` follow just-bash's own command and filesystem contracts, so they have no compatibility promise. Import their types, such as `JustBashCommand` and `JustBashFilesystem`, from `eve/experimental/sandbox/just-bash`. `autoInstall` and `prepare` are stable.
+`experimental.customCommands` and `experimental.filesystem` follow just-bash's own command and filesystem contracts, so they have no compatibility promise. Import their types, such as `JustBashCommand` and `JustBashFilesystem`, from `eve/experimental/sandbox/just-bash`. `autoInstall`, `javascript`, `python`, and `prepare` are stable.
 
 ### Custom commands
 

@@ -3,11 +3,20 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import type { SessionParent } from "#context/keys.js";
 import { defineDynamic as defineDynamicConnections } from "#public/connections/index.js";
 
-import { defineAgent, defineDynamic as defineDynamicAgent } from "#public/definitions/agent.js";
-import { defineHook } from "#public/definitions/hook.js";
-import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
+import {
+  defineAgent,
+  defineDynamic as defineDynamicAgent,
+  type DynamicSubagentResult,
+} from "#definitions/authoring/agent.js";
+import { defineHook } from "#definitions/authoring/hook.js";
+import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { defineDynamic as defineDynamicTools, defineTool } from "#public/tools/index.js";
-import { assertDynamicSentinelKeys, dynamicEvaluate, isDynamicSentinel } from "./definition.js";
+import {
+  assertDynamicSentinelKeys,
+  dynamicEvaluate,
+  type DynamicSentinel,
+  isDynamicSentinel,
+} from "./definition.js";
 
 const tool = defineTool({ description: "Echo.", execute: async () => null, inputSchema: {} });
 
@@ -18,7 +27,6 @@ describe("defineDynamic", () => {
 
     expect(isDynamicSentinel(dynamic)).toBe(true);
     expect(dynamicEvaluate(dynamic)).toBe(fn);
-    // Opaque: no public members for authors to read or imitate.
     expect(Object.keys(dynamic)).toEqual([]);
   });
 
@@ -43,6 +51,8 @@ describe("defineDynamic", () => {
   });
 
   it("types a model field's context without ctx.model, and every other one with it", () => {
+    const byId = <Id extends string>(id: Id) => defineDynamicAgent(() => id);
+    expectTypeOf(byId("a/b")).toEqualTypeOf<DynamicSentinel<"a/b">>();
     defineAgent({
       model: defineDynamicAgent(async (ctx) => (ctx.turn === null ? "a/b" : "a/c")),
     });
@@ -55,6 +65,39 @@ describe("defineDynamic", () => {
       model: defineDynamicModel((ctx) => ctx.model.id),
     });
     defineDynamicTools((ctx) => (ctx.model.id === "a/b" ? tool : null));
+  });
+
+  it("rejects static settings when a dynamic resolver returns a local agent", () => {
+    const child = { description: "Index books.", model: "a/b" };
+    const retained = defineAgent({
+      ...child,
+      experimental: { workflow: { retention: "default" } },
+    });
+    expectTypeOf(retained).not.toExtend<DynamicSubagentResult>();
+    // @ts-expect-error: a dynamic subagent cannot select experimental settings.
+    defineDynamicAgent(() => retained);
+    // @ts-expect-error: returning null on some calls does not permit experimental settings.
+    defineDynamicAgent(async (ctx) => (ctx.turn ? retained : null));
+    // @ts-expect-error: packaging is fixed at build time.
+    defineDynamicAgent(() => defineAgent({ ...child, build: {} }));
+    // @ts-expect-error: a dynamic subagent cannot change the default tools.
+    defineDynamicAgent(() => defineAgent({ ...child, defaultTools: false }));
+    // @ts-expect-error: the root agent supplies the approval policy.
+    defineDynamicAgent(() => defineAgent({ ...child, approval: () => true }));
+    // @ts-expect-error: the root agent supplies the session usage limit.
+    defineDynamicAgent(() => defineAgent({ ...child, limits: { sessionUsage: false } }));
+
+    const selected = defineDynamicAgent(async (ctx) =>
+      ctx.turn
+        ? defineAgent({
+            ...child,
+            experimental: undefined,
+            model: ctx.model.id,
+            limits: { sessionTimeoutMs: false },
+          })
+        : null,
+    );
+    expectTypeOf(selected).toExtend<DynamicSentinel<DynamicSubagentResult>>();
   });
 
   it("types the parent lineage for every kind, including connections and model selection", () => {

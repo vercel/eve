@@ -1,12 +1,13 @@
 import { transition } from "#harness/session-machine/commit.js";
 import { expect, it } from "vitest";
 import { commitSessionStep } from "#execution/publish-session-events.js";
-import { createTestSessionState } from "#internal/testing/session-state.js";
+import { createTestSessionState } from "#testing/session-state.js";
 
 const target = () => ({
   serializedContext: {},
   sessionState: createTestSessionState(),
   sessionWritable: new WritableStream<Uint8Array>(),
+  rerun: false,
 });
 it("rejects overlapping turn snapshots before restoring or publishing", async () => {
   await expect(

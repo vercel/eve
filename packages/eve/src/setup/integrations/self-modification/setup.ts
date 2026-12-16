@@ -1,5 +1,5 @@
-import { access } from "node:fs/promises";
-import { join } from "node:path";
+import { access, readFile, rmdir, unlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
 import { confirm, select, text } from "#setup/ask.js";
 import {
@@ -9,6 +9,7 @@ import {
   defaultSelfModificationSetupOperations,
   directoryError,
   gitRefError,
+  LEGACY_SELF_MODIFICATION_CONFIG_PATHS,
   renderSelfModificationConfig,
   repositoryPartError,
   SELF_MODIFICATION_CONFIG_PATH,
@@ -17,7 +18,7 @@ import {
 } from "#self-modification/setup.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
 import { ensurePackageDependencies } from "#setup/scaffold/index.js";
-import { DEFAULT_CONNECT_PACKAGE_VERSION } from "#setup/scaffold/version-tokens.js";
+import { resolveConnectPackageVersion } from "#setup/scaffold/version-tokens.js";
 
 import { describeIntegrationSetupEnvironment } from "../shared/environment.js";
 import { installScaffoldDependencies } from "../shared/scaffold.js";
@@ -37,13 +38,9 @@ const defaultApplyDependencies: SelfModificationApplyDependencies = {
   installScaffoldDependencies,
 };
 
-const SELF_MODIFICATION_PRODUCTION_DEPENDENCIES = {
-  "@vercel/connect": DEFAULT_CONNECT_PACKAGE_VERSION,
-};
-
 type SelfModificationSetupPlan =
-  | { readonly kind: "authored" }
-  | { readonly kind: "local" }
+  | { readonly kind: "authored"; readonly removeDuplicateStockMount?: boolean }
+  | { readonly kind: "local"; readonly removeDuplicateStockMount?: boolean }
   | {
       readonly kind: "deployed";
       readonly connectorName: string;
@@ -59,7 +56,7 @@ async function assertCurrentLayout(appRoot: string): Promise<void> {
     throw error;
   }
   throw new Error(
-    "The legacy agent/subagents/self-modification layout is no longer supported. Preserve any authored changes, remove that directory, and mount eve/extensions/self-modification/local at agent/extensions/self-modification/extension.ts instead.",
+    "The legacy agent/subagents/self-modification layout is no longer supported. Preserve any authored changes, remove that directory, and mount eve/extensions/self-modification/local at agent/extensions/self/extension.ts instead.",
   );
 }
 
@@ -189,18 +186,26 @@ export async function applySelfModificationSetup(
   deps: SelfModificationApplyDependencies = defaultApplyDependencies,
 ) {
   if (plan.kind === "authored") {
+    if (plan.removeDuplicateStockMount === true) {
+      await removeDuplicateStockSelfMount(context.appRoot);
+    }
     return {
       facts: [{ label: "Self-modification", value: "manual configuration update required" }],
     };
   }
   if (plan.kind === "local") {
+    if (plan.removeDuplicateStockMount === true) {
+      await removeDuplicateStockSelfMount(context.appRoot);
+    }
     return { facts: [] };
   }
 
   const connector = await operations.findOrCreateConnector(plan.connectorName, plan.project);
   await operations.attachConnector(connector, plan.project);
   const packageJsonUpdated = await deps.ensurePackageDependencies({
-    dependencies: SELF_MODIFICATION_PRODUCTION_DEPENDENCIES,
+    dependencies: {
+      "@vercel/connect": resolveConnectPackageVersion(),
+    },
     projectRoot: context.appRoot,
   });
   await deps.installScaffoldDependencies({
@@ -236,15 +241,46 @@ export async function prepareLocalSelfModificationSetup(
 ): Promise<SelfModificationSetupPlan> {
   await assertCurrentLayout(context.appRoot);
   const existing = await operations.readLocalConfig();
+  const removeDuplicateStockMount = await hasDuplicateStockSelfMount(context.appRoot);
   if (classifySelfModificationConfig(existing) === "authored") {
     context.presenter.note(
-      `The existing ${SELF_MODIFICATION_CONFIG_PATH} contains authored configuration and was not overwritten.`,
+      "The existing local self-modification mount contains authored configuration and was not overwritten.",
       "Manual update required",
       { tone: "warning" },
     );
-    return { kind: "authored" };
+    return removeDuplicateStockMount
+      ? { kind: "authored", removeDuplicateStockMount: true }
+      : { kind: "authored" };
   }
-  return { kind: "local" };
+  return removeDuplicateStockMount
+    ? { kind: "local", removeDuplicateStockMount: true }
+    : { kind: "local" };
+}
+
+async function hasDuplicateStockSelfMount(appRoot: string): Promise<boolean> {
+  const stockPath = join(appRoot, SELF_MODIFICATION_CONFIG_PATH);
+  let stockContent: string;
+  try {
+    stockContent = await readFile(stockPath, "utf8");
+  } catch {
+    return false;
+  }
+  if (classifySelfModificationConfig(stockContent) !== "local") return false;
+  for (const legacy of LEGACY_SELF_MODIFICATION_CONFIG_PATHS) {
+    try {
+      await access(join(appRoot, legacy));
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+async function removeDuplicateStockSelfMount(appRoot: string): Promise<void> {
+  const stockPath = join(appRoot, SELF_MODIFICATION_CONFIG_PATH);
+  try {
+    await unlink(stockPath);
+    await rmdir(dirname(stockPath));
+  } catch {}
 }
 
 function describeEnvironment(environment: SetupPrepareContext["environment"]): string {

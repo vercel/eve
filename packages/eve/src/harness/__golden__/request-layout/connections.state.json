@@ -79,6 +79,10 @@
       "principalType": "anonymous"
     },
     "eve.conversationId": "wrun_<ulid0>",
+    "eve.harness.stackShape": {
+      "revision": "bundled",
+      "shape": "fsJa19T6ND9T_J2OMTIVeG"
+    },
     "eve.historyState": {
       "announcements": {
         "catalog": "{\"connections\":{\"items\":[{\"description\":\"Linear issues for the release team.\",\"name\":\"linear\"},{\"description\":\"Alice's Notion workspace.\",\"name\":\"notion\"}],\"more\":false},\"kinds\":[],\"namespaces\":{\"items\":[],\"more\":false}}"
@@ -115,11 +119,12 @@
       "revision": "bundled",
       "slots": {
         "connection::notion": {
-          "digest": "J0-PtNirH7MYvUeYANymIT",
+          "digest": "leGEGAZxkBZQJkwP3bIg5R",
           "live": true,
           "since": 1,
           "value": [
             {
+              "description": "Alice's Notion workspace.",
               "instanceId": "connection:kM8bOXL0l6DY2Ps4I9aopykjoIG5SCLJ7WfGTOl3kc4",
               "name": "notion",
               "protocol": "mcp",
@@ -128,12 +133,13 @@
           ]
         },
         "eve.catalog": {
-          "digest": "KrH36F1Zk9OV4Q_e0rW8Vz",
+          "digest": "qJ6zQjJGLHCRqWpxH8O_Aq",
           "since": 1,
           "value": {
             "connections": true,
             "searchableSkills": false,
             "skills": false,
+            "subscriptions": false,
             "tools": true
           }
         },
@@ -167,10 +173,17 @@
     "snapshot": {
       "session": {
         "compaction": {
-          "estimateRatio": 0.00031279324366593683,
+          "estimateRatio": 0.00046446818392940084,
           "lastKnownInputTokens": 1,
           "lastKnownPromptMessageCount": 4,
-          "requestEnvelopeTokens": 3013
+          "measurementsByModel": {
+            "eve-test/layout": {
+              "inputTokens": 1,
+              "promptMessageCount": 4,
+              "requestEnvelopeTokens": 1969
+            }
+          },
+          "requestEnvelopeTokens": 1969
         },
         "continuationToken": "http:layout-connections",
         "sandboxState": {
@@ -194,6 +207,7 @@
               "calls": {},
               "changes": {},
               "children": {},
+              "data": [],
               "deliveries": {
                 "<uuid1>": {
                   "closedAt": "<closedAt>",
@@ -242,6 +256,7 @@
                   "owner": {
                     "turnId": "turn_1"
                   },
+                  "responseModelId": "layout",
                   "runId": "run_1",
                   "startedAt": "<time>",
                   "status": "settled",

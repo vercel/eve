@@ -1,11 +1,18 @@
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import { isRootOnlyTool } from "#harness/execute-tool.js";
+import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
+import type { ResolvedAgentGraphBundle, ResolvedRuntimeAgentNode } from "#runtime/graph.js";
+import { findStaticAgentTarget } from "#runtime/subagents/registry.js";
 import { declared } from "#runtime/types.js";
-import { scheduleCollectionToolPrefix } from "#shared/schedule-collection-tools.js";
+import { connectionToolName } from "#shared/connection-ownership.js";
+import { CONNECTION_SLUG_PATTERN, TOOL_SLUG_PATTERN } from "#shared/grammar.js";
+import {
+  isScheduleCollectionTool,
+  scheduleCollectionToolSlot,
+} from "#shared/schedule-collection-tools.js";
 import type { ToolStub } from "#tool-stubs/types.js";
 
 export class InvalidToolStubTargetError extends Error {}
 
-/** Check compiled tools without running dynamic resolvers or contacting connections. */
 export function validateToolStubTargets(
   rules: readonly ToolStub[],
   graph: ResolvedAgentGraphBundle,
@@ -23,40 +30,66 @@ function hasToolPath(graph: ResolvedAgentGraphBundle, path: readonly string[]): 
   if (path.some((part) => part.length === 0)) return false;
   let node = graph.root;
   for (const [index, name] of path.entries()) {
-    const tool = node.turnAgent.tools.find((tool) => tool.name === name);
-    if (index === path.length - 1) {
-      if (tool !== undefined) return tool.behavior?.handling?.kind !== "provider-tool";
-      return (
-        declared(node.agent, "tool").some(
-          (resolver) =>
-            resolver.extensionNamespace === undefined ||
-            name.startsWith(`${resolver.extensionNamespace}__`),
-        ) ||
-        node.subagentRegistry.dynamicResolvers.some((resolver) => resolver.name === name) ||
-        declared(node.agent, "memory").some(
-          (memory) => memory.offersTools === true && name.startsWith(`${memory.slot}__`),
-        ) ||
-        declared(node.agent, "schedules").some(
-          (collection) =>
-            collection.offersTools === true &&
-            name.startsWith(`${scheduleCollectionToolPrefix(collection.name)}__`),
-        ) ||
-        (name.includes("__") &&
-          (declared(node.agent, "connection").length > 0 ||
-            node.agent.connections.some((connection) =>
-              name.startsWith(`${connection.connectionName}__`),
-            )))
-      );
-    }
-    if (tool === undefined)
-      return node.subagentRegistry.dynamicResolvers.some((resolver) => resolver.name === name);
-    const handling = tool.behavior?.handling;
-    if (
-      handling?.kind !== "dispatch" ||
-      (handling.target.kind !== "subagent-call" && handling.target.kind !== "self-agent-call")
-    )
-      return false;
-    node = graph.nodesByNodeId.get(handling.target.nodeId)!;
+    if (index === path.length - 1) return hasStubTool(node, name, index > 0);
+    const registry = node.subagentRegistry;
+    const target =
+      findStaticAgentTarget(registry, name, index === 0) ??
+      registry.dynamicResolvers.find((resolver) => resolver.name === name);
+    if (target?.kind !== "subagent") return false;
+    const nextNode = graph.nodesByNodeId.get(target.nodeId);
+    if (nextNode === undefined) return false;
+    node = nextNode;
   }
   return false;
+}
+
+function hasStubTool(node: ResolvedRuntimeAgentNode, name: string, inSubagent: boolean): boolean {
+  const tool = node.turnAgent.tools.find((tool) => tool.name === name);
+  if (tool !== undefined) {
+    if (inSubagent && isRootOnlyTool(tool)) return false;
+    return tool.behavior?.handling?.kind !== "provider-tool";
+  }
+  const subagent = node.subagentRegistry.dynamicResolvers.find(
+    (resolver) => resolver.name === name,
+  );
+  if (subagent !== undefined) return subagent.tool !== false;
+  if (eveNamespaceReservation(name) !== undefined) return false;
+  for (const connection of node.agent.connections) {
+    const prefix = connectionToolName(connection.connectionName, "");
+    if (name.startsWith(prefix)) return name.length > prefix.length;
+  }
+  for (const resolver of declared(node.agent, "connection")) {
+    const prefix = connectionToolName(resolver.slug, "");
+    if (name.startsWith(prefix) && name.length > prefix.length) return true;
+    const local = unqualifiedName(name, resolver.extensionNamespace);
+    const separator = local.indexOf("__");
+    if (
+      separator > 0 &&
+      separator + 2 < local.length &&
+      CONNECTION_SLUG_PATTERN.test(local.slice(0, separator))
+    )
+      return true;
+  }
+  if (!TOOL_SLUG_PATTERN.test(name)) return false;
+  return (
+    declared(node.agent, "tool").some(
+      (resolver) =>
+        resolver.slug === name ||
+        TOOL_SLUG_PATTERN.test(unqualifiedName(name, resolver.extensionNamespace)),
+    ) ||
+    declared(node.agent, "memory").some(
+      (memory) => memory.offersTools === true && name.startsWith(`${memory.slot}__`),
+    ) ||
+    declared(node.agent, "schedules").some(
+      (collection) =>
+        collection.offersTools === true &&
+        isScheduleCollectionTool(scheduleCollectionToolSlot(collection), name),
+    )
+  );
+}
+
+function unqualifiedName(name: string, namespace: string | undefined): string {
+  if (namespace === undefined) return name;
+  const prefix = `${namespace}__`;
+  return name.startsWith(prefix) ? name.slice(prefix.length) : "";
 }

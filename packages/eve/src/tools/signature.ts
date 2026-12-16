@@ -1,26 +1,11 @@
-/**
- * Renders a tool's input and output JSON Schemas as a compact TypeScript
- * signature, e.g.
- * `list_issues(input: { teamId: string; first?: number /* maximum: 50 *\/ }): Promise<unknown>`.
- *
- * Constraints the model must respect (`minimum`, `maximum`, `pattern`, …) stay
- * as comments. Rendering is deterministic, so the same schemas always produce
- * the same text.
- */
-
 import { isObject } from "#shared/guards.js";
 
 type Schema = Record<string, unknown>;
 
 const MAX_DEPTH = 6;
-/**
- * Bounds rendering work, not just output: shared `$ref` targets can otherwise
- * expand exponentially within {@link MAX_DEPTH}. Anything past this many
- * schema nodes would exceed {@link MAX_SIGNATURE_LENGTH} anyway.
- */
 const MAX_NODES = 1_000;
-/** Bounds what one remote schema can add to model context. */
 const MAX_SIGNATURE_LENGTH = 4_000;
+const MAX_OUTPUT_TYPE_LENGTH = 1_000;
 const MAX_DESCRIPTION_LENGTH = 120;
 const CONSTRAINT_KEYS = [
   "format",
@@ -38,7 +23,6 @@ const CONSTRAINT_KEYS = [
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/u;
 
 interface RenderContext {
-  /** Shared across one schema's render; counts down to zero. */
   readonly budget: { remaining: number };
   readonly depth: number;
   readonly descriptions: boolean;
@@ -53,28 +37,47 @@ interface SignatureInput {
 }
 
 export function renderToolSignature(input: SignatureInput): string {
-  const signature = renderSignature(input, true);
-  if (signature.length <= MAX_SIGNATURE_LENGTH) return signature;
-  // A field missing from the signature reads as a field the tool doesn't have,
-  // so property names outrank their descriptions.
-  const compact = renderSignature(input, false);
-  return compact.length > MAX_SIGNATURE_LENGTH
-    ? `${compact.slice(0, MAX_SIGNATURE_LENGTH - 3)}...`
-    : compact;
+  const outputType = renderOutputType(input.outputSchema) ?? "unknown";
+  return capped(
+    (descriptions) => renderSignature(input, descriptions, outputType),
+    MAX_SIGNATURE_LENGTH,
+  );
 }
 
-function renderSignature(input: SignatureInput, descriptions: boolean): string {
-  const render = (schema: Schema) =>
-    renderType(schema, {
-      budget: { remaining: MAX_NODES },
-      depth: 0,
-      descriptions,
-      refs: new Set(),
-      root: schema,
-    });
-  const inputType = input.inputSchema === undefined ? "{}" : render(input.inputSchema);
-  const outputType = input.outputSchema === undefined ? "unknown" : render(input.outputSchema);
+export function renderOutputType(outputSchema: Schema | undefined): string | undefined {
+  if (outputSchema === undefined) return undefined;
+  const type = capped(
+    (descriptions) => renderSchema(outputSchema, descriptions),
+    MAX_OUTPUT_TYPE_LENGTH,
+  );
+  return type === "unknown" ? undefined : type;
+}
+
+export function isIdentifier(name: string): boolean {
+  return IDENTIFIER.test(name);
+}
+
+function capped(render: (descriptions: boolean) => string, max: number): string {
+  const full = render(true);
+  if (full.length <= max) return full;
+  const compact = render(false);
+  return compact.length > max ? `${compact.slice(0, max - 3)}...` : compact;
+}
+
+function renderSignature(input: SignatureInput, descriptions: boolean, outputType: string): string {
+  const inputType =
+    input.inputSchema === undefined ? "{}" : renderSchema(input.inputSchema, descriptions);
   return `${input.name}(input: ${inputType}): Promise<${outputType}>`;
+}
+
+function renderSchema(schema: Schema, descriptions: boolean): string {
+  return renderType(schema, {
+    budget: { remaining: MAX_NODES },
+    depth: 0,
+    descriptions,
+    refs: new Set(),
+    root: schema,
+  });
 }
 
 function renderType(schema: unknown, context: RenderContext): string {
@@ -144,7 +147,7 @@ function renderObject(schema: Schema, context: RenderContext): string {
       : [],
   );
   const fields = Object.entries(properties).map(([key, value]) => {
-    const name = IDENTIFIER.test(key) ? key : JSON.stringify(key);
+    const name = isIdentifier(key) ? key : JSON.stringify(key);
     const optional = required.has(key) ? "" : "?";
     const comment = isObject(value) ? propertyComment(value, context) : "";
     return `${name}${optional}: ${renderType(value, next(context))}${comment}`;
@@ -175,11 +178,6 @@ function propertyComment(property: Schema, context: RenderContext): string {
   return ` /* ${parts.join("; ").replaceAll("*/", "* /")} */`;
 }
 
-/**
- * A property merged with the `$ref` targets it chains through, since a
- * referenced property is described by its target. Keywords nearer the
- * property win.
- */
 function describedSchema(property: Schema, context: RenderContext): Schema {
   let schema = property;
   const refs = new Set(context.refs);

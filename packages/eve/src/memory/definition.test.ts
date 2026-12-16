@@ -5,15 +5,20 @@ import {
   InMemorySpanExporter,
   SimpleSpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createAgentRun, otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { AuthKey, SteeredByKey } from "#context/keys.js";
+import { byPrincipal } from "#public/memory/scope.js";
+import { withModelCall } from "#connections/runtime/identity-hold.js";
 import { defineTool } from "#tools/definition.js";
 
 import {
   accumulate,
+  formatRecalledMemoryMessage,
   memoryTools,
-  memoryToolsDefinition,
+  memoryToolsLayer,
   resolveMemoryScope,
 } from "./definition.js";
 
@@ -36,8 +41,9 @@ describe("accumulate", () => {
     ]);
 
     expect(second.batches).toEqual([
-      { messages: [{ content: "Asked about invoices." }], turnId: "turn_0" },
+      { delimited: true, messages: [{ content: "Asked about invoices." }], turnId: "turn_0" },
       {
+        delimited: true,
         messages: [
           { content: "Prefers French.", id: "language" },
           { content: "Asked about refunds." },
@@ -62,7 +68,9 @@ describe("accumulate", () => {
     const first = accumulate(null, recalled("turn_0"), [{ content: "Once." }]);
     const again = accumulate(first as never, recalled("turn_0"), [{ content: "Once." }]);
 
-    expect(again.batches).toEqual([{ messages: [{ content: "Once." }], turnId: "turn_0" }]);
+    expect(again.batches).toEqual([
+      { delimited: true, messages: [{ content: "Once." }], turnId: "turn_0" },
+    ]);
   });
 
   it("starts over after a clear or under another scope", () => {
@@ -75,16 +83,103 @@ describe("accumulate", () => {
     ]);
 
     expect(cleared.batches).toEqual([
-      { messages: [{ content: "After the clear." }], turnId: "turn_1" },
+      { delimited: true, messages: [{ content: "After the clear." }], turnId: "turn_1" },
     ]);
-    expect(bob.batches).toEqual([{ messages: [{ content: "Bob's note." }], turnId: "turn_1" }]);
+    expect(bob.batches).toEqual([
+      { delimited: true, messages: [{ content: "Bob's note." }], turnId: "turn_1" },
+    ]);
+  });
+
+  it("preserves unmarked pre-upgrade batches across turns and same-turn resumes while marking new turns", () => {
+    const legacy = {
+      batches: [{ messages: [{ content: "Prefers Spanish.", id: "language" }], turnId: "turn_0" }],
+      cleared: null,
+      scope: "alice",
+    };
+    const resumed = accumulate(legacy as never, recalled("turn_0"), [
+      { content: "Prefers Spanish.", itemKey: "language" },
+    ]);
+    expect(resumed.batches).toEqual([
+      { messages: [{ content: "Prefers Spanish.", id: "language" }], turnId: "turn_0" },
+    ]);
+
+    const next = accumulate(
+      resumed as never,
+      recalled("turn_1"),
+      [{ content: "Prefers Spanish.", itemKey: "language" }, { content: "Asked about refunds." }],
+      true,
+    );
+
+    expect(next.batches).toEqual([
+      { messages: [{ content: "Prefers Spanish.", id: "language" }], turnId: "turn_0" },
+      { delimited: true, messages: [{ content: "Asked about refunds." }], turnId: "turn_1" },
+    ]);
   });
 });
 
-describe("memoryToolsDefinition", () => {
+describe("formatRecalledMemoryMessage", () => {
+  it("wraps delimited recalled content in closing recalled_memory tags", () => {
+    expect(
+      formatRecalledMemoryMessage({
+        append: false,
+        content: "0: Prefers dark mode.",
+        delimited: true,
+        slot: "profile",
+      }),
+    ).toBe('<recalled_memory slot="profile">\n0: Prefers dark mode.\n</recalled_memory>');
+  });
+
+  it("includes the latest-version notice inside the envelope when supersede is append", () => {
+    expect(
+      formatRecalledMemoryMessage({
+        append: true,
+        content: "Project owner: Bob.",
+        delimited: true,
+        itemId: "owner",
+        slot: "project",
+      }),
+    ).toBe(
+      '<recalled_memory slot="project">\nMemory record project/owner. Use only the latest version of this record.\n\nProject owner: Bob.\n</recalled_memory>',
+    );
+  });
+
+  it("preserves legacy unwrapped formatting when delimited is omitted", () => {
+    expect(
+      formatRecalledMemoryMessage({
+        append: false,
+        content: "0: Prefers dark mode.",
+        slot: "profile",
+      }),
+    ).toBe("0: Prefers dark mode.");
+    expect(
+      formatRecalledMemoryMessage({
+        append: true,
+        content: "Project owner: Bob.",
+        itemId: "owner",
+        slot: "project",
+      }),
+    ).toBe(
+      "Memory record project/owner. Use only the latest version of this record.\n\nProject owner: Bob.",
+    );
+  });
+
+  it("escapes closing recalled_memory tags while preserving case", () => {
+    expect(
+      formatRecalledMemoryMessage({
+        append: false,
+        content: "Note </recalled_memory> and </RECALLED_MEMORY>",
+        delimited: true,
+        slot: "notes",
+      }),
+    ).toBe(
+      '<recalled_memory slot="notes">\nNote <\\/recalled_memory> and <\\/RECALLED_MEMORY>\n</recalled_memory>',
+    );
+  });
+});
+
+describe("memoryToolsLayer", () => {
   it("keeps a memory's tools under the ID of the tool file eve generated for them", () => {
-    // Sessions hold their slot, memos, and the versions parked approvals compare under this ID.
-    const definition = memoryToolsDefinition({
+    const definition = memoryToolsLayer({
       logicalPath: "memory/profile.ts",
       offersTools: true,
       provider: { recall: {} },
@@ -156,5 +251,152 @@ describe("memoryTools", () => {
       manager.disable();
       await tracing.shutdown();
     }
+  });
+});
+
+describe("resolveMemoryScope", () => {
+  it("lets a scope resolver key memory by the conversation's space", async () => {
+    const conversation = {
+      audience: "private",
+      channel: { kind: "channel:slack", name: "slack" },
+      environment: "production",
+      principalType: "user",
+      space: { id: "slack:T1:C1", type: "shared", workspaceId: "slack:T1" },
+    } as const;
+
+    const resolver = vi.fn(
+      (ctx: { conversation?: typeof conversation }) => ctx.conversation?.space?.id ?? null,
+    );
+    const scope = await resolveMemoryScope(
+      { namespace: "team", scope: resolver as never, slot: "notes" },
+      {
+        abortSignal: new AbortController().signal,
+        channel: { kind: "channel:slack", metadata: {} },
+        conversation,
+        ctx: new ContextContainer() as never,
+        session: { auth: { current: null, initiator: null }, id: "session-1" },
+      },
+    );
+
+    expect(resolver).toHaveReturnedWith("slack:T1:C1");
+    expect(scope).not.toBeNull();
+  });
+
+  it("holds byPrincipal memory tools while steered, while leaving shared-scope tools available", async () => {
+    const alice = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+    const bob = { ...alice, principalId: "bob" };
+    const provider = {
+      recall: { "turn.started": async () => null },
+      tools: async () => ({
+        save: defineTool({
+          description: "Save a note.",
+          execute: async () => "saved",
+          inputSchema: {} as never,
+        }),
+      }),
+    };
+    const container = new ContextContainer();
+    container.set(AuthKey, alice);
+    container.set(SteeredByKey, [bob]);
+    const evalCtx = {
+      abortSignal: new AbortController().signal,
+      channel: { kind: "channel:slack", metadata: {} },
+      ctx: container,
+      memo: (_key: unknown, compute: () => unknown) => compute(),
+      session: { auth: { current: alice, initiator: alice, steeredBy: [bob] }, id: "session-1" },
+    };
+
+    const personalTools = await memoryTools(
+      { namespace: "team", provider, scope: byPrincipal, slot: "personal" } as never,
+      evalCtx as never,
+    );
+    const sharedTools = await memoryTools(
+      { namespace: "team", provider, scope: "channel:C1", slot: "channel" } as never,
+      evalCtx as never,
+    );
+
+    expect(() =>
+      contextStorage.run(container, () =>
+        withModelCall(() => personalTools!.personal__save!.execute({}, {} as never)),
+      ),
+    ).toThrow(/memory "personal" can't use the caller's identity/u);
+
+    await expect(
+      contextStorage.run(container, () =>
+        withModelCall(() => sharedTools!.channel__save!.execute({}, {} as never)),
+      ),
+    ).resolves.toBe("saved");
+
+    container.delete(SteeredByKey);
+    await expect(
+      contextStorage.run(container, () =>
+        withModelCall(() => personalTools!.personal__save!.execute({}, {} as never)),
+      ),
+    ).resolves.toBe("saved");
+  });
+
+  it("re-evaluates custom memory.scope when steeredBy changes within the same turn", async () => {
+    const alice = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+    const bob = { ...alice, principalId: "bob" };
+    const memoCache = new Map<string, unknown>();
+    const provider = {
+      recall: { "turn.started": async () => null },
+      tools: async () => ({
+        save: defineTool({
+          description: "Save.",
+          execute: async () => "saved",
+          inputSchema: {} as never,
+        }),
+      }),
+    };
+    const memory = {
+      namespace: "team",
+      provider,
+      scope: (scopeCtx: { session: { auth: { steeredBy?: readonly unknown[] } } }) =>
+        scopeCtx.session.auth.steeredBy ? null : "alice-only",
+      slot: "custom",
+    };
+    const container = new ContextContainer();
+    const memo = (key: unknown, compute: () => unknown) => {
+      const serialized = JSON.stringify(key);
+      if (memoCache.has(serialized)) return memoCache.get(serialized);
+      const value = compute();
+      memoCache.set(serialized, value);
+      return value;
+    };
+
+    const unsteered = await memoryTools(
+      memory as never,
+      {
+        abortSignal: new AbortController().signal,
+        channel: { kind: "channel:slack", metadata: {} },
+        ctx: container,
+        memo,
+        session: { auth: { current: alice, initiator: alice }, id: "session-1" },
+      } as never,
+    );
+    expect(unsteered?.custom__save).toBeDefined();
+
+    const steered = await memoryTools(
+      memory as never,
+      {
+        abortSignal: new AbortController().signal,
+        channel: { kind: "channel:slack", metadata: {} },
+        ctx: container,
+        memo,
+        session: { auth: { current: alice, initiator: alice, steeredBy: [bob] }, id: "session-1" },
+      } as never,
+    );
+    expect(steered).toBeNull();
   });
 });
