@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { slackMrkdwnToGfm } from "#channels/slack/mrkdwn.js";
+import { linkSlackEntityIds, slackMrkdwnToGfm } from "#channels/slack/mrkdwn.js";
 
 describe("slackMrkdwnToGfm", () => {
   it("decodes user mentions with and without a display name", () => {
@@ -33,5 +33,73 @@ describe("slackMrkdwnToGfm", () => {
   it("leaves fenced and inline code untouched", () => {
     expect(slackMrkdwnToGfm("```\n*not bold*\n```")).toBe("```\n*not bold*\n```");
     expect(slackMrkdwnToGfm("call `*foo*` here")).toBe("call `*foo*` here");
+  });
+});
+
+describe("linkSlackEntityIds", () => {
+  it("converts @U/@W user IDs and #C/#G channel IDs into Slack mentions", () => {
+    expect(linkSlackEntityIds("Ask @U01234567 or @W0123456789AB in #C012345678 / #G01234567")).toBe(
+      "Ask <@U01234567> or <@W0123456789AB> in <#C012345678> / <#G01234567>",
+    );
+  });
+
+  it("preserves surrounding punctuation and Markdown emphasis", () => {
+    expect(linkSlackEntityIds("(**@U01234567**, _@U01234567_, __#C012345678__!)")).toBe(
+      "(**<@U01234567>**, _<@U01234567>_, __<#C012345678>__!)",
+    );
+  });
+
+  it("does not double-wrap existing mentions, Slack links, or word-prefixed tokens", () => {
+    const text = [
+      "Already <@U01234567>, <@U01234567|alice>, <#C012345678>,",
+      "<!subteam^S01234567|@U01234567>, <https://example.com|ask @U01234567>,",
+      "email foo@U01234567",
+    ].join(" ");
+    expect(linkSlackEntityIds(text)).toBe(text);
+  });
+
+  it("leaves unprefixed IDs, names, all-caps words, hex colors, and out-of-range IDs untouched", () => {
+    const text =
+      "U01234567 C012345678 @alice #general @WAREHOUSE @UNASSIGNED #COMPLIANCE #CHANGELOGS @U123 #C123456 #CAFEBABE #CCDDEEFF @U0123456789ABC";
+    expect(linkSlackEntityIds(text)).toBe(text);
+  });
+
+  it("skips fenced code blocks, single/multi-backtick and multiline code spans, Markdown links, and URLs", () => {
+    const text = [
+      "Ping @U01234567 and see:",
+      "`@U01234567 #C012345678`",
+      "``@U01234567 ` #C012345678``",
+      "`line 1\n@U01234567 #C012345678`",
+      "```ts\n@U01234567 #C012345678\n```",
+      "~~~\n@U01234567 #C012345678\n~~~",
+      "[contact @U01234567](https://example.com/#C012345678)",
+      "https://example.com/@U01234567#C012345678",
+      "[not a link @U01234567]",
+      "and #C012345678",
+    ].join("\n");
+    const expected = [
+      "Ping <@U01234567> and see:",
+      "`@U01234567 #C012345678`",
+      "``@U01234567 ` #C012345678``",
+      "`line 1\n@U01234567 #C012345678`",
+      "```ts\n@U01234567 #C012345678\n```",
+      "~~~\n@U01234567 #C012345678\n~~~",
+      "[contact @U01234567](https://example.com/#C012345678)",
+      "https://example.com/@U01234567#C012345678",
+      "[not a link <@U01234567>]",
+      "and <#C012345678>",
+    ].join("\n");
+    expect(linkSlackEntityIds(text)).toBe(expected);
+  });
+
+  it("handles unmatched brackets and backticks in linear time", () => {
+    const manyBrackets = `${"[".repeat(20_000)} @U01234567`;
+    expect(linkSlackEntityIds(manyBrackets)).toBe(`${"[".repeat(20_000)} <@U01234567>`);
+
+    const unclosedBacktickAcrossParagraph = "`unclosed\n\n@U01234567";
+    expect(linkSlackEntityIds(unclosedBacktickAcrossParagraph)).toBe("`unclosed\n\n<@U01234567>");
+
+    const unclosedFence = "```\n@U01234567";
+    expect(linkSlackEntityIds(unclosedFence)).toBe(unclosedFence);
   });
 });
