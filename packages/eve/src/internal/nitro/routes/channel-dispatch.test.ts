@@ -37,6 +37,7 @@ import {
   dispatchChannelRequest,
   dispatchChannelWebSocketRequest,
 } from "#internal/nitro/routes/channel-dispatch.js";
+import { HttpError } from "#channel/http-error.js";
 import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
 
 vi.mock("#internal/nitro/routes/runtime-stack.js", () => ({
@@ -276,6 +277,59 @@ describe("agent bundle resolution failures", () => {
       error: "The agent could not be loaded for this request.",
       ok: false,
     });
+  });
+});
+
+describe("agent bundle resolution rejected with an HttpError", () => {
+  const rejection = new HttpError(422, {
+    code: "snapshot_missing",
+    message: "No snapshot published.",
+  });
+
+  it.each([
+    [
+      "a channel request",
+      async () => await dispatchChannelRequest(createEvent(), "GET /slack", {} as never),
+    ],
+    [
+      "a preflight",
+      async () =>
+        await dispatchChannelPreflightRequest(
+          createEvent({ method: "OPTIONS", url: "https://eve.test/stream" }),
+          "/stream",
+          {} as never,
+        ),
+    ],
+  ])("answers %s with the error's own status and body", async (_label, run) => {
+    mockedResolveNitroChannelRuntimeBundle.mockRejectedValue(rejection);
+
+    const response = await run();
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({
+      code: "snapshot_missing",
+      error: "No snapshot published.",
+      ok: false,
+    });
+  });
+
+  it("rejects a websocket upgrade with the error's own status", async () => {
+    mockedResolveNitroChannelRuntimeBundle.mockRejectedValue(rejection);
+
+    const hooks = await dispatchChannelWebSocketRequest(
+      createEvent(),
+      "WEBSOCKET /ws",
+      {} as never,
+    );
+
+    let thrown: unknown;
+    try {
+      hooks.upgrade?.(new Request("https://eve.test/ws"));
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Response);
+    expect((thrown as Response).status).toBe(422);
   });
 });
 
