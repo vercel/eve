@@ -115,6 +115,9 @@ export default selfImprovement({
   await writeFile(
     path.join(directory, "public-api.ts"),
     `import type { FrictionOptions, FrictionReport, Report, SelfImprovementOptions } from "@eve/self-improvement/core";
+import { toolFailureCategory } from "@eve/self-improvement/telemetry";
+export const category = (error: Error): string | undefined => toolFailureCategory({ name: "git__gh", error });
+export const coverage = (report: Report) => report.failureCoverage?.comparison?.compared;
 export const friction: FrictionOptions = {
   include: caller => caller.attributes.optIn === "yes",
   authorize: caller => caller.attributes.reviewer === "yes",
@@ -150,6 +153,10 @@ export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verifica
       `import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { toolFailureCategory } from "@eve/self-improvement/telemetry";
+const failure = Object.assign(new Error("PRIVATE"), { name: "SandboxLeaseTimeoutError" });
+assert.equal(toolFailureCategory({ name: "git__gh", error: failure }), "lease_timeout");
+assert.equal(toolFailureCategory({ name: "git__gh", error: new Error("PRIVATE") }), undefined);
 const consumer = createRequire(path.join(process.cwd(), "package.json"));
 assert.throws(() => consumer.resolve("pg"), { code: "MODULE_NOT_FOUND" }, "Blob installation pulled in the optional Postgres driver");`,
     ],

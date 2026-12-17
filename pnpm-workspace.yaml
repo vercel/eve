@@ -129,5 +129,3 @@ minimumReleaseAgeExclude:
   - "@stripe/link-sdk@3.1.0"
   - "claude-mem@15.18.1"
   - "quickjs-wasi@3.10.0"
-patchedDependencies:
-  "@vercel/geistdocs@3.1.7": patches/@vercel__geistdocs@3.1.7.patch

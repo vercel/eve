@@ -25,10 +25,6 @@ describe("resolveEveDistImport", () => {
         "eve-source": "./src/framework/adapters/next/with-eve-loader.ts",
         default: "./dist/src/framework/adapters/next/with-eve-loader.dist.js",
       },
-      "#sandbox/runtime/bindings/just-bash-loader.js": {
-        "eve-source": "./src/sandbox/runtime/bindings/just-bash-loader.ts",
-        default: "./dist/src/sandbox/runtime/bindings/just-bash-loader.dist.js",
-      },
       "#compiled/*": { "eve-source": "./.generated/compiled/*", default: "./dist/src/compiled/*" },
       "#*.js": { "eve-source": "./src/*.ts", default: "./dist/src/*.js" },
     });
@@ -49,10 +45,6 @@ describe("resolveEveDistImport", () => {
     [
       "#framework/adapters/next/with-eve-loader.js",
       `${root}framework/adapters/next/with-eve-loader.dist.js`,
-    ],
-    [
-      "#sandbox/runtime/bindings/just-bash-loader.js",
-      `${root}sandbox/runtime/bindings/just-bash-loader.dist.js`,
     ],
     ["#context/logging.js", `${root}context/logging.js`],
     ["#cli/dev/tui/tui.js", `${root}cli/dev/tui/tui.js`],

@@ -5,6 +5,7 @@ import {
   type RemoteAgentDefinition,
   type RemoteAgentUrl,
 } from "#definitions/authoring/remote-agent.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import { normalizePublicRoutePrefix } from "#shared/public-route-prefix.js";
 import type { AgentToolExposure } from "#shared/agent-definition.js";
 
@@ -95,7 +96,7 @@ function defaultWorkspaceAgentTransport(name: string): WorkspaceAgentTransport {
 }
 
 function requireVercelWorkspaceEnvironment(): void {
-  if (process.env.VERCEL) return;
+  if (isVercelEnvironment()) return;
   throw new Error(
     "No default workspace-agent transport is available in this environment. Provide transport to defineWorkspaceAgent().",
   );

@@ -1,4 +1,4 @@
-import { refineFailureSignature } from "./classify.js";
+import { hasCause, refineFailureSignature } from "./classify.js";
 import { digest } from "./config.js";
 import { metricPriority } from "./gates.js";
 import type {
@@ -25,15 +25,23 @@ export function withoutRoots(
     (o) => !excludedRoots.has(o.session) && !(o.delegated && excludedRoots.has(o.delegated.root)),
   );
 }
+export function significantGap(unclassified: number, failures: number): boolean {
+  return unclassified >= 5 && unclassified * 4 >= failures;
+}
+function unexplained(o: Observation): boolean {
+  return !hasCause(o.attributes?.errorCategory, o.error?.code);
+}
 export function rankFindings(
   evidence: Evidence,
   baseline?: Evidence,
   extraFindings: readonly Finding[] = [],
   excludedRoots: ReadonlySet<string> = new Set(),
+  attempted: ReadonlySet<string> = new Set(),
 ): Finding[] {
   if (!evidence.complete) return [];
   const findings: Finding[] = [];
   const observations = withoutRoots(evidence.observations, excludedRoots);
+  const measureCoverage = telemetryGaps(observations) === 0;
   const targets = new Set(
     observations.filter((o) => o.kind === "tool" || o.kind === "turn").map((o) => o.target),
   );
@@ -90,6 +98,23 @@ export function rankFindings(
 
     if (!evidence.observationsComplete) continue;
 
+    if (measureCoverage) {
+      const toolFailures = failed.filter((o) => o.kind === "tool");
+      const unknown = toolFailures.filter(unexplained);
+      if (significantGap(unknown.length, toolFailures.length)) {
+        const sessions = new Set(unknown.map((o) => o.delegated?.root ?? o.session)).size;
+        if (sessions >= 2)
+          findings.push({
+            ...finding(
+              "classification",
+              unknown.length,
+              `${unknown.length}/${toolFailures.length} tool failures lack a cause across ${sessions} root sessions`,
+              new Set(unknown.map((o) => o.principal)).size,
+            ),
+            samples: toolFailures.length,
+          });
+      }
+    }
     if (corrected.size) {
       const priorCalls =
         baseline?.observations.filter(
@@ -152,12 +177,15 @@ export function rankFindings(
     });
   const merged = new Map<string, Finding>();
   for (const item of [...findings, ...extraFindings]) {
+    if (attempted.has(item.id)) continue;
     const existing = merged.get(item.id);
     if (!existing || item.count > existing.count) merged.set(item.id, item);
   }
-  return [...merged.values()]
-    .sort((a, b) => metricPriority(b.metric) - metricPriority(a.metric) || b.count - a.count)
-    .slice(0, 3);
+  const ranked = [...merged.values()].sort(
+    (a, b) => metricPriority(b.metric) - metricPriority(a.metric) || b.count - a.count,
+  );
+  const coverage = ranked.find((f) => f.metric === "classification");
+  return ranked.filter((f) => f.metric !== "classification" || f === coverage).slice(0, 3);
 }
 export function summarizeUsage(evidence: Evidence) {
   const runs = evidence.runs.filter((r) => !r.scheduled);
@@ -368,14 +396,16 @@ export function uncategorizedFailures(
   const shapes = new Map<string, number>();
   type Group = FailureCoverage["groups"][number];
   const groups = new Map<string, Group>();
+  const comparison = { compared: 0, resolved: 0, changed: 0, lost: 0, unresolved: 0 };
   let uncategorized = 0,
     withShape = 0,
     missingText = 0;
   for (const o of failed) {
-    const category = o.attributes?.errorCategory;
-    if (o.error?.code && o.error.code !== "ACTION_RESULT_FAILED" && category === undefined)
-      continue;
-    if (category !== undefined && category !== "other") continue;
+    if (o.classification) {
+      comparison.compared++;
+      if (o.classification !== "unchanged") comparison[o.classification]++;
+    }
+    if (!unexplained(o)) continue;
     uncategorized++;
     const { failure, exitCode, status, errorShape, errorTextMissing } = o.attributes ?? {};
     const group: Omit<Group, "count"> = { target: o.target };
@@ -401,6 +431,7 @@ export function uncategorizedFailures(
   return {
     failures: failed.length,
     uncategorized,
+    ...(comparison.compared && { comparison }),
     withShape,
     missingText,
     unrecorded: uncategorized - withShape - missingText,

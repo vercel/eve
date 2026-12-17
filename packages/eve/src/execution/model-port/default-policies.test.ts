@@ -375,7 +375,25 @@ describe("policy-as-harness default model-call layers", () => {
     const nudgedReq = await inContext(ctx, () =>
       runCallStage(
         DEFAULT_STACK,
-        makeTurnCallCtx({ request: { tools: MENU_TOOLS } }),
+        makeTurnCallCtx({
+          request: {
+            messages: [
+              {
+                role: "assistant",
+                content: [
+                  {
+                    callId: "srvtoolu_1",
+                    input: { query: "weekly report" },
+                    providerExecuted: true,
+                    toolName: "web_search",
+                    type: "tool-call",
+                  },
+                ],
+              },
+            ],
+            tools: { lookup: MENU_TOOLS.lookup! },
+          },
+        }),
         async (req) => {
           if (++nudgeCalls === 1) {
             throw new EmptyModelResponseError({
@@ -391,7 +409,17 @@ describe("policy-as-harness default model-call layers", () => {
     expect(nudgeCalls).toBe(2);
     expect(nudgedReq.reasoning).toBe("low");
     expect(Object.keys(nudgedReq.tools ?? {})).toEqual(["lookup"]);
-    expect(JSON.stringify(nudgedReq.messages)).toContain("almost there");
+    expect(nudgedReq.messages).toEqual([
+      {
+        role: "assistant",
+        content: [{ text: '[web_search call] {"query":"weekly report"}', type: "text" }],
+      },
+      {
+        content: expect.stringContaining("almost there"),
+        kind: "execution.retry",
+        role: "user",
+      },
+    ]);
   });
 
   it("compactOnOverflow calls ctx.compact({ overflow: true }) once and retries, skipping if output was emitted", async () => {

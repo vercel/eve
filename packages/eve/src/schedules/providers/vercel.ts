@@ -5,7 +5,12 @@ import type {
 } from "#compiled/@vercel/schedules/index.js";
 
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import { isVercelSchedulesDevEnvironment } from "#schedules/internal/dev-environment.js";
+import {
+  SCHEDULE_DISPATCH_PAYLOAD_VERSION,
+  scheduleDispatchPayloadSchema,
+} from "#schedules/internal/verify-delivery.js";
 import type {
   ScheduleExpression,
   SchedulePage,
@@ -83,6 +88,30 @@ export function vercelScheduleProvider(
       );
       return response === null ? null : fromVercelSchedule(response);
     },
+    async getPayload(context, name) {
+      const schedules = await client(context.abortSignal);
+      try {
+        const stored = await schedules.getPayload({ name, namespace: context.namespace });
+        if (stored === null) return null;
+        let dispatch: unknown;
+        try {
+          dispatch = stored.json();
+        } catch {
+          throw new Error("Invalid schedule dispatch payload.");
+        }
+        const parsed = scheduleDispatchPayloadSchema.safeParse(dispatch);
+        if (
+          !parsed.success ||
+          parsed.data.eve.application !== context.target.key ||
+          parsed.data.eve.collection !== context.collection
+        )
+          throw new Error("Invalid schedule dispatch payload.");
+        return parsed.data.payload;
+      } catch (error) {
+        if (isNotFoundError(error)) return null;
+        throw error;
+      }
+    },
     async update(context, name, patch) {
       const expression = patch.expression;
       const params: UpdateScheduleParams = { name, namespace: context.namespace };
@@ -143,7 +172,7 @@ function createDispatchPayload(context: ScheduleProviderContext, payload: unknow
     eve: {
       application: context.target.key,
       collection: context.collection,
-      version: 1,
+      version: SCHEDULE_DISPATCH_PAYLOAD_VERSION,
     },
     payload,
   };
@@ -245,7 +274,7 @@ function isSingleAtPassedError(error: unknown): boolean {
 
 function assertSupportedVercelEnvironment(): void {
   if (isVercelSchedulesDevEnvironment()) return;
-  if (!process.env.VERCEL?.trim()) {
+  if (!isVercelEnvironment()) {
     throw new Error("vercelScheduleProvider() requires a Vercel deployment or eve dev.");
   }
 }

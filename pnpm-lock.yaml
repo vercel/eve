@@ -291,9 +291,6 @@ overrides:
 
 packageExtensionsChecksum: sha256-fxwBVaoXvohsEoNDrq9IDep7NJqyznzoxS4/6Js8fGY=
 
-patchedDependencies:
-  '@vercel/geistdocs@3.1.7': 21f7c81dc97e5938be34e16c33ee14f8e461ac3e22a0f4b5f7fd3e0685c85ad4
-
 importers:
 
   .:
@@ -363,8 +360,8 @@ importers:
         specifier: 2.0.1
         version: 2.0.1(@sveltejs/kit@3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(@types/react@19.3.0)(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(nuxt@4.6.4(b808e6b800d73d2fb6f2a3d7092a5fd0))(react@19.3.1)(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vue@3.5.45(typescript@6.0.3))
       '@vercel/geistdocs':
-        specifier: 3.1.7
-        version: 3.1.7(patch_hash=21f7c81dc97e5938be34e16c33ee14f8e461ac3e22a0f4b5f7fd3e0685c85ad4)(2bc26585eab630cfad0ca6a59cfa08ce)
+        specifier: 4.0.0
+        version: 4.0.0(2bc26585eab630cfad0ca6a59cfa08ce)
       '@vercel/speed-insights':
         specifier: 2.1.0
         version: 2.1.0(@sveltejs/kit@3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(@types/react@19.3.0)(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(nuxt@4.6.4(b808e6b800d73d2fb6f2a3d7092a5fd0))(react@19.3.1)(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vue@3.5.45(typescript@6.0.3))
@@ -2017,8 +2014,8 @@ importers:
         specifier: 'catalog:'
         version: 4.0.0
       '@vercel/schedules':
-        specifier: 0.0.3
-        version: 0.0.3
+        specifier: 0.1.0
+        version: 0.1.0
       '@vercel/sdk':
         specifier: 1.28.63
         version: 1.28.63
@@ -2174,8 +2171,8 @@ importers:
   packages/eve-board:
     dependencies:
       '@vercel/board':
-        specifier: 0.59.0
-        version: 0.59.0(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@2.9.0)(@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve))(@vercel/queue@0.11.1(@opentelemetry/api@1.9.1))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))
+        specifier: ^0.83.1
+        version: 0.83.1(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@2.9.0)(@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve))(@vercel/queue@0.11.1(@opentelemetry/api@1.9.1))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -9494,8 +9491,8 @@ packages:
     resolution: {integrity: sha512-o+1CMRlT8/RvGo1aGkFv40F7v3MLdSOaVaIccepBXWrXgonKId3hHKSKGQ+iBDPoSe03crmHfhpHtTs0CCXiig==}
     engines: {node: '>=20.0.0'}
 
-  '@vercel/board@0.59.0':
-    resolution: {integrity: sha512-P07DL0cqjky7XyfJe1p4tJap5yxMt/DtYt/FRR15HWL1IG7Ut6PaXEKV6YASHT0nvtKMFvMuDIop2ZRoUf8ISQ==}
+  '@vercel/board@0.83.1':
+    resolution: {integrity: sha512-wMDT6qbIcOiNXL3ZsZSyA5ykfysBuuhzCQsoPIuota8hVXblZ1BHnIsmIkAJsDn1lNteVGJx8JikkwyAoDolcA==}
     engines: {node: '>=22.18'}
     hasBin: true
     peerDependencies:
@@ -9703,8 +9700,8 @@ packages:
       ws:
         optional: true
 
-  '@vercel/geistdocs@3.1.7':
-    resolution: {integrity: sha512-ELZC8Zf3a8jqFCOpg6v3+NNp6XssNIdkXXScEuvF0VR5KEjMPO9GRkF/N02tFl6LUuulF9AZrsfjeC5Hanm+6w==}
+  '@vercel/geistdocs@4.0.0':
+    resolution: {integrity: sha512-xiAbPmI0quFZMG0SFPepYjLeDJUMF41NJMh/fIaEjtTuOPhxkHbYDdA5aueR/2RvZhtHFFlD+7XVkND5ncz7TQ==}
     hasBin: true
     peerDependencies:
       '@types/mermaid': '*'
@@ -9814,8 +9811,8 @@ packages:
     resolution: {integrity: sha512-wFYlkheUEofX47e5MWKQ80MumZ+tYmqLc+Ni3DT4mMRXiQdbyg1caH7hSr24CgnGVWmRO0QV8oQwi6Pgyt9CRQ==}
     engines: {node: '>=22.19.0'}
 
-  '@vercel/schedules@0.0.3':
-    resolution: {integrity: sha512-7wTFQjt5U000dmGBkoT47kK8erg3PSo0S+oOd9hOlV+YqnzbRUvOeybkqkr/Ced7wpelk/x7W8itRdsrSnr+LQ==}
+  '@vercel/schedules@0.1.0':
+    resolution: {integrity: sha512-PZLhPCpAwAkUnD7x1qyEozoWPrIr+sUCrlEESBJhLfNBXcj2FLUlbdcgVAPCGnUKZKn0br8cZPqX8wEv7TzyYQ==}
     engines: {node: '>=20.0.0'}
 
   '@vercel/sdk@1.28.63':
@@ -25102,7 +25099,7 @@ snapshots:
       throttleit: 2.1.0
       undici: 6.28.1
 
-  '@vercel/board@0.59.0(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@2.9.0)(@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve))(@vercel/queue@0.11.1(@opentelemetry/api@1.9.1))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))':
+  '@vercel/board@0.83.1(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@2.9.0)(@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve))(@vercel/queue@0.11.1(@opentelemetry/api@1.9.1))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))':
     dependencies:
       '@vercel/oidc': 3.8.10
       jose: 6.2.17
@@ -25205,7 +25202,7 @@ snapshots:
       '@types/ws': 8.18.1
       ws: 8.23.1
 
-  '@vercel/geistdocs@3.1.7(patch_hash=21f7c81dc97e5938be34e16c33ee14f8e461ac3e22a0f4b5f7fd3e0685c85ad4)(2bc26585eab630cfad0ca6a59cfa08ce)':
+  '@vercel/geistdocs@4.0.0(2bc26585eab630cfad0ca6a59cfa08ce)':
     dependencies:
       '@ai-sdk/react': 3.0.288(@types/react@19.3.0)(react@19.3.1)(zod@4.6.7)
       '@clack/prompts': 0.11.0
@@ -25424,7 +25421,7 @@ snapshots:
       - bare-abort-controller
       - react-native-b4a
 
-  '@vercel/schedules@0.0.3':
+  '@vercel/schedules@0.1.0':
     dependencies:
       '@vercel/oidc': 3.8.10
 

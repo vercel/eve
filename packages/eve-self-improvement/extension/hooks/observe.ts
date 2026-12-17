@@ -183,6 +183,7 @@ export default defineHook({
               : undefined,
           revision: process.env.VERCEL_GIT_COMMIT_SHA,
           ...(error && { error }),
+          ...(classified.classification && { classification: classified.classification }),
           ...(classified.attributes && { attributes: classified.attributes }),
           ...(classified.degraded && { degraded: true }),
           ...(delegated && { delegated }),

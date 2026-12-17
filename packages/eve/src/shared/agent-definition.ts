@@ -19,6 +19,8 @@ export interface AgentModelOptionsDefinition {
   readonly providerOptions?: Record<string, JsonObject>;
   /** Prompt-cache breakpoints eve places for this model. */
   readonly promptCache?: AgentPromptCacheDefinition;
+  /** Experimental: announce the active model's Anthropic prompt-cache wait budget in user-role context messages whenever model caching state changes. Off by default. */
+  readonly experimentalCacheAwareWaits?: boolean;
   /**
    * Adds an `agent:<name>` tag to `providerOptions.gateway.tags` on this model's AI Gateway
    * calls, so AI Gateway can report spend per agent when several agents share a project. The
@@ -33,8 +35,6 @@ export interface AgentModelOptionsDefinition {
  * Prompt caching for direct models and Anthropic models on AI Gateway.
  */
 export interface AgentPromptCacheDefinition {
-  /** Experimental: announce the active model's Anthropic prompt-cache wait budget in user-role context messages whenever model caching state changes. Off by default. */
-  readonly experimentalCacheAwareWaits?: boolean;
   /**
    * Places Anthropic cache breakpoints on every call. eve already does this for Anthropic models
    * it recognizes by provider or model id; set it for one it can't, such as a Bedrock application
@@ -77,6 +77,7 @@ export type InternalAgentModelDefinition = {
   sourceModelResolver?: true;
   providerOptions?: Record<string, JsonObject>;
   promptCache?: AgentPromptCacheDefinition;
+  experimentalCacheAwareWaits?: boolean;
   credentialed?: true;
   gatewayAgentTag?: boolean;
 };

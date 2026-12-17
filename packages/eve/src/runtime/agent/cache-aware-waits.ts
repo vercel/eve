@@ -13,7 +13,7 @@ import type { JsonObject } from "#shared/json.js";
 
 export interface CacheWaitTarget {
   readonly profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">;
-  readonly reference: { readonly promptCache?: { readonly experimentalCacheAwareWaits?: boolean } };
+  readonly reference: { readonly experimentalCacheAwareWaits?: boolean };
 }
 
 export const PROMPT_CACHE_ANNOUNCEMENT_KEY = "eve.promptCache";
@@ -35,7 +35,7 @@ export function cacheAwareWaitTtl(
   { profile, reference }: CacheWaitTarget,
   providerOptions: Readonly<Record<string, unknown>> | undefined,
 ): "5m" | "1h" | undefined {
-  return reference.promptCache?.experimentalCacheAwareWaits === true
+  return reference.experimentalCacheAwareWaits === true
     ? (profile.anthropicCache?.ttl ??
         (profile.gateway &&
         profile.provider === "anthropic" &&

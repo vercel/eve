@@ -1063,6 +1063,24 @@ describe("buildAgentGraph source graph", () => {
     );
   });
 
+  it("accepts experimentalCacheAwareWaits on a non-Anthropic AI Gateway model", async () => {
+    const sourceRegistry = registry([
+      {
+        logicalPath: "agent.ts",
+        loadNamespace: async () => ({
+          default: defineAgent({
+            model: "google/gemini-2.5-pro",
+            modelContextWindowTokens: 200_000,
+            modelOptions: { experimentalCacheAwareWaits: true },
+          }),
+        }),
+      },
+    ]);
+
+    const compiled = await compileWithModules(sourceRegistry);
+    expect(compiled.config.model?.experimentalCacheAwareWaits).toBe(true);
+  });
+
   it("keeps prompt cache options on an Anthropic AI Gateway model", async () => {
     const sourceRegistry = registry([
       {

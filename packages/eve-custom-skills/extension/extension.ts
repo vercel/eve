@@ -17,6 +17,7 @@ export type {
   SkillScope,
   SkillScopeResolver,
   SkillValidator,
+  StoredSkill,
 } from "./lib/types.ts";
 
 export { default as create } from "./tools/create.ts";
