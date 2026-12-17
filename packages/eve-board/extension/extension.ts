@@ -11,6 +11,11 @@ import {
   normalizeBoardName,
 } from "./lib/client.ts";
 import { isValidBoardRouteBase } from "./lib/route.ts";
+import type {
+  BoardSessionResolver,
+  BoardTargetResolver,
+  BoardTenantAccept,
+} from "./lib/tenancy.ts";
 
 const fn = <T>() => z.custom<T>((value) => typeof value === "function", "expected a function");
 
@@ -121,6 +126,21 @@ export default defineExtension({
         )
         .optional(),
       /**
+       * Applies to every board the deployment serves, whether a single pinned board, configured `boards`, or a tenant
+       * board. A board the deployment serves by itself is its own tenant: `resolve` and `session` see its configured
+       * board ID or key and its team, and without `resolve` matches follow stored watches.
+       */
+      multiTenant: z
+        .object({
+          /** Adds the wake route `<route>/:team/:board/wake` for boards you don't configure. The route takes no credentials, so it serves only the pairs this returns true for; without `accept` the route doesn't exist. Not available with a pinned `url`, since a tenant board is a Vercel board addressed by ID. */
+          accept: fn<BoardTenantAccept>().optional(),
+          /** Chooses the sessions for each posted message or ready task instead of looking up a watch; `[]` skips the match. */
+          resolve: fn<BoardTargetResolver>().optional(),
+          /** Gives a session its current profile and grants, so outbound calls and tools act as that profile only. Its `outgoing` vets each post and reply the session writes. Required for sessions with their own profile: without it, a session that `resolve` or a tenant watch starts can't act, because nothing turns its profile into grants. */
+          session: fn<BoardSessionResolver>().optional(),
+        })
+        .optional(),
+      /**
        * Per-board configuration overrides and static boards. Omitting `"*"` (or setting
        * `"*": false`) allows only the listed boards; use `"*"` to also discover team boards, with
        * its fields as fallback defaults for them. Cannot combine with top-level `id`, `name`, or `url`.
@@ -156,6 +176,12 @@ export default defineExtension({
 
       if (value.configurers !== undefined) fail(["configurers"], CONFIGURERS_REMOVED);
       checkIdConflicts(value, [], "Cannot ");
+      if (value.multiTenant?.accept !== undefined && value.url !== undefined) {
+        fail(
+          ["multiTenant", "accept"],
+          "Cannot combine `multiTenant.accept` with a pinned `url`: tenant boards are Vercel boards addressed by ID.",
+        );
+      }
       if (value.boards === undefined) return;
       if (value.id !== undefined || value.name !== undefined || value.url !== undefined) {
         fail(
@@ -188,6 +214,16 @@ export default defineExtension({
             );
           }
           continue;
+        }
+        if (
+          value.multiTenant?.accept !== undefined &&
+          entry.id === undefined &&
+          entry.url === undefined
+        ) {
+          fail(
+            ["boards", key, "id"],
+            "Set `id` on every board you list when `multiTenant.accept` is set, so the tenant route can tell a listed board from an unlisted one.",
+          );
         }
         namedCount += 1;
         checkIdConflicts(entry, ["boards", key], `Board "${key}" cannot `);

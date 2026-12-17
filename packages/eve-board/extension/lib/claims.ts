@@ -2,8 +2,15 @@ import { defineState } from "eve/context";
 import type { HookDefinition } from "eve/hooks";
 import { createLogger } from "eve/internal/channels";
 
-import { selectBoardAsync } from "./boards.ts";
-import { boardErrorCode, type BoardClaim, type BoardClient, type BoardSettings } from "./client.ts";
+import { selectSessionBoard } from "./boards.ts";
+import {
+  boardAllows,
+  boardErrorCode,
+  type BoardClaim,
+  type BoardClient,
+  type BoardSettings,
+} from "./client.ts";
+import { BoardSessionLookupError, type BoardSessionRef } from "./tenancy.ts";
 import { boardClients } from "./watches.ts";
 
 const log = createLogger("board.claims");
@@ -49,6 +56,8 @@ export function taskSettlementMetaOf(tool: unknown): BoardTaskSettlementToolMeta
 
 export interface SessionBoardClaim {
   readonly board: string;
+  readonly team?: string;
+  readonly profile?: string;
   readonly channel: string;
   readonly claim: BoardClaim;
 }
@@ -276,22 +285,41 @@ function sessionSlot(): ClaimSlot {
   };
 }
 
+export function keepsClaim(error: unknown): boolean {
+  return boardErrorCode(error) !== undefined || error instanceof BoardSessionLookupError;
+}
+
+export async function heldTaskClient(
+  settings: BoardSettings,
+  held: BoardSessionRef & { readonly channel: string | null },
+): Promise<BoardClient> {
+  const resolved = await selectSessionBoard(settings, undefined, held);
+  if (held.channel !== null && !boardAllows(resolved.can, held.channel, "label")) {
+    throw new Error(`This session may no longer work tasks in "${held.channel}" on the board.`);
+  }
+  return boardClients(resolved).deployment;
+}
+
 export function createBoardClaimsHook(settings: () => BoardSettings): HookDefinition {
-  const resolveClient = async (boardKey: string): Promise<BoardClient | null> => {
+  const resolveClient = async (held: SessionBoardClaim): Promise<BoardClient | null> => {
+    const boardKey = held.board;
     try {
-      return boardClients(await selectBoardAsync(settings(), undefined, boardKey)).deployment;
+      return await heldTaskClient(settings(), held);
     } catch (error) {
-      if (boardErrorCode(error) !== undefined) {
+      if (keepsClaim(error)) {
         log.warn("couldn't resolve the held task's board; keeping the claim", {
           board: boardKey,
           error,
         });
         return null;
       }
-      log.warn("board task claim's board is no longer configured; clearing the session claim", {
-        board: boardKey,
-        error,
-      });
+      log.warn(
+        "board task claim's board is gone or its grants were withdrawn; clearing the session claim",
+        {
+          board: boardKey,
+          error,
+        },
+      );
       clearSessionClaim();
       return null;
     }
@@ -302,29 +330,27 @@ export function createBoardClaimsHook(settings: () => BoardSettings): HookDefini
       async "turn.started"() {
         const held = readSessionClaim();
         if (held === null) return;
-        const client = await resolveClient(held.board);
+        const client = await resolveClient(held);
         if (client !== null) await keepClaimInSlot(client, sessionSlot());
       },
       async "call.requested"() {
         const held = readSessionClaim();
         if (held === null) return;
-        const client = await resolveClient(held.board);
+        const client = await resolveClient(held);
         if (client !== null) await keepClaimInSlot(client, sessionSlot());
       },
       async "call.started"(event) {
         const held = readSessionClaim();
         if (held === null) return;
-        const boardKey = held.board;
         if (event.data.taskId === undefined) {
-          if ((await resolveClient(boardKey)) === null) return;
+          if ((await resolveClient(held)) === null) return;
           renewClaimDuringCall(
-            async () =>
-              boardClients(await selectBoardAsync(settings(), undefined, boardKey)).deployment,
+            () => heldTaskClient(settings(), held),
             held.claim,
             event.data.callId,
           );
         } else {
-          const client = await resolveClient(boardKey);
+          const client = await resolveClient(held);
           if (client !== null) await renewClaimBeforeTask(client, sessionSlot());
         }
       },
@@ -332,7 +358,7 @@ export function createBoardClaimsHook(settings: () => BoardSettings): HookDefini
         endClaimRenewal(sessionSlot(), event.data.callId);
         const held = readSessionClaim();
         if (held === null) return;
-        const client = await resolveClient(held.board);
+        const client = await resolveClient(held);
         if (client !== null) await keepClaimInSlot(client, sessionSlot());
       },
       "turn.settled"() {

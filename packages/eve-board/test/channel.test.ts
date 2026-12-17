@@ -200,7 +200,7 @@ test("deliver records the turn's message and claim, and metadata never carries t
 
   assert.deepEqual([state.noSync, state.task?.taskId], [true, "t-1"]);
   const metadata = channel.adapter.instrumentation.metadata(state);
-  assert.deepEqual(metadata.boardTask, { id: "t-1", until });
+  assert.deepEqual(metadata.boardTask, { channel: null, id: "t-1", until });
   assert.doesNotMatch(JSON.stringify(metadata), /claim-token-123/u);
 });
 

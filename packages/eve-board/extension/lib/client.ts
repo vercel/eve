@@ -12,6 +12,9 @@ import {
   type Written,
 } from "@vercel/board";
 import { compileAccess, type Can } from "@vercel/board/access";
+import { mentionedActors } from "@vercel/board/schemas";
+
+import type { BoardOutgoing } from "./tenancy.ts";
 
 export interface BoardAuthor {
   readonly actor: string;
@@ -370,6 +373,22 @@ export function boardAllows(
   return channel.endsWith("/") ? access.at(name, channel) : access.can(name, channel);
 }
 
+export function narrowBoardCan(
+  ceiling: BoardCan | undefined,
+  granted: BoardCan | undefined,
+): BoardCan | undefined {
+  if (ceiling === undefined || ceiling === "all") return granted;
+  if (granted === undefined) return ceiling;
+  return compileAccess(toBoardCan(ceiling)).narrow(toBoardCan(granted)).summary();
+}
+
+export function sameBoardProfile(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  return boardProfileName(a) === boardProfileName(b);
+}
+
 function toBoardCan(can: BoardCan): Can {
   if (can === "all") return "all";
   if (Array.isArray(can)) return [...can];
@@ -512,8 +531,16 @@ function createBoardHandle(board: BoardRef): BoardHandle {
   }
 }
 
-export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient {
-  const profile = (board.profile ?? DEFAULT_BOARD_PROFILE).toLowerCase();
+export function boardProfileName(profile: string | null | undefined): string {
+  return (profile ?? DEFAULT_BOARD_PROFILE).toLowerCase();
+}
+
+export function createBoardClient(
+  board: BoardRef,
+  can?: BoardCan,
+  outgoing?: BoardOutgoing,
+): BoardClient {
+  const profile = boardProfileName(board.profile);
   if (!BOARD_NAME_PATTERN.test(profile)) {
     throw new Error(
       `Board profile "${board.profile}" is invalid: use a letter, then up to 31 letters, numbers, or hyphens.`,
@@ -529,6 +556,17 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
     base.as(profile, can === undefined ? undefined : { can: toBoardCan(can) }),
   );
   const meKey = `${key}\n${profile}`;
+
+  const vet = async (channel: string, text: string, reply: boolean): Promise<void> => {
+    const refusal = await outgoing?.({ channel, mentions: mentionedActors(text), reply, text });
+    if (typeof refusal === "string") throw new Error(refusal);
+  };
+
+  const vetThread = async (id: string, text: string, reply?: boolean): Promise<void> => {
+    if (outgoing === undefined) return;
+    const { message } = await handle.thread(id, { limit: 1 });
+    await vet(message.channel, text, reply ?? message.id !== id);
+  };
 
   const held = (claim: BoardClaim): BoardHeldTask => {
     const task = handle.tasks.held(claim.taskId, { epoch: claim.epoch, token: claim.token });
@@ -594,9 +632,17 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
         ...(outcome.skip === true && { skip: true }),
       });
     },
-    post: async (channel, post) => writtenOf(await handle.post(channel, postOf(post))),
-    reply: async (id, post) => writtenOf(await handle.reply(id, postOf(post))),
+    post: async (channel, post) => {
+      await vet(channel, post.text, false);
+      return writtenOf(await handle.post(channel, postOf(post)));
+    },
+    reply: async (id, post) => {
+      if (outgoing !== undefined)
+        await vet((await handle.thread(id, { limit: 1 })).message.channel, post.text, true);
+      return writtenOf(await handle.reply(id, postOf(post)));
+    },
     async edit(id, text) {
+      await vetThread(id, text);
       await handle.edit(id, text);
     },
     upload: async (file) =>
@@ -656,6 +702,8 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
       (await handle.channels()).channels.map((channel) => ({ path: channel.path })),
     download: async (attachmentId) => await handle.download(attachmentId),
     async schedule(target, options) {
+      if ("re" in target) await vetThread(target.re, options.text, true);
+      else await vet(target.channel, options.text, false);
       const schedule = await handle.schedule(
         "re" in target ? { re: target.re } : target.channel,
         toScheduleOptions(options),
@@ -690,6 +738,7 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
       claimedOf(await handle.tasks.claim(taskId, lease === undefined ? {} : { lease })),
     held,
     async createTask(channel, task) {
+      await vet(channel, task.text, false);
       const created = await handle.tasks.create(channel, {
         text: task.text,
         ...(task.labels !== undefined && { labels: { ...task.labels } }),
