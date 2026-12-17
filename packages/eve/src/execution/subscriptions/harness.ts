@@ -1,13 +1,11 @@
-import { activeAlsContext } from "#context/container.js";
-import { defineState, type StateHandle } from "#definitions/authoring/state.js";
-import type {
-  DirectorySearchResult,
-  SearchableSource,
-} from "#execution/catalog/directory-harness.js";
-import { compareCodeUnits, rankCandidates } from "#execution/catalog/rank.js";
+import { activeAlsContext, readActiveContextKey } from "#context/container.js";
+import type { ContextReader } from "#context/key.js";
+import { ConnectionRegistryKey, ParentSessionKey, SessionIdKey } from "#context/keys.js";
+import type { SearchableSource } from "#execution/catalog/directory-harness.js";
+import { compareCodeUnits } from "#execution/catalog/rank.js";
 import {
+  candidatesToDirectoryResults,
   mayOwnNamespace,
-  SEARCH_CANDIDATES,
   searchChannelEvents,
   searchConnectionEvents,
   SUBSCRIPTION_PREFIX,
@@ -16,75 +14,120 @@ import {
   type SearchCandidateCollector,
   type UnavailableConnection,
 } from "#execution/catalog/search.js";
+import { commitAfterTurnCall, createStickyState } from "#execution/catalog/sticky-state.js";
 import {
-  connectionGate,
-  defaultSubscribePrompt,
   SUBSCRIBE_INPUT_SCHEMA,
-  subscribeDescription,
+  subscribeToolSpec,
   subscriptionSources,
 } from "#execution/catalog/subscription-tools.js";
-import {
-  readSubscriptionAccess,
-  type SubscriptionAccessSnapshot,
-} from "#execution/subscriptions/runtime-access.js";
-import type { Approval, ApprovalPrompt } from "#approval/definition.js";
+import { FRAMEWORK_TOOL } from "#execution/core/tool-registration.js";
+import type { Approval } from "#approval/definition.js";
+import { appliedSession } from "#harness/session-machine/current.js";
+import type { HarnessSession } from "#harness/types.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
-import { EVENT_SUBSCRIBE_ACTION } from "#runtime/subscriptions/actions.js";
 import {
   STOP_SUBSCRIPTION_TOOL,
   stopSubscriptionEntry,
   SUBSCRIBE_TOOL,
-  subscribeToChannel,
-  type ConnectionSubscriptionGate,
   type SubscribeInput,
 } from "#runtime/subscriptions/tools.js";
+import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
-import { isObject } from "#shared/guards.js";
-import type { JsonValue } from "#shared/json.js";
 import {
   defineHarness,
+  EMPTY_TOOL_DIRECTORY,
   type Harness,
   type HarnessAnnouncementInput,
+  type HarnessTool,
+  type ToolDirectory,
+  type ToolDirectoryNamespace,
 } from "#shared/harness-definition.js";
-import {
-  defineTool,
-  type DynamicToolEntry,
-  type ToolContext,
-  type ToolExecuteOptions,
-} from "#tools/definition.js";
+import { defineTool, type ToolContext, type ToolExecuteOptions } from "#tools/definition.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
-const FRAMEWORK_TOOL = /*#__PURE__*/ Symbol.for("eve.framework-tool");
 const DEFAULT_STICKY_STATE_KEY = "eve/subscriptions-offered";
 const MAX_LISTED_SUBSCRIPTIONS = 20;
 
+export interface SubscriptionAccessSnapshot {
+  readonly agentApproval?: Approval;
+  readonly channels: readonly ResolvedChannelDefinition[];
+  readonly connections: readonly ResolvedConnectionDefinition[];
+  readonly registry?: ConnectionRegistry;
+  readonly subagent: boolean;
+}
+
+export interface SubscriptionAccessOverrides {
+  readonly allowedConnections?: ReadonlySet<string>;
+  readonly subagent?: boolean;
+}
+
+export interface SubscriptionAccessConfig {
+  readonly agentApproval?: Approval;
+  readonly channels?: readonly ResolvedChannelDefinition[];
+}
+
+export function readSubscriptionAccessFromContext(
+  config?: SubscriptionAccessConfig,
+  ctx: ContextReader | undefined = activeAlsContext(),
+  overrides?: SubscriptionAccessOverrides,
+): SubscriptionAccessSnapshot {
+  const registry = ctx?.get(ConnectionRegistryKey);
+  const allConnections = registry?.getConnections() ?? [];
+  const connections =
+    overrides?.allowedConnections === undefined
+      ? allConnections
+      : allConnections.filter((c) => overrides.allowedConnections!.has(c.connectionName));
+  const subagent =
+    overrides?.subagent ??
+    (ctx !== undefined &&
+      (appliedSession<HarnessSession>(ctx)?.rootSessionId !== undefined ||
+        ctx.get(ParentSessionKey) !== undefined));
+  return {
+    ...(config?.agentApproval !== undefined && { agentApproval: config.agentApproval }),
+    channels: config?.channels ?? [],
+    connections,
+    ...(registry !== undefined && { registry }),
+    subagent,
+  };
+}
+
+const defaultSubscriptionAccess = (
+  overrides?: SubscriptionAccessOverrides,
+): SubscriptionAccessSnapshot =>
+  readSubscriptionAccessFromContext(undefined, activeAlsContext(), overrides);
+
+function allowedConnectionsOf(
+  namespaces?: readonly ToolDirectoryNamespace[],
+  tools?: Readonly<Record<string, HarnessTool>>,
+): ReadonlySet<string> {
+  const allowed = new Set<string>();
+  for (const ns of namespaces ?? []) {
+    if (ns.kind === "connection") allowed.add(ns.name);
+  }
+  for (const tool of Object.values(tools ?? {})) {
+    if (tool.source?.startsWith("connection:") === true) {
+      allowed.add(tool.source.slice("connection:".length));
+    }
+  }
+  return allowed;
+}
+
 export interface SubscriptionsHarnessOptions {
-  readonly access?: () => SubscriptionAccessSnapshot;
+  readonly access?: (overrides?: SubscriptionAccessOverrides) => SubscriptionAccessSnapshot;
   readonly stickyStateKey?: string;
 }
 
 export interface SubscriptionsSearchSourceOptions {
-  readonly access?: () => SubscriptionAccessSnapshot;
+  readonly access?: (overrides?: SubscriptionAccessOverrides) => SubscriptionAccessSnapshot;
 }
 
-const offeredStates = new Map<string, StateHandle<boolean>>();
-
-function offeredStateFor(key: string): StateHandle<boolean> {
-  let handle = offeredStates.get(key);
-  if (handle === undefined) {
-    handle = defineState<boolean>(key, () => false);
-    offeredStates.set(key, handle);
-  }
-  return handle;
-}
-
-function readOfferedState(handle: StateHandle<boolean>): boolean {
-  try {
-    return handle.get();
-  } catch {
-    return false;
-  }
-}
+const STOP_INPUT_SCHEMA = defineJsonSchema<{ readonly id: string }>({
+  type: "object",
+  properties: { id: { type: "string" } },
+  required: ["id"],
+  additionalProperties: false,
+});
 
 function toExecuteOptions(toolCtx: ToolContext): ToolExecuteOptions {
   const ctx = activeAlsContext();
@@ -97,126 +140,9 @@ function toExecuteOptions(toolCtx: ToolContext): ToolExecuteOptions {
   };
 }
 
-function createDynamicGate(
-  resolveAccess: () => SubscriptionAccessSnapshot,
-): ConnectionSubscriptionGate {
-  const gate = () => {
-    const access = resolveAccess();
-    return connectionGate({
-      agentApproval: access.agentApproval,
-      connections: access.connections,
-      registry: access.registry,
-    });
-  };
-  return {
-    approval: (connectionOf, prompt, consentKey) => ({
-      prompt,
-      request: async (context) => {
-        const inner = gate().approval(connectionOf, prompt, consentKey);
-        if (typeof inner === "object" && "request" in inner && inner.request !== undefined) {
-          return await inner.request(context);
-        }
-        return undefined;
-      },
-      response: async (context) => {
-        const inner = gate().approval(connectionOf, prompt, consentKey);
-        if (typeof inner === "object" && "response" in inner && inner.response !== undefined) {
-          return await inner.response(context);
-        }
-        return { status: "allowed" };
-      },
-    }),
-    authoredPrompt: (connectionName) => gate().authoredPrompt(connectionName),
-    run: (connectionName, action, input, options) =>
-      gate().run(connectionName, action, input, options),
-  };
-}
-
-function createSubscribeTool(
-  resolveAccess: () => SubscriptionAccessSnapshot,
-  includeAgentApproval: boolean,
-): DynamicToolEntry {
-  const gate = createDynamicGate(resolveAccess);
-  const subscribePrompt: ApprovalPrompt = (context) => {
-    const source = typeof context.input.source === "string" ? context.input.source : undefined;
-    const { connections } = subscriptionSources(resolveAccess());
-    const hasConnection = connections.some(({ connectionName }) => connectionName === source);
-    const authored = hasConnection ? gate.authoredPrompt(source) : undefined;
-    return authored?.(context) ?? defaultSubscribePrompt(context.input);
-  };
-  const approval = gate.approval(
-    (toolInput) => {
-      const source = isObject(toolInput) ? toolInput.source : undefined;
-      const { connections } = subscriptionSources(resolveAccess());
-      return typeof source === "string" &&
-        connections.some(({ connectionName }) => connectionName === source)
-        ? source
-        : undefined;
-    },
-    subscribePrompt,
-    (toolInput) => String(isObject(toolInput) ? toolInput.event : ""),
-  ) as Approval<SubscribeInput>;
-  const tool = defineTool({
-    approval,
-    availableInSubagents: false,
-    description: subscribeDescription(),
-    execute: (input: SubscribeInput, toolCtx: ToolContext) => {
-      const access = resolveAccess();
-      const { channels, connections } = subscriptionSources(access);
-      const options = toExecuteOptions(toolCtx);
-      if (channels.some(({ channelName }) => channelName === input.source)) {
-        return subscribeToChannel(channels, input, options.abortSignal, options.ctx);
-      }
-      if (connections.some(({ connectionName }) => connectionName === input.source)) {
-        return gate.run(
-          input.source,
-          EVENT_SUBSCRIBE_ACTION,
-          { event: input.event, arguments: input.input, ttlMs: input.ttlMs },
-          options,
-        );
-      }
-      throw new Error(
-        `Unknown subscription source "${input.source}". Find sources and their events with ${SEARCH_TOOL_NAME}.`,
-      );
-    },
-    inputSchema: SUBSCRIBE_INPUT_SCHEMA,
-    label: { start: () => "Subscribe" },
-  });
-  return Object.assign(tool, {
-    ...(includeAgentApproval && { agentApprovalIncluded: true }),
-    [FRAMEWORK_TOOL]: true,
-    [TOOL_BRAND]: true,
-  });
-}
-
-const STOP_SUBSCRIPTION_INPUT_SCHEMA = defineJsonSchema<{ readonly id: string }>({
-  type: "object",
-  properties: { id: { type: "string" } },
-  required: ["id"],
-  additionalProperties: false,
-});
-
-function createStopSubscriptionTool(
-  resolveAccess: () => SubscriptionAccessSnapshot,
-  includeAgentApproval: boolean,
-): DynamicToolEntry {
-  const gate = createDynamicGate(resolveAccess);
-  const entry = stopSubscriptionEntry(gate);
-  const approval = entry.approval as Approval<{ readonly id: string }>;
-  const tool = defineTool({
-    approval,
-    availableInSubagents: false,
-    description: entry.description,
-    execute: (input: { readonly id: string }, toolCtx: ToolContext) =>
-      entry.execute!(input, toExecuteOptions(toolCtx)),
-    inputSchema: STOP_SUBSCRIPTION_INPUT_SCHEMA,
-    label: { start: () => "Stop subscription" },
-  });
-  return Object.assign(tool, {
-    ...(includeAgentApproval && { agentApprovalIncluded: true }),
-    [FRAMEWORK_TOOL]: true,
-    [TOOL_BRAND]: true,
-  });
+function hasAnySource(access: SubscriptionAccessSnapshot): boolean {
+  const { channels, connections } = subscriptionSources(access);
+  return channels.length > 0 || connections.length > 0;
 }
 
 function subscribableSourcesAnnouncement(
@@ -224,17 +150,17 @@ function subscribableSourcesAnnouncement(
 ): HarnessAnnouncementInput {
   const { channels, connections } = subscriptionSources(access);
   const names = [
-    ...channels.map(({ channelName }) => channelName),
-    ...connections.map(({ connectionName }) => connectionName),
+    ...channels.map((c) => c.channelName),
+    ...connections.map((c) => c.connectionName),
   ].sort(compareCodeUnits);
   const items = names.slice(0, MAX_LISTED_SUBSCRIPTIONS);
   const more = names.length > MAX_LISTED_SUBSCRIPTIONS;
   const value = JSON.stringify({ items, more });
-  const empty = JSON.stringify({ items: [], more: false });
+  const initial = JSON.stringify({ items: [], more: false });
   return (req) =>
     Object.hasOwn(req.tools, SUBSCRIBE_TOOL)
       ? {
-          initial: empty,
+          initial,
           key: "subscriptions",
           render: () =>
             items.length === 0
@@ -246,55 +172,94 @@ function subscribableSourcesAnnouncement(
 }
 
 export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions = {}): Harness {
-  const resolveAccess = options.access ?? (() => readSubscriptionAccess());
-  const offeredState = offeredStateFor(options.stickyStateKey ?? DEFAULT_STICKY_STATE_KEY);
-  const includeAgentApproval = options.access === undefined;
-  const subscribeTool = createSubscribeTool(resolveAccess, includeAgentApproval);
-  const stopTool = createStopSubscriptionTool(resolveAccess, includeAgentApproval);
+  const resolveAccess = options.access ?? defaultSubscriptionAccess;
+  const offered = createStickyState(
+    options.stickyStateKey ?? DEFAULT_STICKY_STATE_KEY,
+    () => false,
+  );
+  const allowedBySession = new Map<string, ReadonlySet<string>>();
+  const scopedAccess = (directory?: ToolDirectory) => {
+    if (directory !== undefined && directory !== EMPTY_TOOL_DIRECTORY) {
+      return resolveAccess({ allowedConnections: allowedConnectionsOf(directory.namespaces) });
+    }
+    const sid = readActiveContextKey(SessionIdKey);
+    const allowed = sid !== undefined ? allowedBySession.get(sid) : undefined;
+    return resolveAccess(allowed !== undefined ? { allowedConnections: allowed } : undefined);
+  };
+  const spec = subscribeToolSpec(() => scopedAccess());
+  const stopEntry = stopSubscriptionEntry(spec.gate);
+  const flags = {
+    ...(options.access === undefined && { agentApprovalIncluded: true }),
+    [FRAMEWORK_TOOL]: true,
+    [TOOL_BRAND]: true,
+  };
 
   return defineHarness({
-    async call(ctx, below) {
-      if (
-        ctx.purpose !== "turn" ||
-        !Object.hasOwn(ctx.request.tools, SUBSCRIBE_TOOL) ||
-        readOfferedState(offeredState)
-      ) {
-        return await below();
-      }
-      let succeeded = false;
-      try {
-        const result = await below();
-        succeeded = true;
-        return result;
-      } finally {
-        if (succeeded || ctx.hasEmittedOutput) {
-          try {
-            offeredState.update(() => true);
-          } catch {
-            void 0;
-          }
+    call: (ctx, below) =>
+      commitAfterTurnCall(ctx, below, () => {
+        if (Object.hasOwn(ctx.request.tools, SUBSCRIBE_TOOL) && !offered.read()) {
+          offered.update(() => true);
         }
-      }
-    },
+      }),
     provideTools: {
-      [SUBSCRIBE_TOOL]: subscribeTool,
-      [STOP_SUBSCRIPTION_TOOL]: stopTool,
+      [SUBSCRIBE_TOOL]: Object.assign(
+        defineTool({
+          approval: spec.approval as Approval<SubscribeInput>,
+          availableInSubagents: false,
+          description: spec.description,
+          execute: (input: SubscribeInput, toolCtx: ToolContext) => {
+            const directory = toolCtx.toolDirectory;
+            const executeSpec =
+              directory === undefined || directory === EMPTY_TOOL_DIRECTORY
+                ? spec
+                : subscribeToolSpec(() => scopedAccess(directory));
+            return executeSpec.execute(input, toExecuteOptions(toolCtx));
+          },
+          inputSchema: SUBSCRIBE_INPUT_SCHEMA,
+          label: { start: () => "Subscribe" },
+        }),
+        flags,
+      ),
+      [STOP_SUBSCRIPTION_TOOL]: Object.assign(
+        defineTool({
+          approval: stopEntry.approval as Approval<{ readonly id: string }>,
+          availableInSubagents: false,
+          description: stopEntry.description,
+          execute: (input: { readonly id: string }, toolCtx: ToolContext) => {
+            const directory = toolCtx.toolDirectory;
+            const executeStop =
+              directory === undefined || directory === EMPTY_TOOL_DIRECTORY
+                ? stopEntry
+                : stopSubscriptionEntry(subscribeToolSpec(() => scopedAccess(directory)).gate);
+            return executeStop.execute!(input, toExecuteOptions(toolCtx));
+          },
+          inputSchema: STOP_INPUT_SCHEMA,
+          label: { start: () => "Stop subscription" },
+        }),
+        flags,
+      ),
     },
     async request(ctx, below) {
+      const allowed = allowedConnectionsOf(ctx.toolDirectory.namespaces);
+      if (allowedBySession.size >= 1024 && !allowedBySession.has(ctx.session.id)) {
+        allowedBySession.clear();
+      }
+      allowedBySession.set(ctx.session.id, allowed);
       if (ctx.purpose === "turn" && ctx.toolDirectory.has(SUBSCRIBE_TOOL)) {
-        const access = resolveAccess();
-        const { channels, connections } = subscriptionSources(access);
-        if (channels.length > 0 || connections.length > 0) {
-          ctx.announce(subscribableSourcesAnnouncement(access));
-        }
+        const access = resolveAccess({
+          allowedConnections: allowed,
+        });
+        if (hasAnySource(access)) ctx.announce(subscribableSourcesAnnouncement(access));
       }
       return await below();
     },
-    async tools(_ctx, below) {
+    async tools(ctx, below) {
       const lower = { ...(await below()) };
-      const { channels, connections } = subscriptionSources(resolveAccess());
-      const hasSources = channels.length > 0 || connections.length > 0;
-      if (!hasSources && !readOfferedState(offeredState)) {
+      const access = resolveAccess({
+        allowedConnections: allowedConnectionsOf(ctx.namespaces, lower),
+        subagent: ctx.isSubagent,
+      });
+      if (!hasAnySource(access) && !offered.read()) {
         delete lower[SUBSCRIBE_TOOL];
         delete lower[STOP_SUBSCRIPTION_TOOL];
       }
@@ -307,56 +272,54 @@ export const subscriptionsHarness: Harness = /*#__PURE__*/ createSubscriptionsHa
 
 export function createSubscriptionsSearchSource(
   options: SubscriptionsSearchSourceOptions = {},
-): SearchableSource {
-  const resolveAccess = options.access ?? (() => readSubscriptionAccess());
-  const collectCandidates: SearchCandidateCollector = async ({ ctx, inScope, namespace }) => {
-    const access = resolveAccess();
+): SearchableSource & Required<Pick<SearchableSource, "search">> {
+  const resolveAccess = options.access ?? defaultSubscriptionAccess;
+  const accessFor = (scope?: {
+    readonly directory?: ToolDirectory;
+    readonly tools?: Readonly<Record<string, HarnessTool>>;
+  }): SubscriptionAccessSnapshot =>
+    scope?.directory !== undefined || scope?.tools !== undefined
+      ? resolveAccess({
+          allowedConnections: allowedConnectionsOf(scope.directory?.namespaces, scope.tools),
+        })
+      : resolveAccess();
+  const candidates: SearchCandidateCollector = async ({ ctx, directory, inScope, namespace }) => {
+    const access = accessFor({ directory });
     const sources = subscriptionSources(access);
-    const channelResults = await Promise.all(
-      sources.channels
-        .filter(
-          ({ channelName }) =>
-            namespace === undefined || mayOwnNamespace(subscriptionName(channelName), namespace),
-        )
-        .map(searchChannelEvents),
-    );
-    const candidates: SearchCandidate[] = [];
+    const matchesNs = (name: string) =>
+      namespace === undefined || mayOwnNamespace(subscriptionName(name), namespace);
+    const [channelResults, connectionResults] = await Promise.all([
+      Promise.all(
+        sources.channels.filter((c) => matchesNs(c.channelName)).map(searchChannelEvents),
+      ),
+      access.registry === undefined
+        ? []
+        : Promise.all(
+            sources.connections
+              .filter((c) => matchesNs(c.connectionName))
+              .map((c) => searchConnectionEvents(access.registry!, c, ctx)),
+          ),
+    ]);
+    const list: SearchCandidate[] = [];
     const unavailable: UnavailableConnection[] = [];
-    for (const channel of channelResults) {
-      if ("unavailable" in channel) unavailable.push(channel.unavailable);
-      else candidates.push(...channel.candidates.filter((c) => inScope(c.fullName)));
+    for (const ch of channelResults) {
+      if ("unavailable" in ch) unavailable.push(ch.unavailable);
+      else list.push(...ch.candidates.filter((c) => inScope(c.fullName)));
     }
-    const { registry } = access;
-    if (registry !== undefined) {
-      const matchingConnections = sources.connections.filter(
-        ({ connectionName }) =>
-          namespace === undefined || mayOwnNamespace(subscriptionName(connectionName), namespace),
-      );
-      const connectionResults = await Promise.all(
-        matchingConnections.map((connection) => searchConnectionEvents(registry, connection, ctx)),
-      );
-      for (const connection of connectionResults) {
-        if ("unavailable" in connection) {
-          unavailable.push(connection.unavailable);
-        } else {
-          for (const candidate of connection.candidates) {
-            if (connection.signIn === candidate) {
-              candidates.push({ ...candidate, bypassScope: true });
-            } else if (inScope(candidate.fullName)) {
-              candidates.push(candidate);
-            }
-          }
+    for (const conn of connectionResults) {
+      if ("unavailable" in conn) unavailable.push(conn.unavailable);
+      else {
+        for (const c of conn.candidates) {
+          if (conn.signIn === c) list.push({ ...c, bypassScope: true });
+          else if (inScope(c.fullName)) list.push(c);
         }
       }
     }
     const allSources = [
-      ...sources.channels.map(({ channelName }) => ({
-        description: "",
-        name: subscriptionName(channelName),
-      })),
-      ...sources.connections.map(({ connectionName, description }) => ({
-        description,
-        name: subscriptionName(connectionName),
+      ...sources.channels.map((c) => ({ description: "", name: subscriptionName(c.channelName) })),
+      ...sources.connections.map((c) => ({
+        description: c.description,
+        name: subscriptionName(c.connectionName),
       })),
     ];
     const emptyNamespace =
@@ -367,7 +330,7 @@ export function createSubscriptionsSearchSource(
           }
         : undefined;
     return {
-      candidates,
+      candidates: list,
       closestEntries: allSources,
       closestLabel: "subscription sources",
       ...(emptyNamespace !== undefined && { emptyNamespace }),
@@ -375,44 +338,24 @@ export function createSubscriptionsSearchSource(
     };
   };
 
-  const source: SearchableSource = {
-    hasEntries: () => {
-      const { channels, connections } = subscriptionSources(resolveAccess());
-      return channels.length > 0 || connections.length > 0;
-    },
+  return {
+    candidates,
+    hasEntries: (scope) => hasAnySource(accessFor(scope)),
     kind: "subscription",
     ownerTool: SUBSCRIBE_TOOL,
     search: async (query, { directory, limit }) => {
       const ctx = activeAlsContext();
-      const batch = await collectCandidates({
+      const batch = await candidates({
         ...(ctx !== undefined && { ctx }),
         directory,
         inScope: () => true,
         namespace: undefined,
         query,
       });
-      const matches = rankCandidates(query, batch.candidates);
-      const sliced = limit === undefined ? matches : matches.slice(0, limit);
-      return sliced.map((candidate): DirectorySearchResult => {
-        const result = candidate.result();
-        const details: JsonValue | undefined =
-          "event" in result
-            ? { event: result.event, signature: result.signature, source: result.source }
-            : "tool" in result
-              ? { signature: result.signature, tool: result.tool }
-              : undefined;
-        return {
-          description: candidate.description,
-          ...(details !== undefined && { details }),
-          kind: "subscription",
-          name: candidate.fullName,
-        };
-      });
+      return candidatesToDirectoryResults("subscription", query, batch.candidates, limit);
     },
   };
-  Object.defineProperty(source, SEARCH_CANDIDATES, { value: collectCandidates });
-  return source;
 }
 
-export const subscriptionsSearchSource: SearchableSource =
-  /*#__PURE__*/ createSubscriptionsSearchSource();
+export const subscriptionsSearchSource: SearchableSource &
+  Required<Pick<SearchableSource, "search">> = /*#__PURE__*/ createSubscriptionsSearchSource();

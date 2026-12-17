@@ -1,18 +1,14 @@
 import { scopeApprovalEvaluation } from "#approval/evaluation.js";
 import { resolveApprovalPolicy, type Approval, type ApprovalPrompt } from "#approval/definition.js";
 import { requesterOnlyResponse } from "#approval/requester-only.js";
-import type { ToolEntry } from "#definitions/harness/stack.js";
-import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import {
   EVENT_SUBSCRIBE_ACTION,
   toolFilterMayOfferEvents,
 } from "#runtime/subscriptions/actions.js";
 import {
-  stopSubscriptionEntry,
   subscribeToChannel,
   offeredSubscriptions,
-  SUBSCRIBE_TOOL,
   ttlSchema,
   type ConnectionSubscriptionGate,
   type OfferedSubscription,
@@ -21,10 +17,19 @@ import {
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import { formatDuration } from "#shared/format-duration.js";
 import { isObject } from "#shared/guards.js";
+import type { ToolExecuteOptions } from "#tools/definition.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
 import { connectionEventActionApproval, runConnectionEventAction } from "./connection-entry.js";
 import type { Callable } from "./step-catalog.js";
+
+export type SubscriptionCallable = {
+  readonly agentApproval?: Approval;
+  readonly channels: Callable["channels"];
+  readonly connections: Callable["connections"];
+  readonly registry?: Callable["registry"];
+  readonly subagent: boolean;
+};
 
 export interface SubscriptionSources {
   readonly channels: readonly OfferedSubscription[];
@@ -65,53 +70,43 @@ export const SUBSCRIBE_INPUT_SCHEMA = defineJsonSchema<SubscribeInput>({
   },
 });
 
-export function subscriptionTools(
-  callable: Pick<Callable, "agentApproval" | "channels" | "connections" | "registry" | "subagent">,
-): ReadonlyMap<string, ToolEntry> {
-  const { channels, connections } = subscriptionSources(callable);
-  if (channels.length === 0 && connections.length === 0) return new Map();
-  const channelNames = new Set(channels.map(({ channelName }) => channelName));
-  const connectionNames = new Set(connections.map(({ connectionName }) => connectionName));
-  const gate = connectionGate(callable);
+export function subscribeToolSpec(resolveCallable: () => SubscriptionCallable) {
+  const gate = connectionGate(resolveCallable);
+  const connectionNamed = (source: unknown): string | undefined =>
+    typeof source === "string" &&
+    subscriptionSources(resolveCallable()).connections.some((c) => c.connectionName === source)
+      ? source
+      : undefined;
   const subscribePrompt: ApprovalPrompt = (context) => {
-    const source = typeof context.input.source === "string" ? context.input.source : undefined;
-    const authored = connectionNames.has(source ?? "") ? gate.authoredPrompt(source) : undefined;
-    return authored?.(context) ?? defaultSubscribePrompt(context.input);
+    const conn = connectionNamed(context.input.source);
+    return (conn && gate.authoredPrompt(conn)?.(context)) ?? defaultSubscribePrompt(context.input);
   };
-  const subscribe: HarnessToolDefinition = {
-    name: SUBSCRIBE_TOOL,
-    description: subscribeDescription(),
+  return {
     approval: gate.approval(
-      (toolInput) => {
-        const source = isObject(toolInput) ? toolInput.source : undefined;
-        return typeof source === "string" && connectionNames.has(source) ? source : undefined;
-      },
+      (toolInput) => (isObject(toolInput) ? connectionNamed(toolInput.source) : undefined),
       subscribePrompt,
       (toolInput) => String(isObject(toolInput) ? toolInput.event : ""),
     ),
-    agentApprovalIncluded: true,
-    frameworkTool: true,
-    rootOnly: true,
-    inputSchema: SUBSCRIBE_INPUT_SCHEMA,
-    label: { start: () => "Subscribe" },
-    execute: (input: SubscribeInput, options) => {
-      if (channelNames.has(input.source))
+    description: subscribeDescription(),
+    execute: (input: SubscribeInput, options: ToolExecuteOptions) => {
+      const { channels, connections } = subscriptionSources(resolveCallable());
+      if (channels.some(({ channelName }) => channelName === input.source)) {
         return subscribeToChannel(channels, input, options.abortSignal, options.ctx);
-      if (connectionNames.has(input.source))
+      }
+      if (connections.some(({ connectionName }) => connectionName === input.source)) {
         return gate.run(
           input.source,
           EVENT_SUBSCRIBE_ACTION,
           { event: input.event, arguments: input.input, ttlMs: input.ttlMs },
           options,
         );
+      }
       throw new Error(
         `Unknown subscription source "${input.source}". Find sources and their events with ${SEARCH_TOOL_NAME}.`,
       );
     },
+    gate,
   };
-  return new Map<string, ToolEntry>(
-    [subscribe, stopSubscriptionEntry(gate)].map((definition) => [definition.name, { definition }]),
-  );
 }
 
 export function defaultSubscribePrompt(input: Record<string, unknown>): string {
@@ -121,17 +116,18 @@ export function defaultSubscribePrompt(input: Record<string, unknown>): string {
 }
 
 export function connectionGate(
-  callable: Pick<Callable, "agentApproval" | "connections" | "registry">,
+  source:
+    | Pick<SubscriptionCallable, "agentApproval" | "connections" | "registry">
+    | (() => Pick<SubscriptionCallable, "agentApproval" | "connections" | "registry">),
 ): ConnectionSubscriptionGate {
-  const { agentApproval } = callable;
+  const read = typeof source === "function" ? source : () => source;
   const approvalOf = (name: string | undefined) => {
-    const connection = callable.connections.find(({ connectionName }) => connectionName === name);
-    return connection === undefined || callable.registry === undefined
+    const { agentApproval, connections, registry } = read();
+    const connection = connections.find(({ connectionName }) => connectionName === name);
+    return connection === undefined || registry === undefined
       ? undefined
       : connectionEventActionApproval(connection, agentApproval);
   };
-  const gated = async (connectionOf: () => Promise<string | undefined> | string | undefined) =>
-    approvalOf(await connectionOf());
   return {
     authoredPrompt: (name) => {
       const approval = approvalOf(name);
@@ -142,10 +138,12 @@ export function connectionGate(
       request: async (context) => {
         const connection = await connectionOf(context.toolInput);
         const approval = approvalOf(connection);
-        if (approval === undefined)
+        const { agentApproval } = read();
+        if (approval === undefined) {
           return agentApproval === undefined
             ? undefined
             : resolveApprovalPolicy(agentApproval)(context);
+        }
         return resolveApprovalPolicy(approval)(
           scopeApprovalEvaluation(
             context,
@@ -154,8 +152,8 @@ export function connectionGate(
         );
       },
       response: async (context) => {
-        const approval: Approval | undefined = await gated(() =>
-          connectionOf(context.request.toolInput),
+        const approval: Approval | undefined = approvalOf(
+          await connectionOf(context.request.toolInput),
         );
         return typeof approval === "object" && approval.response !== undefined
           ? approval.response(context)
@@ -163,19 +161,12 @@ export function connectionGate(
       },
     }),
     run: (connectionName, action, input, options) => {
-      const connection = callable.connections.find(
-        (entry) => entry.connectionName === connectionName,
-      );
-      if (connection === undefined || callable.registry === undefined)
+      const { agentApproval, connections, registry } = read();
+      const connection = connections.find((entry) => entry.connectionName === connectionName);
+      if (connection === undefined || registry === undefined) {
         throw new Error("Unknown subscription for this caller.");
-      return runConnectionEventAction(
-        callable.registry,
-        connection,
-        action,
-        input,
-        options,
-        agentApproval,
-      );
+      }
+      return runConnectionEventAction(registry, connection, action, input, options, agentApproval);
     },
   };
 }

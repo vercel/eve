@@ -6,9 +6,9 @@ import {
   signInsAnswered,
   signInsEnded,
 } from "#execution/hitl/sign-in-callbacks.js";
-import { coreHost, mergeCoreHost } from "#context/core-host.js";
+import { mergeCoreHost } from "#context/core-host.js";
 import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
-import "#runtime/register-eve-host.js";
+import { createEveCoreHost } from "#runtime/register-eve-host.js";
 import { assertDynamicSubagentConfigSelected } from "#runtime/subagents/dynamic-agent-config.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
 import { channelOf } from "#definitions/frame.js";
@@ -761,7 +761,7 @@ async function runSessionStepBody(
         handleEvent,
         harness,
         hitl: defaultHitlHandlers,
-        hostPorts: mergeCoreHost(coreHost(), {
+        hostPorts: mergeCoreHost(createEveCoreHost(), {
           host: { backgroundTasks: defaultBackgroundTasksPort },
         }),
         instrumentation: instrumentation?.prepareExecution(),

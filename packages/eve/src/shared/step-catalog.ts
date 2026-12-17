@@ -10,9 +10,6 @@ import type { ToolDirectory } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 
-export const CATALOG_BOUND_TOOL: unique symbol = /*#__PURE__*/ Symbol.for("eve:catalog-bound-tool");
-export const TOOL_WHEN: unique symbol = /*#__PURE__*/ Symbol.for("eve:tool-when");
-
 export interface CatalogChannel {
   readonly name: string;
   readonly definition?: unknown;

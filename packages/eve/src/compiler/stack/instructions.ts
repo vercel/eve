@@ -1,9 +1,10 @@
 import {
+  activeAlsContext,
   readActiveContextKey,
   updateActiveVirtualContext,
   type AlsContext,
 } from "#context/container.js";
-import { ContextKey, type ContextReader } from "#context/key.js";
+import { ContextKey } from "#context/key.js";
 import { SandboxKey } from "#context/keys.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { InstructionsDefinition } from "#definitions/authoring/instructions.js";
@@ -31,6 +32,7 @@ import {
   type HarnessLayer,
   type HarnessStack,
 } from "#definitions/harness/stack.js";
+import { owningSandboxProviderOf } from "./skills.js";
 
 export type { StaticInstructionEntry } from "./compose-prompt.js";
 
@@ -49,28 +51,8 @@ const SANDBOX_TOOL_NAMES = new Set([
 ]);
 
 const STATIC_WORKSPACE_ROOT_PROVIDERS = new Set(["default", "docker", "just-bash", "vercel"]);
-
-export interface WorkspaceRuntimeSnapshot {
-  readonly sandboxProvider?: string;
-  readonly workspaceSpec?: CompiledBundle["turnAgent"]["workspaceSpec"];
-}
-
-export const StepWorkspaceKey = new ContextKey<WorkspaceRuntimeSnapshot>("eve.step.workspace");
 const WorkspaceHostCwdKey = new ContextKey<string>("eve.step.workspace.hostCwd");
 const cachedHostCwdBySandbox = new WeakMap<object, string>();
-
-export function writeWorkspaceRuntime(
-  container: Pick<ContextReader, "get"> | AlsContext,
-  snapshot: WorkspaceRuntimeSnapshot,
-): void {
-  if ("setVirtualContext" in container && typeof container.setVirtualContext === "function") {
-    container.setVirtualContext(StepWorkspaceKey, snapshot);
-  }
-}
-
-export function readWorkspaceRuntime(): WorkspaceRuntimeSnapshot | undefined {
-  return readActiveContextKey(StepWorkspaceKey);
-}
 
 function extractStaticUserInstructions(
   entries: readonly StaticInstructionEntry[] | undefined,
@@ -123,8 +105,6 @@ export function instructionsLayerFor(
   return layer;
 }
 
-export const instructionsLayer: HarnessLayer = instructionsLayerFor();
-
 export interface WorkspaceHarnessOptions {
   readonly sandboxProvider?: string;
   readonly workspaceSpec?: CompiledBundle["turnAgent"]["workspaceSpec"];
@@ -134,11 +114,12 @@ export function createWorkspaceHarness(options?: WorkspaceHarnessOptions): Harne
   return defineHarness({
     async instructions(ctx, below) {
       const blocks = await below();
-      const runtime = readActiveContextKey(StepWorkspaceKey);
-      const spec = options?.workspaceSpec ?? runtime?.workspaceSpec;
+      const als = activeAlsContext();
+      const spec =
+        options?.workspaceSpec ?? (als && compiledBundleOf(als)?.turnAgent?.workspaceSpec);
       const workspaceText = spec === undefined ? undefined : createWorkspacePromptSection(spec);
       const hasSandboxTool = Object.keys(ctx.tools).some((name) => SANDBOX_TOOL_NAMES.has(name));
-      const provider = options?.sandboxProvider ?? runtime?.sandboxProvider;
+      const provider = options?.sandboxProvider ?? (als && owningSandboxProviderOf(als));
       const cwd = hasSandboxTool ? await resolveWorkingDirectory(provider) : undefined;
       const parts = [
         ...(cwd === undefined ? [] : [`Current working directory: ${cwd}`]),

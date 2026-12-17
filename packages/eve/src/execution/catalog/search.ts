@@ -2,7 +2,6 @@ import { isConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import type { ContextReader } from "#context/key.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import { connectionToolName } from "#shared/connection-ownership.js";
-import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { SUBSCRIBE_TOOL } from "#runtime/subscriptions/tools.js";
 import { readEventCatalog } from "#runtime/subscriptions/event-definitions.js";
@@ -11,7 +10,7 @@ import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type { ToolDirectory, ToolDirectoryEntry } from "#shared/harness-definition.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ConnectionToolMetadata } from "#shared/connection-types.js";
-import { serializeInputSchema, toInputSchema, type ToolSchemaSource } from "#tools/schema.js";
+import { serializeInputSchema, toInputSchema } from "#tools/schema.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { renderToolSignature } from "#tools/signature.js";
 
@@ -88,14 +87,10 @@ export const SEARCH_INPUT_SCHEMA = toInputSchema({
   additionalProperties: false,
 });
 
-interface SearchInput {
+export interface SearchInput {
   readonly limit?: number;
   readonly query?: string;
 }
-
-export const SEARCH_CANDIDATES: unique symbol = /*#__PURE__*/ Symbol.for(
-  "eve.internal.search-candidates",
-);
 
 export type SearchResult =
   | { readonly description: string; readonly signature: string; readonly tool: string }
@@ -122,6 +117,7 @@ export interface SearchOutput {
 export type SearchCandidate = RankCandidate & {
   readonly bypassScope?: boolean;
   readonly fullName: string;
+  readonly kind?: string;
   readonly result: () => SearchResult;
 };
 
@@ -133,13 +129,17 @@ export interface SearchCandidateBatch {
   readonly unavailable?: readonly UnavailableConnection[];
 }
 
-export type SearchCandidateCollector = (input: {
+export interface SearchCandidateContext {
   readonly ctx?: ContextReader;
   readonly directory: ToolDirectory;
   readonly inScope: (name: string) => boolean;
   readonly namespace: string | undefined;
   readonly query: string;
-}) => Promise<SearchCandidateBatch> | SearchCandidateBatch;
+}
+
+export type SearchCandidateCollector = (
+  input: SearchCandidateContext,
+) => Promise<SearchCandidateBatch> | SearchCandidateBatch;
 
 export const SEARCH_LABEL = {
   start: (input: unknown) => `Search tools${labelQuery(input)}`,
@@ -147,8 +147,7 @@ export const SEARCH_LABEL = {
     const { results, unavailable = [] } = output as SearchOutput;
     const searched = `Searched tools${labelQuery(input)}, found ${results.length === 0 ? "nothing" : String(results.length)}`;
     if (results.length > 0 || unavailable.length === 0) return searched;
-    const connections = unavailable.length === 1 ? "connection" : "connections";
-    return `${searched}; ${String(unavailable.length)} ${connections} unavailable`;
+    return `${searched}; ${String(unavailable.length)} ${unavailable.length === 1 ? "connection" : "connections"} unavailable`;
   },
 };
 
@@ -157,131 +156,13 @@ function labelQuery(input: unknown): string {
   return query ? ` for “${query}”` : "";
 }
 
-export function createSearchTool(input: {
-  readonly connections: readonly ResolvedConnectionDefinition[];
-  readonly deferred: readonly HarnessToolDefinition[];
-  readonly describe: (definition: HarnessToolDefinition) => string;
-  readonly reach: SearchReach;
-  readonly registry: ConnectionRegistry | undefined;
-  readonly skills: readonly CatalogSkill[];
-  readonly subscriptions: SubscriptionSources;
-}): HarnessToolDefinition {
-  return {
-    description: searchDescription(input.reach),
-    execute: (rawInput: unknown, options) =>
-      searchCatalog(input, rawInput as SearchInput, options?.ctx),
-    frameworkTool: true,
-    inputSchema: SEARCH_INPUT_SCHEMA,
-    label: SEARCH_LABEL,
-    name: SEARCH_TOOL_NAME,
-  };
-}
-
-export async function searchCatalog(
-  catalog: Parameters<typeof createSearchTool>[0],
-  input: SearchInput,
-  ctx?: ContextReader,
-): Promise<SearchOutput> {
-  const query = input.query ?? "";
-  if (isEmptyQuery(query)) {
-    throw new Error(
-      `${SEARCH_TOOL_NAME} needs at least one word in query, such as a capability ("list open issues") or a name or connection prefix ("linear__").`,
-    );
-  }
-  const namespace = parseNamespace(query);
-  const inScope = (name: string) => namespace === undefined || inNamespace(name, namespace);
-
-  const channels = await Promise.all(
-    catalog.subscriptions.channels
-      .filter(
-        ({ channelName }) =>
-          namespace === undefined || mayOwnNamespace(subscriptionName(channelName), namespace),
-      )
-      .map(searchChannelEvents),
-  );
-  const candidates: SearchCandidate[] = [
-    ...catalog.deferred.map((definition) => entryCandidate(definition, catalog.describe)),
-    ...catalog.skills.map(skillCandidate),
-    ...channels.flatMap((channel) => ("candidates" in channel ? channel.candidates : [])),
-  ].filter((candidate) => inScope(candidate.fullName));
-  const unavailable: UnavailableConnection[] = [];
-  const reportUnavailable = (entry: UnavailableConnection) => {
-    if (!unavailable.some(({ connection }) => connection === entry.connection))
-      unavailable.push(entry);
-  };
-  for (const channel of channels)
-    if ("unavailable" in channel) reportUnavailable(channel.unavailable);
-  const { registry } = catalog;
-  const allowedConnections = new Set(
-    catalog.connections.map(({ connectionName }) => connectionName),
-  );
-  const visibleConnections =
-    registry === undefined
-      ? []
-      : registry
-          .getConnections()
-          .filter(({ connectionName }) => allowedConnections.has(connectionName));
-  if (registry !== undefined) {
-    const connections = visibleConnections.filter(
-      ({ connectionName }) => namespace === undefined || mayOwnNamespace(connectionName, namespace),
-    );
-    const found = await Promise.all(
-      connections.map((connection) => searchConnection(registry, connection, ctx)),
-    );
-    for (const connection of found) {
-      if ("unavailable" in connection) reportUnavailable(connection.unavailable);
-      else
-        candidates.push(
-          ...connection.candidates.filter((candidate) => inScope(candidate.fullName)),
-        );
-    }
-  }
-
-  if (registry !== undefined) {
-    const sources = catalog.subscriptions.connections.filter(
-      ({ connectionName }) =>
-        namespace === undefined || mayOwnNamespace(subscriptionName(connectionName), namespace),
-    );
-    const found = await Promise.all(
-      sources.map((connection) => searchConnectionEvents(registry, connection, ctx)),
-    );
-    for (const connection of found) {
-      if ("unavailable" in connection) {
-        reportUnavailable(connection.unavailable);
-      } else {
-        const known = new Set(candidates.map(({ fullName }) => fullName));
-        candidates.push(
-          ...connection.candidates.filter(
-            (candidate) =>
-              !known.has(candidate.fullName) &&
-              (connection.signIn === candidate || inScope(candidate.fullName)),
-          ),
-        );
-      }
-    }
-  }
-
-  if (namespace !== undefined && candidates.length === 0 && unavailable.length === 0) {
-    throw new Error(unknownNamespaceMessage(namespace, visibleConnections, catalog.subscriptions));
-  }
-
-  const limit = clampInteger(input.limit, 1, MAX_LIMIT, DEFAULT_LIMIT);
-  const matches = rankCandidates(query, candidates);
-  const results = matches.slice(0, limit).map((candidate) => candidate.result());
-  const found = {
-    results,
-    remaining: matches.length - results.length,
-    searched: candidates.length,
-  };
-  return unavailable.length > 0 ? { ...found, unavailable } : found;
-}
-
 export async function searchDirectoryCatalog(input: {
   readonly ctx?: ContextReader;
   readonly directory: ToolDirectory;
   readonly extraCollectors?: readonly SearchCandidateCollector[];
   readonly input: SearchInput;
 }): Promise<SearchOutput> {
+  const { ctx, directory, extraCollectors } = input;
   const query = input.input.query ?? "";
   if (isEmptyQuery(query)) {
     throw new Error(
@@ -291,15 +172,15 @@ export async function searchDirectoryCatalog(input: {
   const namespace = parseNamespace(query);
   const inScope = (name: string) => namespace === undefined || inNamespace(name, namespace);
 
-  const hiddenEntries = input.directory.entries.filter(
+  const hidden = directory.entries.filter(
     (entry) => entry.visibility === "hidden" && inScope(entry.name),
   );
-  const describedHidden = await Promise.all(
-    hiddenEntries.map(async (entry) => (await input.directory.describe(entry.name)) ?? entry),
+  const described = await Promise.all(
+    hidden.map(async (entry) => (await directory.describe(entry.name)) ?? entry),
   );
-
-  const candidates: SearchCandidate[] = describedHidden.map(directoryEntryCandidate);
-  const known = new Set(candidates.map(({ fullName }) => fullName));
+  const candidateKey = (c: SearchCandidate) => `${c.kind ?? "tool"}:${c.fullName}`;
+  const candidates = described.map(directoryEntryCandidate);
+  const known = new Set(candidates.map(candidateKey));
   const unavailable: UnavailableConnection[] = [];
   const reportUnavailable = (entry: UnavailableConnection) => {
     if (!unavailable.some(({ connection }) => connection === entry.connection)) {
@@ -307,35 +188,27 @@ export async function searchDirectoryCatalog(input: {
     }
   };
   const addCandidate = (candidate: SearchCandidate) => {
-    if (known.has(candidate.fullName)) return;
+    const key = candidateKey(candidate);
+    if (known.has(key)) return;
     if (!candidate.bypassScope && !inScope(candidate.fullName)) return;
-    known.add(candidate.fullName);
+    known.add(key);
     candidates.push(candidate);
   };
 
-  const collectorBatches =
-    input.extraCollectors !== undefined && input.extraCollectors.length > 0
+  const batches =
+    extraCollectors !== undefined && extraCollectors.length > 0
       ? await Promise.all(
-          input.extraCollectors.map((collect) =>
-            collect({
-              ctx: input.ctx,
-              directory: input.directory,
-              inScope,
-              namespace,
-              query,
-            }),
-          ),
+          extraCollectors.map((collect) => collect({ ctx, directory, inScope, namespace, query })),
         )
       : [];
-
-  for (const batch of collectorBatches) {
+  for (const batch of batches) {
     for (const item of batch.unavailable ?? []) reportUnavailable(item);
     for (const candidate of batch.candidates) addCandidate(candidate);
   }
 
-  const connectionNamespaces = input.directory.namespaces.filter((ns) => ns.kind === "connection");
+  const connectionNamespaces = directory.namespaces.filter((ns) => ns.kind === "connection");
   const allowedConnections = new Set(connectionNamespaces.map((ns) => ns.name));
-  const registry = input.ctx?.get(ConnectionRegistryKey);
+  const registry = ctx?.get(ConnectionRegistryKey);
   const visibleConnections =
     registry === undefined
       ? []
@@ -348,35 +221,32 @@ export async function searchDirectoryCatalog(input: {
       ({ connectionName }) => namespace === undefined || mayOwnNamespace(connectionName, namespace),
     );
     const found = await Promise.all(
-      connections.map((connection) => searchConnection(registry, connection, input.ctx)),
+      connections.map((connection) => searchConnection(registry, connection, ctx)),
     );
     for (const connection of found) {
       if ("unavailable" in connection) reportUnavailable(connection.unavailable);
       else for (const candidate of connection.candidates) addCandidate(candidate);
     }
   } else if (connectionNamespaces.length > 0) {
-    const lazyEntries = await input.directory.list({
+    for (const entry of await directory.list({
       ...(namespace !== undefined && { namespace }),
       visibility: "hidden",
-    });
-    for (const entry of lazyEntries) {
-      if (!known.has(entry.name) && inScope(entry.name)) {
-        addCandidate(directoryEntryCandidate(entry));
-      }
+    })) {
+      addCandidate(directoryEntryCandidate(entry));
     }
   }
 
   if (namespace !== undefined && candidates.length === 0 && unavailable.length === 0) {
     throw new Error(
-      unknownDirectoryNamespaceMessage(
+      unknownNamespaceMessage(
         namespace,
         visibleConnections.length > 0
           ? visibleConnections.map(({ connectionName, description }) => ({
               description,
               name: connectionName,
             }))
-          : connectionNamespaces.map(({ description, name }) => ({ description, name })),
-        collectorBatches,
+          : connectionNamespaces,
+        batches,
       ),
     );
   }
@@ -398,6 +268,7 @@ function directoryEntryCandidate(entry: ToolDirectoryEntry): SearchCandidate {
     description: entry.description,
     fullName: entry.name,
     ...(inputSchema !== undefined && { inputSchema }),
+    kind: "tool",
     name: entry.name,
     result: () => ({
       description: entry.description,
@@ -411,7 +282,7 @@ function directoryEntryCandidate(entry: ToolDirectoryEntry): SearchCandidate {
   };
 }
 
-function unknownDirectoryNamespaceMessage(
+function unknownNamespaceMessage(
   namespace: string,
   connections: readonly { readonly description: string; readonly name: string }[],
   batches: readonly SearchCandidateBatch[],
@@ -420,9 +291,7 @@ function unknownDirectoryNamespaceMessage(
     return `Connection "${namespace}" has no tools.`;
   }
   for (const batch of batches) {
-    if (batch.emptyNamespace?.match === namespace) {
-      return batch.emptyNamespace.message;
-    }
+    if (batch.emptyNamespace?.match === namespace) return batch.emptyNamespace.message;
   }
   const closestConnections = closestNames(namespace, connections);
   const closest: string[] = [];
@@ -432,9 +301,7 @@ function unknownDirectoryNamespaceMessage(
   for (const batch of batches) {
     if (batch.closestEntries === undefined || batch.closestLabel === undefined) continue;
     const names = closestNames(namespace, batch.closestEntries);
-    if (names.length > 0) {
-      closest.push(`Closest ${batch.closestLabel}: ${names.join(", ")}.`);
-    }
+    if (names.length > 0) closest.push(`Closest ${batch.closestLabel}: ${names.join(", ")}.`);
   }
   const hint =
     closest.length > 0
@@ -455,47 +322,6 @@ function inNamespace(name: string, namespace: string): boolean {
 
 export function mayOwnNamespace(connectionName: string, namespace: string): boolean {
   return inNamespace(connectionName, namespace) || namespace.startsWith(`${connectionName}__`);
-}
-
-function unknownNamespaceMessage(
-  namespace: string,
-  connections: readonly ResolvedConnectionDefinition[],
-  subscriptions: SubscriptionSources,
-): string {
-  if (connections.some(({ connectionName }) => connectionName === namespace)) {
-    return `Connection "${namespace}" has no tools.`;
-  }
-  const sources = [
-    ...subscriptions.channels.map(({ channelName }) => ({ description: "", name: channelName })),
-    ...subscriptions.connections.map(({ connectionName, description }) => ({
-      description,
-      name: connectionName,
-    })),
-  ].map(({ description, name }) => ({ description, name: subscriptionName(name) }));
-  if (sources.some(({ name }) => name === namespace)) {
-    return `Subscription source "${namespace.slice(SUBSCRIPTION_PREFIX.length)}" has no events.`;
-  }
-  const closestConnections = closestNames(
-    namespace,
-    connections.map(({ connectionName, description }) => ({
-      description,
-      name: connectionName,
-    })),
-  );
-  const closestSources = closestNames(namespace, sources);
-  const closest = [
-    ...(closestConnections.length > 0
-      ? [`Closest connections: ${closestConnections.join(", ")}.`]
-      : []),
-    ...(closestSources.length > 0
-      ? [`Closest subscription sources: ${closestSources.join(", ")}.`]
-      : []),
-  ];
-  const hint =
-    closest.length > 0
-      ? closest.join(" ")
-      : `Find names in the catalog listing or your tool list, or call ${SEARCH_TOOL_NAME} with plain words.`;
-  return `No entries are named "${namespace}__…". ${hint}`;
 }
 
 async function searchConnection(
@@ -601,7 +427,9 @@ export function subscriptionCandidate(
   return {
     connection: { description: `Events from the ${source} ${kind}.`, name: source },
     description,
+    fullName: `${subscriptionName(source)}__${event.name}`,
     inputSchema,
+    kind: "event",
     name: event.name,
     result: () => ({
       description,
@@ -622,26 +450,6 @@ export function subscriptionCandidate(
       }),
       source,
     }),
-    fullName: `${subscriptionName(source)}__${event.name}`,
-  };
-}
-
-function entryCandidate(
-  definition: HarnessToolDefinition,
-  describe: (definition: HarnessToolDefinition) => string,
-): SearchCandidate {
-  const inputSchema = serializeInputSchema(definition.inputSchema as ToolSchemaSource);
-  const description = describe(definition);
-  return {
-    description,
-    inputSchema,
-    name: definition.name,
-    result: () => ({
-      description,
-      signature: entrySignature(definition, inputSchema),
-      tool: definition.name,
-    }),
-    fullName: definition.name,
   };
 }
 
@@ -649,6 +457,7 @@ export function skillCandidate({ description, name, path }: CatalogSkill): Searc
   return {
     description,
     fullName: name,
+    kind: "skill",
     name,
     result: () => ({ description, path, skill: name }),
   };
@@ -662,14 +471,15 @@ function toolCandidate(
   return {
     connection: { description: connection.description, name: connection.connectionName },
     description: tool.description,
+    fullName: name,
     inputSchema: tool.inputSchema,
+    kind: "tool",
     name: tool.name,
     result: () => ({
       description: tool.description,
       signature: connectionToolSignature(connection, tool),
       tool: name,
     }),
-    fullName: name,
   };
 }
 
@@ -680,14 +490,54 @@ function signInCandidate(
   const entry = connectionSignInEntry(registry, connection);
   return {
     description: connection.description,
+    fullName: entry.name,
+    kind: "tool",
     name: connection.connectionName,
     result: () => ({
       description: entry.description,
       signature: entrySignature(entry),
       tool: entry.name,
     }),
-    fullName: entry.name,
   };
+}
+
+export function rankSearchCandidates(
+  query: string,
+  candidates: readonly SearchCandidate[],
+  limit?: number,
+): readonly SearchCandidate[] {
+  const matches = rankCandidates(query, candidates);
+  return limit === undefined ? matches : matches.slice(0, limit);
+}
+
+export function candidatesToDirectoryResults(
+  kind: string,
+  query: string,
+  candidates: readonly SearchCandidate[],
+  limit?: number,
+): readonly {
+  readonly description: string;
+  readonly details?: import("#shared/json.js").JsonValue;
+  readonly kind: string;
+  readonly name: string;
+}[] {
+  return rankSearchCandidates(query, candidates, limit).map((candidate) => {
+    const res = candidate.result();
+    const details: import("#shared/json.js").JsonValue | undefined =
+      "event" in res
+        ? { event: res.event, signature: res.signature, source: res.source }
+        : "tool" in res
+          ? { signature: res.signature, tool: res.tool }
+          : "path" in res && res.path !== undefined
+            ? { path: res.path }
+            : undefined;
+    return {
+      description: candidate.description,
+      ...(details !== undefined && { details }),
+      kind,
+      name: candidate.fullName,
+    };
+  });
 }
 
 function clampInteger(value: unknown, min: number, max: number, fallback: number): number {

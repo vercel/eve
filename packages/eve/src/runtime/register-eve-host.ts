@@ -4,7 +4,7 @@ import {
   stageHistoryAttachments,
   stageToolResultMedia,
 } from "#execution/attachments/staging.js";
-import { CORE_HOST_REALM, registerCoreHost } from "#context/core-host.js";
+import { CORE_HOST_REALM, registerCoreHost, type CoreHost } from "#context/core-host.js";
 import { eveModelErrorsPort } from "#execution/model-port/call/gateway-errors.js";
 import { eveGatewayModelPort } from "#internal/gateway-model.js";
 import {
@@ -41,21 +41,8 @@ const registration = eveGlobal(`eve.core-host-registered${CORE_HOST_REALM}`, () 
 }));
 let localRegistered = false;
 
-export function ensureEveCoreHostRegistered(): void {
-  if (!localRegistered) {
-    localRegistered = true;
-    registerSemanticErrorRules([
-      ...GATEWAY_RULES,
-      ...WORKFLOW_RULES,
-      ...SANDBOX_RULES,
-      ...MODEL_PROVIDER_RULES,
-      ...SYSTEM_RULES,
-    ]);
-    registerStreamContractChecker();
-  }
-  if (registration.done) return;
-  registration.done = true;
-  registerCoreHost({
+export function createEveCoreHost(): CoreHost {
+  return {
     ...createEveAuthPorts(),
     host: {
       attachments: {
@@ -102,7 +89,24 @@ export function ensureEveCoreHostRegistered(): void {
         return `${name}/${version}`;
       },
     },
-  });
+  };
+}
+
+export function ensureEveCoreHostRegistered(): void {
+  if (!localRegistered) {
+    localRegistered = true;
+    registerSemanticErrorRules([
+      ...GATEWAY_RULES,
+      ...WORKFLOW_RULES,
+      ...SANDBOX_RULES,
+      ...MODEL_PROVIDER_RULES,
+      ...SYSTEM_RULES,
+    ]);
+    registerStreamContractChecker();
+  }
+  if (registration.done) return;
+  registration.done = true;
+  registerCoreHost(createEveCoreHost());
 }
 
 ensureEveCoreHostRegistered();

@@ -235,3 +235,102 @@ function serializeSchema(
 function toJsonObject(source: ToolSchemaSource, direction: SchemaDirection): JsonObject {
   return emitJsonSchema(source, direction);
 }
+
+export const ASK_QUESTION_TOOL_DESCRIPTION =
+  'Ask the user a question and wait for the answer. Use this only when you cannot make good progress without the user\'s input: to choose between materially different approaches, fill in a missing requirement, or confirm something risky or irreversible. Do not ask for information you can find with your other tools, and do not ask the user to confirm routine steps.\n\nUsage:\n- Ask one focused question that includes the context needed to answer it.\n- For a decision, offer 2-3 mutually exclusive options. Put the option you recommend first and end its label with "(Recommended)".\n- Do not add an "Other" option; the user can always type their own answer.\n- The result\'s `answer` is the chosen option\'s label or the user\'s own words.\n- If the question stopped early because a new message arrived, respond to that message instead.\n- If the status is "unavailable", no one can answer in this session; continue with your best judgment and state the assumption you made.';
+
+export const MAX_SLEEP_SECONDS = 9_007_199_254_740;
+export const SLEEP_TOOL_DESCRIPTION =
+  "Wait for a specified amount of time before continuing. Use this when a process or condition needs time to change before it is useful to check its progress or status again.";
+
+export const INTERRUPTED_TOOL_MODEL_TEXT =
+  "Interrupted: the user sent a new message. Respond to that message instead.";
+
+export const toInterruptibleToolModelOutput = (
+  output: unknown,
+):
+  | { readonly type: "text"; readonly value: string }
+  | { readonly type: "json"; readonly value: unknown } =>
+  isObject(output) && output.interrupted === true
+    ? { type: "text", value: INTERRUPTED_TOOL_MODEL_TEXT }
+    : { type: "json", value: output };
+
+export const sleepDurationMs = (seconds: number): number => Math.ceil(seconds * 1_000);
+
+export const ASK_QUESTION_BASE_SCHEMA: JsonObject = {
+  properties: {
+    options: {
+      items: {
+        properties: { description: { type: "string" }, label: { minLength: 1, type: "string" } },
+        required: ["label"],
+        type: "object",
+      },
+      maxItems: 3,
+      minItems: 2,
+      type: "array",
+    },
+    question: { minLength: 1, type: "string" },
+  },
+  required: ["question"],
+  type: "object",
+};
+
+export const ASK_QUESTION_STRICT_SCHEMA: JsonObject = {
+  additionalProperties: false,
+  properties: {
+    options: {
+      description:
+        'Two or three mutually exclusive choices, recommended option first. Omit for an open-ended question. Never include an "Other" option.',
+      items: {
+        additionalProperties: false,
+        properties: {
+          description: {
+            description: "One short sentence on the impact or tradeoff of choosing this option.",
+            maxLength: 200,
+            minLength: 1,
+            type: "string",
+          },
+          label: {
+            description: "User-facing label, 1-5 words.",
+            maxLength: 80,
+            minLength: 1,
+            type: "string",
+          },
+        },
+        required: ["description", "label"],
+        type: "object",
+      },
+      maxItems: 3,
+      minItems: 2,
+      type: "array",
+    },
+    question: {
+      description: "The question to show the user, with the context needed to answer it.",
+      maxLength: 2000,
+      minLength: 1,
+      type: "string",
+    },
+  },
+  required: ["question"],
+  type: "object",
+};
+
+export const SLEEP_BASE_SCHEMA: JsonObject = {
+  properties: { seconds: { exclusiveMinimum: 0, maximum: MAX_SLEEP_SECONDS, type: "number" } },
+  required: ["seconds"],
+  type: "object",
+};
+
+export const SLEEP_STRICT_SCHEMA: JsonObject = {
+  additionalProperties: false,
+  properties: {
+    seconds: {
+      description: "How long to wait, in seconds.",
+      exclusiveMinimum: 0,
+      maximum: MAX_SLEEP_SECONDS,
+      type: "number",
+    },
+  },
+  required: ["seconds"],
+  type: "object",
+};

@@ -1,5 +1,5 @@
-import { coreHost, mergeCoreHost } from "#context/core-host.js";
-import { ensureEveCoreHostRegistered } from "#runtime/register-eve-host.js";
+import { mergeCoreHost } from "#context/core-host.js";
+import { createEveCoreHost } from "#runtime/register-eve-host.js";
 import { createRuntimeWithInit } from "./create-runtime.js";
 import { createActorChannelHost, createRuntimeChannelRegistry } from "./channel-dispatch.js";
 import {
@@ -17,7 +17,6 @@ import { handleRuntimeOAuthCallback } from "./oauth-callback.js";
 import type { EveRuntime, RuntimeOptions } from "./types.js";
 
 export function createRuntime(options: RuntimeOptions): EveRuntime {
-  ensureEveCoreHostRegistered();
   let backend!: RuntimeBackend;
   const lifecycle = createRuntimeStepLifecycle({
     callbackBaseUrl: options.callbackBaseUrl,
@@ -31,7 +30,7 @@ export function createRuntime(options: RuntimeOptions): EveRuntime {
   const base = createRuntimeWithInit(options, {
     ...(channelHost !== undefined && { channelHost }),
     ...(channels !== undefined && { channels }),
-    hostPorts: mergeCoreHost(coreHost(), {
+    hostPorts: mergeCoreHost(createEveCoreHost(), {
       host: { stepLifecycle: lifecycle.port },
     }),
     toCoreAgent: (agent, name) => {

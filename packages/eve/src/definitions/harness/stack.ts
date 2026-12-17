@@ -12,16 +12,17 @@ import {
   type HistoryState,
   type LiveDynamicModelSelection,
 } from "#context/keys.js";
+import { overrideDeclarationVersion } from "#definitions/memo-version.js";
 import { announce, placeAnchored } from "#definitions/messages.js";
 import {
-  CATALOG_BOUND_TOOL,
-  TOOL_WHEN,
+  type Callable as CoreCallable,
   type CatalogChannel,
   type CatalogSkill,
   type Route,
   type RouteContext,
   type StepCatalog,
 } from "#shared/step-catalog.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type { StackContinuationBuilder } from "#execution/core/continuation-driver.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
 import type { ModelProfile } from "#execution/model-port/prompt-cache.js";
@@ -64,12 +65,12 @@ import {
   type HarnessProjectToolOutputContext,
   type HarnessRequest,
   type HarnessStage,
+  type HarnessTool,
   type HarnessToolsContext,
   type InstructionsInput,
   type InternalHarnessDefinition,
   type InternalHarnessRequestContext,
   type ToolDirectory,
-  type HarnessTasksSnapshot,
   type ToolDirectoryEntry,
   type ToolDirectoryFilter,
   type ToolDirectoryNamespace,
@@ -89,6 +90,7 @@ import {
   partsOf,
   sectionsOf,
   structuredReplyTool,
+  tasksSnapshotOf,
   toPublicTool,
   toPublicTools,
 } from "./context.js";
@@ -118,8 +120,26 @@ export interface LazyToolSource {
   resolve(name: string): Promise<ToolEntry | undefined>;
 }
 
+export type ToolFinalizerContext = {
+  readonly namespaces: readonly ToolDirectoryNamespace[];
+  readonly subagent: boolean;
+  readonly tools: Readonly<Record<string, HarnessTool>>;
+};
+export type ToolFinalizer = (
+  ctx: ToolFinalizerContext,
+  tool: HarnessTool,
+) => boolean | { readonly description: string };
+
+const toolFinalizers = new WeakMap<object, ToolFinalizer>();
+
+export function withToolFinalizer<T extends object>(tool: T, finalize: ToolFinalizer): T {
+  toolFinalizers.set(tool, finalize);
+  return tool;
+}
+
 export type ToolEntry = {
   readonly definition: HarnessToolDefinition;
+  readonly finalize?: ToolFinalizer;
   readonly source?: string;
   readonly route?: Route;
   readonly announcements?: Readonly<Record<string, Announcement>>;
@@ -130,6 +150,7 @@ export type ToolTable = {
   readonly catalog?: StepCatalog;
   readonly channels?: readonly CatalogChannel[];
   readonly entries: ReadonlyMap<string, ToolEntry>;
+  readonly excludedTools?: ReadonlySet<string>;
   readonly connections: readonly ResolvedConnectionDefinition[];
   readonly lazySource?: LazyToolSource;
   readonly skills: ReadonlyMap<string, CatalogSkill>;
@@ -422,14 +443,14 @@ const observerCtxFor = (run: InternalLayerRun): HarnessObserverContext => {
 const instructionsCtxFor = (run: InternalLayerRun): HarnessInstructionsContext => ({
   ...observerCtxFor(run),
   model: run.model,
-  tools: toPublicTools(run.tools),
+  tools: toPublicTools(run.tools, run.where.step?.session.rootSessionId !== undefined),
 });
 
 const ctxFor = (run: InternalLayerRun): HarnessContext => ({
   ...observerCtxFor(run),
   instructions: partsOf(run.system),
   model: run.model,
-  tools: toPublicTools(run.tools),
+  tools: toPublicTools(run.tools, run.where.step?.session.rootSessionId !== undefined),
 });
 
 function publicLayer(
@@ -451,6 +472,7 @@ function publicLayer(
                 name,
                 definedFields<ToolEntry>({
                   definition: coreToolDefinition(name, def as ToolDefinition<any, any>),
+                  finalize: toolFinalizers.get(def as object),
                   route: reg?.kind === "route" ? reg.route : undefined,
                   source: label,
                 }),
@@ -479,8 +501,10 @@ function publicToolsResolver(layer: HarnessLayer): Resolver<ToolTable> | undefin
       const base = await below();
       return (lower = provided === undefined ? base : mergeProvidedTools(base, provided, label));
     });
+    const isSubagent = run.where.step?.session.rootSessionId !== undefined;
     const toolsCtx: HarnessToolsContext = {
       ...observerCtxFor(run),
+      isSubagent,
       model: run.model,
       get namespaces() {
         return lower?.lazySource?.namespaces ?? [];
@@ -499,7 +523,7 @@ function publicToolsResolver(layer: HarnessLayer): Resolver<ToolTable> | undefin
       () =>
         tools(
           toolsCtx,
-          once(async () => toPublicTools(await load())),
+          once(async () => toPublicTools(await load(), isSubagent)),
         ),
       "tools",
     );
@@ -926,6 +950,7 @@ export const runCallStage = <TResult, TTarget = unknown>(
         }) ?? baseCtx.compact)
       : undefined;
   const desc = (value: unknown) => ({ enumerable: true, value });
+  const tasks = baseCtx.tasks ?? tasksSnapshotOf();
   const makeCtx = (
     request: CallAttemptRequest,
     modelSnapshot: HarnessModelSnapshot,
@@ -944,6 +969,7 @@ export const runCallStage = <TResult, TTarget = unknown>(
       ...(staleAnchor && { estimatedInputTokens: desc(undefined) }),
       model: desc(modelSnapshot),
       request: desc(stripCallModel(request)),
+      ...(tasks !== undefined && { tasks: desc(tasks) }),
     }) as HarnessCallContext;
   };
   const fresh = (stateEpoch: number, request: CallAttemptRequest) => {
@@ -1157,16 +1183,8 @@ export function harnessStepDraft(
         entries: new Map([...resolved.entries, [REPLY_TOOL_NAME, reply]]),
       };
     }
-    const s = input.where.step;
     return withCtx(() =>
-      finalizeToolTable(
-        resolved,
-        s?.session.rootSessionId !== undefined,
-        s &&
-          s.backgroundTasks?.snapshot?.(s.session, s.view?.().projection.view, {
-            finalReplyOnly: s.finalReplyOnly,
-          }),
-      ),
+      finalizeToolTable(resolved, input.where.step?.session.rootSessionId !== undefined),
     );
   });
   const loadSystem = afterTools<readonly Section[]>([], "System");
@@ -1276,27 +1294,44 @@ export const evaluateStepModel = (step: StepSource, run: ValueRun) =>
   runStepModel(step, "evaluate", run);
 export const stepModel = (step: StepSource) => runStepModel(step, "read");
 
-const finalizeToolTable = (
-  table: ToolTable,
-  subagent = false,
-  tasks?: HarnessTasksSnapshot,
-): ToolTable => {
+const finalizeToolTable = (table: ToolTable, subagent = false): ToolTable => {
   if (table.catalog !== undefined) return table;
   let active = table;
   let entries: Map<string, ToolEntry> | undefined;
+  let finalizerCtx: ToolFinalizerContext | undefined;
   for (const [name, entry] of table.entries) {
-    const when = Reflect.get(entry.definition, TOOL_WHEN) as
-      | ((t: ToolTable, subagent: boolean, tasks?: HarnessTasksSnapshot) => boolean)
-      | undefined;
-    if (when && !runInReadOnlyState(() => when(table, subagent, tasks), "tools")) {
-      (entries ??= new Map(table.entries)).delete(name);
+    if (entry.finalize === undefined) continue;
+    finalizerCtx ??= {
+      namespaces: table.lazySource?.namespaces ?? [],
+      subagent,
+      tools: toPublicTools(table, subagent),
+    };
+    const publicTool = finalizerCtx.tools[name];
+    if (publicTool === undefined) continue;
+    const outcome = runInReadOnlyState(() => entry.finalize!(finalizerCtx!, publicTool), "tools");
+    if (outcome === true) continue;
+    entries ??= new Map(table.entries);
+    if (outcome === false) {
+      entries.delete(name);
+    } else if (outcome.description !== entry.definition.description) {
+      entries.set(name, {
+        ...entry,
+        definition: {
+          ...entry.definition,
+          description: outcome.description,
+          version: overrideDeclarationVersion(entry.definition.version, {
+            description: outcome.description,
+          }),
+        },
+      });
     }
   }
-  const reply = (entries ?? table.entries).get(REPLY_TOOL_NAME);
+  const current = entries ?? table.entries;
+  const reply = current.get(REPLY_TOOL_NAME);
   if (reply !== undefined) {
-    const m = (entries ??= new Map(table.entries));
-    m.delete(REPLY_TOOL_NAME);
-    m.set(REPLY_TOOL_NAME, reply);
+    entries ??= new Map(current);
+    entries.delete(REPLY_TOOL_NAME);
+    entries.set(REPLY_TOOL_NAME, reply);
   }
   if (entries !== undefined) active = { ...table, entries };
   return {
@@ -1317,21 +1352,6 @@ export async function stepCatalog(step: StepSource): Promise<StepCatalog> {
     await (await stepDraft(step)).tools(),
     step.session.rootSessionId !== undefined,
   );
-}
-
-export function bindCatalogTool(
-  definition: HarnessToolDefinition,
-  catalog: StepCatalog,
-): HarnessToolDefinition {
-  if (Reflect.get(definition, CATALOG_BOUND_TOOL) !== true || definition.execute === undefined) {
-    return definition;
-  }
-  const orig = definition.execute;
-  return {
-    ...definition,
-    execute: (input, options) =>
-      orig(input, { ...options, toolDirectory: options?.toolDirectory ?? catalog.directory }),
-  };
 }
 
 export function matchesDirectoryFilter(e: ToolDirectoryEntry, f?: ToolDirectoryFilter): boolean {
@@ -1390,11 +1410,30 @@ export function buildToolDirectory(
   return dir;
 }
 
-function buildCoreStepCatalog(
+export interface CoreStepCatalogHooks {
+  readonly ctx?: ContextReader;
+  readonly defer?: boolean;
+  readonly describe?: (definition: HarnessToolDefinition, callable: CoreCallable) => string;
+  readonly extraNarrow?: (
+    catalog: StepCatalog,
+    advertised: Map<string, HarnessToolDefinition>,
+    excluded: ReadonlySet<string>,
+  ) => void;
+  readonly registry?: ConnectionRegistry;
+  readonly wrapDefinition?: (definition: HarnessToolDefinition) => HarnessToolDefinition;
+}
+
+export function buildCoreStepCatalog(
   table: ToolTable,
   subagent: boolean,
-  excludedTools?: ReadonlySet<string>,
+  narrowedExcluded?: ReadonlySet<string>,
+  hooks?: CoreStepCatalogHooks,
 ): StepCatalog {
+  const { connections, lazySource } = table;
+  const combinedExcluded =
+    table.excludedTools && narrowedExcluded
+      ? new Set([...table.excludedTools, ...narrowedExcluded])
+      : (table.excludedTools ?? narrowedExcluded);
   const entries = new Map<string, HarnessToolDefinition>();
   const deferred = new Map<string, HarnessToolDefinition>();
   const routes = new Map<string, Route>();
@@ -1402,29 +1441,34 @@ function buildCoreStepCatalog(
   const visibleEntries: [string, ToolEntry][] = [];
   for (const pair of table.entries) {
     const [name, e] = pair;
-    if ((subagent && isRootOnlyTool(e.definition)) || excludedTools?.has(name)) continue;
+    if ((subagent && isRootOnlyTool(e.definition)) || combinedExcluded?.has(name)) continue;
     visibleEntries.push(pair);
     if (e.source !== undefined) sources.set(name, e.source);
     if (e.route) routes.set(name, e.route);
     else {
       entries.set(name, e.definition);
-      if (e.definition.deferred) deferred.set(name, e.definition);
+      if (hooks?.defer !== false && e.definition.deferred) deferred.set(name, e.definition);
     }
   }
-  const { connections, lazySource } = table;
   const advertised = new Map<string, HarnessToolDefinition>();
-  const get = (name: string) =>
-    excludedTools?.has(name)
-      ? undefined
-      : (advertised.get(name) ?? entries.get(name) ?? lazySource?.get?.(name));
-  const base = {
+  const wrap = hooks?.wrapDefinition;
+  const wrapIf = (definition: HarnessToolDefinition | undefined) =>
+    definition === undefined || wrap === undefined ? definition : wrap(definition);
+  const callableGet = (name: string) =>
+    wrapIf(
+      entries.get(name) ?? (combinedExcluded?.has(name) ? undefined : lazySource?.get?.(name)),
+    );
+  const get = (name: string) => wrapIf(advertised.get(name)) ?? callableGet(name);
+  const base: CoreCallable & { readonly channels?: readonly CatalogChannel[] } = {
     agentApproval: table.agentApproval,
+    ...(table.channels && { channels: table.channels }),
     connections,
     deferred,
-    describe: (d: HarnessToolDefinition) => d.description,
+    describe: (d: HarnessToolDefinition) =>
+      hooks?.describe ? hooks.describe(d, base) : d.description,
     entries,
-    get,
-    registry: undefined,
+    get: callableGet,
+    registry: hooks?.registry,
     skills: table.skills,
     subagent,
   };
@@ -1435,29 +1479,31 @@ function buildCoreStepCatalog(
     ...base,
     advertised,
     callable: base,
+    ...(hooks?.ctx && { ctx: hooks.ctx }),
     get directory() {
       return (directory ??= buildToolDirectory(catalog, sources, lazySource));
     },
-    ...(excludedTools && { excluded: excludedTools }),
-    narrow: (excluded) =>
-      excluded.size
-        ? buildCoreStepCatalog(
-            definedFields({
-              ...table,
-              catalog: undefined,
-              connections: connections.filter((c) => !excluded.has(c.connectionName)),
-              entries: new Map([...table.entries].filter(([n]) => !excluded.has(n))),
-              lazySource: lazySource?.narrow ? lazySource.narrow(excluded) : lazySource,
-            }),
-            subagent,
-            excludedTools ? new Set([...excludedTools, ...excluded]) : excluded,
-          )
-        : catalog,
+    ...(combinedExcluded && { excluded: combinedExcluded }),
+    get,
+    narrow: (excluded) => {
+      if (!excluded.size) return catalog;
+      const { catalog: _dropped, ...rest } = table;
+      return buildCoreStepCatalog(
+        {
+          ...rest,
+          connections: connections.filter((c) => !excluded.has(c.connectionName)),
+          entries: new Map([...table.entries].filter(([n]) => !excluded.has(n))),
+          ...(lazySource && { lazySource: lazySource.narrow?.(excluded) ?? lazySource }),
+        },
+        subagent,
+        narrowedExcluded ? new Set([...narrowedExcluded, ...excluded]) : excluded,
+        hooks,
+      );
+    },
     resolve: (call) => {
-      if (excludedTools?.has(call.toolName)) return undefined;
-      const route = routes.get(call.toolName);
+      const route = advertised.has(call.toolName) ? routes.get(call.toolName) : undefined;
       if (!route) {
-        const definition = advertised.get(call.toolName);
+        const definition = wrapIf(advertised.get(call.toolName));
         return definition && { call, definition };
       }
       const target = route.target(call.input, routeCtx);
@@ -1478,10 +1524,11 @@ function buildCoreStepCatalog(
         name,
         e.route
           ? (e.route.build?.(e.definition, e.route, catalog, routeCtx) ?? e.definition)
-          : bindCatalogTool(e.definition, catalog),
+          : e.definition,
       );
     }
   }
+  if (narrowedExcluded?.size) hooks?.extraNarrow?.(catalog, advertised, narrowedExcluded);
   return catalog;
 }
 

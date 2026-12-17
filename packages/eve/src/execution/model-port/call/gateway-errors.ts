@@ -1,5 +1,10 @@
 import type { ModelErrorsPort } from "#context/core-host.js";
-import { hasUnsupportedProviderToolMessage } from "#execution/model-port/call/errors.js";
+import {
+  hasUnsupportedProviderToolMessage,
+  isRetryableStatus,
+  RETRYABLE_TYPE_RE,
+  TERMINAL_TYPE_RE,
+} from "#execution/model-port/call/errors.js";
 import type {
   ErrorLink,
   ErrorSignals,
@@ -11,19 +16,6 @@ import type { JsonValue } from "#shared/json.js";
 
 const RESPONSE_BODY_SNIPPET_LIMIT = 1_000;
 const API_ERROR_SUMMARY_LIMIT = 800;
-const GATEWAY_MODEL_REQUEST_REJECTED_MESSAGE =
-  "AI Gateway rejected the model request before the agent produced a response.";
-
-const RETRYABLE_GATEWAY_TYPES = new Set([
-  "overloaded_error",
-  "rate_limit_exceeded",
-  "timeout_error",
-]);
-const TERMINAL_GATEWAY_TYPES = new Set([
-  "authentication_error",
-  "invalid_request_error",
-  "model_not_found",
-]);
 const UNINFORMATIVE_MESSAGES = new Set([
   "[object Object]",
   "AI_APICallError",
@@ -56,301 +48,222 @@ const DETAIL_KEYS = [
   "responseBodySnippet",
 ] as const satisfies readonly (keyof ModelCallErrorSignals)[];
 
-function isRetryableHttpStatus(status: number): boolean {
-  return status === 408 || status === 409 || status === 429 || status >= 500;
-}
+const isTransientHttpStatus = (s: number | undefined) =>
+  s === 408 || s === 429 || (s !== undefined && s >= 500);
+const str = (v: unknown, k: string): string | undefined =>
+  isObject(v) && typeof v[k] === "string" && v[k].length > 0 ? v[k] : undefined;
+const obj = (v: unknown, k: string): Record<string, unknown> | undefined =>
+  isObject(v) && isObject(v[k]) ? v[k] : undefined;
+const trunc = (v: string, max: number) =>
+  v.length <= max ? v : `${v.slice(0, max)}...<truncated>`;
+const isInformative = (m: string) => {
+  const n = m.trim();
+  return n.length > 0 && !UNINFORMATIVE_MESSAGES.has(n);
+};
 
-function isTransientHttpStatus(status: number | undefined): boolean {
-  return status === 408 || status === 429 || (status !== undefined && status >= 500);
-}
-
-function readStringField(value: unknown, key: string): string | undefined {
-  if (!isObject(value)) return undefined;
-  const field = value[key];
-  return typeof field === "string" && field.length > 0 ? field : undefined;
-}
-
-function readObjectField(value: unknown, key: string): Record<string, unknown> | undefined {
-  if (!isObject(value)) return undefined;
-  const field = value[key];
-  return isObject(field) ? field : undefined;
-}
-
-function truncateSnippet(value: string, maxLength: number): string {
-  return value.length <= maxLength ? value : `${value.slice(0, maxLength)}...<truncated>`;
-}
-
-function isInformativeApiMessage(message: string): boolean {
-  const normalized = message.trim();
-  return normalized.length > 0 && !UNINFORMATIVE_MESSAGES.has(normalized);
-}
-
-function firstInformativeApiMessage(messages: readonly (string | undefined)[]): string | undefined {
-  for (const message of messages) {
-    if (message !== undefined && isInformativeApiMessage(message)) {
-      return truncateSnippet(message, API_ERROR_SUMMARY_LIMIT);
-    }
+function firstInformative(messages: readonly (string | undefined)[]): string | undefined {
+  for (const m of messages) {
+    if (m !== undefined && isInformative(m)) return trunc(m, API_ERROR_SUMMARY_LIMIT);
   }
   return undefined;
 }
 
-function appendNestedApiFieldMessages(out: string[], value: unknown): void {
-  if (typeof value === "string") {
-    if (value.length > 0) out.push(value);
+function appendNestedMessages(out: string[], v: unknown): void {
+  if (typeof v === "string") {
+    if (v.length > 0) out.push(v);
     return;
   }
-  if (!isObject(value)) return;
-  for (const key of ["message", "error", "description", "error_description"] as const) {
-    const field = readStringField(value, key);
-    if (field !== undefined) out.push(field);
+  if (!isObject(v)) return;
+  for (const k of ["message", "error", "description", "error_description"]) {
+    const f = str(v, k);
+    if (f !== undefined) out.push(f);
   }
-  appendNestedApiFieldMessages(out, value.error);
+  appendNestedMessages(out, v.error);
 }
 
-function readNestedApiErrorMessages(value: unknown): readonly string[] {
-  if (!isObject(value)) return [];
+function nestedApiMessages(v: unknown): readonly string[] {
+  if (!isObject(v)) return [];
   const out: string[] = [];
-  for (const key of ["message", "error_description"] as const) {
-    const field = readStringField(value, key);
-    if (field !== undefined) out.push(field);
+  for (const k of ["message", "error_description"]) {
+    const f = str(v, k);
+    if (f !== undefined) out.push(f);
   }
-  appendNestedApiFieldMessages(out, value.error);
-  appendNestedApiFieldMessages(out, value.code);
+  appendNestedMessages(out, v.error);
+  appendNestedMessages(out, v.code);
   return out;
 }
 
 function readUpstreamBody(link: ErrorLink | undefined) {
   for (const body of link?.bodies ?? []) {
     if (!isObject(body)) continue;
-    const error = readObjectField(body, "error");
-    const generationId = readStringField(body, "generationId");
-    const message = readStringField(error, "message") ?? readStringField(body, "message");
-    const type = readStringField(error, "type") ?? readStringField(body, "type");
-    const apiErrorMessage = firstInformativeApiMessage([
+    const error = obj(body, "error");
+    const generationId = str(body, "generationId");
+    const message = str(error, "message") ?? str(body, "message");
+    const type = str(error, "type") ?? str(body, "type");
+    const apiErrorMessage = firstInformative([
       message,
-      ...readNestedApiErrorMessages(error),
-      ...readNestedApiErrorMessages(body),
+      ...nestedApiMessages(error),
+      ...nestedApiMessages(body),
     ]);
-    if (
-      message !== undefined ||
-      type !== undefined ||
-      generationId !== undefined ||
-      apiErrorMessage !== undefined
-    ) {
+    if (message || type || generationId || apiErrorMessage) {
       return { apiErrorMessage, generationId, message, type };
     }
   }
   return undefined;
 }
 
-function readModelCallSignals(signals: ErrorSignals): ModelCallErrorSignals {
-  const gatewayLink = signals.chain.find(
-    (link) =>
-      link.name?.startsWith("Gateway") ||
-      link.ownType?.endsWith("_error") ||
-      link.ownType === "rate_limit_exceeded",
-  );
-  const upstreamLink = signals.chain.find(
-    (link) =>
-      link.name === "AI_APICallError" ||
-      link.responseBody !== undefined ||
-      (link.bodies !== undefined && link.bodies.length > 0) ||
-      link.hasRequestBody === true,
-  );
-  const upstreamBody = readUpstreamBody(upstreamLink);
-  const anyStatus = signals.chain.find((link) => link.statusCode !== undefined)?.statusCode;
-
-  return {
-    apiCallError: upstreamLink !== undefined,
-    apiErrorMessage:
-      upstreamBody?.apiErrorMessage ?? firstInformativeApiMessage([upstreamLink?.message]),
-    gatewayName: gatewayLink?.name,
-    gatewayType: gatewayLink?.ownType,
-    generationId: gatewayLink?.generationId ?? upstreamBody?.generationId,
-    responseBodySnippet:
-      upstreamLink?.responseBody === undefined
-        ? undefined
-        : truncateSnippet(upstreamLink.responseBody, RESPONSE_BODY_SNIPPET_LIMIT),
-    statusCode: gatewayLink?.statusCode ?? upstreamLink?.statusCode ?? anyStatus,
-    upstreamMessage: upstreamBody?.message,
-    upstreamStatusCode: upstreamLink?.statusCode,
-    upstreamType: upstreamBody?.type,
-  };
-}
-
-function readGatewayModelAttempts(body: unknown): readonly unknown[] {
-  const routing = readObjectField(
-    readObjectField(readObjectField(body, "providerMetadata"), "gateway"),
-    "routing",
-  );
+const gatewayModelAttempts = (body: unknown): readonly unknown[] => {
+  const routing = obj(obj(obj(body, "providerMetadata"), "gateway"), "routing");
   return Array.isArray(routing?.modelAttempts) ? routing.modelAttempts : [];
-}
-
-function readProviderAttempts(modelAttempt: unknown): readonly unknown[] {
-  return isObject(modelAttempt) && Array.isArray(modelAttempt.providerAttempts)
-    ? modelAttempt.providerAttempts
-    : [];
-}
+};
+const providerAttemptsOf = (attempt: unknown): readonly unknown[] =>
+  isObject(attempt) && Array.isArray(attempt.providerAttempts) ? attempt.providerAttempts : [];
 
 function hasTransientGatewayFallbackRejection(body: unknown): boolean {
-  let sawTransientAttempt = false;
-  let sawProviderSpecificRejection = false;
-  for (const modelAttempt of readGatewayModelAttempts(body)) {
-    for (const attempt of readProviderAttempts(modelAttempt)) {
+  let sawTransient = false;
+  let sawRejection = false;
+  for (const modelAttempt of gatewayModelAttempts(body)) {
+    for (const attempt of providerAttemptsOf(modelAttempt)) {
       if (!isObject(attempt)) continue;
-      const status = attempt.statusCode;
-      if (typeof status === "number" && isRetryableHttpStatus(status)) sawTransientAttempt = true;
-      const message =
-        readStringField(attempt, "error") ?? readStringField(attempt.error, "message");
-      if (
-        message !== undefined &&
-        (/Invalid encrypted_content in \w+ block/i.test(message) ||
-          hasUnsupportedProviderToolMessage(message))
-      ) {
-        sawProviderSpecificRejection = true;
+      if (typeof attempt.statusCode === "number" && isRetryableStatus(attempt.statusCode)) {
+        sawTransient = true;
       }
-      if (sawTransientAttempt && sawProviderSpecificRejection) return true;
+      const msg = str(attempt, "error") ?? str(attempt.error, "message");
+      if (
+        msg !== undefined &&
+        (/Invalid encrypted_content in \w+ block/i.test(msg) ||
+          hasUnsupportedProviderToolMessage(msg))
+      ) {
+        sawRejection = true;
+      }
+      if (sawTransient && sawRejection) return true;
     }
   }
   return false;
 }
 
-function readMaskedByokFailureFromBody(body: unknown) {
-  const providerAttempts = readProviderAttempts(readGatewayModelAttempts(body).at(-1));
-  if (providerAttempts.length < 2) return undefined;
-
-  const last = providerAttempts.at(-1);
-  const provider = readStringField(last, "provider");
-  if (!isObject(last) || last.success !== false || last.credentialType !== "system" || !provider) {
-    return undefined;
-  }
-
-  for (let index = providerAttempts.length - 2; index >= 0; index -= 1) {
-    const attempt = providerAttempts[index];
-    if (
-      isObject(attempt) &&
-      attempt.success === false &&
-      attempt.credentialType === "byok" &&
-      attempt.provider === provider
-    ) {
-      const status = typeof attempt.statusCode === "number" ? attempt.statusCode : undefined;
-      return {
-        message: readStringField(attempt, "error")?.trim() || undefined,
-        transient:
-          status === undefined ||
-          !Number.isFinite(status) ||
-          status <= 0 ||
-          isRetryableHttpStatus(status),
-      };
-    }
-  }
-  return undefined;
-}
-
 function readMaskedByokFailure(signals: ErrorSignals) {
   for (const link of signals.chain) {
     for (const body of link.bodies ?? []) {
-      const masked = readMaskedByokFailureFromBody(body);
-      if (masked !== undefined) return masked;
+      const attempts = providerAttemptsOf(gatewayModelAttempts(body).at(-1));
+      if (attempts.length < 2) continue;
+      const last = attempts.at(-1);
+      const provider = str(last, "provider");
+      if (
+        !isObject(last) ||
+        last.success !== false ||
+        last.credentialType !== "system" ||
+        !provider
+      ) {
+        continue;
+      }
+      for (let i = attempts.length - 2; i >= 0; i -= 1) {
+        const a = attempts[i];
+        if (
+          isObject(a) &&
+          a.success === false &&
+          a.credentialType === "byok" &&
+          a.provider === provider
+        ) {
+          const status = typeof a.statusCode === "number" ? a.statusCode : undefined;
+          return {
+            message: str(a, "error")?.trim() || undefined,
+            transient:
+              status === undefined ||
+              !Number.isFinite(status) ||
+              status <= 0 ||
+              isRetryableStatus(status),
+          };
+        }
+      }
     }
   }
   return undefined;
 }
 
-function isGatewayErrorSignal(signals: ModelCallErrorSignals): boolean {
-  return signals.gatewayName !== undefined || signals.gatewayType !== undefined;
-}
-
-function upstreamRejectionName(signals: ModelCallErrorSignals): string {
-  return isGatewayErrorSignal(signals)
-    ? "AI Gateway model request rejected"
-    : "Model provider API error";
-}
-
-function formatApiCallErrorFallback(signals: ModelCallErrorSignals): string | undefined {
-  if (!signals.apiCallError) return undefined;
-  const status = signals.statusCode ?? signals.upstreamStatusCode;
-  const body = signals.responseBodySnippet;
-  const type =
-    signals.upstreamType !== undefined && isInformativeApiMessage(signals.upstreamType)
-      ? signals.upstreamType
-      : undefined;
-  if (status === undefined && body === undefined && type === undefined) return undefined;
-  const qualifiers = [status === undefined ? undefined : `HTTP ${status}`, type]
-    .filter((part): part is string => part !== undefined)
-    .join(", ");
-  const prefix =
-    qualifiers.length === 0
-      ? "Model provider API request failed"
-      : `Model provider API request failed (${qualifiers})`;
-  return body === undefined ? `${prefix}.` : `${prefix}: ${body}`;
-}
-
 function extractUpstreamRejection(
-  modelSignals: ModelCallErrorSignals,
+  s: ModelCallErrorSignals,
   maskedMessage?: string,
 ): { readonly message: string; readonly name: string } | null {
-  if (maskedMessage !== undefined) {
+  const isGateway = s.gatewayName !== undefined || s.gatewayType !== undefined;
+  const name = isGateway ? "AI Gateway model request rejected" : "Model provider API error";
+  if (maskedMessage !== undefined)
+    return { message: trunc(maskedMessage, API_ERROR_SUMMARY_LIMIT), name };
+  const status = s.statusCode ?? s.upstreamStatusCode;
+  if (isTransientHttpStatus(status)) return null;
+  if (s.apiErrorMessage !== undefined) return { message: s.apiErrorMessage, name };
+  if (s.statusCode === 400 && isGateway) {
     return {
-      message: truncateSnippet(maskedMessage, API_ERROR_SUMMARY_LIMIT),
-      name: upstreamRejectionName(modelSignals),
-    };
-  }
-  if (isTransientHttpStatus(modelSignals.statusCode ?? modelSignals.upstreamStatusCode)) {
-    return null;
-  }
-  if (modelSignals.apiErrorMessage !== undefined) {
-    return { message: modelSignals.apiErrorMessage, name: upstreamRejectionName(modelSignals) };
-  }
-  if (modelSignals.statusCode === 400 && isGatewayErrorSignal(modelSignals)) {
-    return {
-      message: GATEWAY_MODEL_REQUEST_REJECTED_MESSAGE,
+      message: "AI Gateway rejected the model request before the agent produced a response.",
       name: "AI Gateway model request rejected",
     };
   }
-  const fallback = formatApiCallErrorFallback(modelSignals);
-  return fallback === undefined
-    ? null
-    : { message: fallback, name: upstreamRejectionName(modelSignals) };
-}
-
-function isAmbiguousGatewayInternalBadRequest(signals: ModelCallErrorSignals): boolean {
-  return (
-    signals.statusCode === 400 &&
-    (signals.gatewayName === "GatewayInternalServerError" ||
-      signals.gatewayType === "internal_server_error") &&
-    (signals.upstreamType === undefined || signals.upstreamType === "internal_server_error")
-  );
+  if (!s.apiCallError) return null;
+  const body = s.responseBodySnippet;
+  const type = s.upstreamType && isInformative(s.upstreamType) ? s.upstreamType : undefined;
+  if (status === undefined && body === undefined && type === undefined) return null;
+  const qualifiers = [status !== undefined ? `HTTP ${status}` : undefined, type]
+    .filter((p): p is string => p !== undefined)
+    .join(", ");
+  const prefix = qualifiers
+    ? `Model provider API request failed (${qualifiers})`
+    : "Model provider API request failed";
+  return { message: body === undefined ? `${prefix}.` : `${prefix}: ${body}`, name };
 }
 
 function describeGatewayFailure(signals: ErrorSignals, _known: SemanticErrorSummary | null) {
-  const modelSignals = readModelCallSignals(signals);
+  const gwLink = signals.chain.find(
+    (l) =>
+      l.name?.startsWith("Gateway") ||
+      l.ownType?.endsWith("_error") ||
+      l.ownType === "rate_limit_exceeded",
+  );
+  const upLink = signals.chain.find(
+    (l) =>
+      l.name === "AI_APICallError" ||
+      l.responseBody !== undefined ||
+      !!l.bodies?.length ||
+      l.hasRequestBody === true,
+  );
+  const upBody = readUpstreamBody(upLink);
+  const s: ModelCallErrorSignals = {
+    apiCallError: upLink !== undefined,
+    apiErrorMessage: upBody?.apiErrorMessage ?? firstInformative([upLink?.message]),
+    gatewayName: gwLink?.name,
+    gatewayType: gwLink?.ownType,
+    generationId: gwLink?.generationId ?? upBody?.generationId,
+    responseBodySnippet:
+      upLink?.responseBody === undefined
+        ? undefined
+        : trunc(upLink.responseBody, RESPONSE_BODY_SNIPPET_LIMIT),
+    statusCode:
+      gwLink?.statusCode ??
+      upLink?.statusCode ??
+      signals.chain.find((l) => l.statusCode !== undefined)?.statusCode,
+    upstreamMessage: upBody?.message,
+    upstreamStatusCode: upLink?.statusCode,
+    upstreamType: upBody?.type,
+  };
   const maskedByok = readMaskedByokFailure(signals);
   const details: Record<string, JsonValue> = {};
   for (const key of DETAIL_KEYS) {
-    const value = modelSignals[key];
-    if (
-      (typeof value === "string" && value.length > 0) ||
-      (typeof value === "number" && Number.isFinite(value))
-    ) {
-      details[key] = value;
+    const v = s[key];
+    if ((typeof v === "string" && v.length > 0) || (typeof v === "number" && Number.isFinite(v))) {
+      details[key] = v;
     }
   }
   return {
-    ambiguousGatewayBadRequest: isAmbiguousGatewayInternalBadRequest(modelSignals),
     details,
     gatewayTerminal:
-      (modelSignals.upstreamType !== undefined &&
-        TERMINAL_GATEWAY_TYPES.has(modelSignals.upstreamType)) ||
-      modelSignals.gatewayType === "invalid_request_error" ||
-      modelSignals.gatewayName === "GatewayInvalidRequestError",
+      (s.upstreamType !== undefined && TERMINAL_TYPE_RE.test(s.upstreamType)) ||
+      s.gatewayType === "invalid_request_error" ||
+      s.gatewayName === "GatewayInvalidRequestError",
     maskedByok,
-    rejection: extractUpstreamRejection(modelSignals, maskedByok?.message),
+    rejection: extractUpstreamRejection(s, maskedByok?.message),
     retryableGatewayType:
-      (modelSignals.upstreamType !== undefined &&
-        RETRYABLE_GATEWAY_TYPES.has(modelSignals.upstreamType)) ||
-      (modelSignals.statusCode === 400 &&
-        signals.chain.some((link) => link.bodies?.some(hasTransientGatewayFallbackRejection))),
+      (s.upstreamType !== undefined && RETRYABLE_TYPE_RE.test(s.upstreamType)) ||
+      (s.statusCode === 400 &&
+        signals.chain.some((l) => l.bodies?.some(hasTransientGatewayFallbackRejection))),
   };
 }
 

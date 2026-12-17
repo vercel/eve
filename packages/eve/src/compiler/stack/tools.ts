@@ -126,14 +126,12 @@ export function withCompiledStaticTools(stack: HarnessStack, tools: HarnessToolM
   };
 }
 
-export function toolLayer(
+export function toolLayerFor(
   resolver: ResolvedDynamicDefinition<"tool">,
   node?: DynamicToolNodeInfo,
 ): HarnessLayer {
   return toolsLayer(resolver, authoredEvaluate(resolver.evaluate), node);
 }
-
-export const toolLayerFor = toolLayer;
 
 export function toolsLayer(
   source: ToolSource,

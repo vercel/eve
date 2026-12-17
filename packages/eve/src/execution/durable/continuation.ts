@@ -17,6 +17,7 @@ import {
   type DurableToolRequest,
 } from "#hosts/fenced/durable-tools.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
+import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 
@@ -26,10 +27,6 @@ export {
   type DurableToolOutcome,
   type DurableToolRequest,
 };
-
-export type InternalDurableToolRequest =
-  | DurableToolRequest
-  | { readonly id: string; readonly kind: "search"; readonly input: JsonValue };
 
 export type CompletedBatchCallRef = {
   readonly callId: string;
@@ -49,12 +46,7 @@ export type CompletedBatchEntry = {
 
 export type PendingBatchEntry = {
   readonly batchId: string;
-  readonly calls: readonly {
-    readonly callId: string;
-    readonly id: string;
-    readonly input: JsonValue;
-    readonly name: string;
-  }[];
+  readonly calls: readonly (CompletedBatchCallRef & { readonly input: JsonValue })[];
   readonly fingerprint: string;
   readonly settled: Readonly<Record<string, DurableToolOutcome>>;
 };
@@ -75,18 +67,14 @@ export type DurableContinuationState = DurableContinuationRecord & {
   readonly recovered?: Readonly<Record<string, RecoveredDurableCall>>;
 };
 
-export const durableChildCallId = (
-  parentCallId: string,
-  batchId: string,
-  requestId: string,
-): string => `${parentCallId}/${encodeURIComponent(batchId)}/${encodeURIComponent(requestId)}`;
+export const durableChildCallId = (parentCallId: string, batchId: string, requestId: string) =>
+  `${parentCallId}/${encodeURIComponent(batchId)}/${encodeURIComponent(requestId)}`;
 
 export const isDurableChildCall = (parentCallId: string, callId: string): boolean => {
   const prefix = `${parentCallId}/`;
   if (!callId.startsWith(prefix)) return false;
-  const rest = callId.slice(prefix.length);
-  const slash = rest.indexOf("/");
-  return slash >= 0 && rest.indexOf("/", slash + 1) === -1;
+  const slash = callId.indexOf("/", prefix.length);
+  return slash >= 0 && callId.indexOf("/", slash + 1) === -1;
 };
 
 export const durableContinuationsOf = (
@@ -108,12 +96,38 @@ const canonicalJson = (v: unknown): string =>
           .map(([k, x]) => `${JSON.stringify(k)}:${canonicalJson(x)}`)
           .join(",")}}`;
 
-export const batchFingerprint = (requests: readonly InternalDurableToolRequest[]): string =>
+type BatchFingerprintRequest =
+  | DurableToolRequest
+  | { readonly id: string; readonly input: JsonValue; readonly kind: "search" };
+
+export const batchFingerprint = (requests: readonly BatchFingerprintRequest[]): string =>
   canonicalJson(
     requests.map((r) =>
-      r.kind === "call" ? [r.id, r.kind, r.name, r.input, r.outputSchema] : [r.id, r.kind, r.input],
+      r.kind === "search"
+        ? [r.id, r.kind, r.input]
+        : [r.id, r.kind, r.name, r.input, r.outputSchema],
     ),
   );
+
+export const matchesBatchFingerprint = (
+  stored: string | undefined,
+  requests: readonly DurableToolRequest[],
+  expected = batchFingerprint(requests),
+): boolean => {
+  if (stored === expected) return true;
+  if (stored === undefined) return false;
+  if (!requests.some((r) => r.name === SEARCH_TOOL_NAME && r.outputSchema === undefined)) {
+    return false;
+  }
+  const legacy = batchFingerprint(
+    requests.map((r) =>
+      r.name === SEARCH_TOOL_NAME && r.outputSchema === undefined
+        ? { id: r.id, input: r.input, kind: "search" as const }
+        : r,
+    ),
+  );
+  return stored === legacy;
+};
 
 export function outcomeFromPart(
   output: ToolResultPart["output"],
@@ -129,27 +143,21 @@ export function outcomeFromPart(
   }
   if (output.type === "error-text" || output.type === "error-json") {
     const v = output.value;
-    return {
-      code: "TOOL_ERROR",
-      message:
-        typeof v === "string"
-          ? v
-          : isObject(v) && typeof v.message === "string"
-            ? v.message
-            : JSON.stringify(v),
-      ok: false,
-      outcome: "failed",
-    };
+    const message =
+      typeof v === "string"
+        ? v
+        : isObject(v) && typeof v.message === "string"
+          ? v.message
+          : JSON.stringify(v);
+    return { code: "TOOL_ERROR", message, ok: false, outcome: "failed" };
   }
-  return {
-    ok: true,
-    value:
-      rawOutput !== undefined
-        ? toJsonValue(rawOutput)
-        : output.type === "text" || output.type === "json"
-          ? (output.value as JsonValue)
-          : toJsonValue(output.value),
-  };
+  const value =
+    rawOutput !== undefined
+      ? toJsonValue(rawOutput)
+      : output.type === "text" || output.type === "json"
+        ? (output.value as JsonValue)
+        : toJsonValue(output.value);
+  return { ok: true, value };
 }
 
 export function outcomeFromInterrupted(
@@ -160,19 +168,20 @@ export function outcomeFromInterrupted(
     return { ok: true, value: call.output };
   }
   const o = call?.outcome;
-  return o === "failed" || o === "rejected"
-    ? {
-        code: o === "rejected" ? "DENIED" : "TOOL_ERROR",
-        message: call?.error ?? interruptedCallResult(call),
-        ok: false,
-        outcome: o,
-      }
-    : {
-        code: "INTERRUPTED",
-        message: interruptedCallResult(call, options),
-        ok: false,
-        outcome: "abandoned",
-      };
+  if (o === "failed" || o === "rejected") {
+    return {
+      code: o === "rejected" ? "DENIED" : "TOOL_ERROR",
+      message: call?.error ?? interruptedCallResult(call),
+      ok: false,
+      outcome: o,
+    };
+  }
+  return {
+    code: "INTERRUPTED",
+    message: interruptedCallResult(call, options),
+    ok: false,
+    outcome: "abandoned",
+  };
 }
 
 export function resumeDurableBatch(
@@ -186,13 +195,11 @@ export function resumeDurableBatch(
   const unvalidatedIndices: number[] = [];
   const outcomes: DurableToolOutcome[] = [];
   const calls: CompletedBatchCallRef[] = pending.calls.map((e, i) => {
-    const preSettled = Object.hasOwn(pending.settled, String(i))
-      ? pending.settled[String(i)]
-      : undefined;
+    const pre = Object.hasOwn(pending.settled, String(i)) ? pending.settled[String(i)] : undefined;
     const w = batch.work[e.callId];
     const s = w?.phase.kind === "settled" ? undefined : stoppedCallOf?.(e.callId);
-    const outcome =
-      preSettled ??
+    const outcome: DurableToolOutcome =
+      pre ??
       (w?.phase.kind === "settled"
         ? outcomeFromPart(w.phase.result)
         : s !== undefined && (s.call !== undefined || s.approved !== undefined)
@@ -204,17 +211,10 @@ export function resumeDurableBatch(
               outcome: "interrupted",
             });
     outcomes.push(outcome);
-    if (preSettled === undefined && outcome.ok) {
-      unvalidatedIndices.push(i);
-    }
-    return {
-      callId: e.callId,
-      id: e.id,
-      input: e.input,
-      name: e.name,
-    };
+    if (pre === undefined && outcome.ok) unvalidatedIndices.push(i);
+    return { callId: e.callId, id: e.id, input: e.input, name: e.name };
   });
-  const completedEntry: CompletedBatchEntry =
+  const entry: CompletedBatchEntry =
     unvalidatedIndices.length === 0
       ? { calls, fingerprint: pending.fingerprint, outcomes, validated: true }
       : { calls, fingerprint: pending.fingerprint, outcomes, unvalidatedIndices };
@@ -224,10 +224,7 @@ export function resumeDurableBatch(
     ...unparked,
     state: {
       ...rest,
-      completedBatches: {
-        ...state.completedBatches,
-        [pending.batchId]: completedEntry,
-      },
+      completedBatches: { ...state.completedBatches, [pending.batchId]: entry },
     } satisfies DurableContinuationState,
   };
 }
@@ -243,39 +240,36 @@ export function recoverDurableInterrupted(
   if (matched.length === 0) return continuation;
   if (options?.fullProjection === true) {
     const committed = new Set(
-      Object.entries(state.completedBatches ?? {}).flatMap(([batchId, batch]) =>
-        batch.calls.map((c) => c.callId ?? durableChildCallId(continuation.callId, batchId, c.id)),
+      Object.entries(state.completedBatches ?? {}).flatMap(([bid, batch]) =>
+        batch.calls.map((c) => c.callId ?? durableChildCallId(continuation.callId, bid, c.id)),
       ),
     );
-    if (
-      !matched.some(([id, c]) => (c.started && c.outcome === undefined) || !committed.has(id)) ||
-      matched.every(([id, c]) => {
-        const p = state.recovered?.[id];
-        return p !== undefined && p.started === c.started && p.outcome === c.outcome;
-      })
-    ) {
-      return continuation;
-    }
+    const needsUpdate = matched.some(
+      ([id, c]) => (c.started && c.outcome === undefined) || !committed.has(id),
+    );
+    const unchanged = matched.every(([id, c]) => {
+      const p = state.recovered?.[id];
+      return p !== undefined && p.started === c.started && p.outcome === c.outcome;
+    });
+    if (!needsUpdate || unchanged) return continuation;
   }
+  const recovered = Object.fromEntries(
+    matched.map(([id, { error, name, outcome, output, started }]) => [
+      id,
+      {
+        name,
+        started,
+        ...(error !== undefined && { error }),
+        ...(outcome !== undefined && { outcome }),
+        ...(output !== undefined && { output }),
+      },
+    ]),
+  );
   return {
     ...continuation,
     state: {
       ...state,
-      recovered: {
-        ...state.recovered,
-        ...Object.fromEntries(
-          matched.map(([id, { error, name, outcome, output, started }]) => [
-            id,
-            {
-              name,
-              started,
-              ...(error !== undefined && { error }),
-              ...(outcome !== undefined && { outcome }),
-              ...(output !== undefined && { output }),
-            },
-          ]),
-        ),
-      },
+      recovered: { ...state.recovered, ...recovered },
     } satisfies DurableContinuationState,
   };
 }

@@ -5,8 +5,7 @@ import { normalizeApprovalStatus } from "#approval/status.js";
 import { connectionToolName } from "#shared/connection-ownership.js";
 import { dynamicConnectionVersions } from "#definitions/cached-slot.js";
 import {
-  bindCatalogTool,
-  buildToolDirectory,
+  buildCoreStepCatalog,
   matchesDirectoryFilter,
   type LazyToolSource,
   type ToolEntry,
@@ -15,15 +14,14 @@ import {
 import { buildRouteTool } from "./route-tool.js";
 
 import type { ContextReader } from "#context/key.js";
-import { ToolStubsKey } from "#context/keys.js";
-import { ConnectionRegistryKey } from "#context/keys.js";
-import { isProgramTool, startsTasks } from "#execution/tasks/tool-entry-point.js";
-import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
-import type { Callable as CoreCallable, RouteContext, StepCatalog } from "#shared/step-catalog.js";
-import type { CallResolver, HarnessSession, HarnessToolMap } from "#harness/types.js";
+import { ConnectionRegistryKey, ToolStubsKey } from "#context/keys.js";
+import { isProgramTool } from "#execution/tasks/tool-entry-point.js";
+import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import type { Callable as CoreCallable, StepCatalog } from "#shared/step-catalog.js";
+import type { HarnessSession } from "#harness/types.js";
 import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
-import type { ToolDirectory, ToolDirectoryEntry } from "#shared/harness-definition.js";
+import type { ToolDirectoryEntry } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#runtime/types.js";
 import { withToolStub } from "#tool-stubs/execute.js";
@@ -184,257 +182,174 @@ export function createConnectionLazySource(
   };
 }
 
-export function callableOf(input: CatalogInput): Callable {
-  const { agentApproval, connections, skills } = input.table;
-  const wrapIfStubbed = (definition: HarnessToolDefinition): HarnessToolDefinition =>
-    input.ctx.get(ToolStubsKey) === undefined ? definition : withToolStub(definition);
-  const rawEntries = new Map(
-    [...input.table.entries]
-      .filter(
-        ([, entry]) => entry.route === undefined && isVisible(entry.definition, input.session),
-      )
-      .map(([name, entry]): [string, HarnessToolDefinition] => [
-        name,
-        wrapIfStubbed(entry.definition),
-      ]),
-  );
-  const entries = withAgentApprovalOnEntries(rawEntries, agentApproval);
-  if (agentApproval !== undefined) {
-    const denyOnly = denyOnlyApproval(agentApproval);
-    for (const [name, definition] of rawEntries) {
-      if (isProgramTool(definition) && entries.has(name)) {
-        entries.set(name, {
-          ...definition,
-          approval: withAgentApproval(denyOnly, definition.approval),
-        });
-      }
-    }
-  }
+export function buildStepCatalog(input: CatalogInput): StepCatalog {
+  const { agentApproval, connections } = input.table;
   const registry = input.ctx.get(ConnectionRegistryKey);
   const versions = dynamicConnectionVersions(input.ctx);
-  const hasProgramTool = [...entries.values()].some((definition) => isProgramTool(definition));
-  const callable: Callable = {
-    agentApproval,
-    channels: (input.table.channels as readonly ResolvedChannelDefinition[] | undefined) ?? [],
-    connections,
-    deferred:
-      input.defer === false
-        ? new Map()
-        : new Map([...entries].filter(([, definition]) => definition.deferred === true)),
-    describe: (definition) =>
-      describeEntry(definition, input.endsTurn, hasProgramTool ? callable : undefined),
-    entries,
-    get: (name) => {
-      let entry = entries.get(name);
-      if (entry === undefined) {
-        if (input.table.lazySource?.get !== undefined) {
-          const lazy = input.table.lazySource.get(name);
-          entry =
-            lazy === undefined
-              ? undefined
-              : agentApproval !== undefined && registry !== undefined
-                ? (connectionEntryNamed(name, registry, connections, versions, agentApproval) ??
-                  lazy)
-                : lazy;
-        } else if (registry !== undefined) {
-          entry = connectionEntryNamed(name, registry, connections, versions, agentApproval);
+  const wrapIfStubbed = (definition: HarnessToolDefinition): HarnessToolDefinition =>
+    input.ctx.get(ToolStubsKey) === undefined ? definition : withToolStub(definition);
+  const denyOnly = agentApproval === undefined ? undefined : denyOnlyApproval(agentApproval);
+  const entries = new Map(
+    (() => {
+      const nonRoute = new Map(
+        [...input.table.entries].flatMap(([name, entry]) =>
+          entry.route === undefined ? [[name, wrapIfStubbed(entry.definition)] as const] : [],
+        ),
+      );
+      const approved = withAgentApprovalOnEntries(nonRoute, agentApproval);
+      return [...input.table.entries].map(([name, entry]): [string, ToolEntry] => {
+        if (entry.route !== undefined) {
+          return [
+            name,
+            entry.route.build === undefined
+              ? { ...entry, route: { ...entry.route, build: buildRouteTool } }
+              : entry,
+          ];
         }
-      }
-      return entry === undefined ? undefined : wrapIfStubbed(entry);
-    },
-    registry,
-    skills,
-    subagent: input.session.rootSessionId !== undefined,
-  };
-  return callable;
-}
-
-export function buildStepCatalog(input: CatalogInput, existing?: Callable): StepCatalog {
-  const callable = existing ?? callableOf(input);
-  const advertised: Map<string, HarnessToolDefinition> = new Map();
-  const get = (name: string) => advertised.get(name) ?? callable.get(name);
-  const routes = new Map(
-    [...input.table.entries].flatMap(([name, { route }]) =>
-      route === undefined ? [] : [[name, route] as const],
-    ),
+        const raw = nonRoute.get(name)!;
+        const definition =
+          agentApproval !== undefined && isProgramTool(raw)
+            ? { ...raw, approval: withAgentApproval(denyOnly, raw.approval) }
+            : (approved.get(name) ?? raw);
+        return [name, { ...entry, definition }];
+      });
+    })(),
   );
-  const sources = new Map(
-    [...input.table.entries].flatMap(([name, { source }]) =>
-      source === undefined ? [] : [[name, source] as const],
-    ),
-  );
-  const advertisedNames = new Set<string>();
-  let directory: ToolDirectory | undefined;
-  let routeCtx!: RouteContext;
-  const lazySource =
-    input.table.lazySource ??
-    (callable.connections.length > 0
-      ? createConnectionLazySource(
-          callable.connections,
-          callable.registry,
-          input.ctx,
-          callable.agentApproval,
-        )
-      : undefined);
-  const catalog: StepCatalog = {
-    advertised,
-    callable,
-    connections: callable.connections,
-    ctx: input.ctx,
-    deferred: callable.deferred,
-    describe: callable.describe,
-    get directory() {
-      return (directory ??= buildToolDirectory(catalog, sources, lazySource));
-    },
-    entries: callable.entries,
-    get,
-    narrow: (excluded) => narrowStepCatalog(catalog, excluded),
-    resolve: (toolCall) => {
-      const route = routes.get(toolCall.toolName);
-      if (route === undefined) {
-        const definition = advertised.get(toolCall.toolName);
-        if (definition === undefined) return undefined;
+  const applyLazyApproval = (
+    name: string,
+    found: HarnessToolDefinition,
+    activeConnections: readonly ResolvedConnectionDefinition[],
+  ): HarnessToolDefinition => {
+    if (agentApproval === undefined) return found;
+    if (registry !== undefined) {
+      const connDef = connectionEntryNamed(
+        name,
+        registry,
+        activeConnections,
+        versions,
+        agentApproval,
+      );
+      if (connDef !== undefined) {
         return {
-          call: toolCall,
-          definition:
-            input.ctx.get(ToolStubsKey) === undefined ? definition : withToolStub(definition),
+          ...found,
+          approval: connDef.approval,
+          execute: connDef.execute,
+          ...(connDef.version !== undefined && { version: connDef.version }),
         };
       }
-      const target = route.target(toolCall.input, routeCtx);
-      if ("issue" in target) return undefined;
-      const definition = get(target.name);
-      return definition === undefined
-        ? undefined
-        : { call: { ...toolCall, input: target.input, toolName: target.name }, definition };
-    },
-    routes,
-    skills: callable.skills,
-    sources,
-    subagent: callable.subagent,
-  };
-  routeCtx = { advertisedNames, callable, catalog };
-  for (const [name, entry] of input.table.entries) {
-    if (entry.route !== undefined) {
-      if (isVisible(entry.definition, input.session) && entry.definition.deferred !== true) {
-        advertisedNames.add(name);
-        advertised.set(name, buildRouteTool(entry.definition, entry.route, catalog, routeCtx));
-      }
-    } else {
-      const definition = callable.entries.get(name);
-      if (definition !== undefined && !callable.deferred.has(name)) {
-        advertisedNames.add(name);
-        advertised.set(name, bindCatalogTool(definition, catalog));
-      }
     }
-  }
-  return catalog;
-}
-
-export function narrowStepCatalog(
-  catalog: StepCatalog,
-  excluded: ReadonlySet<string>,
-): StepCatalog {
-  if (excluded.size === 0) return catalog;
-  const withoutExcluded = (map: HarnessToolMap): HarnessToolMap =>
-    new Map([...map].filter(([name]) => !excluded.has(name)));
-  const entries = withoutExcluded(catalog.entries);
-  const deferred = withoutExcluded(catalog.deferred);
-  const advertised = new Map(withoutExcluded(catalog.advertised));
-  const connections = catalog.connections.filter((c) => !excluded.has(c.connectionName));
-  const callEntry = advertised.get(CALL_TOOL_NAME);
-  if (callEntry !== undefined) {
-    advertised.set(CALL_TOOL_NAME, {
-      ...callEntry,
-      inputSchema: guardSchema(callEntry.inputSchema, (value) => {
-        if (
-          typeof value === "object" &&
-          value !== null &&
-          typeof (value as { readonly name?: unknown }).name === "string" &&
-          excluded.has((value as { readonly name: string }).name)
-        ) {
-          return failure(
-            [],
-            `${CALL_TOOL_NAME} reaches no entry named "${(value as { readonly name: string }).name}".`,
-          );
-        }
-        return undefined;
+    return withAgentApprovalOnEntries(new Map([[name, found]]), agentApproval).get(name) ?? found;
+  };
+  const wrapLazy = (
+    source: LazyToolSource,
+    activeConnections: readonly ResolvedConnectionDefinition[],
+    activeExcluded?: ReadonlySet<string>,
+  ): LazyToolSource => {
+    const hasExcluded = activeExcluded !== undefined && activeExcluded.size > 0;
+    const baseGet =
+      source.get ??
+      (registry === undefined
+        ? undefined
+        : (name: string) =>
+            connectionEntryNamed(name, registry, activeConnections, versions, agentApproval));
+    return {
+      ...source,
+      ...(hasExcluded && {
+        describe: async (name) =>
+          activeExcluded.has(name) ? undefined : await source.describe(name),
+        list: async (filter) =>
+          (await source.list(filter)).filter((entry) => !activeExcluded.has(entry.name)),
       }),
-    });
-  }
-  const callable: CoreCallable = {
-    ...catalog.callable,
-    connections,
-    deferred,
-    entries,
-    get: (name) => (excluded.has(name) ? undefined : catalog.callable.get(name)),
+      ...(baseGet !== undefined && {
+        get: (name) => {
+          if (activeExcluded?.has(name)) return undefined;
+          const found = baseGet(name);
+          return found === undefined
+            ? undefined
+            : wrapIfStubbed(applyLazyApproval(name, found, activeConnections));
+        },
+      }),
+      ...(source.narrow !== undefined && {
+        narrow: (excluded) =>
+          wrapLazy(
+            source.narrow!(excluded),
+            activeConnections.filter((c) => !excluded.has(c.connectionName)),
+            activeExcluded ? new Set([...activeExcluded, ...excluded]) : excluded,
+          ),
+      }),
+      resolve: async (name) => {
+        if (activeExcluded?.has(name)) return undefined;
+        const resolved = await source.resolve(name);
+        if (resolved === undefined) return undefined;
+        return {
+          ...resolved,
+          definition: wrapIfStubbed(
+            applyLazyApproval(name, resolved.definition, activeConnections),
+          ),
+        };
+      },
+    };
   };
-  const get = (name: string) => (excluded.has(name) ? undefined : catalog.get(name));
-  const resolve: CallResolver = (toolCall) => {
-    if (excluded.has(toolCall.toolName)) return undefined;
-    const resolved = catalog.resolve(toolCall);
-    if (resolved === undefined || excluded.has(resolved.call.toolName)) return undefined;
-    return resolved;
-  };
-  const narrowedLazy =
-    connections.length > 0
+  const rawLazy =
+    input.table.lazySource ??
+    (connections.length > 0
       ? createConnectionLazySource(
           connections,
-          catalog.callable.registry,
-          {
-            get: () => undefined,
-            has: () => false,
-            require: () => {
-              throw new Error("No context.");
-            },
-          },
-          catalog.callable.agentApproval,
-          excluded,
+          registry,
+          input.ctx,
+          agentApproval,
+          input.table.excludedTools,
         )
-      : undefined;
-  const routes =
-    catalog.routes === undefined
-      ? undefined
-      : new Map([...catalog.routes].filter(([name]) => !excluded.has(name)));
-  const combinedExcluded = new Set([...(catalog.excluded ?? []), ...excluded]);
-  let directory: ToolDirectory | undefined;
-  const narrowed: StepCatalog = {
-    ...catalog,
-    advertised,
-    callable,
-    connections,
-    deferred,
-    get directory() {
-      return (directory ??= buildToolDirectory(narrowed, catalog.sources, narrowedLazy));
+      : undefined);
+  const lazySource =
+    rawLazy === undefined ? undefined : wrapLazy(rawLazy, connections, input.table.excludedTools);
+  return buildCoreStepCatalog(
+    {
+      ...input.table,
+      channels: input.table.channels ?? [],
+      entries,
+      ...(lazySource && { lazySource }),
     },
-    entries,
-    excluded: combinedExcluded,
-    get,
-    narrow: (more) => narrowStepCatalog(narrowed, more),
-    resolve,
-    ...(routes !== undefined && { routes }),
-  };
-  return narrowed;
-}
-
-export function sessionOffersTasks(input: {
-  readonly hasDynamicSubagents?: boolean;
-  readonly session: Pick<HarnessSession, "rootSessionId">;
-  readonly tools: readonly HarnessToolDefinition[];
-}): boolean {
-  return (
-    input.hasDynamicSubagents === true ||
-    input.tools.some(
-      (definition) =>
-        isVisible(definition, input.session) &&
-        (startsTasks(definition) || definition.promotesToTask === true),
-    )
+    input.session.rootSessionId !== undefined,
+    undefined,
+    {
+      ctx: input.ctx,
+      ...(input.defer !== undefined && { defer: input.defer }),
+      describe: (definition, callable) => {
+        const hasProgramTool = [...callable.entries.values()].some((d) => isProgramTool(d));
+        return describeEntry(definition, input.endsTurn, hasProgramTool ? callable : undefined);
+      },
+      extraNarrow: (_catalog, advertised, excluded) => {
+        const callEntry = advertised.get(CALL_TOOL_NAME);
+        if (callEntry === undefined) return;
+        advertised.set(CALL_TOOL_NAME, {
+          ...callEntry,
+          inputSchema: guardSchema(callEntry.inputSchema, (value) => {
+            if (
+              typeof value === "object" &&
+              value !== null &&
+              typeof (value as { readonly name?: unknown }).name === "string" &&
+              excluded.has((value as { readonly name: string }).name)
+            ) {
+              return failure(
+                [],
+                `${CALL_TOOL_NAME} reaches no entry named "${(value as { readonly name: string }).name}".`,
+              );
+            }
+            return undefined;
+          }),
+        });
+      },
+      ...(registry !== undefined && { registry }),
+      wrapDefinition: wrapIfStubbed,
+    },
   );
 }
 
 function describeEntry(
   definition: HarnessToolDefinition,
   endsTurn: boolean,
-  programs: Callable | undefined,
+  programs: CoreCallable | undefined,
 ): string {
   const note =
     endsTurn && definition.endsTurn === true
@@ -447,13 +362,6 @@ function describeEntry(
   return note === undefined
     ? definition.description
     : `${definition.description}\n\n${note}`.trimStart();
-}
-
-function isVisible(
-  definition: HarnessToolDefinition,
-  session: Pick<HarnessSession, "rootSessionId">,
-): boolean {
-  return session.rootSessionId === undefined || !isRootOnlyTool(definition);
 }
 
 function connectionEntryNamed(
