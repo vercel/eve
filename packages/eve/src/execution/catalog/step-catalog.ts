@@ -282,6 +282,7 @@ export function buildStepCatalog(input: CatalogInput, existing?: Callable): Step
     advertised,
     callable,
     connections: callable.connections,
+    ctx: input.ctx,
     deferred: callable.deferred,
     describe: callable.describe,
     get directory() {
@@ -308,6 +309,7 @@ export function buildStepCatalog(input: CatalogInput, existing?: Callable): Step
         ? undefined
         : { call: { ...toolCall, input: target.input, toolName: target.name }, definition };
     },
+    routes,
     skills: callable.skills,
     sources,
     subagent: callable.subagent,
@@ -391,6 +393,11 @@ export function narrowStepCatalog(
           excluded,
         )
       : undefined;
+  const routes =
+    catalog.routes === undefined
+      ? undefined
+      : new Map([...catalog.routes].filter(([name]) => !excluded.has(name)));
+  const combinedExcluded = new Set([...(catalog.excluded ?? []), ...excluded]);
   let directory: ToolDirectory | undefined;
   const narrowed: StepCatalog = {
     ...catalog,
@@ -402,9 +409,11 @@ export function narrowStepCatalog(
       return (directory ??= buildToolDirectory(narrowed, catalog.sources, narrowedLazy));
     },
     entries,
+    excluded: combinedExcluded,
     get,
     narrow: (more) => narrowStepCatalog(narrowed, more),
     resolve,
+    ...(routes !== undefined && { routes }),
   };
   return narrowed;
 }

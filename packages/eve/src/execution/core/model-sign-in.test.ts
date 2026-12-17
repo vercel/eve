@@ -7,7 +7,7 @@ import {
   ConnectionAuthorizationFailedError,
   ConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
-import type { HostPorts } from "#context/core-host.js";
+import { mergeCoreHost, type HostPorts } from "#context/core-host.js";
 import { ScheduleIdKey } from "#context/keys.js";
 import { eveModelErrorsPort } from "#execution/model-port/call/gateway-errors.js";
 import { registerSemanticErrorRules } from "#execution/model-port/semantic-errors/index.js";
@@ -285,15 +285,19 @@ function openModelSession(options: {
     NonNullable<Parameters<typeof coreTestSession>[0]>["agent"]
   >["tools"];
 }) {
-  const extraPorts: HostPorts = {
-    modelErrors: eveModelErrorsPort,
-    ...(options.scheduled === true && {
-      stepLifecycle: {
-        seedContext: (ctx) => ctx.set(ScheduleIdKey, "daily-summary"),
-      },
-    }),
-    ...options.hostPorts,
-  };
+  const extraPorts: HostPorts = mergeCoreHost(
+    {
+      ...(options.scheduled === true && {
+        host: {
+          stepLifecycle: {
+            seedContext: (ctx) => ctx.set(ScheduleIdKey, "daily-summary"),
+          },
+        },
+      }),
+      provider: { modelErrors: eveModelErrorsPort },
+    },
+    options.hostPorts ?? {},
+  );
   return coreTestSession({
     agent: {
       ...(options.compactionModelId !== undefined && {

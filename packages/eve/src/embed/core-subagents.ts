@@ -16,10 +16,7 @@ import {
   type CoreSubagentDefinition,
 } from "#embed/bare-core-agent.js";
 import { createCoreAgent } from "#embed/core-agent.js";
-import {
-  extractSubagentDefinitionsFromStack,
-  subagentToolsHarness,
-} from "#embed/subagents-harness.js";
+import { subagentToolsHarness } from "#embed/subagents-harness.js";
 import {
   findContinuation,
   replaceContinuation,
@@ -27,7 +24,8 @@ import {
   type ContinuationDriver,
   type StackContinuationBuilder,
 } from "#execution/core/continuation-driver.js";
-import type { HostPorts } from "#context/core-host.js";
+import { registrations } from "#execution/core/tool-registration.js";
+import { mergeCoreHost, type HostPorts } from "#context/core-host.js";
 import {
   answerOf,
   asksAbout,
@@ -596,15 +594,21 @@ export function createCoreActorRuntime(
   const subagentOpts = driverOptionsOf({ ...options, createAgent: buildAgent });
   const baseRoute = childRouteOf.get(options) ?? [];
   childRouteOf.set(subagentOpts, baseRoute);
-  const extracted = extractSubagentDefinitionsFromStack(core.harness);
+  let extractedTargets: Record<string, CoreSubagentDefinition> | undefined;
+  let extractedApproval: ApprovalPolicy | undefined;
+  for (const { registration } of registrations(core.harness)) {
+    if (registration.kind !== "delegate") continue;
+    extractedTargets = { ...registration.delegation.targets, ...extractedTargets };
+    extractedApproval = combineApproval(extractedApproval, registration.delegation.parentApproval);
+  }
   const subagentDefs =
-    agent.subagents && Object.keys(agent.subagents).length > 0 ? agent.subagents : extracted?.[0];
+    agent.subagents && Object.keys(agent.subagents).length > 0 ? agent.subagents : extractedTargets;
   const subagents =
     subagentDefs && Object.keys(subagentDefs).length > 0
       ? createCoreSubagentDriver(
           subagentDefs,
           subagentOpts,
-          combineApproval(agent.approval, extracted?.[1]),
+          combineApproval(agent.approval, extractedApproval),
         )
       : undefined;
   if (subagents) continuations.push(subagents);
@@ -612,7 +616,7 @@ export function createCoreActorRuntime(
   const hostPorts =
     boundStepLifecycle === undefined
       ? optHostPorts
-      : { ...optHostPorts, stepLifecycle: boundStepLifecycle };
+      : mergeCoreHost(optHostPorts ?? {}, { host: { stepLifecycle: boundStepLifecycle } });
   const fenced = createFencedActorRuntime({
     ...options,
     ...core,

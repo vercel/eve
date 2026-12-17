@@ -1,3 +1,4 @@
+import { registrationOf } from "#execution/core/tool-registration.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { SEARCH_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
@@ -42,18 +43,16 @@ export function programEntry(
   return { entry };
 }
 
-const BUILTIN_DURABLE_TOOL = Symbol.for("eve:builtin-durable-tool");
-const CORE_SUBAGENT_TOOL = Symbol.for("eve:core-subagent-tool");
-
 export function callableByName(definition: HarnessToolDefinition): boolean {
+  const reg = registrationOf(definition);
   return (
     definition.deferred === true ||
     (eveNamespaceReservation(definition.name) === undefined &&
       (definition.execute !== undefined ||
         definition.workflowId !== undefined ||
         definition.workflowProgram !== undefined ||
-        Reflect.get(definition, BUILTIN_DURABLE_TOOL) === true ||
-        Reflect.get(definition, CORE_SUBAGENT_TOOL) === true))
+        reg?.kind === "durable" ||
+        reg?.kind === "delegate"))
   );
 }
 

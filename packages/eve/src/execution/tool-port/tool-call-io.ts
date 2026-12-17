@@ -1,6 +1,5 @@
 import type { Schema } from "ai";
 
-import { TypeValidationError } from "#compiled/@ai-sdk/provider/index.js";
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
 import type { ContextAccessor } from "#context/key.js";
 import {
@@ -62,8 +61,15 @@ function invalidInput(toolName: string, error: unknown): ToolCallInputCheck {
   };
 }
 
+const TYPE_VALIDATION_ERROR_MARKER = Symbol.for("vercel.ai.error.AI_TypeValidationError");
+
 function schemaIssues(error: unknown): readonly StandardSchemaV1.Issue[] {
-  const cause = TypeValidationError.isInstance(error) ? error.cause : undefined;
+  const cause =
+    error instanceof Error &&
+    (error.name === "AI_TypeValidationError" ||
+      Reflect.get(error, TYPE_VALIDATION_ERROR_MARKER) === true)
+      ? error.cause
+      : undefined;
   return Array.isArray(cause) && cause.every(isIssue)
     ? cause
     : [{ message: toErrorMessage(error) }];

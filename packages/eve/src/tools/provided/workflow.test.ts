@@ -7,10 +7,8 @@ vi.mock("#hosts/workflow/dynamic-workflow/workflow.js", async (importOriginal) =
 }));
 
 import { toolsLayer } from "#compiler/stack/tools.js";
-import {
-  STACK_CONTINUATION_BUILDER,
-  withAttachedStackContinuations,
-} from "#execution/core/continuation-driver.js";
+import { withAttachedStackContinuations } from "#execution/core/continuation-driver.js";
+import { registrationOf } from "#execution/core/tool-registration.js";
 import { withStackDurableBatchContinuation } from "#execution/durable/index.js";
 import {
   runWorkflowProgramExecute,
@@ -112,7 +110,8 @@ describe("workflow", () => {
 
     expect(isWorkflowToolDefinition(definition)).toBe(false);
     expect(definition.execute).toBeUndefined();
-    expect(Reflect.get(definition, STACK_CONTINUATION_BUILDER)).toBe(
+    const reg = registrationOf(definition);
+    expect(reg?.kind === "durable" && reg.mode === "full" ? reg.build : undefined).toBe(
       withStackDurableBatchContinuation,
     );
     expect(definition.description).toContain("tools.<name>(input)");

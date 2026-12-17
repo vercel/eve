@@ -27,7 +27,7 @@ export function buildBaseToolContext(input: {
     const session = await (environment === undefined
       ? callbackContext.getSandbox()
       : callbackContext.getSandbox(environment));
-    const bind = resolvedCoreHost().attachments.bindSandboxAbortSignal;
+    const bind = resolvedCoreHost().host.attachments.bindSandboxAbortSignal;
     return bind === undefined ? session : bind(session, signal);
   }) as SessionContext["getSandbox"];
 

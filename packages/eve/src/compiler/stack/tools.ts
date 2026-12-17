@@ -9,14 +9,9 @@ import {
   createToolPrewarmWithAuth,
   readToolPrewarm,
 } from "#execution/tool-auth.js";
-import { codeModeDurableProperties } from "#execution/code-mode/harness.js";
-import {
-  BUILTIN_DURABLE_BODY,
-  BUILTIN_DURABLE_ON_STEER,
-  BUILTIN_DURABLE_TOOL,
-} from "#hosts/fenced/durable-tools.js";
+import { programFields } from "#execution/code-mode/harness.js";
+import { liveRegistrationFields, registrationOf } from "#execution/core/tool-registration.js";
 import { withStackDurableBatchContinuation } from "#execution/durable/index.js";
-import { STACK_CONTINUATION_BUILDER } from "#execution/core/continuation-driver.js";
 import { startsTasks } from "#execution/tasks/tool-entry-point.js";
 import { createWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -146,8 +141,8 @@ export function toolsLayer(
   node?: DynamicToolNodeInfo,
 ): HarnessLayer {
   const id = `tool:${source.extensionNamespace ?? ""}:${source.slug}`;
-  return Object.assign(
-    dynamicSlotLayer({ id, label: source.logicalPath }, (evaluation) => evaluate(evaluation), {
+  return {
+    ...dynamicSlotLayer({ id, label: source.logicalPath }, (evaluation) => evaluate(evaluation), {
       finalize: (raw, ctx) => contributeTools(source, raw, ctx, node),
       tools: (lower, kept, run) => {
         const declarations = Array.isArray(kept?.value) ? kept.value : [];
@@ -195,8 +190,8 @@ export function toolsLayer(
         return { ...lower, entries: mergeToolEntries(lower.entries, added) };
       },
     }),
-    { [STACK_CONTINUATION_BUILDER]: withStackDurableBatchContinuation },
-  );
+    continuationBuilder: withStackDurableBatchContinuation,
+  };
 }
 
 export function dynamicToolNames(ctx: Pick<ContextReader, "get">): readonly string[] {
@@ -428,9 +423,7 @@ function liveTool(
     return createWorkflowToolHarnessDefinition({
       definition: {
         ...common,
-        ...(workflowProgram !== undefined && { workflowProgram }),
-        ...(workflowProgram?.tools === true &&
-          codeModeDurableProperties(workflowProgram.maxSubagents)),
+        ...programFields(workflowProgram),
         behavior: {
           availability: [],
           handling: {
@@ -446,28 +439,18 @@ function liveTool(
       workflowId,
     });
   }
-  if (workflowProgram?.tools === true) {
-    return Object.assign(
-      {
-        ...common,
-        workflowProgram,
-      },
-      codeModeDurableProperties(workflowProgram.maxSubagents),
-    );
+  const registration = registrationOf(entry);
+  if (registration !== undefined) {
+    return {
+      ...common,
+      ...liveRegistrationFields(registration),
+    };
   }
-  if (Reflect.get(entry, BUILTIN_DURABLE_TOOL) === true) {
-    const durableBody = Reflect.get(entry, BUILTIN_DURABLE_BODY);
-    const durableOnSteer = Reflect.get(entry, BUILTIN_DURABLE_ON_STEER);
-    const builder = Reflect.get(entry, STACK_CONTINUATION_BUILDER);
-    return Object.assign(
-      { ...common },
-      {
-        [BUILTIN_DURABLE_TOOL]: true,
-        ...(typeof durableBody === "function" && { [BUILTIN_DURABLE_BODY]: durableBody }),
-        ...(typeof durableOnSteer === "string" && { [BUILTIN_DURABLE_ON_STEER]: durableOnSteer }),
-        ...(typeof builder === "function" && { [STACK_CONTINUATION_BUILDER]: builder }),
-      },
-    );
+  if (workflowProgram?.tools === true) {
+    return {
+      ...common,
+      ...programFields(workflowProgram),
+    };
   }
   const prewarm = readToolPrewarm(entry);
   return {

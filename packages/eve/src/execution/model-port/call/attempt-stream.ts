@@ -93,13 +93,15 @@ export async function executeAttemptStream(
           interruptStreamOnFailure(streamResult.fullStream, generation.signal),
           attemptCatalog.resolve,
           createToolPrewarmer(attemptCatalog, runtime, generation.signal),
+          attemptCatalog.routes,
         ),
         {
           excludedActionToolNames: new Set(),
           finalReplyOnly: runtime.finalReplyOnly,
           held:
             runtime.finalReplyOnly &&
-            (runtime.config.backgroundTasks?.workingTaskIds(store.session()).length ?? 0) > 0,
+            (runtime.hostPorts.host.backgroundTasks?.workingTaskIds(store.session()).length ?? 0) >
+              0,
           interruptSignal: generation.signal,
           ...(eager !== undefined && {
             onToolCall: (toolCall, streamPublish) => eager.observe(toolCall, streamPublish),

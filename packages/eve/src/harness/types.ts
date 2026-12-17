@@ -313,7 +313,6 @@ export interface BackgroundTasksPort {
 export interface KernelConfig {
   readonly steeringSignal?: AbortSignal;
   readonly abortSignal?: AbortSignal;
-  readonly backgroundTasks?: BackgroundTasksPort;
   readonly capabilities?: SessionCapabilities;
   readonly checkpoint?: (session: HarnessSession) => Promise<void>;
   readonly continuations?: readonly import("#execution/core/continuation-driver.js").ContinuationDriver[];

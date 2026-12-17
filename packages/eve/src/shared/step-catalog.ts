@@ -2,6 +2,7 @@ import type { ToolResultPart } from "ai";
 
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
+import type { ContextReader } from "#context/key.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { CallResolver, HarnessToolLookup, HarnessToolMap } from "#harness/types.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
@@ -9,7 +10,6 @@ import type { ToolDirectory } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 
-export const ROUTE_TOOL: unique symbol = /*#__PURE__*/ Symbol.for("eve:route-tool");
 export const CATALOG_BOUND_TOOL: unique symbol = /*#__PURE__*/ Symbol.for("eve:catalog-bound-tool");
 export const TOOL_WHEN: unique symbol = /*#__PURE__*/ Symbol.for("eve:tool-when");
 const directoryCatalogs = /*#__PURE__*/ new WeakMap<ToolDirectory, StepCatalog>();
@@ -70,6 +70,7 @@ export interface RouteContext {
 
 export interface Route {
   readonly inputSchema: JsonObject;
+  readonly prewarmTargetField?: string;
   target(input: unknown, ctx: RouteContext): RouteTarget | RouteMiss;
   explain?(
     entry: HarnessToolDefinition,
@@ -107,9 +108,12 @@ export interface StepCatalog extends HarnessToolLookup {
   readonly advertised: HarnessToolMap;
   readonly callable: Callable;
   readonly connections: readonly ResolvedConnectionDefinition[];
+  readonly ctx?: ContextReader;
   readonly deferred: HarnessToolMap;
   readonly directory: ToolDirectory;
   readonly entries: HarnessToolMap;
+  readonly excluded?: ReadonlySet<string>;
+  readonly routes?: ReadonlyMap<string, Route>;
   readonly skills: ReadonlyMap<string, CatalogSkill>;
   readonly sources?: ReadonlyMap<string, string>;
   readonly subagent: boolean;

@@ -560,14 +560,16 @@ describe("core edge cases: models that fail and controls", () => {
       const { session } = openEdgeSession(`empty-stop-${delegated ? "child" : "root"}`, {
         ...(delegated && {
           hostPorts: {
-            stepLifecycle: {
-              seedContext: (ctx) =>
-                ctx.set(ParentSessionKey, {
-                  callId: "summary",
-                  rootSessionId: "parent",
-                  sessionId: "parent",
-                  turn: { id: "parent-turn", sequence: 1 },
-                }),
+            host: {
+              stepLifecycle: {
+                seedContext: (ctx) =>
+                  ctx.set(ParentSessionKey, {
+                    callId: "summary",
+                    rootSessionId: "parent",
+                    sessionId: "parent",
+                    turn: { id: "parent-turn", sequence: 1 },
+                  }),
+              },
             },
           },
         }),

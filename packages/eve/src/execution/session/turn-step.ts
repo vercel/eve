@@ -6,6 +6,7 @@ import {
   signInsAnswered,
   signInsEnded,
 } from "#execution/hitl/sign-in-callbacks.js";
+import { coreHost, mergeCoreHost } from "#context/core-host.js";
 import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
 import "#runtime/register-eve-host.js";
 import { assertDynamicSubagentConfigSelected } from "#runtime/subagents/dynamic-agent-config.js";
@@ -737,7 +738,6 @@ async function runSessionStepBody(
     ): Promise<StepResult> => {
       const step = createKernel({
         abortSignal,
-        backgroundTasks: defaultBackgroundTasksPort,
         capabilities,
         control:
           input.input?.control === "clear"
@@ -759,6 +759,9 @@ async function runSessionStepBody(
         eveVersion: resolveInstalledPackageInfo().version,
         handleEvent,
         harness,
+        hostPorts: mergeCoreHost(coreHost(), {
+          host: { backgroundTasks: defaultBackgroundTasksPort },
+        }),
         instrumentation: instrumentation?.prepareExecution(),
         resolveModel,
         runtimeIdentity,

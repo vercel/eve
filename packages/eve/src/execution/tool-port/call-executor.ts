@@ -403,7 +403,7 @@ export async function runClearedToolCall(
         toolResults,
       };
     }
-    const promotion = failed ? undefined : coreHost().inspectTaskPromotion?.(output);
+    const promotion = failed ? undefined : coreHost().host?.inspectTaskPromotion?.(output);
     if (promotion !== undefined) {
       const { onCancel } = promotion;
       const runCancel = () => Promise.resolve(onCancel?.()).catch(() => {});
@@ -498,7 +498,7 @@ export async function raceAbort<T>(
   const cancelLatePromotion = () => {
     void promise.then(
       (value) => {
-        const cancel = coreHost().inspectTaskPromotion?.(value)?.onCancel;
+        const cancel = coreHost().host?.inspectTaskPromotion?.(value)?.onCancel;
         if (cancel !== undefined) {
           void Promise.resolve(cancel()).catch(() => {});
         }
@@ -555,7 +555,7 @@ function modelFacingError(error: unknown): string {
 
 function withoutSignInSecrets(output: unknown): unknown {
   if (isAuthorizationSignal(output)) return modelFacingAuthorizationOutput(output);
-  const promotion = coreHost().inspectTaskPromotion?.(output);
+  const promotion = coreHost().host?.inspectTaskPromotion?.(output);
   if (promotion !== undefined) {
     return {
       handoff: promotion.handoff,
