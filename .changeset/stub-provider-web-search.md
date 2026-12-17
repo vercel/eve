@@ -2,6 +2,6 @@
 "eve": minor
 ---
 
-Eval tool stubs can now replace the provider-hosted `web_search` tool.
+Evals can now stub the built-in `web_search` tool.
 
-An unconditional `web_search` rule swaps the provider search for a local tool with input `{ query: string }` that returns the stubbed outcome, so the model provider never runs a search. This works on AI Gateway and direct providers. A `web_search` rule with `match` fails session creation.
+With a `web_search` rule, eve gives the model a `web_search` tool that takes `{ query: string }` and returns the rule's outcome. The model provider never runs a search, with AI Gateway or with a direct provider model. A `web_search` rule can't use `match`.

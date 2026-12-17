@@ -60,10 +60,8 @@ export function callableOf(input: CatalogInput): Callable {
   const bundle = compiledBundleOf(input.ctx);
   const agentApproval =
     bundle !== undefined ? resolveAgentApproval(bundle) : input.table.agentApproval;
-  const wrapIfStubbed = (definition: HarnessToolDefinition): HarnessToolDefinition => {
-    const stubs = input.ctx.get(ToolStubsKey);
-    return stubs === undefined ? definition : withToolStub(definition, stubs);
-  };
+  const wrapIfStubbed = (definition: HarnessToolDefinition): HarnessToolDefinition =>
+    withToolStub(definition, input.ctx.get(ToolStubsKey));
   const rawEntries = new Map(
     [...input.table.entries]
       .filter(
@@ -139,10 +137,9 @@ export function buildStepCatalog(input: CatalogInput, existing?: Callable): Step
       if (route === undefined) {
         const definition = advertised.get(toolCall.toolName);
         if (definition === undefined) return undefined;
-        const stubs = input.ctx.get(ToolStubsKey);
         return {
           call: toolCall,
-          definition: stubs === undefined ? definition : withToolStub(definition, stubs),
+          definition: withToolStub(definition, input.ctx.get(ToolStubsKey)),
         };
       }
       const target = route.target(toolCall.input);

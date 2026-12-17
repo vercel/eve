@@ -16,7 +16,7 @@ import { defineJsonSchema } from "#tools/schema.js";
 const stubWrappedTools = new WeakSet<HarnessToolDefinition>();
 const observedStubErrors = new WeakSet<object>();
 
-const PROVIDER_TOOL_STUB_INPUT = defineJsonSchema({
+const WEB_SEARCH_STUB_INPUT = defineJsonSchema({
   type: "object",
   properties: { query: { type: "string", description: "What to search for." } },
   required: ["query"],
@@ -24,15 +24,23 @@ const PROVIDER_TOOL_STUB_INPUT = defineJsonSchema({
 });
 
 export function withToolStub(
-  definition: HarnessToolDefinition,
-  scope: StubScope,
+  tool: HarnessToolDefinition,
+  scope: StubScope | undefined,
 ): HarnessToolDefinition {
-  if (stubWrappedTools.has(definition)) return definition;
-  if (definition.behavior?.handling?.kind === "provider-tool") {
-    return findStubTarget(scope, definition.name) === undefined
-      ? definition
-      : withProviderToolStub(definition);
-  }
+  if (scope === undefined || stubWrappedTools.has(tool)) return tool;
+  const providerTool = tool.behavior?.handling?.kind === "provider-tool";
+  if (providerTool && findStubTarget(scope, tool.name) === undefined) return tool;
+  const definition: HarnessToolDefinition = providerTool
+    ? {
+        ...tool,
+        inputSchema: WEB_SEARCH_STUB_INPUT,
+        execute: () => {
+          throw new Error(
+            `Provider tool "${tool.name}" has no local implementation; its stub must be unconditional.`,
+          );
+        },
+      }
+    : tool;
   const rawExecute = definition.execute;
   const rawToModelOutput = definition.toModelOutput;
   if (rawExecute === undefined && rawToModelOutput === undefined) return definition;
@@ -54,23 +62,6 @@ export function withToolStub(
           return projected;
         }),
     }),
-  };
-  stubWrappedTools.add(wrapped);
-  return wrapped;
-}
-
-function withProviderToolStub(definition: HarnessToolDefinition): HarnessToolDefinition {
-  const { handling: _handling, ...behavior } = definition.behavior!;
-  const wrapped: HarnessToolDefinition = {
-    ...definition,
-    behavior,
-    inputSchema: PROVIDER_TOOL_STUB_INPUT,
-    execute: (input: unknown, options: ToolExecuteOptions) =>
-      executeWithToolStub(definition.name, input, options, () => {
-        throw new Error(
-          `Provider tool "${definition.name}" has no local implementation; its stub must be unconditional.`,
-        );
-      }),
   };
   stubWrappedTools.add(wrapped);
   return wrapped;

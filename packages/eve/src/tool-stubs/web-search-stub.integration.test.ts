@@ -46,7 +46,7 @@ async function searchOnce(input: {
         const tool = tools.find(({ name }) => name === "web_search");
         offered.push(tool);
         if (tool?.inputSchema === undefined) {
-          replies.push("provider-hosted web_search");
+          replies.push("no local web_search");
           return "Done.";
         }
         return { toolCalls: [{ name: "web_search", input: { query: "eve release notes" } }] };
@@ -80,7 +80,6 @@ describe("web_search stubs", () => {
   it.each([
     { label: "AI Gateway", model: GATEWAY },
     { label: "a direct provider", model: DIRECT },
-    { label: "a model without web search", model: { modelId: "model", provider: "eve-mock" } },
   ])("answer from the stub without building provider search on $label", async ({ model }) => {
     const { offered, reply } = await searchOnce({ model, stubs: [STUB] });
     expect(offered[0]?.inputSchema).toMatchObject({
@@ -97,8 +96,18 @@ describe("web_search stubs", () => {
   ])("keep $backend search in sessions without a stub", async ({ backend, model }) => {
     const { offered, reply } = await searchOnce({ model });
     expect(offered[0]).toEqual({ name: "web_search" });
-    expect(reply).toBe("provider-hosted web_search");
+    expect(reply).toBe("no local web_search");
     expect(new Set(providerTools.built)).toEqual(new Set([backend]));
+  });
+
+  it("offers no web_search to a model without search, even with a stub", async () => {
+    const { offered, reply } = await searchOnce({
+      model: { modelId: "model", provider: "eve-mock" },
+      stubs: [STUB],
+    });
+    expect(offered[0]).toBeUndefined();
+    expect(reply).toBe("no local web_search");
+    expect(providerTools.built).toEqual([]);
   });
 
   it("rejects a conditional web_search stub", async () => {

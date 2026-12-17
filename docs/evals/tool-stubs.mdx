@@ -252,7 +252,7 @@ const stubs = [
 
 Repeated sessions of a subagent at the same path share that rule's sequence. Remote agents don't receive stub rules, so replace the whole remote agent tool.
 
-### Connections and provider tools
+### Connections
 
 Use the qualified operation name, such as `linear__list_issues` or `researcher/linear__list_issues`. Put operation arguments in `match` and its JSON result in `outcome.response`, or in each sequence entry's `response`.
 
@@ -262,7 +262,7 @@ A rule names the tool itself, whether the model calls it directly or through [`e
 
 ### Web search
 
-The model provider or AI Gateway runs the framework's `web_search` tool, so eve can't fall back to the real search for some calls. A `web_search` rule must be unconditional: omit `match` or use `{}`.
+Stub the built-in `web_search` tool to give the model fixed search results. eve then gives the model a `web_search` tool that takes `{ query: string }` and returns your outcome. The model provider never runs a search, with AI Gateway or with a direct provider model.
 
 ```ts
 const stubs = [
@@ -274,9 +274,11 @@ const stubs = [
 ];
 ```
 
-While a session has a `web_search` rule, eve sends the model a local `web_search` tool with input `{ query: string }` in place of the provider search tool. Every call returns the rule's next outcome, and the provider never runs a search. This works the same on AI Gateway and direct providers, and with models that have no web search backend. The model sees your response as plain JSON, without provider citations or source annotations. Use `researcher/web_search` for a local subagent's search.
+Every `web_search` call must use the stub, so a `web_search` rule can't use `match`. Omit `match` or set it to `{}`.
 
-Sessions without a `web_search` rule keep the provider search.
+The model reads your `response` as JSON. Provider search adds citations to the reply; a stubbed search doesn't. A model without web search in production doesn't get `web_search` in a stubbed session either.
+
+A `web_search` rule covers only the agent at its path. To stub a local subagent's search too, add a `researcher/web_search` rule. Sessions without a `web_search` rule use the provider search.
 
 ## Troubleshooting
 
@@ -285,5 +287,6 @@ Sessions without a `web_search` rule keep the provider search.
 | `403` with `Tool stubbing is not permitted for this caller.`           | Grant `allowToolStubs: true` to the eval runner's subject; see [Permit tool replacement](#permit-tool-replacement). |
 | `Tool stub "<id>" names an unknown or unsupported tool path "<tool>".` | Fix the tool name or subagent path. For a remote agent, stub the whole remote agent tool.                           |
 | `Persistent tool "<tool>" requires an unconditional stub.`             | Remove `match` from every rule for that tool, or set it to `{}`.                                                    |
+| `Tool stub "<id>" must be unconditional: ...`                          | Remove `match` from that `web_search` rule, or set it to `{}`.                                                      |
 | Warning `Tool stubs did not match any calls: <ids>.`                   | Check the rule order, the `match` constraints, and the tool name. eve ran the real tool for calls no rule matched.  |
 | `Tool stub session exceeded 10,000 calls. Start a new eval session.`   | Split the eval into several sessions.                                                                               |
