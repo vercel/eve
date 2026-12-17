@@ -22,6 +22,7 @@ export interface CompiledSessionRuntimeConfig {
   readonly agentSessionRuntimeOverrides?: AgentSessionRuntimeOverrides;
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
   readonly dynamicSubagentAgentConfig?: DynamicSubagentAgentConfig;
+  readonly maxOriginHops?: number;
   readonly nodeId?: string;
 }
 
@@ -30,6 +31,7 @@ export interface AgentSessionRuntimeConfig {
   readonly agentSessionRuntimeOverrides?: AgentSessionRuntimeOverrides;
   readonly compiledArtifactsSource?: never;
   readonly dynamicSubagentAgentConfig?: DynamicSubagentAgentConfig;
+  readonly maxOriginHops?: number;
   readonly nodeId?: never;
 }
 

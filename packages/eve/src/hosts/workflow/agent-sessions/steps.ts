@@ -20,14 +20,14 @@ import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 import { resumeSessionStartHook } from "#hosts/workflow/session-inbox/resume.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
 import {
-  createWorkflowRuntime,
+  createUnguardedWorkflowRuntime,
   dispatchWorkflowSessionCommand,
   resolveContinuation,
 } from "#hosts/workflow/runtime/workflow-runtime.js";
 
 const WORKFLOW_LOCAL_SESSIONS: LocalAgentSessions = {
   async start(prepared, { context }) {
-    const childRuntime = createWorkflowRuntime(prepared.runtime);
+    const childRuntime = createUnguardedWorkflowRuntime(prepared.runtime);
     const started = await contextStorage.run(
       new ContextContainer({ localDevRequest: context.localDevRequest }),
       () => childRuntime.createSession(prepared.runInput),

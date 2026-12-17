@@ -146,6 +146,7 @@ export type RuntimeOptions = {
   readonly capabilities?: SessionCapabilities;
   readonly callbackBaseUrl?: string;
   readonly channels?: Readonly<Record<string, RuntimeChannelInput>>;
+  readonly maxOriginHops?: number;
   readonly resolveModel?: (
     modelId: string,
   ) => EveLanguageModel | string | Promise<EveLanguageModel | string>;

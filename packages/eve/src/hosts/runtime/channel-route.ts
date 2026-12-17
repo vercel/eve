@@ -6,6 +6,7 @@ import {
   type ChannelAdapter,
   type ChannelAdapterContext,
 } from "#channel/adapter.js";
+import { withOriginHopLimit } from "#channel/origin-hop-limit.js";
 import { createChannelOperations } from "#channel/channel-operations.js";
 import { applyChannelCors, buildChannelCorsHeaders } from "#channel/cors.js";
 import { attachCommandDelivery } from "#channel/delivery.js";
@@ -458,7 +459,7 @@ export function createChannelHandler(
       return { delivery, ignored: false };
     };
 
-    const channelRuntime = createEmbeddedChannelRuntime(runtime, backend, {
+    const embeddedRuntime = createEmbeddedChannelRuntime(runtime, backend, {
       getStreamTailIndex: async (sessionId) => ((await lookup(sessionId))?.nextLineSeq ?? 0) - 1,
       hasRunnableOwner: async (sessionId) => {
         const record = await lookup(sessionId);
@@ -534,6 +535,7 @@ export function createChannelHandler(
         );
       },
     });
+    const channelRuntime = withOriginHopLimit(embeddedRuntime, backend.channels?.maxOriginHops);
 
     const deliverySource = {
       channelKind: `channel:${channelName}`,

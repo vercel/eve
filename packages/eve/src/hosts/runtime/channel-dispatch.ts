@@ -11,6 +11,7 @@ import {
 import { buildAdapterContext } from "#channel/adapter-context.js";
 import { WAIT_UNTIL_TIMEOUT_MS } from "#channel/background-work.js";
 import { isCompiledChannel, type CompiledChannel } from "#channel/compiled-channel.js";
+import { assertMaxOriginHops } from "#channel/origin-hop-limit.js";
 import { attachCommandDelivery } from "#channel/delivery.js";
 import type {
   DeliverPayload,
@@ -39,6 +40,7 @@ import type { RuntimeBackend } from "./internal.js";
 import type { EveRuntime, RuntimeChannelInput } from "./types.js";
 
 export interface RuntimeChannelRegistry {
+  readonly maxOriginHops?: number;
   require(key: string, sessionId?: string): CompiledChannel<any, any, any>;
 }
 
@@ -95,7 +97,9 @@ export function assertChannelMetaBounds(
 
 export function createRuntimeChannelRegistry(
   channels: Readonly<Record<string, RuntimeChannelInput>>,
+  maxOriginHops?: number,
 ): RuntimeChannelRegistry {
+  if (maxOriginHops !== undefined) assertMaxOriginHops(maxOriginHops);
   const compiled = new Map<string, CompiledChannel<any, any, any>>();
   for (const [key, input] of Object.entries(channels)) {
     if (key.length === 0) {
@@ -113,6 +117,7 @@ export function createRuntimeChannelRegistry(
     );
   }
   return {
+    ...(maxOriginHops !== undefined && { maxOriginHops }),
     require(key, sessionId) {
       const channel = compiled.get(key);
       if (channel === undefined) {

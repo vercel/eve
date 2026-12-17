@@ -27,7 +27,11 @@ import {
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
-import type { Runtime } from "#channel/types.js";
+import { withOriginHopLimit } from "#channel/origin-hop-limit.js";
+import { readRouteSessionCreator } from "#channel/route-context.js";
+import type { Runtime, SessionAuthContext } from "#channel/types.js";
+import { setLogRecordSubscriber, type LogRecord } from "#context/logging.js";
+import { sessionOriginAttributes } from "#shared/session-origin.js";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
 import { resolveVercelOidcCurrentProject } from "#channel/auth/vercel-oidc-project.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
@@ -1158,6 +1162,105 @@ describe("dispatchChannelRequest", () => {
 
     expect(waitUntil).not.toHaveBeenCalled();
     await expect(response.text()).resolves.toBe("ok");
+  });
+});
+
+describe("dispatchChannelRequest origin hop limit", () => {
+  const wakes: Record<
+    string,
+    (args: RouteHandlerArgs, auth: SessionAuthContext) => Promise<unknown>
+  > = {
+    "route createSession": async (args, auth) =>
+      await readRouteSessionCreator(args)!({ auth, input: { message: "wake" } }),
+    "ctx.from send": async (args, auth) => await args.from("thread-1").send("wake", { auth }),
+    "attachSession send": async (args, auth) =>
+      await args.attachSession("sess_existing").send("wake", { auth }),
+  };
+
+  function agentAuth(hops: number): SessionAuthContext {
+    return {
+      attributes: sessionOriginAttributes({ kind: "person", hops, principal: "person-1" }),
+      authenticator: "board",
+      principalId: "agent-b",
+      principalType: "agent",
+    };
+  }
+
+  function serve(wake: (args: RouteHandlerArgs) => Promise<unknown>) {
+    const inner = createRuntime({
+      createSession: vi.fn().mockResolvedValue({ events: new ReadableStream(), sessionId: "s1" }),
+      dispatchContinuation: vi.fn().mockResolvedValue({ sessionId: "s1", status: "accepted" }),
+      dispatchSession: vi.fn().mockResolvedValue({ sessionId: "s1", status: "accepted" }),
+    });
+    mockedResolveNitroChannelRuntimeBundle.mockResolvedValue({
+      agentName: "test-agent",
+      compiledArtifactsSource: { kind: "bundled" },
+      channels: [
+        slackChannel(async () => new Response("unused"), {
+          adapter: { kind: "channel:slack" },
+          handler: async (_request, args) => {
+            await wake(args);
+            return new Response("accepted", { status: 202 });
+          },
+        }),
+      ],
+      runtime: withOriginHopLimit(inner),
+    });
+    return inner;
+  }
+
+  async function post(): Promise<Response> {
+    return await dispatchChannelRequest(
+      createEvent({ method: "POST", waitUntil: vi.fn() }),
+      "POST /slack",
+      {} as never,
+    );
+  }
+
+  async function captureWarnings(run: () => Promise<unknown>): Promise<readonly LogRecord[]> {
+    const records: LogRecord[] = [];
+    setLogRecordSubscriber((record) => records.push(record));
+    try {
+      await run();
+    } finally {
+      setLogRecordSubscriber(undefined);
+    }
+    return records.filter((record) => record.level !== "debug");
+  }
+
+  it.each(Object.keys(wakes))(
+    "answers an exhausted %s with a terminal 200, one warning and no wake",
+    async (name) => {
+      const inner = serve((args) => wakes[name]!(args, agentAuth(8)));
+      let response: Response | undefined;
+      const records = await captureWarnings(async () => {
+        response = await post();
+      });
+
+      expect(response!.status).toBe(200);
+      expect(await response!.json()).toEqual({ dropped: "origin_hop_limit_reached", ok: true });
+      expect(inner.createSession).not.toHaveBeenCalled();
+      expect(inner.dispatchContinuation).not.toHaveBeenCalled();
+      expect(inner.dispatchSession).not.toHaveBeenCalled();
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({
+        level: "warn",
+        message: "origin hop limit reached; wake dropped",
+        namespace: "channel.runtime",
+      });
+    },
+  );
+
+  it.each(Object.keys(wakes))("lets a %s one hop below the limit through", async (name) => {
+    const inner = serve((args) => wakes[name]!(args, agentAuth(7)));
+    const records = await captureWarnings(async () => {
+      expect((await post()).status).toBe(202);
+    });
+    const delegated = [inner.createSession, inner.dispatchContinuation, inner.dispatchSession]
+      .map((fn) => vi.mocked(fn).mock.calls.length)
+      .reduce((a, b) => a + b, 0);
+    expect(delegated).toBe(1);
+    expect(records).toEqual([]);
   });
 });
 

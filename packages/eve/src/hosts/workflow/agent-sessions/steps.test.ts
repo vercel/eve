@@ -32,7 +32,7 @@ vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
 }));
 vi.mock("#hosts/workflow/runtime/workflow-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#hosts/workflow/runtime/workflow-runtime.js")>()),
-  createWorkflowRuntime: (config: unknown) => {
+  createUnguardedWorkflowRuntime: (config: unknown) => {
     mocks.runtimeConfig = config;
     return { createSession: mocks.createSession };
   },

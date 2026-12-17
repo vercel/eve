@@ -20,7 +20,9 @@ export function createRuntime(options: RuntimeOptions): EveRuntime {
     },
   });
   const channels =
-    options.channels !== undefined ? createRuntimeChannelRegistry(options.channels) : undefined;
+    options.channels !== undefined
+      ? createRuntimeChannelRegistry(options.channels, options.maxOriginHops)
+      : undefined;
   const channelHost = channels !== undefined ? createActorChannelHost(channels) : undefined;
   const base = createRuntimeWithInit(options, {
     ...(channelHost !== undefined && { channelHost }),

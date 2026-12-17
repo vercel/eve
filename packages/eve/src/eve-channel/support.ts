@@ -2,6 +2,7 @@ import type { JsonValue } from "#shared/json.js";
 import type { MessageContent } from "#shared/message-content.js";
 
 import { HttpError } from "#channel/http-error.js";
+import { SessionOriginHopLimitError } from "#shared/session-origin.js";
 import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { DeliveryReceipt } from "#protocol/delivery.js";
@@ -73,6 +74,12 @@ export function sessionCommandErrorResponse(error: unknown): Response | undefine
           : "The session is no longer active.",
       },
       { headers: { "cache-control": "no-store" }, status: 409 },
+    );
+  }
+  if (SessionOriginHopLimitError.is(error)) {
+    return Response.json(
+      { dropped: error.code, ok: true },
+      { headers: { "cache-control": "no-store" }, status: 200 },
     );
   }
   if (!SessionStrandedError.is(error)) return undefined;

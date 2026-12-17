@@ -6,6 +6,7 @@ import type {
   SessionCommand,
   SessionCommandResult,
 } from "#channel/types.js";
+import { withOriginHopLimit } from "#channel/origin-hop-limit.js";
 import { withoutActiveContextScope } from "#context/container.js";
 import { readRemoteChildBinding } from "#execution/child-binding.js";
 import { dispatchCoordinationOn } from "#hosts/workflow/runtime/coordination-dispatch-step.js";
@@ -426,5 +427,5 @@ export function createLocalRuntime(
     return runtime;
   };
 
-  return runtimeFor(config);
+  return withOriginHopLimit(runtimeFor(config), config.maxOriginHops);
 }

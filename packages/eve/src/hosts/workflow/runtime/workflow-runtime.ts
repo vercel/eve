@@ -1,3 +1,4 @@
+import { withOriginHopLimit } from "#channel/origin-hop-limit.js";
 import { durableRunEnded, registerDefaultSessionRuntimeFactory } from "#execution/hosts.js";
 import { workflowEntryReference } from "#hosts/workflow/runtime/workflow-references.js";
 import {
@@ -144,6 +145,10 @@ function sessionHandle(
 }
 
 export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
+  return withOriginHopLimit(createUnguardedWorkflowRuntime(config), config?.maxOriginHops);
+}
+
+export function createUnguardedWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
   installWorkflowHost();
   const servedAgent = config?.compiledArtifactsSource?.agentId;
   const startSession = async (

@@ -23,6 +23,7 @@ import {
   VERCEL_SCHEDULES_CLIENT_HEADERS,
 } from "#schedules/providers/vercel.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";
+import { SessionOriginHopLimitError } from "#shared/session-origin.js";
 import { dispatchScheduledOccurrence } from "#schedules/runtime/dispatch-occurrence.js";
 import {
   loadScheduleCollectionDefinition,
@@ -132,7 +133,7 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
       }
     },
     retry(error) {
-      return error instanceof PermanentScheduleMessageError
+      return error instanceof PermanentScheduleMessageError || SessionOriginHopLimitError.is(error)
         ? { acknowledge: true as const }
         : undefined;
     },
