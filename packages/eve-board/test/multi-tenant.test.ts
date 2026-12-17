@@ -7,7 +7,12 @@ import extension from "../extension/extension.ts";
 
 import type { BoardChannelState } from "../extension/lib/board-channel.ts";
 import { createBoardChannel, drainMatches } from "../extension/lib/board-channel.ts";
-import { selectSessionBoard, tenantBoardConfig } from "../extension/lib/boards.ts";
+import {
+  boardTenant,
+  resolveWakeBoard,
+  selectSessionBoard,
+  tenantBoardConfig,
+} from "../extension/lib/boards.ts";
 import { createBoardClaimsHook, readSessionClaim } from "../extension/lib/claims.ts";
 import { createBoardClient, type BoardCan, type BoardSettings } from "../extension/lib/client.ts";
 import { ensureInteractionSchemas } from "../extension/lib/hitl.ts";
@@ -757,7 +762,7 @@ test("outgoing also vets tasks, schedules, and edits, so no write path reaches a
   assert.equal(calls.filter((call) => call.includes("work/human")).length, 0);
 });
 
-test("a tenant wake and its session rebuild apply the configured board's overrides, then the wildcard's, then the top level", async () => {
+test("a tenant wake and its session rebuild apply a configured board's overrides, or the wildcard's for an unlisted board, over the top level", async () => {
   const deny = () => false;
   const wild = () => true;
   const top = () => true;
@@ -801,6 +806,52 @@ test("a tenant wake and its session rebuild apply the configured board's overrid
   });
   assert.equal(rebuilt.authorizeClaim, deny);
   assert.deepEqual(rebuilt.can, AGENT.can);
+});
+
+test("a name-configured board with discovery is one tenant for its wake, its stored session and the tools that read board metadata", async () => {
+  await startTeamBoards([
+    { default: true, id: "brd_gen", name: "General" },
+    { id: "brd_sec", name: "Security" },
+  ]);
+  const seen: string[] = [];
+  const settings: BoardSettings = {
+    boards: { "*": true, security: { team: "vercel" } },
+    multiTenant: {
+      session: (ref) => {
+        seen.push(`${ref.team}/${ref.board}`);
+        return { ...AGENT, board: ref.board ?? undefined, team: ref.team ?? undefined };
+      },
+    },
+    profile: "svc",
+  };
+  const wakeBoard = (await resolveWakeBoard(settings, "security"))!;
+  const wakeTenant = boardTenant(wakeBoard);
+  const stored = { board: wakeBoard.key, profile: AGENT.profile };
+  for (const needsMetadata of [false, true]) {
+    await selectSessionBoard(settings, undefined, stored, { needsMetadata });
+  }
+  assert.deepEqual([...new Set(seen)], [`${wakeTenant.team}/${wakeTenant.board}`]);
+});
+
+test("a partial entry for a configured board takes its other fields from the top level, never the wildcard", () => {
+  const settings: BoardSettings = {
+    authorizeClaim: () => true,
+    boards: {
+      "*": { can: ["read"], profile: "wild", watchChannel: "wild/" },
+      a: { can: ["read", "post"], id: "brd_a1", team: "team_x" },
+    },
+    multiTenant: { accept: () => true },
+    profile: "top",
+    watchChannel: "top/",
+  };
+  const configured = tenantBoardConfig(settings, { board: "brd_a1", team: "team_x" });
+  assert.deepEqual(configured.can, ["read", "post"]);
+  assert.equal(configured.profile, "top");
+  assert.equal(configured.watchChannel, "top/");
+  const unlisted = tenantBoardConfig(settings, { board: "brd_z9", team: "team_x" });
+  assert.deepEqual(unlisted.can, ["read"]);
+  assert.equal(unlisted.profile, "wild");
+  assert.equal(unlisted.watchChannel, "wild/");
 });
 
 test("a configured board that overrides authorization needs an id when multiTenant.accept adds the tenant route", () => {

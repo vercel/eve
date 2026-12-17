@@ -671,7 +671,8 @@ export async function selectSessionBoard(
     session.team != null && session.board != null
       ? tenantBoardConfig(settings, { board: session.board, team: session.team })
       : await selectBoardAsync(settings, undefined, session.board, options);
-  const tenant = boardTenant(own);
+  const identity = boardTenant(own);
+  const tenant = own.tenant ?? { board: session.board ?? identity.board, team: identity.team };
   const granted = await resolve({ board: tenant.board, profile, team: tenant.team });
   if (granted == null) throw new Error("This session may no longer act on this board.");
   if (
