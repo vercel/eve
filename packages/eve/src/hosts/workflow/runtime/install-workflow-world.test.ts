@@ -18,12 +18,23 @@ import {
   closeWorkflowWorld,
   installWorkflowWorld,
 } from "#hosts/workflow/runtime/install-workflow-world.js";
+import {
+  WORKFLOW_PRUNE_COMMAND,
+  WORKFLOW_ROLE_ENV,
+  WORKFLOW_SHUTDOWN_GRACE_ENV,
+  WORLD_POSTGRES_PACKAGE,
+} from "#shared/postgres-chart.js";
 import { WORKFLOW_ENTRY_NAME } from "#hosts/workflow/runtime/stable-workflow-names.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { captureLogRecords } from "#testing/log-records.js";
 
-async function installWorld(close: () => Promise<void>, start?: () => Promise<void>) {
+async function installWorld(
+  close: () => Promise<void>,
+  start?: () => Promise<void>,
+  packageName?: string,
+) {
   await installWorkflowWorld({
+    packageName,
     world: { close, createQueueHandler: () => undefined, events: {}, specVersion: 9, start },
   } as never);
 }
@@ -72,12 +83,61 @@ describe("closeWorkflowWorld", () => {
     expect(error).toHaveBeenCalledWith(expect.stringContaining("timed out"));
   });
 
+  it("waits the Postgres world's shutdown grace on top of its own before giving up", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.stubEnv(WORKFLOW_SHUTDOWN_GRACE_ENV, "60000");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const error = captureConsoleError();
+    await installWorld(() => new Promise<void>(() => {}));
+    let settled = false;
+
+    const closed = closeWorkflowWorld().then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    await closed;
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("timed out"));
+  });
+
   it("does nothing before a World is installed", async () => {
     await expect(closeWorkflowWorld()).resolves.toBeUndefined();
   });
 });
 
 describe("installWorkflowWorld", () => {
+  it("refuses to start a World in the Postgres world chart's prune job", async () => {
+    vi.stubEnv(WORKFLOW_ROLE_ENV, "prune");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const start = vi.fn(async () => {});
+
+    await expect(installWorld(async () => {}, start, WORLD_POSTGRES_PACKAGE)).rejects.toThrow(
+      WORKFLOW_PRUNE_COMMAND.join(", "),
+    );
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("leaves WORKFLOW_ROLE alone on worlds other than Postgres", async () => {
+    vi.stubEnv(WORKFLOW_ROLE_ENV, "prune");
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      await closeWorkflowWorld();
+    });
+    const start = vi.fn(async () => {});
+
+    await installWorld(async () => {}, start);
+    expect(start).toHaveBeenCalledOnce();
+  });
+
   it("guards the World's queue against replaying a stranded session run", async () => {
     const logs = captureLogRecords();
     const { name, version } = resolveInstalledPackageInfo();

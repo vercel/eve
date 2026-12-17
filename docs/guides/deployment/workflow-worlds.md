@@ -31,7 +31,7 @@ Run one `eve start` process per `.eve/.workflow-data` directory. Recovery treats
 
 ## Use the Postgres world
 
-The [`@workflow/world-postgres`](https://www.npmjs.com/package/@workflow/world-postgres) package stores runs in PostgreSQL and queues their work with Graphile Worker. You can run replicas of one build behind a load balancer. To serve different builds without sharing their queued work, see [Run multiple deployments on Postgres](./postgres-multi-deployment).
+The [`@workflow/world-postgres`](https://www.npmjs.com/package/@workflow/world-postgres) package stores runs in PostgreSQL and queues their work with Graphile Worker. You can run replicas of one build behind a load balancer. To serve different builds without sharing their queued work, see [Run multiple deployments on Postgres](./postgres-multi-deployment). On Kubernetes, use its [Helm chart](./postgres-multi-deployment#deploy-with-the-helm-chart).
 
 1. Install the package in your app, pinned to an exact version. eve 1.17 works with `5.8.0`:
 

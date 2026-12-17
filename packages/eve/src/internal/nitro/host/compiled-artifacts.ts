@@ -15,6 +15,7 @@ import {
   resolvePackageSourceFilePath,
 } from "#internal/application/package.js";
 import type { AgentWorkflowWorldDefinition } from "#shared/agent-definition.js";
+import { WORLD_POSTGRES_PACKAGE } from "#shared/postgres-chart.js";
 import { sandboxPreparedArtifactsManifestSchema } from "#shared/sandbox-prepared-artifacts.js";
 import {
   COMPILED_AGENT_ENTRY_FILE_NAME,
@@ -264,6 +265,7 @@ export function createWorkflowWorldPluginSource(input: {
   const packageName = resolveWorkflowWorldImport(targetWorld);
   const wiring = resolveWorkflowWorldWiring(packageName);
 
+  const checksWorkflowRole = input.configuredWorld === WORLD_POSTGRES_PACKAGE;
   const indentedCreateWorld = wiring.createWorldSource
     .split("\n")
     .map((line) => `    ${line}`)
@@ -276,11 +278,17 @@ export function createWorkflowWorldPluginSource(input: {
     ...wiring.extraImportLines,
     `import { installWorkflowWorld } from ${stringifyEsmImportSpecifier(resolveInstallWorldImportSpecifier())};`,
     `import { installWorkflowDeploymentId } from ${stringifyEsmImportSpecifier(resolvePackageSourceFilePath("src/hosts/workflow/deployment-id.ts"))};`,
+    ...(checksWorkflowRole
+      ? [
+          `import { resolveWorkflowRole } from ${stringifyEsmImportSpecifier(resolvePackageSourceFilePath("src/shared/postgres-chart.ts"))};`,
+        ]
+      : []),
     "",
     "let installPromise;",
     "export function installWorkflowWorldPlugin() {",
     "  return (installPromise ??= (async () => {",
     `    installWorkflowDeploymentId(${JSON.stringify(BUILD_DEPLOYMENT_ID_PLACEHOLDER)});`,
+    ...(checksWorkflowRole ? ["    resolveWorkflowRole();"] : []),
     indentedCreateWorld,
     `    await installWorkflowWorld({ packageName: ${JSON.stringify(input.configuredWorld)}, world: workflowWorld });`,
     "  })().catch((error) => {",

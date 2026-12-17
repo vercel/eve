@@ -5,6 +5,7 @@ import {
   ensureWorkflowWorldInstalled,
   registerWorkflowWorldCloser,
   registerWorkflowWorldLoader,
+  registerWorkflowWorldShutdownTask,
 } from "#hosts/workflow/world-lifecycle.js";
 
 const LIFECYCLE_GLOBAL_KEY = Symbol.for("eve.workflow-world-lifecycle");
@@ -73,5 +74,23 @@ describe("world-lifecycle", () => {
     await Promise.all([loading, closing]);
     await closeInstalledWorkflowWorld();
     expect(closer).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs shutdown tasks once after the World closes, even when the close fails", async () => {
+    const order: string[] = [];
+    registerWorkflowWorldCloser(async () => {
+      order.push("world");
+      throw new Error("close failed");
+    });
+    const task = vi.fn(async () => {
+      order.push("task");
+    });
+    registerWorkflowWorldShutdownTask(task);
+
+    await expect(closeInstalledWorkflowWorld()).rejects.toThrow("close failed");
+    await closeInstalledWorkflowWorld();
+
+    expect(order).toEqual(["world", "task"]);
+    expect(task).toHaveBeenCalledTimes(1);
   });
 });
