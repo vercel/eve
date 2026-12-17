@@ -122,7 +122,6 @@ test("a watch the agent creates wakes one turn with its stored instructions, and
   assert.match(delivery!.options.context![0]!, new RegExp(incidents.instructions, "u"));
   assert.deepEqual(delivery!.options.state, {
     channel: "incidents",
-    incomingMessageId: posted.id,
     noSync: false,
     threadId: posted.id,
     watch: first.id,
@@ -182,10 +181,7 @@ test("a claiming watch claims a ready task and dispatches to the task's thread",
   assert.match(delivery!.options.idempotencyKey!, new RegExp(`^board:task:${task.id}:1$`, "u"));
   assert.equal(delivery!.options.state?.task?.taskId, task.id);
   const leased = Date.parse(delivery!.options.state!.task!.until) - Date.now();
-  assert.ok(
-    leased > 240_000 && leased <= 300_000,
-    `the claim holds for ${leased} ms, not five minutes`,
-  );
+  assert.ok(leased > 3_500_000, `the claim holds for ${leased} ms, not an hour`);
   const { message } = await client().thread(task.id);
   assert.equal(message.task?.state, "claimed");
   assert.equal(message.task?.claim?.actor, `${EVE_PRINCIPAL}+helper`);

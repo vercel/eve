@@ -16,7 +16,6 @@ export {
 } from "./tools/schedules.ts";
 export { holdsSessionTask, holdsTask } from "./tools/settlement.ts";
 export {
-  defineBoardAssignTaskTool,
   defineBoardBlockTaskTool,
   defineBoardClaimTaskTool,
   defineBoardCompleteTaskTool,

@@ -192,7 +192,6 @@ export interface BoardNewTask {
   readonly text: string;
   readonly labels?: Readonly<Record<string, string>>;
   readonly needs?: readonly string[];
-  readonly for?: string;
   readonly noSync?: boolean;
   readonly id?: string;
 }
@@ -314,7 +313,6 @@ export interface BoardClient {
   claim(taskId: string, lease?: number): Promise<BoardClaimedTask>;
   held(claim: BoardClaim): BoardHeldTask;
   createTask(channel: string, task: BoardNewTask): Promise<BoardMessage>;
-  assignTask(taskId: string, actor: string | null): Promise<BoardMessage>;
 }
 
 /** Which board the agent reads and writes, and as whom. */
@@ -745,13 +743,11 @@ export function createBoardClient(
         text: task.text,
         ...(task.labels !== undefined && { labels: { ...task.labels } }),
         ...(task.needs !== undefined && { needs: [...task.needs] }),
-        ...(task.for !== undefined && { for: task.for }),
         ...(task.noSync !== undefined && { noSync: task.noSync }),
         ...(task.id !== undefined && { id: task.id }),
       });
       return messageOf(created.task);
     },
-    assignTask: async (taskId, actor) => messageOf(await handle.tasks.assign(taskId, actor)),
   };
 }
 
