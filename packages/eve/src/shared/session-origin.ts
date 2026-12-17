@@ -21,7 +21,12 @@ type Attributes = SessionAuthContext["attributes"];
 
 function parseHops(attributes: Attributes): number | undefined {
   const raw = attributes[ORIGIN_HOPS_ATTRIBUTE];
-  if (raw === undefined) return undefined;
+  if (raw === undefined) {
+    const principal = attributes[ORIGIN_PRINCIPAL_ATTRIBUTE];
+    return typeof principal === "string" && principal.length > 0
+      ? Number.POSITIVE_INFINITY
+      : undefined;
+  }
   if (typeof raw !== "string" || !/^\d+$/.test(raw)) return Number.POSITIVE_INFINITY;
   const hops = Number(raw);
   return Number.isSafeInteger(hops) ? hops : Number.POSITIVE_INFINITY;
@@ -35,7 +40,7 @@ export function readSessionOrigin(auth: SessionAuthContext | null): SessionOrigi
   return {
     principal,
     kind: ORIGIN_PRINCIPAL_KINDS.find((known) => known === kind) ?? "unknown",
-    hops: parseHops(auth.attributes) ?? 0,
+    hops: parseHops(auth.attributes) ?? Number.POSITIVE_INFINITY,
   };
 }
 

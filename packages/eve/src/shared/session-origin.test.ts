@@ -42,14 +42,18 @@ describe("session origin", () => {
     expect(readSessionOrigin(authWith({ origin_principal: ["a", "b"] }))).toBeNull();
   });
 
-  it("reads a missing hop count as zero and an unrecognized kind as unknown", () => {
+  it("reads an unrecognized kind as unknown", () => {
     expect(
-      readSessionOrigin(authWith({ origin_principal: "p", origin_principal_kind: "robot" })),
-    ).toEqual({
-      principal: "p",
-      kind: "unknown",
-      hops: 0,
-    });
+      readSessionOrigin(
+        authWith({ origin_principal: "p", origin_principal_kind: "robot", origin_hops: "2" }),
+      ),
+    ).toEqual({ principal: "p", kind: "unknown", hops: 2 });
+  });
+
+  it("fails closed on an origin principal with no hop count", () => {
+    const auth = authWith({ origin_principal: "p", origin_principal_kind: "agent" });
+    expect(readSessionOrigin(auth)?.hops).toBe(Number.POSITIVE_INFINITY);
+    expect(originHopLimitReached(auth)).toBe(true);
   });
 
   it.each(["-1", "1.5", "NaN", "abc", "", "1e3", " 2", "99999999999999999999"])(
