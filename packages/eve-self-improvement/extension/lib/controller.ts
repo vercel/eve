@@ -8,6 +8,7 @@ import {
   describeFinding,
   overview,
   rankFindings,
+  significantGap,
   summarizeUsage,
   telemetryGaps,
   uncategorizedFailures,
@@ -72,7 +73,7 @@ const reviewDecision = z.object({
 const hostFinding = z.object({
   id: z.string().min(1).max(128),
   target: z.string().min(1).max(128),
-  metric: z.enum(["correction", "friction", "failure", "latency", "redundancy"]),
+  metric: z.enum(["correction", "friction", "classification", "failure", "latency", "redundancy"]),
   count: z.number().int().positive(),
   samples: z.number().int().nonnegative(),
   principals: z.number().int().nonnegative(),
@@ -156,6 +157,7 @@ function reportFor(
         }
       : undefined,
   };
+  if (experiment?.failureCoverage) report.failureCoverage = experiment.failureCoverage;
   if (experiment?.transcripts) report.transcripts = experiment.transcripts;
   if (experiment?.window) report.window = experiment.window;
   return report;
@@ -390,16 +392,17 @@ export async function prepare(
         `${gaps} observation(s) could not be written; counts are lower bounds and rates may be overstated`,
       );
     const unexplained = uncategorizedFailures(evidence.observations, excludedRoots);
-    if (unexplained.uncategorized >= 5 && unexplained.uncategorized * 4 >= unexplained.failures) {
-      const { uncategorized, failures, withShape, missingText, unrecorded, shapes } = unexplained;
-      const common = shapes.map(({ shape, count }) => `${shape} (${count})`).join(", ");
+    const { failures, uncategorized, comparison } = unexplained;
+    const failureCoverage = failures ? { failures, uncategorized, comparison } : undefined;
+    if (significantGap(uncategorized, failures)) {
+      const { withShape, missingText, unrecorded } = unexplained;
       evidence.reasons.push(
-        `${uncategorized} of ${failures} tool failures have no error category: ${withShape} with an error shape, ${missingText} without usable error text, ${unrecorded} with neither signal recorded` +
-          (common ? `; most common unknown error shapes: ${common}` : ""),
+        `${uncategorized} of ${failures} tool failures have no error category: ${withShape} with an error shape, ${missingText} without usable error text, ${unrecorded} with neither signal recorded`,
       );
     }
-    const findings = rankFindings(evidence, baseline, extraFindings, excludedRoots);
     const base = await new GitHub(c).main();
+    const attempted = new Set(history.filter((e) => e.base === base).map((e) => e.finding.id));
+    const findings = rankFindings(evidence, baseline, extraFindings, excludedRoots, attempted);
     let selected;
     for (const finding of findings)
       if (!(await db.get(`experiment:${digest([finding.id, base]).slice(0, 24)}`))) {
@@ -428,6 +431,7 @@ export async function prepare(
       if (signalsCheck) reportChecks.push(signalsCheck);
       const report = reportFor(null, status, reportChecks, findings, runId);
       if (transcripts) report.transcripts = transcripts;
+      if (failureCoverage) report.failureCoverage = failureCoverage;
       report.usage = summarizeUsage(evidence);
       report.window = evidence.window;
       await db.put(analysisId, report);
@@ -449,6 +453,7 @@ export async function prepare(
       base,
       finding: selected,
       ...(findingEvidence && { evidence: findingEvidence }),
+      ...(failureCoverage && { failureCoverage }),
       ...(transcripts && { transcripts }),
       ...(traces && { traces }),
       context: {
@@ -461,7 +466,7 @@ export async function prepare(
         },
         overview: {
           ...overview(evidence, excludedRoots),
-          ...(unexplained.uncategorized > 0 && { failureCoverage: unexplained }),
+          ...(unexplained.failures > 0 && { failureCoverage: unexplained }),
         },
         otherFindings: findings.filter((f) => f.id !== selected.id),
         history: history.map((e) => ({

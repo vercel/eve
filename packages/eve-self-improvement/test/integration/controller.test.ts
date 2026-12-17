@@ -1197,6 +1197,65 @@ test("a selected finding carries its pseudonymous breakdown into the ledger and 
   assert.deepEqual(JSON.parse(analysisPayload(e)), payload);
 });
 
+test("a classification gap survives a no-action decision as paired counts without error shapes in the report", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  observationWindow = {
+    complete: true,
+    values: Array.from({ length: 6 }, (_, i) =>
+      observation(i, {
+        outcome: "failed",
+        error: { code: "CALL_FAILED" },
+        classification: i === 0 ? "resolved" : "unresolved",
+        attributes: i === 0 ? { errorCategory: "timeout" } : { errorShape: "private-shape" },
+      }),
+    ),
+  };
+  const action = await prepare(ctx);
+  assert.equal(action.action, "analyze");
+  const payload = JSON.parse(action.payload!);
+  const { finding } = payload.experiment;
+  assert.equal(finding.metric, "classification");
+  assert.equal(payload.overview.failureCoverage.groups[0].count, 5);
+  await acceptAnalysis(
+    active.lease,
+    JSON.stringify({
+      findingId: finding.id,
+      decision: "no-action",
+      reason: "Cannot distinguish the remaining causes.",
+    }),
+  );
+  const report = await finish(action.lease);
+  assert.deepEqual(report.failureCoverage, {
+    failures: 6,
+    uncategorized: 5,
+    comparison: { compared: 6, resolved: 1, changed: 0, unresolved: 5, lost: 0 },
+  });
+  assert.ok(!JSON.stringify(report).includes("private-shape"));
+});
+
+test("a coverage warning without a new experiment reports counts, not keyed fingerprints", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  observationWindow = {
+    complete: true,
+    values: Array.from({ length: 5 }, (_, i) =>
+      observation(i, {
+        target: `tool${i}`,
+        outcome: "failed",
+        error: { code: "CALL_FAILED" },
+        attributes: { errorShape: "private-shape" },
+      }),
+    ),
+  };
+  const action = await prepare(ctx);
+  assert.equal(action.action, "done");
+  assert.equal(action.report?.failureCoverage?.uncategorized, 5);
+  assert.ok(!JSON.stringify(action.report).includes("private-shape"));
+});
+
 test("the analyst can close a finding without inventing a change", async () => {
   reset({ ...experiment(), status: "analyzing", attempts: 0 });
   const result = await acceptAnalysis(
