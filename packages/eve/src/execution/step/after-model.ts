@@ -23,7 +23,7 @@ import {
   createToolResultMessagePartFromToolError,
   isToolResultError,
 } from "#harness/action-result-helpers.js";
-import { parkBatch } from "#execution/hitl/intake.js";
+import { parkOrDispatchBatch } from "#execution/core/hitl-handlers.js";
 import {
   getInvalidToolCallInputError,
   isInvalidToolCall,
@@ -119,7 +119,7 @@ export async function handleStepResult(
     const endsTurn =
       !normalizedProviderHistory.outcomeEndsResponse &&
       (await stepEndsTurn(result, stepToolOutputs(result, responseMessages), input.endsTurnTools));
-    return await parkBatch(
+    return await parkOrDispatchBatch(
       runtime,
       store,
       {

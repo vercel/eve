@@ -14,6 +14,7 @@ import { compactHistory } from "#execution/compaction/control.js";
 import { adaptCompactionStrategy } from "#execution/compaction/strategy.js";
 import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
 import { createKernel } from "#execution/core/kernel-host.js";
+import { defaultHitlHandlers } from "#execution/hitl/intake.js";
 import { foldPublication } from "#harness/session-machine/current.js";
 import type { HarnessToolMap, KernelConfig, StepFn } from "#harness/types.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
@@ -55,6 +56,7 @@ export function createTestKernel({
     continuations: defaultContinuationDrivers(),
     ...(compactOnly === true && { control: compactHistory }),
     ...config,
+    hitl: config.hitl ?? harness.hitl ?? defaultHitlHandlers,
     defaultSettings: {
       ...(agent !== undefined && {
         compactionModel: agent.compactionModel,

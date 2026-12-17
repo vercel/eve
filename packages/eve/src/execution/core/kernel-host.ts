@@ -7,7 +7,12 @@ import {
 } from "#execution/core/continuation-driver.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import { withCoreHost, type HostPorts } from "#context/core-host.js";
-import { admitHumanInput, applyHumanDecisions, settleHumanInput } from "#execution/hitl/intake.js";
+import {
+  HitlHandlersRequiredError,
+  resolveHitlHandlers,
+  type HumanDecisions,
+  type HumanInputIntake,
+} from "#execution/core/hitl-handlers.js";
 import { runModelStep } from "#execution/model-port/call/run.js";
 import { handleStepResult, settleTurn } from "#execution/step/after-model.js";
 import { isReplyInput, replyDirectly } from "#execution/step/direct-reply.js";
@@ -24,12 +29,13 @@ import {
 } from "#execution/core/step-session.js";
 import { GenerationSteering } from "#harness/generation-steering.js";
 import {
+  clearQueuedInput,
   compactInput,
-  openDeferredApprovals,
   queueInput,
   turnInputOnly,
   withoutTurnInput,
 } from "#harness/hitl/index.js";
+import { coalesceTurnInputs } from "#harness/messages.js";
 import { eventsOf } from "#harness/publication.js";
 import type { Publish } from "#harness/session-machine/commit.js";
 import { saveProjection, stepProjection } from "#harness/session-machine/current.js";
@@ -39,6 +45,7 @@ import {
   controlDeliveryFor,
   controlled,
   join,
+  settle,
 } from "#harness/session-machine/transitions.js";
 import {
   committedEndingStep,
@@ -93,10 +100,15 @@ export function createKernel(inputConfig: KernelConfig): StepFn {
     inputConfig.harness,
     inputConfig.now,
   );
+  const hitl = resolveHitlHandlers({
+    continuations: attachedContinuations,
+    harness: inputConfig.harness,
+    hitl: inputConfig.hitl,
+  });
   const config: KernelConfig =
-    attachedContinuations === inputConfig.continuations
+    attachedContinuations === inputConfig.continuations && hitl === inputConfig.hitl
       ? inputConfig
-      : { ...inputConfig, continuations: attachedContinuations };
+      : { ...inputConfig, continuations: attachedContinuations, hitl };
   const environment = config.environment ?? "unknown";
   const eveVersion = config.eveVersion ?? "0.0.0";
   config.instrumentation?.installAiSdkWarningLogger();
@@ -204,14 +216,22 @@ async function driveKernel(
 
   const runtimeWork = await settleRuntimeWork(runtime, store, input);
   if (runtimeWork === undefined) return idle();
-  await store.apply(openDeferredApprovals(store.view()));
-  const intake = await admitHumanInput(runtime, store, runtimeWork.input, {
-    takeQueued: !runtimeWork.waited,
-  });
+  const hitl = resolveHitlHandlers(runtime.config);
+  const intake =
+    hitl !== undefined
+      ? await hitl.admitHumanInput(runtime, store, runtimeWork.input, {
+          takeQueued: !runtimeWork.waited,
+        })
+      : await admitBareInput(runtime, store, runtimeWork.input, {
+          takeQueued: !runtimeWork.waited,
+        });
   if (intake.kind === "stop") return intake.result;
   let received = intake.input;
   let message = intake.message;
-  const decided = await settleHumanInput(runtime, store, intake);
+  const decided: HumanDecisions =
+    hitl !== undefined
+      ? await hitl.settleHumanInput(runtime, store, intake)
+      : { approved: [], settledApprovals: false };
   const settled = snapshot();
   if (
     queueTurnInputFirst(settled, {
@@ -247,7 +267,12 @@ async function driveKernel(
   }
   const stopped =
     (await failTurnForEffect(runtime, store)) ??
-    (await applyHumanDecisions(runtime, store, decided));
+    (hitl !== undefined
+      ? await hitl.applyHumanDecisions(runtime, store, decided)
+      : store.view().turn.batches.length > 0
+        ? (await store.apply(settle(store.view(), { results: [] }, runtime.config.continuations)),
+          undefined)
+        : undefined);
   if (stopped !== undefined) return stopped;
 
   const driverFor = (kind: string, callId: string) => {
@@ -330,6 +355,44 @@ async function driveKernel(
     case "settle_turn":
       return await runNext(() => ({ settle: {} }), nextReason ?? "model");
   }
+}
+
+async function admitBareInput(
+  runtime: StepRuntime,
+  store: SessionStore,
+  input: HarnessStepInput | undefined,
+  options: { readonly takeQueued: boolean },
+): Promise<HumanInputIntake> {
+  const prior = options.takeQueued ? store.view().turn.queued : undefined;
+  if (prior !== undefined) await store.apply(clearQueuedInput(store.view()));
+  const merged =
+    prior === undefined ? input : input === undefined ? prior : coalesceTurnInputs(prior, input);
+  const view = store.view();
+  const reason = merged?.answers?.length
+    ? "human interaction responses"
+    : merged?.authorizationCallbacks?.length ||
+        runtime.config.signInCompletions?.challenges.length ||
+        view.signIns.length
+      ? "authorization sign-ins"
+      : Object.keys(view.responders).length ||
+          Object.values(view.projection.view.interactions).some((row) => row.status === "open") ||
+          view.turn.batches.some((b) =>
+            Object.values(b.work).some(
+              (w) => w.phase.kind === "awaiting_approval" || w.phase.kind === "awaiting_sign_in",
+            ),
+          )
+        ? "interactive approvals or prompts"
+        : undefined;
+  if (reason !== undefined) throw new HitlHandlersRequiredError(reason);
+  return {
+    consumedMessage: false,
+    input: merged,
+    kind: "run",
+    message: merged?.message,
+    opensTurn:
+      merged !== undefined && (merged.message !== undefined || (merged.context?.length ?? 0) > 0),
+    steer: merged?.message !== undefined,
+  };
 }
 
 function deliveriesOf(

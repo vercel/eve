@@ -1021,7 +1021,7 @@ export async function executeInlineCalls(input: {
   readonly event?: ExecuteCallsOptions["event"];
   readonly excludedTools?: ExecuteCallsOptions["excludedTools"];
   readonly tools: HarnessToolLookup;
-  readonly approvalMemory: ApprovalMemory;
+  readonly approvalMemory?: ApprovalMemory;
   readonly messages: readonly ModelMessage[];
   readonly publish: HandleEventFn;
   readonly abortSignal: AbortSignal | undefined;

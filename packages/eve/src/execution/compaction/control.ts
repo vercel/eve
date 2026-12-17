@@ -2,7 +2,7 @@ import { hasStage } from "#definitions/harness/stack.js";
 import { compactionConfig } from "#execution/compaction/config.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { decideHistory, lazyChange } from "#execution/compaction/step.js";
-import { effectiveSessionUsage } from "#execution/hitl/intake.js";
+import { effectiveSessionUsage } from "#execution/core/budget.js";
 import { resolveEffectiveRuntimeModel } from "#execution/model-port/call/model.js";
 import { credentialedModelOf } from "#execution/model-port/call/credentialed-model.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";

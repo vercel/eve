@@ -3,7 +3,8 @@ import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
 import { contextStorage } from "#context/container.js";
 import { harnessObserverContext } from "#definitions/harness/context.js";
 import { hasStage, once, runOnion, stepCatalog } from "#definitions/harness/stack.js";
-import { enforceBudget, humanInputContext, parkBatch } from "#execution/hitl/intake.js";
+import { enforceBudget } from "#execution/core/budget.js";
+import { parkOrDispatchBatch, resolveHitlHandlers } from "#execution/core/hitl-handlers.js";
 import { toAiSdkMessage } from "#execution/model-port/message-codec.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
@@ -378,7 +379,8 @@ async function executeHarnessCalls(
       toolCalls.map(({ input, toolCallId: callId, toolName }) => ({ callId, input, toolName })),
       {
         abortSignal: options.abortSignal,
-        approvalMemory: humanInputContext(store).approvalMemory,
+        approvalMemory: resolveHitlHandlers(runtime.config)?.humanInputContext(store)
+          .approvalMemory,
         beforeToolStart: async () => {
           await runtime.config.checkpoint?.(store.session());
         },
@@ -409,7 +411,7 @@ async function executeHarnessCalls(
   );
 
   if (asks.length || workflow.length || continuations.length || promoted.length || signIns.length) {
-    return await parkBatch(
+    return await parkOrDispatchBatch(
       runtime,
       store,
       {

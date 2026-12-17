@@ -281,6 +281,7 @@ export type HarnessLayer = {
   readonly prepareContext?: (run: InternalLayerRun) => Promise<unknown>;
   readonly prepareAnnouncements?: (run: InternalLayerRun) => Promise<unknown>;
   readonly resolveModel?: Resolver<ModelChoice | undefined>;
+  readonly resolveHarnessModel?: ResolveHarnessModel;
   readonly resolveTools?: Resolver<ToolTable>;
   readonly resolveSystem?: Resolver<readonly Section[]>;
   readonly resolveContext?: Resolver<readonly AnchoredEntry[]>;
@@ -295,6 +296,7 @@ export type HarnessLayer = {
 
 export type HarnessStack = {
   readonly activeStages: number;
+  readonly hitl?: import("#execution/core/hitl-handlers.js").HitlExecutionHandlers;
   readonly layers: readonly HarnessLayer[];
   readonly naked: boolean;
 };
@@ -434,11 +436,10 @@ function publicLayer(
   definition: HarnessDefinition,
   label: string,
   index: number,
-  resolveModel: ResolveHarnessModel,
+  resolveModel?: ResolveHarnessModel,
 ): HarnessLayer {
-  const id = `harness:${label}:${index}`;
-  const { provideTools, tools, instructions, turnContext, model } = definition;
-  const provided =
+  const { provideTools } = definition;
+  const staticTools =
     provideTools === undefined
       ? undefined
       : new Map<string, ToolEntry>(
@@ -446,12 +447,11 @@ function publicLayer(
             .filter(([, def]) => def !== undefined)
             .map(([name, def]) => {
               const reg = registrationOf(def as object);
-              const route = reg?.kind === "route" ? reg.route : undefined;
               return [
                 name,
                 definedFields<ToolEntry>({
                   definition: coreToolDefinition(name, def as ToolDefinition<any, any>),
-                  route,
+                  route: reg?.kind === "route" ? reg.route : undefined,
                   source: label,
                 }),
               ];
@@ -459,94 +459,116 @@ function publicLayer(
         );
   return definedFields<HarnessLayer>({
     definition,
-    id,
+    id: `harness:${label}:${index}`,
     label,
-    resolveModel:
-      typeof model === "function"
-        ? (run, below) =>
-            layerModel(`${id}:model`, `${label}#model`, run, model, below, resolveModel)
-        : undefined,
-    resolveSystem:
-      instructions !== undefined
-        ? async (run, below) => {
-            if (typeof instructions !== "function") {
-              const blocks = normalizeInstructionsInput(instructions, label);
-              const lower = await below();
-              return blocks.length
-                ? [
-                    ...lower,
-                    ...blocks.map((block, i) =>
-                      section(
-                        label,
-                        block.text,
-                        definedFields({
-                          cacheControl: block.cacheControl === true ? true : undefined,
-                          order: SECTION_ORDER.dynamicInstructions + 1 + i,
-                        }),
-                      ),
-                    ),
-                  ]
-                : lower;
-            }
-            let lower: readonly Section[] | undefined;
-            const load = once(async () => (lower = await below()));
-            const parts = await runInReadOnlyState(
-              () =>
-                instructions(
-                  instructionsCtxFor(run),
-                  once(async () => partsOf(await load())),
-                ),
-              "instructions",
-            );
-            return sectionsOf(lower ?? [], parts, label);
-          }
-        : undefined,
-    resolveTools:
-      provided !== undefined || tools !== undefined
-        ? async (run, below) => {
-            if (tools === undefined) {
-              return mergeProvidedTools(await below(), provided!, label);
-            }
-            let lower: ToolTable | undefined;
-            const resolvedLazy = new Map<string, ToolEntry>();
-            const load = once(async () => {
-              const base = await below();
-              return (lower =
-                provided === undefined ? base : mergeProvidedTools(base, provided, label));
-            });
-            const toolsCtx: HarnessToolsContext = {
-              ...observerCtxFor(run),
-              model: run.model,
-              get namespaces() {
-                return lower?.lazySource?.namespaces ?? [];
-              },
-              resolveLazy: async (name) => {
-                const table = await load();
-                const existing = table.entries.get(name) ?? resolvedLazy.get(name);
-                if (existing !== undefined) return toPublicTool(name, existing);
-                const entry = await table.lazySource?.resolve(name);
-                if (entry === undefined) return undefined;
-                resolvedLazy.set(name, entry);
-                return toPublicTool(name, entry);
-              },
-            };
-            const chosen = await runInReadOnlyState(
-              () =>
-                tools(
-                  toolsCtx,
-                  once(async () => toPublicTools(await load())),
-                ),
-              "tools",
-            );
-            return fromPublicTools(lower ?? EMPTY_TOOLS, chosen, label, resolvedLazy);
-          }
-        : undefined,
-    resolveTurnContext:
-      typeof turnContext === "function"
-        ? (run, below) => layerTurnContext(label, run, turnContext, below)
-        : undefined,
-    staticTools: provided,
+    resolveHarnessModel: resolveModel,
+    staticTools,
   });
+}
+
+function publicToolsResolver(layer: HarnessLayer): Resolver<ToolTable> | undefined {
+  const provided = layer.staticTools;
+  const tools = layer.definition?.tools;
+  if (provided === undefined && tools === undefined) return undefined;
+  const { label } = layer;
+  return async (run, below) => {
+    if (tools === undefined) return mergeProvidedTools(await below(), provided!, label);
+    let lower: ToolTable | undefined;
+    const resolvedLazy = new Map<string, ToolEntry>();
+    const load = once(async () => {
+      const base = await below();
+      return (lower = provided === undefined ? base : mergeProvidedTools(base, provided, label));
+    });
+    const toolsCtx: HarnessToolsContext = {
+      ...observerCtxFor(run),
+      model: run.model,
+      get namespaces() {
+        return lower?.lazySource?.namespaces ?? [];
+      },
+      resolveLazy: async (name) => {
+        const table = await load();
+        const existing = table.entries.get(name) ?? resolvedLazy.get(name);
+        if (existing !== undefined) return toPublicTool(name, existing);
+        const entry = await table.lazySource?.resolve(name);
+        if (entry === undefined) return undefined;
+        resolvedLazy.set(name, entry);
+        return toPublicTool(name, entry);
+      },
+    };
+    const chosen = await runInReadOnlyState(
+      () =>
+        tools(
+          toolsCtx,
+          once(async () => toPublicTools(await load())),
+        ),
+      "tools",
+    );
+    return fromPublicTools(lower ?? EMPTY_TOOLS, chosen, label, resolvedLazy);
+  };
+}
+
+export function resolveLayerTools(
+  layer: HarnessLayer,
+  run: InternalLayerRun,
+  below: () => Promise<ToolTable>,
+): Promise<ToolTable> | ToolTable {
+  return (layer.resolveTools ?? publicToolsResolver(layer))?.(run, below) ?? below();
+}
+
+function publicSystemResolver(layer: HarnessLayer): Resolver<readonly Section[]> | undefined {
+  const instructions = layer.definition?.instructions;
+  if (instructions === undefined) return undefined;
+  const { label } = layer;
+  return async (run, below) => {
+    if (typeof instructions !== "function") {
+      const blocks = normalizeInstructionsInput(instructions, label);
+      const lower = await below();
+      return blocks.length
+        ? [
+            ...lower,
+            ...blocks.map((block, i) =>
+              section(
+                label,
+                block.text,
+                definedFields({
+                  cacheControl: block.cacheControl === true ? true : undefined,
+                  order: SECTION_ORDER.dynamicInstructions + 1 + i,
+                }),
+              ),
+            ),
+          ]
+        : lower;
+    }
+    let lower: readonly Section[] | undefined;
+    const load = once(async () => (lower = await below()));
+    const parts = await runInReadOnlyState(
+      () =>
+        instructions(
+          instructionsCtxFor(run),
+          once(async () => partsOf(await load())),
+        ),
+      "instructions",
+    );
+    return sectionsOf(lower ?? [], parts, label);
+  };
+}
+
+function layerStageResolver<T>(
+  layer: HarnessLayer,
+  stage: "Tools" | "System" | "Context" | "TurnContext" | "Announcements",
+): Resolver<T> | undefined {
+  const direct = layer[`resolve${stage}`] as Resolver<T> | undefined;
+  if (direct !== undefined) return direct;
+  const fallback: Resolver<any> | undefined =
+    stage === "Tools"
+      ? publicToolsResolver(layer)
+      : stage === "System"
+        ? publicSystemResolver(layer)
+        : stage === "TurnContext" && typeof layer.definition?.turnContext === "function"
+          ? (run, below) =>
+              layerTurnContext(layer.label, run, layer.definition!.turnContext!, below)
+          : undefined;
+  return fallback;
 }
 
 export function stackOf(
@@ -555,7 +577,7 @@ export function stackOf(
     readonly implicit?: true;
     readonly label: string;
   }[],
-  resolveModel: ResolveHarnessModel = resolveCoreModel,
+  resolveModel?: ResolveHarnessModel,
 ): HarnessStack {
   const resolved: { readonly definition: HarnessDefinition; readonly label: string }[] = [];
   let explicitTerminal: string | undefined;
@@ -1047,10 +1069,9 @@ export function harnessStepDraft(
     once(() =>
       withCtx(async () => {
         const resolved = await makeRun();
-        const resolveKey = `resolve${stage}` as const;
         const prepareKey = stage === "TurnContext" ? undefined : (`prepare${stage}` as const);
         const stageLayers = stack.layers.flatMap((layer) => {
-          const fn = layer[resolveKey] as Resolver<T> | undefined;
+          const fn = layerStageResolver<T>(layer, stage);
           return fn === undefined
             ? []
             : [{ fn, layer, prepare: prepareKey === undefined ? undefined : layer[prepareKey] }];
@@ -1171,7 +1192,15 @@ export async function chooseModel(
     undefined,
     ModelChoice | undefined
   >(
-    stack.layers.flatMap((l) => (l.resolveModel !== undefined ? [l.resolveModel] : [])),
+    stack.layers.flatMap((l) => {
+      if (l.resolveModel !== undefined) return [l.resolveModel];
+      const model = l.definition?.model;
+      if (typeof model !== "function") return [];
+      const key = `${l.id ?? l.label}:model`;
+      const label = `${l.label}#model`;
+      const resolveModel = l.resolveHarnessModel ?? resolveCoreModel;
+      return [(run, below) => layerModel(key, label, run, model, below, resolveModel)];
+    }),
     undefined,
     (resolveModel, _, below) =>
       resolveModel({ ...input, model: undefined, system: [], tools: EMPTY_TOOLS }, () => below()),

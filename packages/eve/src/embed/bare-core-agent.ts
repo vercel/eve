@@ -12,6 +12,8 @@ import {
   type HarnessStack,
   type ToolEntry,
 } from "#definitions/harness/stack.js";
+import { HitlHandlersRequiredError } from "#execution/core/hitl-error.js";
+import type { HitlExecutionHandlers } from "#execution/core/hitl-handlers.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessToolMap, KernelConfig } from "#harness/types.js";
 import type {
@@ -126,6 +128,7 @@ export interface CoreAgent {
 export interface CoreAgentAssemblyDefaults {
   readonly approvalLayer?: (approval: Approval) => HarnessLayer;
   readonly extraBaseLayers?: readonly HarnessLayer[];
+  readonly hitl?: HitlExecutionHandlers;
   readonly implicitHarness?: Harness;
 }
 
@@ -246,6 +249,7 @@ export function assembleCoreAgent(
   }
   const stack: HarnessStack = {
     activeStages,
+    ...(defaults?.hitl !== undefined && { hitl: defaults.hitl }),
     layers: [
       ...preLayers,
       ...(approval && defaults?.approvalLayer ? [defaults.approvalLayer(approval)] : []),
@@ -287,5 +291,13 @@ export function assembleCoreAgent(
 }
 
 export function createBareCoreAgent(input: BareCoreAgentInput): CoreAgent {
+  if ((input as { readonly approval?: unknown }).approval !== undefined) {
+    throw new HitlHandlersRequiredError("agent approval policy");
+  }
+  for (const [name, def] of Object.entries(input.tools ?? {})) {
+    if (def.approval !== undefined) {
+      throw new HitlHandlersRequiredError(`approval on tool "${name}"`);
+    }
+  }
   return assembleCoreAgent(input);
 }

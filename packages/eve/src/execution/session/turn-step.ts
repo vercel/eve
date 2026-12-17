@@ -140,6 +140,7 @@ import {
 } from "#execution/durable-session-store.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import { clearSession, createKernel } from "#execution/core/kernel-host.js";
+import { defaultHitlHandlers } from "#execution/hitl/intake.js";
 import { compactHistory } from "#execution/compaction/control.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
@@ -759,6 +760,7 @@ async function runSessionStepBody(
         eveVersion: resolveInstalledPackageInfo().version,
         handleEvent,
         harness,
+        hitl: defaultHitlHandlers,
         hostPorts: mergeCoreHost(coreHost(), {
           host: { backgroundTasks: defaultBackgroundTasksPort },
         }),

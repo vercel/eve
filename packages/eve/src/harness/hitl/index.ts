@@ -1,7 +1,7 @@
 import { saveTransition, transition } from "#harness/session-machine/commit.js";
 import { readTurnState } from "#harness/session-machine/state.js";
 import type { HarnessSessionBase, StepInput } from "#harness/types.js";
-import { isEmptyInput } from "./delivery.js";
+import { isEmptyInput } from "./input-queue.js";
 
 export {
   admitAnswers,

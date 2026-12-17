@@ -347,6 +347,7 @@ export interface KernelConfig {
   readonly eagerToolExecution?: boolean;
   readonly handleEvent?: HandleEventFn;
   readonly harness: import("#definitions/harness/stack.js").HarnessStack;
+  readonly hitl?: import("#execution/core/hitl-handlers.js").HitlExecutionHandlers;
   readonly hostPorts?: import("#context/core-host.js").HostPorts;
   readonly instrumentation?: SessionInstrumentation;
   readonly setAttributes?: (attributes: Record<string, EveAttributeValue>) => Promise<void>;

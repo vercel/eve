@@ -9,6 +9,7 @@ import { createBareCoreAgent } from "#embed/bare-core-agent.js";
 import { createCoreAgent, defineTool as defineCoreTool } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { defaultToolsHarness } from "#embed/default-tools.js";
+import { HitlHandlersRequiredError } from "#execution/core/hitl-error.js";
 import { createKernel } from "#execution/core/kernel-host.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
 import { structuredOutputHarness } from "#execution/core/structured-output-harness.js";
@@ -477,6 +478,165 @@ describe("createBareCoreAgent", () => {
     expect(resumed?.status).toBe("idle");
     expect(resumed?.settledTurn).toEqual({ output: "Bare sleep finished." });
     expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain('"waitedSeconds":3');
+  });
+
+  it("runs a full tool-calling turn cleanly with no HITL handlers wired", async () => {
+    let lookups = 0;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "bare-tool-1", input: { key: "status" }, name: "lookup" } },
+      "Status is green.",
+    ]);
+    const bare = createBareCoreAgent({
+      model: scripted.model,
+      name: "bare-tool-agent",
+      tools: {
+        lookup: defineCoreTool({
+          description: "Read a value.",
+          execute: async ({ key }) => {
+            lookups += 1;
+            return { key, value: "green" };
+          },
+          inputSchema: z.object({ key: z.string() }),
+        }),
+      },
+    });
+
+    expect(bare.harness.hitl).toBeUndefined();
+    const runtime = createFencedActorRuntime({
+      ...bare,
+      storage: createMemoryStorage(),
+    });
+    const delivered = await runtime.deliver("sess-bare-tool", { message: "Check status" });
+    expect(delivered.status).toBe("idle");
+    expect(delivered.settledTurn).toEqual({ output: "Status is green." });
+    expect(lookups).toBe(1);
+    expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain('"value":"green"');
+  });
+
+  it("fails closed when approval tools, answers, or authorization callbacks reach a bare runtime without HITL handlers", async () => {
+    expect(() =>
+      createBareCoreAgent({
+        model: createScriptedModel(["ok"]).model,
+        tools: {
+          deploy: defineCoreTool({
+            approval: () => "user-approval",
+            description: "Deploy.",
+            execute: () => "deployed",
+            inputSchema: z.object({}),
+          }),
+        },
+      }),
+    ).toThrow(HitlHandlersRequiredError);
+
+    let dynamicRuns = 0;
+    const dynamicBare = createBareCoreAgent({
+      harness: defineHarness({
+        provideTools: {
+          deploy: defineCoreTool({
+            approval: () => "user-approval",
+            description: "Deploy.",
+            execute: () => {
+              dynamicRuns += 1;
+              return "deployed";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      }),
+      model: createScriptedModel([{ toolCall: { id: "dyn-approve-1", input: {}, name: "deploy" } }])
+        .model,
+      name: "bare-dynamic-approval",
+    });
+    const dynamicRuntime = createFencedActorRuntime({
+      ...dynamicBare,
+      storage: createMemoryStorage(),
+    });
+    await expect(
+      dynamicRuntime.deliver("sess-bare-dynamic-approval", { message: "Deploy now" }),
+    ).rejects.toThrow(HitlHandlersRequiredError);
+    expect(dynamicRuns).toBe(0);
+
+    const bare = createBareCoreAgent({
+      model: createScriptedModel(["ok"]).model,
+      name: "bare-fail-closed",
+    });
+    const runtime = createFencedActorRuntime({
+      ...bare,
+      storage: createMemoryStorage(),
+    });
+    await expect(
+      runtime.deliver("sess-bare-answer", {
+        answers: [
+          {
+            deliveryId: "d-bare-ans",
+            interactionId: "req-1",
+            optionId: "approve",
+            responseId: "r-bare-ans",
+          },
+        ],
+        deliveries: [{ deliveryId: "d-bare-ans", parts: [] }],
+      }),
+    ).rejects.toThrow(HitlHandlersRequiredError);
+
+    await expect(
+      runtime.deliver("sess-bare-auth", {
+        authorizationCallbacks: [
+          {
+            attemptId: "att-1",
+            callback: { method: "GET", params: {} },
+            connectionName: "linear",
+          },
+        ],
+      }),
+    ).rejects.toThrow(HitlHandlersRequiredError);
+  });
+
+  it("wires full HITL handlers automatically on createCoreAgent and createCoreSession for approvals and stale responses", async () => {
+    let deployRuns = 0;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "core-approve-1", input: { target: "prod" }, name: "deploy" } },
+      "Deployed to prod.",
+      "Received your follow-up.",
+    ]);
+    const agentInput = {
+      model: scripted.model,
+      modelContextWindowTokens: 128_000,
+      name: "core-hitl-default",
+      tools: {
+        deploy: defineCoreTool({
+          approval: () => "user-approval",
+          description: "Deploy target.",
+          execute: async ({ target }) => {
+            deployRuns += 1;
+            return { deployed: target };
+          },
+          inputSchema: z.object({ target: z.string() }),
+        }),
+      },
+    };
+    const core = createCoreAgent(agentInput);
+    expect(core.harness.hitl).toBeDefined();
+
+    const session = createCoreSession({
+      agent: agentInput,
+      storage: memory(),
+    });
+    const parked = await session.send("Deploy prod");
+    expect(parked.status).toBe("parked");
+    expect(deployRuns).toBe(0);
+    const [pending] = await session.pending();
+    expect(pending?.request.kind).toBe("approval");
+
+    const settled = await session.answer(pending!.interactionId, { optionId: "approve" });
+    expect(settled.status).toBe("idle");
+    expect(settled.settledTurn).toEqual({ output: "Deployed to prod." });
+    expect(deployRuns).toBe(1);
+
+    const stale = await session.answer(pending!.interactionId, {
+      optionId: "approve",
+      text: "actually wait",
+    });
+    expect(stale.status).toBe("idle");
   });
 });
 
