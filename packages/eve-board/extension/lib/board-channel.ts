@@ -141,6 +141,8 @@ export type BoardReceiveTarget =
 /** How the board channel runs turns and downloads attachments. Board settings come from the extension's configuration. */
 export interface BoardChannelConfig {
   readonly turnPolicy?: TurnPolicy;
+  /** Leave the agent's final message out of the thread, so it replies only through board tools. Defaults to the extension's `omitReply`. */
+  readonly omitReply?: boolean;
   /** Size and media-type limits for attachments eve downloads from the board. */
   readonly uploadPolicy?: UploadPolicyInput;
 }
@@ -170,7 +172,7 @@ export function createBoardChannel(
   settings: () => BoardSettings,
   options: BoardChannelConfig = {},
 ): BoardChannel {
-  const omitReply = () => settings().omitReply === true;
+  const omitReply = () => options.omitReply ?? settings().omitReply === true;
   const deploymentFor = async (state: BoardChannelState) =>
     boardClients(await selectBoardAsync(settings(), undefined, state.board)).deployment;
   const keepClaim = async (state: BoardChannelState) => {

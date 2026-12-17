@@ -12,6 +12,7 @@ import {
   renewBeforeTask,
   renewDuringCall,
   settleAfterCall,
+  type BoardChannelConfig,
   type BoardChannelState,
 } from "../extension/lib/board-channel.ts";
 import {
@@ -653,13 +654,16 @@ function inEveContext<T>(run: () => Promise<T>): Promise<T> {
   return storage.run({ context }, run);
 }
 
-async function startReplyThread(omitReply: boolean) {
+async function startReplyThread(omitReply: boolean, config?: BoardChannelConfig) {
   const { calls } = await startBoard();
   const root = await client().post("general", { text: "Hello agent." });
-  const channel = createBoardChannel(() => ({
-    omitReply,
-    profile: "helper",
-  })) as never as EventCompiledChannel;
+  const channel = createBoardChannel(
+    () => ({
+      omitReply,
+      profile: "helper",
+    }),
+    config,
+  ) as never as EventCompiledChannel;
   const state: BoardChannelState = { channel: "general", task: null, threadId: root.id };
   const adapterCtx = channel.adapter.createAdapterContext({ session: {}, state });
   const emit = (type: string, data: unknown) =>
@@ -682,6 +686,12 @@ test("by default the final reply is posted to the thread", async () => {
   const { emit, texts } = await startReplyThread(false);
   await emit("content.completed", finalReply);
   assert.deepEqual(await texts(), ["Final answer."]);
+});
+
+test("boardChannel's own omitReply option turns automatic replies off without the extension setting", async () => {
+  const { emit, texts } = await startReplyThread(false, { omitReply: true });
+  await emit("content.completed", finalReply);
+  assert.deepEqual(await texts(), []);
 });
 
 test("with omitReply the final reply is not posted, typing still shows, and failure notices post", async () => {
