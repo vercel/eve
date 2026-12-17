@@ -213,6 +213,18 @@ export default defineExtension({
           }
           continue;
         }
+        if (
+          value.multiTenant?.accept !== undefined &&
+          entry.id === undefined &&
+          (entry.authorize !== undefined ||
+            entry.authorizeClaim !== undefined ||
+            entry.can !== undefined)
+        ) {
+          fail(
+            ["boards", key, "id"],
+            "Set `id` on a board that overrides `authorize`, `authorizeClaim`, or `can` when `multiTenant.accept` is set, so the tenant route applies those overrides to it.",
+          );
+        }
         namedCount += 1;
         checkIdConflicts(entry, ["boards", key], `Board "${key}" cannot `);
         let target: string;

@@ -97,6 +97,7 @@ import {
   endClaimRenewal,
   keepClaimInSlot,
   renewClaimBeforeTask,
+  heldTaskClient,
   renewClaimDuringCall,
   settleClaim,
   settlementOf,
@@ -232,8 +233,7 @@ export function createBoardChannel(
   settings: () => BoardSettings,
   options: BoardChannelConfig = {},
 ): BoardChannel {
-  const deploymentFor = async (state: BoardChannelState) =>
-    boardClients(await selectSessionBoard(settings(), undefined, state)).deployment;
+  const deploymentFor = (state: BoardChannelState) => heldTaskClient(settings(), state);
   const keepClaim = async (state: BoardChannelState) => {
     if (state.task != null) await keepBoardClaim(await deploymentFor(state), state);
   };

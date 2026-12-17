@@ -1,16 +1,15 @@
 import type { ToolContext } from "eve/tools";
 
-import { selectSessionBoard, type ResolvedBoardConfig } from "../boards.ts";
 import {
   clearSessionClaim,
+  heldTaskClient,
   readSessionClaim,
   settleClaim,
   stopClaimRenewal,
   tagBoardSettlement,
   type WatchSettlementKind,
 } from "../claims.ts";
-import { boardErrorCode } from "../client.ts";
-import { boardClients } from "../watches.ts";
+import { boardErrorCode, type BoardClient } from "../client.ts";
 import { boardMetadata, type Settings } from "./shared.ts";
 
 export function holdsTask(ctx: Pick<ToolContext, "channel">): boolean {
@@ -50,14 +49,13 @@ export async function settleSessionTask(
     );
   }
   stopClaimRenewal(held.claim.token);
-  let resolved: ResolvedBoardConfig;
+  let client: BoardClient;
   try {
-    resolved = await selectSessionBoard(settings(), undefined, held);
+    client = await heldTaskClient(settings(), held);
   } catch (error) {
     if (boardErrorCode(error) === undefined) clearSessionClaim();
     throw error;
   }
-  const client = boardClients(resolved).deployment;
   const { claimLost, errorId, problem } = await settleClaim(client, held.claim, {
     settled,
     task: held.claim.taskId,

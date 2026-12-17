@@ -616,19 +616,34 @@ export function tenantBoardConfig(
   tenant: { readonly team: string; readonly board: string },
 ): ResolvedBoardConfig {
   const routeBase = normalizeBoardRouteBase(settings.route);
+  const raw = settings.boards ?? {};
+  const configured = Object.values(raw).find(
+    (entry) =>
+      typeof entry === "object" &&
+      entry !== null &&
+      entry.id === tenant.board &&
+      (entry.team ?? settings.team ?? tenant.team) === tenant.team,
+  );
+  const wildcard = raw["*"];
+  const own =
+    typeof configured === "object"
+      ? configured
+      : typeof wildcard === "object" && wildcard !== null
+        ? wildcard
+        : undefined;
   return {
-    authorize: settings.authorize,
-    authorizeClaim: settings.authorizeClaim,
-    can: settings.can,
+    authorize: own?.authorize ?? settings.authorize,
+    authorizeClaim: own?.authorizeClaim ?? settings.authorizeClaim,
+    can: own?.can ?? settings.can,
     id: tenant.board,
     key: tenant.board,
-    profile: settings.profile,
+    profile: own?.profile ?? settings.profile,
     registrationRouteBase: `${routeBase}/${tenant.team}/${tenant.board}`,
     routeBase,
     shorthand: false,
     team: tenant.team,
     tenant,
-    watchChannel: settings.watchChannel ?? DEFAULT_WATCH_CHANNEL,
+    watchChannel: own?.watchChannel ?? settings.watchChannel ?? DEFAULT_WATCH_CHANNEL,
   };
 }
 

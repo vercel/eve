@@ -7,9 +7,9 @@ import extension from "../extension/extension.ts";
 
 import type { BoardChannelState } from "../extension/lib/board-channel.ts";
 import { createBoardChannel, drainMatches } from "../extension/lib/board-channel.ts";
-import { tenantBoardConfig } from "../extension/lib/boards.ts";
+import { selectSessionBoard, tenantBoardConfig } from "../extension/lib/boards.ts";
 import { createBoardClaimsHook, readSessionClaim } from "../extension/lib/claims.ts";
-import { createBoardClient, type BoardSettings } from "../extension/lib/client.ts";
+import { createBoardClient, type BoardCan, type BoardSettings } from "../extension/lib/client.ts";
 import { ensureInteractionSchemas } from "../extension/lib/hitl.ts";
 import type {
   BoardPostedMatch,
@@ -757,6 +757,142 @@ test("outgoing also vets tasks, schedules, and edits, so no write path reaches a
   assert.equal(calls.filter((call) => call.includes("work/human")).length, 0);
 });
 
+test("a tenant wake and its session rebuild apply the configured board's overrides, then the wildcard's, then the top level", async () => {
+  const deny = () => false;
+  const wild = () => true;
+  const top = () => true;
+  const settings: BoardSettings = {
+    authorizeClaim: top,
+    boards: {
+      "*": { authorizeClaim: wild },
+      a: { authorizeClaim: deny, can: ["read"], id: "brd_a1", team: "team_x" },
+    },
+    multiTenant: {
+      accept: () => true,
+      session: (ref) => ({ ...AGENT, board: ref.board ?? undefined, team: ref.team ?? undefined }),
+    },
+  };
+  const own = tenantBoardConfig(settings, { board: "brd_a1", team: "team_x" });
+  assert.equal(own.authorizeClaim, deny);
+  assert.deepEqual(own.can, ["read"]);
+  assert.equal(
+    tenantBoardConfig(settings, { board: "brd_a1", team: "team_y" }).authorizeClaim,
+    wild,
+  );
+  assert.equal(
+    tenantBoardConfig(settings, { board: "brd_b2", team: "team_x" }).authorizeClaim,
+    wild,
+  );
+  assert.equal(
+    tenantBoardConfig(
+      { ...settings, boards: { a: { id: "brd_a1", team: "team_x" } } },
+      {
+        board: "brd_b2",
+        team: "team_x",
+      },
+    ).authorizeClaim,
+    top,
+  );
+
+  const rebuilt = await selectSessionBoard(settings, undefined, {
+    board: "brd_a1",
+    profile: "julian-claude",
+    team: "team_x",
+  });
+  assert.equal(rebuilt.authorizeClaim, deny);
+  assert.deepEqual(rebuilt.can, AGENT.can);
+});
+
+test("a configured board that overrides authorization needs an id when multiTenant.accept adds the tenant route", () => {
+  const parses = (input: unknown) =>
+    (extension.schema as { safeParse(input: unknown): { success: boolean } }).safeParse(input)
+      .success;
+  const accept = { accept: () => true };
+  assert.equal(
+    parses({ boards: { a: { authorizeClaim: () => false, name: "alpha" } }, multiTenant: accept }),
+    false,
+  );
+  assert.equal(
+    parses({ boards: { a: { can: ["read"], name: "alpha" } }, multiTenant: accept }),
+    false,
+  );
+  assert.equal(
+    parses({ boards: { a: { authorizeClaim: () => false, id: "brd_a1" } }, multiTenant: accept }),
+    true,
+  );
+  assert.equal(
+    parses({
+      boards: { a: { authorizeClaim: () => false, name: "alpha" } },
+      multiTenant: { resolve: () => [] },
+    }),
+    true,
+  );
+});
+
+async function holdUnderNarrowableGrants() {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  const a = teams.byId.get("brd_a1")!;
+  const { task } = await a.as("alice", "/tasks", { channel: "work/a", text: "Fix the cache." });
+  const grants = { current: AGENT.can as BoardCan };
+  const settings: BoardSettings = {
+    multiTenant: {
+      accept: () => true,
+      session: (session) =>
+        session.profile === "julian-claude"
+          ? { board: "brd_a1", can: grants.current, profile: "julian-claude", team: "team_x" }
+          : null,
+    },
+    profile: "svc",
+  };
+  const metadata = {
+    board: "brd_a1",
+    boardProfile: "julian-claude",
+    boardTeam: "team_x",
+    boardThread: null,
+  };
+  const claimed = await runTool(
+    defineBoardClaimTaskTool(() => settings),
+    { id: String(task.id) },
+    { callId: "cl1", channelKind: "channel:slack", metadata },
+  );
+  assert.equal(claimed.claimed, true);
+  const serverState = async () =>
+    (await createBoardClient({ id: "brd_a1", profile: "svc", team: "team_x" }).thread(task.id))
+      .message.task;
+  return { grants, metadata, serverState, settings };
+}
+
+test("a held task is not renewed once the session's grants no longer let it label the task's channel", async () => {
+  const { grants, serverState, settings } = await holdUnderNarrowableGrants();
+  const events = createBoardClaimsHook(() => settings).events as Record<
+    string,
+    (event: unknown, ctx: unknown) => Promise<void>
+  >;
+  const before = (await serverState())?.claim?.until;
+  assert.notEqual(before, undefined);
+
+  grants.current = { "work/": ["read"] };
+  await events["turn.started"]!({}, {});
+  assert.equal(readSessionClaim(), null);
+  assert.equal((await serverState())?.claim?.until, before);
+});
+
+test("a held task can't be completed once the session's grants no longer let it label the task's channel", async () => {
+  const { grants, metadata, serverState, settings } = await holdUnderNarrowableGrants();
+
+  grants.current = { "work/": ["read"] };
+  await assert.rejects(
+    runTool(
+      defineBoardCompleteTaskTool(() => settings),
+      { result: "Fixed." },
+      { callId: "cl2", channelKind: "channel:slack", metadata },
+    ),
+    /may no longer work tasks in "work\/a"/,
+  );
+  assert.equal((await serverState())?.state, "claimed");
+  assert.equal(readSessionClaim(), null);
+});
+
 test("multiTenant combines with configured boards, but not with a pinned url when it adds the tenant route", () => {
   const parses = (input: unknown) =>
     (extension.schema as { safeParse(input: unknown): { success: boolean } }).safeParse(input)
@@ -764,7 +900,7 @@ test("multiTenant combines with configured boards, but not with a pinned url whe
   assert.equal(parses({ multiTenant: { accept: () => true }, profile: "svc" }), true);
   assert.equal(
     parses({
-      boards: { a: { can: ["read"], name: "alpha" } },
+      boards: { a: { can: ["read"], id: "brd_a1" } },
       multiTenant: { accept: () => true, resolve: () => [] },
     }),
     true,

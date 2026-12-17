@@ -3,7 +3,14 @@ import type { HookDefinition } from "eve/hooks";
 import { createLogger } from "eve/internal/channels";
 
 import { selectSessionBoard } from "./boards.ts";
-import { boardErrorCode, type BoardClaim, type BoardClient, type BoardSettings } from "./client.ts";
+import {
+  boardAllows,
+  boardErrorCode,
+  type BoardClaim,
+  type BoardClient,
+  type BoardSettings,
+} from "./client.ts";
+import type { BoardSessionRef } from "./tenancy.ts";
 import { boardClients } from "./watches.ts";
 
 const log = createLogger("board.claims");
@@ -278,11 +285,22 @@ function sessionSlot(): ClaimSlot {
   };
 }
 
+export async function heldTaskClient(
+  settings: BoardSettings,
+  held: BoardSessionRef & { readonly channel: string | null },
+): Promise<BoardClient> {
+  const resolved = await selectSessionBoard(settings, undefined, held);
+  if (held.channel !== null && !boardAllows(resolved.can, held.channel, "label")) {
+    throw new Error(`This session may no longer work tasks in "${held.channel}" on the board.`);
+  }
+  return boardClients(resolved).deployment;
+}
+
 export function createBoardClaimsHook(settings: () => BoardSettings): HookDefinition {
   const resolveClient = async (held: SessionBoardClaim): Promise<BoardClient | null> => {
     const boardKey = held.board;
     try {
-      return boardClients(await selectSessionBoard(settings(), undefined, held)).deployment;
+      return await heldTaskClient(settings(), held);
     } catch (error) {
       if (boardErrorCode(error) !== undefined) {
         log.warn("couldn't resolve the held task's board; keeping the claim", {
@@ -291,10 +309,13 @@ export function createBoardClaimsHook(settings: () => BoardSettings): HookDefini
         });
         return null;
       }
-      log.warn("board task claim's board is no longer configured; clearing the session claim", {
-        board: boardKey,
-        error,
-      });
+      log.warn(
+        "board task claim's board is gone or its grants were withdrawn; clearing the session claim",
+        {
+          board: boardKey,
+          error,
+        },
+      );
       clearSessionClaim();
       return null;
     }
@@ -320,8 +341,7 @@ export function createBoardClaimsHook(settings: () => BoardSettings): HookDefini
         if (event.data.taskId === undefined) {
           if ((await resolveClient(held)) === null) return;
           renewClaimDuringCall(
-            async () =>
-              boardClients(await selectSessionBoard(settings(), undefined, held)).deployment,
+            () => heldTaskClient(settings(), held),
             held.claim,
             event.data.callId,
           );
