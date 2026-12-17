@@ -2005,6 +2005,28 @@ test("a resolved session can't claim a task its board's ceiling doesn't let it l
   assert.equal(state, "ready");
 });
 
+test("a resolved session with broader session grants still can't claim a task its resolver target can't label", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const a = teams.byId.get("brd_a1")!;
+  const route = tenantRoute({
+    multiTenant: {
+      accept: () => true,
+      resolve: (match) =>
+        match.kind === "task"
+          ? [{ ...AGENT, can: { "work/": ["read"] }, sessionAddress: `s:${match.task.id}` }]
+          : [],
+      session: (ref) => ({ ...AGENT, board: ref.board ?? undefined, team: ref.team ?? undefined }),
+    },
+    profile: "svc",
+  });
+  const { task } = await a.as("alice", "/tasks", { channel: "work/a", text: "Fix the cache." });
+  const { deliveries, from } = recorder();
+  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, from, deliveries);
+  assert.equal(deliveries.length, 0);
+  assert.equal((await deployment().thread(task.id)).message.task?.state, "ready");
+});
+
 async function holdByResolver() {
   const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
   await watchWork("team_x", "brd_a1");
