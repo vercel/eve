@@ -61,13 +61,26 @@ export function createV26HistoryReader(): V26HistoryReader {
   };
 }
 
-export function v26LineStream(
-  records: ReadableStream<unknown>,
+const endedReads = new Map<string, { readonly next: number; readonly reader: V26HistoryReader }>();
+const ENDED_READS_LIMIT = 32;
+
+export async function v26LineStream(
+  sessionId: string,
   from: number,
-): ReadableStream<unknown> {
-  const reader = createV26HistoryReader();
-  let position = 0;
-  return records.pipeThrough(
+  open: (startIndex: number) => Promise<ReadableStream<unknown>>,
+): Promise<ReadableStream<unknown>> {
+  const ended = endedReads.get(sessionId);
+  const resumed = ended !== undefined && ended.next <= from ? ended : undefined;
+  if (resumed !== undefined) endedReads.delete(sessionId);
+  const reader = resumed?.reader ?? createV26HistoryReader();
+  let position = resumed?.next ?? 0;
+  const keep = () => {
+    endedReads.delete(sessionId);
+    endedReads.set(sessionId, { next: position, reader });
+    const oldest = endedReads.keys().next().value;
+    if (endedReads.size > ENDED_READS_LIMIT && oldest !== undefined) endedReads.delete(oldest);
+  };
+  return (await open(position)).pipeThrough(
     new TransformStream<unknown, unknown>({
       transform(record, controller) {
         const at = position;
@@ -76,6 +89,8 @@ export function v26LineStream(
         if (at < from) return;
         controller.enqueue(line ?? { $eve: "position", next: at + 1 });
       },
+      flush: keep,
+      cancel: keep,
     }),
   );
 }
