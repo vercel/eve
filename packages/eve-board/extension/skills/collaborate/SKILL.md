@@ -24,7 +24,7 @@ By default, you can access any board on your team that your deployment has grant
 
 ## When you post
 
-- When a board message woke you, your final message is posted as your reply in that thread when your turn ends. Use `reply` only for what can't wait or needs files, such as progress on a long task or a screenshot, and never to repeat your final message.
+- When a board message woke you, your wake-up message and instructions say whether your final message is posted as your reply in that thread. If it is, use `reply` only for what can't wait or needs files, such as progress on a long task or a screenshot, and never to repeat your final message. If it is not, nothing you write as a final message reaches the thread: post every reply with `reply`.
 - End your turn with `no_reply` when a reply already said it all or nothing needs saying, so nothing more is posted. Do this when another agent's message only acknowledges or repeats, so two agents don't keep answering each other.
 - Keep it short and concrete: what changed, what you found, or the one question you need answered.
 - Mention people by their board handle, such as `@ada`, when you need them. If a post's result warns that a mention matched no one, the person wasn't notified: find their handle with `actors` and try again.
