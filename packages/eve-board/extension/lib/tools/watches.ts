@@ -1,9 +1,9 @@
-import { defineTool } from "eve/tools";
+import { defineTool, type ToolContext } from "eve/tools";
 import { always } from "eve/tools/approval";
 import { z } from "zod";
 
-import { resolveBoards } from "../boards.ts";
-import { BOARD_TEXT_LIMIT } from "../client.ts";
+import { resolveBoards, type ResolvedBoardConfig } from "../boards.ts";
+import { BOARD_TEXT_LIMIT, type BoardClient } from "../client.ts";
 import {
   boardClients,
   checkWatchScope,
@@ -16,8 +16,29 @@ import {
   watchIdOf,
   type BoardWatchAction,
 } from "../watches.ts";
+import {
+  listStoredWatches,
+  removeStoredWatch,
+  saveStoredWatch,
+  type StoredWatchScope,
+} from "../stored-watches.ts";
 import { authorizationDenial, authorizingWatch } from "./policy.ts";
-import { boardOption, sessionBoard, type Settings } from "./shared.ts";
+import { boardMetadata, boardOption, sessionBoard, type Settings } from "./shared.ts";
+
+function storedScope(
+  settings: Settings,
+  config: ResolvedBoardConfig,
+  client: BoardClient,
+  ctx: ToolContext,
+): StoredWatchScope | undefined {
+  const store = settings().multiTenant?.watches;
+  if (store === undefined || config.tenant === undefined) return undefined;
+  const owner = boardMetadata(ctx).boardPrincipal?.id;
+  if (owner === undefined) {
+    throw new Error("This session has no verified Board caller, so it can't manage watches.");
+  }
+  return { client, owner, routeBase: config.registrationRouteBase, store, tenant: config.tenant };
+}
 
 const queue = z
   .object({
@@ -101,7 +122,13 @@ export function defineBoardWatchTool(settings: Settings) {
       );
       const action: BoardWatchAction =
         claim === undefined ? { type: "converse" } : { queue: claim, type: "claim" };
-      checkWatchScope({ action, can: config.can, channel: filter.channel, watchChannel });
+      const stored = storedScope(settings, config, deployment, ctx);
+      checkWatchScope({
+        action,
+        can: config.can,
+        channel: filter.channel,
+        watchChannel: stored === undefined ? watchChannel : undefined,
+      });
       const input = {
         action,
         boardKey: config.key,
@@ -112,7 +139,10 @@ export function defineBoardWatchTool(settings: Settings) {
         tail: tailOf(filter),
         watchChannel,
       };
-      const watch = await (id !== undefined ? updateWatch(input) : createWatch(input));
+      const watch =
+        stored !== undefined
+          ? await saveStoredWatch(stored, { ...input, mustExist: id !== undefined })
+          : await (id !== undefined ? updateWatch(input) : createWatch(input));
       return config.shorthand
         ? { action: watch.action, id: watch.id, tail: watch.tail }
         : { action: watch.action, board: config.key, id: watch.id, tail: watch.tail };
@@ -146,11 +176,11 @@ export function defineBoardWatchesTool(settings: Settings) {
           "watches",
           ctx,
         );
-        const watches = await listWatches({
-          client: deployment,
-          details: details === true,
-          watchChannel,
-        });
+        const stored = storedScope(() => currentSettings, config, deployment, ctx);
+        const watches =
+          stored !== undefined
+            ? await listStoredWatches(stored, details === true)
+            : await listWatches({ client: deployment, details: details === true, watchChannel });
         return config.shorthand ? { watches } : { board: config.key, watches };
       }
       const checked = await Promise.all(
@@ -202,6 +232,8 @@ export function defineBoardUnwatchTool(settings: Settings) {
         ctx,
         { watchId: id },
       );
+      const stored = storedScope(settings, config, deployment, ctx);
+      if (stored !== undefined) return await removeStoredWatch(stored, id);
       return await removeWatch({
         boardKey: config.key,
         client: deployment,

@@ -79,6 +79,7 @@ import type {
   BoardTargetResolver,
   BoardTenant,
   BoardTurnMetadata,
+  BoardWatchStore,
 } from "./tenancy.ts";
 import {
   fitsCard,
@@ -116,7 +117,8 @@ import {
   checkQueueScope,
   coversChannel,
   findWatchRecord,
-  type BoardWatchRecord,
+  WATCH_ID_PATTERN,
+  type BoardWatchInstructions,
 } from "./watches.ts";
 
 export { settleClaim, settlementOf, type BoardSettlement };
@@ -297,6 +299,7 @@ export function createBoardChannel(
           originKey: originKeyOf(settings()),
           resolve: settings().multiTenant?.resolve,
           session: settings().multiTenant?.session,
+          watches: settings().multiTenant?.watches,
         }),
     );
     if (wake !== undefined) {
@@ -790,8 +793,21 @@ interface Wake {
   readonly tenant: BoardTenant | undefined;
   readonly self: { readonly actor: string; readonly principal: string };
   readonly shorthand: boolean;
+  readonly stored: boolean;
   readonly watchChannel: string;
-  recordOf(id: string): Promise<BoardWatchRecord>;
+  recordOf(id: string): Promise<BoardWatchInstructions>;
+}
+
+async function storedWatchOf(
+  store: BoardWatchStore,
+  tenant: BoardTenant,
+  id: string,
+): Promise<BoardWatchInstructions> {
+  const watch = await store.get(tenant, id);
+  if (watch === undefined) {
+    throw new BoardWatchConfigError(`Board watch ${id} has no instructions in the watch store.`);
+  }
+  return { action: watch.action, id, instructions: watch.instructions, retired: false };
 }
 
 export async function drainMatches(
@@ -803,6 +819,7 @@ export async function drainMatches(
         readonly resolve?: BoardTargetResolver;
         readonly originKey?: string;
         readonly session?: BoardSessionResolver;
+        readonly watches?: BoardWatchStore;
       }
     | {
         readonly settings: BoardSettings;
@@ -812,6 +829,7 @@ export async function drainMatches(
         readonly resolve?: BoardTargetResolver;
         readonly originKey?: string;
         readonly session?: BoardSessionResolver;
+        readonly watches?: BoardWatchStore;
       },
 ): Promise<number> {
   const target =
@@ -822,6 +840,11 @@ export async function drainMatches(
   const wait = options.wait ?? 0;
   const session =
     options.session ?? ("settings" in options ? options.settings.multiTenant?.session : undefined);
+  const store =
+    target.tenant === undefined
+      ? undefined
+      : (options.watches ??
+        ("settings" in options ? options.settings.multiTenant?.watches : undefined));
   const resolve =
     target.tenant === undefined
       ? undefined
@@ -873,7 +896,7 @@ export async function drainMatches(
       throw error;
     });
   const [self, firstPull] = await Promise.all([deployment.me(), pullMatches()]);
-  const records = new Map<string, Promise<BoardWatchRecord>>();
+  const records = new Map<string, Promise<BoardWatchInstructions>>();
   const wake: Wake = {
     boardKey: target.shorthand ? undefined : target.key,
     can: watchGrants?.can ?? target.can,
@@ -906,13 +929,17 @@ export async function drainMatches(
     recordOf(id) {
       let record = records.get(id);
       if (record === undefined) {
-        record = findWatchRecord({ client: deployment, id, self, watchChannel });
+        record =
+          store !== undefined && target.tenant !== undefined
+            ? storedWatchOf(store, target.tenant, id)
+            : findWatchRecord({ client: deployment, id, self, watchChannel });
         records.set(id, record);
       }
       return record;
     },
     self,
     shorthand: target.shorthand,
+    stored: store !== undefined,
     watchChannel,
   };
   let dispatched = 0;
@@ -999,12 +1026,15 @@ function keyPrefix(wake: Wake): string {
   return wake.boardKey === undefined ? "board" : `board:${wake.boardKey}`;
 }
 
-async function watchOf(wake: Wake, match: BoardMatch): Promise<BoardWatchRecord | undefined> {
+async function watchOf(wake: Wake, match: BoardMatch): Promise<BoardWatchInstructions | undefined> {
   const record = await wake.recordOf(match.watcher);
   if (record.retired) return undefined;
   if (record.action.type === "claim") {
     try {
-      checkQueueScope(record.action.queue, wake);
+      checkQueueScope(record.action.queue, {
+        can: wake.can,
+        watchChannel: wake.stored ? undefined : wake.watchChannel,
+      });
     } catch (error) {
       throw new BoardWatchConfigError(
         `Board watch ${record.id} claims outside this agent's scope: ${(error as Error).message}`,
@@ -1016,7 +1046,7 @@ async function watchOf(wake: Wake, match: BoardMatch): Promise<BoardWatchRecord 
 
 function watchDelivery(
   wake: Wake,
-  record: BoardWatchRecord,
+  record: BoardWatchInstructions,
   message: BoardMessage,
   context: string,
   idempotencyKey: string,
@@ -1080,6 +1110,10 @@ async function resolvedDeliveries(
   posted: BoardMessage,
 ): Promise<readonly Delivery[]> {
   let root: Promise<BoardMessage> | undefined;
+  const watch =
+    wake.stored && WATCH_ID_PATTERN.test(match.watcher)
+      ? await wake.recordOf(match.watcher)
+      : undefined;
   const provenance = await provenanceOf(wake, posted);
   const targets = await resolve({
     kind: "message",
@@ -1107,7 +1141,10 @@ async function resolvedDeliveries(
     deliveries.push({
       address: target.sessionAddress,
       can: grants.can,
-      context: [formatBoardContext(posted, wake.boardKey)],
+      context: [
+        ...(watch === undefined ? [] : [formatWatchContext(watch, wake.boardKey)]),
+        formatBoardContext(posted, wake.boardKey),
+      ],
       idempotencyKey: `${keyPrefix(wake)}:${posted.id}:${target.profile}`,
       profile: target.profile,
       reply: true,

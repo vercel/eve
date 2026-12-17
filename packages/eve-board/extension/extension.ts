@@ -15,6 +15,7 @@ import type {
   BoardSessionResolver,
   BoardTargetResolver,
   BoardTenantAccept,
+  BoardWatchStore,
 } from "./lib/tenancy.ts";
 
 const fn = <T>() => z.custom<T>((value) => typeof value === "function", "expected a function");
@@ -43,6 +44,13 @@ const watchChannel = z
   .max(200)
   .regex(BOARD_CHANNEL_SELECTOR, "lowercase segments joined by /")
   .refine((channel) => !channel.endsWith("/"), "one channel, not a subtree");
+
+const isWatchStore = (value: unknown): value is BoardWatchStore =>
+  typeof value === "object" &&
+  value !== null &&
+  ["get", "list", "put", "delete"].every(
+    (method) => typeof (value as Record<string, unknown>)[method] === "function",
+  );
 
 const authorize = fn<BoardAuthorize>();
 const authorizeClaim = fn<BoardClaimAuthorize>();
@@ -137,6 +145,8 @@ export default defineExtension({
           session: fn<BoardSessionResolver>().optional(),
           /** Signs the `eve-origin` label on agent posts, so a later wake trusts the origin and hop count only when it verifies. Defaults to `BOARD_TOKEN`, then `VERCEL_AUTH_TOKEN`; with none, a tenant wake refuses posts from the deployment's own agent profiles, because their original caller can't be verified. */
           originKey: z.string().min(16).optional(),
+          /** Keeps each board's watch instructions and owners in the host's database instead of the `eve-config/watches` channel. With it, `watch`, `watches` and `unwatch` work on tenant boards, one owner per watch, and a match carries the watch's instructions into the turn. */
+          watches: z.custom<BoardWatchStore>(isWatchStore, "a watch store").optional(),
         })
         .optional(),
       /**

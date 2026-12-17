@@ -62,11 +62,14 @@ export interface BoardWatch {
   readonly problem?: string;
 }
 
-export interface BoardWatchRecord {
+export interface BoardWatchInstructions {
   readonly id: string;
   readonly instructions: string;
   readonly action: BoardWatchAction;
   readonly retired: boolean;
+}
+
+export interface BoardWatchRecord extends BoardWatchInstructions {
   readonly message: BoardMessage;
 }
 
@@ -169,11 +172,11 @@ export function checkWatchScope(input: {
   readonly channel: string;
   readonly action: BoardWatchAction;
   readonly can?: BoardCan;
-  readonly watchChannel: string;
+  readonly watchChannel?: string;
 }): void {
   const { channel } = input;
   assertChannelSelector(channel);
-  if (overlaps(channel, input.watchChannel)) {
+  if (input.watchChannel !== undefined && overlaps(channel, input.watchChannel)) {
     throw new Error(
       `A watch can't cover "${input.watchChannel}", where watch instructions are kept: choose a channel outside it.`,
     );
@@ -186,10 +189,10 @@ export function checkWatchScope(input: {
 
 export function checkQueueScope(
   queue: BoardQueue,
-  input: { readonly can?: BoardCan; readonly watchChannel: string },
+  input: { readonly can?: BoardCan; readonly watchChannel?: string },
 ): void {
   assertChannelSelector(queue.channel);
-  if (overlaps(queue.channel, input.watchChannel)) {
+  if (input.watchChannel !== undefined && overlaps(queue.channel, input.watchChannel)) {
     throw new Error(`Tasks in "${input.watchChannel}" can't be claimed.`);
   }
   if (!boardAllows(input.can, queue.channel, "label")) {
@@ -317,33 +320,34 @@ export async function heldRegistration(
 
 const localLocks = new Map<string, Promise<unknown>>();
 
-async function withRegistrationLock<T>(
-  client: BoardClient,
-  watchChannel: string,
-  boardKey: string,
-  run: () => Promise<T>,
-): Promise<T> {
-  const key = `${boardKey}\n${client.profile}`;
+export async function serialized<T>(key: string, run: () => Promise<T>): Promise<T> {
   const previous = localLocks.get(key) ?? Promise.resolve();
-  const turn = previous
-    .catch(() => {})
-    .then(async () => {
-      const claim = await claimLock(client, await lockTask(client, watchChannel));
-      try {
-        return await run();
-      } finally {
-        await client
-          .held(claim)
-          .release()
-          .catch(() => {});
-      }
-    });
+  const turn = previous.catch(() => {}).then(run);
   localLocks.set(key, turn);
   try {
     return await turn;
   } finally {
     if (localLocks.get(key) === turn) localLocks.delete(key);
   }
+}
+
+async function withRegistrationLock<T>(
+  client: BoardClient,
+  watchChannel: string,
+  boardKey: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  return await serialized(`${boardKey}\n${client.profile}`, async () => {
+    const claim = await claimLock(client, await lockTask(client, watchChannel));
+    try {
+      return await run();
+    } finally {
+      await client
+        .held(claim)
+        .release()
+        .catch(() => {});
+    }
+  });
 }
 
 const REUSED_CLIENT_ID = new Set(["client_id_taken", "duplicate_id"]);
@@ -408,7 +412,7 @@ function registrationDestinationChanged(
   );
 }
 
-async function writeRegistration(input: {
+export async function writeRegistration(input: {
   readonly client: BoardClient;
   readonly held?: BoardRegistration;
   readonly routeBase?: string;
@@ -594,7 +598,7 @@ export async function updateWatch(input: BoardWatchWriteInput): Promise<BoardWat
   );
 }
 
-function tooManyWatches(): Error {
+export function tooManyWatches(): Error {
   return new Error(
     `This agent already has ${MAX_WATCHES} board watches, the most one deployment can register. Remove one first.`,
   );

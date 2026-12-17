@@ -1,4 +1,5 @@
 import type { BoardCan, BoardMessage } from "./client.ts";
+import type { BoardWatchAction } from "./watches.ts";
 
 /** The (team, board) pair a tenant wake route names. */
 export interface BoardTenant {
@@ -213,3 +214,40 @@ export type BoardSessionResolver = (session: {
 
 /** Whether a tenant wake route serves this (team, board). Unset, any well-formed pair is served. */
 export type BoardTenantAccept = (tenant: BoardTenant) => Promise<boolean> | boolean;
+
+/** One watch a {@link BoardWatchStore} keeps for a (team, board). */
+export interface BoardStoredWatch {
+  /** The watch's ID, such as `w-7k3p2q`: 8 characters, unique within the board. */
+  readonly id: string;
+  /** The principal ID of the caller who created the watch. Only that principal may update or remove it. */
+  readonly owner: string;
+  /** The filters the board matches, in the board's tail syntax such as `incidents --by="@ada"`. */
+  readonly tail: string;
+  /** What to do when the watch matches. */
+  readonly instructions: string;
+  /** Replies in the matching thread, or claims a task from a queue. */
+  readonly action: BoardWatchAction;
+}
+
+/**
+ * Where a multi-tenant host keeps watch instructions and owners, in place of the `eve-config/watches` channel. Key
+ * every call by (`tenant.board`, `id`), as a database primary key would. When set, eve never reads or writes the watch
+ * channel for that tenant and never asks for a grant on it. A method that rejects fails the tool call or the wake
+ * delivery: eve does not treat a store error as an empty store.
+ */
+export interface BoardWatchStore {
+  /** Reads one watch, or `undefined` when the board has none with that ID. */
+  get(tenant: BoardTenant, id: string): Promise<BoardStoredWatch | undefined>;
+  /** Reads every watch on the board, whoever owns it. */
+  list(tenant: BoardTenant): Promise<readonly BoardStoredWatch[]>;
+  /** Inserts the watch, or replaces the stored watch with the same ID. */
+  put(tenant: BoardTenant, watch: BoardStoredWatch): Promise<void>;
+  /** Deletes the watch; deleting one that doesn't exist is not an error. */
+  delete(tenant: BoardTenant, id: string): Promise<void>;
+  /**
+   * Runs `run` while no other caller holds the same board's lock, such as under a Postgres advisory lock, so two
+   * changes to one board's watches never overwrite each other across instances. Without it, eve serializes changes
+   * only inside one process.
+   */
+  withLock?<T>(tenant: BoardTenant, run: () => Promise<T>): Promise<T>;
+}
