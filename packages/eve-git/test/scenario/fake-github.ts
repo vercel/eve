@@ -120,6 +120,82 @@ globalThis.fetch = async (url, init = {}) => {
         },
       });
     }
+    if (body.query && body.query.includes("query ResolvePush")) {
+      const result = {
+        id: "R_fake_repo",
+        defaultBranchRef: exists("refs/heads/main")
+          ? { name: "main", target: { oid: exists("refs/heads/main") } }
+          : null,
+      };
+      for (const [key, value] of Object.entries(body.variables)) {
+        if (!key.startsWith("ref")) continue;
+        const index = key.slice(3);
+        const oid = exists(value);
+        result["b" + index] = oid ? { target: { oid } } : null;
+      }
+      return Response.json({ data: { repository: result } });
+    }
+    if (body.query && body.query.includes("mutation UpdateRefs")) {
+      const pushed =
+        process.env.FAKE_PUSH_BEFORE_UPDATE_REFS &&
+        "refs/heads/" + process.env.FAKE_PUSH_BEFORE_UPDATE_REFS;
+      if (pushed && exists(pushed)) {
+        const env = { ...process.env, GIT_INDEX_FILE: path.join(path.dirname(remote), "race-index") };
+        git(["read-tree", pushed], { env });
+        const blob = git(["hash-object", "-w", "--stdin"], { input: "race\n" });
+        git(["update-index", "--add", "--cacheinfo", "100644," + blob + ",race.txt"], { env });
+        git(["update-ref", pushed, git(["commit-tree", git(["write-tree"], { env }), "-p", pushed, "-m", "race"])]);
+      }
+      const { refUpdates } = body.variables.input;
+      const ZERO = "0".repeat(40);
+      const checked = [];
+      for (const update of refUpdates) {
+        const current = exists(update.name);
+        if (update.beforeOid === ZERO) {
+          if (current !== null) {
+            return Response.json({ errors: [{ message: "Reference already exists: " + update.name }] });
+          }
+        } else if (update.beforeOid !== undefined && current !== update.beforeOid) {
+          return Response.json({
+            errors: [{ message: "Expected " + update.name + " to be at " + update.beforeOid + ", found " + (current || "absent") }],
+          });
+        }
+        if (current !== null && !update.force) {
+          let isFf = false;
+          try {
+            isFf = git(["merge-base", current, update.afterOid]) === current;
+          } catch {
+            isFf = false;
+          }
+          if (!isFf) {
+            return Response.json({ errors: [{ message: "Update is not a fast forward: " + update.name }] });
+          }
+        }
+        checked.push({ ...update, current });
+      }
+      for (const update of checked) {
+        git(["update-ref", update.name, update.afterOid, update.current || ""]);
+      }
+      if (process.env.FAKE_LOCAL_MOVE_WORK && process.env.FAKE_LOCAL_MOVE_BRANCH) {
+        const workDir = process.env.FAKE_LOCAL_MOVE_WORK;
+        const moveBranch = process.env.FAKE_LOCAL_MOVE_BRANCH;
+        execFileSync(
+          "git",
+          ["-C", workDir, "commit", "--quiet", "--allow-empty", "-m", "concurrent local commit"],
+          { env: process.env },
+        );
+        if (process.env.FAKE_LOCAL_CHECKOUT_BRANCH) {
+          execFileSync("git", ["-C", workDir, "checkout", "--quiet", "-b", process.env.FAKE_LOCAL_CHECKOUT_BRANCH], {
+            env: process.env,
+          });
+        } else {
+          execFileSync("git", ["-C", workDir, "rev-parse", "refs/heads/" + moveBranch], {
+            env: process.env,
+          });
+        }
+      }
+      return Response.json({ data: { updateRefs: { clientMutationId: null } } });
+    }
     const { input } = body.variables;
     if (process.env.FAKE_FAIL_RESOLVE && exists(input.expectedHeadOid + "^2")) {
       return Response.json({ errors: [{ message: "Something went wrong" }] });
