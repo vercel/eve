@@ -34,7 +34,6 @@ function effectiveStepProviderOptions(
 
 export type CacheAwareWaitTtl = "5m" | "30m" | "1h" | "12h" | "24h";
 
-/** About 80% to 83% of each cache lifetime, leaving room for the request to start. */
 const CACHE_AWARE_WAIT_BUDGET_SECONDS: Readonly<Record<CacheAwareWaitTtl, number>> = {
   "5m": 240,
   "30m": 1500,

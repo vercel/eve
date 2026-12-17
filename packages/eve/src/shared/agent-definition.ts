@@ -30,8 +30,7 @@ export interface AgentModelOptionsDefinition {
 }
 
 /**
- * Prompt-cache settings. `anthropic` applies to direct models and Anthropic models on AI Gateway;
- * `experimentalCacheAwareWaits` applies to any model.
+ * Prompt-cache settings: `anthropic` applies to direct and Anthropic Gateway models, the rest to any model.
  */
 export interface AgentPromptCacheDefinition {
   /** Experimental: announce the active model's prompt-cache wait budget in user-role context messages whenever model caching state changes. Covers Anthropic 5m and 1h caches and OpenAI, Codex and Azure models whose `providerOptions` set an explicit cache lifetime (`promptCacheOptions.ttl` or `promptCacheRetention`). Other models announce nothing. Off by default. */
