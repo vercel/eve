@@ -5,9 +5,81 @@ description: "Release a new build of a self-hosted eve agent while the previous 
 
 Use Postgres deployment routing to release a new build without replacing the code that runs in-flight turns. Each Workflow run is pinned to a deployment. New sessions start on the new deployment, and eligible idle sessions can move there on their next message.
 
+On Kubernetes, [deploy with the Helm chart](#deploy-with-the-helm-chart), which runs routing for you. On other platforms, [configure deployment routing](#configure-deployment-routing) yourself.
+
+## Deploy with the Helm chart
+
+`@workflow/world-postgres` 5.6.3 and later ships a Helm chart that pins each release's runs to its image tag. It keeps the workers of earlier releases running until their runs finish, scales them with [KEDA](https://keda.sh) between zero and a maximum on their due work, and deletes them once they have none left. It runs your agent's image in three roles, set in `WORKFLOW_ROLE`, and eve 1.17 and later reads it:
+
+| `WORKFLOW_ROLE` | Pods                                       | What eve does                                                                                                                               |
+| --------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `service`       | The release's Deployment, behind a Service | Serves the agent, runs authored schedules, and serves the backlog that KEDA and the prune job read at `/internal/workflow/` on the pod port |
+| `worker`        | One Deployment per image tag               | Runs that tag's queued work, without authored schedules                                                                                     |
+| `prune`         | A CronJob                                  | Refuses to start; set the chart's prune command to the bundled pruner, as below                                                             |
+
+The chart needs KEDA in the cluster. See [Deploy to Kubernetes](https://workflow-sdk.dev/worlds/postgres-production#deploy-to-kubernetes) in the Workflow SDK docs and the [chart's README](https://github.com/vercel/workflow/tree/main/packages/world-postgres/chart#readme) for everything the chart installs.
+
+### Build the image
+
+Build one image per commit, tagged with the commit SHA, and keep the app's installed dependencies in it. The migration and prune commands below run scripts from `node_modules/@workflow/world-postgres`:
+
+```dockerfile
+FROM node:26-slim
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+COPY . .
+RUN npx eve build
+CMD ["./node_modules/.bin/eve", "start", "--host", "0.0.0.0"]
+```
+
+A Dockerfile build usually can't reach a Docker daemon. If your agent uses sandbox tools, [select a sandbox provider explicitly](./self-hosting#build-inside-a-container-image).
+
+### Install the chart
+
+1. Bootstrap a fresh database once, before the first install, with `bootstrap` from [Use the Postgres world](./workflow-worlds#use-the-postgres-world). Later, the chart's init containers apply migrations before each pod starts, but concurrent first runs on an empty database can race while they create Graphile Worker's schema.
+2. Store the connection string as `WORKFLOW_POSTGRES_URL` in a Secret, such as `support-postgres`.
+3. Write the release's values. Keep `backlogPath` at its default, because eve serves the backlog at `/internal/workflow`:
+
+   ```yaml title="values.yaml"
+   serviceName: support
+   image:
+     repository: registry.example.com/support
+   port: 3000
+   replicas: 1
+   probes:
+     livenessPath: /eve/v1/health
+     readinessPath: /eve/v1/health
+   envFrom:
+     - secretRef: { name: support-postgres }
+   migrations:
+     enabled: true
+     command: [node, node_modules/@workflow/world-postgres/bin/setup.js]
+   versionPinning:
+     prune:
+       command: [node, node_modules/@workflow/world-postgres/bin/prune.js, --in-cluster]
+   ```
+
+4. Install or upgrade the release with the image you built, in a namespace of its own, because the prune job's role can delete any Deployment in its namespace:
+
+   ```bash
+   helm upgrade --install support node_modules/@workflow/world-postgres/chart \
+     --namespace support --create-namespace -f values.yaml \
+     --set-string image.tag="$(git rev-parse HEAD)"
+   ```
+
+Each upgrade to a new tag replaces the release's pods and leaves the previous tag's workers to finish its runs, as described in [What happens to existing sessions](#what-happens-to-existing-sessions). Keep the previous tag's image pullable until the prune job deletes its workers.
+
+### Plan for these
+
+- **Schedules:** every `service` replica runs each authored schedule, and eve doesn't deduplicate a schedule's runs across processes. If your agent has [schedules](../../schedules), keep `replicas: 1`; the per-tag workers scale its queued work. A tick during a rollout can still run on both the old and the new pod.
+- **Ingress routes:** the backlog endpoints report run counts without authentication, and `/.well-known/workflow/v1/flow` accepts deliveries without authentication on this world. Route only `/eve/` through your Ingress, plus `/.well-known/workflow/v1/webhook/` if your agent calls `createWebhook()`. Never route `/internal/` or the flow route.
+- **Open sessions:** a tag's workers stay until its last run finishes, and an open session's first run stays open until the session ends, by default after 30 idle days under [`sessionTimeoutMs`](../../agent-config#runtime-limits). Workers scale to zero in between.
+- **Shutdown:** `WORKFLOW_POSTGRES_SHUTDOWN_GRACE_MS` extends only eve's outer process and World-close waits; it does not configure the HTTP server's drain timeout or Graphile Worker's delivery-abort timeout. With `@workflow/world-postgres` 5.7.0 and earlier, deliveries can still be interrupted after five seconds during shutdown even when this variable and `terminationGracePeriodSeconds` are larger. Keep steps safe to retry; these settings alone do not guarantee that a long-running delivery finishes before shutdown.
+
 ## Configure deployment routing
 
-These steps use eve 1.7 and `@workflow/world-postgres` 5.5.2. [Select and bootstrap the Postgres world](./workflow-worlds#use-the-postgres-world) before starting the server. Select the package in `agent.ts`; `WORKFLOW_TARGET_WORLD` is a Workflow SDK setting, not the eve build configuration.
+To run routing without the chart, follow the steps below. They use eve 1.7 and `@workflow/world-postgres` 5.5.2. [Select and bootstrap the Postgres world](./workflow-worlds#use-the-postgres-world) before starting the server. Select the package in `agent.ts`; `WORKFLOW_TARGET_WORLD` is a Workflow SDK setting, not the eve build configuration.
 
 Give each build a unique `WORKFLOW_POSTGRES_DEPLOYMENT_ID`, even if only your agent code changed. Build once and give every replica of that build the same output and ID. Keep the database, `WORKFLOW_POSTGRES_JOB_PREFIX`, and any [encryption keys](./workflow-worlds#encrypt-run-data) or [retention settings](./self-hosted-operations#expire-postgres-run-data) the same across deployments of this agent.
 

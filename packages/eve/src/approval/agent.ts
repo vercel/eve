@@ -67,6 +67,7 @@ export function withAgentApprovalOnEntries<
   T extends {
     readonly agentApprovalIncluded?: boolean;
     readonly approval?: Approval;
+    readonly behavior?: { readonly handling?: { readonly kind: string } };
     readonly frameworkAction?: unknown;
     readonly interactionOnly?: boolean;
   },
@@ -76,6 +77,7 @@ export function withAgentApprovalOnEntries<
     [...entries].map(([name, entry]) => [
       name,
       entry.agentApprovalIncluded === true ||
+      entry.behavior?.handling?.kind === "provider-tool" ||
       entry.frameworkAction !== undefined ||
       entry.interactionOnly === true
         ? entry

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 
@@ -26,6 +27,7 @@ import {
   renderHostHandler,
   renderRouteConfigModule,
   renderScheduleTaskModule,
+  renderWorkflowBacklogHandler,
   renderWorkflowFileHandler,
   ROUTE_CONFIG_ID,
 } from "#internal/nitro/host/route-handlers.js";
@@ -37,6 +39,10 @@ import {
 import type { WorkflowArtifacts } from "#internal/workflow-build/builder.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
 import { deriveEveWorkflowQueuePrefix } from "#hosts/workflow/queue.js";
+import { createLogger } from "#context/logging.js";
+import { WORKFLOW_BACKLOG_PATH, WORLD_POSTGRES_PACKAGE } from "#shared/postgres-chart.js";
+
+const backlogLog = createLogger("build.workflow-backlog");
 
 export type HostRouteVercelFunction = "schedule-queue" | "workflow-queue";
 
@@ -68,6 +74,7 @@ type HostRoute =
       readonly path: string;
       readonly vercelFunction: "schedule-queue";
     }
+  | { readonly kind: "workflow-backlog"; readonly method: "GET"; readonly path: string }
   | {
       readonly kind: "workflow";
       readonly method: "ALL";
@@ -162,6 +169,9 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
       vercelFunction: "schedule-queue",
     });
   }
+  if (servesWorkflowBacklog(input)) {
+    routes.push({ kind: "workflow-backlog", method: "GET", path: `${WORKFLOW_BACKLOG_PATH}/**` });
+  }
   routes.push({
     kind: "workflow",
     method: "ALL",
@@ -204,6 +214,11 @@ function hasDirectWorkflowQueue(input: HostRouteTableInput): boolean {
   return input.mode === "production" && !input.vercel && configuredWorld !== undefined;
 }
 
+function servesWorkflowBacklog(input: HostRouteTableInput): boolean {
+  const configuredWorld = input.graph.root.agent.config?.experimental?.workflow?.world;
+  return hasDirectWorkflowQueue(input) && configuredWorld === WORLD_POSTGRES_PACKAGE;
+}
+
 function withHeadAllow(route: HostRoute, routes: readonly HostRoute[]): HostRoute {
   if (route.kind !== "channel" || (route.method !== "GET" && route.method !== "WEBSOCKET")) {
     return route;
@@ -238,6 +253,7 @@ export interface HostNitroRoutes {
 export async function renderHostRoutes(
   table: HostRouteTable,
   input: {
+    readonly appRoot: string;
     readonly artifactsConfig: ProductionNitroArtifactsConfig;
     readonly artifactsConfigPath: string;
     readonly workflowArtifacts: WorkflowArtifacts;
@@ -343,6 +359,19 @@ export async function renderHostRoutes(
           { method: route.method, route: route.path },
         );
         break;
+      case "workflow-backlog": {
+        const modulePaths = resolveWorkflowBacklogModulePaths(input.appRoot);
+        if (modulePaths === undefined) break;
+        addVirtualHandler(
+          `route${WORKFLOW_BACKLOG_PATH}`,
+          renderWorkflowBacklogHandler(modulePaths),
+          {
+            method: route.method,
+            route: route.path,
+          },
+        );
+        break;
+      }
       case "workflow":
         handlers.push({
           handler: await writeWorkflowFileHandler(route, input),
@@ -375,6 +404,26 @@ export async function renderHostRoutes(
     virtual,
     ...(table.scheduleTasks.length > 0 && { experimental: { tasks: true } }),
   };
+}
+
+function resolveWorkflowBacklogModulePaths(
+  appRoot: string,
+): { readonly kubernetesModulePath: string; readonly pgModulePath: string } | undefined {
+  try {
+    const kubernetesModulePath = createRequire(join(appRoot, "package.json")).resolve(
+      `${WORLD_POSTGRES_PACKAGE}/kubernetes`,
+    );
+    return {
+      kubernetesModulePath,
+      pgModulePath: createRequire(kubernetesModulePath).resolve("pg"),
+    };
+  } catch (error) {
+    backlogLog.warn(
+      `Not serving the workflow backlog at ${WORKFLOW_BACKLOG_PATH}: ${WORLD_POSTGRES_PACKAGE}/kubernetes or pg can't be resolved from the app. KEDA and the Helm chart's prune job need it.`,
+      { error: error instanceof Error ? error.message : String(error) },
+    );
+    return undefined;
+  }
 }
 
 export function workflowHandlerPath(workflowArtifacts: WorkflowArtifacts): string {
