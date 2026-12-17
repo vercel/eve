@@ -39,6 +39,13 @@ export function normalizeInstructionsDefinition(
   };
 }
 
+export function normalizeExperimentalCacheAwareWaits(value: unknown, message: string): boolean {
+  return expectBoolean(
+    value,
+    `${message} "modelOptions.experimentalCacheAwareWaits" must be a boolean.`,
+  );
+}
+
 export function normalizeAgentPromptCache(
   value: unknown,
   message: string,
@@ -47,22 +54,8 @@ export function normalizeAgentPromptCache(
     value,
     `${message} "modelOptions.promptCache" must be an object.`,
   );
-  expectOnlyKnownKeys(
-    record,
-    ["anthropic", "experimentalCacheAwareWaits"],
-    `${message} In "modelOptions.promptCache":`,
-  );
-  const flag = record.experimentalCacheAwareWaits;
-  const waits =
-    flag === undefined
-      ? {}
-      : {
-          experimentalCacheAwareWaits: expectBoolean(
-            flag,
-            `${message} "modelOptions.promptCache.experimentalCacheAwareWaits" must be a boolean.`,
-          ),
-        };
-  if (record.anthropic === undefined) return waits;
+  expectOnlyKnownKeys(record, ["anthropic"], `${message} In "modelOptions.promptCache":`);
+  if (record.anthropic === undefined) return {};
 
   const anthropic = expectObjectRecord(
     record.anthropic,
@@ -70,11 +63,11 @@ export function normalizeAgentPromptCache(
   );
   expectOnlyKnownKeys(anthropic, ["ttl"], `${message} In "modelOptions.promptCache.anthropic":`);
   const ttl = anthropic.ttl;
-  if (ttl === undefined) return { ...waits, anthropic: {} };
+  if (ttl === undefined) return { anthropic: {} };
   if (!ANTHROPIC_PROMPT_CACHE_TTLS.includes(ttl as AnthropicPromptCacheTtl)) {
     throw new Error(
       `${message} "modelOptions.promptCache.anthropic.ttl" must be "5m" or "1h"; received ${JSON.stringify(ttl)}.`,
     );
   }
-  return { ...waits, anthropic: { ttl: ttl as AnthropicPromptCacheTtl } };
+  return { anthropic: { ttl: ttl as AnthropicPromptCacheTtl } };
 }

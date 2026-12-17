@@ -1044,6 +1044,12 @@ async function resolveInlineDynamicModelChoice(
   if (isRuntimeLanguageModel(rawModel) && !isDefinedModel(rawModel)) {
     const model = toAiSdkLanguageModel(rawModel);
     const selectionObj = isModelSelectionObject(result) ? result : undefined;
+    const waits = selectionObj?.modelOptions?.experimentalCacheAwareWaits;
+    if (waits !== undefined && typeof waits !== "boolean") {
+      throw new Error(
+        'Dynamic model resolver returned an invalid selection. "modelOptions.experimentalCacheAwareWaits" must be a boolean.',
+      );
+    }
     const reference: RuntimeModelReference = {
       id: String(rawModel.modelId || "custom-model"),
       ...((selectionObj?.modelContextWindowTokens ?? defaults.contextWindowTokens) !==
@@ -1058,6 +1064,9 @@ async function resolveInlineDynamicModelChoice(
       }),
       ...(selectionObj?.modelOptions?.promptCache !== undefined && {
         promptCache: selectionObj.modelOptions.promptCache,
+      }),
+      ...(selectionObj?.modelOptions?.experimentalCacheAwareWaits !== undefined && {
+        experimentalCacheAwareWaits: selectionObj.modelOptions.experimentalCacheAwareWaits,
       }),
     };
     const choice: ModelChoice = { model, reference };
