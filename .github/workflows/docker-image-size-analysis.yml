@@ -23,8 +23,19 @@ permissions:
   contents: read
 
 jobs:
+  approve-bot-pr:
+    name: approve bot PR
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && github.event.pull_request.user.login == 'roboeve[bot]'
+    runs-on: ubuntu-latest
+    environment:
+      name: bot-pr-approval
+      deployment: false
+    steps:
+      - run: echo "Maintainer approved privileged CI for bot PR."
+
   analyze:
-    if: ${{ github.event.pull_request.head.repo.fork == false }}
+    needs: [approve-bot-pr]
+    if: ${{ !cancelled() && (needs.approve-bot-pr.result == 'success' || needs.approve-bot-pr.result == 'skipped') && github.event.pull_request.head.repo.fork == false }}
     permissions:
       contents: read
       issues: write
