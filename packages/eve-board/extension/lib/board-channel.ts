@@ -1241,8 +1241,10 @@ async function deliver(wake: Wake, message: BoardMessage, delivery: Delivery): P
     });
     return false;
   }
+  const recipient =
+    delivery.profile === undefined ? wake.self.actor : profileActor(wake.self, delivery.profile);
   const selfSchedule =
-    delivery.reply && message.by.actor === wake.self.actor && message.schedule !== undefined;
+    delivery.reply && message.by.actor === recipient && message.schedule !== undefined;
   const defaults = defaultBoardAuth(message, {
     key: wake.key,
     name: wake.name,

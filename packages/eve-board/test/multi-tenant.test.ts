@@ -358,6 +358,61 @@ test("a post by the deployment's own profile still reaches the resolver, which k
   assert.equal(second.deliveries[0]!.options.auth?.attributes.self_schedule, undefined);
 });
 
+test("a schedule is the receiving agent's own only for the agent that wrote it, and only the others get a typing status", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const a = teams.byId.get("brd_a1")!;
+  const settings: BoardSettings = {
+    multiTenant: {
+      accept: () => true,
+      resolve: onMessages((wake) => [
+        { ...SVC, sessionAddress: `svc:${wake.message.id}` },
+        { ...AGENT, sessionAddress: `julian:${wake.message.id}` },
+      ]),
+    },
+    profile: "svc",
+  };
+  const root = await createBoardClient({ id: "brd_a1", profile: "svc", team: "team_x" }).post(
+    "work",
+    { text: "root" },
+  );
+  const at = () => new Date(Date.now() + 30).toISOString();
+  await createBoardClient({ id: "brd_a1", profile: "svc", team: "team_x" }).schedule(
+    { re: root.id },
+    { at: at(), noSync: true, text: "svc tick" },
+  );
+  await createBoardClient(
+    { id: "brd_a1", profile: "julian-claude", team: "team_x" },
+    { "work/": "all" },
+  ).schedule({ re: root.id }, { at: at(), noSync: true, text: "julian tick" });
+
+  const { deliveries, from } = recorder();
+  const ticks = () => deliveries.filter((d) => String(d.message).endsWith(" tick"));
+  for (let pull = 0; pull < 60 && ticks().length < 4; pull += 1) {
+    await drainMatches({
+      board: { ...tenantBoardConfig(settings, { board: "brd_a1", team: "team_x" }), ...SVC },
+      from,
+      resolve: settings.multiTenant?.resolve,
+      wait: 1,
+    });
+  }
+
+  const selfFlag = (text: string, who: string) =>
+    ticks().find((d) => d.message === text && d.address.startsWith(`${who}:`))?.options.auth
+      ?.attributes.self_schedule;
+  assert.equal(ticks().length, 4);
+  assert.equal(selfFlag("svc tick", "svc"), "true");
+  assert.equal(selfFlag("svc tick", "julian"), undefined);
+  assert.equal(selfFlag("julian tick", "julian"), "true");
+  assert.equal(selfFlag("julian tick", "svc"), undefined);
+  const own = deliveries.filter((d) => d.options.auth?.attributes.self_schedule === "true");
+  assert.equal(
+    a.calls.filter((call) => call.includes("typing")).length,
+    deliveries.length - own.length,
+    "a status shows before each session starts, except for a schedule that session wrote itself",
+  );
+});
+
 test("a reply from one resolved agent still wakes the other resolved agent but not itself", async () => {
   const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
   await watchWork("team_x", "brd_a1");
@@ -462,13 +517,13 @@ test("every posted message reaches the resolver, and each match is acked once as
     "every match not delivered is acked once as skipped, and every delivered one once without skip",
   );
   const schedule = deliveries.find((delivery) => delivery.message === "self schedule")!;
-  assert.equal(schedule.options.auth?.attributes.self_schedule, "true");
-  const typings = a.calls.filter((call) => call.includes("typing")).length;
   assert.equal(
-    typings,
-    delivered.length - 1,
-    "a status shows before each session starts, except for the deployment's own schedule",
+    schedule.options.auth?.attributes.self_schedule,
+    undefined,
+    "the deployment's schedule is not the resolved agent's own",
   );
+  const typings = a.calls.filter((call) => call.includes("typing")).length;
+  assert.equal(typings, delivered.length, "a status shows before each session starts");
 });
 
 test("two watchers matching one post give the same turn key per profile, so eve starts one turn", async () => {
