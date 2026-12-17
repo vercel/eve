@@ -1,3 +1,4 @@
+import type { RecoveryRound, RecoveryPanel } from "./recovery.js";
 import type { TranscriptLabel } from "./transcripts.js";
 import type { SandboxSession } from "eve/sandbox";
 import type { AgentReasoningDefinition, AgentStaticModelDefinition } from "eve";
@@ -399,6 +400,7 @@ export interface Experiment {
   base: string;
   finding: Finding;
   evidence?: FindingEvidence;
+  recoveryRounds?: RecoveryRound[];
   traces?: TraceInsights;
   transcripts?: TranscriptInsights;
   failureCoverage?: Report["failureCoverage"];
@@ -547,6 +549,13 @@ export interface SelfImprovementOptions {
     /** Auth is attached only after Vercel confirms the exact deployment identity. */
     authHeaders?: (environment: "production" | "preview") => Promise<Record<string, string>>;
     smoke?: { message: string; toolName: string; expectedOutput: unknown };
+    /** Trusted independent evaluation for learned proposals. Return a frozen roster before evaluating. */
+    recovery?: (input: {
+      baseline: string;
+      head: string;
+      previousHeads: readonly string[];
+      preview: Deployment;
+    }) => Promise<RecoveryPanel>;
     change?: (input: {
       baseline: string;
       candidate: Candidate;

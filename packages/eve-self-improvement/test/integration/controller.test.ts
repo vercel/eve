@@ -146,7 +146,23 @@ const verification = await import("../../extension/lib/verify.js");
 mock.module("../../extension/lib/verify.js", {
   exports: {
     ...verification,
-    verifyChange: async () => structuredClone(previewChecks),
+    verifyChange: async (
+      _config: unknown,
+      _candidate: unknown,
+      _platform: unknown,
+      recovery?: Parameters<typeof verification.verifyChange>[3],
+    ) => {
+      const checks = structuredClone(previewChecks);
+      if (recovery && checks.length && checks.every((check) => check.status === "passed"))
+        checks.push(
+          await recovery({
+            ...released().release!.baseline,
+            environment: "preview" as const,
+            sha: HEAD,
+          }),
+        );
+      return checks;
+    },
     verifyRelease: async (_config: unknown, deployment: { id: string }) => {
       verifiedBaselines.push(deployment.id);
       return { checks: [{ name: "baseline", status: "passed", reason: "Healthy fixture" }] };
@@ -1274,10 +1290,41 @@ test("a learned association stays proposal-only even with shipping enabled", asy
     reviewedDigest: "reviewed",
   });
   c.policy.mode = "ship";
+  previewChecks = [{ name: "exact preview", status: "passed", reason: "verified" }];
   inspectionChecks = [{ name: "ci", status: "passed", reason: "ok" }];
   t.mock.method(GitHub.prototype, "main", async () => BASE);
   t.mock.method(Vercel.prototype, "deployment", async () => released().release!.baseline);
   assert.equal((await advance(active.lease)).action, "done");
+  assert.equal(
+    active.experiment?.status,
+    "review",
+    "an older preview stamp cannot substitute for a challenge",
+  );
+  assert.equal(active.experiment?.previewHead, undefined);
+  assert.deepEqual(writes, []);
+  const challenge = Array.from({ length: 22 }, (_, i) => ({
+    id: `private-case-${i}`,
+    before: i === 0 ? ("abstain" as const) : ("miss" as const),
+  }));
+  t.after(() => {
+    delete c.verification.recovery;
+  });
+  c.verification.recovery = async () => ({
+    used: [],
+    challenge,
+    regressions: [],
+    evaluate: async () => ({
+      base: BASE,
+      head: HEAD,
+      results: challenge.map((r) => ({
+        id: r.id,
+        after: r.before === "miss" ? ("solved" as const) : ("abstain" as const),
+      })),
+    }),
+  });
+  assert.equal((await advance(active.lease)).action, "done");
+  assert.ok(!JSON.stringify(active.experiment?.recoveryRounds).includes("private-case"));
+  assert.equal(active.experiment?.recoveryRounds?.[0]?.check.status, "passed");
   assert.equal(active.experiment?.status, "ready");
   assert.match(active.experiment?.reason ?? "", /human review/);
   assert.deepEqual(writes, []);

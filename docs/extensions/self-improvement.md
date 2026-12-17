@@ -107,6 +107,21 @@ function validateRange(ctx: ToolContext, input: { start: number; end: number }) 
 
 A new call with the same JSON input, tool and authenticated caller in this turn receives a correction hint instead of running the callback again. The guard remembers at most 32 rejections as keyed fingerprints in session state. Changed inputs, new turns and replay of the original call still run. Anonymous or mixed-caller turns and inputs that cannot be fingerprinted safely skip the guard. It does not stop parallel calls, retry anything, replace authorization or provide idempotency. Do not use it inside a workflow step, convert sign-in or cancellation signals, or use it for mutable state or uncertain writes.
 
+### Test recovery decisions
+
+For proposals based on an inferred association, supply `verification.recovery` alongside `verification.change`. Without an independent challenge the proposal cannot reach verified status. Other proposals keep their existing checks. This gate does not enable automatic release.
+
+The trusted host receives `{ baseline, head, previousHeads, preview }` after normal preview checks pass. Return a `RecoveryPanel` from `@eve/self-improvement/core`:
+
+- `used`: opaque IDs of all examples used for development or selection.
+- `challenge`: fresh `{ id, before }` cases scored on the baseline, disjoint from `used` and prior challenges.
+- `regressions`: all prior challenge cases in this experiment, carrying forward every confirmed win as `solved`, even from a rejected revision. Keep the earlier requirement for every other case.
+- `evaluate()`: after the controller records the roster commitment, grade the exact candidate and return `{ base, head, results: [{ id, after }] }`. Include every challenge and regression case exactly once. The host owns independent fixtures, grades and durable case identity. Never let the proposed code choose or grade cases.
+
+Use `solved` for an exact task success, `miss` for an unanswered task, `abstain` for a correct refusal to guess, and `wrong` for an incorrect answer. At least 20 fresh cases must include a required abstention. At least five fresh misses or errors must become successes. No other outcome may change. Old wins never count as new gains. Use at most 10,000 development IDs and 10,000 combined challenge and regression cases. The thresholds are checks, not statistical guarantees.
+
+The controller retains a digest of IDs and required outcomes plus the check result, not fixtures or per-case grades. After evaluation starts the same head cannot draw another panel, including after an interruption. A new head must replay prior cases and face fresh ones. An interrupted or malformed evaluation cannot establish new wins. Use only synthetic fixtures and no production side effects. A new ID for the same example is not independent evidence.
+
 ## Find shared chat problems
 
 A reply can be wrong even when every tool succeeds. To count problems across

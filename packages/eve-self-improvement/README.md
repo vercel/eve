@@ -198,6 +198,7 @@ policy: {
 
 The verification/report callbacks supply project-specific **evidence**. Their types are exported from `@eve/self-improvement/core`:
 
+- For a proposal based on an inferred association, `recovery({ baseline, head, previousHeads, preview })` supplies a `RecoveryPanel` with the development IDs, a fresh challenge roster, every prior regression and a trusted evaluator. See [Test recovery decisions](https://eve.dev/docs/extensions/self-improvement#test-recovery-decisions). The controller validates the host's paired outcomes against this roster before it can mark the proposal verified. Never let the candidate select or grade the cases.
 - `change({ baseline, candidate, preview })` returns `{ head, status, reason }`, optionally real before/after `metrics`. It must exercise the claimed behavior on the exact verified preview. A reproducible bug can use a deterministic regression; population claims need at least 20 comparable samples per cohort.
 - `runtime({ deployment, baseline })` returns `{ deploymentId, status, reason, causedByRelease? }` after inspecting actual runtime errors and changed behavior. An unrelated provider failure is insufficient for `causedByRelease: true`.
 - `publisher({ sha, deployment })` verifies the publisher/repository snapshot against the merged source and returns a `Check`.

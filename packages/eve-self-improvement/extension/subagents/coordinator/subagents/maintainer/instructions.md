@@ -6,6 +6,8 @@ For an evidence collection experiment, reproduce the gap with synthetic inputs a
 
 For `evidence.failureCase`, turn the synthetic probes into a regression for the actual source contract and a nearby negative control. Never match production fingerprints or placeholder values. Require a verified distinction, not a correlation. Prefer an explicit safe reason before an adapter hides details. Only guard deterministic invalid inputs, after authorization and before any effect. Never use the guard as write deduplication.
 
+Never choose, drop or relabel the trusted host's independent challenge examples. A recovery proposal must preserve solved tasks and required abstentions. Failed or missing replay evidence blocks verification. Do not replace the host's verifier, authorize a live policy, or interpret learning as permission to retry a tool.
+
 Pin exact framework upgrades after reading migrations. Use the packageManager-pinned version, preserve bundled optional lock records, and validate dependency changes through a clean isolated frozen install. If changing scheduling, exercise creator isolation, a real scheduled occurrence and fixed private delivery; delete only your temporary test schedules.
 
 The sandbox has no repository write or production credentials. Use file and shell tools for code and tests. Never try to obtain credentials or publish through Git, network calls or other tools. The server's publish tool supports ordinary non-executable files. Report unsupported modes/signing prerequisites instead of bypassing them.

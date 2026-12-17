@@ -15,6 +15,7 @@ import {
   withObservedPrincipals,
   withoutRoots,
 } from "./analyze.js";
+import { recoveryCheck, verifyRecovery } from "./recovery.js";
 import { significantGap } from "./failure-cases.js";
 import { frictionFindings } from "./friction.js";
 import { readAgentRuns } from "./agent-runs.js";
@@ -277,7 +278,7 @@ export async function prepare(
         payload:
           action === "analyze"
             ? analysisPayload(active.experiment)
-            : JSON.stringify(active.experiment),
+            : codingPayload(active.experiment),
       };
     }
     const existing = await db.get<Report>(analysisId);
@@ -536,6 +537,9 @@ async function current(c: Config, lease: Lease): Promise<Active & { experiment: 
   await store(c).renew(lease);
   return active as Active & { experiment: Experiment };
 }
+function codingPayload(e: Experiment) {
+  return JSON.stringify({ ...e, recoveryRounds: undefined });
+}
 export function analysisPayload(e: Experiment): string {
   const { context, ...experiment } = e;
   return JSON.stringify({ experiment, ...context });
@@ -568,7 +572,7 @@ export async function acceptAnalysis(lease: Lease, text: string): Promise<Action
   e.writerSession = undefined;
   e.attempts++;
   await save(c, active);
-  return { action: "code", lease, payload: JSON.stringify(e) };
+  return { action: "code", lease, payload: codingPayload(e) };
 }
 export async function codingComplete(lease: Lease, reply: string): Promise<void> {
   const c = extension.config,
@@ -605,7 +609,7 @@ export async function acceptReview(lease: Lease, text: string): Promise<Action> 
       e.reason =
         "Review feedback is missing, omitted or truncated; reconcile complete evidence before automatic acceptance";
       await save(c, active);
-      return { action: "done", lease, payload: JSON.stringify(e) };
+      return { action: "done", lease, payload: codingPayload(e) };
     }
     e.reviewedDigest = e.reviewDigest;
   } else e.reason = decision.reason;
@@ -613,7 +617,7 @@ export async function acceptReview(lease: Lease, text: string): Promise<Action> 
   return {
     action: nextAction(e, { kind: "review", decision: decision.action }),
     lease,
-    payload: JSON.stringify(e),
+    payload: codingPayload(e),
   };
 }
 export async function advance(lease: Lease): Promise<Action> {
@@ -853,10 +857,16 @@ export async function advance(lease: Lease): Promise<Action> {
     await save(c, active);
     return { action: "done", lease };
   }
+  const rounds = e.recoveryRounds ?? [];
+  const last = rounds.at(-1);
+  const replayPassed =
+    last?.check.status === "passed" && last.head === candidate.head && last.base === candidate.base;
+  if (requiresReview && !replayPassed) e.previewHead = undefined;
   if (inspection.pr.merged) {
     const sha = inspection.pr.merge_commit_sha;
     const verified =
       e.verifiedHead === candidate.head &&
+      (!requiresReview || e.previewHead === candidate.head) &&
       inspection.pr.head?.sha === candidate.head &&
       /^[a-f0-9]{40}$/.test(sha ?? "") &&
       (await git.api(`/repos/${git.repo}/commits/${sha}`)).commit?.verification?.verified === true;
@@ -874,7 +884,39 @@ export async function advance(lease: Lease): Promise<Action> {
     await save(c, active);
   }
   if (e.verifiedHead === candidate.head && e.previewHead !== candidate.head) {
-    const checks = await verifyChange(c, candidate, platform);
+    const checks = await verifyChange(
+      c,
+      candidate,
+      platform,
+      requiresReview
+        ? async (preview) => {
+            const prepare = c.verification.recovery;
+            if (!prepare)
+              return {
+                name: recoveryCheck,
+                status: "unavailable",
+                reason: "Learned proposals require a trusted recovery challenge",
+              };
+            const { base, head } = candidate;
+            return verifyRecovery({
+              base,
+              head,
+              rounds,
+              load: () =>
+                prepare({
+                  baseline: base,
+                  head,
+                  previousHeads: rounds.map((r) => r.head),
+                  preview,
+                }),
+              save: async (round) => {
+                e.recoveryRounds = [...rounds, round];
+                await save(c, active);
+              },
+            });
+          }
+        : undefined,
+    );
     e.checks = [
       ...e.checks.filter(
         (check) =>
@@ -883,6 +925,7 @@ export async function advance(lease: Lease): Promise<Action> {
             "fresh authenticated tool",
             "change-specific regression",
             "measured improvement",
+            recoveryCheck,
           ].includes(check.name),
       ),
       ...checks,
@@ -900,7 +943,12 @@ export async function advance(lease: Lease): Promise<Action> {
     await markReady(git, inspection.pr);
   }
   e.checks = [
-    ...new Map([...e.checks, ...inspection.checks].map((check) => [check.name, check])).values(),
+    ...new Map(
+      [
+        ...e.checks,
+        ...inspection.checks.filter((check) => !requiresReview || check.name !== recoveryCheck),
+      ].map((check) => [check.name, check]),
+    ).values(),
   ];
   e.reviewDigest = reviewFingerprint(candidate, inspection);
   const evidence = reviewPayload(candidate, inspection, e.checks);

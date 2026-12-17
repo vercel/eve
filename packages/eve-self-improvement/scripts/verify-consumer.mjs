@@ -114,7 +114,7 @@ export default selfImprovement({
   );
   await writeFile(
     path.join(directory, "public-api.ts"),
-    `import type { FrictionOptions, FrictionReport, Report, SelfImprovementOptions } from "@eve/self-improvement/core";
+    `import type { FrictionOptions, FrictionReport, RecoveryPanel, Report, SelfImprovementOptions } from "@eve/self-improvement/core";
 import { guardToolInput, toolFailure, toolFailureCategory } from "@eve/self-improvement/telemetry";
 import type { ToolContext } from "eve/tools";
 export const checked = (ctx: ToolContext, input: number): Promise<number> => guardToolInput(ctx, input, async()=>{
@@ -131,6 +131,7 @@ export const friction: FrictionOptions = {
 };
 export const frictionTop = (report: FrictionReport) => report.status === "ready" ? report.top : [];
 export const reportStatus = (report: Report) => report.status;
+export const replay = async (panel: RecoveryPanel) => (await panel.evaluate()).results.map(row => row.after);
 export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verification"]>["publisher"]> = async ({ sha, deployment }) => ({ name: "publisher identity", status: sha === deployment.sha ? "passed" : "failed", reason: "Compared the actual published source" });
 `,
   );
