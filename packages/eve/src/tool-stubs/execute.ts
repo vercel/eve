@@ -33,6 +33,7 @@ export function withToolStub(
   const definition: HarnessToolDefinition = providerTool
     ? {
         ...tool,
+        agentApprovalIncluded: true,
         inputSchema: WEB_SEARCH_STUB_INPUT,
         execute: () => {
           throw new Error(

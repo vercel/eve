@@ -230,7 +230,7 @@ turn.calledTool("list_tasks", { status: "failed", count: 1 });
 
 ## Supported tools and subagents
 
-Stubs replace the execution of existing ordinary, dynamic, and workflow tools. The real tool's input schema, approvals, and output processing still apply. A stub doesn't add a tool or show one to the model.
+Stubs replace the execution of existing ordinary, dynamic, and workflow tools. The real tool's input schema, approvals, and output processing still apply. A stub doesn't add a tool or show one to the model. [Web search](#web-search) works differently.
 
 An ordinary tool with stub rules can emit an extra `call.progress` event containing the final response, even when no rule matches. Assert final results on `call.settled`, which stays correct.
 
@@ -276,7 +276,7 @@ const stubs = [
 
 Every `web_search` call must use the stub, so a `web_search` rule can't use `match`. Omit `match` or set it to `{}`.
 
-The model reads your `response` as JSON. Provider search adds citations to the reply; a stubbed search doesn't. A model without web search in production doesn't get `web_search` in a stubbed session either.
+The model reads your `response` as JSON. Provider search adds citations to the reply; a stubbed search doesn't. An agent-wide `approval` policy doesn't gate a stubbed search, just as it doesn't gate provider search. A model without web search in production doesn't get `web_search` in a stubbed session either.
 
 A `web_search` rule covers only the agent at its path. To stub a local subagent's search too, add a `researcher/web_search` rule. Sessions without a `web_search` rule use the provider search.
 

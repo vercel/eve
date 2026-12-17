@@ -4,6 +4,7 @@ import { createAgent } from "#embed/create-agent.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { mockModel, type MockModelTool } from "#evals/mock-model.js";
 import { agent } from "#tools/framework/agent-entry.js";
+import { always } from "#public/tools/approval/index.js";
 import type { ToolStub } from "#tool-stubs/types.js";
 
 const providerTools = vi.hoisted(() => ({ built: [] as string[] }));
@@ -29,12 +30,14 @@ const GATEWAY = { modelId: "openai/gpt-5", provider: "gateway" };
 const DIRECT = { modelId: "gpt-5", provider: "openai" };
 
 async function searchOnce(input: {
+  approveEveryCall?: boolean;
   model: { modelId: string; provider: string };
   stubs?: ToolStub[];
 }) {
   const offered: (MockModelTool | undefined)[] = [];
   const replies: string[] = [];
   const root = await createAgent({
+    ...(input.approveEveryCall === true && { approval: always() }),
     instructions: "Search the web, then answer.",
     model: mockModel({
       ...input.model,
@@ -99,6 +102,11 @@ describe("web_search stubs", () => {
     expect(offered[0]).toEqual({ name: "web_search" });
     expect(reply).toBe("no local web_search");
     expect(new Set(providerTools.built)).toEqual(new Set([backend]));
+  });
+
+  it("answers from the stub without the agent-wide approval policy", async () => {
+    const { reply } = await searchOnce({ approveEveryCall: true, model: GATEWAY, stubs: [STUB] });
+    expect(reply).toContain("https://example.com/eve");
   });
 
   it("offers no web_search to a model without search, even with a stub", async () => {
