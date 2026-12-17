@@ -19,7 +19,7 @@ const HEALTH_POLL_INTERVAL_MS = 250;
 const HEALTH_TIMEOUT_MS = 60_000;
 const EPHEMERAL_PORT_ATTEMPTS = 3;
 const LISTENING_URL_PATTERN = /Listening on:?\s+(https?:\/\/\S+)/;
-const TERMINATE_GRACE_MS = 25_000;
+export const TERMINATE_GRACE_MS = 25_000;
 const WILDCARD_LISTEN_HOSTNAMES: ReadonlySet<string> = new Set(["[::]", "::", "0.0.0.0"]);
 
 function resolveOutputServerEntry(appRoot: string): string {

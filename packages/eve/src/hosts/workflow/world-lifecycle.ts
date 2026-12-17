@@ -4,6 +4,7 @@ interface WorkflowWorldLifecycleState {
   closer: (() => Promise<void>) | undefined;
   loadPromise: Promise<void> | undefined;
   loader: (() => Promise<unknown>) | undefined;
+  shutdownTasks: (() => Promise<void>)[];
 }
 
 function lifecycleState(): WorkflowWorldLifecycleState {
@@ -11,6 +12,7 @@ function lifecycleState(): WorkflowWorldLifecycleState {
     closer: undefined,
     loadPromise: undefined,
     loader: undefined,
+    shutdownTasks: [],
   }));
 }
 
@@ -39,6 +41,10 @@ export function registerWorkflowWorldCloser(closer: () => Promise<void>): void {
   lifecycleState().closer = closer;
 }
 
+export function registerWorkflowWorldShutdownTask(task: () => Promise<void>): void {
+  lifecycleState().shutdownTasks.push(task);
+}
+
 export async function closeInstalledWorkflowWorld(): Promise<void> {
   const state = lifecycleState();
   if (state.loadPromise !== undefined) {
@@ -47,7 +53,11 @@ export async function closeInstalledWorkflowWorld(): Promise<void> {
   }
   const closer = state.closer;
   state.closer = undefined;
-  if (closer !== undefined) {
-    await closer();
+  try {
+    if (closer !== undefined) {
+      await closer();
+    }
+  } finally {
+    await Promise.allSettled(state.shutdownTasks.splice(0).map((task) => task()));
   }
 }

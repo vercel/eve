@@ -6,6 +6,7 @@ import {
   WORKFLOW_SERVICE_ROLE,
   WORKFLOW_WORKER_ROLE,
 } from "#shared/postgres-chart.js";
+import { closeInstalledWorkflowWorld } from "#hosts/workflow/world-lifecycle.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import { handleWorkflowBacklogRequest, type WorkflowBacklogModules } from "./workflow-backlog.js";
 
@@ -14,13 +15,18 @@ afterEach(() => {
 });
 
 function backlogModules(fetch: (request: Request) => Promise<Response | undefined>) {
-  const pools: { config: unknown; on: ReturnType<typeof vi.fn> }[] = [];
+  const pools: {
+    config: unknown;
+    end: ReturnType<typeof vi.fn>;
+    on: ReturnType<typeof vi.fn>;
+  }[] = [];
   const createBacklogEndpoints = vi.fn<WorkflowBacklogModules["createBacklogEndpoints"]>(() => ({
     fetch,
   }));
   const modules: WorkflowBacklogModules = {
     createBacklogEndpoints,
     Pool: class {
+      readonly end = vi.fn(async () => {});
       readonly on = vi.fn();
       readonly config: unknown;
       constructor(config: unknown) {
@@ -95,4 +101,24 @@ it("listens for errors on every client the pool connects, so a dropped connectio
   onConnect(client);
 
   expect(() => client.emit("error", new Error("terminating connection"))).not.toThrow();
+});
+
+it("ends its pool when the server closes the World", async () => {
+  vi.stubEnv(WORKFLOW_ROLE_ENV, WORKFLOW_SERVICE_ROLE);
+  const { modules, pools } = backlogModules(async () => Response.json({ wanted: 0 }));
+  await handleWorkflowBacklogRequest(modules, request());
+
+  await closeInstalledWorkflowWorld();
+
+  expect(pools[0]?.end).toHaveBeenCalledOnce();
+});
+
+it("answers 404 instead of failing when WORKFLOW_ROLE holds an unknown value", async () => {
+  vi.stubEnv(WORKFLOW_ROLE_ENV, "prune");
+  const { modules, pools } = backlogModules(async () => Response.json({ wanted: 1 }));
+
+  const response = await handleWorkflowBacklogRequest(modules, request());
+
+  expect(response.status).toBe(404);
+  expect(pools).toEqual([]);
 });

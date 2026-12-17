@@ -1,5 +1,6 @@
 import { createLogger, logError } from "#context/logging.js";
-import { resolveWorkflowRole, WORKFLOW_SERVICE_ROLE } from "#shared/postgres-chart.js";
+import { registerWorkflowWorldShutdownTask } from "#hosts/workflow/world-lifecycle.js";
+import { readWorkflowRole, WORKFLOW_SERVICE_ROLE } from "#shared/postgres-chart.js";
 
 const log = createLogger("workflow.backlog");
 
@@ -13,6 +14,7 @@ interface BacklogClient {
 interface BacklogPool {
   on(event: "error", listener: (error: Error) => void): unknown;
   on(event: "connect", listener: (client: BacklogClient) => void): unknown;
+  end(): Promise<void>;
 }
 
 interface BacklogEndpoints {
@@ -45,6 +47,7 @@ function createEndpoints(modules: WorkflowBacklogModules): BacklogEndpoints {
     client.on("error", (error) => logError(log, "workflow backlog connection failed", error)),
   );
   pool.on("error", (error) => logError(log, "workflow backlog connection failed", error));
+  registerWorkflowWorldShutdownTask(() => pool.end());
   return modules.createBacklogEndpoints({
     pool,
     config: { jobPrefix: process.env.WORKFLOW_POSTGRES_JOB_PREFIX || undefined },
@@ -55,7 +58,7 @@ export async function handleWorkflowBacklogRequest(
   modules: WorkflowBacklogModules,
   request: Request,
 ): Promise<Response> {
-  if (resolveWorkflowRole() !== WORKFLOW_SERVICE_ROLE) return new Response(null, { status: 404 });
+  if (readWorkflowRole() !== WORKFLOW_SERVICE_ROLE) return new Response(null, { status: 404 });
   let endpoints = endpointsByModules.get(modules);
   if (endpoints === undefined) {
     endpoints = createEndpoints(modules);

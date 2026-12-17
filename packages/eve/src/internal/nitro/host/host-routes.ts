@@ -39,7 +39,10 @@ import {
 import type { WorkflowArtifacts } from "#internal/workflow-build/builder.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
 import { deriveEveWorkflowQueuePrefix } from "#hosts/workflow/queue.js";
+import { createLogger } from "#context/logging.js";
 import { WORKFLOW_BACKLOG_PATH, WORLD_POSTGRES_PACKAGE } from "#shared/postgres-chart.js";
+
+const backlogLog = createLogger("build.workflow-backlog");
 
 export type HostRouteVercelFunction = "schedule-queue" | "workflow-queue";
 
@@ -414,7 +417,11 @@ function resolveWorkflowBacklogModulePaths(
       kubernetesModulePath,
       pgModulePath: createRequire(kubernetesModulePath).resolve("pg"),
     };
-  } catch {
+  } catch (error) {
+    backlogLog.warn(
+      `Not serving the workflow backlog at ${WORKFLOW_BACKLOG_PATH}: ${WORLD_POSTGRES_PACKAGE}/kubernetes or pg can't be resolved from the app. KEDA and the Helm chart's prune job need it.`,
+      { error: error instanceof Error ? error.message : String(error) },
+    );
     return undefined;
   }
 }

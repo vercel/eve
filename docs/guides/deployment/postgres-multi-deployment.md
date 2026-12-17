@@ -30,7 +30,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY . .
 RUN npx eve build
-CMD ["npx", "eve", "start", "--host", "0.0.0.0"]
+CMD ["./node_modules/.bin/eve", "start", "--host", "0.0.0.0"]
 ```
 
 A Dockerfile build usually can't reach a Docker daemon. If your agent uses sandbox tools, [select a sandbox provider explicitly](./self-hosting#build-inside-a-container-image).
