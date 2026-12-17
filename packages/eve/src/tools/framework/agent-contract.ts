@@ -1,5 +1,18 @@
-import type { AgentToolInput } from "#hosts/workflow/subagents/workflow.js";
+import type { AgentSessionOptions } from "#tools/workflow-definition.js";
 import { defineJsonSchema } from "#tools/schema.js";
+
+/** The model's input to an agent tool; eve adds the optional `taskId`. */
+export interface AgentToolInput {
+  readonly message: string;
+}
+
+/** The model's input to an `agent({ models })` tool. */
+export interface AgentModelsToolInput extends AgentToolInput {
+  /** Model key, AI Gateway model ID, or model name for a new task. */
+  readonly model?: string;
+  /** Reasoning effort for a new task when configured with open-ended model selection. */
+  readonly reasoning?: Exclude<NonNullable<AgentSessionOptions["reasoning"]>, "provider-default">;
+}
 
 export const AGENT_TOOL_NAME = "agent";
 

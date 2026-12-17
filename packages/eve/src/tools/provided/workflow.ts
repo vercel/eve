@@ -4,10 +4,7 @@ import {
   DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS,
   parseWorkflowProgramOptions,
 } from "#execution/dynamic-workflow/schema.js";
-import {
-  runWorkflowProgramExecute,
-  runWorkflowProgramTask,
-} from "#hosts/workflow/dynamic-workflow/tool.js";
+import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
 import type { JsonValue } from "#public/events/index.js";
 import {
   defineWorkflowTool,
@@ -113,7 +110,7 @@ export function workflow(
       ? frameworkTool(
           defineWorkflowTool({
             description,
-            execute: runWorkflowProgramExecute,
+            execute: providedWorkflowTools.workflowExecute,
             inputSchema: workflowInputSchema,
             toModelOutput: truncateProgramModelOutput,
           }),
@@ -122,7 +119,7 @@ export function workflow(
           defineWorkflowTool({
             description,
             inputSchema: workflowInputSchema,
-            task: runWorkflowProgramTask,
+            task: providedWorkflowTools.workflowTask,
             toModelOutput: truncateProgramModelOutput,
           }),
         );

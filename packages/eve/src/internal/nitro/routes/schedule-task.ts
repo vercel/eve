@@ -1,6 +1,6 @@
 import { ScheduleDispatcher } from "#channel/schedule.js";
-import { activeSessionRuntime } from "#execution/hosts.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";
+import { activeSessionRuntime, installedInProcessRuntime } from "#execution/hosts.js";
+import { workflowRuns } from "#hosts/runtime/workflow-host.js";
 import { createLogger } from "#context/logging.js";
 import {
   resolveNitroCompiledArtifactsSource,
@@ -46,9 +46,11 @@ export async function dispatchScheduleTaskFromArtifacts(
   });
 
   const bundle = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
+  const createRuntime =
+    installedInProcessRuntime() === undefined ? await workflowRuns.loadCreateRuntime() : undefined;
   const runtime = activeSessionRuntime({
     compiledArtifactsSource,
-    createRuntime: createWorkflowRuntime,
+    createRuntime,
   });
   const dispatcher = new ScheduleDispatcher({
     runtime,
