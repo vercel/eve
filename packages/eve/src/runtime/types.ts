@@ -236,7 +236,6 @@ export type ResolvedMemoryDefinition = Readonly<
 >;
 
 export interface ResolvedScheduleCollection extends Readonly<ModuleSourceRef> {
-  /** The application whose identity the definition is stamped with: a host's, for a mounted collection. */
   readonly application: string;
   readonly name: string;
   readonly definition: DynamicSchedulesDefinition<unknown>;

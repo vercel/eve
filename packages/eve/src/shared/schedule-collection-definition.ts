@@ -10,12 +10,6 @@ export interface ScheduleCollectionSourceIdentity {
   readonly sourceId: string;
 }
 
-/**
- * One definition object can be imported by several applications in one process, for example
- * when each bot re-exports the same collection from an installed package. The identity is
- * therefore recorded per application, and only a second identity for the same application
- * is a conflict.
- */
 export function stampScheduleCollectionSource(
   value: object,
   identity: ScheduleCollectionSourceIdentity,
@@ -43,11 +37,6 @@ export function stampScheduleCollectionSource(
   }
 }
 
-/**
- * Reads the identity stamped for `application`. When the caller names no application, or none
- * stamped this definition under that name (a host serving another deployment's collections),
- * the sole stamped identity is returned.
- */
 export function readScheduleCollectionSource(
   value: object,
   application?: string,
