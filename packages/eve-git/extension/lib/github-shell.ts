@@ -303,11 +303,9 @@ export async function executeGitHubShell(
 
   const signedPush = config.signedPush === true;
   const isSignedGitPush = signedPush && isGitPushCommand(commandArgv);
+  const enableSignedPush = signedPush && (isSignedGitPush || commandArgv[0] === "gh");
   const signedPushCoAuthor =
-    signedPush &&
-    attribution &&
-    context &&
-    (isSignedGitPush || (commandArgv[0] === "gh" && !isCoalescibleCommand(commandArgv)))
+    isSignedGitPush || (enableSignedPush && !isCoalescibleCommand(commandArgv))
       ? await resolveAuthor()
       : null;
   const signedPushTrailer = signedPushCoAuthor ? coAuthorTrailer(signedPushCoAuthor) : undefined;
@@ -346,7 +344,7 @@ export async function executeGitHubShell(
           GH_PROMPT_DISABLED: "1",
         };
         if (argv[0] !== "git" || isSignedGitPush) env.GH_TOKEN = placeholder;
-        if (signedPush && (isSignedGitPush || commandArgv[0] === "gh")) {
+        if (enableSignedPush) {
           env.EVE_GIT_SIGNED_PUSH = "1";
           if (repository !== null) env.EVE_GIT_EXPECTED_REPOSITORY = repository;
           if (signedPushTrailer) env.EVE_GIT_CO_AUTHOR_TRAILER = signedPushTrailer;
@@ -365,10 +363,9 @@ export async function executeGitHubShell(
           env[`GIT_CONFIG_VALUE_${index}`] = value;
         });
         env.GIT_TERMINAL_PROMPT = "0";
-        env.PATH =
-          signedPush && (isSignedGitPush || commandArgv[0] === "gh")
-            ? `${GITHUB_TOOLING_PATHS.trustedGitSignedDir}:/usr/local/bin:/usr/bin:/bin`
-            : "/usr/local/bin:/usr/bin:/bin";
+        env.PATH = enableSignedPush
+          ? `${GITHUB_TOOLING_PATHS.trustedGitSignedDir}:/usr/local/bin:/usr/bin:/bin`
+          : "/usr/local/bin:/usr/bin:/bin";
         return sandbox.run({ command, env });
       },
       sandbox,

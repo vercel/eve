@@ -15,9 +15,11 @@ find_real_git() {
   IFS=:
   for dir in $PATH; do
     [ -n "$dir" ] || dir=.
-    if [ "$dir" != "$self_dir" ] && [ -x "$dir/git" ]; then
+    norm_dir=${dir%/}
+    [ -n "$norm_dir" ] || norm_dir=/
+    if [ "$norm_dir" != "$self_dir" ] && [ -x "$norm_dir/git" ]; then
       IFS=$old_ifs
-      printf '%s\n' "$dir/git"
+      printf '%s\n' "$norm_dir/git"
       return
     fi
   done

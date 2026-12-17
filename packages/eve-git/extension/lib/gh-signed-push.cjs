@@ -9,6 +9,36 @@ const MAX_BRANCHES = 20;
 const MAX_COMMITS = 100;
 const TRAILER_LINE = /^[A-Za-z0-9][A-Za-z0-9-]*: \S/;
 const SIGN_OFF_LINE = /^signed-off-by:[ \t]*(.*?)[ \t]*<([^<>\s]+)>[ \t]*$/gim;
+const GIT_VALUE_OPTIONS = new Set([
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--super-prefix",
+  "--config-env",
+  "--attr-source",
+]);
+const IGNORED_PUSH_FLAGS = new Set([
+  "--atomic",
+  "--no-atomic",
+  "--no-verify",
+  "--verify",
+  "--verbose",
+  "--progress",
+  "--no-progress",
+  "--porcelain",
+  "--no-signed",
+  "--ipv4",
+  "--ipv6",
+]);
+const REJECTED_PUSH_FLAGS = {
+  "--all": "--all and --mirror are not supported with signed push; name branches explicitly",
+  "--mirror": "--all and --mirror are not supported with signed push; name branches explicitly",
+  "--follow-tags":
+    "--follow-tags is not supported with signed push; push branches and tags separately",
+  "--prune": "--prune is not supported with signed push; delete remote branches separately",
+};
 const REAL_GIT = resolveRealGit();
 const API = "https://api.github.com";
 const GH_TOKEN = process.env.GH_TOKEN || "";
@@ -30,44 +60,24 @@ async function main() {
   if (parsed.hasPushOption) {
     fail("signed push does not support push options");
   }
-  if (parsed.all || parsed.mirror) {
-    fail("--all and --mirror are not supported with signed push; name branches explicitly");
-  }
-  if (parsed.followTags) {
-    fail("--follow-tags is not supported with signed push; push branches and tags separately");
-  }
-  if (parsed.prune) {
-    fail("--prune is not supported with signed push; delete remote branches separately");
-  }
 
-  const gitBaseArgs = parsedCommand.gitBaseArgs;
-  const runGit = (...values) =>
-    execFileSync(REAL_GIT, [...gitBaseArgs, ...values], {
-      stdio: ["ignore", "pipe", "pipe"],
-      maxBuffer: Infinity,
-    });
-  const tryGit = (...values) => {
-    try {
-      return (
-        execFileSync(REAL_GIT, [...gitBaseArgs, ...values], {
-          stdio: ["ignore", "pipe", "ignore"],
-          maxBuffer: Infinity,
-        })
-          .toString()
-          .trim() || null
+  if (parsed.deleteFlag) {
+    passthroughRealGit(rawArgs);
+    return;
+  }
+  if (parsed.tagsFlag) {
+    if (parsed.refspecs.length > 0) {
+      fail(
+        "cannot mix --tags with branch refspecs in signed push; push branches and tags separately",
       );
-    } catch {
-      return null;
     }
-  };
-
-  if (parsed.deleteFlag || parsed.tagsFlag) {
     passthroughRealGit(rawArgs);
     return;
   }
 
-  const remoteName = resolveRemoteName(parsed.remote, tryGit);
-  const pushRemote = resolvePushRemote(remoteName, tryGit);
+  const git = createGit(parsedCommand.gitBaseArgs);
+  const remoteName = resolveRemoteName(parsed.remote, git);
+  const pushRemote = resolvePushRemote(remoteName, git);
   if (!pushRemote.githubRepo) {
     passthroughRealGit(rawArgs);
     return;
@@ -77,22 +87,14 @@ async function main() {
   const expectedRepo = process.env.EVE_GIT_EXPECTED_REPOSITORY?.trim();
   if (expectedRepo && expectedRepo.toLowerCase() !== githubRepo.full.toLowerCase()) {
     fail(
-      "remote " +
-        remoteName +
-        " points to " +
-        githubRepo.full +
-        ", but this command declared repository " +
-        expectedRepo +
-        "; set repository to " +
-        githubRepo.full,
+      `remote ${remoteName} points to ${githubRepo.full}, but this command declared repository ${expectedRepo}; set repository to ${githubRepo.full}`,
     );
   }
-
   if (!GH_TOKEN) {
     fail("GH_TOKEN is not set; invoke git push through the configured authenticated gh tool");
   }
 
-  const refspecs = resolveRefspecs(parsed.refspecs, remoteName, isNamedRemote, tryGit);
+  const refspecs = resolveRefspecs(parsed.refspecs, remoteName, isNamedRemote, git);
   if (refspecs.every((spec) => spec.kind === "delete" || spec.kind === "tag")) {
     passthroughRealGit(rawArgs);
     return;
@@ -106,17 +108,17 @@ async function main() {
   const seenDestinations = new Set();
   for (const spec of refspecs) {
     if (seenDestinations.has(spec.dstBranch)) {
-      fail("duplicate destination branch in push: " + spec.dstBranch);
+      fail(`duplicate destination branch in push: ${spec.dstBranch}`);
     }
     seenDestinations.add(spec.dstBranch);
   }
   if (refspecs.length > MAX_BRANCHES) {
-    fail("signed push supports at most " + MAX_BRANCHES + " branches per push");
+    fail(`signed push supports at most ${MAX_BRANCHES} branches per push`);
   }
 
   const headers = {
     Accept: "application/vnd.github+json",
-    Authorization: "Bearer " + GH_TOKEN,
+    Authorization: `Bearer ${GH_TOKEN}`,
     "Content-Type": "application/json",
     "X-GitHub-Api-Version": "2022-11-28",
   };
@@ -127,291 +129,49 @@ async function main() {
     refspecs,
     headers,
   );
-  const plans = [];
-  for (let i = 0; i < refspecs.length; i += 1) {
-    const spec = refspecs[i];
-    const localOid = tryGit("rev-parse", "--verify", spec.src + "^{commit}");
-    if (!localOid) {
-      fail("src refspec " + spec.src + " does not match any commit");
-    }
-    const remoteOid = remoteState.remoteOids[i];
-    const lease = matchLease(spec.dstBranch, parsed);
-    const isAncestorLocal = (ancestor, descendant) => {
-      if (!ancestor || !descendant) return false;
-      if (ancestor === descendant) return true;
-      const result = spawnSync(
-        REAL_GIT,
-        [...gitBaseArgs, "merge-base", "--is-ancestor", ancestor, descendant],
-        { stdio: "ignore" },
-      );
-      return result.status === 0;
-    };
-
-    let useCompareAndSwap = true;
-    let expectedRemoteOid = remoteOid ?? ZERO_OID;
-    let forced = Boolean(parsed.force || spec.force);
-
-    if (lease) {
-      forced = true;
-      useCompareAndSwap = true;
-      if (lease.expect === "") {
-        if (remoteOid !== null) {
-          fail("! [rejected] " + spec.dstBranch + " -> " + spec.dstBranch + " (stale info)");
-        }
-        expectedRemoteOid = ZERO_OID;
-      } else {
-        const expectOid = lease.expect
-          ? tryGit("rev-parse", "--verify", lease.expect + "^{commit}") || lease.expect
-          : tryGit("rev-parse", "--verify", "refs/remotes/" + remoteName + "/" + spec.dstBranch);
-        if (!expectOid) {
-          if (remoteOid !== null) {
-            fail("! [rejected] " + spec.dstBranch + " -> " + spec.dstBranch + " (stale info)");
-          }
-          expectedRemoteOid = ZERO_OID;
-        } else {
-          if (remoteOid !== expectOid) {
-            fail("! [rejected] " + spec.dstBranch + " -> " + spec.dstBranch + " (stale info)");
-          }
-          expectedRemoteOid = expectOid;
-        }
-      }
-      if (parsed.forceIfIncludes && remoteOid !== null) {
-        const reflogTarget = spec.localBranch ? "refs/heads/" + spec.localBranch : "HEAD";
-        const reflog = tryGit("reflog", "-n", "50", "--format=%H", reflogTarget) || "";
-        const reflogTips = [...new Set(reflog.split(/\r?\n/).filter(Boolean))];
-        const included =
-          isAncestorLocal(remoteOid, localOid) ||
-          reflogTips.some((tip) => isAncestorLocal(remoteOid, tip));
-        if (!included) {
-          fail(
-            "! [rejected] " +
-              spec.dstBranch +
-              " -> " +
-              spec.dstBranch +
-              " (remote ref updated since checkout)",
-          );
-        }
-      }
-    } else if (forced) {
-      useCompareAndSwap = false;
-      expectedRemoteOid = remoteOid ?? ZERO_OID;
-    } else if (remoteOid !== null && !isAncestorLocal(remoteOid, localOid)) {
-      fail("! [rejected] " + spec.src + " -> " + spec.dstBranch + " (non-fast-forward)");
-    }
-
-    plans.push({
-      ...spec,
-      localOid,
-      remoteOid,
-      forced,
-      useCompareAndSwap,
-      expectedRemoteOid,
-      alreadyUpToDate: remoteOid === localOid,
-      fastForward: remoteOid !== null && isAncestorLocal(remoteOid, localOid),
-    });
-  }
+  const plans = buildPushPlans(refspecs, remoteState.remoteOids, parsed, remoteName, git);
 
   const published = new Map();
   const knownRemoteOids = new Set();
   for (const plan of plans) {
-    if (plan.remoteOid !== null) {
-      knownRemoteOids.add(plan.remoteOid);
-    }
-    if (plan.alreadyUpToDate) {
-      published.set(plan.localOid, plan.localOid);
-    }
+    if (plan.remoteOid !== null) knownRemoteOids.add(plan.remoteOid);
+    if (plan.alreadyUpToDate) published.set(plan.localOid, plan.localOid);
   }
 
   const activePlans = plans.filter((plan) => !plan.alreadyUpToDate);
   if (activePlans.length === 0) {
     if (!parsed.dryRun) {
-      applyUpstreamConfig(plans, remoteName, isNamedRemote, parsed.setUpstream, runGit);
+      applyUpstreamConfig(plans, remoteName, isNamedRemote, parsed.setUpstream, git);
     }
-    if (!parsed.quiet) {
-      process.stderr.write("Everything up-to-date\n");
-    }
+    if (!parsed.quiet) process.stderr.write("Everything up-to-date\n");
     return;
   }
 
-  const knownLocalExcludes = [...knownRemoteOids].filter(
-    (oid) => tryGit("rev-parse", "--verify", oid + "^{commit}") !== null,
-  );
-  const remoteRefExcludes =
-    isNamedRemote && tryGit("for-each-ref", "--count=1", "refs/remotes/" + remoteName) !== null
-      ? ["--remotes=" + remoteName]
-      : tryGit("for-each-ref", "--count=1", "refs/remotes") !== null
-        ? ["--remotes"]
-        : [];
-  const nonFfExcludes = [...remoteRefExcludes, ...knownLocalExcludes];
-
-  const commitParents = new Map();
-  const candidateOrder = [];
-  const candidateSet = new Set();
-  const externalCheckOids = new Set();
-
-  for (const plan of activePlans) {
-    const revArgs = plan.fastForward
-      ? [
-          "rev-list",
-          "--reverse",
-          "--topo-order",
-          "--parents",
-          plan.remoteOid + ".." + plan.localOid,
-        ]
-      : [
-          "rev-list",
-          "--reverse",
-          "--topo-order",
-          "--parents",
-          plan.localOid,
-          ...(nonFfExcludes.length > 0 ? ["--not", ...nonFfExcludes] : []),
-        ];
-    const lines = runGit(...revArgs)
-      .toString()
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-
-    if (lines.length === 0) {
-      externalCheckOids.add(plan.localOid);
-      continue;
-    }
-
-    for (const line of lines) {
-      const [oid, ...parents] = line.split(" ");
-      if (!oid) continue;
-      if (!commitParents.has(oid)) {
-        commitParents.set(oid, parents);
-      }
-      if (!candidateSet.has(oid)) {
-        candidateSet.add(oid);
-        candidateOrder.push(oid);
-      }
-    }
-  }
-
-  if (candidateOrder.length > MAX_COMMITS) {
-    fail(
-      "signed push supports at most " +
-        MAX_COMMITS +
-        " commits per push (found " +
-        candidateOrder.length +
-        "); fetch from " +
-        remoteName +
-        " first or push fewer commits",
-    );
-  }
-
-  for (const oid of candidateOrder) {
-    const parents = commitParents.get(oid) || [];
-    if (parents.length === 0) {
-      fail("cannot sign root commit " + oid.slice(0, 7) + " without a parent commit on GitHub");
-    }
-    if (parents.length > 2) {
-      fail("octopus merge commit " + oid.slice(0, 7) + " is not supported by signed push");
-    }
-    for (const parent of parents) {
-      if (!candidateSet.has(parent) && !published.has(parent)) {
-        externalCheckOids.add(parent);
-      }
-    }
-  }
-
-  const signedCandidateOids = findSignedCommitOids(candidateOrder, gitBaseArgs);
-  const externalToCheck = [...externalCheckOids].filter((oid) => !knownRemoteOids.has(oid));
-  for (const oid of externalCheckOids) {
-    if (knownRemoteOids.has(oid) && !published.has(oid)) {
-      published.set(oid, oid);
-    }
-  }
-  const checkOids = [...new Set([...externalToCheck, ...signedCandidateOids])];
-  const remoteObjects =
-    checkOids.length > 0
-      ? await inspectRemoteCommits(githubRepo.owner, githubRepo.name, checkOids, headers)
-      : new Map();
-
-  for (const oid of externalToCheck) {
-    const info = remoteObjects.get(oid);
-    if (!info || !info.exists) {
-      fail(
-        "base commit " +
-          oid.slice(0, 7) +
-          " is not on GitHub (" +
-          githubRepo.full +
-          "); fetch from " +
-          remoteName +
-          " and rebase or push the base branch first",
-      );
-    }
-    if (!published.has(oid)) {
-      published.set(oid, oid);
-    }
-  }
-
-  const orderedCandidates = topoSortCommits(candidateOrder, commitParents);
-  const commitsToReplay = [];
-  for (const oid of orderedCandidates) {
-    const parents = commitParents.get(oid) || [];
-    const info = remoteObjects.get(oid);
-    const allParentsPublished = parents.every((parent) => published.has(parent));
-    if (allParentsPublished && info && info.exists && info.verified) {
-      published.set(oid, oid);
-      continue;
-    }
-    commitsToReplay.push(oid);
-  }
-
-  const coAuthorTrailer = process.env.EVE_GIT_CO_AUTHOR_TRAILER?.trim() || "";
-  const preparedCommits = new Map();
-
-  for (const oid of commitsToReplay) {
-    const parents = commitParents.get(oid) || [];
-    const rawMessage = runGit("show", "-s", "--format=%B", oid).toString();
-    const message = formatCommitMessage(rawMessage, coAuthorTrailer);
-    const treeOid = runGit("rev-parse", oid + "^{tree}")
-      .toString()
-      .trim();
-
-    if (parents.length === 1) {
-      const parent = parents[0];
-      const changes = diffTreeChanges(parent, oid, runGit);
-      preparedCommits.set(oid, {
-        kind: "single",
-        oid,
-        parent,
-        treeOid,
-        message,
-        changes,
-      });
-    } else {
-      const [parent1, parent2] = parents;
-      const mergePrep = prepareMergeReplay(
-        parent1,
-        parent2,
-        oid,
-        treeOid,
-        runGit,
-        tryGit,
-        gitBaseArgs,
-      );
-      preparedCommits.set(oid, {
-        kind: "merge",
-        oid,
-        parent1,
-        parent2,
-        treeOid,
-        message,
-        mergePrep,
-      });
-    }
-  }
+  const { commitsToReplay, preparedCommits } = await planReplayCommits({
+    activePlans,
+    knownRemoteOids,
+    published,
+    remoteName,
+    isNamedRemote,
+    githubRepo,
+    headers,
+    git,
+  });
 
   if (parsed.dryRun) {
     if (!parsed.quiet) {
-      printDryRunSummary(remoteUrl, activePlans, commitsToReplay.length);
+      printPushSummary(remoteUrl, activePlans, published, git, {
+        dryRunCount: commitsToReplay.length,
+      });
     }
     return;
   }
+
+  const finalize = (updatedPlans) => {
+    reconcileLocalRefs(updatedPlans, published, remoteName, isNamedRemote, git);
+    applyUpstreamConfig(plans, remoteName, isNamedRemote, parsed.setUpstream, git);
+    if (!parsed.quiet) printPushSummary(remoteUrl, updatedPlans, published, git);
+  };
 
   const singleStep = commitsToReplay.length === 1 ? preparedCommits.get(commitsToReplay[0]) : null;
   const singleDirectFastPath =
@@ -435,33 +195,294 @@ async function main() {
     );
     warnSignOffIfMismatched(created.oid, created.author, singleStep.message);
     published.set(singleStep.oid, created.oid);
-    fetchAndVerifySingleDirect(
-      fetchTarget,
-      plan.dstBranch,
-      created.oid,
-      singleStep.treeOid,
-      runGit,
-    );
-    reconcileLocalRefs([plan], published, remoteName, isNamedRemote, runGit, tryGit);
-    applyUpstreamConfig(plans, remoteName, isNamedRemote, parsed.setUpstream, runGit);
-    if (!parsed.quiet) {
-      printPushSummary(remoteUrl, [plan], published, gitBaseArgs);
-    }
+    fetchAndVerifySingleDirect(fetchTarget, plan.dstBranch, created.oid, singleStep.treeOid, git);
+    finalize([plan]);
     return;
   }
 
   if (commitsToReplay.length === 0) {
-    const refUpdates = buildRefUpdates(activePlans, published, gitBaseArgs);
+    const refUpdates = buildRefUpdates(activePlans, published, git);
     await updateRefsAtomically(remoteState.repositoryId, refUpdates, headers);
-    reconcileLocalRefs(activePlans, published, remoteName, isNamedRemote, runGit, tryGit);
-    applyUpstreamConfig(plans, remoteName, isNamedRemote, parsed.setUpstream, runGit);
-    if (!parsed.quiet) {
-      printPushSummary(remoteUrl, activePlans, published, gitBaseArgs);
-    }
+    finalize(activePlans);
     return;
   }
 
-  const tempBranch = "gh-signed-commit/push-" + crypto.randomBytes(8).toString("hex");
+  await publishViaTempBranch({
+    activePlans,
+    commitsToReplay,
+    preparedCommits,
+    published,
+    repositoryId: remoteState.repositoryId,
+    githubRepo,
+    fetchTarget,
+    headers,
+    git,
+    finalize,
+  });
+}
+
+function createGit(baseArgs) {
+  const run = (args, options = {}) =>
+    execFileSync(REAL_GIT, [...baseArgs, ...args], {
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: Infinity,
+      ...options,
+    });
+  const tryRun = (...args) => {
+    try {
+      return (
+        run(args, { stdio: ["ignore", "pipe", "ignore"] })
+          .toString()
+          .trim() || null
+      );
+    } catch {
+      return null;
+    }
+  };
+  const isAncestor = (ancestor, descendant) => {
+    if (!ancestor || !descendant) return false;
+    if (ancestor === descendant) return true;
+    return (
+      spawnSync(REAL_GIT, [...baseArgs, "merge-base", "--is-ancestor", ancestor, descendant], {
+        stdio: "ignore",
+      }).status === 0
+    );
+  };
+  return { baseArgs, run, try: tryRun, isAncestor };
+}
+
+function buildPushPlans(refspecs, remoteOids, parsed, remoteName, git) {
+  const plans = [];
+  for (let i = 0; i < refspecs.length; i += 1) {
+    const spec = refspecs[i];
+    const localOid = git.try("rev-parse", "--verify", `${spec.src}^{commit}`);
+    if (!localOid) fail(`src refspec ${spec.src} does not match any commit`);
+    const remoteOid = remoteOids[i];
+    const lease = matchLease(spec.dstBranch, parsed);
+    const label = `${spec.src} -> ${spec.dstBranch}`;
+
+    let useCompareAndSwap = true;
+    let expectedRemoteOid = remoteOid ?? ZERO_OID;
+    let forced = Boolean(parsed.force || spec.force);
+
+    if (lease) {
+      forced = true;
+      useCompareAndSwap = true;
+      if (lease.expect === "") {
+        if (remoteOid !== null) fail(`! [rejected] ${label} (stale info)`);
+        expectedRemoteOid = ZERO_OID;
+      } else {
+        const expectOid = lease.expect
+          ? git.try("rev-parse", "--verify", `${lease.expect}^{commit}`) || lease.expect
+          : git.try("rev-parse", "--verify", `refs/remotes/${remoteName}/${spec.dstBranch}`);
+        if (!expectOid) {
+          if (remoteOid !== null) fail(`! [rejected] ${label} (stale info)`);
+          expectedRemoteOid = ZERO_OID;
+        } else {
+          if (remoteOid !== expectOid) fail(`! [rejected] ${label} (stale info)`);
+          expectedRemoteOid = expectOid;
+        }
+      }
+      if (parsed.forceIfIncludes && remoteOid !== null) {
+        const reflogTarget = spec.localBranch ? `refs/heads/${spec.localBranch}` : "HEAD";
+        const reflog = git.try("reflog", "-n", "50", "--format=%H", reflogTarget) || "";
+        const reflogTips = [...new Set(reflog.split(/\r?\n/).filter(Boolean))];
+        const included =
+          git.isAncestor(remoteOid, localOid) ||
+          reflogTips.some((tip) => git.isAncestor(remoteOid, tip));
+        if (!included) {
+          fail(`! [rejected] ${label} (remote ref updated since checkout)`);
+        }
+      }
+    } else if (forced) {
+      useCompareAndSwap = false;
+      expectedRemoteOid = remoteOid ?? ZERO_OID;
+    } else if (remoteOid !== null && !git.isAncestor(remoteOid, localOid)) {
+      fail(`! [rejected] ${label} (non-fast-forward)`);
+    }
+
+    plans.push({
+      ...spec,
+      localOid,
+      remoteOid,
+      forced,
+      useCompareAndSwap,
+      expectedRemoteOid,
+      alreadyUpToDate: remoteOid === localOid,
+      fastForward: remoteOid !== null && git.isAncestor(remoteOid, localOid),
+    });
+  }
+  return plans;
+}
+
+async function planReplayCommits({
+  activePlans,
+  knownRemoteOids,
+  published,
+  remoteName,
+  isNamedRemote,
+  githubRepo,
+  headers,
+  git,
+}) {
+  const knownLocalExcludes = [...knownRemoteOids].filter(
+    (oid) => git.try("rev-parse", "--verify", `${oid}^{commit}`) !== null,
+  );
+  const remoteRefExcludes =
+    isNamedRemote && git.try("for-each-ref", "--count=1", `refs/remotes/${remoteName}`) !== null
+      ? [`--remotes=${remoteName}`]
+      : git.try("for-each-ref", "--count=1", "refs/remotes") !== null
+        ? ["--remotes"]
+        : [];
+  const nonFfExcludes = [...remoteRefExcludes, ...knownLocalExcludes];
+
+  const commitParents = new Map();
+  const candidateOrder = [];
+  const candidateSet = new Set();
+  const externalCheckOids = new Set();
+
+  for (const plan of activePlans) {
+    const revArgs = [
+      "rev-list",
+      `--max-count=${MAX_COMMITS + 1}`,
+      "--reverse",
+      "--topo-order",
+      "--parents",
+    ];
+    if (plan.fastForward) {
+      revArgs.push(`${plan.remoteOid}..${plan.localOid}`);
+    } else {
+      revArgs.push(plan.localOid);
+      if (nonFfExcludes.length > 0) revArgs.push("--not", ...nonFfExcludes);
+    }
+    const lines = git
+      .run(revArgs)
+      .toString()
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+    if (lines.length === 0) {
+      externalCheckOids.add(plan.localOid);
+      continue;
+    }
+    for (const line of lines) {
+      const [oid, ...parents] = line.split(" ");
+      if (!oid) continue;
+      if (!commitParents.has(oid)) commitParents.set(oid, parents);
+      if (!candidateSet.has(oid)) {
+        candidateSet.add(oid);
+        candidateOrder.push(oid);
+      }
+    }
+  }
+
+  if (candidateOrder.length > MAX_COMMITS) {
+    fail(
+      `signed push supports at most ${MAX_COMMITS} commits per push (found ${candidateOrder.length}); fetch from ${remoteName} first or push fewer commits`,
+    );
+  }
+
+  for (const oid of candidateOrder) {
+    const parents = commitParents.get(oid) || [];
+    if (parents.length === 0) {
+      fail(`cannot sign root commit ${oid.slice(0, 7)} without a parent commit on GitHub`);
+    }
+    if (parents.length > 2) {
+      fail(`octopus merge commit ${oid.slice(0, 7)} is not supported by signed push`);
+    }
+    for (const parent of parents) {
+      if (!candidateSet.has(parent) && !published.has(parent)) {
+        externalCheckOids.add(parent);
+      }
+    }
+  }
+
+  const signedCandidateOids = findSignedCommitOids(candidateOrder, git);
+  const externalToCheck = [...externalCheckOids].filter((oid) => !knownRemoteOids.has(oid));
+  for (const oid of externalCheckOids) {
+    if (knownRemoteOids.has(oid) && !published.has(oid)) published.set(oid, oid);
+  }
+  const checkOids = [...new Set([...externalToCheck, ...signedCandidateOids])];
+  const remoteObjects =
+    checkOids.length > 0
+      ? await inspectRemoteCommits(githubRepo.owner, githubRepo.name, checkOids, headers)
+      : new Map();
+
+  for (const oid of externalToCheck) {
+    const info = remoteObjects.get(oid);
+    if (!info || !info.exists) {
+      fail(
+        `base commit ${oid.slice(0, 7)} is not on GitHub (${githubRepo.full}); fetch from ${remoteName} and rebase or push the base branch first`,
+      );
+    }
+    if (!published.has(oid)) published.set(oid, oid);
+  }
+
+  const orderedCandidates = topoSortCommits(candidateOrder, commitParents);
+  const commitsToReplay = [];
+  for (const oid of orderedCandidates) {
+    const parents = commitParents.get(oid) || [];
+    const info = remoteObjects.get(oid);
+    const allParentsPublished = parents.every((parent) => published.has(parent));
+    if (allParentsPublished && info && info.exists && info.verified) {
+      published.set(oid, oid);
+      continue;
+    }
+    commitsToReplay.push(oid);
+  }
+
+  const coAuthorTrailer = process.env.EVE_GIT_CO_AUTHOR_TRAILER?.trim() || "";
+  const preparedCommits = new Map();
+  for (const oid of commitsToReplay) {
+    const parents = commitParents.get(oid) || [];
+    const message = formatCommitMessage(
+      git.run(["show", "-s", "--format=%B", oid]).toString(),
+      coAuthorTrailer,
+    );
+    const treeOid = git
+      .run(["rev-parse", `${oid}^{tree}`])
+      .toString()
+      .trim();
+
+    if (parents.length === 1) {
+      preparedCommits.set(oid, {
+        kind: "single",
+        oid,
+        parent: parents[0],
+        treeOid,
+        message,
+        changes: diffTreeChanges(parents[0], oid, git),
+      });
+    } else {
+      preparedCommits.set(oid, {
+        kind: "merge",
+        oid,
+        parent1: parents[0],
+        parent2: parents[1],
+        treeOid,
+        message,
+        mergePrep: prepareMergeReplay(parents[0], parents[1], oid, treeOid, git),
+      });
+    }
+  }
+
+  return { commitsToReplay, preparedCommits };
+}
+
+async function publishViaTempBranch({
+  activePlans,
+  commitsToReplay,
+  preparedCommits,
+  published,
+  repositoryId,
+  githubRepo,
+  fetchTarget,
+  headers,
+  git,
+  finalize,
+}) {
+  const tempBranch = `gh-signed-commit/push-${crypto.randomBytes(8).toString("hex")}`;
   const firstStep = preparedCommits.get(commitsToReplay[0]);
   const initialParentLocal = firstStep.kind === "single" ? firstStep.parent : firstStep.parent1;
   const initialParentSigned = published.get(initialParentLocal) || initialParentLocal;
@@ -471,47 +492,33 @@ async function main() {
   let tempHead = initialParentSigned;
   const fetchedOids = new Set();
 
+  const deleteTempRef = async () => {
+    try {
+      const response = await fetch(
+        `${API}/repos/${githubRepo.owner}/${githubRepo.name}/git/refs/${refPath(tempBranch)}`,
+        { method: "DELETE", headers },
+      );
+      if (response.ok) return;
+    } catch {}
+    process.stderr.write(
+      `gh-signed-push: could not delete temporary branch ${tempBranch}; delete it by hand\n`,
+    );
+  };
   const startTempDelete = () => {
     if (!tempCreated || tempDeletePromise) return tempDeletePromise;
-    tempDeletePromise = fetch(
-      API +
-        "/repos/" +
-        githubRepo.owner +
-        "/" +
-        githubRepo.name +
-        "/git/refs/" +
-        refPath(tempBranch),
-      { method: "DELETE", headers },
-    )
-      .then((response) => {
-        if (!response.ok) {
-          process.stderr.write(
-            "gh-signed-push: could not delete temporary branch " +
-              tempBranch +
-              "; delete it by hand\n",
-          );
-        }
-      })
-      .catch(() => {
-        process.stderr.write(
-          "gh-signed-push: could not delete temporary branch " +
-            tempBranch +
-            "; delete it by hand\n",
-        );
-      });
+    tempDeletePromise = deleteTempRef();
     return tempDeletePromise;
   };
-
   const fetchTempBranch = () => {
-    runGit("fetch", "--no-tags", "--refmap=", fetchTarget, "refs/heads/" + tempBranch);
+    git.run(["fetch", "--no-tags", "--refmap=", fetchTarget, `refs/heads/${tempBranch}`]);
     fetchedOids.add(tempHead);
   };
 
   try {
     await requestJson(
       "POST",
-      "/repos/" + githubRepo.owner + "/" + githubRepo.name + "/git/refs",
-      { ref: "refs/heads/" + tempBranch, sha: initialParentSigned },
+      `/repos/${githubRepo.owner}/${githubRepo.name}/git/refs`,
+      { ref: `refs/heads/${tempBranch}`, sha: initialParentSigned },
       headers,
     );
     tempCreated = true;
@@ -522,12 +529,10 @@ async function main() {
       const signedParent = published.get(localParent) || localParent;
 
       if (tempHead !== signedParent) {
-        if (!fetchedOids.has(tempHead)) {
-          fetchTempBranch();
-        }
+        if (!fetchedOids.has(tempHead)) fetchTempBranch();
         await requestJson(
           "PATCH",
-          "/repos/" + githubRepo.owner + "/" + githubRepo.name + "/git/refs/" + refPath(tempBranch),
+          `/repos/${githubRepo.owner}/${githubRepo.name}/git/refs/${refPath(tempBranch)}`,
           { sha: signedParent, force: true },
           headers,
         );
@@ -556,8 +561,7 @@ async function main() {
           step,
           headers,
           fetchTarget,
-          runGit,
-          tryGit,
+          git,
         });
         published.set(oid, mergedOid);
         tempHead = mergedOid;
@@ -565,38 +569,28 @@ async function main() {
       }
     }
 
-    if (!fetchedOids.has(tempHead)) {
-      fetchTempBranch();
-    }
+    if (!fetchedOids.has(tempHead)) fetchTempBranch();
 
     for (const plan of activePlans) {
       const signedOid = published.get(plan.localOid);
-      if (!signedOid) {
-        throw new Error("internal error: missing signed commit for " + plan.dstBranch);
-      }
-      const fetchedTree = tryGit("rev-parse", signedOid + "^{tree}");
-      const localTree = runGit("rev-parse", plan.localOid + "^{tree}")
+      if (!signedOid)
+        throw new Error(`internal error: missing signed commit for ${plan.dstBranch}`);
+      const fetchedTree = git.try("rev-parse", `${signedOid}^{tree}`);
+      const localTree = git
+        .run(["rev-parse", `${plan.localOid}^{tree}`])
         .toString()
         .trim();
       if (fetchedTree !== localTree) {
         throw new Error(
-          "GitHub created commit " +
-            signedOid +
-            " for " +
-            plan.dstBranch +
-            ", but its tree differs from the local commit tree; remote branches were left unchanged",
+          `GitHub created commit ${signedOid} for ${plan.dstBranch}, but its tree differs from the local commit tree; remote branches were left unchanged`,
         );
       }
     }
 
-    const refUpdates = buildRefUpdates(activePlans, published, gitBaseArgs);
-    await updateRefsAtomically(remoteState.repositoryId, refUpdates, headers);
+    const refUpdates = buildRefUpdates(activePlans, published, git);
+    await updateRefsAtomically(repositoryId, refUpdates, headers);
     startTempDelete();
-    reconcileLocalRefs(activePlans, published, remoteName, isNamedRemote, runGit, tryGit);
-    applyUpstreamConfig(plans, remoteName, isNamedRemote, parsed.setUpstream, runGit);
-    if (!parsed.quiet) {
-      printPushSummary(remoteUrl, activePlans, published, gitBaseArgs);
-    }
+    finalize(activePlans);
   } finally {
     await startTempDelete();
   }
@@ -610,8 +604,7 @@ async function replayMergeOnTemp({
   step,
   headers,
   fetchTarget,
-  runGit,
-  tryGit,
+  git,
 }) {
   let tip = signedParent1;
   if (step.mergePrep.restore.length > 0) {
@@ -619,9 +612,7 @@ async function replayMergeOnTemp({
       .split(/\r?\n/)
       .filter((line) => /^(?:Signed-off-by|Co-authored-by): \S/i.test(line))
       .join("\n");
-    const prepMessage = trailers
-      ? { headline: "Prepare merge of " + signedParent2.slice(0, 7), body: trailers }
-      : { headline: "Prepare merge of " + signedParent2.slice(0, 7) };
+    const prepMessage = commitMessage(`Prepare merge of ${signedParent2.slice(0, 7)}`, trailers);
     const prepCommit = await createCommitOnBranch(
       githubRepo.full,
       tempBranch,
@@ -635,7 +626,7 @@ async function replayMergeOnTemp({
   }
 
   const fullMessage = step.message.body
-    ? step.message.headline + "\n\n" + step.message.body
+    ? `${step.message.headline}\n\n${step.message.body}`
     : step.message.headline;
   const mergeResult = await mergeBranchOnGitHub(
     githubRepo.owner,
@@ -646,70 +637,57 @@ async function replayMergeOnTemp({
     headers,
   );
   if (mergeResult === null) {
-    throw new Error("GitHub reported " + tip + " already contains " + signedParent2);
+    throw new Error(`GitHub reported ${tip} already contains ${signedParent2}`);
   }
   const mergeOid = mergeResult.sha;
   warnSignOffIfMismatched(mergeOid, mergeResult.author, step.message);
 
-  runGit("fetch", "--no-tags", "--refmap=", fetchTarget, "refs/heads/" + tempBranch);
-  const fetchedTip = tryGit("rev-parse", "FETCH_HEAD");
-  const fetchedP1 = tryGit("rev-parse", "FETCH_HEAD^1");
-  const fetchedP2 = tryGit("rev-parse", "FETCH_HEAD^2");
+  git.run(["fetch", "--no-tags", "--refmap=", fetchTarget, `refs/heads/${tempBranch}`]);
+  const [fetchedTip, fetchedP1, fetchedP2, fetchedTree] = git
+    .run(["rev-parse", "FETCH_HEAD", "FETCH_HEAD^1", "FETCH_HEAD^2", "FETCH_HEAD^{tree}"])
+    .toString()
+    .trim()
+    .split("\n");
   if (fetchedTip !== mergeOid || fetchedP1 !== tip || fetchedP2 !== signedParent2) {
-    throw new Error("GitHub merge commit " + mergeOid + " does not have the expected parents");
+    throw new Error(`GitHub merge commit ${mergeOid} does not have the expected parents`);
   }
+  if (fetchedTree === step.treeOid) return mergeOid;
 
-  const fetchedTree = tryGit("rev-parse", "FETCH_HEAD^{tree}");
-  if (fetchedTree === step.treeOid) {
-    return mergeOid;
-  }
-
-  const resolveChanges = diffTreeChanges("FETCH_HEAD", step.oid, runGit);
+  const resolveChanges = diffTreeChanges("FETCH_HEAD", step.oid, git);
+  const resolveHeadline =
+    step.mergePrep.restore.length > 0
+      ? `${step.message.headline} (resolve conflicts)`
+      : step.message.headline;
+  const resolveMessage = commitMessage(resolveHeadline, step.message.body);
   const resolution = await createCommitOnBranch(
     githubRepo.full,
     tempBranch,
     mergeOid,
-    step.message.body
-      ? {
-          headline:
-            step.mergePrep.restore.length > 0
-              ? step.message.headline + " (resolve conflicts)"
-              : step.message.headline,
-          body: step.message.body,
-        }
-      : {
-          headline:
-            step.mergePrep.restore.length > 0
-              ? step.message.headline + " (resolve conflicts)"
-              : step.message.headline,
-        },
+    resolveMessage,
     resolveChanges,
     headers,
   );
-  warnSignOffIfMismatched(resolution.oid, resolution.author, step.message);
-  runGit("fetch", "--no-tags", "--refmap=", fetchTarget, "refs/heads/" + tempBranch);
-  if (tryGit("rev-parse", "FETCH_HEAD^{tree}") !== step.treeOid) {
-    throw new Error("GitHub merge resolution " + resolution.oid + " tree differs from local merge");
+  warnSignOffIfMismatched(resolution.oid, resolution.author, resolveMessage);
+  git.run(["fetch", "--no-tags", "--refmap=", fetchTarget, `refs/heads/${tempBranch}`]);
+  if (git.try("rev-parse", "FETCH_HEAD^{tree}") !== step.treeOid) {
+    throw new Error(`GitHub merge resolution ${resolution.oid} tree differs from local merge`);
   }
   return resolution.oid;
 }
 
-function prepareMergeReplay(parent1, parent2, mergeOid, mergeTreeOid, runGit, tryGit, gitBaseArgs) {
+function prepareMergeReplay(parent1, parent2, mergeOid, mergeTreeOid, git) {
   let restore = [];
   let mergeParent = parent1;
-  const cleanTree = tryMergeTree(parent1, parent2, gitBaseArgs);
-  if (cleanTree === null) {
-    const mergeBase = tryGit("merge-base", parent1, parent2);
+  if (tryMergeTree(parent1, parent2, git) === null) {
+    const mergeBase = git.try("merge-base", parent1, parent2);
     if (!mergeBase) {
       throw new Error(
-        "could not find merge-base for merge commit " +
-          mergeOid.slice(0, 7) +
-          "; fetch shared history before pushing",
+        `could not find merge-base for merge commit ${mergeOid.slice(0, 7)}; fetch shared history before pushing`,
       );
     }
-    const theirFiles = new Set(diffNameOnly(mergeBase, parent2, runGit));
+    const theirFiles = new Set(diffNameOnly(mergeBase, parent2, git));
     const theirDirs = new Set([...theirFiles].flatMap(ancestors));
-    const overlap = diffNameOnly(mergeBase, parent1, runGit).filter(
+    const overlap = diffNameOnly(mergeBase, parent1, git).filter(
       (file) =>
         theirFiles.has(file) ||
         theirDirs.has(file) ||
@@ -718,7 +696,7 @@ function prepareMergeReplay(parent1, parent2, mergeOid, mergeTreeOid, runGit, tr
     if (overlap.length > 0) {
       const restored = new Set(overlap);
       restore = parseRawDiff(
-        runGit(
+        git.run([
           "diff-tree",
           "--no-commit-id",
           "--no-renames",
@@ -728,120 +706,100 @@ function prepareMergeReplay(parent1, parent2, mergeOid, mergeTreeOid, runGit, tr
           "-z",
           parent1,
           mergeBase,
-        ),
+        ]),
       ).filter((entry) => restored.has(entry.path));
-      mergeParent = localCommit(
-        treeWith(parent1, restore, runGit, gitBaseArgs),
-        parent1,
-        gitBaseArgs,
-      );
+      mergeParent = localCommit(treeWith(parent1, restore, git), parent1, git);
     }
   }
   const prepChanges = changesFromRawEntries(restore, (entry) =>
-    runGit("cat-file", "blob", entry.newSha),
+    git.run(["cat-file", "blob", entry.newSha]),
   );
-  const expectedTree = tryMergeTree(mergeParent, parent2, gitBaseArgs);
+  const expectedTree = tryMergeTree(mergeParent, parent2, git);
   if (expectedTree === null) {
     throw new Error(
-      "cannot publish merge commit " +
-        mergeOid.slice(0, 7) +
-        " with signed commits: GitHub's merge would still conflict after restoring overlapping paths",
+      `cannot publish merge commit ${mergeOid.slice(0, 7)} with signed commits: GitHub's merge would still conflict after restoring overlapping paths`,
     );
   }
-  if (expectedTree !== mergeTreeOid) {
-    diffTreeChanges(expectedTree, mergeTreeOid, runGit);
-  }
+  if (expectedTree !== mergeTreeOid) diffTreeChanges(expectedTree, mergeTreeOid, git);
   return { restore, prepChanges };
 }
 
-function fetchAndVerifySingleDirect(fetchTarget, branch, signedOid, localTree, runGit) {
-  runGit("fetch", "--no-tags", "--refmap=", fetchTarget, "refs/heads/" + branch);
-  const fetchedOid = runGit("rev-parse", "FETCH_HEAD").toString().trim();
-  const fetchedTree = runGit("rev-parse", "FETCH_HEAD^{tree}").toString().trim();
+function fetchAndVerifySingleDirect(fetchTarget, branch, signedOid, localTree, git) {
+  git.run(["fetch", "--no-tags", "--refmap=", fetchTarget, `refs/heads/${branch}`]);
+  const [fetchedOid, fetchedTree] = git
+    .run(["rev-parse", "FETCH_HEAD", "FETCH_HEAD^{tree}"])
+    .toString()
+    .trim()
+    .split("\n");
   if (fetchedOid !== signedOid || fetchedTree !== localTree) {
     throw new Error(
-      "GitHub created commit " +
-        signedOid +
-        " on " +
-        branch +
-        ", but its tree differs from the local commit tree; local refs were left unchanged",
+      `GitHub created commit ${signedOid} on ${branch}, but its tree differs from the local commit tree; local refs were left unchanged`,
     );
   }
 }
 
-function findSignedCommitOids(oids, gitBaseArgs) {
+function findSignedCommitOids(oids, git) {
   if (oids.length === 0) return [];
-  const batch = execFileSync(REAL_GIT, [...gitBaseArgs, "cat-file", "--batch"], {
-    input: oids.join("\n") + "\n",
+  const batch = git.run(["cat-file", "--batch"], {
+    input: `${oids.join("\n")}\n`,
     stdio: ["pipe", "pipe", "pipe"],
-    maxBuffer: Infinity,
   });
   const signed = [];
   let offset = 0;
   for (let i = 0; i < oids.length && offset < batch.length; i += 1) {
     const headerEnd = batch.indexOf(10, offset);
     if (headerEnd === -1) break;
-    const meta = batch.subarray(offset, headerEnd).toString("utf8").split(" ");
-    const oid = meta[0];
-    const type = meta[1];
-    const size = Number.parseInt(meta[2] || "0", 10);
+    const [oid, type, sizeStr] = batch.subarray(offset, headerEnd).toString("utf8").split(" ");
+    const size = Number.parseInt(sizeStr || "", 10);
     offset = headerEnd + 1;
-    if (type !== "commit" || !Number.isFinite(size)) continue;
+    if (!Number.isFinite(size) || size < 0) continue;
     const content = batch.subarray(offset, offset + size).toString("utf8");
     offset += size + 1;
+    if (type !== "commit") continue;
     const split = content.indexOf("\n\n");
     const commitHeader = split === -1 ? content : content.slice(0, split);
-    if (/^gpgsig /m.test(commitHeader)) {
-      signed.push(oid);
-    }
+    if (/^gpgsig /m.test(commitHeader)) signed.push(oid);
   }
   return signed;
 }
 
-function buildRefUpdates(activePlans, published, gitBaseArgs) {
+function buildRefUpdates(activePlans, published, git) {
   return activePlans.map((plan) => {
     const signedOid = published.get(plan.localOid) || plan.localOid;
-    const needsForce =
-      plan.remoteOid !== null && !isLocalAncestor(plan.remoteOid, signedOid, gitBaseArgs);
+    const needsForce = plan.remoteOid !== null && !git.isAncestor(plan.remoteOid, signedOid);
     if (needsForce && !plan.forced) {
       throw new Error(
-        "! [rejected] " +
-          plan.src +
-          " -> " +
-          plan.dstBranch +
-          " (non-fast-forward; refusing forced update without --force or --force-with-lease)",
+        `! [rejected] ${plan.src} -> ${plan.dstBranch} (non-fast-forward; refusing forced update without --force or --force-with-lease)`,
       );
     }
     const update = {
-      name: "refs/heads/" + plan.dstBranch,
+      name: `refs/heads/${plan.dstBranch}`,
       afterOid: signedOid,
       force: needsForce,
     };
-    if (plan.useCompareAndSwap) {
-      update.beforeOid = plan.expectedRemoteOid;
-    }
+    if (plan.useCompareAndSwap) update.beforeOid = plan.expectedRemoteOid;
     return update;
   });
 }
 
-function reconcileLocalRefs(plans, published, remoteName, isNamedRemote, runGit, tryGit) {
+function reconcileLocalRefs(plans, published, remoteName, isNamedRemote, git) {
   for (const plan of plans) {
     const signedOid = published.get(plan.localOid) || plan.localOid;
     if (plan.localBranch) {
-      const currentRefOid = tryGit("rev-parse", "--verify", "refs/heads/" + plan.localBranch);
+      const currentRefOid = git.try("rev-parse", "--verify", `refs/heads/${plan.localBranch}`);
       if (currentRefOid === plan.localOid && signedOid !== plan.localOid) {
-        runGit(
+        git.run([
           "update-ref",
           "-m",
           "gh-signed-push: synced signed commit",
-          "refs/heads/" + plan.localBranch,
+          `refs/heads/${plan.localBranch}`,
           signedOid,
           plan.localOid,
-        );
+        ]);
       }
     }
     if (isNamedRemote) {
-      runGit("update-ref", "refs/remotes/" + remoteName + "/" + plan.dstBranch, signedOid);
+      git.run(["update-ref", `refs/remotes/${remoteName}/${plan.dstBranch}`, signedOid]);
     }
   }
 }
@@ -858,72 +816,41 @@ function topoSortCommits(order, commitParents) {
     }
     sorted.push(oid);
   };
-  for (const oid of order) {
-    visit(oid);
-  }
+  for (const oid of order) visit(oid);
   return sorted;
 }
 
-function applyUpstreamConfig(plans, remoteName, isNamedRemote, setUpstream, runGit) {
+function applyUpstreamConfig(plans, remoteName, isNamedRemote, setUpstream, git) {
   if (!setUpstream || !isNamedRemote) return;
   for (const plan of plans) {
     if (!plan.localBranch) continue;
-    runGit("branch", "--set-upstream-to=" + remoteName + "/" + plan.dstBranch, plan.localBranch);
+    git.run(["branch", `--set-upstream-to=${remoteName}/${plan.dstBranch}`, plan.localBranch]);
   }
 }
 
 function parseGitCommand(args) {
   const gitBaseArgs = [];
   let hasPushOption = false;
-  let i = 0;
-  while (i < args.length) {
+  for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    if (arg === "--") {
-      return { isPush: false, hasPushOption, gitBaseArgs, pushArgs: [] };
-    }
-    if (
-      arg === "-C" ||
-      arg === "-c" ||
-      arg === "--git-dir" ||
-      arg === "--work-tree" ||
-      arg === "--namespace" ||
-      arg === "--super-prefix" ||
-      arg === "--config-env" ||
-      arg === "--attr-source"
-    ) {
-      const next = args[i + 1];
-      if (next === undefined) {
-        fail("option " + arg + " requires a value");
-      }
-      if (arg === "-c" && /^push\.pushoption=/i.test(next)) {
-        hasPushOption = true;
-      } else {
-        gitBaseArgs.push(arg, next);
-      }
-      i += 2;
+    if (arg === "--") return { isPush: false, hasPushOption, gitBaseArgs, pushArgs: [] };
+    if (GIT_VALUE_OPTIONS.has(arg)) {
+      const next = args[++i];
+      if (next === undefined) fail(`option ${arg} requires a value`);
+      if (arg === "-c" && /^push\.pushoption=/i.test(next)) hasPushOption = true;
+      else gitBaseArgs.push(arg, next);
       continue;
     }
     if (arg.startsWith("-c") && arg.length > 2) {
-      const value = arg.slice(2);
-      if (/^push\.pushoption=/i.test(value)) {
-        hasPushOption = true;
-      } else {
-        gitBaseArgs.push(arg);
-      }
-      i += 1;
+      if (/^push\.pushoption=/i.test(arg.slice(2))) hasPushOption = true;
+      else gitBaseArgs.push(arg);
       continue;
     }
     if (arg.startsWith("-")) {
       gitBaseArgs.push(arg);
-      i += 1;
       continue;
     }
-    return {
-      isPush: arg === "push",
-      hasPushOption,
-      gitBaseArgs,
-      pushArgs: args.slice(i + 1),
-    };
+    return { isPush: arg === "push", hasPushOption, gitBaseArgs, pushArgs: args.slice(i + 1) };
   }
   return { isPush: false, hasPushOption, gitBaseArgs, pushArgs: [] };
 }
@@ -934,15 +861,10 @@ function parsePushArgs(args) {
     bareLease: false,
     leases: new Map(),
     forceIfIncludes: false,
-    atomic: false,
     setUpstream: false,
     dryRun: false,
     deleteFlag: false,
     tagsFlag: false,
-    followTags: false,
-    all: false,
-    mirror: false,
-    prune: false,
     quiet: false,
     hasPushOption: false,
     remote: null,
@@ -960,7 +882,10 @@ function parsePushArgs(args) {
       endOptions = true;
       continue;
     }
-    if (arg === "-f" || arg === "--force") {
+    if (Object.hasOwn(REJECTED_PUSH_FLAGS, arg)) {
+      fail(REJECTED_PUSH_FLAGS[arg]);
+    }
+    if (arg === "--force") {
       parsed.force = true;
     } else if (arg === "--force-with-lease") {
       parsed.bareLease = true;
@@ -973,39 +898,25 @@ function parsePushArgs(args) {
         parsed.bareLease = true;
       } else {
         const colon = raw.indexOf(":");
-        if (colon === -1) {
-          parsed.leases.set(normalizeBranchRef(raw), { expect: null });
-        } else {
-          const ref = normalizeBranchRef(raw.slice(0, colon));
-          const expect = raw.slice(colon + 1);
-          parsed.leases.set(ref, { expect });
-        }
+        if (colon === -1) parsed.leases.set(normalizeBranchRef(raw), { expect: null });
+        else
+          parsed.leases.set(normalizeBranchRef(raw.slice(0, colon)), {
+            expect: raw.slice(colon + 1),
+          });
       }
     } else if (arg === "--force-if-includes") {
       parsed.forceIfIncludes = true;
     } else if (arg === "--no-force-if-includes") {
       parsed.forceIfIncludes = false;
-    } else if (arg === "--atomic") {
-      parsed.atomic = true;
-    } else if (arg === "--no-atomic") {
-      parsed.atomic = false;
-    } else if (arg === "-u" || arg === "--set-upstream") {
+    } else if (arg === "--set-upstream") {
       parsed.setUpstream = true;
-    } else if (arg === "-n" || arg === "--dry-run") {
+    } else if (arg === "--dry-run") {
       parsed.dryRun = true;
-    } else if (arg === "-d" || arg === "--delete") {
+    } else if (arg === "--delete") {
       parsed.deleteFlag = true;
     } else if (arg === "--tags") {
       parsed.tagsFlag = true;
-    } else if (arg === "--follow-tags") {
-      parsed.followTags = true;
-    } else if (arg === "--all") {
-      parsed.all = true;
-    } else if (arg === "--mirror") {
-      parsed.mirror = true;
-    } else if (arg === "--prune") {
-      parsed.prune = true;
-    } else if (arg === "-q" || arg === "--quiet") {
+    } else if (arg === "--quiet") {
       parsed.quiet = true;
     } else if (
       arg === "-o" ||
@@ -1015,27 +926,10 @@ function parsePushArgs(args) {
     ) {
       parsed.hasPushOption = true;
       if (arg === "-o" || arg === "--push-option") i += 1;
-    } else if (
-      arg === "--no-verify" ||
-      arg === "--verify" ||
-      arg === "-v" ||
-      arg === "--verbose" ||
-      arg === "--progress" ||
-      arg === "--no-progress" ||
-      arg === "--porcelain" ||
-      arg === "--no-signed" ||
-      arg.startsWith("--signed") ||
-      arg === "-4" ||
-      arg === "--ipv4" ||
-      arg === "-6" ||
-      arg === "--ipv6"
-    ) {
+    } else if (IGNORED_PUSH_FLAGS.has(arg) || arg.startsWith("--signed")) {
       continue;
-    } else if (arg.startsWith("--repo=")) {
-      parsed.remote = arg.slice("--repo=".length) || null;
-      if (!parsed.remote) fail("--repo requires a value");
-    } else if (arg === "--repo") {
-      parsed.remote = args[++i] || null;
+    } else if (arg.startsWith("--repo=") || arg === "--repo") {
+      parsed.remote = arg === "--repo" ? args[++i] || null : arg.slice("--repo=".length) || null;
       if (!parsed.remote) fail("--repo requires a value");
     } else if (/^-[funqvd46]+$/.test(arg)) {
       for (const flag of arg.slice(1)) {
@@ -1046,7 +940,7 @@ function parsePushArgs(args) {
         else if (flag === "d") parsed.deleteFlag = true;
       }
     } else {
-      fail("unsupported git push option: " + arg);
+      fail(`unsupported git push option: ${arg}`);
     }
   }
   if (parsed.remote === null && positionals.length > 0) {
@@ -1068,32 +962,27 @@ function matchLease(dstBranch, parsed) {
   return null;
 }
 
-function resolveRemoteName(explicitRemote, tryGit) {
+function resolveRemoteName(explicitRemote, git) {
   if (explicitRemote) return explicitRemote;
-  const currentBranch = tryGit("symbolic-ref", "--quiet", "--short", "HEAD");
-  if (currentBranch) {
-    const pushRemote = tryGit("config", "--get", "branch." + currentBranch + ".pushRemote");
-    if (pushRemote) return pushRemote;
-  }
-  const pushDefault = tryGit("config", "--get", "remote.pushDefault");
-  if (pushDefault) return pushDefault;
-  if (currentBranch) {
-    const branchRemote = tryGit("config", "--get", "branch." + currentBranch + ".remote");
-    if (branchRemote) return branchRemote;
-  }
-  return "origin";
+  const currentBranch = git.try("symbolic-ref", "--quiet", "--short", "HEAD");
+  return (
+    (currentBranch && git.try("config", "--get", `branch.${currentBranch}.pushRemote`)) ||
+    git.try("config", "--get", "remote.pushDefault") ||
+    (currentBranch && git.try("config", "--get", `branch.${currentBranch}.remote`)) ||
+    "origin"
+  );
 }
 
-function resolvePushRemote(remoteName, tryGit) {
-  const configuredFetchUrl = tryGit("config", "--get", "remote." + remoteName + ".url");
+function resolvePushRemote(remoteName, git) {
+  const configuredFetchUrl = git.try("config", "--get", `remote.${remoteName}.url`);
   const isNamedRemote = configuredFetchUrl !== null;
   const configuredPushUrl = isNamedRemote
-    ? tryGit("config", "--get", "remote." + remoteName + ".pushurl")
+    ? git.try("config", "--get", `remote.${remoteName}.pushurl`)
     : null;
   const resolvedPushUrl = isNamedRemote
-    ? tryGit("remote", "get-url", "--push", remoteName)
+    ? git.try("remote", "get-url", "--push", remoteName)
     : remoteName;
-  const resolvedFetchUrl = isNamedRemote ? tryGit("remote", "get-url", remoteName) : null;
+  const resolvedFetchUrl = isNamedRemote ? git.try("remote", "get-url", remoteName) : null;
 
   const pushRewrittenToOtherHost =
     !configuredPushUrl &&
@@ -1120,14 +1009,12 @@ function resolvePushRemote(remoteName, tryGit) {
     ((configuredPushUrl && configuredPushUrl !== configuredFetchUrl) ||
       resolvedPushUrl !== resolvedFetchUrl),
   );
-  const fetchTarget =
-    !isNamedRemote || hasDistinctPushUrl ? resolvedPushUrl || remoteName : remoteName;
 
   return {
     isNamedRemote,
     githubRepo,
     remoteUrl: githubUrl || uniqueCandidates[0] || remoteName,
-    fetchTarget,
+    fetchTarget: !isNamedRemote || hasDistinctPushUrl ? resolvedPushUrl || remoteName : remoteName,
   };
 }
 
@@ -1137,9 +1024,7 @@ function parseGitHubRemote(url) {
     /^(?:[^@\s]+@)?github\.com:([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+?)(?:\.git)?$/i.exec(
       trimmed,
     );
-  if (scp) {
-    return { owner: scp[1], name: scp[2], full: scp[1] + "/" + scp[2] };
-  }
+  if (scp) return { owner: scp[1], name: scp[2], full: `${scp[1]}/${scp[2]}` };
   try {
     const parsed = new URL(trimmed);
     if (
@@ -1149,19 +1034,17 @@ function parseGitHubRemote(url) {
       const match = /^\/([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/i.exec(
         parsed.pathname,
       );
-      if (match) {
-        return { owner: match[1], name: match[2], full: match[1] + "/" + match[2] };
-      }
+      if (match) return { owner: match[1], name: match[2], full: `${match[1]}/${match[2]}` };
     }
   } catch {}
   return null;
 }
 
-function resolveRefspecs(rawRefspecs, remoteName, isNamedRemote, tryGit) {
-  const currentBranch = tryGit("symbolic-ref", "--quiet", "--short", "HEAD");
+function resolveRefspecs(rawRefspecs, remoteName, isNamedRemote, git) {
+  const currentBranch = git.try("symbolic-ref", "--quiet", "--short", "HEAD");
   let effectiveRefspecs = rawRefspecs;
   if (effectiveRefspecs.length === 0 && isNamedRemote) {
-    const configuredPush = tryGit("config", "--get-all", "remote." + remoteName + ".push");
+    const configuredPush = git.try("config", "--get-all", `remote.${remoteName}.push`);
     if (configuredPush) {
       effectiveRefspecs = configuredPush
         .split(/\r?\n/)
@@ -1170,7 +1053,7 @@ function resolveRefspecs(rawRefspecs, remoteName, isNamedRemote, tryGit) {
     }
   }
   if (effectiveRefspecs.length === 0) {
-    const pushDefault = (tryGit("config", "--get", "push.default") || "simple").toLowerCase();
+    const pushDefault = (git.try("config", "--get", "push.default") || "simple").toLowerCase();
     if (pushDefault === "nothing") {
       fail("push.default is set to 'nothing'; specify a refspec explicitly");
     }
@@ -1180,13 +1063,11 @@ function resolveRefspecs(rawRefspecs, remoteName, isNamedRemote, tryGit) {
       );
     }
     let dstBranch = currentBranch;
-    const branchRemote = tryGit("config", "--get", "branch." + currentBranch + ".remote");
-    const merge = tryGit("config", "--get", "branch." + currentBranch + ".merge");
+    const branchRemote = git.try("config", "--get", `branch.${currentBranch}.remote`);
+    const merge = git.try("config", "--get", `branch.${currentBranch}.merge`);
     const upstreamBranch = merge && merge.startsWith("refs/heads/") ? merge.slice(11) : null;
     if (pushDefault === "upstream" || pushDefault === "tracking") {
-      if (upstreamBranch) {
-        dstBranch = upstreamBranch;
-      }
+      if (upstreamBranch) dstBranch = upstreamBranch;
     } else if (
       pushDefault === "simple" &&
       upstreamBranch &&
@@ -1194,18 +1075,14 @@ function resolveRefspecs(rawRefspecs, remoteName, isNamedRemote, tryGit) {
       upstreamBranch !== currentBranch
     ) {
       fail(
-        "the upstream branch of your current branch (" +
-          upstreamBranch +
-          ") does not match the name of your current branch (" +
-          currentBranch +
-          "); specify a refspec explicitly",
+        `the upstream branch of your current branch (${upstreamBranch}) does not match the name of your current branch (${currentBranch}); specify a refspec explicitly`,
       );
     }
     return [
       {
         kind: "branch",
         force: false,
-        src: "refs/heads/" + currentBranch,
+        src: `refs/heads/${currentBranch}`,
         dstBranch,
         localBranch: currentBranch,
       },
@@ -1213,30 +1090,19 @@ function resolveRefspecs(rawRefspecs, remoteName, isNamedRemote, tryGit) {
   }
 
   return effectiveRefspecs.map((token) => {
-    let force = false;
-    let raw = token;
-    if (raw.startsWith("+")) {
-      force = true;
-      raw = raw.slice(1);
-    }
-    if (raw.includes("*")) {
-      fail("wildcard refspecs are not supported by signed push: " + token);
-    }
+    const force = token.startsWith("+");
+    const raw = force ? token.slice(1) : token;
+    if (raw.includes("*")) fail(`wildcard refspecs are not supported by signed push: ${token}`);
+
     const colon = raw.indexOf(":");
     if (colon !== -1) {
       const src = raw.slice(0, colon);
       const dst = raw.slice(colon + 1);
-      if (!src) {
-        return { kind: "delete", force, dst };
-      }
-      if (!dst) {
-        fail("invalid refspec: " + token);
-      }
-      if (dst.startsWith("refs/tags/")) {
-        return { kind: "tag", force, src, dst };
-      }
+      if (!dst) fail(`invalid refspec: ${token}`);
+      if (!src) return { kind: "delete", force, dst };
+      if (dst.startsWith("refs/tags/")) return { kind: "tag", force, src, dst };
       if (dst.startsWith("refs/") && !dst.startsWith("refs/heads/")) {
-        fail("signed push supports refs/heads/* branches only (got " + dst + ")");
+        fail(`signed push supports refs/heads/* branches only (got ${dst})`);
       }
       const dstBranch = normalizeBranchRef(dst);
       let localBranch = null;
@@ -1244,7 +1110,7 @@ function resolveRefspecs(rawRefspecs, remoteName, isNamedRemote, tryGit) {
         localBranch = currentBranch;
       } else if (src.startsWith("refs/heads/")) {
         localBranch = src.slice("refs/heads/".length);
-      } else if (tryGit("rev-parse", "--verify", "refs/heads/" + src) !== null) {
+      } else if (git.try("rev-parse", "--verify", `refs/heads/${src}`) !== null) {
         localBranch = src;
       }
       return { kind: "branch", force, src: src === "@" ? "HEAD" : src, dstBranch, localBranch };
@@ -1259,26 +1125,24 @@ function resolveRefspecs(rawRefspecs, remoteName, isNamedRemote, tryGit) {
       return {
         kind: "branch",
         force,
-        src: "refs/heads/" + currentBranch,
+        src: `refs/heads/${currentBranch}`,
         dstBranch: currentBranch,
         localBranch: currentBranch,
       };
     }
-    if (raw.startsWith("refs/tags/")) {
-      return { kind: "tag", force, src: raw, dst: raw };
-    }
+    if (raw.startsWith("refs/tags/")) return { kind: "tag", force, src: raw, dst: raw };
     if (raw.startsWith("refs/") && !raw.startsWith("refs/heads/")) {
-      fail("signed push supports refs/heads/* branches only (got " + raw + ")");
+      fail(`signed push supports refs/heads/* branches only (got ${raw})`);
     }
     const branchName = normalizeBranchRef(raw);
-    const hasLocalBranch = tryGit("rev-parse", "--verify", "refs/heads/" + branchName) !== null;
-    if (!hasLocalBranch && tryGit("rev-parse", "--verify", "refs/tags/" + raw) !== null) {
-      return { kind: "tag", force, src: "refs/tags/" + raw, dst: "refs/tags/" + raw };
+    const hasLocalBranch = git.try("rev-parse", "--verify", `refs/heads/${branchName}`) !== null;
+    if (!hasLocalBranch && git.try("rev-parse", "--verify", `refs/tags/${raw}`) !== null) {
+      return { kind: "tag", force, src: `refs/tags/${raw}`, dst: `refs/tags/${raw}` };
     }
     return {
       kind: "branch",
       force,
-      src: hasLocalBranch ? "refs/heads/" + branchName : raw,
+      src: hasLocalBranch ? `refs/heads/${branchName}` : raw,
       dstBranch: branchName,
       localBranch: hasLocalBranch ? branchName : null,
     };
@@ -1290,56 +1154,38 @@ async function resolveRepoAndRefs(owner, name, refspecs, headers) {
   const refFields = [];
   const variables = { owner, name };
   for (let i = 0; i < refspecs.length; i += 1) {
-    varDecls.push("$r" + i + ": String!");
-    refFields.push("b" + i + ": ref(qualifiedName: $r" + i + ") { target { oid } }");
-    variables["r" + i] = "refs/heads/" + refspecs[i].dstBranch;
+    varDecls.push(`$r${i}: String!`);
+    refFields.push(`b${i}: ref(qualifiedName: $r${i}) { target { oid } }`);
+    variables[`r${i}`] = `refs/heads/${refspecs[i].dstBranch}`;
   }
-  const query =
-    "query ResolvePushRefs(" +
-    varDecls.join(", ") +
-    ") { repository(owner: $owner, name: $name) { id " +
-    refFields.join(" ") +
-    " } }";
+  const query = `query ResolvePushRefs(${varDecls.join(", ")}) { repository(owner: $owner, name: $name) { id ${refFields.join(" ")} } }`;
   const payload = await graphql(query, variables, headers, "GitHub ref lookup failed");
   const repository = payload.data?.repository;
-  if (!repository?.id) {
-    throw new Error("GitHub repository not found: " + owner + "/" + name);
-  }
-  const remoteOids = refspecs.map((_, i) => repository["b" + i]?.target?.oid ?? null);
+  if (!repository?.id) throw new Error(`GitHub repository not found: ${owner}/${name}`);
   return {
     repositoryId: repository.id,
-    remoteOids,
+    remoteOids: refspecs.map((_, i) => repository[`b${i}`]?.target?.oid ?? null),
   };
 }
 
 async function inspectRemoteCommits(owner, name, oids, headers) {
   const results = new Map();
-  const batchSize = 50;
-  for (let start = 0; start < oids.length; start += batchSize) {
-    const batch = oids.slice(start, start + batchSize);
+  for (let start = 0; start < oids.length; start += 50) {
+    const batch = oids.slice(start, start + 50);
     const varDecls = ["$owner: String!", "$name: String!"];
     const fields = [];
     const variables = { owner, name };
     for (let i = 0; i < batch.length; i += 1) {
-      varDecls.push("$o" + i + ": GitObjectID!");
-      fields.push(
-        "o" + i + ": object(oid: $o" + i + ") { ... on Commit { oid signature { isValid } } }",
-      );
-      variables["o" + i] = batch[i];
+      varDecls.push(`$o${i}: GitObjectID!`);
+      fields.push(`o${i}: object(oid: $o${i}) { ... on Commit { oid signature { isValid } } }`);
+      variables[`o${i}`] = batch[i];
     }
-    const query =
-      "query InspectCommits(" +
-      varDecls.join(", ") +
-      ") { repository(owner: $owner, name: $name) { " +
-      fields.join(" ") +
-      " } }";
+    const query = `query InspectCommits(${varDecls.join(", ")}) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`;
     const payload = await graphql(query, variables, headers, "GitHub commit lookup failed");
     const repository = payload.data?.repository;
-    if (!repository) {
-      throw new Error("GitHub repository not found: " + owner + "/" + name);
-    }
+    if (!repository) throw new Error(`GitHub repository not found: ${owner}/${name}`);
     for (let i = 0; i < batch.length; i += 1) {
-      const obj = repository["o" + i];
+      const obj = repository[`o${i}`];
       results.set(batch[i], {
         exists: Boolean(obj?.oid),
         verified: obj?.signature?.isValid === true,
@@ -1364,14 +1210,10 @@ async function createCommitOnBranch(
     expectedHeadOid,
     message,
   };
-  if (changes.additions.length > 0 || changes.deletions.length > 0) {
-    input.fileChanges = changes;
-  }
+  if (changes.additions.length > 0 || changes.deletions.length > 0) input.fileChanges = changes;
   const payload = await graphql(query, { input }, headers, "GitHub commit failed");
   const commit = payload.data?.createCommitOnBranch?.commit;
-  if (!commit?.oid) {
-    throw new Error("GitHub commit returned no oid");
-  }
+  if (!commit?.oid) throw new Error("GitHub commit returned no oid");
   return { oid: commit.oid, author: commit.author ?? null };
 }
 
@@ -1386,10 +1228,10 @@ async function updateRefsAtomically(repositoryId, refUpdates, headers) {
   );
 }
 
-async function mergeBranchOnGitHub(owner, name, base, head, commitMessage, headers) {
+async function mergeBranchOnGitHub(owner, name, base, head, commitMessageText, headers) {
   const body = { base, head };
-  if (commitMessage) body.commit_message = commitMessage;
-  const response = await fetch(API + "/repos/" + owner + "/" + name + "/merges", {
+  if (commitMessageText) body.commit_message = commitMessageText;
+  const response = await fetch(`${API}/repos/${owner}/${name}/merges`, {
     method: "POST",
     headers,
     body: JSON.stringify(body),
@@ -1398,29 +1240,20 @@ async function mergeBranchOnGitHub(owner, name, base, head, commitMessage, heade
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw new Error(
-      "GitHub merge failed for " +
-        head +
-        " into " +
-        base +
-        ": " +
-        (payload.message || response.status),
+      `GitHub merge failed for ${head} into ${base}: ${payload.message || response.status}`,
     );
   }
   if (!payload.sha) throw new Error("GitHub merge returned no sha");
   if (payload.commit?.verification && payload.commit.verification.verified !== true) {
     throw new Error(
-      "GitHub did not verify merge commit " +
-        payload.sha +
-        " (" +
-        (payload.commit.verification.reason || "unverified") +
-        ")",
+      `GitHub did not verify merge commit ${payload.sha} (${payload.commit.verification.reason || "unverified"})`,
     );
   }
   return { sha: payload.sha, author: payload.commit?.author ?? null };
 }
 
 async function graphql(query, variables, headers, label) {
-  const response = await fetch(API + "/graphql", {
+  const response = await fetch(`${API}/graphql`, {
     method: "POST",
     headers,
     body: JSON.stringify({ query, variables }),
@@ -1428,29 +1261,27 @@ async function graphql(query, variables, headers, label) {
   const payload = await response.json().catch(() => ({}));
   if (!response.ok || payload.errors?.length) {
     throw new Error(
-      label +
-        ": " +
-        (payload.errors?.map((item) => item.message).join("; ") ||
-          payload.message ||
-          response.status),
+      `${label}: ${payload.errors?.map((item) => item.message).join("; ") || payload.message || response.status}`,
     );
   }
   return payload;
 }
 
 async function requestJson(method, pathname, body, headers) {
-  const response = await fetch(API + pathname, {
+  const response = await fetch(`${API}${pathname}`, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(
-      "GitHub " + method + " " + pathname + " failed: " + (payload.message || response.status),
-    );
+    throw new Error(`GitHub ${method} ${pathname} failed: ${payload.message || response.status}`);
   }
   return payload;
+}
+
+function commitMessage(headline, body) {
+  return body ? { headline, body } : { headline };
 }
 
 function formatCommitMessage(rawMessage, coAuthorTrailer) {
@@ -1458,10 +1289,8 @@ function formatCommitMessage(rawMessage, coAuthorTrailer) {
   const firstNewline = normalized.indexOf("\n");
   const headline = firstNewline === -1 ? normalized : normalized.slice(0, firstNewline);
   let body = firstNewline === -1 ? "" : normalized.slice(firstNewline + 1).replace(/^\n+/, "");
-  if (coAuthorTrailer) {
-    body = withCommitTrailer(body, coAuthorTrailer);
-  }
-  return body ? { headline, body } : { headline };
+  if (coAuthorTrailer) body = withCommitTrailer(body, coAuthorTrailer);
+  return commitMessage(headline, body);
 }
 
 function withCommitTrailer(body, trailer) {
@@ -1469,10 +1298,11 @@ function withCommitTrailer(body, trailer) {
   if (lines.includes(trailer.toLowerCase())) return body;
   const trimmed = body.trimEnd();
   if (!trimmed) return trailer;
-  const paragraphs = trimmed.split(/\r?\n[ \t]*\r?\n/);
-  const last = paragraphs.at(-1).split(/\r?\n/);
-  const extendsTrailers = last.every((line) => TRAILER_LINE.test(line));
-  return trimmed + (extendsTrailers ? "\n" : "\n\n") + trailer;
+  const last = trimmed
+    .split(/\r?\n[ \t]*\r?\n/)
+    .at(-1)
+    .split(/\r?\n/);
+  return `${trimmed}${last.every((line) => TRAILER_LINE.test(line)) ? "\n" : "\n\n"}${trailer}`;
 }
 
 function warnSignOffIfMismatched(oid, author, message) {
@@ -1484,23 +1314,15 @@ function warnSignOffIfMismatched(oid, author, message) {
   if (trailers.length === 0) return;
   const authorEmail = author.email.toLowerCase();
   if (trailers.some((trailer) => trailer.email.toLowerCase() === authorEmail)) return;
-  const identity = (author.name || "") + " <" + author.email + ">";
-  const found = trailers.map((trailer) => "<" + trailer.email + ">").join(", ");
+  const identity = `${author.name || ""} <${author.email}>`;
+  const found = trailers.map((trailer) => `<${trailer.email}>`).join(", ");
   process.stderr.write(
-    "gh-signed-push: sign-off mismatch on " +
-      oid +
-      ": GitHub recorded " +
-      identity +
-      " as author, but Signed-off-by names " +
-      found +
-      ". Use: Signed-off-by: " +
-      identity +
-      "\n",
+    `gh-signed-push: sign-off mismatch on ${oid}: GitHub recorded ${identity} as author, but Signed-off-by names ${found}. Use: Signed-off-by: ${identity}\n`,
   );
 }
 
-function diffTreeChanges(baseRef, targetRef, runGit) {
-  const raw = runGit(
+function diffTreeChanges(baseRef, targetRef, git) {
+  const raw = git.run([
     "diff-tree",
     "--no-commit-id",
     "--no-renames",
@@ -1510,9 +1332,9 @@ function diffTreeChanges(baseRef, targetRef, runGit) {
     "-z",
     baseRef,
     targetRef,
-  );
+  ]);
   return changesFromRawEntries(parseRawDiff(raw), (entry) =>
-    runGit("cat-file", "blob", entry.newSha),
+    git.run(["cat-file", "blob", entry.newSha]),
   );
 }
 
@@ -1527,22 +1349,16 @@ function changesFromRawEntries(entries, readContents) {
         (entry.newMode === "100644" || entry.newMode === "100755");
       if (!addsRegularFile && !keepsRegularMode) {
         throw new Error(
-          "cannot safely publish " +
-            JSON.stringify(entry.path) +
-            " (mode " +
-            entry.oldMode +
-            " -> " +
-            entry.newMode +
-            "); signed push adds non-executable regular files and edits regular files without changing their mode. Use a local signing key for new executable files, symlinks, submodules, or mode changes.",
+          `cannot safely publish ${JSON.stringify(entry.path)} (mode ${entry.oldMode} -> ${entry.newMode}); signed push adds non-executable regular files and edits regular files without changing their mode. Use a local signing key for new executable files, symlinks, submodules, or mode changes.`,
         );
       }
       additions.push({ path: entry.path, contents: readContents(entry).toString("base64") });
     } else if (entry.status === "D") {
       deletions.push({ path: entry.path });
     } else if (entry.status === "U") {
-      throw new Error("unmerged path: " + entry.path);
+      throw new Error(`unmerged path: ${entry.path}`);
     } else {
-      throw new Error("unsupported diff status " + entry.status + " for " + entry.path);
+      throw new Error(`unsupported diff status ${entry.status} for ${entry.path}`);
     }
   }
   return { additions, deletions };
@@ -1560,17 +1376,9 @@ function parseRawDiff(output) {
   return entries;
 }
 
-function diffNameOnly(fromRef, toRef, runGit) {
-  return runGit(
-    "diff-tree",
-    "--no-commit-id",
-    "--no-renames",
-    "--name-only",
-    "-r",
-    "-z",
-    fromRef,
-    toRef,
-  )
+function diffNameOnly(fromRef, toRef, git) {
+  return git
+    .run(["diff-tree", "--no-commit-id", "--no-renames", "--name-only", "-r", "-z", fromRef, toRef])
     .toString()
     .split("\0")
     .filter(Boolean);
@@ -1581,130 +1389,83 @@ function ancestors(file) {
   return parts.slice(1).map((_, index) => parts.slice(0, index + 1).join("/"));
 }
 
-function treeWith(base, entries, runGit, gitBaseArgs) {
-  const indexFile = runGit(
-    "rev-parse",
-    "--path-format=absolute",
-    "--git-path",
-    "gh-signed-push-index-" + crypto.randomBytes(4).toString("hex"),
-  )
+function treeWith(base, entries, git) {
+  const indexFile = git
+    .run([
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-path",
+      `gh-signed-push-index-${crypto.randomBytes(4).toString("hex")}`,
+    ])
     .toString()
     .trim();
   const env = { ...process.env, GIT_INDEX_FILE: indexFile };
   const input = entries
     .map(
       (entry) =>
-        (entry.status === "D" ? "0 " + ZERO_OID : entry.newMode + " " + entry.newSha) +
-        "\t" +
-        entry.path +
-        "\0",
+        `${entry.status === "D" ? `0 ${ZERO_OID}` : `${entry.newMode} ${entry.newSha}`}\t${entry.path}\0`,
     )
     .join("");
   try {
-    execFileSync(REAL_GIT, [...gitBaseArgs, "read-tree", base], {
-      env,
-      stdio: ["ignore", "ignore", "pipe"],
-    });
-    execFileSync(REAL_GIT, [...gitBaseArgs, "update-index", "-z", "--index-info"], {
+    git.run(["read-tree", base], { env, stdio: ["ignore", "ignore", "pipe"] });
+    git.run(["update-index", "-z", "--index-info"], {
       env,
       input,
       stdio: ["pipe", "ignore", "pipe"],
     });
-    return execFileSync(REAL_GIT, [...gitBaseArgs, "write-tree"], {
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-    })
-      .toString()
-      .trim();
+    return git.run(["write-tree"], { env }).toString().trim();
   } finally {
     fs.rmSync(indexFile, { force: true });
   }
 }
 
-function localCommit(tree, parent, gitBaseArgs) {
-  const identity = {
+function localCommit(tree, parent, git) {
+  const env = {
+    ...process.env,
     GIT_AUTHOR_NAME: "gh-signed-push",
     GIT_AUTHOR_EMAIL: "gh-signed-push@localhost",
     GIT_COMMITTER_NAME: "gh-signed-push",
     GIT_COMMITTER_EMAIL: "gh-signed-push@localhost",
   };
-  return execFileSync(
-    REAL_GIT,
-    [...gitBaseArgs, "commit-tree", "--no-gpg-sign", tree, "-p", parent, "-m", "prepare merge"],
-    { env: { ...process.env, ...identity }, stdio: ["ignore", "pipe", "pipe"] },
-  )
+  return git
+    .run(["commit-tree", "--no-gpg-sign", tree, "-p", parent, "-m", "prepare merge"], { env })
     .toString()
     .trim();
 }
 
-function tryMergeTree(left, right, gitBaseArgs) {
+function tryMergeTree(left, right, git) {
   try {
-    return execFileSync(REAL_GIT, [...gitBaseArgs, "merge-tree", "--write-tree", left, right], {
-      stdio: ["ignore", "pipe", "pipe"],
-      maxBuffer: Infinity,
-    })
-      .toString()
-      .split("\n")[0]
-      .trim();
+    return git.run(["merge-tree", "--write-tree", left, right]).toString().split("\n")[0].trim();
   } catch (error) {
     if (error && error.status === 1) return null;
     throw error;
   }
 }
 
-function isLocalAncestor(ancestor, descendant, gitBaseArgs) {
-  if (!ancestor || !descendant) return false;
-  if (ancestor === descendant) return true;
-  const result = spawnSync(
-    REAL_GIT,
-    [...gitBaseArgs, "merge-base", "--is-ancestor", ancestor, descendant],
-    { stdio: "ignore" },
-  );
-  return result.status === 0;
-}
-
 function refPath(branch) {
   return ["heads", ...branch.split("/")].map(encodeURIComponent).join("/");
 }
 
-function printPushSummary(remoteUrl, plans, published, gitBaseArgs) {
-  process.stderr.write("To " + remoteUrl + "\n");
+function printPushSummary(remoteUrl, plans, published, git, options = {}) {
+  const dryRun = options.dryRunCount !== undefined;
+  process.stderr.write(
+    dryRun
+      ? `To ${remoteUrl} (dry run, ${options.dryRunCount} commits to sign)\n`
+      : `To ${remoteUrl}\n`,
+  );
   for (const plan of plans) {
-    const signedOid = published.get(plan.localOid) || plan.localOid;
-    const label = (plan.localBranch || plan.src) + " -> " + plan.dstBranch;
+    const targetOid = dryRun ? plan.localOid : published.get(plan.localOid) || plan.localOid;
+    const label = `${plan.localBranch || plan.src} -> ${plan.dstBranch}`;
     if (plan.remoteOid === null) {
-      process.stderr.write(" * [new branch]      " + label + "\n");
-    } else if (!isLocalAncestor(plan.remoteOid, signedOid, gitBaseArgs)) {
+      process.stderr.write(` * [new branch]      ${label}\n`);
+    } else if (dryRun ? plan.forced : !git.isAncestor(plan.remoteOid, targetOid)) {
+      const suffix = dryRun ? "" : " (forced update)";
       process.stderr.write(
-        " + " +
-          plan.remoteOid.slice(0, 7) +
-          "..." +
-          signedOid.slice(0, 7) +
-          " " +
-          label +
-          " (forced update)\n",
+        ` + ${plan.remoteOid.slice(0, 7)}...${targetOid.slice(0, 7)} ${label}${suffix}\n`,
       );
     } else {
       process.stderr.write(
-        "   " + plan.remoteOid.slice(0, 7) + ".." + signedOid.slice(0, 7) + "  " + label + "\n",
-      );
-    }
-  }
-}
-
-function printDryRunSummary(remoteUrl, plans, commitCount) {
-  process.stderr.write("To " + remoteUrl + " (dry run, " + commitCount + " commits to sign)\n");
-  for (const plan of plans) {
-    const label = (plan.localBranch || plan.src) + " -> " + plan.dstBranch;
-    if (plan.remoteOid === null) {
-      process.stderr.write(" * [new branch]      " + label + "\n");
-    } else if (plan.forced) {
-      process.stderr.write(
-        " + " + plan.remoteOid.slice(0, 7) + "..." + plan.localOid.slice(0, 7) + " " + label + "\n",
-      );
-    } else {
-      process.stderr.write(
-        "   " + plan.remoteOid.slice(0, 7) + ".." + plan.localOid.slice(0, 7) + "  " + label + "\n",
+        `   ${plan.remoteOid.slice(0, 7)}..${targetOid.slice(0, 7)}  ${label}\n`,
       );
     }
   }
@@ -1730,13 +1491,11 @@ function passthroughRealGit(args) {
   delete env.GH_TOKEN;
   delete env.EVE_GIT_SIGNED_PUSH;
   const result = spawnSync(REAL_GIT, args, { env, stdio: "inherit" });
-  if (result.error) {
-    fail(result.error.message);
-  }
+  if (result.error) fail(result.error.message);
   process.exit(result.status ?? 1);
 }
 
 function fail(message) {
-  process.stderr.write("gh-signed-push: " + message + "\n");
+  process.stderr.write(`gh-signed-push: ${message}\n`);
   process.exit(1);
 }

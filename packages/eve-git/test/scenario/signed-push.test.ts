@@ -808,3 +808,29 @@ test("cleans up temp index under -C <subdir> and strips GH_TOKEN from git subpro
   );
   assert.equal(await readFile(probe, "utf8"), "");
 });
+
+test("rejects --tags with branch refspecs and matching ':' refspec without unsigned passthrough", async (t) => {
+  const { remote, work, runPush, runShim, dir } = await setupRepo(t);
+  await git(work, "checkout", "-b", "blocked");
+  await writeFile(join(work, "z.txt"), "z\n");
+  await git(work, "add", "z.txt");
+  await git(work, "commit", "-m", "blocked commit");
+
+  const mixedTags = await runPush(["push", "--tags", "origin", "blocked"]);
+  assert.equal(mixedTags.exitCode, 1);
+  assert.match(mixedTags.stderr, /cannot mix --tags with branch refspecs/u);
+  assert.equal(await git(remote, "for-each-ref", "refs/heads/blocked"), "");
+
+  const matchingRefspec = await runPush(["push", "origin", ":"]);
+  assert.equal(matchingRefspec.exitCode, 1);
+  assert.match(matchingRefspec.stderr, /invalid refspec/u);
+
+  const forcedMatching = await runPush(["push", "origin", "+:"]);
+  assert.equal(forcedMatching.exitCode, 1);
+  assert.match(forcedMatching.stderr, /invalid refspec/u);
+
+  const trailingSlashShim = await runShim(["status", "--short"], {
+    PATH: `${join(dir, "bin", "git-signed")}/:${process.env.PATH ?? "/usr/bin:/bin"}`,
+  });
+  assert.equal(trailingSlashShim.exitCode, 0, trailingSlashShim.stderr);
+});
