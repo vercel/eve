@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgent } from "#embed/create-agent.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { mockModel, type MockModelTool } from "#evals/mock-model.js";
+import { agent } from "#tools/framework/agent-entry.js";
 import type { ToolStub } from "#tool-stubs/types.js";
 
 const providerTools = vi.hoisted(() => ({ built: [] as string[] }));
@@ -117,5 +118,30 @@ describe("web_search stubs", () => {
         stubs: [{ ...STUB, match: { query: { const: "eve" } } }],
       }),
     ).rejects.toThrow('Tool stub "search" must be unconditional');
+  });
+
+  it("checks a subagent's web_search rule at its own path", async () => {
+    const runtime = createLocalRuntime({
+      agent: await createAgent({
+        instructions: "Delegate searches to a copy.",
+        model: mockModel({ ...GATEWAY, respond: "Done." }),
+        tools: { agent: agent({ models: "*" }) },
+      }),
+    });
+    const create = (rule: ToolStub) =>
+      runtime.createSession({
+        adapter: { kind: "http" },
+        auth: null,
+        input: { message: "Search." },
+        toolStubs: { token: crypto.randomUUID(), rules: [rule] },
+      });
+    try {
+      await expect(create({ ...STUB, tool: "agent/web_search" })).resolves.toBeDefined();
+      await expect(
+        create({ ...STUB, tool: "agent/web_search", match: { query: { const: "eve" } } }),
+      ).rejects.toThrow('Tool stub "search" must be unconditional');
+    } finally {
+      await runtime.dispose();
+    }
   });
 });
