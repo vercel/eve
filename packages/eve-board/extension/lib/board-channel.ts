@@ -99,7 +99,7 @@ import {
   CLAIM_WATCH_LABEL,
   endClaimRenewal,
   keepClaimInSlot,
-  renewClaimBeforeTask,
+  renewClaimInSlot,
   heldTaskClient,
   keepsClaim,
   renewClaimDuringCall,
@@ -150,6 +150,8 @@ export interface BoardChannelState {
   readonly profile?: string | null;
   /** The task this session claimed, renewed while it works; `null` once it's settled or lost. */
   task?: BoardClaim | null;
+  /** Whether the claim goes back to the queue when a turn ends with the task still held. Set on tasks a `multiTenant.resolve` wake claimed. */
+  releaseOnIdle?: boolean;
   /** The channel of the task the session claimed. A later message can move `channel` while the claim stays held, so grants are checked here. */
   taskChannel?: string | null;
   /** Whether the current turn answers a board-only message, so its automatic replies stay off synced platforms. */
@@ -417,6 +419,9 @@ export function createBoardChannel(
         ctx.state.task = payload.state.task;
         ctx.state.taskChannel = payload.state.taskChannel ?? null;
       }
+      if (payload.state?.releaseOnIdle !== undefined) {
+        ctx.state.releaseOnIdle = payload.state.releaseOnIdle;
+      }
       if (payload.state?.noSync !== undefined) ctx.state.noSync = payload.state.noSync;
       const answering = ctx.state.shownPromptId;
       if (payload.answerText !== undefined && answering !== undefined) {
@@ -535,7 +540,7 @@ export function createBoardChannel(
           );
         } else if (ctx.channel.state.task != null) {
           const client = await heldBoardClient(settings(), ctx.channel.state);
-          if (client !== null) await renewBeforeTask(client, ctx.channel.state);
+          if (client !== null) await renewClaimInSlot(client, stateSlot(ctx.channel.state));
         }
       },
       async "call.settled"(event, ctx) {
@@ -549,6 +554,9 @@ export function createBoardChannel(
       async "turn.settled"(event, ctx) {
         await liveTyping.clear(ctx);
         endRenewal(ctx.channel.state);
+        await bestEffort("idle claim release", () =>
+          releaseIdleClaim(() => heldBoardClient(settings(), ctx.channel.state), ctx.channel.state),
+        );
         await surface["turn.settled"](event, ctx);
       },
     },
@@ -944,6 +952,7 @@ interface Delivery {
   readonly profile?: string;
   readonly watch?: string;
   readonly task?: BoardClaim;
+  readonly releaseOnIdle?: boolean;
   readonly attributes?: Readonly<Record<string, string>>;
   readonly text?: string;
   readonly answerText?: string;
@@ -1179,6 +1188,7 @@ async function claimAndDeliver(
       context: [formatTaskContext(claimed, wake.boardKey)],
       idempotencyKey: `${keyPrefix(wake)}:task:${task.id}:${claim.epoch}`,
       profile: target.profile,
+      releaseOnIdle: target.releaseOnIdle ?? true,
       reply: false,
       task: claim,
       typing: client,
@@ -1294,6 +1304,7 @@ async function deliver(wake: Wake, message: BoardMessage, delivery: Delivery): P
       threadId: boardThreadId(message),
       ...(delivery.watch !== undefined && { watch: delivery.watch }),
       ...(delivery.task !== undefined && { task: delivery.task, taskChannel: message.channel }),
+      ...(delivery.releaseOnIdle !== undefined && { releaseOnIdle: delivery.releaseOnIdle }),
     },
     ...(delivery.text !== undefined && { text: delivery.text }),
     ...(delivery.answerText !== undefined && { answerText: delivery.answerText }),
@@ -1433,13 +1444,6 @@ export async function keepBoardClaim(client: BoardClient, state: BoardChannelSta
   await keepClaimInSlot(client, stateSlot(state));
 }
 
-export async function renewBeforeTask(
-  client: BoardClient,
-  state: BoardChannelState,
-): Promise<void> {
-  await renewClaimBeforeTask(client, stateSlot(state));
-}
-
 export async function settleAfterCall(
   client: BoardClient,
   channel: Pick<BoardEventContext, "board" | "state">,
@@ -1466,6 +1470,23 @@ export async function settleAfterCall(
       async () => void (await channel.board.reply({ noSync: true, text: problem })),
     );
   }
+}
+
+export async function releaseIdleClaim(
+  client: () => Promise<BoardClient | null>,
+  state: BoardChannelState,
+): Promise<void> {
+  const claim = state.task;
+  if (claim == null || state.releaseOnIdle !== true) return;
+  const holder = await client();
+  if (holder === null) return;
+  state.task = null;
+  stopClaimRenewal(claim.token);
+  const { problem } = await settleClaim(holder, claim, {
+    settled: "released",
+    task: claim.taskId,
+  });
+  if (problem !== undefined) log.warn(problem, { task: claim.taskId });
 }
 
 function threadHandle(

@@ -9,7 +9,6 @@ import {
   drainMatches,
   endRenewal,
   keepBoardClaim,
-  renewBeforeTask,
   renewDuringCall,
   settleAfterCall,
   type BoardChannelState,
@@ -341,25 +340,26 @@ test("a settlement gives up after a few tries and says so in the thread", async 
 
   assert.equal(outage.failures(), 3);
   assert.equal(state.task, null);
-  assert.match(notes[0] ?? "", /Its claim runs out within the hour/u);
+  assert.match(notes[0] ?? "", /Its claim runs out within five minutes/u);
   assert.equal((await client().thread(task.id)).message.task?.state, "claimed");
 });
 
-test("subagent calls renew the claim in full, once a minute however many start together", async () => {
+test("turn and call events renew a claim in full unless it was renewed in the last minute", async () => {
   const { as, calls } = await startBoard();
-  const { state, task } = await claimedTask(as, 3600);
+  const { state, task } = await claimedTask(as);
   const leftFor = (ms: number) => new Date(Date.now() + ms).toISOString();
 
-  state.task = { ...state.task!, until: leftFor(1_201_000) };
+  state.task = { ...state.task!, until: leftFor(101_000) };
+  for (let call = 0; call < 10; call += 1) await keepBoardClaim(client(), state);
+  assert.equal(renewalsOf(calls, task.id), 1, "101 seconds left is renewed, then it is fresh");
+  assert.ok(Date.parse(state.task!.until) - Date.now() > 240_000);
+
+  state.task = { ...state.task!, until: leftFor(300_000 - 59_000) };
   await keepBoardClaim(client(), state);
-  assert.equal(renewalsOf(calls, task.id), 0);
-
-  for (let call = 0; call < 10; call += 1) await renewBeforeTask(client(), state);
   assert.equal(renewalsOf(calls, task.id), 1);
-  assert.ok(Date.parse(state.task!.until) - Date.now() > 3_500_000);
 
-  state.task = { ...state.task!, until: leftFor(3_600_000 - 61_000) };
-  await renewBeforeTask(client(), state);
+  state.task = { ...state.task!, until: leftFor(300_000 - 61_000) };
+  await keepBoardClaim(client(), state);
   assert.equal(renewalsOf(calls, task.id), 2);
 });
 
@@ -387,18 +387,20 @@ function fakeIntervals(t: TestContext) {
       }, delay),
   );
   t.after(() => interval.mock.restore());
-  return async () => {
-    t.mock.timers.tick(30_000);
-    await Promise.all(callbacks.splice(0));
+  return async (times = 1) => {
+    for (let step = 0; step < times; step += 1) {
+      t.mock.timers.tick(30_000);
+      await Promise.all(callbacks.splice(0));
+    }
   };
 }
 
 const renewalsOf = (calls: readonly string[], task: string) =>
   calls.filter((call) => call === `POST /tasks/${task}/renew`).length;
 
-test("on a board that caps leases at five minutes, a running call renews every 30 seconds, with one timer for parallel calls", async (t) => {
+test("on a board that caps leases at five minutes, a running call renews a claim in its last third once, with one timer for parallel calls", async (t) => {
   const { as, calls } = await startBoard({ leaseCap: 300 });
-  const { state, task } = await claimedTask(as);
+  const { state, task } = await claimedTask(as, 100);
   const tick = fakeIntervals(t);
   const leased = state.task!.until;
 
@@ -408,8 +410,11 @@ test("on a board that caps leases at five minutes, a running call renews every 3
   assert.equal(renewalsOf(calls, task.id), 1);
   endRenewal(state, "c-1");
   assert.ok(Date.parse(state.task!.until) > Date.parse(leased));
+  assert.ok(Date.parse(state.task!.until) - Date.now() > 240_000);
+  await tick(6);
+  assert.equal(renewalsOf(calls, task.id), 1, "a fresh five minute lease is not renewed again");
   await tick();
-  assert.equal(renewalsOf(calls, task.id), 2);
+  assert.equal(renewalsOf(calls, task.id), 2, "it renews once under 100 seconds are left");
   endRenewal(state, "c-2");
   await tick();
   assert.equal(renewalsOf(calls, task.id), 2);
@@ -417,7 +422,7 @@ test("on a board that caps leases at five minutes, a running call renews every 3
 
 test("a running call leaves a claim with most of its lease left alone", async (t) => {
   const { as, calls } = await startBoard();
-  const { state, task } = await claimedTask(as, 3600);
+  const { state, task } = await claimedTask(as);
   const tick = fakeIntervals(t);
 
   renewDuringCall(client, state, "c-1");
@@ -430,7 +435,7 @@ test("a running call leaves a claim with most of its lease left alone", async (t
 
 test("a lost claim stops renewing and clears the session's claim when the call settles", async (t) => {
   const { as, calls } = await startBoard({ leaseCap: 300 });
-  const { state, task } = await claimedTask(as);
+  const { state, task } = await claimedTask(as, 100);
   const tick = fakeIntervals(t);
   const claim = state.task!;
   await client().held(claim).release();
@@ -576,7 +581,7 @@ test("the claims hook renews a tool-claimed task across parallel calls, clears i
 
   await events["call.started"]!({ data: { callId: "c-1" } }, {});
   await events["call.started"]!({ data: { callId: "c-2" } }, {});
-  await tick();
+  await tick(7);
   assert.equal(renewalsOf(calls, String(task.id)), 1);
   await events["call.settled"]!({ data: { callId: "c-1" } }, {});
   assert.ok(Date.parse(readSessionClaim()!.claim.until) > Date.parse(initialUntil));
@@ -584,6 +589,7 @@ test("the claims hook renews a tool-claimed task across parallel calls, clears i
 
   const heldClaim = readSessionClaim()!.claim;
   await client().held(heldClaim).release();
+  await tick(3);
   await events["call.started"]!({ data: { callId: "c-3", taskId: "sub-1" } }, {});
   assert.equal(readSessionClaim(), null);
   await events["turn.settled"]!({}, {});
