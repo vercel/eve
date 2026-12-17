@@ -2147,6 +2147,24 @@ test("an idle release that cannot get its client keeps the claim and rejects, so
   assert.equal((await julian.thread(id)).message.task?.state, "ready");
 });
 
+test("a task a profile handed back unfinished is not given to that profile again", async () => {
+  const { id, state } = await heldTaskState(idleSettings(), "Fix the cache.");
+  const julian = createBoardClient({ id: "brd_a1", profile: "julian-claude", team: "team_x" });
+
+  await releaseIdleClaim(async () => julian, state);
+  assert.equal((await julian.thread(id)).message.task?.state, "ready");
+
+  const wake = recorder();
+  await wakeOnce(
+    tenantRoute(idleSettings()),
+    { board: "brd_a1", team: "team_x" },
+    wake.from,
+    wake.deliveries,
+  );
+  assert.equal(wake.deliveries.length, 0);
+  assert.equal((await julian.thread(id)).message.task?.state, "ready");
+});
+
 test("the channel's turn.settled hook hands an idle claim back to the board, and a held one stays", async () => {
   for (const [releaseOnIdle, expected] of [
     [undefined, "ready"],

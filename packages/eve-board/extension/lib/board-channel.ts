@@ -97,6 +97,7 @@ import {
 import {
   CLAIM_LEASE_SECONDS,
   CLAIM_WATCH_LABEL,
+  releasedByLabel,
   endClaimRenewal,
   keepClaimInSlot,
   renewClaimInSlot,
@@ -1080,7 +1081,15 @@ async function resolvedTaskDelivery(
     tenant: wake.tenant,
     watcher: match.watcher,
   });
+  const retaking = event.type === "task.released" || event.type === "task.expired";
   for (const target of targets) {
+    if (retaking && task.labels[releasedByLabel(target.profile)] !== undefined) {
+      log.warn("this profile already handed the task back unfinished; left it for another", {
+        profile: target.profile,
+        task: task.id,
+      });
+      continue;
+    }
     if (await claimAndDeliver(wake, task, target)) return true;
   }
   return false;
@@ -1418,6 +1427,9 @@ export async function releaseIdleClaim(
   if (claim == null || state.releaseOnIdle !== true) return;
   const holder = await client();
   if (holder === null) return;
+  if (state.profile != null) {
+    await holder.label(claim.taskId, { set: { [releasedByLabel(state.profile)]: "1" } });
+  }
   state.task = null;
   stopClaimRenewal(claim.token);
   const { problem } = await settleClaim(holder, claim, {
