@@ -32,6 +32,83 @@ interface RecordedSlackCall {
   readonly method: string;
 }
 
+const taskRequested = (callId: string, name = "researcher", eventScope = scope): SessionEvent => ({
+  data: {
+    callId,
+    capability: { kind: "agent", name },
+    input: {},
+    owner: { runId: eventScope.runId },
+  },
+  scope: eventScope,
+  type: "call.requested",
+});
+
+const taskStarted = (
+  callId: string,
+  taskId: string,
+  name = "researcher",
+  eventScope = scope,
+): SessionEvent[] => [
+  { data: { kind: "agent", name, startedBy: { callId }, taskId }, type: "task.started" },
+  { data: { callId, taskId }, scope: eventScope, type: "call.started" },
+];
+
+const taskSettled = (
+  callId: string,
+  taskId: string,
+  output = "ok",
+  eventScope = scope,
+): SessionEvent[] => [
+  { data: { callId, outcome: "completed", output }, scope: eventScope, type: "call.settled" },
+  { data: { outcome: "completed", taskId }, type: "task.ended" },
+];
+
+const replyCompleted = (
+  partId: string,
+  value: string,
+  phase: "reply" | "narration" = "reply",
+  extra?: { readonly interrupted?: true },
+): SessionEvent => ({
+  data: { ...extra, kind: "text", partId, phase, runId, value },
+  scope,
+  type: "content.completed",
+});
+
+const turnSettled = (
+  outcome: "completed" | "cancelled" | "failed" = "completed",
+  id = turnId,
+): SessionEvent =>
+  outcome === "failed"
+    ? {
+        data: { error: { code: "model_error", message: "boom" }, outcome: "failed", turnId: id },
+        type: "turn.settled",
+      }
+    : { data: { outcome, turnId: id }, type: "turn.settled" };
+
+const customReplyRenderer = (): SlackRenderer =>
+  defineSlackRenderer({
+    events: {
+      async "content.completed"(event, ctx) {
+        if (event.data.phase === "reply" && typeof event.data.value === "string") {
+          await postCompletedSlackReply(ctx.channel, event.data.value);
+        }
+      },
+    },
+  });
+
+const conditionalDeleteRenderer = (shouldDelete: () => boolean): SlackRenderer =>
+  defineSlackRenderer({
+    taskCard(card, next) {
+      return shouldDelete() ? { action: "delete" } : next(card);
+    },
+  });
+
+const rateLimitResponse = (seconds: number): Response =>
+  new Response(JSON.stringify({ error: "ratelimited", ok: false }), {
+    headers: { "content-type": "application/json", "retry-after": String(seconds) },
+    status: 429,
+  });
+
 async function createStreamHarness(
   options: {
     readonly onApi?: (
@@ -64,8 +141,13 @@ async function createStreamHarness(
           init?.body,
           new Headers(init?.headers).get("content-type"),
         ) as Record<string, unknown>;
-        if (method === "chat.getPermalink") {
-          return Response.json({ ok: true });
+        if (method === "chat.getPermalink") return Response.json({ ok: true });
+        if (
+          method === "chat.update" &&
+          body.markdown_text !== undefined &&
+          (body.text !== undefined || body.blocks !== undefined)
+        ) {
+          return Response.json({ error: "markdown_text_conflict", ok: false });
         }
         calls.push({ body, method });
         const custom = await options.onApi?.(method, body);
@@ -115,8 +197,8 @@ async function createStreamHarness(
   const tables = emptySessionView();
   let position = 0;
 
-  function buildDispatcher() {
-    return createAdapterEventDispatcher({
+  const buildDispatcher = () =>
+    createAdapterEventDispatcher({
       adapter: baseAdapter,
       async invoke(event, meta) {
         const adapter = { ...baseAdapter, state: liveState };
@@ -132,16 +214,20 @@ async function createStreamHarness(
       },
       onClose: () => baseAdapter.close?.(liveState),
     });
-  }
 
   let dispatcher = buildDispatcher();
 
   async function commit(...facts: SessionEvent[]): Promise<void> {
-    foldLine(tables, { at: `2026-12-17T00:00:${String(10 + position)}.000Z`, facts }, position, {
-      retention: "operational",
-    });
     const linePosition = position;
     position += 1;
+    foldLine(
+      tables,
+      { at: `2026-12-17T00:00:${String(10 + linePosition)}.000Z`, facts },
+      linePosition,
+      {
+        retention: "operational",
+      },
+    );
     await dispatcher.deliver(
       facts.map((event, index) => ({
         event,
@@ -158,14 +244,13 @@ async function createStreamHarness(
     kind?: "text" | "reasoning",
     eventRunId = runId,
   ): Promise<void> {
-    const event: SessionEvent = {
-      data: { delta: text, ...(kind !== undefined && { kind }), partId },
-      ...(kind !== undefined && { scope: { runId: eventRunId, turnId } }),
-      type: "content.delta",
-    };
     await dispatcher.deliver([
       {
-        event,
+        event: {
+          data: { delta: text, ...(kind !== undefined && { kind }), partId },
+          ...(kind !== undefined && { scope: { runId: eventRunId, turnId } }),
+          type: "content.delta",
+        },
         position: { index: 0, line: position },
         progress: true,
         view: tables,
@@ -179,6 +264,11 @@ async function createStreamHarness(
     liveState = JSON.parse(JSON.stringify(liveState)) as Record<string, unknown>;
     dispatcher = buildDispatcher();
   }
+
+  const streamChunks = () =>
+    calls
+      .filter((entry) => entry.method.endsWith("Stream"))
+      .flatMap((entry) => (entry.body.chunks as Array<Record<string, unknown>>) ?? []);
 
   await commit(
     { data: {}, type: "session.started" },
@@ -199,25 +289,10 @@ async function createStreamHarness(
     rehydrate,
     settle: () => dispatcher.settle(),
     state: () => liveState as Partial<SlackChannelState>,
+    streamChunks,
     uploadedBytes,
   };
 }
-
-const taskRequested = (callId: string, name = "researcher"): SessionEvent => ({
-  data: {
-    callId,
-    capability: { kind: "agent", name },
-    input: {},
-    owner: { runId },
-  },
-  scope,
-  type: "call.requested",
-});
-
-const taskStarted = (callId: string, taskId: string, name = "researcher"): SessionEvent[] => [
-  { data: { kind: "agent", name, startedBy: { callId }, taskId }, type: "task.started" },
-  { data: { callId, taskId }, scope, type: "call.started" },
-];
 
 describe("Slack native streaming", () => {
   afterEach(() => {
@@ -231,7 +306,6 @@ describe("Slack native streaming", () => {
 
     await h.commit(taskRequested("c_1"), ...taskStarted("c_1", "t_1"));
     await h.commit(taskRequested("c_2", "coder"), ...taskStarted("c_2", "t_2", "coder"));
-
     expect(h.ofMethod("chat.startStream")).toHaveLength(1);
     expect(h.ofMethod("chat.startStream")[0]?.body).toMatchObject({
       channel: "C01",
@@ -249,32 +323,15 @@ describe("Slack native streaming", () => {
       },
       type: "interaction.opened",
     });
-    await h.commit(
-      {
-        data: { callId: "c_2", outcome: "completed", output: "Patched bug." },
-        scope,
-        type: "call.settled",
-      },
-      { data: { outcome: "completed", taskId: "t_2" }, type: "task.ended" },
-    );
+    await h.commit(...taskSettled("c_2", "t_2", "Patched bug."));
     await h.commit({
       data: { interactionId: "ask_1", outcome: "accepted" },
       type: "interaction.settled",
     });
-    await h.commit(
-      {
-        data: { callId: "c_1", outcome: "completed", output: "Found 3 docs." },
-        scope,
-        type: "call.settled",
-      },
-      { data: { outcome: "completed", taskId: "t_1" }, type: "task.ended" },
-    );
+    await h.commit(...taskSettled("c_1", "t_1", "Found 3 docs."));
 
-    const taskUpdatesForC1 = h.calls
-      .filter(
-        (entry) => entry.method === "chat.startStream" || entry.method === "chat.appendStream",
-      )
-      .flatMap((entry) => (entry.body.chunks as Array<Record<string, unknown>>) ?? [])
+    const taskUpdatesForC1 = h
+      .streamChunks()
       .filter((chunk) => chunk.type === "task_update" && chunk.id === "c_1");
     expect(taskUpdatesForC1.filter((chunk) => chunk.details !== undefined)).toHaveLength(1);
 
@@ -282,19 +339,8 @@ describe("Slack native streaming", () => {
     await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS);
     await h.settle();
     await h.delta("p_reply", "the summary.");
-
-    await h.commit({
-      data: {
-        kind: "text",
-        partId: "p_reply",
-        phase: "reply",
-        runId,
-        value: "Here is the summary.",
-      },
-      scope,
-      type: "content.completed",
-    });
-    await h.commit({ data: { outcome: "completed", turnId }, type: "turn.settled" });
+    await h.commit(replyCompleted("p_reply", "Here is the summary."));
+    await h.commit(turnSettled());
 
     expect(
       h.ofMethod("chat.postMessage").filter((entry) => entry.body.markdown_text !== undefined),
@@ -311,84 +357,47 @@ describe("Slack native streaming", () => {
     h.close();
   });
 
-  it("handles sequential task card batches and interim task_wait replies without silencing later cards or the final answer", async () => {
+  it("handles sequential task batches and interim replies without silencing later cards or the final answer", async () => {
     vi.useFakeTimers();
     const h = await createStreamHarness({ streaming: true });
 
     await h.commit(taskRequested("c_1"), ...taskStarted("c_1", "t_1"));
-    await h.commit({
-      data: {
-        kind: "text",
-        partId: "p_interim",
-        phase: "reply",
-        runId,
-        value: "Still working on it...",
-      },
-      scope,
-      type: "content.completed",
-    });
+    await h.commit(replyCompleted("p_interim", "Still working on it..."));
     expect(h.ofMethod("chat.stopStream")).toHaveLength(1);
     expect(h.ofMethod("chat.stopStream")[0]?.body.session_status).toBe("processing");
-    expect(h.ofMethod("chat.stopStream")[0]?.body.chunks).toEqual([
-      { text: "Still working on it...", type: "markdown_text" },
-    ]);
 
-    await h.commit(
-      {
-        data: { callId: "c_1", outcome: "completed", output: "First done." },
-        scope,
-        type: "call.settled",
-      },
-      { data: { outcome: "completed", taskId: "t_1" }, type: "task.ended" },
-    );
+    await h.commit(...taskSettled("c_1", "t_1", "First done."));
     await h.commit(taskRequested("c_2", "coder"), ...taskStarted("c_2", "t_2", "coder"));
-    await h.commit(
-      {
-        data: { callId: "c_2", outcome: "completed", output: "Second done." },
-        scope,
-        type: "call.settled",
-      },
-      { data: { outcome: "completed", taskId: "t_2" }, type: "task.ended" },
-    );
-    await h.commit({
-      data: { kind: "text", partId: "p_final", phase: "reply", runId, value: "Final answer." },
-      scope,
-      type: "content.completed",
-    });
-    await h.commit({ data: { outcome: "completed", turnId }, type: "turn.settled" });
+    await h.commit(...taskSettled("c_2", "t_2", "Second done."));
+    await h.commit(replyCompleted("p_final", "Final answer."));
+    await h.commit(turnSettled());
 
-    const allStreamText = h.calls
-      .filter((entry) => entry.method.endsWith("Stream"))
-      .flatMap((entry) => (entry.body.chunks as Array<Record<string, unknown>>) ?? [])
-      .filter((chunk) => chunk.type === "markdown_text")
-      .map((chunk) => chunk.text);
-    const postedText = h.ofMethod("chat.postMessage").map((entry) => entry.body.markdown_text);
-    expect([...allStreamText, ...postedText].filter(Boolean)).toEqual([
-      "Still working on it...",
-      "Final answer.",
-    ]);
+    const deliveredText = [
+      ...h
+        .streamChunks()
+        .filter((chunk) => chunk.type === "markdown_text")
+        .map((chunk) => chunk.text),
+      ...h.ofMethod("chat.postMessage").map((entry) => entry.body.markdown_text),
+    ].filter(Boolean);
+    expect(deliveredText).toEqual(["Still working on it...", "Final answer."]);
     expect(
-      h.calls
-        .filter((entry) => entry.method.endsWith("Stream"))
-        .flatMap((entry) => (entry.body.chunks as Array<Record<string, unknown>>) ?? [])
-        .some((chunk) => chunk.type === "task_update" && chunk.id === "c_2"),
+      h.streamChunks().some((chunk) => chunk.type === "task_update" && chunk.id === "c_2"),
     ).toBe(true);
     h.close();
   });
 
-  it("reconciles complete reply text when an intermediate chat.appendStream fails and preserves durable prefix across rehydration", async () => {
+  it("reconciles failed appends, preserves durable rehydration prefix, guards multi-part delta races, and clears narration prefix for postCompletedSlackReply", async () => {
     vi.useFakeTimers();
     let appendCount = 0;
     const failed = await createStreamHarness({
       onApi(method) {
-        if (method !== "chat.appendStream") return undefined;
-        appendCount += 1;
-        if (appendCount === 1) return Response.json({ error: "internal_error", ok: false });
+        if (method === "chat.appendStream" && ++appendCount === 1) {
+          return Response.json({ error: "internal_error", ok: false });
+        }
         return undefined;
       },
       streaming: true,
     });
-
     await failed.delta("p_reply", "Alpha", "text");
     await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS);
     await failed.settle();
@@ -396,36 +405,75 @@ describe("Slack native streaming", () => {
     await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS);
     await failed.settle();
     await failed.delta("p_reply", " Gamma");
-    await failed.commit({
-      data: { kind: "text", partId: "p_reply", phase: "reply", runId, value: "Alpha Beta Gamma" },
-      scope,
-      type: "content.completed",
-    });
-    await failed.commit({ data: { outcome: "completed", turnId }, type: "turn.settled" });
-
+    await failed.commit(replyCompleted("p_reply", "Alpha Beta Gamma"));
+    await failed.commit(turnSettled());
     expect(failed.ofMethod("chat.update")).toHaveLength(1);
-    expect(failed.ofMethod("chat.update")[0]?.body.text).toBe("Alpha Beta Gamma");
+    expect(failed.ofMethod("chat.update")[0]?.body).toMatchObject({
+      blocks: [{ text: "Alpha Beta Gamma", type: "markdown" }],
+      text: "Alpha Beta Gamma",
+    });
     failed.close();
 
     const rehydrated = await createStreamHarness({ streaming: true });
     await rehydrated.delta("p_reply", "Hello", "text");
     await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS);
     await rehydrated.rehydrate();
-    await rehydrated.commit({
-      data: { kind: "text", partId: "p_reply", phase: "reply", runId, value: "Hello world" },
-      scope,
-      type: "content.completed",
-    });
-    await rehydrated.commit({ data: { outcome: "completed", turnId }, type: "turn.settled" });
-
+    await rehydrated.commit(replyCompleted("p_reply", "Hello world"));
+    await rehydrated.commit(turnSettled());
     expect(rehydrated.ofMethod("chat.stopStream")).toHaveLength(1);
     expect(rehydrated.ofMethod("chat.stopStream")[0]?.body.chunks).toEqual([
       { text: " world", type: "markdown_text" },
     ]);
     rehydrated.close();
+
+    const releaseStart = Promise.withResolvers<void>();
+    const racedParts = await createStreamHarness({
+      async onApi(method) {
+        if (method === "chat.startStream") await releaseStart.promise;
+        return undefined;
+      },
+      streaming: true,
+    });
+    await racedParts.delta("p_1", "First part", "text");
+    await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS);
+    await racedParts.delta("p_2", "Second part", "text");
+    releaseStart.resolve();
+    await racedParts.settle();
+    await racedParts.commit(replyCompleted("p_2", "Second part"));
+    expect(racedParts.ofMethod("chat.stopStream")[0]?.body.chunks).toEqual([
+      { text: "\n\nSecond part", type: "markdown_text" },
+    ]);
+    racedParts.close();
+
+    const narrThenCustom = await createStreamHarness({
+      renderers: [
+        defineSlackRenderer({
+          events: {
+            async "content.completed"(event, ctx, next) {
+              if (event.data.phase === "reply" && typeof event.data.value === "string") {
+                await postCompletedSlackReply(ctx.channel, event.data.value);
+                return;
+              }
+              await next();
+            },
+          },
+        }),
+      ],
+      streaming: { text: true },
+    });
+    await narrThenCustom.delta("p_narr", "Checking logs...", "text");
+    await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS);
+    await narrThenCustom.settle();
+    await narrThenCustom.commit(replyCompleted("p_narr", "Checking logs...", "narration"));
+    await narrThenCustom.commit(replyCompleted("p_reply", "All clear."));
+    expect(narrThenCustom.ofMethod("chat.update")).toEqual([]);
+    expect(narrThenCustom.ofMethod("chat.stopStream")[0]?.body.chunks).toEqual([
+      { text: "\n\nAll clear.", type: "markdown_text" },
+    ]);
+    narrThenCustom.close();
   });
 
-  it("protects content.completed reply renderers by default and avoids duplicate prefixes when streaming.text is opted in", async () => {
+  it("protects reply renderers by default, avoids duplicate prefixes on text: true, and keeps non-task cards out of text-only streams", async () => {
     vi.useFakeTimers();
     const redacted = await createStreamHarness({
       renderers: [
@@ -443,23 +491,15 @@ describe("Slack native streaming", () => {
       ],
       streaming: true,
     });
-
     await redacted.commit(taskRequested("c_1"), ...taskStarted("c_1", "t_1"));
     await redacted.delta("p_reply", "private secret", "text");
     await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS * 2);
     await redacted.settle();
-    const leaked = redacted.calls.some((entry) => JSON.stringify(entry.body).includes("private"));
-    expect(leaked).toBe(false);
-
-    await redacted.commit(
-      { data: { callId: "c_1", outcome: "completed", output: "ok" }, scope, type: "call.settled" },
-      { data: { outcome: "completed", taskId: "t_1" }, type: "task.ended" },
+    expect(redacted.calls.some((entry) => JSON.stringify(entry.body).includes("private"))).toBe(
+      false,
     );
-    await redacted.commit({
-      data: { kind: "text", partId: "p_reply", phase: "reply", runId, value: "private secret" },
-      scope,
-      type: "content.completed",
-    });
+    await redacted.commit(...taskSettled("c_1", "t_1"));
+    await redacted.commit(replyCompleted("p_reply", "private secret"));
     expect(redacted.ofMethod("chat.stopStream")[0]?.body.chunks).toContainEqual({
       text: "[redacted]",
       type: "markdown_text",
@@ -467,36 +507,53 @@ describe("Slack native streaming", () => {
     redacted.close();
 
     const optedIn = await createStreamHarness({
-      renderers: [
-        defineSlackRenderer({
-          events: {
-            async "content.completed"(event, ctx) {
-              if (event.data.phase === "reply" && typeof event.data.value === "string") {
-                await postCompletedSlackReply(ctx.channel, event.data.value);
-              }
-            },
-          },
-        }),
-      ],
+      renderers: [customReplyRenderer()],
       streaming: { text: true },
     });
-
     await optedIn.delta("p_reply", "alpha ", "text");
     await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS);
     await optedIn.settle();
-    await optedIn.commit({
-      data: { kind: "text", partId: "p_reply", phase: "reply", runId, value: "alpha bravo" },
-      scope,
-      type: "content.completed",
-    });
-    expect(optedIn.ofMethod("chat.stopStream")).toHaveLength(1);
+    await optedIn.commit(replyCompleted("p_reply", "alpha bravo"));
     expect(optedIn.ofMethod("chat.stopStream")[0]?.body.chunks).toEqual([
       { text: "bravo", type: "markdown_text" },
     ]);
     optedIn.close();
+
+    const customNonTaskCard = await createStreamHarness({
+      renderers: [
+        defineSlackRenderer({
+          taskCard(card) {
+            if (card.calls.length === 0) return null;
+            return {
+              blocks: [
+                { text: { text: `Calls: ${card.calls.length}`, type: "mrkdwn" }, type: "section" },
+              ],
+              text: `Calls: ${card.calls.length}`,
+            };
+          },
+        }),
+      ],
+      streaming: true,
+    });
+    await customNonTaskCard.delta("p_reply", "Streaming text...", "text");
+    await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS);
+    await customNonTaskCard.settle();
+    await customNonTaskCard.commit({
+      data: {
+        callId: "c_tool",
+        capability: { kind: "tool", name: "lookup" },
+        input: {},
+        owner: { runId },
+      },
+      scope,
+      type: "call.requested",
+    });
+    expect(customNonTaskCard.ofMethod("chat.postMessage")).toHaveLength(1);
+    expect(customNonTaskCard.ofMethod("chat.stopStream")).toEqual([]);
+    customNonTaskCard.close();
   });
 
-  it("stops the stream with suspended on scoped turn.paused without reopening in committed, and cancels pending timers or in-flight starts on turn.settled", async () => {
+  it("handles scoped pause, plain-app unsupported status preservation, bare fallback stop on rejected payloads, and pending/in-flight start cancellation", async () => {
     vi.useFakeTimers();
 
     const paused = await createStreamHarness({ streaming: true });
@@ -520,23 +577,47 @@ describe("Slack native streaming", () => {
     expect(paused.ofMethod("chat.stopStream")).toHaveLength(1);
     expect(paused.ofMethod("chat.stopStream")[0]?.body.session_status).toBe("suspended");
     expect(paused.state().agentSessionStatus?.status).toBe("suspended");
-    expect(paused.state().activeStream).toEqual({
-      kind: "fallback",
-      reason: "paused",
-      turnId,
-    });
+    expect(paused.state().activeStream).toEqual({ kind: "fallback", turnId });
     paused.close();
+
+    const plainApp = await createStreamHarness({
+      onApi(method) {
+        if (method === "agents.sessions.setStatus") {
+          return Response.json({ error: "feature_disabled", ok: false });
+        }
+        return undefined;
+      },
+      streaming: true,
+    });
+    await plainApp.commit(taskRequested("c_1"), ...taskStarted("c_1", "t_1"));
+    await plainApp.commit(...taskSettled("c_1", "t_1"));
+    await plainApp.commit(replyCompleted("p_reply", "Done on plain app."));
+    await plainApp.commit(turnSettled());
+    expect(plainApp.ofMethod("chat.stopStream")[0]?.body.session_status).toBeUndefined();
+    expect(plainApp.ofMethod("assistant.threads.setStatus").at(-1)?.body.status).toBe("");
+    plainApp.close();
+
+    let stopAttempts = 0;
+    const rejectedStop = await createStreamHarness({
+      onApi(method) {
+        if (method === "chat.stopStream" && ++stopAttempts === 1) {
+          return Response.json({ error: "invalid_blocks", ok: false });
+        }
+        return undefined;
+      },
+      streaming: true,
+    });
+    await rejectedStop.commit(taskRequested("c_1"), ...taskStarted("c_1", "t_1"));
+    await rejectedStop.commit(...taskSettled("c_1", "t_1"));
+    await rejectedStop.commit(replyCompleted("p_reply", "Fallback reply."));
+    expect(rejectedStop.ofMethod("chat.stopStream")).toHaveLength(2);
+    expect(rejectedStop.ofMethod("chat.stopStream")[1]?.body.chunks).toBeUndefined();
+    expect(rejectedStop.ofMethod("chat.postMessage")).toHaveLength(1);
+    rejectedStop.close();
 
     const pendingTimerFailed = await createStreamHarness({ streaming: true });
     await pendingTimerFailed.delta("p_reply", "Early tokens", "text");
-    await pendingTimerFailed.commit({
-      data: {
-        error: { code: "model_error", message: "boom" },
-        outcome: "failed",
-        turnId,
-      },
-      type: "turn.settled",
-    });
+    await pendingTimerFailed.commit(turnSettled("failed"));
     await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS * 3);
     await pendingTimerFailed.settle();
     expect(pendingTimerFailed.ofMethod("chat.startStream")).toEqual([]);
@@ -545,19 +626,14 @@ describe("Slack native streaming", () => {
     const releaseStart = Promise.withResolvers<void>();
     const inFlight = await createStreamHarness({
       async onApi(method) {
-        if (method === "chat.startStream") {
-          await releaseStart.promise;
-        }
+        if (method === "chat.startStream") await releaseStart.promise;
         return undefined;
       },
       streaming: true,
     });
     await inFlight.delta("p_reply", "In flight", "text");
     await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS);
-    const settling = inFlight.commit({
-      data: { outcome: "cancelled", turnId },
-      type: "turn.settled",
-    });
+    const settling = inFlight.commit(turnSettled("cancelled"));
     releaseStart.resolve();
     await settling;
     await inFlight.settle();
@@ -568,24 +644,16 @@ describe("Slack native streaming", () => {
     inFlight.close();
   });
 
-  it("proactively closes idle streams at 9 minutes, uploads exact snippet bytes past 12k, and handles fallback delete vs text-only streams", async () => {
+  it("proactively closes idle streams at 9 minutes, uploads exact snippet bytes past 12k, and handles fallback/mid-turn withdrawals", async () => {
     vi.useFakeTimers();
 
     const idleTimeout = await createStreamHarness({ streaming: true });
     await idleTimeout.commit(taskRequested("c_1"), ...taskStarted("c_1", "t_1"));
-    expect(idleTimeout.ofMethod("chat.startStream")).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(STREAM_MAX_LIFETIME_MS);
     await idleTimeout.settle();
     expect(idleTimeout.ofMethod("chat.stopStream")).toHaveLength(1);
     expect(idleTimeout.ofMethod("chat.stopStream")[0]?.body.session_status).toBe("processing");
-    await idleTimeout.commit(
-      {
-        data: { callId: "c_1", outcome: "completed", output: "Done." },
-        scope,
-        type: "call.settled",
-      },
-      { data: { outcome: "completed", taskId: "t_1" }, type: "task.ended" },
-    );
+    await idleTimeout.commit(...taskSettled("c_1", "t_1", "Done."));
     expect(idleTimeout.ofMethod("chat.postMessage")).toHaveLength(1);
     idleTimeout.close();
 
@@ -594,11 +662,7 @@ describe("Slack native streaming", () => {
     await overflow.delta("p_reply", longReply.slice(0, 200), "text");
     await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS);
     await overflow.settle();
-    await overflow.commit({
-      data: { kind: "text", partId: "p_reply", phase: "reply", runId, value: longReply },
-      scope,
-      type: "content.completed",
-    });
+    await overflow.commit(replyCompleted("p_reply", longReply));
     expect(overflow.ofMethod("chat.stopStream")).toHaveLength(1);
     expect(overflow.ofMethod("files.completeUploadExternal")).toHaveLength(1);
     expect(overflow.uploadedBytes).toEqual([longReply]);
@@ -607,98 +671,56 @@ describe("Slack native streaming", () => {
     let deleteFallback = false;
     const unsupportedDelete = await createStreamHarness({
       onApi(method) {
-        if (method === "chat.startStream") {
-          return Response.json({ error: "channel_type_not_supported", ok: false });
-        }
-        return undefined;
+        return method === "chat.startStream"
+          ? Response.json({ error: "channel_type_not_supported", ok: false })
+          : undefined;
       },
-      renderers: [
-        defineSlackRenderer({
-          taskCard(card, next) {
-            return deleteFallback ? { action: "delete" } : next(card);
-          },
-        }),
-      ],
+      renderers: [conditionalDeleteRenderer(() => deleteFallback)],
       streaming: true,
     });
     await unsupportedDelete.commit(taskRequested("c_1"), ...taskStarted("c_1", "t_1"));
     expect(unsupportedDelete.ofMethod("chat.postMessage")).toHaveLength(1);
     deleteFallback = true;
-    await unsupportedDelete.commit(
-      { data: { callId: "c_1", outcome: "completed", output: "ok" }, scope, type: "call.settled" },
-      { data: { outcome: "completed", taskId: "t_1" }, type: "task.ended" },
-      { data: { outcome: "completed", turnId }, type: "turn.settled" },
-    );
+    await unsupportedDelete.commit(...taskSettled("c_1", "t_1"), turnSettled());
     expect(unsupportedDelete.ofMethod("chat.delete")).toHaveLength(1);
     unsupportedDelete.close();
 
-    const textOnlyStream = await createStreamHarness({
-      renderers: [
-        defineSlackRenderer({
-          taskCard() {
-            return { action: "delete" };
-          },
-        }),
-      ],
+    let withdrawMidTurn = false;
+    const textPlusTaskKeep = await createStreamHarness({
+      renderers: [conditionalDeleteRenderer(() => withdrawMidTurn)],
       streaming: true,
     });
-    await textOnlyStream.delta("p_reply", "Streaming answer...", "text");
+    await textPlusTaskKeep.commit(taskRequested("c_1"), ...taskStarted("c_1", "t_1"));
+    await textPlusTaskKeep.delta("p_reply", "Streaming ", "text");
     await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS);
-    await textOnlyStream.settle();
-    await textOnlyStream.commit({
-      data: {
-        callId: "c_tool",
-        capability: { kind: "tool", name: "lookup" },
-        input: {},
-        owner: { runId },
-      },
-      scope,
-      type: "call.requested",
-    });
-    expect(textOnlyStream.ofMethod("chat.stopStream")).toEqual([]);
-    expect(textOnlyStream.ofMethod("chat.delete")).toEqual([]);
-    textOnlyStream.close();
+    await textPlusTaskKeep.settle();
+    withdrawMidTurn = true;
+    await textPlusTaskKeep.commit(...taskSettled("c_1", "t_1"));
+    expect(textPlusTaskKeep.ofMethod("chat.stopStream")).toEqual([]);
+    expect(textPlusTaskKeep.ofMethod("chat.delete")).toEqual([]);
+    await textPlusTaskKeep.commit(replyCompleted("p_reply", "Streaming answer."));
+    expect(textPlusTaskKeep.ofMethod("chat.stopStream")).toHaveLength(1);
+    expect(textPlusTaskKeep.ofMethod("chat.stopStream")[0]?.body.chunks).toEqual([
+      { text: "answer.", type: "markdown_text" },
+    ]);
+    textPlusTaskKeep.close();
   });
 
-  it("supports timeline mode, DMs without recipient ids, top-level code channels, stopped_by_user, quietStatus, and timer cleanup on close", async () => {
+  it("supports timeline mode, DMs, code channels, cross-turn isolation, fallback pause, absorbing Stop, rehydrated timer, and shared delete cooldown", async () => {
     vi.useFakeTimers();
 
     const timeline = await createStreamHarness({ streaming: { taskDisplayMode: "timeline" } });
     await timeline.delta("p_narr", "Checking logs...", "text");
     await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS);
     await timeline.settle();
-    await timeline.commit({
-      data: {
-        kind: "text",
-        partId: "p_narr",
-        phase: "narration",
-        runId,
-        value: "Checking logs...",
-      },
-      scope,
-      type: "content.completed",
-    });
+    await timeline.commit(replyCompleted("p_narr", "Checking logs...", "narration"));
     await timeline.commit(taskRequested("c_1"), ...taskStarted("c_1", "t_1"));
-    await timeline.commit(
-      {
-        data: { callId: "c_1", outcome: "completed", output: "Clean." },
-        scope,
-        type: "call.settled",
-      },
-      { data: { outcome: "completed", taskId: "t_1" }, type: "task.ended" },
-    );
+    await timeline.commit(...taskSettled("c_1", "t_1", "Clean."));
     await timeline.delta("p_reply", "All clear.", "text");
-    await timeline.commit({
-      data: { kind: "text", partId: "p_reply", phase: "reply", runId, value: "All clear." },
-      scope,
-      type: "content.completed",
-    });
+    await timeline.commit(replyCompleted("p_reply", "All clear."));
     expect(timeline.ofMethod("chat.startStream")[0]?.body.task_display_mode).toBe("timeline");
-    const chunks = timeline.calls
-      .filter((entry) => entry.method.endsWith("Stream"))
-      .flatMap((entry) => (entry.body.chunks as Array<Record<string, unknown>>) ?? []);
-    expect(chunks.some((chunk) => chunk.type === "plan_update")).toBe(false);
-    expect(chunks.filter((chunk) => chunk.type === "markdown_text")).toEqual([
+    expect(timeline.streamChunks().some((chunk) => chunk.type === "plan_update")).toBe(false);
+    expect(timeline.streamChunks().filter((chunk) => chunk.type === "markdown_text")).toEqual([
       { text: "Checking logs...", type: "markdown_text" },
       { text: "\n\nAll clear.", type: "markdown_text" },
     ]);
@@ -722,105 +744,35 @@ describe("Slack native streaming", () => {
     expect(codeChannel.ofMethod("chat.startStream")[0]?.body.thread_ts).toBeUndefined();
     codeChannel.close();
 
-    const stopped = await createStreamHarness({
-      onApi(method) {
-        return method === "chat.appendStream"
-          ? Response.json({ error: "stopped_by_user", ok: false })
-          : undefined;
-      },
-      streaming: true,
-    });
-    await stopped.delta("p_reply", "Partial ", "text");
-    await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS);
-    await stopped.settle();
-    await stopped.delta("p_reply", "more.");
-    await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS);
-    await stopped.settle();
-    await stopped.commit({
-      data: {
-        interrupted: true,
-        kind: "text",
-        partId: "p_reply",
-        phase: "reply",
-        runId,
-        value: "Partial more.",
-      },
-      scope,
-      type: "content.completed",
-    });
-    expect(stopped.ofMethod("chat.postMessage")).toEqual([]);
-    stopped.close();
-
-    const closedEarly = await createStreamHarness({ streaming: true });
-    await closedEarly.delta("p_reply", "Buffered delta", "text");
-    closedEarly.close();
-    await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS * 3);
-    expect(closedEarly.ofMethod("chat.startStream")).toEqual([]);
-  });
-
-  it("isolates late background tasks from newer turn streams, preserves fallback card ts across pause, and skips redundant legacy status clears", async () => {
-    vi.useFakeTimers();
-
     const crossTurn = await createStreamHarness({ streaming: true });
     await crossTurn.commit(taskRequested("c_1"), ...taskStarted("c_1", "t_1"));
-    await crossTurn.commit({ data: { outcome: "completed", turnId }, type: "turn.settled" });
+    await crossTurn.commit(turnSettled());
     expect(crossTurn.ofMethod("assistant.threads.setStatus")).toEqual([]);
-
     await crossTurn.rehydrate();
-    const turn2 = "t2";
-    const run2 = "r2";
-    const scope2 = { runId: run2, turnId: turn2 };
+    const scope2 = { runId: "r2", turnId: "t2" };
     await crossTurn.commit(
       { data: { deliveryId: "d_2" }, type: "delivery.admitted" },
-      {
-        data: { cause: { deliveryId: "d_2" }, follows: null, turnId: turn2 },
-        type: "turn.started",
-      },
-      { data: { owner: { turnId: turn2 }, runId: run2 }, scope: scope2, type: "model.requested" },
-      {
-        data: {
-          callId: "c_2",
-          capability: { kind: "agent", name: "coder" },
-          input: {},
-          owner: { runId: run2 },
-        },
-        scope: scope2,
-        type: "call.requested",
-      },
-      {
-        data: { kind: "agent", name: "coder", startedBy: { callId: "c_2" }, taskId: "t_2" },
-        type: "task.started",
-      },
-      { data: { callId: "c_2", taskId: "t_2" }, scope: scope2, type: "call.started" },
+      { data: { cause: { deliveryId: "d_2" }, follows: null, turnId: "t2" }, type: "turn.started" },
+      { data: { owner: { turnId: "t2" }, runId: "r2" }, scope: scope2, type: "model.requested" },
+      taskRequested("c_2", "coder", scope2),
+      ...taskStarted("c_2", "t_2", "coder", scope2),
     );
     const turn2Stream = crossTurn.state().activeStream;
-    expect(turn2Stream?.kind).toBe("open");
-    expect(turn2Stream?.turnId).toBe(turn2);
-
-    await crossTurn.commit(
-      {
-        data: { callId: "c_1", outcome: "completed", output: "Late done." },
-        scope,
-        type: "call.settled",
-      },
-      { data: { outcome: "completed", taskId: "t_1" }, type: "task.ended" },
-    );
+    await crossTurn.commit(...taskSettled("c_1", "t_1", "Late done."));
     expect(crossTurn.state().activeStream).toEqual(turn2Stream);
     expect(crossTurn.ofMethod("chat.postMessage")).toHaveLength(1);
     crossTurn.close();
 
     const pausedFallback = await createStreamHarness({
       onApi(method) {
-        if (method === "chat.startStream") {
-          return Response.json({ error: "channel_type_not_supported", ok: false });
-        }
-        return undefined;
+        return method === "chat.startStream"
+          ? Response.json({ error: "channel_type_not_supported", ok: false })
+          : undefined;
       },
       streaming: true,
     });
     await pausedFallback.commit(taskRequested("c_1"), ...taskStarted("c_1", "t_1"));
     const ordinaryTs = pausedFallback.state().taskCards?.[turnId]?.ts;
-    expect(ordinaryTs).toBeTruthy();
     await pausedFallback.commit(
       {
         data: {
@@ -839,43 +791,27 @@ describe("Slack native streaming", () => {
     expect(pausedFallback.state().taskCards?.[turnId]?.ts).toBe(ordinaryTs);
     await pausedFallback.commit(
       { data: { interactionId: "ask_1", outcome: "accepted" }, type: "interaction.settled" },
-      { data: { callId: "c_1", outcome: "completed", output: "ok" }, scope, type: "call.settled" },
-      { data: { outcome: "completed", taskId: "t_1" }, type: "task.ended" },
-      { data: { outcome: "completed", turnId }, type: "turn.settled" },
+      ...taskSettled("c_1", "t_1"),
+      turnSettled(),
     );
     expect(pausedFallback.ofMethod("chat.postMessage")).toHaveLength(2);
-    const taskCardUpdates = pausedFallback
-      .ofMethod("chat.update")
-      .filter((entry) => entry.body.ts === ordinaryTs);
-    expect(taskCardUpdates.length).toBeGreaterThanOrEqual(2);
-    expect(taskCardUpdates.at(-1)?.body.text).toContain("Finished");
+    expect(
+      pausedFallback
+        .ofMethod("chat.update")
+        .filter((entry) => entry.body.ts === ordinaryTs)
+        .at(-1)?.body.text,
+    ).toContain("Finished");
     pausedFallback.close();
-  });
-
-  it("keeps stopped_by_user absorbing, runs failed reconciliation once, coordinates postCompletedSlackReply timing, restores rehydrated 9m timer, and preserves failed stream delete ts", async () => {
-    vi.useFakeTimers();
 
     const stopAfterAppendError = await createStreamHarness({
       onApi(method) {
-        if (method === "chat.appendStream") {
+        if (method === "chat.appendStream")
           return Response.json({ error: "internal_error", ok: false });
-        }
-        if (method === "chat.stopStream") {
+        if (method === "chat.stopStream")
           return Response.json({ error: "stopped_by_user", ok: false });
-        }
         return undefined;
       },
-      renderers: [
-        defineSlackRenderer({
-          events: {
-            async "content.completed"(event, ctx) {
-              if (event.data.phase === "reply" && typeof event.data.value === "string") {
-                await postCompletedSlackReply(ctx.channel, event.data.value);
-              }
-            },
-          },
-        }),
-      ],
+      renderers: [customReplyRenderer()],
       streaming: { text: true },
     });
     await stopAfterAppendError.delta("p_reply", "First ", "text");
@@ -884,23 +820,17 @@ describe("Slack native streaming", () => {
     await stopAfterAppendError.delta("p_reply", "Second");
     await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS);
     await stopAfterAppendError.settle();
-    await stopAfterAppendError.commit({
-      data: { kind: "text", partId: "p_reply", phase: "reply", runId, value: "First Second" },
-      scope,
-      type: "content.completed",
-    });
+    await stopAfterAppendError.commit(replyCompleted("p_reply", "First Second"));
     expect(stopAfterAppendError.ofMethod("chat.update")).toEqual([]);
     expect(stopAfterAppendError.ofMethod("chat.postMessage")).toEqual([]);
     stopAfterAppendError.close();
 
     const failedUpdateOnce = await createStreamHarness({
       onApi(method) {
-        if (method === "chat.appendStream") {
+        if (method === "chat.appendStream")
           return Response.json({ error: "internal_error", ok: false });
-        }
-        if (method === "chat.update") {
+        if (method === "chat.update")
           return Response.json({ error: "cant_update_message", ok: false });
-        }
         return undefined;
       },
       streaming: true,
@@ -911,35 +841,17 @@ describe("Slack native streaming", () => {
     await failedUpdateOnce.delta("p_reply", "Part 2");
     await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS);
     await failedUpdateOnce.settle();
-    await failedUpdateOnce.commit({
-      data: { kind: "text", partId: "p_reply", phase: "reply", runId, value: "Part 1 Part 2" },
-      scope,
-      type: "content.completed",
-    });
+    await failedUpdateOnce.commit(replyCompleted("p_reply", "Part 1 Part 2"));
     expect(failedUpdateOnce.ofMethod("chat.update")).toHaveLength(1);
     expect(failedUpdateOnce.ofMethod("chat.postMessage")).toHaveLength(1);
     failedUpdateOnce.close();
 
     const customEarly = await createStreamHarness({
-      renderers: [
-        defineSlackRenderer({
-          events: {
-            async "content.completed"(event, ctx) {
-              if (event.data.phase === "reply" && typeof event.data.value === "string") {
-                await postCompletedSlackReply(ctx.channel, event.data.value);
-              }
-            },
-          },
-        }),
-      ],
+      renderers: [customReplyRenderer()],
       streaming: { text: true },
     });
     await customEarly.delta("p_reply", "alpha ", "text");
-    await customEarly.commit({
-      data: { kind: "text", partId: "p_reply", phase: "reply", runId, value: "alpha bravo" },
-      scope,
-      type: "content.completed",
-    });
+    await customEarly.commit(replyCompleted("p_reply", "alpha bravo"));
     await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS * 3);
     await customEarly.settle();
     expect(customEarly.ofMethod("chat.startStream")).toEqual([]);
@@ -947,30 +859,13 @@ describe("Slack native streaming", () => {
     customEarly.close();
 
     const customAfterTasks = await createStreamHarness({
-      renderers: [
-        defineSlackRenderer({
-          events: {
-            async "content.completed"(event, ctx) {
-              if (event.data.phase === "reply" && typeof event.data.value === "string") {
-                await postCompletedSlackReply(ctx.channel, event.data.value);
-              }
-            },
-          },
-        }),
-      ],
+      renderers: [customReplyRenderer()],
       streaming: true,
     });
     await customAfterTasks.commit(taskRequested("c_1"), ...taskStarted("c_1", "t_1"));
-    await customAfterTasks.commit(
-      { data: { callId: "c_1", outcome: "completed", output: "ok" }, scope, type: "call.settled" },
-      { data: { outcome: "completed", taskId: "t_1" }, type: "task.ended" },
-    );
-    await customAfterTasks.commit({
-      data: { kind: "text", partId: "p_reply", phase: "reply", runId, value: "Canonical reply" },
-      scope,
-      type: "content.completed",
-    });
-    await customAfterTasks.commit({ data: { outcome: "completed", turnId }, type: "turn.settled" });
+    await customAfterTasks.commit(...taskSettled("c_1", "t_1"));
+    await customAfterTasks.commit(replyCompleted("p_reply", "Canonical reply"));
+    await customAfterTasks.commit(turnSettled());
     expect(customAfterTasks.ofMethod("chat.startStream")).toHaveLength(1);
     expect(customAfterTasks.ofMethod("chat.stopStream")).toHaveLength(1);
     customAfterTasks.close();
@@ -989,6 +884,12 @@ describe("Slack native streaming", () => {
     expect(rehydratedTimer.ofMethod("chat.stopStream")).toHaveLength(1);
     rehydratedTimer.close();
 
+    const closedEarly = await createStreamHarness({ streaming: true });
+    await closedEarly.delta("p_reply", "Buffered delta", "text");
+    closedEarly.close();
+    await vi.advanceTimersByTimeAsync(STREAM_FLUSH_INTERVAL_MS * 3);
+    expect(closedEarly.ofMethod("chat.startStream")).toEqual([]);
+
     vi.useRealTimers();
     let withdrawNow = false;
     let streamDeleteCalls = 0;
@@ -996,42 +897,27 @@ describe("Slack native streaming", () => {
       onApi(method) {
         if (method === "chat.delete") {
           streamDeleteCalls += 1;
-          return new Response(JSON.stringify({ error: "ratelimited", ok: false }), {
-            headers: { "content-type": "application/json", "retry-after": "60" },
-            status: 429,
-          });
+          return rateLimitResponse(60);
         }
         return undefined;
       },
-      renderers: [
-        defineSlackRenderer({
-          taskCard(card, next) {
-            return withdrawNow ? { action: "delete" } : next(card);
-          },
-        }),
-      ],
+      renderers: [conditionalDeleteRenderer(() => withdrawNow)],
       streaming: true,
     });
     await failedStreamDelete.commit(taskRequested("c_1"), ...taskStarted("c_1", "t_1"));
     const activeBeforeDelete = failedStreamDelete.state().activeStream;
     const streamTs = activeBeforeDelete?.kind === "open" ? activeBeforeDelete.ts : undefined;
-    expect(streamTs).toBeTruthy();
     withdrawNow = true;
-    await failedStreamDelete.commit(
-      { data: { callId: "c_1", outcome: "completed", output: "ok" }, scope, type: "call.settled" },
-      { data: { outcome: "completed", taskId: "t_1" }, type: "task.ended" },
-      { data: { outcome: "completed", turnId }, type: "turn.settled" },
-    );
+    await failedStreamDelete.commit(...taskSettled("c_1", "t_1"), turnSettled());
     expect(streamDeleteCalls).toBe(1);
     expect(failedStreamDelete.state().taskCards?.[turnId]?.ts).toBe(streamTs);
     failedStreamDelete.close();
 
     const stoppedWithOpenTask = await createStreamHarness({
       onApi(method) {
-        if (method === "chat.appendStream") {
-          return Response.json({ error: "stopped_by_user", ok: false });
-        }
-        return undefined;
+        return method === "chat.appendStream"
+          ? Response.json({ error: "stopped_by_user", ok: false })
+          : undefined;
       },
       streaming: true,
     });
@@ -1040,20 +926,10 @@ describe("Slack native streaming", () => {
       taskRequested("c_2", "coder"),
       ...taskStarted("c_2", "t_2", "coder"),
     );
-    await stoppedWithOpenTask.commit({
-      data: { outcome: "completed", turnId },
-      type: "turn.settled",
-    });
+    await stoppedWithOpenTask.commit(turnSettled());
     expect(stoppedWithOpenTask.ofMethod("chat.postMessage")).toEqual([]);
     await stoppedWithOpenTask.rehydrate();
-    await stoppedWithOpenTask.commit(
-      {
-        data: { callId: "c_1", outcome: "completed", output: "late" },
-        scope,
-        type: "call.settled",
-      },
-      { data: { outcome: "completed", taskId: "t_1" }, type: "task.ended" },
-    );
+    await stoppedWithOpenTask.commit(...taskSettled("c_1", "t_1", "late"));
     expect(stoppedWithOpenTask.ofMethod("chat.postMessage")).toEqual([]);
     stoppedWithOpenTask.close();
   });

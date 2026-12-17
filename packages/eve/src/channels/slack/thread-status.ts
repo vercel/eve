@@ -1,8 +1,9 @@
 import { truncateTypingStatus } from "#channels/slack/limits.js";
 import {
+  applyPendingSessionTitle,
   clearSlackStatus,
-  renameSlackSession,
   setSlackSessionStatus,
+  slackSessionTitleCallbacks,
 } from "#channels/slack/session-status.js";
 import type { SlackChannelState, SlackEventContext } from "#channels/slack/types.js";
 import type { ChannelEventContext } from "#definitions/authoring/channel.js";
@@ -214,53 +215,22 @@ function needsSessionProcessing(channel: SlackEventContext, now: number): boolea
   return !isSessionProcessingFresh(channel.state, now);
 }
 
-async function applyPendingTitle(
-  channel: SlackEventContext,
-  title: string,
-  confirmed: boolean,
-  normalized: string | undefined,
-): Promise<void> {
-  if (confirmed && normalized !== undefined) {
-    channel.state.agentSessionTitle = normalized;
-    channel.state.pendingSessionTitle = null;
-    return;
-  }
-  const renamed = await renameSlackSession(channel.slack, title);
-  if (renamed.result === "ok" && renamed.normalized !== undefined) {
-    channel.state.agentSessionTitle = renamed.normalized;
-    channel.state.pendingSessionTitle = null;
-  } else if (renamed.result === "skipped" || renamed.result === "unsupported") {
-    channel.state.pendingSessionTitle = null;
-  }
-}
-
 async function updateSessionStatus(
   channel: SlackEventContext,
   status: "processing" | "suspended",
   now: number,
   title?: string,
 ): Promise<void> {
-  let titleConfirmed = false;
-  let normalizedTitle: string | undefined;
   const result = await setSlackSessionStatus(
     channel.slack,
     status,
     sessionTeamId(channel),
     title === undefined
       ? undefined
-      : {
-          onTitleConfirmed(confirmed, normalized) {
-            titleConfirmed = confirmed;
-            normalizedTitle = normalized;
-          },
-          title,
-        },
+      : { title, titleCallbacks: slackSessionTitleCallbacks(channel.state) },
   );
   if (result === "ok") {
     channel.state.agentSessionStatus = { atMs: now, status };
-    if (title !== undefined) {
-      await applyPendingTitle(channel, title, titleConfirmed, normalizedTitle);
-    }
   } else if (result === "unsupported") {
     channel.state.agentSessionStatus = { atMs: now, status: "unsupported" };
   } else if (result === "failed") {
@@ -312,7 +282,11 @@ async function writeStatus(
     pendingTitle !== undefined &&
     channel.state.agentSessionStatus?.status === "processing"
   ) {
-    await applyPendingTitle(channel, pendingTitle, false, undefined);
+    await applyPendingSessionTitle(
+      channel.slack,
+      pendingTitle,
+      slackSessionTitleCallbacks(channel.state),
+    );
   }
 
   if (channel.state.agentSessionStatus?.status === "processing") {
@@ -374,14 +348,6 @@ export async function clearStatus(
   channel.state.threadStatus = null;
   const session = channel.state.agentSessionStatus;
   channel.state.agentSessionStatus = null;
-  if (isCodeChannel(channel)) {
-    await clearSlackStatus(channel, {
-      clearSession: false,
-      clearTyping: options?.clearTyping,
-      teamId: sessionTeamId(channel),
-    });
-    return;
-  }
   if (session?.status === "cleared") return;
   const clearSession = session?.status === "processing" || session?.status === "suspended";
   await clearSlackStatus(channel, {

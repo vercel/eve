@@ -60,33 +60,37 @@ export const slackMessage = (
  */
 export const slackThread = (
   overrides: Partial<SlackThread> = {}
-): SlackThread => ({
-  listParticipants: vi.fn<SlackThread["listParticipants"]>(() =>
-    Promise.resolve([])
-  ),
-  mentionUser: (userId) => `<@${userId}>`,
-  post: vi.fn<SlackThread["post"]>(
-    async () =>
-      await {
-        id: "posted-ts",
-        raw: { ok: true },
-      }
-  ),
-  postDirectMessage: vi.fn<SlackThread["postDirectMessage"]>(
-    unsupported("DMs")
-  ),
-  postEphemeral: vi.fn<SlackThread["postEphemeral"]>(
-    async () =>
-      await {
-        id: "ephemeral-ts",
-        raw: { ok: true },
-      }
-  ),
-  recentMessages: [],
-  refresh: vi.fn<SlackThread["refresh"]>(() => Promise.resolve()),
-  startTyping: vi.fn<SlackThread["startTyping"]>(() => Promise.resolve()),
-  ...overrides,
-});
+): SlackThread => {
+  const thread = {
+    listParticipants: vi.fn<SlackThread["listParticipants"]>(() =>
+      Promise.resolve([])
+    ),
+    mentionUser: (userId: string) => `<@${userId}>`,
+    post: vi.fn<SlackThread["post"]>(
+      async () =>
+        await {
+          id: "posted-ts",
+          raw: { ok: true },
+        }
+    ),
+    postDirectMessage: vi.fn<SlackThread["postDirectMessage"]>(
+      unsupported("DMs")
+    ),
+    postEphemeral: vi.fn<SlackThread["postEphemeral"]>(
+      async () =>
+        await {
+          id: "ephemeral-ts",
+          raw: { ok: true },
+        }
+    ),
+    recentMessages: [],
+    refresh: vi.fn<SlackThread["refresh"]>(() => Promise.resolve()),
+    setTitle: vi.fn(() => Promise.resolve()),
+    startTyping: vi.fn<SlackThread["startTyping"]>(() => Promise.resolve()),
+    ...overrides,
+  };
+  return thread;
+};
 
 /* The `ctx.slack` handle; `request` defaults to an `{ ok: true }` spy. */
 const slackHandle = (overrides: Partial<SlackHandle> = {}): SlackHandle => ({

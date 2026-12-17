@@ -75,6 +75,7 @@ import type { SlackRenderChain } from "#channels/slack/renderers.js";
 import type { SlackTransportOptions } from "#channels/slack/transport.js";
 import type { GenericReceiveInput } from "#shared/channel-definition.js";
 import { createLogger, logError } from "#context/logging.js";
+import { normalizeSessionTitle } from "#channels/slack/limits.js";
 import { slackSessionTitleCallbacks } from "#channels/slack/session-status.js";
 
 const log = createLogger("slack.dispatch");
@@ -288,12 +289,9 @@ export async function dispatchSlackMessage(input: {
     return;
   }
   if (edit === undefined && result.status === "deferred") channelState.quiet = true;
-  if (
-    edit === undefined &&
-    result.sessionTitle !== undefined &&
-    result.sessionTitle.trim() !== ""
-  ) {
-    channelState.pendingSessionTitle = result.sessionTitle;
+  if (edit === undefined && result.sessionTitle !== undefined) {
+    const normalizedTitle = normalizeSessionTitle(result.sessionTitle);
+    if (normalizedTitle !== undefined) channelState.pendingSessionTitle = normalizedTitle;
   }
   const acknowledgedBeforeSend =
     acknowledged === undefined && channelState.quiet !== true

@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TaskCard } from "#channel/task-card.js";
 import { snapshotOf } from "#protocol/session-projection/session-view.js";
 import { emptySessionView, foldLine } from "#protocol/session-projection/fold.js";
-import { reply } from "#protocol/session-projection/public-view.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
@@ -19,7 +18,7 @@ import {
 import { slackChannel } from "./slackChannel.js";
 import {
   CARD_UPDATE_INTERVAL_MS,
-  markDeferredTurn,
+  flushTaskCards,
   renderDefaultSlackTaskCard,
   stopTaskCardWrites,
   withTaskCards,
@@ -28,10 +27,15 @@ import {
 const turnId = "turn_0";
 const scope = { runId: "run_0", turnId };
 
+const rateLimitResponse = (seconds: number): Response =>
+  new Response(JSON.stringify({ error: "ratelimited", ok: false }), {
+    headers: { "content-type": "application/json", "retry-after": String(seconds) },
+    status: 429,
+  });
+
 async function harness(
   options: {
     readonly audience?: "private" | "public";
-    readonly deferred?: boolean;
     readonly onApi?: (
       method: string,
       body: Record<string, unknown>,
@@ -78,7 +82,6 @@ async function harness(
     }),
     { audience, channelId: "C1", taskCards: {}, threadTs: "1.0" },
   );
-  if (options.deferred) markDeferredTurn(channel.state, turnId);
   const session = { schedule: scheduled ? { definition: "tasks" } : undefined };
   const view = emptySessionView();
   let position = 0;
@@ -443,12 +446,43 @@ describe("Slack task cards", () => {
       { data: { outcome: "completed", taskId: "t_1" }, type: "task.ended" },
       { data: { outcome: "completed", turnId }, type: "turn.settled" },
     );
+    await flushTaskCards(shortCooldown.channel, turnId);
     await vi.advanceTimersByTimeAsync(3_000);
     await Promise.all(shortCooldown.waitUntilTasks);
     const updates = shortCooldown.requests.filter((r) => r.method === "chat.update");
     expect(updates.at(-1)?.body.text).toContain("Finished");
     expect(shortCooldown.channel.state.taskCards).toEqual({});
     stopTaskCardWrites(shortCooldown.channel.state);
+
+    let urgentAttempts = 0;
+    const urgentFinished429 = await harness({
+      onApi(method) {
+        if (method === "chat.update" && urgentAttempts < 2) {
+          urgentAttempts += 1;
+          return rateLimitResponse(2);
+        }
+        return undefined;
+      },
+    });
+    await urgentFinished429.commit(requested("c_1"), ...started("c_1", "t_1"));
+    const urgentSettle = urgentFinished429.commit(
+      {
+        data: { callId: "c_1", outcome: "completed", output: "done" },
+        scope,
+        type: "call.settled",
+      },
+      { data: { outcome: "completed", taskId: "t_1" }, type: "task.ended" },
+      { data: { outcome: "completed", turnId }, type: "turn.settled" },
+    );
+    await vi.advanceTimersByTimeAsync(2_100);
+    await urgentSettle;
+    await vi.advanceTimersByTimeAsync(2_500);
+    await Promise.all(urgentFinished429.waitUntilTasks);
+    expect(
+      urgentFinished429.requests.filter((r) => r.method === "chat.update").at(-1)?.body.text,
+    ).toContain("Finished");
+    expect(urgentFinished429.channel.state.taskCards).toEqual({});
+    stopTaskCardWrites(urgentFinished429.channel.state);
 
     let deleteNow = false;
     let deleteCalls = 0;
@@ -573,46 +607,6 @@ describe("Slack task cards", () => {
     expect(requests.filter((r) => r.method === "chat.delete")).toHaveLength(2);
     expect(requests.at(-1)?.body).toEqual({ channel: "C1", ts: "ts_1" });
     expect(channel.state.taskCards).toEqual({});
-  });
-
-  it("exposes monotonic deferred origin on TaskCard and supports deleting orphaned cards on no_reply", async () => {
-    const seenDeferred: Array<{
-      readonly deferred: boolean | undefined;
-      readonly state: TaskCard["state"];
-    }> = [];
-    const { commit, requests } = await harness({
-      deferred: true,
-      taskCard(card) {
-        seenDeferred.push({ deferred: card.deferred, state: card.state });
-        if (card.state === "finished" && reply(card.view, card.turnId).length === 0) {
-          return { action: "delete" };
-        }
-        return {
-          blocks: [{ type: "section", text: { type: "mrkdwn", text: "Working..." } }],
-          text: "Working...",
-        };
-      },
-    });
-
-    await commit(requested("c_1", "inspect", "tool"));
-    await commit({
-      data: { callId: "c_1", outcome: "completed", output: "nothing" },
-      scope,
-      type: "call.settled",
-    });
-    await commit(requested("c_2", "no_reply", "tool"));
-    await commit(
-      {
-        data: { callId: "c_2", outcome: "completed", output: "No reply was sent." },
-        scope,
-        type: "call.settled",
-      },
-      { data: { outcome: "completed", turnId }, type: "turn.settled" },
-    );
-
-    expect(seenDeferred.every((entry) => entry.deferred === true)).toBe(true);
-    expect(seenDeferred.at(-1)?.state).toBe("finished");
-    expect(requests.map((request) => request.method)).toEqual(["chat.postMessage", "chat.delete"]);
   });
 
   it("names what a blocked task asks only in a private conversation", async () => {

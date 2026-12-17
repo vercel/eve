@@ -146,9 +146,9 @@ committed facts ──▶ taskCards(view, turnId, audience, { deferred })
    / `postCompletedSlackReply` without dropping content.
 5. **No redundant legacy status writes.** Once `agents.sessions.setStatus` returns `ok`, `eve`
    stops issuing `assistant.threads.setStatus` writes (including 75-second typing keepalives,
-   post-card status restores, and redundant clears after native `chat.stopStream(active)`),
-   remembering Agent Session capability on `agentSessionsSupported` while keeping per-turn
-   `agentSessionStatus` scoped cleanly to the active turn. Legacy `assistant.threads.setStatus`
-   remains the automatic fallback whenever Agent Sessions returns an unsupported or transient error.
+   post-card status restores, and redundant clears after native `chat.stopStream(active)`), while
+   keeping `agentSessionStatus` scoped cleanly to the active turn. Legacy
+   `assistant.threads.setStatus` remains the automatic fallback whenever Agent Sessions returns an
+   unsupported or transient error (and streaming never overwrites `status: "unsupported"`).
 6. **Zero leaked timers.** `adapter.close` cancels all pending status keepalive, task-card
    debounce, and stream flush timers.

@@ -1458,50 +1458,28 @@ describe("slackChannel message status and guidance", () => {
     expect(slackCalls("assistant.threads.setStatus")).toEqual([]);
 
     const tables = emptySessionView();
-    const roundTrippedState = JSON.parse(
-      JSON.stringify(harness.channel.state),
-    ) as SlackChannelState;
-    harness.channel.state = roundTrippedState;
+    harness.channel.state = JSON.parse(JSON.stringify(harness.channel.state)) as SlackChannelState;
+    const callFact = {
+      data: {
+        callId: "c_task",
+        capability: { kind: "tool" as const, name: "search" },
+        input: {},
+        owner: { runId: "r1" },
+      },
+      scope: { runId: "r1", turnId: "t1" },
+      type: "call.requested" as const,
+    };
     foldLine(
       tables,
       {
         at: "2026-12-17T00:00:01.000Z",
         facts: [
           { data: {}, type: "session.started" },
-          { data: { deliveryId: "d1" }, type: "delivery.admitted" },
           {
             data: { cause: { deliveryId: "d1" }, follows: null, turnId: "t1" },
             type: "turn.started",
           },
-          {
-            data: { owner: { turnId: "t1" }, runId: "r1" },
-            scope: { runId: "r1", turnId: "t1" },
-            type: "model.requested",
-          },
-          {
-            data: {
-              callId: "c_task",
-              capability: { kind: "agent", name: "researcher" },
-              input: {},
-              owner: { runId: "r1" },
-            },
-            scope: { runId: "r1", turnId: "t1" },
-            type: "call.requested",
-          },
-          {
-            data: {
-              kind: "agent",
-              name: "researcher",
-              startedBy: { callId: "c_task" },
-              taskId: "task_1",
-            },
-            type: "task.started",
-          },
-          {
-            data: { callId: "c_task", taskId: "task_1" },
-            scope: { runId: "r1", turnId: "t1" },
-            type: "call.started",
-          },
+          callFact,
         ],
       },
       0,
@@ -1515,19 +1493,10 @@ describe("slackChannel message status and guidance", () => {
         turn: { id: "t1", sequence: 0 },
       });
       await contextStorage.run(store, () =>
-        channel.adapter.committed?.(
-          {
-            facts: [
-              {
-                data: { callId: "c_task", taskId: "task_1" },
-                scope: { runId: "r1", turnId: "t1" },
-                type: "call.started",
-              },
-            ],
-            position: 0,
-          },
-          { ...harness.channel, view: tables } as never,
-        ),
+        channel.adapter.committed?.({ facts: [callFact], position: 0 }, {
+          ...harness.channel,
+          view: tables,
+        } as never),
       );
     }
     expect(seenDeferred).toEqual([true]);

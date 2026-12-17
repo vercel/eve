@@ -29,18 +29,12 @@ import type { SlackInteractionCardChain, SlackTaskCardResult } from "#channels/s
 import type { TaskCard } from "#channel/task-card.js";
 import {
   bufferStreamTextDelta,
-  ensureStreamLifetimeTimer,
   flushStreamNarrationPart,
-  pauseSlackStream,
   resetSlackStreamRuntime,
   resolveSlackStreaming,
   type ResolvedSlackStreaming,
 } from "#channels/slack/stream.js";
-import {
-  flushTaskCards,
-  recordStreamedTaskCard,
-  renderLatestTaskCardSnapshot,
-} from "#channels/slack/task-card.js";
+import { flushTaskCards, renderLatestTaskCardSnapshot } from "#channels/slack/task-card.js";
 import { refusedAnswerOf, requestBatchOf } from "#channel/interaction-prompts.js";
 import {
   postedIn,
@@ -479,28 +473,7 @@ export function createDefaultSlackEvents(options?: {
   const streaming = options?.streaming ?? resolveSlackStreaming(undefined);
   const taskCard = options?.taskCard;
   return {
-    async "turn.paused"(event, ctx) {
-      const { channel } = ctx;
-      const turnId = event.data.turnId;
-      await flushTaskCards(channel, turnId);
-      if (streaming.enabled) {
-        const blockedSnapshot =
-          taskCard !== undefined && ctx.view !== undefined
-            ? renderLatestTaskCardSnapshot(channel, sessionTables(ctx.view), turnId, taskCard)
-            : undefined;
-        const pausedTaskStream = await pauseSlackStream(channel, {
-          blockedCard: blockedSnapshot?.card,
-          turnId,
-        });
-        if (pausedTaskStream && blockedSnapshot !== undefined) {
-          recordStreamedTaskCard(
-            channel.state,
-            turnId,
-            blockedSnapshot.since,
-            blockedSnapshot.card,
-          );
-        }
-      }
+    async "turn.paused"(_event, { channel }) {
       await hideStatus(channel);
     },
 
@@ -519,7 +492,6 @@ export function createDefaultSlackEvents(options?: {
 
     "model.started"(event, ctx) {
       const { channel } = ctx;
-      if (streaming.enabled) ensureStreamLifetimeTimer(channel);
       const turnId = event.scope?.turnId;
       if (turnId === undefined) return;
       const firstRun = turnsJustStarted.delete(channel.state);
@@ -537,13 +509,7 @@ export function createDefaultSlackEvents(options?: {
       channel.state.pendingTaskResults = null;
       channel.state.pendingToolCallMessage = null;
       streamByState.delete(channel.state);
-      resetSlackStreamRuntime(channel.state);
-      if (
-        channel.state.activeStream != null &&
-        channel.state.activeStream.turnId !== event.data.turnId
-      ) {
-        channel.state.activeStream = null;
-      }
+      resetSlackStreamRuntime(channel.state, event.data.turnId);
       if (startsReplyTurn(event, ctx.view)) return;
       turnsJustStarted.add(channel.state);
       showStatusBehindTurn(ctx, () => ({ text: "Thinking...", force: true }));

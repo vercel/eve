@@ -305,20 +305,30 @@ describe("Slack thread status after an ignored delivery", () => {
 
 describe("Slack ordinary-thread Agent Session lifecycle", () => {
   function createThreadSessionHarness(
-    sessionResponse: (body: Record<string, unknown>) => Record<string, unknown> = () => ({
-      ok: true,
-    }),
+    sessionResponse: (
+      body: Record<string, unknown>,
+      operation: string,
+    ) => Record<string, unknown> = () => ({ ok: true }),
+    options?: { readonly codeChannel?: boolean; readonly pendingSessionTitle?: string },
   ) {
-    const events: Array<{ readonly api: string; readonly value: unknown }> = [];
+    const events: Array<{
+      readonly api: string;
+      readonly body?: Record<string, unknown>;
+      readonly value: unknown;
+    }> = [];
     const state = {
       channelId: "C01",
+      ...(options?.codeChannel === true && { codeChannel: true }),
+      ...(options?.pendingSessionTitle !== undefined && {
+        pendingSessionTitle: options.pendingSessionTitle,
+      }),
       teamId: "T01",
-      threadTs: "1700000000.000001",
+      threadTs: options?.codeChannel === true ? null : "1700000000.000001",
     } as SlackChannelState;
     const request = vi.fn(async (operation: string, body: unknown) => {
       const record = body as Record<string, unknown>;
-      events.push({ api: operation, value: record.status });
-      return sessionResponse(record);
+      events.push({ api: operation, body: record, value: record.status });
+      return sessionResponse(record, operation);
     });
     const startTyping = vi.fn(async (status?: string) => {
       events.push({ api: "assistant.threads.setStatus", value: status ?? "" });
@@ -326,10 +336,10 @@ describe("Slack ordinary-thread Agent Session lifecycle", () => {
     const channel: SlackEventContext = {
       slack: {
         channelId: "C01",
-        codeChannel: false,
+        codeChannel: options?.codeChannel === true,
         request,
         teamId: "T01",
-        threadTs: "1700000000.000001",
+        threadTs: options?.codeChannel === true ? "" : "1700000000.000001",
       } as never,
       state,
       thread: { post: vi.fn(async () => ({ id: "1.2", raw: { ok: true } })), startTyping } as never,
@@ -361,7 +371,7 @@ describe("Slack ordinary-thread Agent Session lifecycle", () => {
     expect(startTyping).not.toHaveBeenCalled();
 
     await hideStatus(channel);
-    expect(events.slice(-2)).toEqual([
+    expect(events.slice(-2).map(({ api, value }) => ({ api, value }))).toEqual([
       { api: "agents.sessions.setStatus", value: "processing" },
       { api: "agents.sessions.setStatus", value: "suspended" },
     ]);
@@ -401,42 +411,26 @@ describe("Slack ordinary-thread Agent Session lifecycle", () => {
     }
   });
 
-  it("sends pendingSessionTitle on the first agents.sessions.setStatus call, falls back to rename when session already exists, and skips redundant typing across turns", async () => {
-    const calls: Array<{ readonly body: Record<string, unknown>; readonly method: string }> = [];
+  it("sends pendingSessionTitle on the first agents.sessions.setStatus call, falls back to rename when session already exists, clears stale title on unsupported, and skips redundant code-channel clear", async () => {
     let echoTitle = true;
-    const state = {
-      channelId: "C01",
-      pendingSessionTitle: "  Deploy   triage  ",
-      teamId: "T01",
-      threadTs: "1700000000.000001",
-    } as SlackChannelState;
-    const request = vi.fn(async (operation: string, body: unknown) => {
-      const record = body as Record<string, unknown>;
-      calls.push({ body: record, method: operation });
-      if (operation === "agents.sessions.setStatus") {
-        return {
-          ok: true,
-          ...(echoTitle && typeof record.title === "string" && { title: record.title }),
-        };
-      }
-      return { ok: true };
-    });
-    const startTyping = vi.fn(async () => {});
-    const channel: SlackEventContext = {
-      slack: {
-        channelId: "C01",
-        codeChannel: false,
-        request,
-        teamId: "T01",
-        threadTs: "1700000000.000001",
-      } as never,
-      state,
-      thread: { startTyping } as never,
-    };
+    const { channel, events, startTyping } = createThreadSessionHarness(
+      (record, operation) =>
+        operation === "agents.sessions.setStatus"
+          ? {
+              ok: true,
+              ...(echoTitle && typeof record.title === "string" && { title: record.title }),
+            }
+          : { ok: true },
+      { pendingSessionTitle: "  Deploy   triage  " },
+    );
 
     await showStatus(channel, "Thinking...");
     await clearStatus(channel);
-    expect(calls).toEqual([
+    const rpcCalls = () =>
+      events
+        .filter((entry) => entry.body !== undefined)
+        .map(({ api, body }) => ({ body, method: api }));
+    expect(rpcCalls()).toEqual([
       {
         body: {
           channel_id: "C01",
@@ -459,7 +453,7 @@ describe("Slack ordinary-thread Agent Session lifecycle", () => {
     channel.state.pendingSessionTitle = "Updated topic";
     await showStatus(channel, "Turn 2...");
     await clearStatus(channel);
-    expect(calls.slice(2)).toEqual([
+    expect(rpcCalls().slice(2)).toEqual([
       {
         body: {
           channel_id: "C01",
@@ -487,6 +481,20 @@ describe("Slack ordinary-thread Agent Session lifecycle", () => {
 
     await hideStatus(channel);
     expect(startTyping).toHaveBeenCalledWith();
+
+    const unsupported = createThreadSessionHarness(
+      () => ({ error: "feature_disabled", ok: false }),
+      {
+        pendingSessionTitle: "Plain app title",
+      },
+    );
+    await showStatus(unsupported.channel, "Thinking...");
+    expect(unsupported.channel.state.pendingSessionTitle).toBeNull();
+
+    const codeChannel = createThreadSessionHarness(undefined, { codeChannel: true });
+    codeChannel.channel.state.agentSessionStatus = { atMs: Date.now(), status: "cleared" };
+    await clearStatus(codeChannel.channel);
+    expect(codeChannel.startTyping).not.toHaveBeenCalled();
   });
 
   it.each(["not_authorized", "feature_disabled"] as const)(
