@@ -269,6 +269,7 @@ export async function resolveRuntimeModelSelection(input: {
 
   const options = {
     promptCache,
+    experimentalCacheAwareWaits: selection.modelOptions?.experimentalCacheAwareWaits,
     providerOptions,
     gatewayAgentTag: selection.modelOptions?.gatewayAgentTag,
     reasoning: selection.reasoning ?? input.defaults?.reasoning,
@@ -279,8 +280,7 @@ export async function resolveRuntimeModelSelection(input: {
   const selectedModel = selection.model;
   if (typeof selectedModel === "string") {
     const id = formatLanguageModelGatewayId(selectedModel);
-    if (promptCache?.anthropic !== undefined && !isAnthropicGatewayId(id))
-      throw gatewayPromptCacheError(id);
+    if (promptCache !== undefined && !isAnthropicGatewayId(id)) throw gatewayPromptCacheError(id);
     const knownContextWindow = selection.modelContextWindowTokens ?? defaultContextWindow(id);
     const entry =
       knownContextWindow === undefined
@@ -328,7 +328,7 @@ export async function resolveRuntimeModelSelection(input: {
   const formattedId = formatLanguageModelGatewayId(selectedModel);
   const routesThroughGateway = selectedModel.provider.split(".")[0] === "gateway";
   if (
-    promptCache?.anthropic !== undefined &&
+    promptCache !== undefined &&
     routesThroughGateway &&
     !isAnthropicGatewayId(selectedModel.modelId)
   ) {
@@ -377,7 +377,7 @@ function isAnthropicGatewayId(modelId: string): boolean {
 
 function gatewayPromptCacheError(modelId: string): Error {
   return new InvalidRuntimeModelSelectionError(
-    `Dynamic model resolver returned modelOptions.promptCache.anthropic for "${modelId}", which routes through AI Gateway. promptCache.anthropic applies to Anthropic models and to models eve calls directly; Gateway manages its own prompt caching for other models through providerOptions.gateway.caching.`,
+    `Dynamic model resolver returned modelOptions.promptCache for "${modelId}", which routes through AI Gateway. promptCache applies to Anthropic models and to models eve calls directly; Gateway manages its own prompt caching for other models through providerOptions.gateway.caching.`,
   );
 }
 

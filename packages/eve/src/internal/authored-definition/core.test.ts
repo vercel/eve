@@ -102,11 +102,11 @@ describe("normalizeAgentDefinition", () => {
       normalizeAgentDefinition(
         {
           model: "anthropic/claude-sonnet-4-5",
-          modelOptions: { promptCache: { experimentalCacheAwareWaits } },
+          modelOptions: { experimentalCacheAwareWaits },
         },
         FAILURE_MESSAGE,
       );
-    expect(config(true).modelOptions?.promptCache).toEqual({ experimentalCacheAwareWaits: true });
+    expect(config(true).modelOptions).toEqual({ experimentalCacheAwareWaits: true });
     expect(() => config("true")).toThrow("experimentalCacheAwareWaits");
   });
 

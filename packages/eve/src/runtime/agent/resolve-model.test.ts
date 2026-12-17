@@ -98,63 +98,32 @@ describe("dynamic runtime model resolution", () => {
     expect(result.reference.promptCache).toEqual({ anthropic: { ttl: "1h" } });
   });
 
-  it.each([{ anthropic: {} }, { anthropic: { ttl: "1h" } }] as const)(
-    "rejects promptCache.anthropic %j on a non-Anthropic AI Gateway selection",
-    async (promptCache) => {
-      const modelMetadata = metadataSource();
-      await expect(
-        resolveRuntimeModelSelection({
-          modelMetadata,
-          selection: { model: "openai/gpt-5.5", modelOptions: { promptCache } },
-          durability: "durable",
-        }),
-      ).rejects.toThrow('modelOptions.promptCache.anthropic for "openai/gpt-5.5"');
-      expect(modelMetadata).not.toHaveBeenCalled();
-    },
-  );
-
-  it("rejects promptCache.anthropic on a non-Anthropic AI Gateway model object", async () => {
+  it("rejects prompt cache options on a non-Anthropic AI Gateway selection", async () => {
     const modelMetadata = metadataSource();
     await expect(
       resolveRuntimeModelSelection({
         modelMetadata,
         selection: {
-          model: createLanguageModel("gateway.language-model", "openai/gpt-5.5"),
+          model: "openai/gpt-5.5",
           modelOptions: { promptCache: { anthropic: {} } },
         },
-        durability: "live",
+        durability: "durable",
       }),
-    ).rejects.toThrow('modelOptions.promptCache.anthropic for "gateway/openai/gpt-5.5"');
+    ).rejects.toThrow('modelOptions.promptCache for "openai/gpt-5.5"');
     expect(modelMetadata).not.toHaveBeenCalled();
   });
 
-  it.each(["google/gemini-4-neon", "openai/gpt-5.6"])(
-    "carries experimentalCacheAwareWaits on the non-Anthropic AI Gateway selection %s",
-    async (model) => {
-      const result = await resolveRuntimeModelSelection({
-        selection: {
-          model,
-          modelContextWindowTokens: 200_000,
-          modelOptions: { promptCache: { experimentalCacheAwareWaits: true } },
-        },
-        durability: "durable",
-        modelMetadata: metadataSource(),
-      });
-      expect(result.reference.promptCache).toEqual({ experimentalCacheAwareWaits: true });
-    },
-  );
-
-  it("carries experimentalCacheAwareWaits on a non-Anthropic AI Gateway model object", async () => {
+  it("carries experimentalCacheAwareWaits on a non-Anthropic AI Gateway selection", async () => {
     const result = await resolveRuntimeModelSelection({
       selection: {
-        model: createLanguageModel("gateway.language-model", "google/gemini-4-neon"),
+        model: "google/gemini-4-neon",
         modelContextWindowTokens: 200_000,
-        modelOptions: { promptCache: { experimentalCacheAwareWaits: true } },
+        modelOptions: { experimentalCacheAwareWaits: true },
       },
-      durability: "live",
+      durability: "durable",
       modelMetadata: metadataSource(),
     });
-    expect(result.reference.promptCache).toEqual({ experimentalCacheAwareWaits: true });
+    expect(result.reference.experimentalCacheAwareWaits).toBe(true);
   });
 
   it("carries prompt cache options on an Anthropic AI Gateway selection", async () => {

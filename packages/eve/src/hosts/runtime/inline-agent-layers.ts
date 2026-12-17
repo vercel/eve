@@ -1059,6 +1059,9 @@ async function resolveInlineDynamicModelChoice(
       ...(selectionObj?.modelOptions?.promptCache !== undefined && {
         promptCache: selectionObj.modelOptions.promptCache,
       }),
+      ...(selectionObj?.modelOptions?.experimentalCacheAwareWaits !== undefined && {
+        experimentalCacheAwareWaits: selectionObj.modelOptions.experimentalCacheAwareWaits,
+      }),
     };
     const choice: ModelChoice = { model, reference };
     return { choice, live: choice };

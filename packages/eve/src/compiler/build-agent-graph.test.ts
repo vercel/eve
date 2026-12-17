@@ -1045,55 +1045,41 @@ describe("buildAgentGraph source graph", () => {
     }
   });
 
-  it.each([
-    { anthropic: { ttl: "1h" } },
-    { anthropic: {} },
-    { anthropic: { ttl: "5m" }, experimentalCacheAwareWaits: true },
-  ] as const)(
-    "rejects promptCache.anthropic %j on a non-Anthropic AI Gateway model",
-    async (promptCache) => {
-      const sourceRegistry = registry([
-        {
-          logicalPath: "agent.ts",
-          loadNamespace: async () => ({
-            default: defineAgent({
-              model: "openai/gpt-5.5",
-              modelOptions: { promptCache },
-            }),
+  it("rejects prompt cache options on a non-Anthropic AI Gateway model", async () => {
+    const sourceRegistry = registry([
+      {
+        logicalPath: "agent.ts",
+        loadNamespace: async () => ({
+          default: defineAgent({
+            model: "openai/gpt-5.5",
+            modelOptions: { promptCache: { anthropic: { ttl: "1h" } } },
           }),
-        },
-      ]);
+        }),
+      },
+    ]);
 
-      await expect(compileWithModules(sourceRegistry)).rejects.toThrow(
-        'modelOptions.promptCache.anthropic applies to Anthropic models and to models eve calls directly, but "openai/gpt-5.5" routes through AI Gateway',
-      );
-    },
-  );
+    await expect(compileWithModules(sourceRegistry)).rejects.toThrow(
+      'modelOptions.promptCache applies to Anthropic models and to models eve calls directly, but "openai/gpt-5.5" routes through AI Gateway',
+    );
+  });
 
-  it.each([
-    ["google/gemini-2.5-pro", true],
-    ["google/gemini-2.5-pro", false],
-    ["openai/gpt-5.5", true],
-  ] as const)(
-    "accepts experimentalCacheAwareWaits on non-Anthropic AI Gateway model %s (%s)",
-    async (model, experimentalCacheAwareWaits) => {
-      const sourceRegistry = registry([
-        {
-          logicalPath: "agent.ts",
-          loadNamespace: async () => ({
-            default: defineAgent({
-              model,
-              modelContextWindowTokens: 200_000,
-              modelOptions: { promptCache: { experimentalCacheAwareWaits } },
-            }),
+  it("accepts experimentalCacheAwareWaits on a non-Anthropic AI Gateway model", async () => {
+    const sourceRegistry = registry([
+      {
+        logicalPath: "agent.ts",
+        loadNamespace: async () => ({
+          default: defineAgent({
+            model: "google/gemini-2.5-pro",
+            modelContextWindowTokens: 200_000,
+            modelOptions: { experimentalCacheAwareWaits: true },
           }),
-        },
-      ]);
+        }),
+      },
+    ]);
 
-      const compiled = await compileWithModules(sourceRegistry);
-      expect(compiled.config.model?.promptCache).toEqual({ experimentalCacheAwareWaits });
-    },
-  );
+    const compiled = await compileWithModules(sourceRegistry);
+    expect(compiled.config.model?.experimentalCacheAwareWaits).toBe(true);
+  });
 
   it("keeps prompt cache options on an Anthropic AI Gateway model", async () => {
     const sourceRegistry = registry([

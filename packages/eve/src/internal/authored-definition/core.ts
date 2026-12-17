@@ -304,7 +304,11 @@ function normalizeAgentModelOptions(
   message: string,
 ): NonNullable<NormalizedAgentDefinition["modelOptions"]> {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["gatewayAgentTag", "promptCache", "providerOptions"], message);
+  expectOnlyKnownKeys(
+    record,
+    ["experimentalCacheAwareWaits", "gatewayAgentTag", "promptCache", "providerOptions"],
+    message,
+  );
   const options: Mutable<NonNullable<NormalizedAgentDefinition["modelOptions"]>> = {};
 
   if (record.providerOptions !== undefined) {
@@ -313,6 +317,13 @@ function normalizeAgentModelOptions(
 
   if (record.promptCache !== undefined) {
     options.promptCache = normalizeAgentPromptCache(record.promptCache, message);
+  }
+
+  if (record.experimentalCacheAwareWaits !== undefined) {
+    options.experimentalCacheAwareWaits = expectBoolean(
+      record.experimentalCacheAwareWaits,
+      `${message} "modelOptions.experimentalCacheAwareWaits" must be a boolean.`,
+    );
   }
 
   if (record.gatewayAgentTag !== undefined) {
