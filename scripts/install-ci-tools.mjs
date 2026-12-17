@@ -25,7 +25,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-const NODE_VERSION = "26.15.0";
+const NODE_VERSION = "26.15.1";
 const UV_VERSION = "0.12.17";
 const TOOLS = [
   {
@@ -40,7 +40,7 @@ const TOOLS = [
     name: "Node.js",
     version: NODE_VERSION,
     url: `https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz`,
-    sha256: "8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6",
+    sha256: "382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae",
     files: { node: "bin/node" },
     extract: [`node-v${NODE_VERSION}-linux-x64/bin/node`],
   },
