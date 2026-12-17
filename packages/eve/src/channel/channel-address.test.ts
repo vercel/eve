@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createChannelAddress, startsNewAddress } from "#channel/channel-address.js";
 import { createSession } from "#channel/session.js";
-import type { Runtime } from "#channel/types.js";
+import type { Runtime, SessionAuthContext } from "#channel/types.js";
+import { setLogRecordSubscriber, type LogRecord } from "#context/logging.js";
+import { sessionOriginAttributes, SessionOriginHopLimitError } from "#shared/session-origin.js";
 
 function createRuntime(): Runtime {
   return {
@@ -312,5 +314,103 @@ describe("createChannelAddress", () => {
     const owned = await create("sess_owner", { claimedContinuation: true, sessionId: "unused" });
     expect(owned).toMatchObject({ created: false, sessionId: "sess_owner" });
     expect(owned.runtime.createSession).not.toHaveBeenCalled();
+  });
+
+  describe("origin hop limit", () => {
+    function agentAuth(hops?: number): SessionAuthContext {
+      return {
+        attributes:
+          hops === undefined
+            ? {}
+            : sessionOriginAttributes({ principal: "person-1", kind: "person", hops }),
+        authenticator: "board",
+        principalId: "agent-b",
+        principalType: "agent",
+      };
+    }
+
+    function addressFor(runtime: Runtime, maxOriginHops?: number) {
+      return createChannelAddress({
+        adapter: { kind: "http" },
+        channelName: "board",
+        continuationToken: "thread",
+        runtime,
+        ...(maxOriginHops !== undefined && { maxOriginHops }),
+      });
+    }
+
+    async function captureLogs<T>(run: () => Promise<T>): Promise<readonly LogRecord[]> {
+      const records: LogRecord[] = [];
+      setLogRecordSubscriber((record) => records.push(record));
+      try {
+        await run().catch(() => undefined);
+      } finally {
+        setLogRecordSubscriber(undefined);
+      }
+      return records;
+    }
+
+    it("accepts a wake one hop below the limit and drops one at the limit", async () => {
+      const runtime = createRuntime();
+      const address = addressFor(runtime);
+      await address.send("wake", { auth: agentAuth(7) });
+      expect(runtime.dispatchContinuation).toHaveBeenCalledTimes(1);
+
+      const records = await captureLogs(() => address.send("wake", { auth: agentAuth(8) }));
+      await expect(address.send("wake", { auth: agentAuth(8) })).rejects.toBeInstanceOf(
+        SessionOriginHopLimitError,
+      );
+      expect(runtime.dispatchContinuation).toHaveBeenCalledTimes(1);
+      expect(runtime.createSession).not.toHaveBeenCalled();
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({
+        level: "warn",
+        namespace: "channel.address",
+        message: "origin hop limit reached; wake dropped",
+        fields: {
+          maxOriginHops: 8,
+          originHops: 8,
+          originKind: "person",
+          originPrincipal: "person-1",
+          principalId: "agent-b",
+        },
+      });
+    });
+
+    it("creates no session for a dropped wake that would start one", async () => {
+      const runtime = createRuntime();
+      (runtime.dispatchContinuation as ReturnType<typeof vi.fn>).mockResolvedValue({
+        status: "session_not_active",
+      });
+      const address = addressFor(runtime);
+      await expect(
+        address.send("wake", { auth: agentAuth(8), [startsNewAddress]: true }),
+      ).rejects.toBeInstanceOf(SessionOriginHopLimitError);
+      await expect(address.create({ auth: agentAuth(9) })).rejects.toBeInstanceOf(
+        SessionOriginHopLimitError,
+      );
+      expect(runtime.createSession).not.toHaveBeenCalled();
+      expect(runtime.dispatchContinuation).not.toHaveBeenCalled();
+    });
+
+    it("honors a lower and a higher maxOriginHops", async () => {
+      const lower = createRuntime();
+      await expect(
+        addressFor(lower, 2).send("wake", { auth: agentAuth(2) }),
+      ).rejects.toBeInstanceOf(SessionOriginHopLimitError);
+      await addressFor(lower, 2).send("wake", { auth: agentAuth(1) });
+      expect(lower.dispatchContinuation).toHaveBeenCalledTimes(1);
+
+      const higher = createRuntime();
+      await addressFor(higher, 20).send("wake", { auth: agentAuth(8) });
+      expect(higher.dispatchContinuation).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not affect an auth without origin attributes", async () => {
+      const runtime = createRuntime();
+      await addressFor(runtime, 1).send("wake", { auth: agentAuth() });
+      await addressFor(runtime, 1).send("wake", { auth: null });
+      expect(runtime.dispatchContinuation).toHaveBeenCalledTimes(2);
+    });
   });
 });

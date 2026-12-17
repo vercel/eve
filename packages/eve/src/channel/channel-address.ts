@@ -30,6 +30,13 @@ import { controlCommand, DEFAULT_TURN_POLICY, storedTurnPolicy } from "#channel/
 import type { SessionControlOptions } from "#channel/types.js";
 import { isReservedSessionCommandToken } from "#shared/session-inbox-address.js";
 import { contextStorage } from "#context/container.js";
+import { createLogger } from "#context/logging.js";
+import {
+  originHopLimitReached,
+  readSessionOrigin,
+  DEFAULT_ORIGIN_MAX_HOPS,
+  SessionOriginHopLimitError,
+} from "#shared/session-origin.js";
 import { readSessionSchedule } from "#context/session-schedule.js";
 
 interface BaseChannelAddressCreateOptions {
@@ -42,6 +49,8 @@ interface BaseChannelAddressCreateOptions {
 type ChannelAddressCreateOptions<TState = undefined> = [TState] extends [undefined]
   ? BaseChannelAddressCreateOptions
   : BaseChannelAddressCreateOptions & { readonly state?: Partial<TState> };
+
+const log = createLogger("channel.address");
 
 export const startsNewAddress: unique symbol = Symbol("eve.channel.startsNewAddress");
 
@@ -99,11 +108,27 @@ export function createChannelAddress<TState = undefined>(input: {
   readonly adapter: ChannelAdapter<any>;
   readonly channelName: string;
   readonly continuationToken: string;
+  readonly maxOriginHops?: number;
   readonly metadata?: ChannelDeliverySource;
   readonly runtime: Runtime;
   readonly turnPolicy?: TurnPolicy;
 }): ChannelAddress<TState> {
   const metadata: Partial<ChannelDeliverySource> = input.metadata ?? {};
+  const maxOriginHops = input.maxOriginHops ?? DEFAULT_ORIGIN_MAX_HOPS;
+  const dropExhaustedOrigin = (auth: SessionAuthContext | null | undefined): void => {
+    if (!originHopLimitReached(auth, maxOriginHops)) return;
+    const origin = readSessionOrigin(auth ?? null);
+    log.warn("origin hop limit reached; wake dropped", {
+      channelName: input.channelName,
+      continuationToken: input.continuationToken,
+      maxOriginHops,
+      originHops: origin?.hops,
+      originKind: origin?.kind,
+      originPrincipal: origin?.principal,
+      principalId: auth?.principalId,
+    });
+    throw new SessionOriginHopLimitError(maxOriginHops);
+  };
   const namespacedToken = `${input.channelName}:${input.continuationToken}`;
   if (isReservedSessionCommandToken(namespacedToken)) {
     throw new Error(`Channel address "${namespacedToken}" uses eve's reserved session namespace.`);
@@ -113,6 +138,7 @@ export function createChannelAddress<TState = undefined>(input: {
     continuationToken: input.continuationToken,
     async deliver(sendInput, options) {
       validateDeliveryIdempotencyKey(options.idempotencyKey);
+      dropExhaustedOrigin(options.auth);
       const delivery = createChannelDeliveryMetadata({
         channelKind: `channel:${input.channelName}`,
         channelName: input.channelName,
@@ -192,6 +218,7 @@ export function createChannelAddress<TState = undefined>(input: {
       );
     },
     async create(options) {
+      dropExhaustedOrigin(options.auth);
       const history = prepareSessionHistory(options.history);
       const toSession = (sessionId: string) =>
         createSession(sessionId, input.runtime, { ...metadata, turnPolicy: input.turnPolicy });
@@ -288,6 +315,7 @@ export function createChannelAddress<TState = undefined>(input: {
 export function createChannelAddressFn<TState = undefined>(input: {
   readonly adapter: ChannelAdapter<any>;
   readonly channelName: string;
+  readonly maxOriginHops?: number;
   readonly metadata?: ChannelDeliverySource;
   readonly runtime: Runtime;
   readonly turnPolicy?: TurnPolicy;
