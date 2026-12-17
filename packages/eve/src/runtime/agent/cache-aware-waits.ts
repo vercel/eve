@@ -1,8 +1,8 @@
-import type { ModelMessage } from "ai";
+import type { LanguageModel, ModelMessage } from "ai";
 
 import { announce } from "#definitions/messages.js";
 import type { RequestMessages } from "#execution/model-port/call/request.js";
-import type { ModelProfile } from "#execution/model-port/model-profile.js";
+import { modelIdentity, type ModelProfile } from "#execution/model-port/model-profile.js";
 import {
   mergeGatewayAutoCaching,
   omitGatewayAutoCaching,
@@ -13,6 +13,7 @@ import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 
 export interface CacheWaitTarget {
+  readonly model: LanguageModel;
   readonly profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">;
   readonly reference: { readonly promptCache?: { readonly experimentalCacheAwareWaits?: boolean } };
 }
@@ -42,32 +43,62 @@ const CACHE_AWARE_WAIT_BUDGET_SECONDS: Readonly<Record<CacheAwareWaitTtl, number
   "24h": 72000,
 };
 
-const OPENAI_CACHE_PROVIDERS: ReadonlySet<string> = new Set(["openai", "codex", "azure"]);
+const OPENAI_CACHE_FAMILIES: ReadonlySet<string> = new Set(["openai", "codex", "azure"]);
 
-function openaiCacheTtl(options: unknown): CacheAwareWaitTtl | undefined {
-  if (!isObject(options)) return undefined;
-  const ttl = isObject(options.promptCacheOptions) ? options.promptCacheOptions.ttl : undefined;
+async function serializedOpenAIRequest(
+  name: string,
+  endpoint: "chat" | "responses",
+  modelId: string,
+  providerOptions: Readonly<Record<string, unknown>> | undefined,
+): Promise<Readonly<Record<string, unknown>> | undefined> {
+  const { createOpenAI } = await import("#compiled/@ai-sdk/openai/index.js");
+  let body: unknown;
+  const sdk = createOpenAI({
+    apiKey: "cache-wait-probe",
+    name,
+    fetch: async (_url, init) => {
+      body = JSON.parse(String(init?.body));
+      throw new Error("cache-wait probe");
+    },
+  });
+  const model = endpoint === "chat" ? sdk.chat(modelId) : sdk.responses(modelId);
+  await Promise.resolve(
+    model.doGenerate({
+      prompt: [{ role: "user", content: [{ type: "text", text: "probe" }] }],
+      providerOptions: providerOptions as Record<string, JsonObject> | undefined,
+    }),
+  ).catch(() => undefined);
+  return isObject(body) ? body : undefined;
+}
+
+async function explicitOpenAICacheTtl(
+  model: { readonly provider: string; readonly modelId: string },
+  providerOptions: Readonly<Record<string, unknown>> | undefined,
+): Promise<CacheAwareWaitTtl | undefined> {
+  const [vendor = "", api] = model.provider.toLowerCase().split(".");
+  const slash = model.modelId.indexOf("/");
+  const viaGateway = vendor === "gateway";
+  const family = viaGateway ? model.modelId.slice(0, Math.max(slash, 0)) : vendor;
+  if (viaGateway ? family !== "openai" : !OPENAI_CACHE_FAMILIES.has(family)) return undefined;
+  const request = await serializedOpenAIRequest(
+    family,
+    api === "chat" && !viaGateway ? "chat" : "responses",
+    viaGateway ? model.modelId.slice(slash + 1) : model.modelId,
+    providerOptions,
+  );
+  const ttl = isObject(request?.prompt_cache_options)
+    ? request.prompt_cache_options.ttl
+    : undefined;
   if (ttl === "30m" || ttl === "12h") return ttl;
-  if (options.promptCacheRetention === "in_memory") return "5m";
-  if (options.promptCacheRetention === "24h") return "24h";
+  if (request?.prompt_cache_retention === "in_memory") return "5m";
+  if (request?.prompt_cache_retention === "24h") return "24h";
   return undefined;
 }
 
-function explicitOpenAICacheTtl(
-  provider: string,
+export async function cacheAwareWaitTtl(
+  { model, profile, reference }: CacheWaitTarget,
   providerOptions: Readonly<Record<string, unknown>> | undefined,
-): CacheAwareWaitTtl | undefined {
-  if (!OPENAI_CACHE_PROVIDERS.has(provider)) return undefined;
-  return (
-    (provider === "azure" ? openaiCacheTtl(providerOptions?.azure) : undefined) ??
-    openaiCacheTtl(providerOptions?.openai)
-  );
-}
-
-export function cacheAwareWaitTtl(
-  { profile, reference }: CacheWaitTarget,
-  providerOptions: Readonly<Record<string, unknown>> | undefined,
-): CacheAwareWaitTtl | undefined {
+): Promise<CacheAwareWaitTtl | undefined> {
   if (reference.promptCache?.experimentalCacheAwareWaits !== true) return undefined;
   return (
     profile.anthropicCache?.ttl ??
@@ -75,7 +106,7 @@ export function cacheAwareWaitTtl(
     profile.provider === "anthropic" &&
     (providerOptions?.gateway as { caching?: unknown } | undefined)?.caching === "auto"
       ? "5m"
-      : explicitOpenAICacheTtl(profile.provider, providerOptions))
+      : await explicitOpenAICacheTtl(modelIdentity(model), providerOptions))
   );
 }
 
@@ -105,18 +136,21 @@ function textOf(content: ModelMessage["content"]): string | undefined {
       : undefined;
 }
 
-export function withPromptCacheAnnouncement(
+export async function withPromptCacheAnnouncement(
   callMessages: readonly ModelMessage[],
   turnMessages: readonly HarnessModelMessage[],
   request: RequestMessages,
   target: CacheWaitTarget,
   providerOptions: Readonly<Record<string, unknown>> | undefined,
-): readonly [ModelMessage[], RequestMessages] {
+): Promise<readonly [ModelMessage[], RequestMessages]> {
   const next = announce(
     { historyState: request.historyState, record: request.history },
     new Set(turnMessages),
     promptCacheAnnouncement(
-      cacheAwareWaitTtl(target, effectiveStepProviderOptions(target.profile, providerOptions)),
+      await cacheAwareWaitTtl(
+        target,
+        effectiveStepProviderOptions(target.profile, providerOptions),
+      ),
     ),
   );
   if (next.record === request.history) return [[...callMessages], request];

@@ -146,11 +146,14 @@ export interface CoreHost {
     turnMessages: readonly HarnessModelMessage[],
     request: import("#execution/model-port/call/request.js").RequestMessages,
     target: {
+      readonly model: import("ai").LanguageModel;
       readonly profile: ModelProfile;
       readonly reference: import("#shared/agent-definition.js").RuntimeModelReference;
     },
     providerOptions: Readonly<Record<string, unknown>> | undefined,
-  ) => readonly [ModelMessage[], import("#execution/model-port/call/request.js").RequestMessages];
+  ) => Promise<
+    readonly [ModelMessage[], import("#execution/model-port/call/request.js").RequestMessages]
+  >;
 }
 
 export type HostPorts = CoreHost;

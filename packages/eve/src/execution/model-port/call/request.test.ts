@@ -1,4 +1,4 @@
-import type { ModelMessage, SystemModelMessage } from "ai";
+import type { LanguageModel, ModelMessage, SystemModelMessage } from "ai";
 import { describe, expect, it } from "vitest";
 import { announce } from "#definitions/messages.js";
 
@@ -24,7 +24,8 @@ const direct = (ttl: "5m" | "1h") =>
 const target = (
   profile: Parameters<typeof cacheAwareWaitTtl>[0]["profile"],
   enabled: boolean | undefined = true,
-) => ({ profile, reference: { promptCache: { experimentalCacheAwareWaits: enabled } } });
+  model: LanguageModel = "anthropic/claude-sonnet-4.5",
+) => ({ model, profile, reference: { promptCache: { experimentalCacheAwareWaits: enabled } } });
 
 const marker = (ttl: "5m" | "1h") => ({
   anthropic: { cacheControl: { type: "ephemeral", ...(ttl === "1h" && { ttl }) } },
@@ -34,18 +35,18 @@ const marker = (ttl: "5m" | "1h") => ({
 const autoCaching = { gateway: { caching: "auto" } };
 
 describe("cache-aware waits", () => {
-  it("disables announcements without a supported cache or the opt-in", () => {
+  it("disables announcements without a supported cache or the opt-in", async () => {
     for (const [t, options] of [
       [target(other), autoCaching],
-      [{ profile: gatewayAuto, reference: {} }, autoCaching],
+      [{ model: "anthropic/claude-sonnet-4.5", profile: gatewayAuto, reference: {} }, autoCaching],
       [target(gatewayAuto, false), autoCaching],
       [target({ ...gatewayAuto, provider: "vercel" }), autoCaching],
     ] as const) {
-      expect(cacheAwareWaitTtl(t, options)).toBeUndefined();
+      await expect(cacheAwareWaitTtl(t, options)).resolves.toBeUndefined();
     }
   });
 
-  it("disables announcements on Gateway unless automatic caching is active", () => {
+  it("disables announcements on Gateway unless automatic caching is active", async () => {
     for (const options of [
       undefined,
       {},
@@ -53,73 +54,87 @@ describe("cache-aware waits", () => {
       { gateway: { caching: "none" } },
       { gateway: { caching: "other" } },
     ]) {
-      expect(cacheAwareWaitTtl(target(gatewayAuto), options)).toBeUndefined();
+      await expect(cacheAwareWaitTtl(target(gatewayAuto), options)).resolves.toBeUndefined();
     }
   });
 
-  it("resolves effective TTL for Gateway auto and direct Anthropic caches", () => {
-    expect(cacheAwareWaitTtl(target(gatewayAuto), autoCaching)).toBe("5m");
-    expect(cacheAwareWaitTtl(target(direct("5m")), undefined)).toBe("5m");
-    expect(cacheAwareWaitTtl(target(direct("1h")), undefined)).toBe("1h");
+  it("resolves effective TTL for Gateway auto and direct Anthropic caches", async () => {
+    await expect(cacheAwareWaitTtl(target(gatewayAuto), autoCaching)).resolves.toBe("5m");
+    await expect(cacheAwareWaitTtl(target(direct("5m")), undefined)).resolves.toBe("5m");
+    await expect(cacheAwareWaitTtl(target(direct("1h")), undefined)).resolves.toBe("1h");
   });
 
   describe("explicit OpenAI cache lifetimes", () => {
-    const geminiGateway = { anthropicCache: undefined, gateway: true, provider: "google" } as const;
-    const openaiGateway = { anthropicCache: undefined, gateway: true, provider: "openai" } as const;
-    const profiles = {
-      "gateway openai": openaiGateway,
-      "direct openai": { anthropicCache: undefined, gateway: false, provider: "openai" },
-      codex: { anthropicCache: undefined, gateway: false, provider: "codex" },
-      azure: { anthropicCache: undefined, gateway: false, provider: "azure" },
-    } as const;
+    const sdkModel = (provider: string, modelId: string) =>
+      ({ provider, modelId }) as LanguageModel;
+    const retention24h = { openai: { promptCacheRetention: "24h" } };
+    const ttl = (model: LanguageModel, options: Record<string, unknown> | undefined) =>
+      cacheAwareWaitTtl(target(other, true, model), options);
 
-    it.each(Object.entries(profiles))("maps OpenAI cache options on %s", (_name, profile) => {
-      const ttl = (openai: Record<string, unknown> | undefined) =>
-        cacheAwareWaitTtl(target(profile), openai === undefined ? undefined : { openai });
-      expect(ttl(undefined)).toBeUndefined();
-      expect(ttl({})).toBeUndefined();
-      expect(ttl({ promptCacheOptions: { ttl: "30m" } })).toBe("30m");
-      expect(ttl({ promptCacheOptions: { ttl: "12h" } })).toBe("12h");
-      expect(ttl({ promptCacheRetention: "in_memory" })).toBe("5m");
-      expect(ttl({ promptCacheRetention: "24h" })).toBe("24h");
-      expect(ttl({ promptCacheOptions: { ttl: "30m" }, promptCacheRetention: "24h" })).toBe("30m");
-      expect(ttl({ promptCacheOptions: { mode: "explicit" }, promptCacheRetention: "24h" })).toBe(
-        "24h",
-      );
-      expect(ttl({ promptCacheOptions: { ttl: "7d" } })).toBeUndefined();
-      expect(ttl({ promptCacheOptions: "30m" })).toBeUndefined();
-      expect(ttl({ promptCacheRetention: "forever" })).toBeUndefined();
+    it.each([
+      ["openai.responses", "gpt-5.5", { openai: { promptCacheRetention: "in_memory" } }, "5m"],
+      ["openai.responses", "gpt-5.5", retention24h, "24h"],
+      ["openai.responses", "gpt-5.5-2026-04-23", retention24h, "24h"],
+      ["openai.responses", "my-deployment", retention24h, "24h"],
+      ["openai.responses", "gpt-5.5", { openai: { promptCacheOptions: { ttl: "30m" } } }, "30m"],
+      ["openai.responses", "gpt-6-sol", { openai: { promptCacheOptions: { ttl: "12h" } } }, "12h"],
+      ["openai.responses", "gpt-6-sol", retention24h, undefined],
+      ["openai.responses", "gpt-6-sol-2026-01-01", retention24h, undefined],
+      ["openai.responses", "gpt-7-unlisted", retention24h, undefined],
+      ["openai.responses", "gpt-5.5", {}, undefined],
+      ["openai.responses", "gpt-5.5", undefined, undefined],
+      ["openai.responses", "gpt-5.5", { openai: { promptCacheRetention: "forever" } }, undefined],
+      ["openai.responses", "gpt-5.5", { openai: { promptCacheOptions: { ttl: "7d" } } }, undefined],
+      [
+        "openai.responses",
+        "gpt-6-sol",
+        { openai: { promptCacheOptions: { ttl: "30m" }, promptCacheRetention: "24h" } },
+        "30m",
+      ],
+      ["openai.chat", "gpt-5.5", { openai: { promptCacheOptions: { ttl: "30m" } } }, "30m"],
+      ["openai.chat", "gpt-6-sol", { openai: { promptCacheOptions: { ttl: "12h" } } }, undefined],
+      ["openai.chat", "gpt-5.5", retention24h, "24h"],
+      ["codex.responses", "gpt-5-codex", retention24h, "24h"],
+      ["codex.responses", "gpt-6-luna-fast", retention24h, undefined],
+      ["codex.responses", "gpt-5-codex", { codex: { promptCacheRetention: "24h" } }, undefined],
+      ["azure.responses", "gpt-5.5", { azure: { promptCacheRetention: "in_memory" } }, "5m"],
+      ["azure.responses", "gpt-5.5", retention24h, "24h"],
+      ["azure.responses", "gpt-5.5", { azure: {}, ...retention24h }, undefined],
+      ["azure.chat", "gpt-5.5", { azure: {}, ...retention24h }, "24h"],
+      [
+        "azure.chat",
+        "gpt-5.5",
+        { azure: { promptCacheRetention: "in_memory" }, ...retention24h },
+        "5m",
+      ],
+      ["anthropic.messages", "claude-sonnet-4-5", retention24h, undefined],
+    ] as const)("%s %s with %j gives %s", (provider, modelId, options, expected) => {
+      return expect(ttl(sdkModel(provider, modelId), options)).resolves.toBe(expected);
     });
 
-    it("stays off without the opt-in", () => {
+    it.each([
+      ["openai/gpt-5.5", retention24h, "24h"],
+      ["openai/gpt-5.5", { openai: { promptCacheOptions: { ttl: "30m" } } }, "30m"],
+      ["openai/gpt-6-sol", retention24h, undefined],
+      ["openai/gpt-5.5", undefined, undefined],
+      ["google/gemini-3-pro", retention24h, undefined],
+      ["azure/gpt-5.5", { azure: { promptCacheRetention: "24h" } }, undefined],
+    ] as const)("Gateway model %s with %j gives %s", (modelId, options, expected) => {
+      return expect(ttl(modelId, options)).resolves.toBe(expected);
+    });
+
+    it("stays off without the opt-in", async () => {
       const options = { openai: { promptCacheOptions: { ttl: "30m" } } };
-      expect(cacheAwareWaitTtl(target(openaiGateway, false), options)).toBeUndefined();
-      expect(
-        cacheAwareWaitTtl({ profile: openaiGateway, reference: { promptCache: {} } }, options),
-      ).toBeUndefined();
-      expect(cacheAwareWaitTtl({ profile: openaiGateway, reference: {} }, options)).toBeUndefined();
-    });
-
-    it("never announces Gemini, even with OpenAI options set", () => {
-      expect(
-        cacheAwareWaitTtl(target(geminiGateway), { openai: { promptCacheRetention: "24h" } }),
-      ).toBeUndefined();
-    });
-
-    it("reads Azure options first and falls back to the openai namespace", () => {
-      const azure = profiles.azure;
-      expect(
-        cacheAwareWaitTtl(target(azure), {
-          azure: { promptCacheRetention: "24h" },
-          openai: { promptCacheOptions: { ttl: "30m" } },
-        }),
-      ).toBe("24h");
-      expect(
-        cacheAwareWaitTtl(target(azure), {
-          azure: {},
-          openai: { promptCacheRetention: "in_memory" },
-        }),
-      ).toBe("5m");
+      const model = sdkModel("openai.responses", "gpt-5.5");
+      await expect(
+        cacheAwareWaitTtl(target(other, false, model), options),
+      ).resolves.toBeUndefined();
+      await expect(
+        cacheAwareWaitTtl({ model, profile: other, reference: { promptCache: {} } }, options),
+      ).resolves.toBeUndefined();
+      await expect(
+        cacheAwareWaitTtl({ model, profile: other, reference: {} }, options),
+      ).resolves.toBeUndefined();
     });
 
     it("announces the budget for each lifetime", () => {
@@ -201,11 +216,11 @@ describe("cache-aware waits", () => {
     expect(staysOff.record).toHaveLength(8);
   });
 
-  it("inserts cache announcements into both string and text-part array call messages", () => {
+  it("inserts cache announcements into both string and text-part array call messages", async () => {
     const turn1 = createUserMessage("user", "first");
     const baseReq = { history: [turn1], historyState: {}, nonSystemMessages: [turn1] };
 
-    const [unchangedMessages, unchangedReq] = withPromptCacheAnnouncement(
+    const [unchangedMessages, unchangedReq] = await withPromptCacheAnnouncement(
       [{ content: [{ text: "first", type: "text" }], role: "user" }],
       [turn1],
       baseReq,
@@ -217,7 +232,7 @@ describe("cache-aware waits", () => {
     ]);
     expect(unchangedReq).toBe(baseReq);
 
-    const [addedMessages, addedReq] = withPromptCacheAnnouncement(
+    const [addedMessages, addedReq] = await withPromptCacheAnnouncement(
       [{ content: [{ text: "first", type: "text" }], role: "user" }],
       [turn1],
       baseReq,
