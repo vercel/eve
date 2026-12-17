@@ -11,6 +11,11 @@ import {
   normalizeBoardName,
 } from "./lib/client.ts";
 import { isValidBoardRouteBase } from "./lib/route.ts";
+import type {
+  BoardSessionResolver,
+  BoardTargetResolver,
+  BoardTenantAccept,
+} from "./lib/tenancy.ts";
 
 const fn = <T>() => z.custom<T>((value) => typeof value === "function", "expected a function");
 
@@ -109,6 +114,8 @@ export default defineExtension({
       /** Authorizes claiming board tasks (`claim_task`) and scheduling board check-ins (`schedule`). Defaults to signed-in callers, schedules, and same-board wakes from team members, agents, deployments, or the agent's own scheduled check-ins, rejecting synced external users and CI workflows. */
       authorizeClaim: authorizeClaim.optional(),
       configurers: removedConfigurers,
+      /** Whether the agent's final assistant message is automatically posted as a reply in the waking thread. Defaults to `true`. Set to `false` when replies are sent explicitly via tools. */
+      autoReply: z.boolean().optional(),
       /** Base route path for the board wake endpoint (`<route>/wake` or `<route>/:board/wake`). Defaults to `"/eve/v1/board"`. */
       route: z
         .string()
@@ -117,6 +124,20 @@ export default defineExtension({
           isValidBoardRouteBase,
           'an absolute path without parameters or query string, such as "/eve/v1/board"',
         )
+        .optional(),
+      /**
+       * One deployment for many (team, board) pairs and agent profiles. Adds the wake route
+       * `<route>/:team/:board/wake`; every hook is optional.
+       */
+      multiTenant: z
+        .object({
+          /** Whether a tenant wake route serves this (team, board). Unset serves any well-formed pair. */
+          accept: fn<BoardTenantAccept>().optional(),
+          /** Chooses the sessions for each posted message or ready task instead of looking up a watch; `[]` skips the match. */
+          resolve: fn<BoardTargetResolver>().optional(),
+          /** Gives a session its current profile and grants, so outbound calls and tools act as that profile only. Its `outgoing` vets each post and reply the session writes. Required for tenant sessions: without it, a session that `resolve` or a tenant watch starts can't act, because nothing turns its profile into grants. */
+          session: fn<BoardSessionResolver>().optional(),
+        })
         .optional(),
       /**
        * Per-board configuration overrides and static boards. Omitting `"*"` (or setting
@@ -155,6 +176,12 @@ export default defineExtension({
       if (value.configurers !== undefined) fail(["configurers"], CONFIGURERS_REMOVED);
       checkIdConflicts(value, [], "Cannot ");
       if (value.boards === undefined) return;
+      if (value.multiTenant !== undefined) {
+        fail(
+          ["boards"],
+          "Cannot combine `boards` with `multiTenant`: tenant boards act with the top-level `profile`, `can`, and `authorize`, or what `multiTenant.session` grants, and would skip any per-board settings.",
+        );
+      }
       if (value.id !== undefined || value.name !== undefined || value.url !== undefined) {
         fail(
           ["boards"],

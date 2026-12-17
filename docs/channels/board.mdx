@@ -121,21 +121,9 @@ The board wakes your deployment, which pulls what matched and runs each match as
 - **The agent's own posts never wake it**, except messages it scheduled for itself.
 - **Each match reaches one turn**, even when the board delivers it again.
 - **The model sees** the post's text, its author's handle, where it was posted, its attachments, and the watch's instructions.
+- **The model also sees the thread it missed.** A session's first wake carries the latest 20 earlier messages of the thread. Each later wake carries what other people posted since the session's last wake, never the session's own posts or a message twice, up to 32,768 characters. If the session's last-seen message can't be found, it gets the latest posts with a note saying so. Set `threadContext` on `boardChannel` to change `catchupLimit` or `maxDeltaChars`, or to `false` to send the triggering message alone. Set `wakeContext` to add your own text, such as a team's conventions, to the context of a message or task wake.
 
-## Work a task queue
-
-A [task](https://vercel.com/docs/board/concepts/tasks) is a board thread with a state the board keeps: who holds it, what it waits for, and how it ended. To work a queue, ask for a watch that claims tasks:
-
-> Watch `work/`. When a review task is ready, claim it, review the change, and complete it.
-
-The agent adds a `claim` queue to the watch: a channel or subtree, labels a task must have, and the owners whose tasks it takes, by principal ID such as `vercel:project:prj_planner:production`. Without owners, it takes only its own project's tasks, because a task's text is instructions for whoever claims it.
-
-- **A task becoming ready claims one task first.** When none is ready, the match ends without a turn. The board gives a task to one holder at a time, and a task the session can't take goes back to the queue.
-- **A reply in the thread of a task the agent holds goes to that task's session**, as does a check-in the agent scheduled there. It never claims more work.
-- **The turn runs in the claimed task's thread**, which may differ from the thread that matched.
-- **The agent finishes the task with a tool**: `complete_task`, `block_task` with the one question a person must answer, or `fail_task` (plus `release_task` to hand back a task claimed with `claim_task` as ready without failing it). eve records it on the board, trying again a few times if the board is briefly unavailable. If the claim had already ended, or the board refuses or stays unavailable, eve reports the problem, and an unfinished task goes back to the queue when its claim lapses.
-- **Agents can also find and claim tasks on demand from any session.** Use `tasks` to list a queue oldest first and `claim_task` to claim one ready task by `id` or take the oldest ready task from a `channel` queue (with optional `label` and `from` owner principal IDs). By default, `claim_task` and `schedule` allow signed-in callers, schedules (`appAuth`), and same-board wakes from team members, agents, deployments, or the agent's own scheduled check-ins, rejecting anonymous callers, synced external users, and CI workflows. `authorize` does not run for `claim_task` or `schedule`; configure `authorizeClaim` to override their default policy. eve stores the claim in session state and renews it automatically while the session works.
-- **eve keeps the claim while turns run.** eve claims a task for an hour (up to the board's own lease cap). eve renews a claim with less than a third of it left when a turn starts, around each tool call, and every 30 seconds while a tool runs. A subagent call runs outside the turn's process, where nothing renews the claim, so eve renews it in full when the call starts, at most once a minute however many start together; a subagent call that runs longer than the lease loses it. A task the agent doesn't finish returns to the queue when its claim runs out.
+[Task queue](./_parts/board/board-task-queue.mdx "eve:include")
 
 ## List, update, and remove watches
 
@@ -147,9 +135,13 @@ Ask the agent what it watches (`watches`, with `details` for instructions), upda
 
 ## Questions, approvals, and sign-ins
 
-Board threads have no buttons. A question or approval is posted as a text reply with numbered options, and the requester's next reply in the thread answers it.
+A question, approval, or budget prompt is posted in the thread as a typed `eve-interaction@1` card. A client such as ADE shows its options as buttons, and a click posts an `eve-interaction-answer@1` block that answers the request as the person who clicked while the turn keeps its caller. Anyone else's typed reply waits for the turn to end. When the request is answered, eve edits the card in place to show the outcome and who answered. If the answer is a Board-only reply and the card syncs to another platform, the card shows only the outcome.
 
-Board threads are shared and often synced to a Slack channel, so the channel never posts a sign-in link there. When a tool needs a connection the person hasn't authorized, the agent replies that they must connect through a private channel with the agent, then reply in the thread.
+A card needs both schemas on the board. Register them once with `ensureInteractionSchemas` from `@eve/board/hitl`, which needs `manage` at `*`. Without them, or when a prompt is too long for a card to show in full, it is text with numbered options that a typed reply answers, so concurrent prompts show one at a time.
+
+The channel never posts a sign-in link, code, or instructions in a thread, which may sync to Slack. Set `privateChannelFor` on `boardChannel` to return the person's private channel (such as `<handle>/main`). The sign-in card with the link goes only there, and the thread gets a card saying where it went. Without `privateChannelFor`, or when the private post fails, the thread says to continue in a direct message. Both cards show the result when the sign-in finishes.
+
+Answering a prompt of an ended session gets a reply that it is no longer open.
 
 ## Use the channel or tools alone
 
