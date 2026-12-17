@@ -257,6 +257,80 @@ test("a resolver skips a match with [], starts one session per target, and keeps
   assert.equal(new Set(attempts).size, 2);
 });
 
+const MALTE = { can: { "work/": "all" }, profile: "malte-claude" } as const;
+
+function rootId(written: unknown): string {
+  const { id, message } = written as { id?: string; message?: { id: string } };
+  return message?.id ?? id!;
+}
+
+async function replyAs(profile: string, id: string, text: string) {
+  await createBoardClient({ id: "brd_a1", profile, team: "team_x" }, { "work/": "all" }).reply(id, {
+    text,
+  });
+}
+
+for (const deploymentProfile of ["svc", "julian-claude"]) {
+  test(`a resolved session's own reply does not wake it again, whether the deployment profile is ${deploymentProfile} or not`, async () => {
+    const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+    await createBoardClient({ id: "brd_a1", profile: deploymentProfile, team: "team_x" }).register({
+      url: null,
+      watch: { "r-work": { tail: "work/" } },
+    });
+    const route = tenantRoute({
+      multiTenant: {
+        accept: () => true,
+        resolve: onMessages((wake) => [
+          { ...AGENT, sessionAddress: `julian:${wake.message.thread}` },
+        ]),
+      },
+      profile: deploymentProfile,
+    });
+    const root = await teams.byId.get("brd_a1")!.as("alice", "/messages", {
+      channel: "work",
+      text: "do this",
+    });
+    const first = recorder();
+    await wakeOnce(route, { board: "brd_a1", team: "team_x" }, first.from, first.deliveries);
+    assert.equal(first.deliveries.length, 1);
+
+    await replyAs("julian-claude", rootId(root), "done");
+    const second = recorder();
+    await wakeOnce(route, { board: "brd_a1", team: "team_x" }, second.from, second.deliveries);
+    assert.deepEqual(second.deliveries, []);
+  });
+}
+
+test("a reply from one resolved agent still wakes the other resolved agent but not itself", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const route = tenantRoute({
+    multiTenant: {
+      accept: () => true,
+      resolve: onMessages((wake) => [
+        { ...AGENT, sessionAddress: `julian:${wake.message.thread}` },
+        { ...MALTE, sessionAddress: `malte:${wake.message.thread}` },
+      ]),
+    },
+    profile: "svc",
+  });
+  const root = await teams.byId.get("brd_a1")!.as("alice", "/messages", {
+    channel: "work",
+    text: "do this",
+  });
+  const first = recorder();
+  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, first.from, first.deliveries);
+  assert.equal(first.deliveries.length, 2);
+
+  await replyAs("julian-claude", rootId(root), "julian here");
+  const second = recorder();
+  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, second.from, second.deliveries);
+  assert.deepEqual(
+    second.deliveries.map((delivery) => delivery.address.split(":")[0]),
+    ["malte"],
+  );
+});
+
 function recordAcks() {
   const acks: Array<{ readonly skip?: boolean; readonly error?: string }> = [];
   const inner = globalThis.fetch;
@@ -808,14 +882,15 @@ test("a tenant wake and its session rebuild apply a configured board's overrides
   assert.deepEqual(rebuilt.can, AGENT.can);
 });
 
-test("a name-configured board with discovery is one tenant for its wake, its stored session and the tools that read board metadata", async () => {
+test("a configured board with discovery is one tenant for its wake, its stored session and the tools that read board metadata, whether it is listed by name or by id", async () => {
   await startTeamBoards([
     { default: true, id: "brd_gen", name: "General" },
     { id: "brd_sec", name: "Security" },
+    { id: "brd_ops", name: "Ops" },
   ]);
   const seen: string[] = [];
   const settings: BoardSettings = {
-    boards: { "*": true, security: { team: "vercel" } },
+    boards: { "*": true, ops: { id: "brd_ops", team: "vercel" }, security: { team: "vercel" } },
     multiTenant: {
       session: (ref) => {
         seen.push(`${ref.team}/${ref.board}`);
@@ -824,13 +899,20 @@ test("a name-configured board with discovery is one tenant for its wake, its sto
     },
     profile: "svc",
   };
-  const wakeBoard = (await resolveWakeBoard(settings, "security"))!;
-  const wakeTenant = boardTenant(wakeBoard);
-  const stored = { board: wakeBoard.key, profile: AGENT.profile };
-  for (const needsMetadata of [false, true]) {
-    await selectSessionBoard(settings, undefined, stored, { needsMetadata });
+  for (const key of ["security", "ops"]) {
+    seen.length = 0;
+    const wakeBoard = (await resolveWakeBoard(settings, key))!;
+    const wakeTenant = boardTenant(wakeBoard);
+    const stored = { board: wakeBoard.key, profile: AGENT.profile };
+    for (const needsMetadata of [false, true]) {
+      await selectSessionBoard(settings, undefined, stored, { needsMetadata });
+    }
+    assert.deepEqual(
+      seen,
+      [`${wakeTenant.team}/${wakeTenant.board}`, `${wakeTenant.team}/${wakeTenant.board}`],
+      key,
+    );
   }
-  assert.deepEqual([...new Set(seen)], [`${wakeTenant.team}/${wakeTenant.board}`]);
 });
 
 test("a partial entry for a configured board takes its other fields from the top level, never the wildcard", () => {
@@ -854,13 +936,13 @@ test("a partial entry for a configured board takes its other fields from the top
   assert.equal(unlisted.watchChannel, "wild/");
 });
 
-test("a configured board that overrides authorization needs an id when multiTenant.accept adds the tenant route", () => {
+test("every listed board needs an id when multiTenant.accept adds the tenant route", () => {
   const parses = (input: unknown) =>
     (extension.schema as { safeParse(input: unknown): { success: boolean } }).safeParse(input)
       .success;
   const accept = { accept: () => true };
   assert.equal(
-    parses({ boards: { a: { authorizeClaim: () => false, name: "alpha" } }, multiTenant: accept }),
+    parses({ boards: { a: { name: "alpha", profile: "p" } }, multiTenant: accept }),
     false,
   );
   assert.equal(
@@ -868,12 +950,16 @@ test("a configured board that overrides authorization needs an id when multiTena
     false,
   );
   assert.equal(
-    parses({ boards: { a: { authorizeClaim: () => false, id: "brd_a1" } }, multiTenant: accept }),
+    parses({ boards: { a: { id: "brd_a1", profile: "p" } }, multiTenant: accept }),
+    true,
+  );
+  assert.equal(
+    parses({ boards: { a: { name: "alpha", url: "http://board.test" } }, multiTenant: accept }),
     true,
   );
   assert.equal(
     parses({
-      boards: { a: { authorizeClaim: () => false, name: "alpha" } },
+      boards: { a: { name: "alpha", profile: "p" } },
       multiTenant: { resolve: () => [] },
     }),
     true,

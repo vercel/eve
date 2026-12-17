@@ -216,13 +216,11 @@ export default defineExtension({
         if (
           value.multiTenant?.accept !== undefined &&
           entry.id === undefined &&
-          (entry.authorize !== undefined ||
-            entry.authorizeClaim !== undefined ||
-            entry.can !== undefined)
+          entry.url === undefined
         ) {
           fail(
             ["boards", key, "id"],
-            "Set `id` on a board that overrides `authorize`, `authorizeClaim`, or `can` when `multiTenant.accept` is set, so the tenant route applies those overrides to it.",
+            "Set `id` on every board you list when `multiTenant.accept` is set, so the tenant route can tell a listed board from an unlisted one.",
           );
         }
         namedCount += 1;

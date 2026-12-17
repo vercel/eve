@@ -1029,6 +1029,10 @@ async function watchDeliveries(
   ];
 }
 
+function profileActor(self: { readonly actor: string }, profile: string): string {
+  return `${self.actor.slice(0, self.actor.lastIndexOf("+") + 1)}${profile}`;
+}
+
 async function resolvedDeliveries(
   wake: Wake,
   resolve: BoardTargetResolver,
@@ -1051,6 +1055,12 @@ async function resolvedDeliveries(
   });
   const deliveries: Delivery[] = [];
   for (const target of targets) {
+    if (
+      posted.schedule === undefined &&
+      posted.by.actor === profileActor(wake.self, target.profile)
+    ) {
+      continue;
+    }
     const grants = await wake.sessionFor(target);
     if (grants === null) {
       log.warn("a resolved session may no longer act on this board; skipped it", {
