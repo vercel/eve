@@ -16,6 +16,7 @@ import { SessionNotActiveError } from "eve/sessions";
 import { call as callOf, nextPrompt, type Interaction, type SessionView } from "eve/events";
 import {
   createLogger,
+  heldWithin,
   LiveTurnStatus,
   postedIn,
   startsReplyTurn,
@@ -552,8 +553,10 @@ function writeTyping(
   const next = typing.tail.then(async () => {
     const unneeded = isClear ? typing.postedSinceWrite : typing.closed;
     if (unneeded) return;
-    await sendTyping(typing.channel, status, lease);
-    typing.postedSinceWrite = false;
+    const sentAtMs = Date.now();
+    const sent = await sendTyping(typing.channel, status, lease);
+    if (sent) typing.postedSinceWrite = false;
+    typing.sentAtMs = sent ? sentAtMs : null;
   });
   typing.tail = next;
   return next;
@@ -605,11 +608,8 @@ export const liveTyping = {
   async show(ctx: TypingContext, update: { readonly text: string | undefined }): Promise<void> {
     const typing = typingSessionOf(ctx);
     const now = Date.now();
-    if (update.text === typing.text && typing.sentAtMs !== null && !typingLapsing(typing, now)) {
-      return;
-    }
+    if (update.text === typing.text && typingFresh(typing, now)) return;
     typing.text = update.text;
-    typing.sentAtMs = now;
     await writeTyping(typing, typing.text, TYPING_LEASE_SECONDS);
   },
 
@@ -617,10 +617,18 @@ export const liveTyping = {
     const typing = typingSessions.get(ctx.session.id);
     if (typing === undefined) return;
     typing.channel = ctx.channel;
-    const now = Date.now();
-    if (!typingLapsing(typing, now)) return;
-    typing.sentAtMs = now;
+    if (typing.text === undefined && typing.sentAtMs === null) return;
+    if (typingFresh(typing, Date.now())) return;
     await writeTyping(typing, typing.text, TYPING_LEASE_SECONDS);
+  },
+
+  leased(threadId: string, now = Date.now()): boolean {
+    for (const typing of typingSessions.values()) {
+      const { sentAtMs } = typing;
+      if (typing.channel.state.threadId !== threadId || sentAtMs === null) continue;
+      if (now - sentAtMs < TYPING_LEASE_SECONDS * 1000) return true;
+    }
+    return false;
   },
 
   async progress(
@@ -629,8 +637,9 @@ export const liveTyping = {
     progress: { readonly callId: string; readonly label?: string },
   ): Promise<void> {
     if (callOf(view, progress.callId)?.parentCallId !== undefined) return;
-    if (progress.label) await liveTyping.show(ctx, { text: progress.label });
-    else await liveTyping.refresh(ctx);
+    if (!progress.label) return await liveTyping.refresh(ctx);
+    if (heldWithin(typingSessions.get(ctx.session.id)?.sentAtMs, Date.now())) return;
+    await liveTyping.show(ctx, { text: progress.label });
   },
 
   callStarted(ctx: TypingContext, callId: string): void {
@@ -651,8 +660,10 @@ export const liveTyping = {
 
   async clear(ctx: TypingContext): Promise<void> {
     const typing = typingSessions.get(ctx.session.id);
-    if (typing === undefined)
-      return await sendTyping(ctx.channel, undefined, TYPING_CLEAR_LEASE_SECONDS);
+    if (typing === undefined) {
+      await sendTyping(ctx.channel, undefined, TYPING_CLEAR_LEASE_SECONDS);
+      return;
+    }
     typingSessions.delete(ctx.session.id);
     closeTypingSession(typing);
     typing.live.reset();
@@ -667,23 +678,28 @@ async function renewTyping(typing: TypingSession): Promise<void> {
   if (typing.closed) return;
   const now = Date.now();
   if (now - typing.timerStartedAtMs >= TYPING_RENEWAL_MAX_MS) return stopRenewal(typing);
-  typing.sentAtMs = now;
   await writeTyping(typing, typing.text, TYPING_LEASE_SECONDS);
 }
 
-function typingLapsing(typing: TypingSession, now: number): boolean {
-  return typing.sentAtMs !== null && now - typing.sentAtMs >= TYPING_REFRESH_MS;
+function typingFresh(typing: TypingSession, now: number): boolean {
+  return (
+    typing.sentAtMs !== null &&
+    !typing.postedSinceWrite &&
+    now - typing.sentAtMs < TYPING_REFRESH_MS
+  );
 }
 
 async function sendTyping(
   channel: BoardChannelContext,
   status: string | undefined,
   lease: number,
-): Promise<void> {
+): Promise<boolean> {
   try {
     await channel.board.typing(status, { lease });
+    return true;
   } catch (error) {
     logError("board.typing.error", error, { thread: channel.state.threadId });
+    return false;
   }
 }
 
@@ -726,7 +742,8 @@ export async function drainMatches(
       if (boardErrorCode(error) === "no_registration") return [];
       throw error;
     });
-  const [self, firstPull] = await Promise.all([deployment.me(), pullMatches()]);
+  const self = await deployment.me();
+  const firstPull = await pullMatches();
   const records = new Map<string, Promise<BoardWatchRecord>>();
   const wake: Wake = {
     boardKey: target.shorthand ? undefined : target.key,
@@ -816,7 +833,7 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
       shorthand: wake.shorthand,
       watch: record.id,
     });
-    if (options?.selfSchedule !== true) {
+    if (options?.selfSchedule !== true && !liveTyping.leased(boardThreadId(message))) {
       await wake.model
         .typing(boardThreadId(message), THINKING_STATUS, { lease: WAKE_TYPING_LEASE_SECONDS })
         .catch((error) =>
