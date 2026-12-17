@@ -5,9 +5,12 @@ import type {
 } from "#compiled/@vercel/schedules/index.js";
 
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
-import { isObject } from "#shared/guards.js";
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import { isVercelSchedulesDevEnvironment } from "#schedules/internal/dev-environment.js";
+import {
+  SCHEDULE_DISPATCH_PAYLOAD_VERSION,
+  scheduleDispatchPayloadSchema,
+} from "#schedules/internal/verify-delivery.js";
 import type {
   ScheduleExpression,
   SchedulePage,
@@ -96,16 +99,14 @@ export function vercelScheduleProvider(
         } catch {
           throw new Error("Invalid schedule dispatch payload.");
         }
+        const parsed = scheduleDispatchPayloadSchema.safeParse(dispatch);
         if (
-          !isObject(dispatch) ||
-          !isObject(dispatch.eve) ||
-          dispatch.eve.version !== 1 ||
-          dispatch.eve.application !== context.target.key ||
-          dispatch.eve.collection !== context.collection ||
-          !Object.hasOwn(dispatch, "payload")
+          !parsed.success ||
+          parsed.data.eve.application !== context.target.key ||
+          parsed.data.eve.collection !== context.collection
         )
           throw new Error("Invalid schedule dispatch payload.");
-        return dispatch.payload;
+        return parsed.data.payload;
       } catch (error) {
         if (isNotFoundError(error)) return null;
         throw error;
@@ -171,7 +172,7 @@ function createDispatchPayload(context: ScheduleProviderContext, payload: unknow
     eve: {
       application: context.target.key,
       collection: context.collection,
-      version: 1,
+      version: SCHEDULE_DISPATCH_PAYLOAD_VERSION,
     },
     payload,
   };

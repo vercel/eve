@@ -108,20 +108,36 @@ describe("dynamic schedules client", () => {
     await expect(withoutGetPayload.get(plainCreated.name)).resolves.toEqual(plainCreated);
   });
 
-  it("snapshots editable input before a mutating preparePayload hook runs", async () => {
-    const provider = inMemoryScheduleProvider();
+  it("snapshots editable input before mutating preparePayload hooks and preserves custom provider receivers", async () => {
     const nestedSchema = z
       .object({
         task: z.string().min(1),
-        options: z.object({ tone: z.string() }),
+        options: z.object({ tags: z.array(z.string()) }).strict(),
       })
       .strict();
+    const backing = inMemoryScheduleProvider();
+    class BoundProvider {
+      readonly kind = "bound";
+      private readonly inner = backing;
+      create: typeof backing.create = (context, schedule) => this.inner.create(context, schedule);
+      list: typeof backing.list = (context, query) => this.inner.list(context, query);
+      get: typeof backing.get = (context, name) => this.inner.get(context, name);
+      update: typeof backing.update = (context, name, patch) =>
+        this.inner.update(context, name, patch);
+      enable: typeof backing.enable = (context, name) => this.inner.enable(context, name);
+      disable: typeof backing.disable = (context, name) => this.inner.disable(context, name);
+      invoke: typeof backing.invoke = (context, name) => this.inner.invoke(context, name);
+      delete: typeof backing.delete = (context, name) => this.inner.delete(context, name);
+      getPayload(context: Parameters<typeof backing.get>[0], name: string) {
+        return this.inner.getPayload!(context, name);
+      }
+    }
     const client = createScheduleCollectionClient(
       defineDynamicSchedules({
-        provider,
+        provider: new BoundProvider(),
         inputSchema: nestedSchema,
         preparePayload: (editable) => {
-          editable.options.tone = "mutated";
+          editable.options.tags.push("private-tag");
           return Object.assign(editable, { privateDestination: "captured-channel" });
         },
         auth: () => null,
@@ -129,65 +145,16 @@ describe("dynamic schedules client", () => {
       }),
       callContext,
     );
-    const editablePayload = { task: "Summarize", options: { tone: "brief" } };
+    const editablePayload = { task: "Check alerts.", options: { tags: ["ops"] } };
     const created = await client.create({
-      name: "report",
+      name: "alerts",
       expression: { type: "delay", minutes: 5 },
       payload: editablePayload,
     });
     await expect(client.get(created.name)).resolves.toEqual({
       ...created,
-      payload: { task: "Summarize", options: { tone: "brief" } },
+      payload: { task: "Check alerts.", options: { tags: ["ops"] } },
     });
-  });
-
-  it("preserves the provider receiver when invoking getPayload", async () => {
-    const backing = inMemoryScheduleProvider();
-    class StatefulProvider {
-      readonly kind = "stateful";
-      #inner = backing;
-      create(
-        context: Parameters<typeof backing.create>[0],
-        schedule: Parameters<typeof backing.create>[1],
-      ) {
-        return this.#inner.create(context, schedule);
-      }
-      list(context: Parameters<typeof backing.list>[0], query: Parameters<typeof backing.list>[1]) {
-        return this.#inner.list(context, query);
-      }
-      get(context: Parameters<typeof backing.get>[0], name: string) {
-        return this.#inner.get(context, name);
-      }
-      getPayload(context: Parameters<typeof backing.get>[0], name: string) {
-        return this.#inner.getPayload!(context, name);
-      }
-      update(
-        context: Parameters<typeof backing.update>[0],
-        name: string,
-        patch: Parameters<typeof backing.update>[2],
-      ) {
-        return this.#inner.update(context, name, patch);
-      }
-      enable(context: Parameters<typeof backing.enable>[0], name: string) {
-        return this.#inner.enable(context, name);
-      }
-      disable(context: Parameters<typeof backing.disable>[0], name: string) {
-        return this.#inner.disable(context, name);
-      }
-      invoke(context: Parameters<typeof backing.invoke>[0], name: string) {
-        return this.#inner.invoke(context, name);
-      }
-      delete(context: Parameters<typeof backing.delete>[0], name: string) {
-        return this.#inner.delete(context, name);
-      }
-    }
-    const { definition } = setup();
-    const client = createScheduleCollectionClient(
-      { ...definition, provider: new StatefulProvider() },
-      callContext,
-    );
-    const created = await client.create(input);
-    await expect(client.get(created.name)).resolves.toEqual({ ...created, payload });
   });
 
   it("asks the provider to validate timing before it prepares a create or a timing update", async () => {
