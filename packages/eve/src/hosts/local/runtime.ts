@@ -354,7 +354,7 @@ export function createLocalRuntime(
         const prepared = await prepareInitialEntry(cfg, input);
         const started = await bootEntry(prepared.entry, input.continuationToken, {
           [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
-          ...sessionAddressAttributes(input.continuationToken),
+          ...(input.parent === undefined ? sessionAddressAttributes(input.continuationToken) : {}),
           ...(input.externalInvocation ? buildInvocationAttributes(input.externalInvocation) : {}),
         });
         const delivery = prepared.input.delivery;
