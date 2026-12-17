@@ -2082,12 +2082,18 @@ test("a turn that ends holding its task releases it for another profile, and a b
   assert.equal(legacy.task, taken);
 });
 
-async function heldTaskState(settings: BoardSettings, text: string) {
+async function heldTaskState(settings: BoardSettings, text: string, owner = "alice") {
   const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
   await watchWork("team_x", "brd_a1");
-  const { task } = await teams.byId
-    .get("brd_a1")!
-    .as("alice", "/tasks", { channel: "work/a", text });
+  const board = teams.byId.get("brd_a1")!;
+  const task =
+    owner === "eve"
+      ? await createBoardClient({
+          id: "brd_a1",
+          profile: "julian-claude",
+          team: "team_x",
+        }).createTask("work/a", { text })
+      : (await board.as(owner, "/tasks", { channel: "work/a", text })).task;
   const wake = recorder();
   await wakeOnce(
     tenantRoute(settings),
@@ -2096,6 +2102,7 @@ async function heldTaskState(settings: BoardSettings, text: string) {
     wake.deliveries,
   );
   return {
+    board,
     id: task.id,
     state: {
       channel: "work/a",
@@ -2163,6 +2170,79 @@ test("a task a profile handed back unfinished is not given to that profile again
   );
   assert.equal(wake.deliveries.length, 0);
   assert.equal((await julian.thread(id)).message.task?.state, "ready");
+});
+
+test("a task a profile handed back is still given to it when someone assigns, unblocks or reopens it", async () => {
+  const malte = () => createBoardClient({ id: "brd_a1", profile: "malte-claude", team: "team_x" });
+  const handedBack = async (owner = "alice") => {
+    const held = await heldTaskState(idleSettings(), "Fix the cache.", owner);
+    const julian = createBoardClient({ id: "brd_a1", profile: "julian-claude", team: "team_x" });
+    await releaseIdleClaim(async () => julian, held.state);
+    assert.equal(
+      (await julian.thread(held.id)).message.labels["eve-released-by-julian-claude"],
+      "1",
+    );
+    return { ...held, julian };
+  };
+  const delivered = async () => {
+    const wake = recorder();
+    await wakeOnce(
+      tenantRoute(idleSettings()),
+      { board: "brd_a1", team: "team_x" },
+      wake.from,
+      wake.deliveries,
+    );
+    return wake.deliveries.map((delivery) => delivery.address);
+  };
+
+  const assigned = await handedBack("eve");
+  await assigned.julian.assignTask(assigned.id, `${EVE_PRINCIPAL}+julian-claude`);
+  assert.deepEqual(await delivered(), [`team_x/brd_a1/julian:${assigned.id}`]);
+  assert.equal((await assigned.julian.thread(assigned.id)).message.task?.state, "claimed");
+
+  const unblocked = await handedBack();
+  await malte()
+    .held(await malte().claim(unblocked.id, 300))
+    .block("Which database?");
+  assert.deepEqual(await delivered(), []);
+  await unblocked.board.as("alice", `/tasks/${unblocked.id}/unblock`, {});
+  assert.deepEqual(await delivered(), [`team_x/brd_a1/julian:${unblocked.id}`]);
+  assert.equal((await unblocked.julian.thread(unblocked.id)).message.task?.state, "claimed");
+
+  const reopened = await handedBack();
+  await malte()
+    .held(await malte().claim(reopened.id, 300))
+    .fail("Cannot reproduce.");
+  assert.deepEqual(await delivered(), []);
+  await reopened.board.as("alice", `/tasks/${reopened.id}/reopen`, {});
+  assert.deepEqual(await delivered(), [`team_x/brd_a1/julian:${reopened.id}`]);
+  assert.equal((await reopened.julian.thread(reopened.id)).message.task?.state, "claimed");
+});
+
+test("when the label write fails the claim stays held until its lease lapses, then another profile can take the task", async (t) => {
+  const held = await heldTaskState(idleSettings(), "Fix the cache.");
+  const julian = createBoardClient({ id: "brd_a1", profile: "julian-claude", team: "team_x" });
+  const claim = held.state.task!;
+  const failing = Object.create(julian, {
+    label: {
+      value: async () => {
+        throw new Error("The board refused the label.");
+      },
+    },
+  }) as typeof julian;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+
+  await assert.rejects(
+    releaseIdleClaim(async () => failing, held.state),
+    /refused the label/u,
+  );
+  assert.equal(held.state.task, claim);
+  assert.equal((await julian.thread(held.id)).message.task?.state, "claimed");
+  const ada = createBoardClient({ id: "brd_a1", profile: "ada-claude", team: "team_x" });
+  await assert.rejects(ada.claim(held.id, 300), (error) => boardErrorCode(error) !== undefined);
+
+  t.mock.timers.tick(301_000);
+  assert.equal((await ada.claim(held.id, 300)).taskId, held.id);
 });
 
 test("the channel's turn.settled hook hands an idle claim back to the board, and a held one stays", async () => {
