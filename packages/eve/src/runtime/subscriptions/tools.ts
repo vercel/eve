@@ -41,7 +41,7 @@ import {
   MIN_TTL_MS,
 } from "#runtime/subscriptions/actions.js";
 
-export const SUBSCRIBE_TOOL = "eve__subscribe";
+export { SUBSCRIBE_TOOL } from "#protocol/catalog-tools.js";
 export const STOP_SUBSCRIPTION_TOOL = "eve__subscription_stop";
 
 export interface OfferedSubscription {

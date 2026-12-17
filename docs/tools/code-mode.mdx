@@ -123,7 +123,8 @@ Return values and call inputs serialize through `JSON.stringify`, and returning 
 Programs have no `fetch`, filesystem access, timers (`setTimeout`), module imports, or `process.env` credentials. App secrets and OAuth tokens stay in the app runtime.
 
 - Await every call before returning. Leaving a call pending, such as the loser of `Promise.race` or `Promise.any`, fails the program.
-- Programs cannot call reserved `eve__*` tools (use `search()` instead of `eve__search`) or another `workflow()` tool.
+- A root agent can call `tools.eve__subscribe` when its tool list includes `eve__subscribe`. The same approvals and subscription checks apply as for direct calls. Discover events with `eve__search` before entering the program; `search()` does not list subscriptions.
+- Programs cannot call other reserved `eve__*` tools or another `workflow()` tool. Use `search()` for tool discovery and call `eve__subscription_stop` directly outside the program.
 - Programs cannot call tools with `endsTurn: true` or a predicate, provider-executed tools such as `webSearch()`, or non-agent `serve` workflow tools.
 - Programs cannot load skills (use `eve__skill` directly) or call subagents hidden with `tool: false` or `disableTool()`.
 - Each `ctx.agent` call starts a fresh child session and rejects `taskId`.
