@@ -176,6 +176,24 @@ globalThis.fetch = async (url, init = {}) => {
       for (const update of checked) {
         git(["update-ref", update.name, update.afterOid, update.current || ""]);
       }
+      if (process.env.FAKE_LOCAL_MOVE_WORK && process.env.FAKE_LOCAL_MOVE_BRANCH) {
+        const workDir = process.env.FAKE_LOCAL_MOVE_WORK;
+        const moveBranch = process.env.FAKE_LOCAL_MOVE_BRANCH;
+        execFileSync(
+          "git",
+          ["-C", workDir, "commit", "--quiet", "--allow-empty", "-m", "concurrent local commit"],
+          { env: process.env },
+        );
+        if (process.env.FAKE_LOCAL_CHECKOUT_BRANCH) {
+          execFileSync("git", ["-C", workDir, "checkout", "--quiet", "-b", process.env.FAKE_LOCAL_CHECKOUT_BRANCH], {
+            env: process.env,
+          });
+        } else {
+          execFileSync("git", ["-C", workDir, "rev-parse", "refs/heads/" + moveBranch], {
+            env: process.env,
+          });
+        }
+      }
       return Response.json({ data: { updateRefs: { clientMutationId: null } } });
     }
     const { input } = body.variables;

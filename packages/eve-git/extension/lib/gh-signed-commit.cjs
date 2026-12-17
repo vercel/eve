@@ -631,12 +631,20 @@ async function publishLocalPush() {
 
   for (const target of activeTargets) {
     const signedTip = signedByLocal.get(target.localOid);
-    if (checkedOutBranch === target.branch) {
-      git("reset", "--soft", signedTip);
-    } else {
-      git("update-ref", "refs/heads/" + target.branch, signedTip, target.localOid);
-    }
     git("update-ref", "refs/remotes/origin/" + target.branch, signedTip);
+    try {
+      git("update-ref", "refs/heads/" + target.branch, signedTip, target.localOid);
+    } catch {
+      process.stderr.write(
+        "gh-signed-commit: published " +
+          target.branch +
+          " (" +
+          signedTip +
+          "), but local refs/heads/" +
+          target.branch +
+          " moved concurrently and was left unchanged\n",
+      );
+    }
   }
 
   writePushOutput(targets, (target) =>

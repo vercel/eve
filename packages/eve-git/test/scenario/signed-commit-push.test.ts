@@ -477,6 +477,34 @@ test("--push preserves executable edits, file deletions, empty commits, deduplic
   );
 });
 
+test("--push preserves concurrent local commits or checkouts made during replay", async () => {
+  await git(work, "checkout", "--quiet", "-b", "concurrent");
+  await writeFile(join(work, "c.txt"), "c\n");
+  await git(work, "add", "c.txt");
+  await git(work, "commit", "--quiet", "-m", "feat: add c");
+
+  const { stdout, stderr } = await run(
+    ["--repo", "owner/repo", "--push", "--branch", "concurrent"],
+    work,
+    {
+      FAKE_LOCAL_CHECKOUT_BRANCH: "switched",
+      FAKE_LOCAL_MOVE_BRANCH: "concurrent",
+      FAKE_LOCAL_MOVE_WORK: work,
+    },
+  );
+  const signedTip = stdout.trim();
+
+  assert.equal(await git(remote, "rev-parse", "concurrent"), signedTip);
+  assert.equal(await git(work, "rev-parse", "origin/concurrent"), signedTip);
+  assert.equal(await git(work, "symbolic-ref", "--short", "HEAD"), "switched");
+  assert.equal(
+    await git(work, "show", "-s", "--format=%s", "concurrent"),
+    "concurrent local commit",
+  );
+  assert.equal(await git(work, "show", "-s", "--format=%s", "HEAD"), "concurrent local commit");
+  assert.match(stderr, /local refs\/heads\/concurrent moved concurrently and was left unchanged/u);
+});
+
 async function run(args: string[], cwd = work, extra: Record<string, string> = {}) {
   return await execFileAsync(process.execPath, ["--require", preload, script, ...args], {
     cwd,
