@@ -44,7 +44,7 @@ import { staticToolsLayer } from "./tools.js";
 
 export async function resolveEveDynamicModel(
   result: PublicAgentDynamicModelResult,
-  bundle: Pick<CompiledBundle, "modelMetadata">,
+  bundle: CompiledBundle,
   defaults?: RuntimeModelSelectionDefaults,
 ): Promise<{ readonly choice: ModelChoice; readonly live?: ModelChoice }> {
   const selection = await resolveRuntimeModelSelection({

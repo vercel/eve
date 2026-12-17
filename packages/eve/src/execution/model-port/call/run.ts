@@ -1060,7 +1060,7 @@ export async function runModelStep(
         removed,
       );
     }
-    const adjusted = await coreHost().onAttempt?.(
+    const adjusted = coreHost().onAttempt?.(
       callMessages,
       turnMessages,
       request,

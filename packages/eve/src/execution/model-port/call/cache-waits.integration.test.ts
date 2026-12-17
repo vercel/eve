@@ -2,7 +2,6 @@
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
-import { resolveEveDynamicModel } from "#compiler/stack/compiled-stack.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { HistoryStateKey } from "#context/keys.js";
 import { foldPublication } from "#harness/session-machine/current.js";
@@ -14,7 +13,6 @@ import type { JsonObject } from "#shared/json.js";
 import { createTestKernel } from "#testing/kernel.js";
 import { taskWaitTool } from "#tools/provided/task-wait.js";
 import { PROMPT_CACHE_ANNOUNCEMENT_KEY } from "#runtime/agent/cache-aware-waits.js";
-import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
 
 function mockModel(
   spec: {
@@ -96,12 +94,7 @@ describe("model-coupled prompt-cache context announcements", () => {
     let active: "anthropic-5m" | "gemini" | "anthropic-1h" = "anthropic-5m";
     const dynamicModel: Harness = defineHarness({
       model: () => {
-        if (active === "gemini") {
-          return {
-            model: "google/gemini-4-neon",
-            modelOptions: { promptCache: { experimentalCacheAwareWaits: true } },
-          };
-        }
+        if (active === "gemini") return { model: "google/gemini-4-neon" };
         if (active === "anthropic-1h") {
           return {
             model: "claude-opus-5-5",
@@ -192,176 +185,6 @@ describe("model-coupled prompt-cache context announcements", () => {
       "Turn 5",
     ]);
     expect(ctx.get(HistoryStateKey)?.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY]).toBe("1h");
-  });
-
-  it("announces explicit OpenAI cache lifetimes across mid-session model changes", async () => {
-    const anthropic = mockModel({ modelId: "anthropic/claude-sonnet-4-5" });
-    const openai30m = mockModel({ modelId: "openai/gpt-5.6" });
-    const openai24h = mockModel({ modelId: "openai/gpt-5.5" });
-    const openaiImplicit = mockModel({ modelId: "openai/gpt-5.4" });
-    const anthropic1h = mockModel({ modelId: "claude-opus-5-5", provider: "anthropic.messages" });
-    const waits = { experimentalCacheAwareWaits: true };
-    const ttl30m: Record<string, JsonObject> = { openai: { promptCacheOptions: { ttl: "30m" } } };
-    const retention24h: Record<string, JsonObject> = { openai: { promptCacheRetention: "24h" } };
-
-    let active = "anthropic";
-    const harness: Harness = defineHarness({
-      model: () => {
-        switch (active) {
-          case "openai-30m":
-            return {
-              model: "openai/gpt-5.6",
-              modelOptions: {
-                promptCache: waits,
-                providerOptions: ttl30m,
-              },
-            };
-          case "openai-24h":
-            return {
-              model: "openai/gpt-5.5",
-              modelOptions: {
-                promptCache: waits,
-                providerOptions: retention24h,
-              },
-            };
-          case "openai-implicit":
-            return { model: "openai/gpt-5.4", modelOptions: { promptCache: waits } };
-          case "anthropic-1h":
-            return {
-              model: "claude-opus-5-5",
-              modelOptions: { promptCache: { anthropic: { ttl: "1h" }, ...waits } },
-            };
-          default:
-            return { model: "anthropic/claude-sonnet-4-5", modelOptions: { promptCache: waits } };
-        }
-      },
-    });
-
-    const ctx = new ContextContainer();
-    const runTurn = async (session: HarnessSession, message: string) =>
-      await contextStorage.run(ctx, () =>
-        createTestKernel({
-          agent: {
-            harness,
-            instructions: "Base rules.",
-            model: { id: "anthropic/claude-sonnet-4-5" },
-          },
-          ctx,
-          handleEvent: async (publication) => {
-            foldPublication(ctx, publication);
-          },
-          resolveModel: async (ref) =>
-            ({
-              "openai/gpt-5.6": openai30m,
-              "openai/gpt-5.5": openai24h,
-              "openai/gpt-5.4": openaiImplicit,
-              "claude-opus-5-5": anthropic1h,
-            })[ref.id]?.model ?? anthropic.model,
-          tools: new Map(),
-        })(session, { message }),
-      );
-    const announced = () =>
-      ctx.get(HistoryStateKey)?.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY];
-
-    let session: HarnessSession = {
-      compaction: {},
-      continuationToken: "http:test",
-      history: [],
-      sessionId: "openai-switch",
-    };
-    session = (await runTurn(session, "Turn 1")).session;
-    expect(announced()).toBe("5m");
-
-    active = "openai-30m";
-    session = (await runTurn(session, "Turn 2")).session;
-    expect(systemTexts(openai30m.prompts[0]!)).toEqual(["Base rules."]);
-    expect(userTexts(openai30m.prompts[0]!)).toEqual([
-      expect.stringContaining("~5m"),
-      "Turn 1",
-      expect.stringContaining("~30m"),
-      "Turn 2",
-    ]);
-    expect(userTexts(openai30m.prompts[0]!)[2]).toContain("<=1500s");
-    expect(announced()).toBe("30m");
-
-    active = "openai-24h";
-    session = (await runTurn(session, "Turn 3")).session;
-    expect(userTexts(openai24h.prompts[0]!).at(-2)).toContain("<=72000s");
-    expect(announced()).toBe("24h");
-
-    active = "openai-implicit";
-    session = (await runTurn(session, "Turn 4")).session;
-    expect(userTexts(openaiImplicit.prompts[0]!).at(-2)).toContain(
-      "no longer uses the 24h wait budget",
-    );
-    expect(announced()).toBe("");
-
-    active = "anthropic-1h";
-    session = (await runTurn(session, "Turn 5")).session;
-    expect(userTexts(anthropic1h.prompts[0]!).at(-2)).toContain("<=3000s");
-    expect(announced()).toBe("1h");
-  });
-
-  it("runs non-Anthropic Gateway selections through the compiled dynamic model guard", async () => {
-    const bundle: Pick<CompiledBundle, "modelMetadata"> = {
-      modelMetadata: async () => {
-        throw new Error("model metadata is not needed with an explicit context window");
-      },
-    };
-    const waits = { experimentalCacheAwareWaits: true };
-    const select = (model: string, providerOptions?: Record<string, JsonObject>) =>
-      resolveEveDynamicModel(
-        {
-          model,
-          modelContextWindowTokens: 1_000_000,
-          modelOptions: { promptCache: waits, ...(providerOptions && { providerOptions }) },
-        },
-        bundle,
-      );
-    const announcedAfter = async (
-      model: string,
-      providerOptions?: Record<string, JsonObject>,
-    ): Promise<unknown> => {
-      const { choice } = await select(model, providerOptions);
-      const mock = mockModel({ modelId: model });
-      const ctx = new ContextContainer();
-      await contextStorage.run(ctx, () =>
-        createTestKernel({
-          agent: { instructions: "Base rules.", model: choice.reference },
-          ctx,
-          handleEvent: async (publication) => {
-            foldPublication(ctx, publication);
-          },
-          resolveModel: async () => mock.model,
-          tools: new Map(),
-        })(
-          { compaction: {}, continuationToken: "http:test", history: [], sessionId: model },
-          { message: "Turn 1" },
-        ),
-      );
-      return ctx.get(HistoryStateKey)?.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY];
-    };
-
-    await expect(announcedAfter("google/gemini-4-neon")).resolves.toBeUndefined();
-    await expect(
-      announcedAfter("google/gemini-4-neon", { openai: { promptCacheRetention: "24h" } }),
-    ).resolves.toBeUndefined();
-    await expect(
-      announcedAfter("openai/gpt-5.5", { openai: { promptCacheRetention: "24h" } }),
-    ).resolves.toBe("24h");
-    await expect(
-      announcedAfter("openai/gpt-6-sol", { openai: { promptCacheRetention: "24h" } }),
-    ).resolves.toBeUndefined();
-    await expect(
-      resolveEveDynamicModel(
-        {
-          model: "google/gemini-4-neon",
-          modelContextWindowTokens: 1_000_000,
-          modelOptions: { promptCache: { anthropic: { ttl: "1h" } } },
-        },
-        bundle,
-      ),
-    ).rejects.toThrow("promptCache.anthropic");
   });
 
   it("respects request-stage gateway caching overrides", async () => {
