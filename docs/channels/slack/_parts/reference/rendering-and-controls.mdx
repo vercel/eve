@@ -153,7 +153,7 @@ export default slackChannel({
 | `answeredBy`  | The Slack user ID whose answer stands or decided the request, when known.                                                                                                                                                   |
 | `view`        | The session snapshot, for the selectors from `eve/events`.                                                                                                                                                                  |
 
-It returns `controls`, the message with eve's buttons or select, and an optional `details` message that eve posts before the controls. Each is a `SlackCardMessage` with `blocks` and `text`, the shape `taskCard` returns. Slack sends the whole controls message back with every click, so put long content in `details`. eve's default approval card keeps the tool input it shows short: up to 10 top-level fields, 500 characters per value, and 1,500 characters in all. Requests asked together share one details message, which eve deletes once its last open request ends. This renderer shows a `plan-create` tool's steps as the approval's details:
+It returns `controls`, the message with eve's buttons or select, and an optional `details` message that eve posts before the controls. Each is a `SlackCardMessage` with `blocks` and `text`, the shape `taskCard` returns. Slack sends the whole controls message back with every click, so put long content in `details`. eve's default approval card keeps the tool input it shows short: up to 10 top-level fields sharing a 3,000-character preview budget, with a **View full input** button that opens the complete input in a modal whenever the preview shortens anything. Requests asked together share one details message, which eve deletes once its last open request ends. This renderer shows a `plan-create` tool's steps as the approval's details:
 
 ```ts title="agent/channels/slack.ts"
 import { defineSlackRenderer, slackChannel } from "eve/channels/slack";
@@ -180,7 +180,7 @@ eve calls `interactionCard` when a request opens, when an answer is accepted or 
 
 eve still routes, groups, and posts the messages, and owns the controls' action IDs, so clicks keep reaching the session. You can relabel, reorder, or nest eve's controls within these rules:
 
-- While the request is open and unanswered, `controls` holds exactly the controls `next` renders, each once, with the same values. Every eve control's `action_id` starts with `eve_input:` or `eve_input_freeform:`.
+- While the request is open and unanswered, `controls` holds exactly the controls `next` renders, each once, with the same values. Every eve control's `action_id` starts with `eve_input:` or `eve_input_freeform:`; the **View full input** button (`eve_input_view:`) isn't one of these required controls, so a renderer may omit it.
 - Once the request is answered or ended, `controls` holds no eve controls.
 - `details` never holds eve controls.
 - A message holds at most 50 blocks, including requests eve grouped with yours. An update over that limit uses eve's default for the changed request, then only the block with eve's controls, so an open request always shows them.
