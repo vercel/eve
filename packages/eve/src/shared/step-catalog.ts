@@ -12,17 +12,6 @@ import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.j
 
 export const CATALOG_BOUND_TOOL: unique symbol = /*#__PURE__*/ Symbol.for("eve:catalog-bound-tool");
 export const TOOL_WHEN: unique symbol = /*#__PURE__*/ Symbol.for("eve:tool-when");
-const directoryCatalogs = /*#__PURE__*/ new WeakMap<ToolDirectory, StepCatalog>();
-
-export function registerDirectoryCatalog(directory: ToolDirectory, catalog: StepCatalog): void {
-  directoryCatalogs.set(directory, catalog);
-}
-
-export function stepCatalogOfDirectory(
-  directory: ToolDirectory | undefined,
-): StepCatalog | undefined {
-  return directory === undefined ? undefined : directoryCatalogs.get(directory);
-}
 
 export interface CatalogChannel {
   readonly name: string;

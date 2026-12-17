@@ -2,7 +2,7 @@ import "#runtime/register-eve-host.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { coreHost, mergeCoreHost } from "#context/core-host.js";
 import { ConnectionRegistryKey, SessionIdKey, SessionKey } from "#context/keys.js";
-import { catalogLayer } from "#compiler/stack/catalog.js";
+import { catalogFloorLayer, defaultRuntimeDiscoveryLayers } from "#compiler/stack/catalog.js";
 import { connectionsLayer } from "#compiler/stack/connections.js";
 import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import type { HarnessLayer, HarnessStack } from "#definitions/harness/stack.js";
@@ -123,7 +123,8 @@ function testHarness(
     reasoning: agent.reasoning,
   });
   const layers: HarnessLayer[] = [
-    catalogLayer,
+    ...defaultRuntimeDiscoveryLayers(),
+    catalogFloorLayer,
     connectionsLayer,
     ...stack.layers.map((layer): HarnessLayer => {
       if (layer.id === "core.model") {

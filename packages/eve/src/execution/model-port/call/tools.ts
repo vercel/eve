@@ -1,7 +1,7 @@
 import type { ToolCallRepairFunction, ToolSet } from "ai";
 
 import type { StepCatalog } from "#shared/step-catalog.js";
-import { CALL_TOOL_NAME, SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
+import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { isNoSuchToolError } from "#execution/tool-port/tool-call-input-errors.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import {
@@ -95,11 +95,9 @@ export function endsTurnTools(catalog: StepCatalog, applies: boolean): EndsTurnT
 
 export function frameworkToolNames(catalog: StepCatalog): ReadonlySet<string> {
   return new Set(
-    [
-      ...catalog.advertised.values(),
-      ...catalog.entries.values(),
-      catalog.get(SKILL_ENTRY_NAME),
-    ].flatMap((definition) => (definition?.frameworkTool === true ? [definition.name] : [])),
+    [...catalog.advertised.values(), ...catalog.entries.values()].flatMap((definition) =>
+      definition.frameworkTool === true ? [definition.name] : [],
+    ),
   );
 }
 

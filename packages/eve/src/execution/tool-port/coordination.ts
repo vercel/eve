@@ -5,7 +5,7 @@ import type {
   RuntimeActionResult,
   RuntimeToolCallActionRequest,
 } from "#shared/runtime-action-types.js";
-import { SKILL_ENTRY_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
+import { SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { skillTarget } from "#shared/action-request-name.js";
 import {
   normalizeToolModelOutput,
@@ -107,7 +107,7 @@ export function createRuntimeActionRequestFromToolCall(input: {
     callId: input.toolCall.toolCallId,
     toolName: input.toolCall.toolName,
   });
-  const skill = input.toolCall.toolName === SKILL_ENTRY_NAME ? skillTarget(toolInput) : undefined;
+  const skill = input.toolCall.toolName === SKILL_TOOL_NAME ? skillTarget(toolInput) : undefined;
   if (skill !== undefined) {
     return { callId: input.toolCall.toolCallId, input: toolInput, kind: "load-skill", name: skill };
   }

@@ -15,7 +15,6 @@ import {
 import { announce, placeAnchored } from "#definitions/messages.js";
 import {
   CATALOG_BOUND_TOOL,
-  registerDirectoryCatalog,
   TOOL_WHEN,
   type CatalogChannel,
   type CatalogSkill,
@@ -996,7 +995,7 @@ export function harnessStepDraft(
           : [{ fn, layer, prepare: prepareKey === undefined ? undefined : layer[prepareKey] }];
       });
       let batchedUntil = 0;
-      return await runOnion<(typeof stageLayers)[number], undefined, T>(
+      return runOnion<(typeof stageLayers)[number], undefined, T>(
         stageLayers,
         undefined,
         async ({ fn, prepare }, _, below, index) => {
@@ -1146,7 +1145,7 @@ const finalizeToolTable = (table: ToolTable, subagent = false): ToolTable => {
     const when = Reflect.get(entry.definition, TOOL_WHEN) as
       | ((t: ToolTable, subagent: boolean) => boolean)
       | undefined;
-    if (when === undefined || when(table, subagent)) continue;
+    if (when === undefined || runInReadOnlyState(() => when(table, subagent), "tools")) continue;
     entries ??= new Map(table.entries);
     entries.delete(name);
   }
@@ -1206,7 +1205,11 @@ export function buildToolDirectory(
     def: HarnessToolDefinition,
     schemas: boolean,
   ): ToolDirectoryEntry => {
-    const src = sources?.get(name) ?? def.source;
+    const rawSource = sources?.get(name) ?? def.source;
+    const isAgent =
+      def.behavior?.handling?.kind === "dispatch" &&
+      def.behavior.handling.target.kind !== "workflow-tool-call";
+    const src = isAgent && !rawSource?.startsWith("subagent:") ? `agent:${name}` : rawSource;
     const inputSchema = schemas
       ? (serializeInputSchema(def.inputSchema as ToolSchemaSource) ?? undefined)
       : undefined;
@@ -1242,7 +1245,6 @@ export function buildToolDirectory(
     },
     namespaces: Object.freeze(lazySource?.namespaces ?? []),
   });
-  registerDirectoryCatalog(dir, catalog);
   return dir;
 }
 
@@ -1269,7 +1271,9 @@ function buildCoreStepCatalog(
   const { connections, lazySource } = table;
   const advertised = new Map<string, HarnessToolDefinition>();
   const get = (name: string) =>
-    excludedTools?.has(name) ? undefined : (entries.get(name) ?? lazySource?.get?.(name));
+    excludedTools?.has(name)
+      ? undefined
+      : (advertised.get(name) ?? entries.get(name) ?? lazySource?.get?.(name));
   const base = {
     agentApproval: table.agentApproval,
     connections,

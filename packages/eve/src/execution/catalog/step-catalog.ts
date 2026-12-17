@@ -21,7 +21,7 @@ import { isProgramTool, startsTasks } from "#execution/tasks/tool-entry-point.js
 import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { Callable as CoreCallable, RouteContext, StepCatalog } from "#shared/step-catalog.js";
 import type { CallResolver, HarnessSession, HarnessToolMap } from "#harness/types.js";
-import { CALL_TOOL_NAME, SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
+import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type { ToolDirectory, ToolDirectoryEntry } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
@@ -34,7 +34,6 @@ import { listToolMetadata } from "./connection-auth.js";
 import { programEntry } from "./program-entry.js";
 import { connectionEntry, connectionSignInEntry } from "./connection-entry.js";
 import { programOutputNote } from "./signatures.js";
-import { createSkillLoader } from "./skills.js";
 
 export interface Callable extends CoreCallable {
   readonly channels: readonly ResolvedChannelDefinition[];
@@ -252,8 +251,8 @@ export function callableOf(input: CatalogInput): Callable {
 
 export function buildStepCatalog(input: CatalogInput, existing?: Callable): StepCatalog {
   const callable = existing ?? callableOf(input);
-  const skillLoader = createSkillLoader(callable.skills);
-  const get = (name: string) => (name === SKILL_ENTRY_NAME ? skillLoader : callable.get(name));
+  const advertised: Map<string, HarnessToolDefinition> = new Map();
+  const get = (name: string) => advertised.get(name) ?? callable.get(name);
   const routes = new Map(
     [...input.table.entries].flatMap(([name, { route }]) =>
       route === undefined ? [] : [[name, route] as const],
@@ -264,7 +263,6 @@ export function buildStepCatalog(input: CatalogInput, existing?: Callable): Step
       source === undefined ? [] : [[name, source] as const],
     ),
   );
-  const advertised: Map<string, HarnessToolDefinition> = new Map();
   const advertisedNames = new Set<string>();
   let directory: ToolDirectory | undefined;
   let routeCtx!: RouteContext;

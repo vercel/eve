@@ -218,8 +218,9 @@ async function lowerCompiledNode(
   );
   const disabledTools = filteredDisabled.length > 0 ? new Set(filteredDisabled) : undefined;
   const preLayers: HarnessLayer[] = [
-    ...(contents.layers?.catalog !== undefined ? [contents.layers.catalog] : []),
     contents.layers?.parentModel ?? parentModelLayerFor(bundle),
+    ...(contents.layers?.discovery ?? []),
+    ...(contents.layers?.catalogFloor !== undefined ? [contents.layers.catalogFloor] : []),
     ...(disabledTools !== undefined
       ? [
           {

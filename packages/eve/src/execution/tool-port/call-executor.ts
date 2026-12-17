@@ -13,6 +13,7 @@ import type {
   TypedToolResult,
 } from "ai";
 
+import { PendingSkillLoadKey } from "#context/keys.js";
 import type { SkillLoadResultPart, StepCatalog } from "#shared/step-catalog.js";
 import { createRuntimeToolResultFromValue } from "#harness/action-result-helpers.js";
 import {
@@ -444,15 +445,9 @@ export async function runClearedToolCall(
     const modelOutput = failed
       ? { type: "error-text" as const, value: failure }
       : await toolCallModelOutput(input.ctx, definition, output, callId);
-    const skillLoad =
-      modelOutput.type === "text"
-        ? (
-            executeOptions as Record<
-              symbol,
-              import("#shared/step-catalog.js").SkillLoadProvenance | undefined
-            >
-          )[Symbol.for("eve.skill-load-provenance")]
-        : undefined;
+    const pendingSkillLoads = input.ctx.get(PendingSkillLoadKey);
+    const skillLoad = modelOutput.type === "text" ? pendingSkillLoads?.get(callId) : undefined;
+    pendingSkillLoads?.delete(callId);
     completed = {
       part: {
         output: modelOutput,

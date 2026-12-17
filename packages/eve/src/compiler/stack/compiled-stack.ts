@@ -27,12 +27,17 @@ import type {
 } from "#tools/agent-models.js";
 import { builtinsLayerFor } from "./builtins.js";
 import { authoredEvaluate, cachedSlot, dynamicSlotLayer } from "#definitions/cached-slot.js";
-import { catalogLayerFor, standaloneCatalogLayerFor } from "./catalog.js";
+import {
+  catalogFloorLayerFor,
+  defaultCapabilityLayers,
+  defaultDirectoryLayers,
+} from "./catalog.js";
 import { connectionsLayer } from "./connections.js";
 import {
   DynamicModelSelectionError,
   EMPTY_STACK,
   givenModel,
+  hasStage,
   type HarnessLayer,
   type HarnessStack,
   type InternalLayerRun,
@@ -245,11 +250,13 @@ export interface AgentLayers {
   readonly harness?: HarnessStack;
   readonly layers?: {
     readonly builtins?: HarnessLayer;
-    readonly catalog?: HarnessLayer;
+    readonly capabilities?: readonly HarnessLayer[];
+    readonly catalogFloor?: HarnessLayer;
+    readonly directory?: readonly HarnessLayer[];
+    readonly discovery?: readonly HarnessLayer[];
     readonly instructions?: HarnessLayer;
     readonly parentModel?: HarnessLayer;
     readonly skills?: HarnessLayer;
-    readonly standaloneCatalog?: HarnessLayer;
     readonly staticTools?: HarnessLayer;
     readonly workspace?: HarnessLayer;
   };
@@ -272,12 +279,23 @@ export function buildAgentStack(contents: AgentLayers): HarnessStack {
     ...(contents.agentApproval !== undefined && { agentApproval: contents.agentApproval }),
     ...(contents.channels !== undefined && { channels: contents.channels }),
   };
+  const defer = !harness.naked || hasStage(harness, "tools");
+  const directoryLayers = harness.naked
+    ? []
+    : (contents.layers?.directory ?? defaultDirectoryLayers({ trackDynamicTools }));
+  const capabilityLayers = harness.naked
+    ? []
+    : (contents.layers?.capabilities ?? defaultCapabilityLayers());
+  const catalogFloor =
+    contents.layers?.catalogFloor !== undefined && defer
+      ? contents.layers.catalogFloor
+      : catalogFloorLayerFor({ ...catalogOptions, defer });
   const layers: HarnessLayer[] = [
     contents.layers?.parentModel ?? parentModelLayer,
-    harness.naked
-      ? (contents.layers?.standaloneCatalog ?? standaloneCatalogLayerFor(catalogOptions))
-      : (contents.layers?.catalog ?? catalogLayerFor({ ...catalogOptions, trackDynamicTools })),
+    ...directoryLayers,
     ...harness.layers,
+    ...capabilityLayers,
+    catalogFloor,
     ...(!harness.naked
       ? [
           contents.layers?.builtins ??
