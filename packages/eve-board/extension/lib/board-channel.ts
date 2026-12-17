@@ -862,7 +862,7 @@ export async function drainMatches(
     ) {
       return null;
     }
-    const can = narrowBoardCan(target.can, granted.can);
+    const can = narrowBoardCan(narrowBoardCan(target.can, resolved.can), granted.can);
     return {
       can,
       model: boardClients({
