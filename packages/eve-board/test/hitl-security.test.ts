@@ -139,6 +139,19 @@ test("a Board-only question keeps its answer, and a public answer to a public qu
   assert.equal(parseInteractionCard((await textsIn(open.root))[0]!)?.settlement?.text, "green");
 });
 
+test("typed replies to prompts that have no card leave no answer record behind", async () => {
+  const { as } = await startBoard();
+  const { state } = await thread(as, "dev");
+  const channel = contextOf(state);
+
+  for (const interactionId of ["q-1", "q-2", "q-3"]) {
+    state.answeredNoSync = { ...state.answeredNoSync, [interactionId]: true };
+    await settleCard(channel, { interactionId, outcome: "accepted", answer: { text: "x" } });
+  }
+
+  assert.deepEqual(state.answeredNoSync, {});
+});
+
 test("without schemas, concurrent approvals show one at a time, in the order a typed reply answers them", async () => {
   const { as } = await startBoard();
   const { root, state } = await thread(as, "dev");
@@ -276,6 +289,39 @@ test("a short approval stays a card, and a long one in its batch waits and shows
   assert.equal(shown.length, 2);
   assert.equal(parseInteractionCard(shown[1]!), undefined);
   for (const name of names) assert.ok(shown[1]!.includes(`"${name}"`));
+  assert.equal(state.shownPromptId, "ap-1");
+});
+
+test("an oversized approval opened in a later batch waits while an earlier prompt is in view", async () => {
+  const names = draftNames(40);
+  const { as } = await startBoard();
+  await ensureInteractionSchemas({ createSchema: (input) => as("alice", "/schemas", input) });
+  const { root, state } = await thread(as, "dev");
+  const channel = contextOf(state);
+  const [first] = interactions(viewWith([approvalOpened("ap-0", "a", "Run the migration?")]));
+  await showRequest(channel, first!);
+
+  const [later] = interactions(viewWith([approvalOpened("ap-1", "b", removalPrompt(names))]));
+  await showRequest(channel, later!);
+
+  const texts = await textsIn(root);
+  assert.equal(
+    texts.length,
+    1,
+    "the later oversized prompt is not posted while the first is shown",
+  );
+  assert.equal(parseInteractionCard(texts[0]!)?.title, "Run the migration?");
+  assert.equal(state.shownPromptId, "ap-0");
+
+  const afterFirst = viewWith([
+    approvalOpened("ap-0", "a", "Run the migration?"),
+    approvalOpened("ap-1", "b", removalPrompt(names)),
+    settledFor("ap-0"),
+  ]);
+  await showNextPrompt({}, { channel, view: afterFirst });
+  const shown = await textsIn(root);
+  assert.equal(shown.length, 2);
+  assert.equal(parseInteractionCard(shown[1]!), undefined);
   assert.equal(state.shownPromptId, "ap-1");
 });
 

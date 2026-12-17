@@ -930,14 +930,14 @@ export async function settleCard(
     readonly responder?: { readonly id: string };
   },
 ): Promise<void> {
-  const cards = postedIn(channel.state, "cards");
-  const id = cards.get(settlement.interactionId);
-  if (id === undefined) return;
-  cards.set(settlement.interactionId, undefined);
   const answeredNoSync = channel.state.answeredNoSync?.[settlement.interactionId];
   if (channel.state.answeredNoSync !== undefined) {
     delete channel.state.answeredNoSync[settlement.interactionId];
   }
+  const cards = postedIn(channel.state, "cards");
+  const id = cards.get(settlement.interactionId);
+  if (id === undefined) return;
+  cards.set(settlement.interactionId, undefined);
   await bestEffort("card edit", async () => {
     const message = await channel.board.read(id);
     const card = parseInteractionCard(message.text);
