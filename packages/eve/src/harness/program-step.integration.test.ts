@@ -519,7 +519,7 @@ describe("workflow({ mode: 'execute', tools: true }) program step", () => {
     );
   });
 
-  it("subscribes in a program without bypassing agent approval or the channel gate", async () => {
+  it("starts and stops subscriptions in a program with agent approval and channel checks", async () => {
     const local = createInProcessSubscriptionOwners();
     const restore = registerInProcessSubscriptions(local.owners);
     onTestFinished(() => {
@@ -558,7 +558,8 @@ describe("workflow({ mode: 'execute', tools: true }) program step", () => {
               const result = await tools.eve__subscribe({
                 source: "builds", event, input: { project: "web" }, ttlMs: 600000
               });
-              return result.status;
+              const stopped = await tools.eve__subscription_stop({ id: result.id });
+              return [result.status, stopped.status];
             } catch (error) {
               return error.message;
             }
@@ -568,7 +569,11 @@ describe("workflow({ mode: 'execute', tools: true }) program step", () => {
       async ({ alice, results }) => {
         await (await alice.send("Watch builds.", { auth: null })).result();
         expect(results[0]).toMatchObject({
-          result: ["active", expect.stringContaining("Project unavailable."), "Blocked by policy."],
+          result: [
+            ["active", "stopping"],
+            expect.stringContaining("Project unavailable."),
+            "Blocked by policy.",
+          ],
         });
         expect(accepted).toEqual(["finished"]);
       },

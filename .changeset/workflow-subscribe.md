@@ -2,6 +2,6 @@
 "eve": minor
 ---
 
-Call `tools.eve__subscribe` inside a `workflow({ mode: "execute", tools: true })` program to register subscriptions alongside other tool calls.
+Start and stop event subscriptions inside `workflow({ mode: "execute", tools: true })` programs with `tools.eve__subscribe` and `tools.eve__subscription_stop`.
 
-The root agent must have access to `eve__subscribe`, and the same approval and authorization checks apply as for direct calls.
+The root agent must have access to the tools, and the same approval and authorization checks apply as for direct calls.

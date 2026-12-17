@@ -24,7 +24,7 @@ import {
   type ChannelSubscriptionsDefinition,
 } from "#shared/channel-subscriptions.js";
 import { isObject } from "#shared/guards.js";
-import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
+import { SEARCH_TOOL_NAME, STOP_SUBSCRIPTION_TOOL } from "#protocol/catalog-tools.js";
 import {
   checkEventInput,
   closestEventsHint,
@@ -42,7 +42,6 @@ import {
 } from "#runtime/subscriptions/actions.js";
 
 export { SUBSCRIBE_TOOL } from "#protocol/catalog-tools.js";
-export const STOP_SUBSCRIPTION_TOOL = "eve__subscription_stop";
 
 export interface OfferedSubscription {
   readonly channelName: string;
