@@ -31,7 +31,7 @@ import { withOriginHopLimit } from "#channel/origin-hop-limit.js";
 import { readRouteSessionCreator } from "#channel/route-context.js";
 import type { Runtime, SessionAuthContext } from "#channel/types.js";
 import { setLogRecordSubscriber, type LogRecord } from "#context/logging.js";
-import { sessionOriginAttributes } from "#shared/session-origin.js";
+import { SessionOriginHopLimitError, sessionOriginAttributes } from "#shared/session-origin.js";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
 import { resolveVercelOidcCurrentProject } from "#channel/auth/vercel-oidc-project.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
@@ -1261,6 +1261,66 @@ describe("dispatchChannelRequest origin hop limit", () => {
       .reduce((a, b) => a + b, 0);
     expect(delegated).toBe(1);
     expect(records).toEqual([]);
+  });
+
+  describe("a handler that wakes a session for each delivery of a batch", () => {
+    const batch = [
+      { auth: agentAuth(0), thread: "thread-1" },
+      { auth: agentAuth(8), thread: "thread-2" },
+      { auth: agentAuth(0), thread: "thread-3" },
+    ];
+
+    function wokenThreads(inner: Runtime): string[] {
+      return vi
+        .mocked(inner.dispatchContinuation)
+        .mock.calls.map(([request]) => JSON.stringify(request))
+        .map((text) => /thread-\d/.exec(text)![0]);
+    }
+
+    it("delegates the valid wakes in order and answers normally when it catches each drop", async () => {
+      const inner = serve(async (args) => {
+        for (const { auth, thread } of batch) {
+          try {
+            await args.from(thread).send("wake", { auth });
+          } catch (error) {
+            if (!(error instanceof SessionOriginHopLimitError)) {
+              throw error;
+            }
+          }
+        }
+      });
+      let response: Response | undefined;
+      const records = await captureWarnings(async () => {
+        response = await post();
+      });
+
+      expect(response!.status).toBe(202);
+      expect(await response!.text()).toBe("accepted");
+      expect(wokenThreads(inner)).toEqual(["thread-1", "thread-3"]);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({
+        level: "warn",
+        message: "origin hop limit reached; wake dropped",
+        namespace: "channel.runtime",
+      });
+    });
+
+    it("answers the terminal 200 and attempts no later delivery when it does not catch the drop", async () => {
+      const inner = serve(async (args) => {
+        for (const { auth, thread } of batch) {
+          await args.from(thread).send("wake", { auth });
+        }
+      });
+      let response: Response | undefined;
+      const records = await captureWarnings(async () => {
+        response = await post();
+      });
+
+      expect(response!.status).toBe(200);
+      expect(await response!.json()).toEqual({ dropped: "origin_hop_limit_reached", ok: true });
+      expect(wokenThreads(inner)).toEqual(["thread-1"]);
+      expect(records).toHaveLength(1);
+    });
   });
 });
 
