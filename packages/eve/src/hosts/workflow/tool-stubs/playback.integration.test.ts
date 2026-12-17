@@ -166,7 +166,12 @@ describe("durable tool stub playback", () => {
             };
             if (!recover) {
               await expect(
-                toolCallModelOutput(toolCallContext(), withToolStub(definition), "raw", "lookup"),
+                toolCallModelOutput(
+                  toolCallContext(),
+                  withToolStub(definition, served),
+                  "raw",
+                  "lookup",
+                ),
               ).rejects.toBe(outputError);
               return;
             }

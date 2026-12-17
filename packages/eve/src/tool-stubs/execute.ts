@@ -1,4 +1,5 @@
 import { findStubTarget, stubCallId } from "#tool-stubs/target.js";
+import type { StubScope } from "#tool-stubs/types.js";
 import { toolStubOutput } from "#tool-stubs/output.js";
 import { contextStorage, type AlsContext } from "#context/container.js";
 import { SessionKey, ToolStubsKey } from "#context/keys.js";
@@ -10,12 +11,26 @@ import { normalizeToolModelOutput } from "#execution/tool-port/tool-model-output
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
+import { defineJsonSchema } from "#tools/schema.js";
 
 const stubWrappedTools = new WeakSet<HarnessToolDefinition>();
 const observedStubErrors = new WeakSet<object>();
 
-export function withToolStub(definition: HarnessToolDefinition): HarnessToolDefinition {
-  if (stubWrappedTools.has(definition)) return definition;
+const WEB_SEARCH_STUB_INPUT = defineJsonSchema({
+  type: "object",
+  properties: { query: { type: "string", description: "What to search for." } },
+  required: ["query"],
+  additionalProperties: false,
+});
+
+export function withToolStub(
+  tool: HarnessToolDefinition,
+  scope: StubScope | undefined,
+): HarnessToolDefinition {
+  if (scope === undefined || stubWrappedTools.has(tool)) return tool;
+  const providerTool = tool.behavior?.handling?.kind === "provider-tool";
+  if (providerTool && findStubTarget(scope, tool.name) === undefined) return tool;
+  const definition = providerTool ? stubbedWebSearchTool(tool) : tool;
   const rawExecute = definition.execute;
   const rawToModelOutput = definition.toModelOutput;
   if (rawExecute === undefined && rawToModelOutput === undefined) return definition;
@@ -40,6 +55,18 @@ export function withToolStub(definition: HarnessToolDefinition): HarnessToolDefi
   };
   stubWrappedTools.add(wrapped);
   return wrapped;
+}
+
+function stubbedWebSearchTool(tool: HarnessToolDefinition): HarnessToolDefinition {
+  return {
+    ...tool,
+    inputSchema: WEB_SEARCH_STUB_INPUT,
+    execute: () => {
+      throw new Error(
+        `Tool stubs for "${tool.name}" must be unconditional: the model provider runs it, so a rule with match can't answer this call. Remove match or set it to {}.`,
+      );
+    },
+  };
 }
 
 export function executeWithToolStub(
