@@ -112,6 +112,30 @@ describe("vercelScheduleProvider", () => {
     });
   });
 
+  it("reads payloads from the separately namespaced SDK endpoint", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv("VERCEL_OIDC_TOKEN", oidcToken);
+    const fetchImpl = vi.fn<typeof fetch>(async (url) => {
+      const request = new URL(String(url));
+      if (
+        request.pathname !== "/v1/schedules/review-prs-daily/payload" ||
+        request.searchParams.get("namespace") !== context.namespace
+      ) {
+        return Response.json({ error: { code: "not_found" } }, { status: 404 });
+      }
+      return Response.json({
+        eve: { application: "dynamic-schedules", collection: "collection", version: 1 },
+        payload: { task: "Review PRs" },
+      });
+    });
+    const provider = vercelScheduleProvider({ fetch: fetchImpl });
+
+    await expect(provider.getPayload!(context, "review-prs-daily")).resolves.toEqual({
+      task: "Review PRs",
+    });
+  });
+
   it("omits a blank first-page cursor", async () => {
     vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_ENV", "production");

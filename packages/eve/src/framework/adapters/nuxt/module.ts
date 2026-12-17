@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 
 import { addImports, defineNuxtModule, extendRouteRules } from "@nuxt/kit";
 
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import { attachDevelopmentProxyPeerHeader } from "#internal/http/dev-client-address.js";
 import type { VercelServicesConfig } from "#framework/adapters/vercel/vercel-services-config.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
@@ -103,7 +104,7 @@ const eveNuxtModule: EveNuxtModule = defineNuxtModule<EveNuxtModuleOptions>({
       include: [...(nuxt.options.vite.optimizeDeps?.include ?? []), "eve/vue"],
     };
 
-    if (!nuxt.options.dev && process.env.VERCEL) {
+    if (!nuxt.options.dev && isVercelEnvironment()) {
       const nitro = (nuxt.options as typeof nuxt.options & { nitro: NitroVercelConfigHost }).nitro;
       if (remote) {
         const origin = normalizeHttpOrigin(remote, "eve.remote");

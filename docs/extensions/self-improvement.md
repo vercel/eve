@@ -60,6 +60,26 @@ to read recent Agent Runs traces and keep only content-free aggregates such as
 statuses, error codes, finish reasons, step counts and token usage. Pass optional
 `signals(window)` to rank host findings such as thumbs-down feedback or eval drops.
 
+## Diagnose unclassified tool failures
+
+When tool calls fail, `Report.failureCoverage` counts failures and those without a specific category or error code. Each failed or degraded call counts, including retries. A generic `CALL_FAILED` or `ACTION_RESULT_FAILED` code alone does not explain a failure.
+
+The extension checks known error names, codes, HTTP status fields, and explicit diagnostics before it falls back to error text. It keeps the host's specific category. If a tool replaces an error before returning it, preserve a safe error name or classify the result in `telemetry.classify`. Don't put private details in identifiers. The extension cannot recover information that the tool discarded.
+
+Use `toolFailureCategory` from `@eve/self-improvement/telemetry` in a tool adapter to label a known failure **before** replacing its message. Pass the tool name and the original `error` or failed `output`. The helper returns a built-in category or `undefined`; it does not decide whether the call failed, run the host classifier, or store anything. For example, a tracing adapter can use the same categories as the observation hook:
+
+```ts
+import { toolFailureCategory } from "@eve/self-improvement/telemetry";
+
+function failureLabel(error: Error) {
+  return toolFailureCategory({ name: "git__gh", error }) ?? "other";
+}
+```
+
+`failureCoverage.comparison` compares the result with the previous message-based rules on the same calls. `compared` excludes older observations without a comparison. `resolved` counts newly identified causes, `changed` counts different labels, `lost` counts withdrawn labels, and `unresolved` counts calls that neither version could explain. Remaining calls kept their classification. These counts measure attribution, not accuracy or task success.
+
+In a complete window without recorded write gaps, a tool can produce a `classification` finding when at least five failures lack a cause, they represent at least a quarter of its failures, and they span at least two root sessions. The cycle ranks at most one such finding, after corrections and friction. The analyst must reproduce a diagnostic gap before proposing a change.
+
 ## Find shared chat problems
 
 A reply can be wrong even when every tool succeeds. To count problems across

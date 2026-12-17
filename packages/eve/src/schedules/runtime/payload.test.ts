@@ -45,5 +45,18 @@ describe("parseSchedulePayload", () => {
     expect(() =>
       parseSchedulePayload(stored, { application: "other", collection: "requests" }),
     ).toThrow("identity changed");
+    const withInput = createScheduleCollectionPayload({
+      application: "fixture",
+      collection: "requests",
+      envelope,
+      input: { task: "Summarize the week." },
+    });
+    expect(
+      parseSchedulePayload(withInput, { application: "fixture", collection: "requests" }),
+    ).toEqual({
+      eve: { application: "fixture", collection: "requests", version: 3 },
+      envelope,
+      input: { task: "Summarize the week." },
+    });
   });
 });

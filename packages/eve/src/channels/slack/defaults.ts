@@ -3,7 +3,7 @@ import { failureNotice, type FailureNoticeOptions } from "#channel/reply.js";
 import { callLabel, showsActivity } from "#protocol/session-projection/ui-selectors.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
-import { waiting } from "#protocol/session-projection/ui-selectors.js";
+import { idle, waiting } from "#protocol/session-projection/ui-selectors.js";
 import { workingTaskNames } from "#channel/task-card.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ChannelEventContext } from "#definitions/authoring/channel.js";
@@ -57,6 +57,7 @@ import {
   showStatus,
   showStatusBehindTurn,
   statusWritesSettled,
+  stopStatusKeepalive,
 } from "#channels/slack/thread-status.js";
 import { reasoningStatus } from "#channel/reasoning-status.js";
 import { startsReplyTurn } from "#channel/reply-turn.js";
@@ -461,6 +462,12 @@ export const defaultEvents: SlackChannelInternalEvents = {
     await hideStatus(channel);
   },
 
+  async "delivery.settled"({ data }, { channel, view }) {
+    const codeChannel = channel.slack.codeChannel || channel.state.codeChannel === true;
+    if (data.outcome !== "ignored" || codeChannel || !idle(sessionTables(view))) return;
+    await hideStatus(channel);
+  },
+
   "model.settled"(event, ctx) {
     const turnId = event.scope?.turnId;
     if (turnId === undefined || waiting(sessionTables(ctx.view), turnId)?.on !== "work") return;
@@ -600,6 +607,7 @@ export const defaultEvents: SlackChannelInternalEvents = {
     if (prefetched !== undefined && stream !== undefined) stream.rootGone = undefined;
     const rootGone = prefetched ?? checkThreadRootGone(channel);
     await statusWritesSettled(channel, { dropPending: true });
+    stopStatusKeepalive(channel.state);
     channel.state.threadStatus = null;
     await deliverCompletedSlackReply(channel, text, { rootGone, turnId: ctx.session.turn.id });
   },

@@ -82,7 +82,22 @@ const PRIVATE_SLACK_RUN_TITLE = "Private message";
 export type SlackMessageKind = "app_mention" | "channel_message" | "direct_message";
 
 export function mentionsBot(text: string | undefined, botUserId: string | undefined): boolean {
-  return botUserId !== undefined && text !== undefined && text.includes(`<@${botUserId}`);
+  return (
+    botUserId !== undefined &&
+    text !== undefined &&
+    (text.includes(`<@${botUserId}>`) || text.includes(`<@${botUserId}|`))
+  );
+}
+
+export function messageMentionsBot(message: SlackMessage, botUserId: string | undefined): boolean {
+  return mentionsBot(
+    typeof message.raw.text === "string" ? message.raw.text : undefined,
+    botUserId,
+  );
+}
+
+export function slackMentionKey(message: SlackMessage): string {
+  return `slack-mention:${message.channelId}:${message.ts}`;
 }
 
 export interface SlackCodeChannelOnly {
@@ -235,7 +250,7 @@ export async function dispatchSlackMessage(input: {
   };
   const isMentionedNow =
     (input.kind === "app_mention" && edit === undefined) ||
-    mentionsBot(input.message.text, input.botUserId);
+    messageMentionsBot(input.message, input.botUserId);
   const isBotMentioned = isMentionedNow || mentionsBot(edit?.previousText, input.botUserId);
 
   if (edit !== undefined && (await sessionOperations.resolveSession()) === undefined) return;
@@ -566,10 +581,10 @@ export async function deliverSlackMessage(input: {
       input.resolvesTypedInput && edit === undefined
         ? slackTypedText(message.text, input.botUserId)
         : "";
+    const idempotencyKey = deliveryKey(input.kind, rawMessage, edit, input.eventId);
     const sendOptions: SlackSendOptions = {
       auth: input.result.auth,
-      ...(input.eventId !== undefined &&
-        input.eventId.length > 0 && { idempotencyKey: input.eventId }),
+      ...(idempotencyKey !== undefined && { idempotencyKey }),
       ...(input.result.turnPolicy !== undefined && { turnPolicy: input.result.turnPolicy }),
       ...(channelContext.length > 0 && { context: channelContext }),
       ...(edit === undefined && { title, ...(history !== undefined && { history }) }),
@@ -589,6 +604,16 @@ export async function deliverSlackMessage(input: {
 export function slackTypedText(text: string, botUserId: string | undefined): string {
   if (botUserId === undefined) return text;
   return text.replace(new RegExp(`<@${botUserId}(?:\\|[^>]*)?>`, "gu"), "").trim();
+}
+
+function deliveryKey(
+  kind: string,
+  message: SlackMessage,
+  edit: SlackMessageEdit | undefined,
+  eventId: string | undefined,
+): string | undefined {
+  if (kind === "app_mention" && edit === undefined) return slackMentionKey(message);
+  return eventId !== undefined && eventId.length > 0 ? eventId : undefined;
 }
 
 export function threadlessIdentityFromKey(idempotencyKey: string): string {
