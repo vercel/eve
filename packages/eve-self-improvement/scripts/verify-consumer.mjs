@@ -115,7 +115,13 @@ export default selfImprovement({
   await writeFile(
     path.join(directory, "public-api.ts"),
     `import type { FrictionOptions, FrictionReport, Report, SelfImprovementOptions } from "@eve/self-improvement/core";
-import { toolFailureCategory } from "@eve/self-improvement/telemetry";
+import { guardToolInput, toolFailure, toolFailureCategory } from "@eve/self-improvement/telemetry";
+import type { ToolContext } from "eve/tools";
+export const checked = (ctx: ToolContext, input: number): Promise<number> => guardToolInput(ctx, input, async()=>{
+  if (input < 0) throw toolFailure("invalid_input");
+  return input;
+});
+export const learning = (report: Report) => report.failureCoverage?.learning?.repeatedFailures;
 export const category = (error: Error): string | undefined => toolFailureCategory({ name: "git__gh", error });
 export const coverage = (report: Report) => report.failureCoverage?.comparison?.compared;
 export const friction: FrictionOptions = {
@@ -153,7 +159,8 @@ export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verifica
       `import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { toolFailureCategory } from "@eve/self-improvement/telemetry";
+import { toolFailure, toolFailureCategory } from "@eve/self-improvement/telemetry";
+assert.equal(toolFailureCategory({ name: "lookup", error: toolFailure("invalid_input") }), "invalid_input");
 const failure = Object.assign(new Error("PRIVATE"), { name: "SandboxLeaseTimeoutError" });
 assert.equal(toolFailureCategory({ name: "git__gh", error: failure }), "lease_timeout");
 assert.equal(toolFailureCategory({ name: "git__gh", error: new Error("PRIVATE") }), undefined);

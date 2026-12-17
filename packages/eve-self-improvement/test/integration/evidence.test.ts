@@ -434,6 +434,28 @@ test("a declined or interrupted retry does not count as recovery", () => {
   assert.equal(described.recovery.unrecovered, 2);
 });
 
+test("partial windows cannot establish the next attempt or claim a recovery", () => {
+  const calls = [0, 1, 2].map((i) =>
+    observation(i, {
+      at: i * 1000,
+      session: "s",
+      turn: "t",
+      principal: "p",
+      fingerprint: "same",
+      outcome: i === 2 ? "completed" : "failed",
+    }),
+  );
+  const [finding] = rankFindings(evidence(calls));
+  for (const data of [
+    { ...evidence(calls), observationsComplete: false },
+    evidence([...calls, observation(8, { kind: "gap", count: 1 })]),
+  ]) {
+    const detail = describeFinding(data, finding);
+    assert.equal(detail.recovery.available, false);
+    assert.equal(detail.recovery.recoveredInTurn, 0);
+  }
+});
+
 test("uncategorized failures are counted with their most common unknown error shapes", async () => {
   const { uncategorizedFailures } = await import("../../extension/lib/analyze.js");
   const failed = (id: string, attributes: Record<string, string | number | boolean> = {}) => ({
@@ -508,6 +530,13 @@ test("only recurring coverage gaps in complete windows compete with other findin
   for (const window of [
     evidence([...unknown, ...known]),
     evidence(unknown.map((o) => ({ ...o, session: "retry" }))),
+    evidence(unknown.map((o, i) => ({ ...o, attributes: { errorShape: `different-${i}` } }))),
+    evidence(
+      unknown.map((o, i) => ({
+        ...o,
+        attributes: { ...o.attributes, failure: `different-${i}:other` },
+      })),
+    ),
     evidence(unknown.map((o) => ({ ...o, delegated: { root: "one", parent: "one" } }))),
     evidence(unknown.map((o) => ({ ...o, kind: "turn" as const }))),
     evidence([...unknown, observation(90, { kind: "gap", count: 1 })]),
@@ -568,8 +597,20 @@ test("failure signatures carry their spread, unrecovered count and prior-window 
     });
   const window = evidence([
     failed(0, "gh run view:not_found", { session: "a", turn: "t1" }),
-    failed(1, "gh run view:not_found", { session: "b", turn: "t2" }),
-    observation(2, { target: "git__gh", session: "b", turn: "t2", at: 2000 }),
+    failed(1, "gh run view:not_found", {
+      session: "b",
+      turn: "t2",
+      principal: "principal-1",
+      fingerprint: "same",
+    }),
+    observation(2, {
+      target: "git__gh",
+      session: "b",
+      turn: "t2",
+      at: 2000,
+      principal: "principal-1",
+      fingerprint: "same",
+    }),
     observation(4, { target: "git__gh", principal: "unaffected" }),
     failed(3, "gh api:rate_limit", { session: "c", turn: "t3" }),
   ]);
@@ -618,4 +659,138 @@ test("failure signatures carry their spread, unrecovered count and prior-window 
   assert.equal(withObservedPrincipals(finding, described).principals, 2);
   assert.equal(rankFindings(window).find((f) => f.metric === "failure")?.principals, 2);
   assert.equal(withObservedPrincipals({ ...finding, principals: 5 }, described).principals, 5);
+});
+
+test("learn a code association on prior roots and test it on fresh roots without counting an inferred cause", async () => {
+  const { classifyCall } = await import("../../extension/lib/classify.js");
+  const c = config();
+  const sample = (id: number, status?: number, code = "PRIVATE_CODE", service = "catalog") => {
+    const classified = classifyCall(c, {
+      name: "lookup",
+      outcome: "failed",
+      delegated: false,
+      output: { error: { code, message: `PRIVATE details ${id}`, ...(status && { status }) } },
+    });
+    const { failed, ...rest } = classified;
+    assert.equal(failed, false);
+    return observation(id, {
+      ...rest,
+      target: "lookup",
+      outcome: "failed",
+      attributes: { ...rest.attributes, service },
+    });
+  };
+  const prior = {
+    ...evidence([sample(1, 429), sample(2, 429), sample(3, 429)]),
+    window: { from: -98, to: 1 },
+  };
+  const unknown = [10, 11, 12, 13, 14].map((i) => sample(i));
+  const current = evidence([...unknown, sample(21, 429), sample(22, 429)]);
+  const [gap] = rankFindings(current, prior);
+  assert.equal(gap.metric, "classification");
+  const details = describeFinding(current, gap, prior);
+  assert.deepEqual(details.failureCase?.candidate, {
+    category: "rate_limit",
+    trainingRoots: 3,
+    validationRoots: 2,
+  });
+  assert.equal(details.failureCase?.unknowns, 5);
+  assert.deepEqual(details.failureCase?.probes, {
+    example: { error: { code: "EXAMPLE_CODE" } },
+    control: { error: { code: "OTHER_CODE" } },
+  });
+  assert.ok(!JSON.stringify([current, prior, details]).includes("PRIVATE"));
+  assert.equal(details.signatures[0].signature, "lookup:other");
+  assert.equal(gap.count, 5);
+  const noRule = (data: typeof current, training = prior) =>
+    assert.equal(
+      describeFinding(data, gap, { ...training, window: prior.window }).failureCase?.candidate,
+      undefined,
+    );
+  assert.equal(
+    describeFinding(current, gap, { ...prior, window: current.window }).failureCase?.candidate,
+    undefined,
+  );
+  const ambiguous = sample(23, 429);
+  const nested = classifyCall(c, {
+    name: "lookup",
+    outcome: "failed",
+    delegated: false,
+    output: { code: "OUTER", statusCode: 429, error: { code: "PRIVATE_CODE" } },
+  });
+  noRule(evidence([...unknown, sample(21, 429), { ...ambiguous, diagnostic: nested.diagnostic }]));
+  noRule(current, { ...prior, observationsComplete: false });
+  noRule(current, evidence([...prior.observations, observation(29, { kind: "gap", count: 1 })]));
+  noRule(current, evidence([...prior.observations, sample(4, 403)]));
+  noRule(evidence([...current.observations, sample(23, 403)]));
+  noRule(evidence([...unknown, sample(1, 429), sample(2, 429)]));
+  noRule(evidence([...unknown, sample(21, 429), sample(22, 429, "UNRELATED")]));
+  noRule(evidence([...unknown, sample(21, 429), sample(22, 429, "PRIVATE_CODE", "billing")]));
+  noRule(
+    evidence([
+      ...unknown,
+      sample(21, 429),
+      sample(22, 429),
+      observation(30, { kind: "gap", count: 1 }),
+    ]),
+  );
+  const fromMessage = unknown.map((o) => {
+    const data = classifyCall(
+      config({ telemetry: { classify: () => ({ attributes: { httpStatus: 429 } }) } }),
+      {
+        name: "lookup",
+        outcome: "failed",
+        delegated: false,
+        output: { error: { code: "PRIVATE_CODE", message: "HTTP 429" } },
+      },
+    );
+    return {
+      ...o,
+      attributes: { ...data.attributes, service: "catalog" },
+      diagnostic: data.diagnostic,
+    };
+  });
+  noRule(evidence([...unknown, ...fromMessage]));
+  const conflicting = classifyCall(c, {
+    name: "lookup",
+    outcome: "failed",
+    delegated: false,
+    output: { statusCode: 429, error: { code: "PRIVATE_CODE", status: 403 } },
+  });
+  noRule(
+    evidence([
+      ...current.observations,
+      observation(52, {
+        outcome: "failed",
+        target: "lookup",
+        attributes: { ...conflicting.attributes, service: "catalog" },
+        diagnostic: conflicting.diagnostic,
+      }),
+    ]),
+  );
+  const coded = sample(12).diagnostic;
+  const otherKey = classifyCall(
+    config({ privacy: { hmacSecret: () => "another-synthetic-key-32-characters" } }),
+    {
+      name: "lookup",
+      outcome: "failed",
+      delegated: false,
+      output: { error: { code: "PRIVATE_CODE" } },
+    },
+  );
+  assert.notEqual(coded?.key, otherKey.diagnostic?.key);
+  const repeated = [
+    ...unknown,
+    ...unknown.map((o, i) => ({
+      ...o,
+      id: `second-${i}`,
+      attributes: { errorShape: "secondary" },
+      diagnostic: undefined,
+    })),
+  ];
+  const nextFamily = rankFindings(evidence(repeated), undefined, [], new Set(), new Set([gap.id]));
+  assert.equal(nextFamily[0].metric, "classification");
+  assert.notEqual(nextFamily[0].id, gap.id);
+  const mixed = evidence([...unknown.slice(0, 4), sample(15, undefined, "SECOND_CODE")]);
+  assert.ok(!rankFindings(mixed).some((f) => f.metric === "classification"));
 });

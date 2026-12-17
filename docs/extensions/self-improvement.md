@@ -64,7 +64,7 @@ statuses, error codes, finish reasons, step counts and token usage. Pass optiona
 
 When tool calls fail, `Report.failureCoverage` counts failures and those without a specific category or error code. Each failed or degraded call counts, including retries. A generic `CALL_FAILED` or `ACTION_RESULT_FAILED` code alone does not explain a failure.
 
-The extension checks known error names, codes, HTTP status fields, and explicit diagnostics before it falls back to error text. It keeps the host's specific category. If a tool replaces an error before returning it, preserve a safe error name or classify the result in `telemetry.classify`. Don't put private details in identifiers. The extension cannot recover information that the tool discarded.
+Blocked validation repeats count separately from executions. The extension checks known error names, codes, HTTP status fields, and explicit diagnostics before it falls back to error text. It keeps the host's specific category. If a tool replaces an error before returning it, preserve a safe error name or classify the result in `telemetry.classify`. Don't put private details in identifiers. The extension cannot recover information that the tool discarded.
 
 Use `toolFailureCategory` from `@eve/self-improvement/telemetry` in a tool adapter to label a known failure **before** replacing its message. Pass the tool name and the original `error` or failed `output`. The helper returns a built-in category or `undefined`; it does not decide whether the call failed, run the host classifier, or store anything. For example, a tracing adapter can use the same categories as the observation hook:
 
@@ -78,7 +78,33 @@ function failureLabel(error: Error) {
 
 `failureCoverage.comparison` compares the result with the previous message-based rules on the same calls. `compared` excludes older observations without a comparison. `resolved` counts newly identified causes, `changed` counts different labels, `lost` counts withdrawn labels, and `unresolved` counts calls that neither version could explain. Remaining calls kept their classification. These counts measure attribution, not accuracy or task success.
 
-In a complete window without recorded write gaps, a tool can produce a `classification` finding when at least five failures lack a cause, they represent at least a quarter of its failures, and they span at least two root sessions. The cycle ranks at most one such finding, after corrections and friction. The analyst must reproduce a diagnostic gap before proposing a change.
+### Investigate a recurring failure
+
+A complete cycle without write gaps groups failures by tool and available operation fields. It distinguishes returned machine codes (`code` or `error.code`) using a keyed fingerprint, not the code text. Without one it groups by signature, error shape, status and exit details. A family needs at least five unexplained calls from at least two root sessions. If at least a quarter of the tool's failures lack a cause, the cycle can rank one such `classification` finding after corrections and friction. Other families remain eligible after the selected family has been investigated on the same base.
+
+A recurring code can suggest a cause when some results include an explicit HTTP status and others omit it. The extension compares the previous complete window (at least three supporting roots) with at least two new supporting roots in the current window. Disagreement prevents a proposal. A hash, a log line or repeated attempts by one session cannot establish a cause. The analyst and maintainer receive a `failureCase` with counts and, for machine codes, synthetic example and control inputs. They must reproduce the distinction from the tool's contract. A candidate never changes the live classification or authorizes a retry. A proposal based on such an association requires human review and cannot auto-merge or deploy through the controller, even in `ship` mode.
+
+`Report.failureCoverage.learning` counts recurring families, candidate associations, same-input retries, repeated failures, recoveries and blocked calls. A recovery requires the next matching execution to succeed without degradation. Both attempts must have a known duration, the same tool, caller, session, turn and input fingerprint, and must not overlap. A failed retry followed by success counts as one repeated failure and one recovery. An unrelated success earns no credit. Older versions counted any later success of the same tool. Don't compare those rates directly. Missing learning data does not mean zero failures. If `recovery.available` is false, ignore retry and recovery estimates, including signature-level unrecovered counts.
+
+### Prevent repeated invalid input
+
+Use `toolFailure` from `@eve/self-improvement/telemetry` to throw a fixed, model-visible explanation at the source. The failure kind supplies a stage and recovery guidance without copying provider text. For example, `lease_timeout` means execution never started. `outcome_unknown` means an effect might have occurred and the agent should check before trying again. It stays unclassified.
+
+For ordinary tools, call `guardToolInput` **after** authorization. Throw `toolFailure("invalid_input")` only for a deterministic validation error before any side effect. Pass every input that affects validation. This example assumes the tool has already checked access:
+
+```ts
+import type { ToolContext } from "eve/tools";
+import { guardToolInput, toolFailure } from "@eve/self-improvement/telemetry";
+
+function validateRange(ctx: ToolContext, input: { start: number; end: number }) {
+  return guardToolInput(ctx, input, async () => {
+    if (input.start > input.end) throw toolFailure("invalid_input");
+    return input;
+  });
+}
+```
+
+A new call with the same JSON input, tool and authenticated caller in this turn receives a correction hint instead of running the callback again. The guard remembers at most 32 rejections as keyed fingerprints in session state. Changed inputs, new turns and replay of the original call still run. Anonymous or mixed-caller turns and inputs that cannot be fingerprinted safely skip the guard. It does not stop parallel calls, retry anything, replace authorization or provide idempotency. Do not use it inside a workflow step, convert sign-in or cancellation signals, or use it for mutable state or uncertain writes.
 
 ## Find shared chat problems
 

@@ -4,6 +4,8 @@ Reproduce the issue, implement the smallest complete fix and run relevant tests,
 
 For an evidence collection experiment, reproduce the gap with synthetic inputs and test what the next run can distinguish. Keep telemetry content-free: never store raw messages, arguments, outputs or personal data. Use `publish` for the tested draft PR without asking the caller first. Do not claim the change fixes the underlying failures.
 
+For `evidence.failureCase`, turn the synthetic probes into a regression for the actual source contract and a nearby negative control. Never match production fingerprints or placeholder values. Require a verified distinction, not a correlation. Prefer an explicit safe reason before an adapter hides details. Only guard deterministic invalid inputs, after authorization and before any effect. Never use the guard as write deduplication.
+
 Pin exact framework upgrades after reading migrations. Use the packageManager-pinned version, preserve bundled optional lock records, and validate dependency changes through a clean isolated frozen install. If changing scheduling, exercise creator isolation, a real scheduled occurrence and fixed private delivery; delete only your temporary test schedules.
 
 The sandbox has no repository write or production credentials. Use file and shell tools for code and tests. Never try to obtain credentials or publish through Git, network calls or other tools. The server's publish tool supports ordinary non-executable files. Report unsupported modes/signing prerequisites instead of bypassing them.

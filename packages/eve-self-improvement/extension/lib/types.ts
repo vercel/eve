@@ -54,6 +54,8 @@ export interface Observation {
   outcome?: string;
   durationMs?: number;
   fingerprint?: string;
+  repeatBlocked?: true;
+  diagnostic?: { field: "code" | "error.code"; key: string; status?: number; conflicting?: true };
   classification?: "resolved" | "unresolved" | "changed" | "unchanged" | "lost";
   transcript?: TranscriptLabel;
   feedback?: "correction" | "success" | "failure";
@@ -205,7 +207,25 @@ export interface FindingEvidence {
   attributes: Record<string, { value: string; calls: number; failures: number }[]>;
   concentration: { topSessionShare: number; topPrincipalShare: number };
   turnImpact: Record<string, number>;
-  recovery: { recoveredInTurn: number; retriedSameInput: number; unrecovered: number };
+  recovery: {
+    /** When false, retry counts are unavailable and unrecovered is an upper bound. */
+    available?: boolean;
+    recoveredInTurn: number;
+    retriedSameInput: number;
+    unrecovered: number;
+    repeatedFailures?: number;
+    blockedRepeats?: number;
+  };
+  /** One recurring failure family. Probes are synthetic and a candidate is never a confirmed category. */
+  failureCase?: {
+    unknowns: number;
+    roots: number;
+    repeatedFailures: number;
+    recovered: number;
+    priorUnknowns?: number;
+    probes?: { example: Record<string, unknown>; control: Record<string, unknown> };
+    candidate?: { category: string; trainingRoots: number; validationRoots: number };
+  };
   revisions: { revision: string; calls: number; failures: number }[];
   latencyMs?: { p50: number; p95: number; max: number };
   feedback: { corrections: number; failures: number; successes: number };
@@ -430,7 +450,17 @@ export interface Report {
   checks: Check[];
   findings: Finding[];
   /** Failed tool calls and same-call classification changes, without individual error fingerprints. */
-  failureCoverage?: Pick<FailureCoverage, "failures" | "uncategorized" | "comparison">;
+  failureCoverage?: Pick<FailureCoverage, "failures" | "uncategorized" | "comparison"> & {
+    /** Per-window counts. Candidates are hypotheses, never credited as classifications. Missing for partial evidence. */
+    learning?: {
+      recurring: number;
+      candidates: number;
+      retried: number;
+      repeatedFailures: number;
+      recovered: number;
+      blocked: number;
+    };
+  };
   transcripts?: TranscriptInsights;
   experiment?: Pick<
     Experiment,

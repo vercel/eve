@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { retryOutcomes } from "../../extension/lib/retries.js";
+import type { Observation } from "../../extension/lib/types.js";
+import { observation } from "./fixtures.js";
+
+const attempt = (at: number, overrides: Partial<Observation> = {}) =>
+  observation(at, {
+    session: "session",
+    turn: "turn",
+    principal: "caller",
+    fingerprint: "input",
+    at,
+    durationMs: 1,
+    ...overrides,
+  });
+
+test("a degraded retry repeats the first failure and only the second failure recovers", () => {
+  const first = attempt(10, { outcome: "failed" });
+  const second = attempt(20, { degraded: true });
+  const calls = [attempt(30), second, attempt(15, { fingerprint: "other" }), first];
+  const { retried, recovered, repeatedFailures } = retryOutcomes(calls);
+  assert.equal(retried.size, 2);
+  assert.ok(retried.has(first) && retried.has(second));
+  assert.equal(recovered.size, 1);
+  assert.ok(recovered.has(second));
+  assert.equal(repeatedFailures.size, 1);
+  assert.ok(repeatedFailures.has(first));
+});
+
+test("retries require the same tool, session, turn, caller and nonempty fingerprint", () => {
+  const first = attempt(10, { outcome: "failed" });
+  const calls = [
+    first,
+    attempt(20, { target: "other" }),
+    attempt(30, { session: "other" }),
+    attempt(40, { turn: "other" }),
+    attempt(50, { principal: "other" }),
+    attempt(60, { fingerprint: "other" }),
+    attempt(70, { kind: "turn" }),
+    attempt(80, { fingerprint: undefined, outcome: "failed" }),
+    attempt(90, { fingerprint: undefined }),
+    attempt(100, { fingerprint: "", outcome: "failed" }),
+    attempt(110, { fingerprint: "" }),
+  ];
+  assert.equal(retryOutcomes(calls).retried.size, 0);
+});
+
+test("uncertain or unexecuted attempts cannot bridge a failure to a later success", () => {
+  for (const barrier of [
+    attempt(20, {
+      outcome: "failed",
+      repeatBlocked: true,
+    }),
+    attempt(20, { outcome: "rejected" }),
+    attempt(20, { outcome: "abandoned" }),
+    attempt(20, { outcome: "interrupted", degraded: true }),
+    attempt(20, { durationMs: undefined }),
+    attempt(20, { durationMs: 10 }),
+  ]) {
+    const calls = [attempt(10, { outcome: "failed" }), barrier, attempt(30)];
+    assert.equal(retryOutcomes(calls).retried.size, 0);
+  }
+});
+
+test("tied or overlapping attempts cannot receive or confer retry credit", () => {
+  const last = attempt(60, { outcome: "failed" });
+  const calls = [
+    attempt(10, { outcome: "failed" }),
+    attempt(20),
+    attempt(21, { at: 20, outcome: "failed" }),
+    attempt(30),
+    attempt(40, { outcome: "failed" }),
+    attempt(45),
+    attempt(50, { outcome: "failed" }),
+    attempt(55, { durationMs: 13 }),
+    last,
+    attempt(70),
+  ];
+  const { retried, recovered } = retryOutcomes(calls);
+  assert.deepEqual([...retried], [last]);
+  assert.ok(recovered.has(last));
+});

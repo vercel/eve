@@ -6,15 +6,16 @@ import { requesterKey } from "./delegation.js";
 import { ensurePseudonymKey, pseudonym } from "./observe.js";
 import {
   describeFinding,
+  failureStudy,
   overview,
   rankFindings,
-  significantGap,
   summarizeUsage,
   telemetryGaps,
   uncategorizedFailures,
   withObservedPrincipals,
   withoutRoots,
 } from "./analyze.js";
+import { significantGap } from "./failure-cases.js";
 import { frictionFindings } from "./friction.js";
 import { readAgentRuns } from "./agent-runs.js";
 import { transcriptInsights } from "./transcripts.js";
@@ -393,7 +394,11 @@ export async function prepare(
       );
     const unexplained = uncategorizedFailures(evidence.observations, excludedRoots);
     const { failures, uncategorized, comparison } = unexplained;
-    const failureCoverage = failures ? { failures, uncategorized, comparison } : undefined;
+    const study = failureStudy(evidence, baseline, excludedRoots);
+    const failureCoverage =
+      failures || study?.summary.blocked
+        ? { failures, uncategorized, comparison, ...(study && { learning: study.summary }) }
+        : undefined;
     if (significantGap(uncategorized, failures)) {
       const { withShape, missingText, unrecorded } = unexplained;
       evidence.reasons.push(
@@ -402,7 +407,14 @@ export async function prepare(
     }
     const base = await new GitHub(c).main();
     const attempted = new Set(history.filter((e) => e.base === base).map((e) => e.finding.id));
-    const findings = rankFindings(evidence, baseline, extraFindings, excludedRoots, attempted);
+    const findings = rankFindings(
+      evidence,
+      baseline,
+      extraFindings,
+      excludedRoots,
+      attempted,
+      study,
+    );
     let selected;
     for (const finding of findings)
       if (!(await db.get(`experiment:${digest([finding.id, base]).slice(0, 24)}`))) {
@@ -441,7 +453,7 @@ export async function prepare(
     const findingEvidence =
       selected.metric === "friction"
         ? undefined
-        : describeFinding(evidence, selected, baseline, excludedRoots);
+        : describeFinding(evidence, selected, baseline, excludedRoots, study);
     if (findingEvidence) selected = withObservedPrincipals(selected, findingEvidence);
     active.experiment = {
       id: digest([selected.id, base]).slice(0, 24),
@@ -610,6 +622,8 @@ export async function advance(lease: Lease): Promise<Action> {
     e = active.experiment,
     git = new GitHub(c),
     platform = new Vercel(c);
+  const requiresReview = Boolean(e.evidence?.failureCase?.candidate);
+  const canShip = c.policy.mode === "ship" && !requiresReview;
   if (e.status === "rolled-back") {
     let revert;
     try {
@@ -685,7 +699,7 @@ export async function advance(lease: Lease): Promise<Action> {
         throw new Error("Uncertain merge does not match the verified candidate/signature");
       e.release.sha = pr.merge_commit_sha;
     } else if (e.status === "merging") {
-      if (c.policy.mode !== "ship") {
+      if (!canShip) {
         e.reason = "Release paused: current policy permits proposals, not new merges";
         await save(c, active);
         return { action: "done", lease };
@@ -745,7 +759,7 @@ export async function advance(lease: Lease): Promise<Action> {
     e.status = "deploying";
     await save(c, active);
     if (deployed.sha !== e.release.sha) {
-      if (c.policy.mode !== "ship") {
+      if (!canShip) {
         e.reason = "Release paused: current policy permits proposals, not new deployments";
         await save(c, active);
         return { action: "done", lease };
@@ -813,7 +827,7 @@ export async function advance(lease: Lease): Promise<Action> {
           await save(c, active);
           return { action: "done", lease };
         }
-        if (c.policy.mode !== "ship") return { action: "done", lease };
+        if (!canShip) return { action: "done", lease };
         intent.startedAt = Date.now();
         intent.attempts++;
         await save(c, active);
@@ -894,7 +908,7 @@ export async function advance(lease: Lease): Promise<Action> {
     await save(c, active);
     return { action: "review", lease, payload: evidence };
   }
-  if (c.policy.mode === "ship") {
+  if (canShip) {
     const main = await git.main();
     if (main !== candidate.base && e.verifiedHead === candidate.head) {
       e.baseUpdate = {
@@ -920,7 +934,7 @@ export async function advance(lease: Lease): Promise<Action> {
     e.reason = "Awaiting exact-head checks, review resolution or missing executable evidence";
     await save(c, active);
     const proposalSettled =
-      c.policy.mode !== "ship" &&
+      !canShip &&
       e.verifiedHead === candidate.head &&
       e.reviewedDigest === e.reviewDigest &&
       e.checks.every((check) => check.status === "passed" || check.name === "up-to-date branch");
@@ -934,8 +948,10 @@ export async function advance(lease: Lease): Promise<Action> {
     };
   }
   e.status = "ready";
-  if (c.policy.mode !== "ship") {
-    e.reason = "Verified proposal ready; this installation is configured for proposals";
+  if (!canShip) {
+    e.reason = requiresReview
+      ? "Learned failure association requires human review; no automatic merge or deployment"
+      : "Verified proposal ready; this installation is configured for proposals";
     await save(c, active);
     return { action: "done", lease };
   }
