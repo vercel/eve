@@ -291,9 +291,6 @@ overrides:
 
 packageExtensionsChecksum: sha256-fxwBVaoXvohsEoNDrq9IDep7NJqyznzoxS4/6Js8fGY=
 
-patchedDependencies:
-  '@vercel/geistdocs@3.1.7': 21f7c81dc97e5938be34e16c33ee14f8e461ac3e22a0f4b5f7fd3e0685c85ad4
-
 importers:
 
   .:
@@ -363,8 +360,8 @@ importers:
         specifier: 2.0.1
         version: 2.0.1(@sveltejs/kit@3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(@types/react@19.3.0)(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(nuxt@4.6.4(b808e6b800d73d2fb6f2a3d7092a5fd0))(react@19.3.1)(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vue@3.5.45(typescript@6.0.3))
       '@vercel/geistdocs':
-        specifier: 3.1.7
-        version: 3.1.7(patch_hash=21f7c81dc97e5938be34e16c33ee14f8e461ac3e22a0f4b5f7fd3e0685c85ad4)(2bc26585eab630cfad0ca6a59cfa08ce)
+        specifier: 4.0.0
+        version: 4.0.0(2bc26585eab630cfad0ca6a59cfa08ce)
       '@vercel/speed-insights':
         specifier: 2.1.0
         version: 2.1.0(@sveltejs/kit@3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(@types/react@19.3.0)(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(nuxt@4.6.4(b808e6b800d73d2fb6f2a3d7092a5fd0))(react@19.3.1)(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vue@3.5.45(typescript@6.0.3))
@@ -9703,8 +9700,8 @@ packages:
       ws:
         optional: true
 
-  '@vercel/geistdocs@3.1.7':
-    resolution: {integrity: sha512-ELZC8Zf3a8jqFCOpg6v3+NNp6XssNIdkXXScEuvF0VR5KEjMPO9GRkF/N02tFl6LUuulF9AZrsfjeC5Hanm+6w==}
+  '@vercel/geistdocs@4.0.0':
+    resolution: {integrity: sha512-xiAbPmI0quFZMG0SFPepYjLeDJUMF41NJMh/fIaEjtTuOPhxkHbYDdA5aueR/2RvZhtHFFlD+7XVkND5ncz7TQ==}
     hasBin: true
     peerDependencies:
       '@types/mermaid': '*'
@@ -25205,7 +25202,7 @@ snapshots:
       '@types/ws': 8.18.1
       ws: 8.23.1
 
-  '@vercel/geistdocs@3.1.7(patch_hash=21f7c81dc97e5938be34e16c33ee14f8e461ac3e22a0f4b5f7fd3e0685c85ad4)(2bc26585eab630cfad0ca6a59cfa08ce)':
+  '@vercel/geistdocs@4.0.0(2bc26585eab630cfad0ca6a59cfa08ce)':
     dependencies:
       '@ai-sdk/react': 3.0.288(@types/react@19.3.0)(react@19.3.1)(zod@4.6.7)
       '@clack/prompts': 0.11.0
