@@ -159,3 +159,21 @@ test("an app-installation gh command asks the caller when another person steers 
   assert.ok(caller && "approval" in caller);
   assert.equal((caller.approval as (ctx: never) => unknown)(steered as never), "not-applicable");
 });
+
+test("with signedPush enabled, guidance directs agents to native git push and gh stack flows", async () => {
+  extension({
+    github: {
+      connector: "github/acme-bot",
+      authorize: () => true,
+      broker: async () => {},
+      principalType: "user",
+      signedPush: true,
+    },
+  });
+  const { content, skill } = await resolve();
+  assert.match(content, /automatically sign commits through GitHub's API/u);
+  assert.match(content, /gh stack push/u);
+  assert.doesNotMatch(content, /run `gh-signed-commit --repo/u);
+  assert.match(skill.content, /git push -u origin <branch>/u);
+  assert.match(skill.content, /automatically signed/u);
+});

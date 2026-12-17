@@ -1,0 +1,529 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { promisify } from "node:util";
+
+import {
+  GH_SIGNED_PUSH_SOURCE,
+  GIT_SIGNED_SHIM_SOURCE,
+} from "../../extension/lib/signed-commit.ts";
+import { ENV, FAKE_GITHUB, git } from "./fake-github.ts";
+
+const execFileAsync = promisify(execFile);
+
+async function setupRepo(
+  t: test.TestContext,
+  options: { readonly shallow?: boolean; readonly remoteUrl?: string } = {},
+) {
+  const dir = await mkdtemp(join(tmpdir(), "eve-signed-push-"));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+
+  const remote = join(dir, "remote.git");
+  const seed = join(dir, "seed");
+  const work = join(dir, "work");
+  const binDir = join(dir, "bin");
+  const shimDir = join(binDir, "git-signed");
+  const pushScript = join(binDir, "gh-signed-push");
+  const gitShim = join(shimDir, "git");
+  const mock = join(dir, "mock-github.cjs");
+  const log = join(dir, "requests.jsonl");
+
+  await mkdir(shimDir, { recursive: true });
+  await Promise.all([
+    writeFile(pushScript, GH_SIGNED_PUSH_SOURCE, { mode: 0o755 }),
+    writeFile(gitShim, GIT_SIGNED_SHIM_SOURCE, { mode: 0o755 }),
+    writeFile(mock, FAKE_GITHUB),
+    writeFile(log, ""),
+  ]);
+  await chmod(pushScript, 0o755);
+  await chmod(gitShim, 0o755);
+
+  await git(dir, "init", "--bare", remote);
+  await git(dir, "init", "-b", "main", seed);
+  await writeFile(join(seed, "base.txt"), "base\n");
+  await git(seed, "add", "base.txt");
+  await git(seed, "commit", "-m", "initial commit");
+  await git(seed, "remote", "add", "origin", remote);
+  await git(seed, "push", "-u", "origin", "main");
+  await git(remote, "symbolic-ref", "HEAD", "refs/heads/main");
+
+  if (options.shallow) {
+    await git(dir, "clone", "--depth=1", "--single-branch", `file://${remote}`, work);
+  } else {
+    await git(dir, "clone", remote, work);
+  }
+  const remoteUrl = options.remoteUrl ?? "https://github.com/owner/repo.git";
+  await git(work, "remote", "set-url", "origin", remoteUrl);
+  await git(work, "config", `url.${remote}.insteadOf`, remoteUrl);
+
+  const runPush = async (
+    args: readonly string[],
+    extraEnv: Readonly<Record<string, string>> = {},
+    cwd = work,
+  ) => {
+    const env = {
+      ...ENV,
+      FAKE_LOG: log,
+      FAKE_REMOTE: remote,
+      GH_TOKEN: "placeholder-token",
+      NODE_OPTIONS: `--require ${mock}`,
+      ...extraEnv,
+    };
+    try {
+      const result = await execFileAsync(pushScript, args, { cwd, env });
+      return { exitCode: 0, stdout: result.stdout, stderr: result.stderr };
+    } catch (error) {
+      const failed = error as { code?: number; stdout?: string; stderr?: string };
+      return {
+        exitCode: failed.code ?? 1,
+        stdout: failed.stdout ?? "",
+        stderr: failed.stderr ?? "",
+      };
+    }
+  };
+
+  const runShim = async (
+    args: readonly string[],
+    extraEnv: Readonly<Record<string, string>> = {},
+    cwd = work,
+  ) => {
+    const env = {
+      ...ENV,
+      EVE_GIT_SIGNED_PUSH: "1",
+      FAKE_LOG: log,
+      FAKE_REMOTE: remote,
+      GH_TOKEN: "placeholder-token",
+      NODE_OPTIONS: `--require ${mock}`,
+      PATH: `${shimDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+      ...extraEnv,
+    };
+    try {
+      const result = await execFileAsync(gitShim, args, { cwd, env });
+      return { exitCode: 0, stdout: result.stdout, stderr: result.stderr };
+    } catch (error) {
+      const failed = error as { code?: number; stdout?: string; stderr?: string };
+      return {
+        exitCode: failed.code ?? 1,
+        stdout: failed.stdout ?? "",
+        stderr: failed.stderr ?? "",
+      };
+    }
+  };
+
+  const requests = async () =>
+    (await readFile(log, "utf8"))
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { method: string; pathname: string; body?: unknown });
+
+  const clearLog = () => writeFile(log, "");
+
+  return { dir, remote, seed, work, runPush, runShim, requests, clearLog };
+}
+
+test("fast-forwards an existing branch with one direct createCommitOnBranch call and preserves worktree edits", async (t) => {
+  const { remote, work, runPush, requests } = await setupRepo(t);
+  await git(work, "checkout", "-b", "feat");
+  await writeFile(join(work, "a.txt"), "one\n");
+  await git(work, "add", "a.txt");
+  await git(work, "commit", "-m", "add a");
+
+  const first = await runPush(["push", "-u", "origin", "feat"]);
+  assert.equal(first.exitCode, 0, first.stderr);
+  assert.equal(
+    await git(work, "rev-parse", "feat"),
+    await git(remote, "rev-parse", "refs/heads/feat"),
+  );
+  assert.equal(await git(work, "config", "--get", "branch.feat.remote"), "origin");
+  assert.equal(await git(work, "config", "--get", "branch.feat.merge"), "refs/heads/feat");
+
+  await writeFile(join(work, "b.txt"), "two\n");
+  await git(work, "add", "b.txt");
+  await git(work, "commit", "-m", "add b");
+  await writeFile(join(work, "untracked.txt"), "keep me\n");
+  await writeFile(join(work, "a.txt"), "dirty unstaged\n");
+
+  const beforeReqs = (await requests()).length;
+  const second = await runPush(["push"]);
+  assert.equal(second.exitCode, 0, second.stderr);
+
+  const afterReqs = (await requests()).slice(beforeReqs);
+  assert.equal(afterReqs.filter((r) => r.pathname.endsWith("/git/refs")).length, 0);
+  assert.equal(
+    await git(work, "rev-parse", "HEAD"),
+    await git(remote, "rev-parse", "refs/heads/feat"),
+  );
+  assert.equal(
+    await git(work, "rev-parse", "refs/remotes/origin/feat"),
+    await git(remote, "rev-parse", "refs/heads/feat"),
+  );
+  assert.equal(await readFile(join(work, "untracked.txt"), "utf8"), "keep me\n");
+  assert.equal(await readFile(join(work, "a.txt"), "utf8"), "dirty unstaged\n");
+});
+
+test("force-pushes a rebased branch with --force-with-lease and rejects stale leases or unforced non-ff", async (t) => {
+  const { remote, seed, work, runPush } = await setupRepo(t);
+  await git(work, "checkout", "-b", "feat");
+  await writeFile(join(work, "feat.txt"), "v1\n");
+  await git(work, "add", "feat.txt");
+  await git(work, "commit", "-m", "feat v1");
+  assert.equal((await runPush(["push", "-u", "origin", "feat"])).exitCode, 0);
+  const oldRemote = await git(remote, "rev-parse", "refs/heads/feat");
+
+  await writeFile(join(seed, "main2.txt"), "upstream\n");
+  await git(seed, "add", "main2.txt");
+  await git(seed, "commit", "-m", "upstream main");
+  await git(seed, "push", "origin", "main");
+  const newMain = await git(remote, "rev-parse", "refs/heads/main");
+
+  await git(work, "fetch", "origin", "main");
+  await git(work, "rebase", "origin/main");
+
+  const rejectedNonFf = await runPush(["push", "origin", "feat"]);
+  assert.equal(rejectedNonFf.exitCode, 1);
+  assert.match(rejectedNonFf.stderr, /non-fast-forward/u);
+  assert.equal(await git(remote, "rev-parse", "refs/heads/feat"), oldRemote);
+
+  const rejectedStale = await runPush([
+    "push",
+    "origin",
+    "--force-with-lease=refs/heads/feat:" + "a".repeat(40),
+    "refs/heads/feat:refs/heads/feat",
+  ]);
+  assert.equal(rejectedStale.exitCode, 1);
+  assert.match(rejectedStale.stderr, /stale info/u);
+  assert.equal(await git(remote, "rev-parse", "refs/heads/feat"), oldRemote);
+
+  const forced = await runPush(["push", "--force-with-lease", "origin", "feat"]);
+  assert.equal(forced.exitCode, 0, forced.stderr);
+  const newRemote = await git(remote, "rev-parse", "refs/heads/feat");
+  assert.notEqual(newRemote, oldRemote);
+  assert.equal(await git(remote, "rev-parse", `${newRemote}^1`), newMain);
+  assert.equal(await git(work, "rev-parse", "feat"), newRemote);
+  assert.equal(await git(remote, "for-each-ref", "refs/heads/gh-signed-commit"), "");
+});
+
+test("supports gh stack push fallback on push options and atomically publishes and rebases a 3-branch stack", async (t) => {
+  const { remote, seed, work, runShim, requests, clearLog } = await setupRepo(t);
+  await git(work, "checkout", "-b", "b1");
+  await writeFile(join(work, "one.txt"), "1\n");
+  await git(work, "add", "one.txt");
+  await git(work, "commit", "-m", "layer 1");
+
+  await git(work, "checkout", "-b", "b2");
+  await writeFile(join(work, "two.txt"), "2\n");
+  await git(work, "add", "two.txt");
+  await git(work, "commit", "-m", "layer 2");
+
+  await git(work, "checkout", "-b", "b3");
+  await writeFile(join(work, "three.txt"), "3\n");
+  await git(work, "add", "three.txt");
+  await git(work, "commit", "-m", "layer 3");
+
+  const withPushOpt = await runShim([
+    "-c",
+    "push.pushOption=pull.stacked",
+    "push",
+    "origin",
+    "--force-with-lease=refs/heads/b1:",
+    "--force-with-lease=refs/heads/b2:",
+    "--force-with-lease=refs/heads/b3:",
+    "--atomic",
+    "refs/heads/b1:refs/heads/b1",
+    "refs/heads/b2:refs/heads/b2",
+    "refs/heads/b3:refs/heads/b3",
+  ]);
+  assert.equal(withPushOpt.exitCode, 1);
+  assert.match(withPushOpt.stderr, /does not support push options/u);
+
+  const initialPush = await runShim([
+    "push",
+    "origin",
+    "--force-with-lease=refs/heads/b1:",
+    "--force-with-lease=refs/heads/b2:",
+    "--force-with-lease=refs/heads/b3:",
+    "--atomic",
+    "refs/heads/b1:refs/heads/b1",
+    "refs/heads/b2:refs/heads/b2",
+    "refs/heads/b3:refs/heads/b3",
+  ]);
+  assert.equal(initialPush.exitCode, 0, initialPush.stderr);
+
+  const b1 = await git(remote, "rev-parse", "refs/heads/b1");
+  const b2 = await git(remote, "rev-parse", "refs/heads/b2");
+  const b3 = await git(remote, "rev-parse", "refs/heads/b3");
+  assert.equal(await git(remote, "rev-parse", `${b2}^1`), b1);
+  assert.equal(await git(remote, "rev-parse", `${b3}^1`), b2);
+  assert.equal(await git(work, "rev-parse", "b1"), b1);
+  assert.equal(await git(work, "rev-parse", "b2"), b2);
+  assert.equal(await git(work, "rev-parse", "b3"), b3);
+  assert.equal(await git(work, "symbolic-ref", "--short", "HEAD"), "b3");
+
+  await writeFile(join(seed, "upstream.txt"), "u\n");
+  await git(seed, "add", "upstream.txt");
+  await git(seed, "commit", "-m", "main advance");
+  await git(seed, "push", "origin", "main");
+  const advancedMain = await git(remote, "rev-parse", "refs/heads/main");
+
+  await git(work, "fetch", "origin", "main");
+  await git(work, "checkout", "b1");
+  await git(work, "rebase", "origin/main");
+  await git(work, "checkout", "b2");
+  await git(work, "rebase", "--onto", "b1", b1, "b2");
+  await git(work, "checkout", "b3");
+  await git(work, "rebase", "--onto", "b2", b2, "b3");
+
+  await clearLog();
+  const rebasedPush = await runShim([
+    "push",
+    "origin",
+    `--force-with-lease=refs/heads/b1:${b1}`,
+    `--force-with-lease=refs/heads/b2:${b2}`,
+    `--force-with-lease=refs/heads/b3:${b3}`,
+    "--atomic",
+    "refs/heads/b1:refs/heads/b1",
+    "refs/heads/b2:refs/heads/b2",
+    "refs/heads/b3:refs/heads/b3",
+  ]);
+  assert.equal(rebasedPush.exitCode, 0, rebasedPush.stderr);
+
+  const nb1 = await git(remote, "rev-parse", "refs/heads/b1");
+  const nb2 = await git(remote, "rev-parse", "refs/heads/b2");
+  const nb3 = await git(remote, "rev-parse", "refs/heads/b3");
+  assert.equal(await git(remote, "rev-parse", `${nb1}^1`), advancedMain);
+  assert.equal(await git(remote, "rev-parse", `${nb2}^1`), nb1);
+  assert.equal(await git(remote, "rev-parse", `${nb3}^1`), nb2);
+  assert.equal(await git(work, "rev-parse", "b1"), nb1);
+  assert.equal(await git(work, "rev-parse", "b2"), nb2);
+  assert.equal(await git(work, "rev-parse", "b3"), nb3);
+  assert.equal(await git(remote, "for-each-ref", "refs/heads/gh-signed-commit"), "");
+
+  const log = await requests();
+  const createCommits = log.filter(
+    (entry) =>
+      entry.pathname === "/graphql" &&
+      String((entry.body as { query?: string })?.query).includes("CreateCommitOnBranch"),
+  );
+  const updateRefs = log.filter(
+    (entry) =>
+      entry.pathname === "/graphql" &&
+      String((entry.body as { query?: string })?.query).includes("UpdateRefs"),
+  );
+  assert.equal(createCommits.length, 3);
+  assert.equal(updateRefs.length, 1);
+});
+
+test("reuses shared commits when pushing diverging sibling branches together", async (t) => {
+  const { remote, work, runPush, requests, clearLog } = await setupRepo(t);
+  await git(work, "checkout", "-b", "base-feat");
+  await writeFile(join(work, "shared.txt"), "shared\n");
+  await git(work, "add", "shared.txt");
+  await git(work, "commit", "-m", "shared base");
+
+  await git(work, "checkout", "-b", "branch-a");
+  await writeFile(join(work, "a.txt"), "a\n");
+  await git(work, "add", "a.txt");
+  await git(work, "commit", "-m", "branch a");
+
+  await git(work, "checkout", "base-feat");
+  await git(work, "checkout", "-b", "branch-b");
+  await writeFile(join(work, "b.txt"), "b\n");
+  await git(work, "add", "b.txt");
+  await git(work, "commit", "-m", "branch b");
+
+  await clearLog();
+  const result = await runPush(["push", "origin", "branch-a", "branch-b"]);
+  assert.equal(result.exitCode, 0, result.stderr);
+
+  const ra = await git(remote, "rev-parse", "refs/heads/branch-a");
+  const rb = await git(remote, "rev-parse", "refs/heads/branch-b");
+  assert.equal(
+    await git(remote, "rev-parse", `${ra}^1`),
+    await git(remote, "rev-parse", `${rb}^1`),
+  );
+
+  const createCommits = (await requests()).filter(
+    (entry) =>
+      entry.pathname === "/graphql" &&
+      String((entry.body as { query?: string })?.query).includes("CreateCommitOnBranch"),
+  );
+  assert.equal(createCommits.length, 3);
+});
+
+test("force-pushes a reset backward to an existing commit without creating a temporary branch", async (t) => {
+  const { remote, work, runPush, requests, clearLog } = await setupRepo(t);
+  await git(work, "checkout", "-b", "feat");
+  await writeFile(join(work, "a.txt"), "1\n");
+  await git(work, "add", "a.txt");
+  await git(work, "commit", "-m", "one");
+  await writeFile(join(work, "b.txt"), "2\n");
+  await git(work, "add", "b.txt");
+  await git(work, "commit", "-m", "two");
+  assert.equal((await runPush(["push", "origin", "feat"])).exitCode, 0);
+
+  const firstCommit = await git(remote, "rev-parse", "refs/heads/feat^1");
+  await git(work, "reset", "--hard", "HEAD~1");
+
+  await clearLog();
+  const resetPush = await runPush(["push", "--force-with-lease", "origin", "feat"]);
+  assert.equal(resetPush.exitCode, 0, resetPush.stderr);
+  assert.equal(await git(remote, "rev-parse", "refs/heads/feat"), firstCommit);
+  assert.equal((await requests()).filter((r) => r.pathname.endsWith("/git/refs")).length, 0);
+});
+
+test("publishes local 2-parent merge commits including conflict resolutions", async (t) => {
+  const { remote, seed, work, runPush } = await setupRepo(t);
+  await git(work, "checkout", "-b", "feat");
+  await writeFile(join(work, "base.txt"), "feat side\n");
+  await git(work, "add", "base.txt");
+  await git(work, "commit", "-m", "feat edit");
+  assert.equal((await runPush(["push", "origin", "feat"])).exitCode, 0);
+
+  await writeFile(join(seed, "base.txt"), "main side\n");
+  await git(seed, "add", "base.txt");
+  await git(seed, "commit", "-m", "main edit");
+  await git(seed, "push", "origin", "main");
+
+  await git(work, "fetch", "origin", "main");
+  let conflicted = false;
+  try {
+    await git(work, "merge", "origin/main");
+  } catch {
+    conflicted = true;
+  }
+  assert.equal(conflicted, true);
+  await writeFile(join(work, "base.txt"), "resolved both\n");
+  await git(work, "add", "base.txt");
+  await git(work, "commit", "-m", "Merge origin/main into feat");
+
+  const expectedTree = await git(work, "rev-parse", "HEAD^{tree}");
+  const pushed = await runPush(["push", "origin", "feat"]);
+  assert.equal(pushed.exitCode, 0, pushed.stderr);
+
+  const remoteTip = await git(remote, "rev-parse", "refs/heads/feat");
+  assert.equal(await git(remote, "rev-parse", `${remoteTip}^{tree}`), expectedTree);
+  assert.equal(await git(work, "rev-parse", "feat"), remoteTip);
+  assert.equal(await git(remote, "for-each-ref", "refs/heads/gh-signed-commit"), "");
+});
+
+test("appends co-author trailer cleanly into trailer block and warns on Signed-off-by mismatch", async (t) => {
+  const { remote, work, runPush } = await setupRepo(t);
+  await git(work, "checkout", "-b", "feat");
+  await writeFile(join(work, "a.txt"), "hello\n");
+  await git(work, "add", "a.txt");
+  await git(
+    work,
+    "commit",
+    "-m",
+    "feat: sign off\n\nSigned-off-by: Wrong User <wrong@example.test>",
+  );
+
+  const result = await runPush(["push", "origin", "feat"], {
+    EVE_GIT_CO_AUTHOR_TRAILER: "Co-authored-by: Bot <bot@example.test>",
+    FAKE_COMMIT_AUTHOR_NAME: "Real Author",
+    FAKE_COMMIT_AUTHOR_EMAIL: "real@example.test",
+  });
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.match(result.stderr, /sign-off mismatch/u);
+  assert.match(result.stderr, /Signed-off-by: Real Author <real@example\.test>/u);
+
+  const message = await git(remote, "show", "-s", "--format=%B", "refs/heads/feat");
+  assert.equal(
+    message.trim(),
+    [
+      "feat: sign off",
+      "",
+      "Signed-off-by: Wrong User <wrong@example.test>",
+      "Co-authored-by: Bot <bot@example.test>",
+    ].join("\n"),
+  );
+});
+
+test("rejects new executable files and symlinks before touching any remote ref", async (t) => {
+  const { remote, work, runPush, requests, clearLog } = await setupRepo(t);
+  await git(work, "checkout", "-b", "exec-branch");
+  await writeFile(join(work, "run.sh"), "#!/bin/sh\necho hi\n", { mode: 0o755 });
+  await git(work, "add", "run.sh");
+  await git(work, "commit", "-m", "add executable");
+
+  await clearLog();
+  const execRes = await runPush(["push", "origin", "exec-branch"]);
+  assert.equal(execRes.exitCode, 1);
+  assert.match(execRes.stderr, /mode 000000 -> 100755/u);
+  assert.equal(
+    (await requests()).filter((r) => r.method === "POST" && r.pathname.endsWith("/git/refs"))
+      .length,
+    0,
+  );
+
+  await git(work, "checkout", "-b", "sym-branch", "main");
+  await symlink("base.txt", join(work, "link.txt"));
+  await git(work, "add", "link.txt");
+  await git(work, "commit", "-m", "add symlink");
+
+  await clearLog();
+  const symRes = await runPush(["push", "origin", "sym-branch"]);
+  assert.equal(symRes.exitCode, 1);
+  assert.match(symRes.stderr, /mode 000000 -> 120000/u);
+  assert.equal(
+    (await requests()).filter((r) => r.method === "POST" && r.pathname.endsWith("/git/refs"))
+      .length,
+    0,
+  );
+  assert.equal(await git(remote, "for-each-ref", "refs/heads/exec-branch"), "");
+});
+
+test("passes branch deletes, tag pushes, and non-push git commands straight through to real git", async (t) => {
+  const { remote, work, runShim } = await setupRepo(t);
+  await git(work, "checkout", "-b", "temp-del");
+  await writeFile(join(work, "x.txt"), "x\n");
+  await git(work, "add", "x.txt");
+  await git(work, "commit", "-m", "temp");
+  assert.equal((await runShim(["push", "origin", "temp-del"])).exitCode, 0);
+  assert.notEqual(await git(remote, "for-each-ref", "refs/heads/temp-del"), "");
+
+  const status = await runShim(["status", "--short"]);
+  assert.equal(status.exitCode, 0);
+
+  await git(work, "-c", "tag.gpgsign=false", "tag", "v1.0.0");
+  const tagPush = await runShim(["push", "origin", "v1.0.0"]);
+  assert.equal(tagPush.exitCode, 0, tagPush.stderr);
+  assert.notEqual(await git(remote, "for-each-ref", "refs/tags/v1.0.0"), "");
+
+  const delPush = await runShim(["push", "origin", "--delete", "temp-del"]);
+  assert.equal(delPush.exitCode, 0, delPush.stderr);
+  assert.equal(await git(remote, "for-each-ref", "refs/heads/temp-del"), "");
+});
+
+test("rejects mismatched EVE_GIT_EXPECTED_REPOSITORY and supports --dry-run and shallow clones", async (t) => {
+  const { remote, work, runPush, requests, clearLog } = await setupRepo(t, { shallow: true });
+  await git(work, "checkout", "-b", "shallow-feat");
+  await writeFile(join(work, "s.txt"), "shallow\n");
+  await git(work, "add", "s.txt");
+  await git(work, "commit", "-m", "shallow commit");
+
+  await clearLog();
+  const mismatch = await runPush(["push", "origin", "shallow-feat"], {
+    EVE_GIT_EXPECTED_REPOSITORY: "other/repo",
+  });
+  assert.equal(mismatch.exitCode, 1);
+  assert.match(mismatch.stderr, /declared repository other\/repo/u);
+  assert.equal((await requests()).length, 0);
+
+  const dry = await runPush(["push", "--dry-run", "origin", "shallow-feat"]);
+  assert.equal(dry.exitCode, 0, dry.stderr);
+  assert.match(dry.stderr, /dry run/u);
+  assert.equal(await git(remote, "for-each-ref", "refs/heads/shallow-feat"), "");
+
+  const real = await runPush(["push", "origin", "shallow-feat"]);
+  assert.equal(real.exitCode, 0, real.stderr);
+  assert.equal(await git(work, "rev-parse", "--is-shallow-repository"), "true");
+  assert.equal(
+    await git(work, "rev-parse", "shallow-feat"),
+    await git(remote, "rev-parse", "refs/heads/shallow-feat"),
+  );
+});

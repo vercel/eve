@@ -34,6 +34,12 @@ const githubBase = {
    * `Co-authored-by` trailer ends signed commits and new pull requests.
    */
   attribution: fn<GitHubAttribution>().optional(),
+  /**
+   * Intercepts `git push` commands (including pushes invoked by `gh` extensions
+   * such as `gh stack`) and signs replayed commits through GitHub's API with
+   * atomic ref updates.
+   */
+  signedPush: z.boolean().optional(),
 };
 
 /**

@@ -120,16 +120,72 @@ globalThis.fetch = async (url, init = {}) => {
         },
       });
     }
+    if (body.query && body.query.includes("query ResolvePushRefs")) {
+      const repository = {
+        id: "R_fake_repo_id",
+        defaultBranchRef: exists("refs/heads/main") ? { name: "main" } : null,
+      };
+      for (const [key, value] of Object.entries(body.variables)) {
+        if (!key.startsWith("r")) continue;
+        const index = key.slice(1);
+        const oid = exists(value);
+        repository["b" + index] = oid ? { target: { oid } } : null;
+      }
+      return Response.json({ data: { repository } });
+    }
+    if (body.query && body.query.includes("query InspectCommits")) {
+      const repository = {};
+      const verifiedDefault = process.env.FAKE_EXISTING_VERIFIED !== "false";
+      for (const [key, value] of Object.entries(body.variables)) {
+        if (!key.startsWith("o")) continue;
+        const oid = exists(value + "^{commit}");
+        repository[key] = oid ? { oid, signature: { isValid: verifiedDefault } } : null;
+      }
+      return Response.json({ data: { repository } });
+    }
+    if (body.query && body.query.includes("mutation UpdateRefs")) {
+      const ZERO = "0".repeat(40);
+      const { refUpdates } = body.variables.input;
+      for (const update of refUpdates) {
+        const current = exists(update.name);
+        if (update.beforeOid !== undefined) {
+          if (update.beforeOid === ZERO) {
+            if (current !== null) {
+              return Response.json({
+                errors: [{ message: "Reference " + update.name + " already exists" }],
+              });
+            }
+          } else if (current !== update.beforeOid) {
+            return Response.json({
+              errors: [{ message: "Reference " + update.name + " does not match beforeOid" }],
+            });
+          }
+        }
+        if (current && !update.force) {
+          if (git(["merge-base", current, update.afterOid]) !== current) {
+            return Response.json({
+              errors: [{ message: "Reference " + update.name + " update is not a fast forward" }],
+            });
+          }
+        }
+      }
+      for (const update of refUpdates) {
+        const current = exists(update.name);
+        if (current) git(["update-ref", update.name, update.afterOid, current]);
+        else git(["update-ref", update.name, update.afterOid, ""]);
+      }
+      return Response.json({ data: { updateRefs: { clientMutationId: null } } });
+    }
     const { input } = body.variables;
     if (process.env.FAKE_FAIL_RESOLVE && exists(input.expectedHeadOid + "^2")) {
       return Response.json({ errors: [{ message: "Something went wrong" }] });
     }
     const env = { ...process.env, GIT_INDEX_FILE: path.join(path.dirname(remote), "api-index") };
     git(["read-tree", input.expectedHeadOid], { env });
-    for (const { path: file } of input.fileChanges.deletions) {
+    for (const { path: file } of input.fileChanges?.deletions ?? []) {
       git(["update-index", "-z", "--index-info"], { env, input: "0 " + "0".repeat(40) + "\t" + file + "\0" });
     }
-    for (const { path: file, contents } of input.fileChanges.additions) {
+    for (const { path: file, contents } of input.fileChanges?.additions ?? []) {
       const blob = git(["hash-object", "-w", "--stdin"], { input: Buffer.from(contents, "base64") });
       const staged = git(["--literal-pathspecs", "ls-files", "--stage", "--", file], { env }).split(" ")[0];
       const mode = (!process.env.FAKE_DROP_MODE && staged) || "100644";
@@ -138,7 +194,11 @@ globalThis.fetch = async (url, init = {}) => {
     const message = input.message.body ? input.message.headline + "\n\n" + input.message.body : input.message.headline;
     const oid = git(["commit-tree", git(["write-tree"], { env }), "-p", input.expectedHeadOid, "-m", message]);
     git(["update-ref", "refs/heads/" + input.branch.branchName, oid, input.expectedHeadOid]);
-    return Response.json({ data: { createCommitOnBranch: { commit: { oid } } } });
+    const author = {
+      name: process.env.FAKE_COMMIT_AUTHOR_NAME || "Test Author",
+      email: process.env.FAKE_COMMIT_AUTHOR_EMAIL || "author@example.test",
+    };
+    return Response.json({ data: { createCommitOnBranch: { commit: { oid, author } } } });
   }
 
   throw new Error("Unexpected request: " + method + " " + url);

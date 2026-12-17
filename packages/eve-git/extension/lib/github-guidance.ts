@@ -20,7 +20,10 @@ const TOKEN_SCOPE = {
   },
 } as const;
 
-const connectInstructions = (scope: (typeof TOKEN_SCOPE)[keyof typeof TOKEN_SCOPE]) => `# GitHub
+const connectInstructions = (
+  scope: (typeof TOKEN_SCOPE)[keyof typeof TOKEN_SCOPE],
+  signedPush: boolean,
+) => `# GitHub
 
 GitHub credentials are not available to ordinary \`bash\`. Use the \`gh\` tool for every authenticated GitHub operation: \`gh\`, \`git\`, and \`gh-signed-commit\` commands. The full \`gh\` and \`git\` CLI surface is available. ${scope.repository} The agent's access policy decides whether each command runs. Authenticated commands run without an approval prompt; describe the intended GitHub-side result accurately in \`description\`. ${scope.token} The sandbox process receives only a placeholder \`GH_TOKEN\`, and the firewall exchanges it on matching GitHub requests. Never put credentials in URLs or commands. If access is denied, report it plainly and stop.
 
@@ -32,12 +35,20 @@ Clone with \`gh repo clone owner/name -- --depth=1 --single-branch\` by default 
 
 Use GitHub CLI commands through the \`gh\` tool for issues, pull requests, reviews, Actions, CI, authentication status, configuration, aliases, extensions, and API requests. Common commands include \`gh pr create --draft\`, \`gh pr checks\`, \`gh run rerun --failed\`, and \`gh pr review\`, but they are not restrictions.
 
-Repositories that require verified signatures reject ordinary sandbox commits. Stage the intended changes explicitly, run \`gh-signed-commit --repo owner/name --branch <branch> -m <headline>\` through the \`gh\` tool, then create the draft pull request through the same tool. To merge another branch such as \`main\` into \`<branch>\`, run \`gh-signed-commit --repo owner/name --branch <branch> --merge <ref>\` through the \`gh\` tool; if there are conflicts, run \`git merge <ref>\` locally (after \`git fetch --unshallow\` in a shallow clone), resolve and stage the conflicted files with \`git add\`, then run \`gh-signed-commit --repo owner/name --branch <branch>\` to publish the signed merge.
+${
+  signedPush
+    ? "Pushes to GitHub through the `gh` tool (including `git push`, `git push --force-with-lease`, `git push --force`, `git push --atomic`, and pushes run by `gh` extensions such as `gh stack push` and `gh stack submit`) automatically sign commits through GitHub's API and update local refs to the signed SHAs. Commit, amend, rebase, and merge locally with ordinary `git` in `bash`, then push through the `gh` tool. New executable files, mode changes, symlinks, and submodules still require a local signing key."
+    : "Repositories that require verified signatures reject ordinary sandbox commits. Stage the intended changes explicitly, run `gh-signed-commit --repo owner/name --branch <branch> -m <headline>` through the `gh` tool, then create the draft pull request through the same tool. To merge another branch such as `main` into `<branch>`, run `gh-signed-commit --repo owner/name --branch <branch> --merge <ref>` through the `gh` tool; if there are conflicts, run `git merge <ref>` locally (after `git fetch --unshallow` in a shallow clone), resolve and stage the conflicted files with `git add`, then run `gh-signed-commit --repo owner/name --branch <branch>` to publish the signed merge."
+}
 `;
 
-export function githubInstructions(github: boolean, callerScoped = false): string {
+export function githubInstructions(
+  github: boolean,
+  callerScoped = false,
+  signedPush = false,
+): string {
   const guidance = github
-    ? connectInstructions(TOKEN_SCOPE[callerScoped ? "caller" : "repository"])
+    ? connectInstructions(TOKEN_SCOPE[callerScoped ? "caller" : "repository"], signedPush)
     : SHELL_INSTRUCTIONS;
   return `${guidance}\n${PULL_REQUESTS}\n`;
 }
@@ -50,13 +61,15 @@ gh-signed-commit --repo owner/name --branch <branch> --base <base> -m "<headline
 
 The command commits only staged changes and synchronizes the checkout to the signed remote commit. To bring a branch up to date with another ref, run \`gh-signed-commit --repo owner/name --branch <branch> --merge <ref>\`; on conflicts, unshallow the clone if needed, resolve \`git merge <ref>\` locally, stage the resolved files, and run \`gh-signed-commit\` to publish the signed merge.`;
 
+const SIGNED_PUSH_COMMIT = `Stage only the intended changes, commit locally with \`git commit\` (or rebase/merge locally), and push through the \`gh\` tool (\`git push -u origin <branch>\`, \`git push --force-with-lease\`, or \`gh stack push\` / \`gh stack submit\`). Pushes to GitHub are automatically signed and synchronize your local branch refs to the signed commits.`;
+
 const PLAIN_COMMIT = `Stage only the intended changes, commit them, and push the branch.`;
 
 export function prSkillDescription(github: boolean): string {
   return `Review pull request artifacts, or publish a draft pull request with ${github ? "a signed commit, " : ""}a motivation-led description, testable hypothesis, and validation evidence.`;
 }
 
-export function prSkillMarkdown(github: boolean): string {
+export function prSkillMarkdown(github: boolean, signedPush = false): string {
   return `# Pull requests
 
 Use artifact commands only on GitHub.com. Replace OWNER/REPO and PR with the base repository and number from the PR URL, not the head fork. ${github ? "Run each `gh api` command separately through the `gh` tool with `repository` set to that OWNER/REPO." : "Use the shell's authenticated `gh` in `bash`."} Keep the same identity. Never change preview settings or request broader access.
@@ -74,7 +87,7 @@ gh api 'repos/OWNER/REPO/pulls/PR/artifacts/ARTIFACT?per_page=1' --jq '.artifact
 
 Fetch the current base immediately before publication. Rebase onto it, or replay only the intended diff onto a clean checkout when local commits are unavailable. Stop on conflicts, stale refs, unexpected paths, or unrelated reversions.
 
-${github ? SIGNED_COMMIT : PLAIN_COMMIT}
+${github ? (signedPush ? SIGNED_PUSH_COMMIT : SIGNED_COMMIT) : PLAIN_COMMIT}
 
 Reuse the existing PR for updates. For a new PR, write the body to a file and create one draft:
 

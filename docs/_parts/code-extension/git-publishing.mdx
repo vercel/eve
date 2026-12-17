@@ -26,6 +26,7 @@ After opening or updating a PR, `git__pr` tells the agent to check for [GitHub p
 | `github.authorize`     | With `github` | `authorize(request)` returns `true` to let a `gh` call run                                 |
 | `github.attribution`   | No            | `attribution(ctx)` returns the current turn's `{ name, email }` co-author, or `null`       |
 | `github.permissions`   | No            | With `"app"`, the installation permissions each token carries, such as `"contents:write"`  |
+| `github.signedPush`    | No            | Intercepts `git push` (and `gh` push subprocesses) to sign commits and force-push stacks   |
 
 With `"app"`, each token carries every permission the App holds unless `github.permissions` lists the ones it needs. Set it to keep tokens narrower than the App's installation without rewriting the credential rules in your broker.
 

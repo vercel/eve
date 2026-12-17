@@ -4,7 +4,7 @@ import type { SessionAuthContext } from "eve/context";
 import type { SandboxSession } from "eve/sandbox";
 import type { ToolAuthProvider, ToolContext } from "eve/tools";
 
-import { attributeCommand, type GitHubCoAuthor } from "./attribution.ts";
+import { attributeCommand, coAuthorTrailer, type GitHubCoAuthor } from "./attribution.ts";
 import { validateRepositoryRoot } from "./repository-root.ts";
 import { withSessionGitHubLease, type LeaseRules } from "./session-lease-group.ts";
 import { connectUserAuthorization } from "./connect-user-auth.ts";
@@ -50,6 +50,12 @@ interface GitHubConfigBase {
     rules: Readonly<Record<string, readonly GitHubLeaseRule[]>> | null,
   ) => Promise<void>;
   readonly connector: string;
+  /**
+   * Intercepts `git push` commands (including pushes invoked by `gh` extensions
+   * such as `gh stack`) and signs replayed commits through GitHub's API with
+   * atomic ref updates.
+   */
+  readonly signedPush?: boolean;
 }
 
 /** Mints GitHub App installation tokens scoped to the declared repository or owner. */
@@ -277,16 +283,16 @@ export async function executeGitHubShell(
   }
   const { attribution } = config;
   const { context } = dependencies;
+  let cachedAuthor: GitHubCoAuthor | null | undefined;
+  const resolveAuthor = async () => {
+    if (cachedAuthor !== undefined) return cachedAuthor;
+    cachedAuthor = attribution && context ? await attribution(context) : null;
+    return cachedAuthor;
+  };
   const tempBody = `/tmp/eve-git-body-${crypto.randomUUID()}.md`;
   const attributed =
     attribution && context
-      ? await attributeCommand(
-          argv,
-          () => attribution(context),
-          sandbox,
-          workingDirectory,
-          tempBody,
-        )
+      ? await attributeCommand(argv, resolveAuthor, sandbox, workingDirectory, tempBody)
       : { argv };
   if ("missingBodyFile" in attributed) {
     throw new GitHubCommandInputError(
@@ -295,7 +301,19 @@ export async function executeGitHubShell(
   }
   const { argv: commandArgv, bodyFile } = attributed;
 
-  const executable = executablePath(commandArgv[0]!);
+  const signedPush = config.signedPush === true;
+  const isSignedGitPush = signedPush && isGitPushCommand(commandArgv);
+  const signedPushCoAuthor =
+    signedPush &&
+    attribution &&
+    context &&
+    (isSignedGitPush || (commandArgv[0] === "gh" && !isCoalescibleCommand(commandArgv)))
+      ? await resolveAuthor()
+      : null;
+  const signedPushTrailer = signedPushCoAuthor ? coAuthorTrailer(signedPushCoAuthor) : undefined;
+  const executable = isSignedGitPush
+    ? GITHUB_TOOLING_PATHS.trustedSignedPush
+    : executablePath(commandArgv[0]!);
   const command = `mkdir -m 0700 -- "$GH_CONFIG_DIR" && cd ${shellQuote(workingDirectory)} && exec ${shellQuote(executable)} ${commandArgv
     .slice(1)
     .map(shellQuote)
@@ -304,7 +322,7 @@ export async function executeGitHubShell(
   const placeholder = `eve-github-${crypto.randomUUID()}`;
   const githubConfig = `/tmp/eve-code-gh-${crypto.randomUUID()}`;
   const placeholderAuthorization = `Basic ${Buffer.from(`x-access-token:${placeholder}`).toString("base64")}`;
-  const rules = leaseRules(commandArgv[0]!, owner, name, {
+  const rules = leaseRules(isSignedGitPush ? "gh-signed-push" : commandArgv[0]!, owner, name, {
     authorization,
     placeholder,
     placeholderAuthorization,
@@ -327,7 +345,12 @@ export async function executeGitHubShell(
           GH_CONFIG_DIR: githubConfig,
           GH_PROMPT_DISABLED: "1",
         };
-        if (argv[0] !== "git") env.GH_TOKEN = placeholder;
+        if (argv[0] !== "git" || isSignedGitPush) env.GH_TOKEN = placeholder;
+        if (signedPush && (isSignedGitPush || commandArgv[0] === "gh")) {
+          env.EVE_GIT_SIGNED_PUSH = "1";
+          if (repository !== null) env.EVE_GIT_EXPECTED_REPOSITORY = repository;
+          if (signedPushTrailer) env.EVE_GIT_CO_AUTHOR_TRAILER = signedPushTrailer;
+        }
         const gitConfig: [string, string][] = [
           ["http.https://github.com/.extraheader", `Authorization: ${placeholderAuthorization}`],
           ["url.https://github.com/.insteadOf", "git@github.com:"],
@@ -342,7 +365,10 @@ export async function executeGitHubShell(
           env[`GIT_CONFIG_VALUE_${index}`] = value;
         });
         env.GIT_TERMINAL_PROMPT = "0";
-        env.PATH = "/usr/local/bin:/usr/bin:/bin";
+        env.PATH =
+          signedPush && (isSignedGitPush || commandArgv[0] === "gh")
+            ? `${GITHUB_TOOLING_PATHS.trustedGitSignedDir}:/usr/local/bin:/usr/bin:/bin`
+            : "/usr/local/bin:/usr/bin:/bin";
         return sandbox.run({ command, env });
       },
       sandbox,
@@ -529,8 +555,36 @@ function leaseRules(
     },
   ];
   if (executable === "git") return { "github.com": git };
-  if (executable === "gh-signed-commit") return { "api.github.com": api, "github.com": git };
+  if (executable === "gh-signed-commit" || executable === "gh-signed-push") {
+    return { "api.github.com": api, "github.com": git };
+  }
   return { "api.github.com": api, "uploads.github.com": api, "github.com": git };
+}
+
+const GIT_VALUE_OPTIONS = new Set([
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--super-prefix",
+  "--config-env",
+  "--attr-source",
+]);
+
+export function isGitPushCommand(argv: readonly string[]): boolean {
+  if (argv[0] !== "git") return false;
+  for (let i = 1; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (arg === "--") return false;
+    if (GIT_VALUE_OPTIONS.has(arg)) {
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("-")) continue;
+    return arg === "push";
+  }
+  return false;
 }
 
 function repositoryPath(owner: string, name: string | null): string {

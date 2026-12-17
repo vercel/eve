@@ -29,6 +29,18 @@ test("installs trusted GitHub executables outside the writable workspace", async
     command,
     /\$INSTALL -m 755 '\/workspace\/\.eve-code\/gh-signed-commit' '\/usr\/local\/lib\/eve-code\/gh-signed-commit'/u,
   );
+  assert.match(
+    command,
+    /\$INSTALL -d -o root -g root -m 755 '\/usr\/local\/lib\/eve-code\/git-signed'/u,
+  );
+  assert.match(
+    command,
+    /\$INSTALL -m 755 '\/workspace\/\.eve-code\/gh-signed-push' '\/usr\/local\/lib\/eve-code\/gh-signed-push'/u,
+  );
+  assert.match(
+    command,
+    /\$INSTALL -m 755 '\/workspace\/\.eve-code\/git-signed-shim' '\/usr\/local\/lib\/eve-code\/git-signed\/git'/u,
+  );
   assert.doesNotMatch(command, /install -m 755 "\$\(command -v gh\)"/u);
 });
 

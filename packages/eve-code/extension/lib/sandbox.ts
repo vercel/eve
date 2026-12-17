@@ -3,6 +3,8 @@ import type { SandboxSession } from "eve/sandbox";
 import { commandFailureDetail } from "./command-failure.ts";
 import {
   GH_SIGNED_COMMIT_SOURCE,
+  GH_SIGNED_PUSH_SOURCE,
+  GIT_SIGNED_SHIM_SOURCE,
   ghWrapperSource,
   toolingPaths,
   vercelWrapperSource,
@@ -24,6 +26,8 @@ export async function installCodeTooling(
   await Promise.all([
     sandbox.writeTextFile({ path: paths.ghWrapper, content: ghWrapperSource(sandbox) }),
     sandbox.writeTextFile({ path: paths.signedCommit, content: GH_SIGNED_COMMIT_SOURCE }),
+    sandbox.writeTextFile({ path: paths.signedPush, content: GH_SIGNED_PUSH_SOURCE }),
+    sandbox.writeTextFile({ path: paths.gitSignedShim, content: GIT_SIGNED_SHIM_SOURCE }),
     ...(options.vercel === true
       ? [
           sandbox.writeTextFile({
@@ -71,10 +75,13 @@ function toolingInstallCommand(
     '  tar -xzf "$GH_TMP/gh.tar.gz" -C "$GH_TMP" "${GH_DIR}/bin/gh"',
     '  $INSTALL -m 755 "$GH_TMP/${GH_DIR}/bin/gh" /usr/bin/gh',
     "fi",
-    `chmod 755 ${quote(paths.ghWrapper)} ${quote(paths.signedCommit)}`,
+    `chmod 755 ${quote(paths.ghWrapper)} ${quote(paths.signedCommit)} ${quote(paths.signedPush)} ${quote(paths.gitSignedShim)}`,
     `$INSTALL -d -o root -g root -m 755 ${quote(paths.trustedRoot)}`,
+    `$INSTALL -d -o root -g root -m 755 ${quote(paths.trustedGitSignedDir)}`,
     `$INSTALL -m 755 /usr/bin/gh ${quote(paths.ghReal)}`,
     `$INSTALL -m 755 ${quote(paths.signedCommit)} ${quote(paths.trustedSignedCommit)}`,
+    `$INSTALL -m 755 ${quote(paths.signedPush)} ${quote(paths.trustedSignedPush)}`,
+    `$INSTALL -m 755 ${quote(paths.gitSignedShim)} ${quote(paths.trustedGitSignedShim)}`,
     `$INSTALL -m 755 ${quote(paths.ghWrapper)} /usr/local/bin/gh`,
     `$INSTALL -m 755 ${quote(paths.trustedSignedCommit)} /usr/local/bin/gh-signed-commit`,
     ...(vercel

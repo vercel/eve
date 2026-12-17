@@ -2787,3 +2787,90 @@ test("gives each coalesced waiter its own lock wait budget and does not charge t
   t.mock.timers.tick(250);
   assert.equal((await callB).exitCode, 0);
 });
+
+test("signedPush intercepts git push and gh push subprocesses with scoped leases and attribution", async () => {
+  let attributionCalls = 0;
+  const runCase = async (input: GitHubShellInput) => {
+    const runs: { command: string; env?: Record<string, string> }[] = [];
+    const policies: NetworkPolicy[] = [];
+    await executeGitHubShell(
+      input,
+      {
+        ...CONFIG,
+        signedPush: true,
+        attribution: () => {
+          attributionCalls += 1;
+          return { name: "Ada Lovelace", email: "ada@example.test" };
+        },
+      },
+      {
+        context: {} as never,
+        sessionId: "session-signed-push",
+        getConnectToken: async () => "secret-token",
+        getSandbox: async () =>
+          fakeSandbox(runs, { exitCode: 0, stdout: "", stderr: "" }, policies),
+      },
+    );
+    const { "*": _, ...hosts } = (policies[0] as { allow: Record<string, GitHubLeaseRule[]> })
+      .allow;
+    return { run: runs[0]!, hosts };
+  };
+
+  const push = await runCase({
+    ...WRITE,
+    command: "git -C sub -c push.pushOption=pull.stacked push --force-with-lease origin feat",
+  });
+  assert.match(
+    push.run.command,
+    /exec '\/usr\/local\/lib\/eve-code\/gh-signed-push' '-C' 'sub' '-c' 'push\.pushOption=pull\.stacked' 'push' '--force-with-lease' 'origin' 'feat'/u,
+  );
+  assert.deepEqual(Object.keys(push.hosts).sort(), ["api.github.com", "github.com"]);
+  assert.ok(push.hosts["github.com"]?.[0]?.match?.path?.regex);
+  assert.match(push.run.env?.GH_TOKEN ?? "", /^eve-github-/u);
+  assert.equal(push.run.env?.EVE_GIT_SIGNED_PUSH, "1");
+  assert.equal(push.run.env?.EVE_GIT_EXPECTED_REPOSITORY, "vercel/internal-agents");
+  assert.equal(
+    push.run.env?.EVE_GIT_CO_AUTHOR_TRAILER,
+    "Co-authored-by: Ada Lovelace <ada@example.test>",
+  );
+  assert.equal(
+    push.run.env?.PATH,
+    "/usr/local/lib/eve-code/git-signed:/usr/local/bin:/usr/bin:/bin",
+  );
+  assert.equal(attributionCalls, 1);
+
+  const fetch = await runCase({
+    ...WRITE,
+    command: "git fetch origin main",
+  });
+  assert.match(fetch.run.command, /exec 'git' 'fetch' 'origin' 'main'/u);
+  assert.deepEqual(Object.keys(fetch.hosts), ["github.com"]);
+  assert.equal(fetch.run.env?.GH_TOKEN, undefined);
+  assert.equal(fetch.run.env?.EVE_GIT_SIGNED_PUSH, undefined);
+  assert.equal(fetch.run.env?.PATH, "/usr/local/bin:/usr/bin:/bin");
+  assert.equal(attributionCalls, 1);
+
+  const stackPush = await runCase({
+    ...WRITE,
+    command: "gh stack push",
+  });
+  assert.match(stackPush.run.command, /exec '\/usr\/local\/lib\/eve-code\/gh' 'stack' 'push'/u);
+  assert.equal(stackPush.run.env?.EVE_GIT_SIGNED_PUSH, "1");
+  assert.equal(
+    stackPush.run.env?.EVE_GIT_CO_AUTHOR_TRAILER,
+    "Co-authored-by: Ada Lovelace <ada@example.test>",
+  );
+  assert.equal(
+    stackPush.run.env?.PATH,
+    "/usr/local/lib/eve-code/git-signed:/usr/local/bin:/usr/bin:/bin",
+  );
+  assert.equal(attributionCalls, 2);
+
+  const readPr = await runCase({
+    ...READ,
+    command: "gh pr view 1 --repo vercel/internal-agents",
+  });
+  assert.equal(readPr.run.env?.EVE_GIT_SIGNED_PUSH, "1");
+  assert.equal(readPr.run.env?.EVE_GIT_CO_AUTHOR_TRAILER, undefined);
+  assert.equal(attributionCalls, 2);
+});

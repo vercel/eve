@@ -1,0 +1,56 @@
+#!/bin/sh
+set -eu
+
+find_real_git() {
+  if [ -n "${EVE_GIT_REAL:-}" ]; then
+    printf '%s\n' "$EVE_GIT_REAL"
+    return
+  fi
+  if [ -x /usr/bin/git ]; then
+    printf '%s\n' /usr/bin/git
+    return
+  fi
+  self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+  old_ifs=$IFS
+  IFS=:
+  for dir in $PATH; do
+    [ -n "$dir" ] || dir=.
+    if [ "$dir" != "$self_dir" ] && [ -x "$dir/git" ]; then
+      IFS=$old_ifs
+      printf '%s\n' "$dir/git"
+      return
+    fi
+  done
+  IFS=$old_ifs
+  printf '%s\n' /usr/bin/git
+}
+
+subcommand=""
+skip_next=0
+for arg in "$@"; do
+  if [ "$skip_next" = 1 ]; then
+    skip_next=0
+    continue
+  fi
+  case "$arg" in
+    -C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env|--attr-source)
+      skip_next=1
+      ;;
+    --)
+      break
+      ;;
+    -*)
+      ;;
+    *)
+      subcommand=$arg
+      break
+      ;;
+  esac
+done
+
+if [ "$subcommand" = "push" ] && [ "${EVE_GIT_SIGNED_PUSH:-}" = "1" ] && [ -n "${GH_TOKEN:-}" ]; then
+  self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+  exec "$self_dir/../gh-signed-push" "$@"
+fi
+
+exec "$(find_real_git)" "$@"

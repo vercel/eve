@@ -8,6 +8,7 @@ export default defineDynamic(() =>
     content: githubInstructions(
       extension.config.github !== undefined,
       extension.config.github?.principalType === "user",
+      extension.config.github?.signedPush === true,
     ),
   }),
 );
