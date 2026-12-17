@@ -26,7 +26,7 @@ export function validateToolStubTargets(
     }
     if (target === "provider-tool" && Object.keys(rule.match ?? {}).length > 0) {
       throw new InvalidToolStubTargetError(
-        `Tool stub "${rule.id}" must be unconditional: the model provider runs "${rule.tool}", so eve can't run it for calls no rule matches. Remove match or set it to {}.`,
+        `Tool stub "${rule.id}" must be unconditional: the model provider runs "${rule.tool}", so this stub must answer every call. Remove match or set it to {}.`,
       );
     }
   }

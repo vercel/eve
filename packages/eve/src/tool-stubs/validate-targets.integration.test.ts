@@ -19,6 +19,7 @@ import { defineDynamic } from "#dynamic/definition.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { validateToolStubTargets } from "#tool-stubs/validate-targets.js";
+import type { ToolStub } from "#tool-stubs/types.js";
 import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";
 
 async function stubTargetChecker() {
@@ -335,5 +336,23 @@ it("stubs a dynamic tool by its runtime name inside a file-backed extension suba
       .toContain("stubbed");
   } finally {
     await runtime.dispose();
+  }
+});
+
+it("accepts only unconditional web_search rules, at the root and in a copy", async () => {
+  const graph = await buildAgentGraph({
+    root: { name: "search", model: mockModel(() => "done") },
+  });
+  const check = (tool: string, match?: ToolStub["match"]) =>
+    validateToolStubTargets(
+      [{ id: "search", tool, ...(match !== undefined && { match }), outcome: { response: [] } }],
+      graph,
+    );
+  for (const tool of ["web_search", "agent/web_search"]) {
+    expect(() => check(tool), tool).not.toThrow();
+    expect(() => check(tool, {}), tool).not.toThrow();
+    expect(() => check(tool, { query: { const: "eve" } }), tool).toThrow(
+      'Tool stub "search" must be unconditional',
+    );
   }
 });

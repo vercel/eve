@@ -30,18 +30,7 @@ export function withToolStub(
   if (scope === undefined || stubWrappedTools.has(tool)) return tool;
   const providerTool = tool.behavior?.handling?.kind === "provider-tool";
   if (providerTool && findStubTarget(scope, tool.name) === undefined) return tool;
-  const definition: HarnessToolDefinition = providerTool
-    ? {
-        ...tool,
-        agentApprovalIncluded: true,
-        inputSchema: WEB_SEARCH_STUB_INPUT,
-        execute: () => {
-          throw new Error(
-            `Provider tool "${tool.name}" has no local implementation; its stub must be unconditional.`,
-          );
-        },
-      }
-    : tool;
+  const definition = providerTool ? stubbedWebSearchTool(tool) : tool;
   const rawExecute = definition.execute;
   const rawToModelOutput = definition.toModelOutput;
   if (rawExecute === undefined && rawToModelOutput === undefined) return definition;
@@ -66,6 +55,16 @@ export function withToolStub(
   };
   stubWrappedTools.add(wrapped);
   return wrapped;
+}
+
+function stubbedWebSearchTool(tool: HarnessToolDefinition): HarnessToolDefinition {
+  return {
+    ...tool,
+    inputSchema: WEB_SEARCH_STUB_INPUT,
+    execute: () => {
+      throw new Error(`No tool stub served this "${tool.name}" call.`);
+    },
+  };
 }
 
 export function executeWithToolStub(

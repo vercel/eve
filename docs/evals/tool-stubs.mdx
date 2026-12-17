@@ -262,7 +262,7 @@ A rule names the tool itself, whether the model calls it directly or through [`e
 
 ### Web search
 
-Stub the built-in `web_search` tool to give the model fixed search results. eve then gives the model a `web_search` tool that takes `{ query: string }` and returns your outcome. The model provider never runs a search, with AI Gateway or with a direct provider model.
+Stub the built-in `web_search` tool to give the model fixed search results. eve then gives the model a `web_search` tool that takes `{ query: string }` and returns your outcome. The model provider never runs a search. This works with AI Gateway and with direct provider models.
 
 ```ts
 const stubs = [
@@ -274,9 +274,9 @@ const stubs = [
 ];
 ```
 
-Every `web_search` call must use the stub, so a `web_search` rule can't use `match`. Omit `match` or set it to `{}`.
+Every `web_search` call must use the stub, so a `web_search` rule can't set `match` conditions. Omit `match` or set it to `{}`.
 
-The model reads your `response` as JSON. Provider search adds citations to the reply; a stubbed search doesn't. An agent-wide `approval` policy doesn't gate a stubbed search, just as it doesn't gate provider search. A model without web search in production doesn't get `web_search` in a stubbed session either.
+The model reads your `response` as JSON. Provider search adds citations to the reply; a stubbed search doesn't. An agent-wide `approval` policy doesn't gate a stubbed search, just as it doesn't gate provider search. A model without web search in production doesn't get `web_search` in a stubbed session either. A `mockModel` needs the `provider` and `modelId` of a model with web search, such as `{ provider: "gateway", modelId: "openai/gpt-5" }`.
 
 A `web_search` rule covers only the agent at its path. To stub a local subagent's search too, add a `researcher/web_search` rule. Sessions without a `web_search` rule use the provider search.
 
