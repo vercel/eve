@@ -711,8 +711,13 @@ async function respondToPrompt(
 ): Promise<"delivered" | "inactive"> {
   const { interactionId, optionId, text } = answer;
   try {
-    if (optionId !== undefined) await source.respond([{ interactionId, optionId }], options);
-    else await source.respond([{ interactionId, text: text ?? "" }], options);
+    if (optionId !== undefined && text !== undefined) {
+      await source.respond([{ interactionId, optionId, text }], options);
+    } else if (optionId !== undefined) {
+      await source.respond([{ interactionId, optionId }], options);
+    } else {
+      await source.respond([{ interactionId, text: text ?? "" }], options);
+    }
     return "delivered";
   } catch (error) {
     if (!SessionStrandedError.is(error) && !SessionNotActiveError.is(error)) throw error;
