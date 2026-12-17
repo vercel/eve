@@ -18,16 +18,18 @@ function contextOf(channel: TestChannel): ChannelEventContext<TestChannel> {
 
 function surfaceWith(omitReply?: ChannelSurface<TestChannel>["omitReply"]) {
   const post = vi.fn(async (_channel: TestChannel, _text: string) => undefined);
+  const typing = vi.fn(async (_channel: TestChannel) => undefined);
   const surface: ChannelSurface<TestChannel> = {
     ...(omitReply !== undefined && { omitReply }),
     post,
+    typing,
     requests: { showOne: async () => true },
     restart: "restart",
     signIns: () => {
       throw new Error("unused");
     },
   };
-  return { events: surfaceEvents(surface), post };
+  return { events: surfaceEvents(surface), post, typing };
 }
 
 describe("surfaceEvents omitReply", () => {
@@ -82,5 +84,12 @@ describe("surfaceEvents omitReply", () => {
       contextOf(channel),
     );
     expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it("still shows typing when omitReply is true", async () => {
+    const { events, post, typing } = surfaceWith(true);
+    await events["call.requested"]!({ data: { owner: {} } } as never, contextOf(channel));
+    expect(typing).toHaveBeenCalledWith(channel);
+    expect(post).not.toHaveBeenCalled();
   });
 });
