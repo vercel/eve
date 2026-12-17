@@ -103,6 +103,7 @@ test("a store keeps watches per owner: nothing is read or written in the watch c
     id: created.id,
     instructions: "Summarize it.",
     owner: ALICE.id,
+    profile: AGENT.profile,
     tail: created.tail,
   });
   const registered = await createBoardClient({ id: TENANT.board, team: TENANT.team }).watchers();
@@ -218,11 +219,13 @@ test("a match on a stored watch carries its instructions into the turn, and a wa
   const board = teams.byId.get(TENANT.board)!;
   const { rows, store } = memoryStore();
   const seen: string[] = [];
+  const watched: unknown[] = [];
   const settings = tenantSettings(store, {
     multiTenant: {
       resolve: (match: BoardResolveMatch) => {
         if (match.kind !== "message") return [];
         seen.push(match.watcher);
+        watched.push(match.watch);
         return [{ ...AGENT, sessionAddress: `s-${match.message.id}` }];
       },
       session: () => ({ ...AGENT, board: TENANT.board, team: TENANT.team }),
@@ -252,6 +255,11 @@ test("a match on a stored watch carries its instructions into the turn, and a wa
 
   const [delivery] = await wake("ship it");
   assert.deepEqual(seen, [created.id]);
+  assert.deepEqual(
+    watched,
+    [rows.get(`${TENANT.board}/${created.id}`)],
+    "the resolver gets the stored watch, with the profile that created it",
+  );
   const context = delivery!.options.context as readonly string[] | undefined;
   assert.ok(
     context?.some(

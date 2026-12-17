@@ -79,6 +79,7 @@ import type {
   BoardTargetResolver,
   BoardTenant,
   BoardTurnMetadata,
+  BoardStoredWatch,
   BoardWatchStore,
 } from "./tenancy.ts";
 import {
@@ -795,19 +796,27 @@ interface Wake {
   readonly shorthand: boolean;
   readonly stored: boolean;
   readonly watchChannel: string;
-  recordOf(id: string): Promise<BoardWatchInstructions>;
+  recordOf(id: string): Promise<WakeWatch>;
 }
+
+type WakeWatch = BoardWatchInstructions & { readonly stored?: BoardStoredWatch };
 
 async function storedWatchOf(
   store: BoardWatchStore,
   tenant: BoardTenant,
   id: string,
-): Promise<BoardWatchInstructions> {
+): Promise<WakeWatch> {
   const watch = await store.get(tenant, id);
   if (watch === undefined) {
     throw new BoardWatchConfigError(`Board watch ${id} has no instructions in the watch store.`);
   }
-  return { action: watch.action, id, instructions: watch.instructions, retired: false };
+  return {
+    action: watch.action,
+    id,
+    instructions: watch.instructions,
+    retired: false,
+    stored: watch,
+  };
 }
 
 export async function drainMatches(
@@ -1127,6 +1136,7 @@ async function resolvedDeliveries(
         .thread(posted.re ?? posted.id, { limit: 1 })
         .then((thread) => thread.message)),
     watcher: match.watcher,
+    ...(watch?.stored !== undefined && { watch: watch.stored }),
     ...provenance,
   });
   const deliveries: Delivery[] = [];

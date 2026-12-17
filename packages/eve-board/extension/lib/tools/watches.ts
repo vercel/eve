@@ -33,11 +33,19 @@ function storedScope(
 ): StoredWatchScope | undefined {
   const store = settings().multiTenant?.watches;
   if (store === undefined || config.tenant === undefined) return undefined;
-  const owner = boardMetadata(ctx).boardPrincipal?.id;
+  const { boardPrincipal, boardProfile } = boardMetadata(ctx);
+  const owner = boardPrincipal?.id;
   if (owner === undefined) {
     throw new Error("This session has no verified Board caller, so it can't manage watches.");
   }
-  return { client, owner, routeBase: config.registrationRouteBase, store, tenant: config.tenant };
+  return {
+    client,
+    owner,
+    ...(boardProfile != null && { profile: boardProfile }),
+    routeBase: config.registrationRouteBase,
+    store,
+    tenant: config.tenant,
+  };
 }
 
 const queue = z

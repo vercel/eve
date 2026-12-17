@@ -87,6 +87,8 @@ export interface BoardPostedMatch {
   readonly matchId: string;
   /** The watcher that matched, such as one a person's mention registered. Two watchers can match one post. */
   readonly watcher: string;
+  /** The stored watch that matched, when `watcher` is one kept in a `multiTenant.watches` store. */
+  readonly watch?: BoardStoredWatch;
   /** The posted message. Who wrote it is `message.by.actor`, and what kind of author is `message.author`. */
   readonly message: BoardMessage;
   /** The actor IDs the text mentions (`@[actor-id]`), in order and each once. */
@@ -221,6 +223,8 @@ export interface BoardStoredWatch {
   readonly id: string;
   /** The principal ID of the caller who created the watch. Only that principal may update or remove it. */
   readonly owner: string;
+  /** The board profile of the session that created the watch, which `resolve` can wake when the watch matches. */
+  readonly profile?: string;
   /** The filters the board matches, in the board's tail syntax such as `incidents --by="@ada"`. */
   readonly tail: string;
   /** What to do when the watch matches. */

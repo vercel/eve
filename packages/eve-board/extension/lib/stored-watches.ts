@@ -13,6 +13,7 @@ import {
 export interface StoredWatchScope {
   readonly client: BoardClient;
   readonly owner: string;
+  readonly profile?: string;
   readonly routeBase?: string;
   readonly store: BoardWatchStore;
   readonly tenant: BoardTenant;
@@ -82,7 +83,14 @@ export async function saveStoredWatch(
         `Board watch ${id} doesn't exist on this board. Omit \`id\` to create a new watch, or call \`watches\` to list existing ones.`,
       );
     }
-    await store.put(tenant, { action, id, instructions, owner: scope.owner, tail });
+    await store.put(tenant, {
+      action,
+      id,
+      instructions,
+      owner: scope.owner,
+      ...(scope.profile !== undefined && { profile: scope.profile }),
+      tail,
+    });
     try {
       await register(scope, id, tail);
     } catch (error) {
