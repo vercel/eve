@@ -618,11 +618,7 @@ export function tenantBoardConfig(
   const routeBase = normalizeBoardRouteBase(settings.route);
   const raw = settings.boards ?? {};
   const configured = Object.values(raw).find(
-    (entry) =>
-      typeof entry === "object" &&
-      entry !== null &&
-      entry.id === tenant.board &&
-      (entry.team ?? settings.team ?? tenant.team) === tenant.team,
+    (entry) => typeof entry === "object" && entry !== null && entry.id === tenant.board,
   );
   const wildcard = raw["*"];
   const own =

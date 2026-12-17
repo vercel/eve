@@ -963,10 +963,11 @@ test("a tenant wake and its session rebuild apply a configured board's overrides
   const own = tenantBoardConfig(settings, { board: "brd_a1", team: "team_x" });
   assert.equal(own.authorizeClaim, deny);
   assert.deepEqual(own.can, ["read"]);
-  assert.equal(
-    tenantBoardConfig(settings, { board: "brd_a1", team: "team_y" }).authorizeClaim,
-    wild,
-  );
+  for (const team of ["team_y", "TEAM_X", "tm_numeric_id"]) {
+    const alias = tenantBoardConfig(settings, { board: "brd_a1", team });
+    assert.equal(alias.authorizeClaim, deny, team);
+    assert.deepEqual(alias.can, ["read"], team);
+  }
   assert.equal(
     tenantBoardConfig(settings, { board: "brd_b2", team: "team_x" }).authorizeClaim,
     wild,
@@ -989,6 +990,13 @@ test("a tenant wake and its session rebuild apply a configured board's overrides
   });
   assert.equal(rebuilt.authorizeClaim, deny);
   assert.deepEqual(rebuilt.can, AGENT.can);
+
+  const rebuiltByAlias = await selectSessionBoard(settings, undefined, {
+    board: "brd_a1",
+    profile: "julian-claude",
+    team: "tm_numeric_id",
+  });
+  assert.equal(rebuiltByAlias.authorizeClaim, deny);
 });
 
 test("a configured board with discovery is one tenant for its wake, its stored session and the tools that read board metadata, whether it is listed by name or by id", async () => {
