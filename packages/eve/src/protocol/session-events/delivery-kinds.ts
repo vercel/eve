@@ -9,23 +9,26 @@ export type DeliverySource =
   | { readonly control: string }
   | { readonly callback: string };
 
-/** Channel kind identifying unattended channel-subscription event deliveries. */
 export const SUBSCRIPTION_CHANNEL_KIND = "channel-subscriptions";
-
-/** Channel kind identifying unattended MCP / connection event deliveries. */
 export const CONNECTION_EVENT_CHANNEL_KIND = "mcp-events";
+
+const EVENT_CHANNEL_KINDS: ReadonlySet<string> = new Set([
+  SUBSCRIPTION_CHANNEL_KIND,
+  CONNECTION_EVENT_CHANNEL_KIND,
+]);
+
+export function isEventChannelKind(channelKind: string): boolean {
+  return EVENT_CHANNEL_KINDS.has(channelKind);
+}
 
 /**
  * Returns `true` when a delivery (or its {@link DeliverySource}) originated from an unattended
- * event source ({@link SUBSCRIPTION_CHANNEL_KIND} or {@link CONNECTION_EVENT_CHANNEL_KIND}).
+ * event source (a channel subscription or an MCP/connection event).
  */
 export function isEventDelivery(
   delivery: { readonly source?: DeliverySource } | DeliverySource | undefined,
 ): boolean {
   if (delivery === undefined) return false;
   const source = "source" in delivery ? delivery.source : delivery;
-  if (source === undefined || !("channel" in source)) return false;
-  return (
-    source.channel === SUBSCRIPTION_CHANNEL_KIND || source.channel === CONNECTION_EVENT_CHANNEL_KIND
-  );
+  return source !== undefined && "channel" in source && isEventChannelKind(source.channel);
 }

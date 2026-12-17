@@ -21,12 +21,11 @@ a minimal, additive API:
    fallback to `chat.postMessage` + `chat.update`.
 3. **Explicit task-card withdrawal** (`{ action: "delete" }`) and **monotonic `deferred` origin**
    on `TaskCard`, keeping `null` safe and `next(card)` backward-compatible.
-4. **Exported event-delivery classification** (`SUBSCRIPTION_CHANNEL_KIND`,
-   `CONNECTION_EVENT_CHANNEL_KIND`, `isEventDelivery`) from `eve/events`.
+4. **Exported event-delivery classification** (`isEventDelivery`) from `eve/events`.
 5. **Agent Session hygiene & `workflow()` task visibility**: stop redundant
    `assistant.threads.setStatus` writes once `agents.sessions.setStatus` succeeds, expose
-   `thread.setTitle()` and initial `title` support on Agent Sessions, and surface background tasks
-   spawned inside `workflow()` programs on `TaskCard`.
+   `thread.setTitle()` and opt-in `sessionTitle` support on Agent Sessions, and surface background
+   tasks spawned inside `workflow()` programs on `TaskCard`.
 
 ## Authoring API
 
@@ -37,13 +36,18 @@ import { slackChannel } from "eve/channels/slack";
 
 export default slackChannel({
   streaming: true, // defaults to { taskDisplayMode: "plan" }
-  // or: streaming: { taskDisplayMode: "timeline" }
+  // or: streaming: { taskDisplayMode: "timeline", text: true }
 });
 ```
 
 - `SlackTaskDisplayMode = "plan" | "timeline"`
-- `SlackStreamingOption = boolean | { readonly taskDisplayMode?: SlackTaskDisplayMode }`
+- `SlackStreamingOption = boolean | { readonly taskDisplayMode?: SlackTaskDisplayMode; readonly text?: boolean }`
 - `SlackChannelConfig.streaming?: SlackStreamingOption` (defaults to `false`)
+- Speculative raw `content.delta` text streaming defaults to `true` when no custom renderer handles
+  `content.completed`, and `false` when one does (protecting reply redaction/replacement while still
+  streaming task progress and delivering the canonical reply in `chat.stopStream`); pass `text: true`
+  to opt into raw text deltas alongside a `content.completed` renderer, or `text: false` for
+  task-progress-only streaming.
 
 Apps keep authoring `renderers[].taskCard` once using standard `plan` / `task_card` Block Kit
 blocks. When `streaming` is enabled, `eve` projects those blocks into diffed `plan_update` and
@@ -82,25 +86,24 @@ export default slackChannel({ streaming: true, renderers: [progress] });
 ### Event-delivery classification (`eve/events`)
 
 ```ts
-import {
-  CONNECTION_EVENT_CHANNEL_KIND,
-  SUBSCRIPTION_CHANNEL_KIND,
-  isEventDelivery,
-} from "eve/events";
+import { isEventDelivery } from "eve/events";
 ```
 
 `isEventDelivery(delivery)` accepts a `DeliveryObservation`, `DeliveryAdmittedData`, or
-`DeliverySource` and returns `true` when its channel is `SUBSCRIPTION_CHANNEL_KIND`
-(`"channel-subscriptions"`) or `CONNECTION_EVENT_CHANNEL_KIND` (`"mcp-events"`).
+`DeliverySource` and returns `true` when its channel is an unattended channel subscription or
+MCP/connection event source.
 
 ### Agent Session title & rename
 
 - `SlackThread.setTitle(title: string): Promise<void>` calls `agents.sessions.rename` (omitting
   `thread_ts` for code channels, truncating to 200 characters, deduplicating identical writes,
   deferring on `session_not_found`, and falling back to `assistant.threads.setTitle` when Agent
-  Sessions is unsupported). Failures are logged and swallowed.
-- Returning an explicit `title` from `onMessage` / `onAppMention` / `onDirectMessage` also seeds the
-  initial `title` parameter on the session's first `agents.sessions.setStatus` call.
+  Sessions is unsupported). Failures are logged and swallowed. Titles are visible to all channel
+  members, and renaming a code channel also renames the channel.
+- Returning `sessionTitle` from `onMessage` / `onAppMention` / `onDirectMessage` opts into setting
+  the Slack Agent Session title (separate from internal workflow run `title`), passing it on
+  `agents.sessions.setStatus` creation and falling back to `agents.sessions.rename` when the session
+  already exists.
 
 ## Data flow & boundaries
 
@@ -142,9 +145,10 @@ committed facts ──▶ taskCards(view, turnId, audience, { deferred })
    receiving an unsupported error stop cleanly and fall back to `chat.postMessage` + `chat.update`
    / `postCompletedSlackReply` without dropping content.
 5. **No redundant legacy status writes.** Once `agents.sessions.setStatus` returns `ok`, `eve`
-   stops issuing `assistant.threads.setStatus` writes (including 75-second typing keepalives and
-   post-card status restores) and remembers Agent Session support across turns via `status: "active"`.
-   Legacy `assistant.threads.setStatus` remains the automatic fallback whenever Agent Sessions
-   returns an unsupported or transient error.
+   stops issuing `assistant.threads.setStatus` writes (including 75-second typing keepalives,
+   post-card status restores, and redundant clears after native `chat.stopStream(active)`),
+   remembering Agent Session capability on `agentSessionsSupported` while keeping per-turn
+   `agentSessionStatus` scoped cleanly to the active turn. Legacy `assistant.threads.setStatus`
+   remains the automatic fallback whenever Agent Sessions returns an unsupported or transient error.
 6. **Zero leaked timers.** `adapter.close` cancels all pending status keepalive, task-card
    debounce, and stream flush timers.

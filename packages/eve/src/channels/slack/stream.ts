@@ -3,9 +3,8 @@ import { createHash } from "node:crypto";
 import type { ChannelEventContext } from "#definitions/authoring/channel.js";
 import { createLogger, logError } from "#context/logging.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
-import { SLACK_MARKDOWN_TEXT_MAX_LENGTH } from "#channels/slack/limits.js";
+import { SLACK_MARKDOWN_TEXT_MAX_LENGTH, truncateMessageText } from "#channels/slack/limits.js";
 import type { SlackCardMessage } from "#channels/slack/renderers.js";
-import { slackRetryAfterMs } from "#channels/slack/transport.js";
 import type { SlackChannelState, SlackEventContext } from "#channels/slack/types.js";
 
 const log = createLogger("slack.stream");
@@ -16,28 +15,6 @@ export const STREAM_MAX_MARKDOWN_CHARS = 11_500;
 const STREAM_MAX_UNIQUE_TASKS = 50;
 const STREAM_MAX_BLOCKS_PER_CHUNK = 50;
 const STREAM_TASK_TEXT_MAX_LENGTH = 12_000;
-const MAX_STREAM_RETRY_AFTER_MS = 10_000;
-
-const STOPPED_BY_USER_ERRORS: ReadonlySet<string> = new Set(["stopped_by_user"]);
-
-const FALLBACK_STREAM_ERRORS: ReadonlySet<string> = new Set([
-  "channel_type_not_supported",
-  "enterprise_is_restricted",
-  "feature_disabled",
-  "feature_not_enabled",
-  "invalid_thread_ts",
-  "message_not_found",
-  "message_not_in_streaming_state",
-  "message_not_owned_by_app",
-  "method_deprecated",
-  "missing_recipient_team_id",
-  "missing_recipient_user_id",
-  "missing_scope",
-  "msg_too_long",
-  "not_allowed_token_type",
-  "not_authorized",
-  "unknown_method",
-]);
 
 /**
  * How task updates render inside a native Slack streaming message (`chat.startStream`'s
@@ -49,32 +26,45 @@ export type SlackTaskDisplayMode = "plan" | "timeline";
 
 /**
  * Native Slack streaming options (`chat.startStream` / `chat.appendStream` / `chat.stopStream`).
- * Pass `true` for the default `"plan"` task display mode, or pass an options object to customize
- * it. Off by default.
+ * Pass `true` for defaults (`taskDisplayMode: "plan"`), or an options object to customize it.
+ *
+ * Speculative reply-text streaming defaults to `true` when no custom renderer handles
+ * `content.completed`, and `false` otherwise so reply renderers can redact, transform, or replace
+ * output without leaking raw tokens first. Set `text: true` to stream raw deltas alongside a
+ * `content.completed` renderer, or `text: false` for task-progress-only streaming.
  */
 export type SlackStreamingOption =
   | boolean
   | {
       /** How task updates render inside the stream. Defaults to `"plan"`. */
       readonly taskDisplayMode?: SlackTaskDisplayMode;
+      /**
+       * Whether to stream raw `content.delta` text tokens before `content.completed`.
+       * Defaults to `true` unless a renderer overrides `content.completed`.
+       */
+      readonly text?: boolean;
     };
 
 export interface ResolvedSlackStreaming {
   readonly enabled: boolean;
+  readonly streamText: boolean;
   readonly taskDisplayMode: SlackTaskDisplayMode;
 }
 
 export function resolveSlackStreaming(
   option: SlackStreamingOption | undefined,
+  options?: { readonly hasReplyOverride?: boolean },
 ): ResolvedSlackStreaming {
+  const defaultStreamText = options?.hasReplyOverride !== true;
   if (option === undefined || option === false) {
-    return { enabled: false, taskDisplayMode: "plan" };
+    return { enabled: false, streamText: false, taskDisplayMode: "plan" };
   }
   if (option === true) {
-    return { enabled: true, taskDisplayMode: "plan" };
+    return { enabled: true, streamText: defaultStreamText, taskDisplayMode: "plan" };
   }
   return {
     enabled: true,
+    streamText: option.text ?? defaultStreamText,
     taskDisplayMode: option.taskDisplayMode ?? "plan",
   };
 }
@@ -106,36 +96,54 @@ type SlackStreamChunk =
 export interface SlackStreamedTaskSnapshot {
   readonly detailsSent?: true;
   readonly fingerprint: string;
+  readonly status?: SlackStreamTaskStatus;
 }
 
 /** @internal */
-export interface SlackActiveStreamState {
+export interface SlackOpenStreamState {
+  readonly cardSince?: number;
   readonly channelId: string;
   readonly displayMode: SlackTaskDisplayMode;
   readonly extraBlocksFingerprint?: string;
-  readonly fellBack?: true;
-  readonly finalized?: true;
-  readonly hasTasks?: true;
+  readonly hasTasks: boolean;
   readonly hasText: boolean;
-  readonly overflowed?: true;
+  readonly kind: "open";
+  readonly partId?: string;
+  readonly partSentChars?: number;
+  readonly partSentSha256?: string;
   readonly planTitle?: string;
   readonly sentChars: number;
   readonly startedAtMs: number;
-  readonly stoppedByUser?: true;
   readonly tasks?: Readonly<Record<string, SlackStreamedTaskSnapshot>>;
   readonly threadTs: string;
   readonly ts: string;
   readonly turnId: string;
 }
 
+/** @internal */
+export type SlackActiveStreamState =
+  | SlackOpenStreamState
+  | {
+      readonly channelId?: string;
+      readonly fallbackTs?: string;
+      readonly kind: "fallback";
+      readonly reason: "error" | "limit" | "paused" | "unsupported";
+      readonly turnId: string;
+    }
+  | {
+      readonly kind: "stopped_by_user";
+      readonly turnId: string;
+    };
+
 interface SlackStreamRuntime {
   closed: boolean;
+  closedTurns: Set<string>;
   currentPartId: string | undefined;
   flushTimer: ReturnType<typeof setTimeout> | undefined;
+  lifetimeTimer: ReturnType<typeof setTimeout> | undefined;
   needsSeparator: boolean;
   partSentText: string;
   pendingText: string;
-  pendingTurnId: string | undefined;
   queue: Promise<void>;
   textWaitUntil: ((task: Promise<unknown>) => void) | undefined;
 }
@@ -147,12 +155,13 @@ function runtimeFor(state: SlackChannelState): SlackStreamRuntime {
   if (runtime === undefined) {
     runtime = {
       closed: false,
+      closedTurns: new Set(),
       currentPartId: undefined,
       flushTimer: undefined,
+      lifetimeTimer: undefined,
       needsSeparator: false,
       partSentText: "",
       pendingText: "",
-      pendingTurnId: undefined,
       queue: Promise.resolve(),
       textWaitUntil: undefined,
     };
@@ -161,21 +170,43 @@ function runtimeFor(state: SlackChannelState): SlackStreamRuntime {
   return runtime;
 }
 
-function clearRuntimeTimer(runtime: SlackStreamRuntime): void {
+function clearTimers(runtime: SlackStreamRuntime): void {
+  if (runtime.flushTimer !== undefined) {
+    clearTimeout(runtime.flushTimer);
+    runtime.flushTimer = undefined;
+  }
+  if (runtime.lifetimeTimer !== undefined) {
+    clearTimeout(runtime.lifetimeTimer);
+    runtime.lifetimeTimer = undefined;
+  }
+}
+
+function clearFlushTimer(runtime: SlackStreamRuntime): void {
   if (runtime.flushTimer !== undefined) {
     clearTimeout(runtime.flushTimer);
     runtime.flushTimer = undefined;
   }
 }
 
-export function stopSlackStream(
-  state: SlackChannelState,
-  options?: { readonly close?: boolean },
-): void {
+function resetRuntimePart(runtime: SlackStreamRuntime): void {
+  runtime.currentPartId = undefined;
+  runtime.partSentText = "";
+  runtime.pendingText = "";
+  runtime.needsSeparator = false;
+}
+
+export function stopSlackStream(state: SlackChannelState): void {
   const runtime = runtimes.get(state);
   if (runtime === undefined) return;
-  clearRuntimeTimer(runtime);
-  if (options?.close === true) runtime.closed = true;
+  clearTimers(runtime);
+  runtime.closed = true;
+}
+
+export function resetSlackStreamRuntime(state: SlackChannelState): void {
+  const runtime = runtimes.get(state);
+  if (runtime === undefined) return;
+  clearTimers(runtime);
+  resetRuntimePart(runtime);
 }
 
 function enqueue<T>(state: SlackChannelState, fn: () => Promise<T>): Promise<T> {
@@ -186,6 +217,11 @@ function enqueue<T>(state: SlackChannelState, fn: () => Promise<T>): Promise<T> 
     () => undefined,
   );
   return next;
+}
+
+function openStreamFor(state: SlackChannelState, turnId: string): SlackOpenStreamState | undefined {
+  const active = state.activeStream;
+  return active?.kind === "open" && active.turnId === turnId ? active : undefined;
 }
 
 function streamTarget(channel: SlackEventContext):
@@ -216,45 +252,58 @@ function streamTarget(channel: SlackEventContext):
   };
 }
 
-function isStreamLifetimeExpired(stream: SlackActiveStreamState, now: number): boolean {
-  return now - stream.startedAtMs >= STREAM_MAX_LIFETIME_MS;
-}
-
-function markFallback(
-  state: SlackChannelState,
+function armLifetimeTimer(
+  channel: SlackEventContext,
   turnId: string,
-  displayMode: SlackTaskDisplayMode,
-  options?: { readonly overflowed?: boolean },
+  streamTs: string,
+  delayMs: number = STREAM_MAX_LIFETIME_MS,
 ): void {
-  const prev = state.activeStream;
-  state.activeStream = {
-    channelId: prev?.channelId ?? state.channelId ?? "",
-    displayMode: prev?.displayMode ?? displayMode,
-    fellBack: true,
-    ...(prev?.hasTasks === true && { hasTasks: true }),
-    hasText: prev?.hasText ?? false,
-    ...(options?.overflowed === true && { overflowed: true }),
-    sentChars: prev?.sentChars ?? 0,
-    startedAtMs: prev?.startedAtMs ?? Date.now(),
-    threadTs: prev?.threadTs ?? "",
-    ts: "",
+  const runtime = runtimeFor(channel.state);
+  if (runtime.lifetimeTimer !== undefined) clearTimeout(runtime.lifetimeTimer);
+  if (runtime.closed) return;
+  const timer = setTimeout(
+    () => {
+      if (runtime.lifetimeTimer === timer) runtime.lifetimeTimer = undefined;
+      if (runtime.closed) return;
+      const task = enqueue(channel.state, async () => {
+        const open = openStreamFor(channel.state, turnId);
+        if (open === undefined || open.ts !== streamTs) return;
+        clearFlushTimer(runtime);
+        runtime.pendingText = "";
+        const stopped = await stopOpenStream(channel, open, { sessionStatus: "processing" });
+        if (stopped !== "stopped_by_user") {
+          channel.state.activeStream = fallbackState(open, "limit");
+        }
+      });
+      runtime.textWaitUntil?.(task);
+    },
+    Math.max(0, delayMs),
+  );
+  timer.unref?.();
+  runtime.lifetimeTimer = timer;
+}
+
+export function ensureStreamLifetimeTimer(channel: SlackEventContext): void {
+  const active = channel.state.activeStream;
+  if (active?.kind !== "open") return;
+  const runtime = runtimeFor(channel.state);
+  if (runtime.closed || runtime.lifetimeTimer !== undefined) return;
+  const remainingMs = Math.max(0, STREAM_MAX_LIFETIME_MS - (Date.now() - active.startedAtMs));
+  armLifetimeTimer(channel, active.turnId, active.ts, remainingMs);
+}
+
+function fallbackState(
+  open: SlackOpenStreamState | undefined,
+  reason: "error" | "limit" | "paused" | "unsupported",
+  turnId: string = open?.turnId ?? "",
+): SlackActiveStreamState {
+  const replaceableTs = open !== undefined && !open.hasTasks && open.hasText ? open.ts : undefined;
+  return {
+    ...(open !== undefined && { channelId: open.channelId }),
+    ...(replaceableTs !== undefined && { fallbackTs: replaceableTs }),
+    kind: "fallback",
+    reason,
     turnId,
-  };
-}
-
-function markFinalized(state: SlackChannelState, active: SlackActiveStreamState): void {
-  state.activeStream = {
-    ...active,
-    finalized: true,
-    ts: "",
-  };
-}
-
-function markStoppedByUser(state: SlackChannelState, active: SlackActiveStreamState): void {
-  state.activeStream = {
-    ...active,
-    stoppedByUser: true,
-    ts: "",
   };
 }
 
@@ -263,77 +312,85 @@ async function requestStreamApi(
   operation: "chat.startStream" | "chat.appendStream" | "chat.stopStream",
   body: Record<string, unknown>,
 ): Promise<{ readonly error?: string; readonly ok: boolean; readonly ts?: string }> {
-  for (const attempt of [1, 2]) {
-    try {
-      const response = await channel.slack.request(operation, body);
-      if (response.ok === true) {
-        return {
-          ok: true,
-          ...(typeof response.ts === "string" && response.ts.length > 0 && { ts: response.ts }),
-        };
-      }
-      const error = typeof response.error === "string" ? response.error : "unknown_error";
-      if (error === "ratelimited" && attempt === 1) {
-        const delayMs = slackRetryAfterMs(response);
-        if (delayMs !== undefined && delayMs <= MAX_STREAM_RETRY_AFTER_MS) {
-          await sleep(delayMs);
-          continue;
-        }
-      }
-      return { error, ok: false };
-    } catch (error) {
-      const delayMs = slackRetryAfterMs(error);
-      if (delayMs !== undefined && attempt === 1 && delayMs <= MAX_STREAM_RETRY_AFTER_MS) {
-        await sleep(delayMs);
-        continue;
-      }
-      logError(log, `${operation} threw`, error, { channelId: channel.state.channelId });
-      return { error: "request_failed", ok: false };
+  try {
+    const response = await channel.slack.request(operation, body);
+    if (response.ok === true) {
+      return {
+        ok: true,
+        ...(typeof response.ts === "string" && response.ts.length > 0 && { ts: response.ts }),
+      };
     }
+    return {
+      error: typeof response.error === "string" ? response.error : "unknown_error",
+      ok: false,
+    };
+  } catch (error) {
+    logError(log, `${operation} threw`, error, { channelId: channel.state.channelId });
+    return { error: "request_failed", ok: false };
   }
-  return { error: "ratelimited", ok: false };
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    timer.unref?.();
-  });
+function markStoppedByUser(state: SlackChannelState, turnId: string): void {
+  state.activeStream = { kind: "stopped_by_user", turnId };
+  const prev = state.taskCards?.[turnId];
+  state.taskCards = {
+    ...state.taskCards,
+    [turnId]: { ...prev, stoppedByUser: true },
+  };
 }
 
-async function stopActiveStreamInternal(
+async function stopOpenStream(
   channel: SlackEventContext,
-  active: SlackActiveStreamState,
+  open: SlackOpenStreamState,
   options: {
     readonly blocks?: readonly unknown[];
     readonly chunks?: readonly SlackStreamChunk[];
     readonly sessionStatus: "active" | "processing" | "suspended";
   },
 ): Promise<"ok" | "stopped_by_user" | "failed"> {
-  if (!active.ts) return active.stoppedByUser ? "stopped_by_user" : "failed";
+  const runtime = runtimeFor(channel.state);
+  if (runtime.lifetimeTimer !== undefined) {
+    clearTimeout(runtime.lifetimeTimer);
+    runtime.lifetimeTimer = undefined;
+  }
   const body: Record<string, unknown> = {
-    channel: active.channelId,
+    channel: open.channelId,
     session_status: options.sessionStatus,
-    ts: active.ts,
+    ts: open.ts,
     ...(options.chunks !== undefined && options.chunks.length > 0 && { chunks: options.chunks }),
     ...(options.blocks !== undefined && options.blocks.length > 0 && { blocks: options.blocks }),
   };
   const result = await requestStreamApi(channel, "chat.stopStream", body);
   if (result.ok) {
-    channel.state.agentSessionStatus = { atMs: Date.now(), status: options.sessionStatus };
+    channel.state.agentSessionStatus = {
+      atMs: Date.now(),
+      status: options.sessionStatus === "active" ? "cleared" : options.sessionStatus,
+    };
     return "ok";
   }
-  if (result.error !== undefined && STOPPED_BY_USER_ERRORS.has(result.error)) {
-    markStoppedByUser(channel.state, active);
+  if (result.error === "stopped_by_user") {
+    markStoppedByUser(channel.state, open.turnId);
     return "stopped_by_user";
   }
   if (result.error !== "message_not_in_streaming_state") {
     log.warn("chat.stopStream returned not-ok", {
-      channelId: active.channelId,
+      channelId: open.channelId,
       error: result.error,
     });
   }
   return "failed";
+}
+
+interface AppendMeta {
+  readonly cardSince?: number;
+  readonly extraBlocksFingerprint?: string;
+  readonly hasTasks?: boolean;
+  readonly partId?: string;
+  readonly partSentChars?: number;
+  readonly partSentSha256?: string;
+  readonly planTitle?: string;
+  readonly tasks?: Readonly<Record<string, SlackStreamedTaskSnapshot>>;
+  readonly textChars?: number;
 }
 
 async function openOrAppendChunks(
@@ -341,124 +398,127 @@ async function openOrAppendChunks(
   turnId: string,
   displayMode: SlackTaskDisplayMode,
   chunks: readonly SlackStreamChunk[],
-  meta: {
-    readonly extraBlocksFingerprint?: string;
-    readonly hasTasks?: boolean;
-    readonly planTitle?: string;
-    readonly tasks?: Readonly<Record<string, SlackStreamedTaskSnapshot>>;
-    readonly textChars?: number;
-  },
+  meta: AppendMeta,
 ): Promise<"ok" | "fallback" | "stopped_by_user"> {
+  const runtime = runtimeFor(channel.state);
+  if (runtime.closedTurns.has(turnId)) return "stopped_by_user";
   const active = channel.state.activeStream;
   if (active != null && active.turnId === turnId) {
-    if (active.stoppedByUser === true || active.finalized === true) return "stopped_by_user";
-    if (active.fellBack === true) return "fallback";
+    if (active.kind === "stopped_by_user") return "stopped_by_user";
+    if (active.kind === "fallback") return "fallback";
   }
+  if (active?.kind === "open" && active.turnId !== turnId) return "fallback";
 
   const now = Date.now();
   const addedChars = meta.textChars ?? 0;
+  const open = openStreamFor(channel.state, turnId);
 
-  if (active != null && active.turnId === turnId && active.ts !== "") {
-    if (
-      isStreamLifetimeExpired(active, now) ||
-      (addedChars > 0 && active.sentChars + addedChars > STREAM_MAX_MARKDOWN_CHARS)
-    ) {
-      const overflowed =
-        addedChars > 0 && active.sentChars + addedChars > STREAM_MAX_MARKDOWN_CHARS;
-      await stopActiveStreamInternal(channel, active, { sessionStatus: "processing" });
-      markFallback(channel.state, turnId, displayMode, { overflowed });
+  if (open !== undefined) {
+    ensureStreamLifetimeTimer(channel);
+    const expired = now - open.startedAtMs >= STREAM_MAX_LIFETIME_MS;
+    const overflow = addedChars > 0 && open.sentChars + addedChars > STREAM_MAX_MARKDOWN_CHARS;
+    if (expired || overflow) {
+      const stopped = await stopOpenStream(channel, open, { sessionStatus: "processing" });
+      if (stopped === "stopped_by_user") return "stopped_by_user";
+      channel.state.activeStream = fallbackState(open, "limit");
       return "fallback";
     }
     if (chunks.length === 0) return "ok";
     const result = await requestStreamApi(channel, "chat.appendStream", {
-      channel: active.channelId,
+      channel: open.channelId,
       chunks,
-      ts: active.ts,
+      ts: open.ts,
     });
     if (result.ok) {
       channel.state.activeStream = {
-        ...active,
+        ...open,
+        ...(meta.cardSince !== undefined && { cardSince: meta.cardSince }),
         ...(meta.extraBlocksFingerprint !== undefined && {
           extraBlocksFingerprint: meta.extraBlocksFingerprint,
         }),
-        ...(meta.hasTasks === true && { hasTasks: true }),
-        hasText: active.hasText || addedChars > 0,
+        hasTasks: open.hasTasks || meta.hasTasks === true,
+        hasText: open.hasText || addedChars > 0,
+        ...(meta.partId !== undefined && { partId: meta.partId }),
+        ...(meta.partSentChars !== undefined && { partSentChars: meta.partSentChars }),
+        ...(meta.partSentSha256 !== undefined && { partSentSha256: meta.partSentSha256 }),
         ...(meta.planTitle !== undefined && { planTitle: meta.planTitle }),
-        sentChars: active.sentChars + addedChars,
+        sentChars: open.sentChars + addedChars,
         ...(meta.tasks !== undefined && { tasks: meta.tasks }),
       };
       return "ok";
     }
-    if (result.error !== undefined && STOPPED_BY_USER_ERRORS.has(result.error)) {
-      markStoppedByUser(channel.state, active);
+    if (result.error === "stopped_by_user") {
+      markStoppedByUser(channel.state, turnId);
       return "stopped_by_user";
     }
-    if (result.error === "msg_too_long") {
-      await stopActiveStreamInternal(channel, active, { sessionStatus: "processing" });
-      markFallback(channel.state, turnId, displayMode, { overflowed: true });
-      return "fallback";
+    if (result.error !== "message_not_in_streaming_state" && result.error !== "message_not_found") {
+      const stopped = await stopOpenStream(channel, open, { sessionStatus: "processing" });
+      if (stopped === "stopped_by_user") return "stopped_by_user";
     }
-    if (result.error !== undefined && FALLBACK_STREAM_ERRORS.has(result.error)) {
-      log.warn("chat.appendStream failed; falling back to standard messages", {
-        channelId: active.channelId,
-        error: result.error,
-      });
-      markFallback(channel.state, turnId, displayMode);
-      return "fallback";
-    }
-    log.warn("chat.appendStream returned not-ok", {
-      channelId: active.channelId,
+    log.warn("chat.appendStream failed; falling back to standard messages", {
+      channelId: open.channelId,
       error: result.error,
     });
-    return "ok";
+    channel.state.activeStream = fallbackState(
+      open,
+      result.error === "msg_too_long" ? "limit" : "error",
+    );
+    return "fallback";
   }
 
   if (chunks.length === 0) return "ok";
   const target = streamTarget(channel);
   if (target === undefined || addedChars > STREAM_MAX_MARKDOWN_CHARS) {
-    markFallback(channel.state, turnId, displayMode, {
-      overflowed: addedChars > STREAM_MAX_MARKDOWN_CHARS,
-    });
+    channel.state.activeStream = {
+      kind: "fallback",
+      reason: addedChars > STREAM_MAX_MARKDOWN_CHARS ? "limit" : "unsupported",
+      turnId,
+    };
     return "fallback";
   }
   if (target.threadTs !== undefined && channel.state.deletedThreadTs === target.threadTs) {
     return "ok";
   }
 
-  const startBody: Record<string, unknown> = {
+  const started = await requestStreamApi(channel, "chat.startStream", {
     channel: target.channelId,
     chunks,
     task_display_mode: displayMode,
     ...(target.threadTs !== undefined && { thread_ts: target.threadTs }),
     ...(target.recipientUserId !== undefined && { recipient_user_id: target.recipientUserId }),
     ...(target.recipientTeamId !== undefined && { recipient_team_id: target.recipientTeamId }),
-  };
-  const started = await requestStreamApi(channel, "chat.startStream", startBody);
+  });
   if (!started.ok || started.ts === undefined) {
     if (target.threadTs !== undefined && channel.state.deletedThreadTs === target.threadTs) {
       return "ok";
     }
-    if (started.error !== undefined && STOPPED_BY_USER_ERRORS.has(started.error)) {
+    if (started.error === "stopped_by_user") {
+      channel.state.activeStream = { kind: "stopped_by_user", turnId };
       return "stopped_by_user";
     }
     log.warn("chat.startStream failed; falling back to standard messages", {
       channelId: target.channelId,
       error: started.error,
     });
-    markFallback(channel.state, turnId, displayMode);
+    channel.state.activeStream = { kind: "fallback", reason: "unsupported", turnId };
     return "fallback";
   }
 
   channel.state.postedInThread = true;
   channel.state.agentSessionStatus = { atMs: now, status: "processing" };
   channel.state.activeStream = {
+    ...(meta.cardSince !== undefined && { cardSince: meta.cardSince }),
     channelId: target.channelId,
     displayMode,
     ...(meta.extraBlocksFingerprint !== undefined && {
       extraBlocksFingerprint: meta.extraBlocksFingerprint,
     }),
-    ...(meta.hasTasks === true && { hasTasks: true }),
+    hasTasks: meta.hasTasks === true,
     hasText: addedChars > 0,
+    kind: "open",
+    ...(meta.partId !== undefined && { partId: meta.partId }),
+    ...(meta.partSentChars !== undefined && { partSentChars: meta.partSentChars }),
+    ...(meta.partSentSha256 !== undefined && { partSentSha256: meta.partSentSha256 }),
     ...(meta.planTitle !== undefined && { planTitle: meta.planTitle }),
     sentChars: addedChars,
     startedAtMs: now,
@@ -467,6 +527,7 @@ async function openOrAppendChunks(
     ts: started.ts,
     turnId,
   };
+  armLifetimeTimer(channel, turnId, started.ts);
   return "ok";
 }
 
@@ -481,7 +542,7 @@ interface ProjectedTaskStream {
 
 function projectTaskCardToStream(
   card: SlackCardMessage,
-  current: SlackActiveStreamState | undefined,
+  current: SlackOpenStreamState | undefined,
   displayMode: SlackTaskDisplayMode,
 ): ProjectedTaskStream {
   const existingTasks = current?.tasks ?? {};
@@ -510,7 +571,7 @@ function projectTaskCardToStream(
     extraBlocks.push(block);
   }
 
-  if (rawTasks.length === 0 && current?.ts === undefined) {
+  if (rawTasks.length === 0 && current === undefined) {
     return { chunks: [], hasTasks: false, streamable: false, tasks: existingTasks };
   }
 
@@ -555,6 +616,7 @@ function projectTaskCardToStream(
     });
     nextTasks[id] = {
       fingerprint,
+      status,
       ...(detailsSent && { detailsSent: true }),
     };
   }
@@ -580,7 +642,8 @@ function projectTaskCardToStream(
 }
 
 function sha256(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(value)).digest("base64url");
+  const input = typeof value === "string" ? value : JSON.stringify(value);
+  return createHash("sha256").update(input).digest("base64url");
 }
 
 function readTaskId(raw: Record<string, unknown>): string | undefined {
@@ -589,10 +652,9 @@ function readTaskId(raw: Record<string, unknown>): string | undefined {
 }
 
 function readTaskStatus(value: unknown): SlackStreamTaskStatus | undefined {
-  if (value === "pending" || value === "in_progress" || value === "complete" || value === "error") {
-    return value;
-  }
-  return undefined;
+  return value === "pending" || value === "in_progress" || value === "complete" || value === "error"
+    ? value
+    : undefined;
 }
 
 function readTaskSources(value: unknown): readonly SlackStreamUrlSource[] | undefined {
@@ -632,11 +694,8 @@ function collectRichText(node: unknown, out: string[]): void {
     return;
   }
   const record = node as Record<string, unknown>;
-  if (typeof record.text === "string") {
-    out.push(record.text);
-  } else if (record.text !== undefined) {
-    collectRichText(record.text, out);
-  }
+  if (typeof record.text === "string") out.push(record.text);
+  else if (record.text !== undefined) collectRichText(record.text, out);
   if (Array.isArray(record.elements)) {
     for (const child of record.elements) collectRichText(child, out);
   }
@@ -647,30 +706,51 @@ export async function writeTaskCardToStream(
   turnId: string,
   card: SlackCardMessage,
   streaming: ResolvedSlackStreaming,
-  options?: { readonly finalize?: boolean },
+  options: {
+    readonly cardSince: number;
+    readonly closeCard: boolean;
+    readonly turnSettled: boolean;
+  },
 ): Promise<"handled" | "fallback"> {
   if (!streaming.enabled) return "fallback";
   if (channel.state.taskCards?.[turnId]?.ts !== undefined) return "fallback";
   return await enqueue(channel.state, async () => {
-    const current =
-      channel.state.activeStream?.turnId === turnId ? channel.state.activeStream : undefined;
-    if (current?.fellBack === true) return "fallback";
-    if (current?.stoppedByUser === true || current?.finalized === true) return "handled";
+    const active = channel.state.activeStream;
+    if (active?.turnId === turnId) {
+      if (active.kind === "fallback") return "fallback";
+      if (active.kind === "stopped_by_user") return "handled";
+    }
 
-    const projected = projectTaskCardToStream(card, current, streaming.taskDisplayMode);
+    let open = openStreamFor(channel.state, turnId);
+    if (open !== undefined) ensureStreamLifetimeTimer(channel);
+    if (
+      open !== undefined &&
+      open.cardSince !== undefined &&
+      open.cardSince !== options.cardSince
+    ) {
+      const stopped = await stopOpenStream(channel, open, { sessionStatus: "processing" });
+      if (stopped === "stopped_by_user") return "handled";
+      channel.state.activeStream = null;
+      resetRuntimePart(runtimeFor(channel.state));
+      open = undefined;
+    }
+
+    const projected = projectTaskCardToStream(card, open, streaming.taskDisplayMode);
     if (!projected.streamable) return "fallback";
 
-    if (options?.finalize === true && current !== undefined && current.ts !== "") {
-      const stopped = await stopActiveStreamInternal(channel, current, {
+    if (options.closeCard && open !== undefined) {
+      const sessionStatus = options.turnSettled ? "active" : "processing";
+      const stopped = await stopOpenStream(channel, open, {
         chunks: projected.chunks,
-        sessionStatus: "active",
+        sessionStatus,
       });
-      if (stopped === "ok" || stopped === "stopped_by_user") {
-        markFinalized(channel.state, current);
+      if (stopped === "ok") {
+        channel.state.activeStream = null;
         resetRuntimePart(runtimeFor(channel.state));
         return "handled";
       }
-      markFallback(channel.state, turnId, current.displayMode);
+      if (stopped === "stopped_by_user") return "handled";
+      channel.state.activeStream = fallbackState(open, "error");
       return "fallback";
     }
 
@@ -682,62 +762,53 @@ export async function writeTaskCardToStream(
       streaming.taskDisplayMode,
       projected.chunks,
       {
+        cardSince: options.cardSince,
         extraBlocksFingerprint: projected.extraBlocksFingerprint,
         hasTasks: projected.hasTasks,
         planTitle: projected.planTitle,
         tasks: projected.tasks,
       },
     );
-    if (result === "ok" && options?.finalize === true) {
-      const opened = channel.state.activeStream;
-      if (opened !== undefined && opened !== null && opened.turnId === turnId && opened.ts !== "") {
-        await stopActiveStreamInternal(channel, opened, { sessionStatus: "active" });
-        markFinalized(channel.state, opened);
-        resetRuntimePart(runtimeFor(channel.state));
+    if (result === "ok" && options.closeCard) {
+      const opened = openStreamFor(channel.state, turnId);
+      if (opened !== undefined) {
+        const stopped = await stopOpenStream(channel, opened, {
+          sessionStatus: options.turnSettled ? "active" : "processing",
+        });
+        if (stopped !== "stopped_by_user") {
+          channel.state.activeStream = null;
+          resetRuntimePart(runtimeFor(channel.state));
+        }
       }
     }
     return result === "fallback" ? "fallback" : "handled";
   });
 }
 
+export type SlackStreamWithdrawResult =
+  | { readonly kind: "kept" | "none" }
+  | { readonly kind: "delete"; readonly ts: string };
+
 export async function withdrawTaskCardStream(
   channel: SlackEventContext,
   turnId: string,
-  options?: { readonly finished?: boolean },
-): Promise<boolean> {
-  const active = channel.state.activeStream;
-  if (active === undefined || active === null || active.turnId !== turnId) return false;
+  cardSince: number,
+  options?: { readonly turnSettled?: boolean },
+): Promise<SlackStreamWithdrawResult> {
   return await enqueue(channel.state, async () => {
-    const current = channel.state.activeStream;
-    if (current === undefined || current === null || current.turnId !== turnId) return false;
-    clearRuntimeTimer(runtimeFor(channel.state));
-    if (current.ts !== "" && current.stoppedByUser !== true && current.finalized !== true) {
-      const sessionStatus = options?.finished === true ? "active" : "processing";
-      await stopActiveStreamInternal(channel, current, { sessionStatus });
-      if (!current.hasText) {
-        try {
-          const deleted = await channel.slack.request("chat.delete", {
-            channel: current.channelId,
-            ts: current.ts,
-          });
-          if (deleted.ok !== true && deleted.error !== "message_not_found") {
-            log.warn("chat.delete for withdrawn stream returned not-ok", {
-              channelId: current.channelId,
-              error: deleted.error,
-              ts: current.ts,
-            });
-          }
-        } catch (error) {
-          logError(log, "chat.delete for withdrawn stream threw", error, {
-            channelId: current.channelId,
-            ts: current.ts,
-          });
-        }
-      }
+    const open = openStreamFor(channel.state, turnId);
+    if (open === undefined || !open.hasTasks || open.cardSince !== cardSince) {
+      return { kind: "none" };
     }
-    channel.state.activeStream = null;
-    resetRuntimePart(runtimeFor(channel.state));
-    return true;
+    const runtime = runtimeFor(channel.state);
+    clearTimers(runtime);
+    const sessionStatus = options?.turnSettled === true ? "active" : "processing";
+    const stopped = await stopOpenStream(channel, open, { sessionStatus });
+    if (stopped !== "stopped_by_user") {
+      channel.state.activeStream = null;
+    }
+    resetRuntimePart(runtime);
+    return open.hasText ? { kind: "kept" } : { kind: "delete", ts: open.ts };
   });
 }
 
@@ -748,21 +819,30 @@ async function flushBufferedText(
 ): Promise<void> {
   await enqueue(channel.state, async () => {
     const runtime = runtimeFor(channel.state);
-    if (runtime.pendingText.length === 0) return;
+    if (runtime.pendingText.length === 0 || runtime.closedTurns.has(turnId)) return;
     if (channel.state.quietStatus === true) return;
+    const partId = runtime.currentPartId;
     const rawChunk = runtime.pendingText;
     const prefix = runtime.needsSeparator ? "\n\n" : "";
     const text = `${prefix}${rawChunk}`;
     runtime.pendingText = "";
+    const nextSentText = runtime.partSentText + rawChunk;
     const result = await openOrAppendChunks(
       channel,
       turnId,
       displayMode,
       [{ text, type: "markdown_text" }],
-      { textChars: text.length },
+      {
+        ...(partId !== undefined && {
+          partId,
+          partSentChars: nextSentText.length,
+          partSentSha256: sha256(nextSentText),
+        }),
+        textChars: text.length,
+      },
     );
     if (result === "ok") {
-      runtime.partSentText += rawChunk;
+      runtime.partSentText = nextSentText;
       runtime.needsSeparator = false;
     }
   });
@@ -778,27 +858,31 @@ export function bufferStreamTextDelta(
   },
 ): void {
   const { delta, partId, streaming, turnId } = input;
-  if (!streaming.enabled || delta.length === 0) return;
+  if (!streaming.enabled || !streaming.streamText || delta.length === 0) return;
   const { channel } = ctx;
   if (ctx.session.schedule !== undefined || channel.state.quietStatus === true) return;
   const active = channel.state.activeStream;
-  if (
-    active != null &&
-    active.turnId === turnId &&
-    (active.fellBack === true || active.stoppedByUser === true || active.finalized === true)
-  ) {
-    return;
-  }
+  if (active != null && active.turnId === turnId && active.kind !== "open") return;
+  if (active?.kind === "open" && active.turnId !== turnId) return;
   const runtime = runtimeFor(channel.state);
-  if (runtime.closed) return;
+  if (runtime.closed || runtime.closedTurns.has(turnId)) return;
+  if (active?.kind === "open" && active.turnId === turnId) {
+    ensureStreamLifetimeTimer(channel);
+    if (
+      active.partId === partId &&
+      (active.partSentChars ?? 0) > 0 &&
+      runtime.partSentText.length === 0
+    ) {
+      return;
+    }
+  }
   if (runtime.currentPartId !== partId) {
     runtime.currentPartId = partId;
     runtime.partSentText = "";
     runtime.pendingText = "";
-    runtime.needsSeparator = active?.turnId === turnId && active.hasText === true;
+    runtime.needsSeparator = active?.kind === "open" && active.turnId === turnId && active.hasText;
   }
   runtime.pendingText += delta;
-  runtime.pendingTurnId = turnId;
   runtime.textWaitUntil = ctx.waitUntil;
   if (runtime.flushTimer !== undefined) return;
   const timer = setTimeout(() => {
@@ -820,10 +904,10 @@ export async function flushStreamNarrationPart(
     readonly turnId: string;
   },
 ): Promise<void> {
-  if (!input.streaming.enabled) return;
-  const runtime = runtimes.get(channel.state);
-  if (runtime === undefined || runtime.currentPartId !== input.partId) return;
-  clearRuntimeTimer(runtime);
+  if (!input.streaming.enabled || !input.streaming.streamText) return;
+  const runtime = runtimeFor(channel.state);
+  if (runtime.currentPartId !== input.partId) return;
+  clearFlushTimer(runtime);
   await enqueue(channel.state, async () => {
     if (runtime.currentPartId !== input.partId) return;
     if (runtime.partSentText.length === 0) {
@@ -838,18 +922,89 @@ export async function flushStreamNarrationPart(
     if (remainder.length === 0) return;
     const prefix = runtime.needsSeparator ? "\n\n" : "";
     const text = `${prefix}${remainder}`;
+    const nextSentText = runtime.partSentText + remainder;
     const result = await openOrAppendChunks(
       channel,
       input.turnId,
       input.streaming.taskDisplayMode,
       [{ text, type: "markdown_text" }],
-      { textChars: text.length },
+      {
+        partId: input.partId,
+        partSentChars: nextSentText.length,
+        partSentSha256: sha256(nextSentText),
+        textChars: text.length,
+      },
     );
     if (result === "ok") {
-      runtime.partSentText += remainder;
+      runtime.partSentText = nextSentText;
       runtime.needsSeparator = false;
     }
   });
+}
+
+async function replaceStoppedStreamText(
+  channel: SlackEventContext,
+  channelId: string,
+  ts: string,
+  text: string,
+): Promise<boolean> {
+  if (text.length > SLACK_MARKDOWN_TEXT_MAX_LENGTH) return false;
+  try {
+    const updated = await channel.slack.request("chat.update", {
+      blocks: [{ text, type: "markdown" }],
+      channel: channelId,
+      text: truncateMessageText(text),
+      ts,
+    });
+    return updated.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+function acknowledgedPrefixLength(
+  open: SlackOpenStreamState,
+  runtime: SlackStreamRuntime,
+  input: { readonly partId?: string; readonly text: string },
+): { readonly matched: boolean; readonly sentChars: number } {
+  if (
+    runtime.partSentText.length > 0 &&
+    (input.partId === undefined || runtime.currentPartId === input.partId)
+  ) {
+    return input.text.startsWith(runtime.partSentText)
+      ? { matched: true, sentChars: runtime.partSentText.length }
+      : { matched: false, sentChars: runtime.partSentText.length };
+  }
+  if (
+    open.partSentChars !== undefined &&
+    open.partSentChars > 0 &&
+    open.partSentSha256 !== undefined &&
+    (input.partId === undefined || open.partId === input.partId)
+  ) {
+    const matched =
+      input.text.length >= open.partSentChars &&
+      sha256(input.text.slice(0, open.partSentChars)) === open.partSentSha256;
+    return { matched, sentChars: open.partSentChars };
+  }
+  return { matched: true, sentChars: 0 };
+}
+
+function markStreamedCardFinalized(
+  state: SlackChannelState,
+  turnId: string,
+  since: number | undefined,
+): void {
+  if (since === undefined) return;
+  const prev = state.taskCards?.[turnId];
+  state.taskCards = {
+    ...state.taskCards,
+    [turnId]: {
+      ...prev,
+      finalizedInStream: true,
+      since,
+      streamed: true,
+    },
+  };
 }
 
 export async function finalizeStreamReply(
@@ -857,94 +1012,96 @@ export async function finalizeStreamReply(
   input: {
     readonly blocks?: readonly unknown[];
     readonly finalTaskCard?: SlackCardMessage | null;
-    readonly hasRemainingWork: boolean;
     readonly partId?: string;
-    readonly streaming: ResolvedSlackStreaming;
     readonly text: string;
-    readonly turnId: string;
+    readonly turnId?: string;
   },
 ): Promise<boolean> {
-  if (!input.streaming.enabled) return false;
   const runtime = runtimeFor(channel.state);
-  clearRuntimeTimer(runtime);
+  clearFlushTimer(runtime);
+  runtime.pendingText = "";
   return await enqueue(channel.state, async () => {
     const active = channel.state.activeStream;
-    if (active == null || active.turnId !== input.turnId) {
-      runtime.pendingText = "";
-      runtime.partSentText = "";
-      runtime.currentPartId = undefined;
-      runtime.needsSeparator = false;
+    if (active == null || (input.turnId !== undefined && active.turnId !== input.turnId)) {
+      resetRuntimePart(runtime);
       return false;
     }
-    if (active.stoppedByUser === true || active.finalized === true) {
+    if (active.kind === "stopped_by_user") {
       resetRuntimePart(runtime);
       return true;
     }
-    if (active.fellBack === true || active.ts === "") {
-      if (active.ts !== "") {
-        await stopActiveStreamInternal(channel, active, { sessionStatus: "processing" });
-      }
-      markFallback(channel.state, input.turnId, active.displayMode, {
-        overflowed: active.overflowed,
-      });
+    if (active.kind === "fallback") {
+      const { channelId, fallbackTs, reason, turnId } = active;
+      channel.state.activeStream = { kind: "fallback", reason, turnId };
       resetRuntimePart(runtime);
+      if (
+        fallbackTs !== undefined &&
+        channelId !== undefined &&
+        input.blocks === undefined &&
+        (await replaceStoppedStreamText(channel, channelId, fallbackTs, input.text))
+      ) {
+        return true;
+      }
       return false;
     }
 
-    const sessionStatus = input.hasRemainingWork ? "processing" : "active";
+    const closedCardSince = active.hasTasks ? active.cardSince : undefined;
+    const taskEntries = Object.values(active.tasks ?? {});
+    const shouldFinalizeCard =
+      active.hasTasks &&
+      (input.finalTaskCard != null ||
+        (taskEntries.length > 0 &&
+          taskEntries.every((task) => task.status === "complete" || task.status === "error")));
     const taskChunks: SlackStreamChunk[] =
-      !input.hasRemainingWork && input.finalTaskCard != null && active.hasTasks === true
+      input.finalTaskCard != null && active.hasTasks
         ? [...projectTaskCardToStream(input.finalTaskCard, active, active.displayMode).chunks]
         : [];
 
+    const closeOpen = async (
+      stopOptions: Parameters<typeof stopOpenStream>[2],
+    ): Promise<"ok" | "stopped_by_user" | "failed"> => {
+      const stopped = await stopOpenStream(channel, active, stopOptions);
+      if (stopped !== "stopped_by_user") channel.state.activeStream = null;
+      if (stopped === "ok" && shouldFinalizeCard) {
+        markStreamedCardFinalized(channel.state, active.turnId, closedCardSince);
+      }
+      resetRuntimePart(runtime);
+      return stopped;
+    };
+
     if (input.blocks !== undefined) {
-      if (!active.hasText && runtime.partSentText.length === 0) {
-        const stopped = await stopActiveStreamInternal(channel, active, {
+      if (!active.hasText) {
+        const stopped = await closeOpen({
           blocks: input.blocks,
           chunks: taskChunks,
-          sessionStatus,
+          sessionStatus: "processing",
         });
-        markFinalized(channel.state, active);
-        resetRuntimePart(runtime);
         return stopped === "ok" || stopped === "stopped_by_user";
       }
-      await stopActiveStreamInternal(channel, active, {
-        chunks: taskChunks,
-        sessionStatus: "processing",
-      });
-      markFinalized(channel.state, active);
-      resetRuntimePart(runtime);
+      const stopped = await closeOpen({ chunks: taskChunks, sessionStatus: "processing" });
+      return stopped === "stopped_by_user";
+    }
+
+    const prefix = acknowledgedPrefixLength(active, runtime, input);
+    if (!prefix.matched) {
+      const stopped = await closeOpen({ chunks: taskChunks, sessionStatus: "processing" });
+      if (stopped === "stopped_by_user") return true;
+      if (!active.hasTasks) {
+        return await replaceStoppedStreamText(channel, active.channelId, active.ts, input.text);
+      }
       return false;
     }
 
-    const samePart = input.partId !== undefined && runtime.currentPartId === input.partId;
-    const sentForPart = samePart ? runtime.partSentText : "";
-    let remainder: string;
-    if (sentForPart.length > 0 && input.text.startsWith(sentForPart)) {
-      remainder = input.text.slice(sentForPart.length);
-    } else if (sentForPart.length === 0) {
-      remainder = input.text;
-    } else {
-      remainder = runtime.pendingText;
-    }
+    const remainder = input.text.slice(prefix.sentChars);
     const separator =
-      remainder.length > 0 &&
-      (runtime.needsSeparator || (sentForPart.length === 0 && active.hasText))
-        ? "\n\n"
-        : "";
+      remainder.length > 0 && prefix.sentChars === 0 && active.hasText ? "\n\n" : "";
     const finalChunkText = `${separator}${remainder}`;
 
-    if (
-      isStreamLifetimeExpired(active, Date.now()) ||
-      active.sentChars + finalChunkText.length > SLACK_MARKDOWN_TEXT_MAX_LENGTH
-    ) {
-      await stopActiveStreamInternal(channel, active, {
-        chunks: taskChunks,
-        sessionStatus: "processing",
-      });
-      markFallback(channel.state, input.turnId, active.displayMode, { overflowed: true });
-      resetRuntimePart(runtime);
-      return false;
+    const expired = Date.now() - active.startedAtMs >= STREAM_MAX_LIFETIME_MS;
+    const tooLong = active.sentChars + finalChunkText.length > SLACK_MARKDOWN_TEXT_MAX_LENGTH;
+    if (expired || tooLong) {
+      const stopped = await closeOpen({ chunks: taskChunks, sessionStatus: "processing" });
+      return stopped === "stopped_by_user";
     }
 
     const chunks: SlackStreamChunk[] = [
@@ -953,74 +1110,75 @@ export async function finalizeStreamReply(
         ? [{ text: finalChunkText, type: "markdown_text" as const }]
         : []),
     ];
-    const stopped = await stopActiveStreamInternal(channel, active, { chunks, sessionStatus });
-    if (stopped === "ok" || stopped === "stopped_by_user") {
-      markFinalized(channel.state, active);
-      resetRuntimePart(runtime);
-      return true;
-    }
-    markFallback(channel.state, input.turnId, active.displayMode);
-    resetRuntimePart(runtime);
-    return false;
+    const stopped = await closeOpen({ chunks, sessionStatus: "processing" });
+    return stopped === "ok" || stopped === "stopped_by_user";
   });
 }
 
-export async function pauseSlackStream(channel: SlackEventContext): Promise<void> {
-  const active = channel.state.activeStream;
-  if (active === undefined || active === null) return;
-  const runtime = runtimeFor(channel.state);
-  clearRuntimeTimer(runtime);
-  await enqueue(channel.state, async () => {
-    const current = channel.state.activeStream;
-    if (current === undefined || current === null) return;
-    if (current.ts !== "" && current.stoppedByUser !== true && current.fellBack !== true) {
-      const pending = runtime.pendingText;
-      runtime.pendingText = "";
-      const prefix = pending.length > 0 && runtime.needsSeparator ? "\n\n" : "";
-      const chunks: SlackStreamChunk[] =
-        pending.length > 0 &&
-        current.sentChars + prefix.length + pending.length <= STREAM_MAX_MARKDOWN_CHARS
-          ? [{ text: `${prefix}${pending}`, type: "markdown_text" }]
-          : [];
-      await stopActiveStreamInternal(channel, current, { chunks, sessionStatus: "suspended" });
-    }
-    channel.state.activeStream = null;
-    resetRuntimePart(runtime);
-  });
-}
-
-export async function finishSlackStream(
+export async function pauseSlackStream(
   channel: SlackEventContext,
-  turnId?: string,
-): Promise<void> {
-  const active = channel.state.activeStream;
-  if (active === undefined || active === null) return;
-  if (turnId !== undefined && active.turnId !== turnId) return;
+  input: {
+    readonly blockedCard?: SlackCardMessage | null;
+    readonly turnId?: string;
+  } = {},
+): Promise<boolean> {
   const runtime = runtimeFor(channel.state);
-  clearRuntimeTimer(runtime);
-  await enqueue(channel.state, async () => {
-    const current = channel.state.activeStream;
-    if (current === undefined || current === null) return;
-    if (turnId !== undefined && current.turnId !== turnId) return;
-    if (current.ts !== "" && current.stoppedByUser !== true && current.fellBack !== true) {
-      await stopActiveStreamInternal(channel, current, { sessionStatus: "active" });
+  clearFlushTimer(runtime);
+  runtime.pendingText = "";
+  return await enqueue(channel.state, async () => {
+    const active = channel.state.activeStream;
+    const targetTurnId = input.turnId ?? active?.turnId;
+    if (
+      active?.kind === "stopped_by_user" &&
+      (input.turnId === undefined || active.turnId === input.turnId)
+    ) {
+      resetRuntimePart(runtime);
+      return false;
     }
-    channel.state.activeStream = null;
+    let pausedTaskStream = false;
+    if (active?.kind === "open" && (input.turnId === undefined || active.turnId === input.turnId)) {
+      const chunks =
+        input.blockedCard != null && active.hasTasks
+          ? [...projectTaskCardToStream(input.blockedCard, active, active.displayMode).chunks]
+          : [];
+      const stopped = await stopOpenStream(channel, active, {
+        chunks,
+        sessionStatus: "suspended",
+      });
+      if (stopped === "stopped_by_user") {
+        resetRuntimePart(runtime);
+        return false;
+      }
+      pausedTaskStream = stopped === "ok" && active.hasTasks;
+    }
+    if (targetTurnId !== undefined) {
+      channel.state.activeStream = { kind: "fallback", reason: "paused", turnId: targetTurnId };
+    }
     resetRuntimePart(runtime);
+    return pausedTaskStream;
   });
 }
 
-export function resetSlackStreamRuntime(state: SlackChannelState): void {
-  const runtime = runtimes.get(state);
-  if (runtime === undefined) return;
-  clearRuntimeTimer(runtime);
-  resetRuntimePart(runtime);
-}
-
-function resetRuntimePart(runtime: SlackStreamRuntime): void {
-  runtime.currentPartId = undefined;
-  runtime.partSentText = "";
-  runtime.pendingText = "";
-  runtime.pendingTurnId = undefined;
-  runtime.needsSeparator = false;
+export async function finishSlackStream(channel: SlackEventContext, turnId: string): Promise<void> {
+  const runtime = runtimeFor(channel.state);
+  const currentActive = channel.state.activeStream;
+  if (currentActive == null || currentActive.turnId === turnId) {
+    clearTimers(runtime);
+    runtime.pendingText = "";
+  }
+  runtime.closedTurns.add(turnId);
+  if (runtime.closedTurns.size > 40) {
+    const oldest = runtime.closedTurns.values().next().value;
+    if (oldest !== undefined) runtime.closedTurns.delete(oldest);
+  }
+  await enqueue(channel.state, async () => {
+    const open = openStreamFor(channel.state, turnId);
+    if (open !== undefined) {
+      await stopOpenStream(channel, open, { sessionStatus: "active" });
+    }
+    if (channel.state.activeStream?.turnId === turnId) {
+      channel.state.activeStream = null;
+      resetRuntimePart(runtime);
+    }
+  });
 }

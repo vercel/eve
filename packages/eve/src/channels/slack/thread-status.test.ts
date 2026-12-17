@@ -401,33 +401,92 @@ describe("Slack ordinary-thread Agent Session lifecycle", () => {
     }
   });
 
-  it("sends pendingSessionTitle on the first agents.sessions.setStatus call and remembers Agent Sessions support across turns", async () => {
-    const bodies: Array<Record<string, unknown>> = [];
-    const { channel, startTyping } = createThreadSessionHarness((body) => {
-      bodies.push(body);
+  it("sends pendingSessionTitle on the first agents.sessions.setStatus call, falls back to rename when session already exists, and skips redundant typing across turns", async () => {
+    const calls: Array<{ readonly body: Record<string, unknown>; readonly method: string }> = [];
+    let echoTitle = true;
+    const state = {
+      channelId: "C01",
+      pendingSessionTitle: "  Deploy   triage  ",
+      teamId: "T01",
+      threadTs: "1700000000.000001",
+    } as SlackChannelState;
+    const request = vi.fn(async (operation: string, body: unknown) => {
+      const record = body as Record<string, unknown>;
+      calls.push({ body: record, method: operation });
+      if (operation === "agents.sessions.setStatus") {
+        return {
+          ok: true,
+          ...(echoTitle && typeof record.title === "string" && { title: record.title }),
+        };
+      }
       return { ok: true };
     });
-    channel.state.pendingSessionTitle = "  Deploy   triage  ";
+    const startTyping = vi.fn(async () => {});
+    const channel: SlackEventContext = {
+      slack: {
+        channelId: "C01",
+        codeChannel: false,
+        request,
+        teamId: "T01",
+        threadTs: "1700000000.000001",
+      } as never,
+      state,
+      thread: { startTyping } as never,
+    };
 
     await showStatus(channel, "Thinking...");
     await clearStatus(channel);
-    await showStatus(channel, "Turn 2...");
-    await clearStatus(channel);
-
-    expect(bodies).toEqual([
+    expect(calls).toEqual([
       {
-        channel_id: "C01",
-        status: "processing",
-        thread_ts: "1700000000.000001",
-        title: "Deploy triage",
+        body: {
+          channel_id: "C01",
+          status: "processing",
+          thread_ts: "1700000000.000001",
+          title: "Deploy triage",
+        },
+        method: "agents.sessions.setStatus",
       },
-      { channel_id: "C01", status: "active", thread_ts: "1700000000.000001" },
-      { channel_id: "C01", status: "processing", thread_ts: "1700000000.000001" },
-      { channel_id: "C01", status: "active", thread_ts: "1700000000.000001" },
+      {
+        body: { channel_id: "C01", status: "active", thread_ts: "1700000000.000001" },
+        method: "agents.sessions.setStatus",
+      },
     ]);
     expect(channel.state.agentSessionTitle).toBe("Deploy triage");
     expect(channel.state.pendingSessionTitle).toBeNull();
     expect(startTyping).not.toHaveBeenCalled();
+
+    echoTitle = false;
+    channel.state.pendingSessionTitle = "Updated topic";
+    await showStatus(channel, "Turn 2...");
+    await clearStatus(channel);
+    expect(calls.slice(2)).toEqual([
+      {
+        body: {
+          channel_id: "C01",
+          status: "processing",
+          thread_ts: "1700000000.000001",
+          title: "Updated topic",
+        },
+        method: "agents.sessions.setStatus",
+      },
+      {
+        body: {
+          channel_id: "C01",
+          thread_ts: "1700000000.000001",
+          title: "Updated topic",
+        },
+        method: "agents.sessions.rename",
+      },
+      {
+        body: { channel_id: "C01", status: "active", thread_ts: "1700000000.000001" },
+        method: "agents.sessions.setStatus",
+      },
+    ]);
+    expect(channel.state.agentSessionTitle).toBe("Updated topic");
+    expect(startTyping).not.toHaveBeenCalled();
+
+    await hideStatus(channel);
+    expect(startTyping).toHaveBeenCalledWith();
   });
 
   it.each(["not_authorized", "feature_disabled"] as const)(

@@ -17,7 +17,11 @@ import { isObject } from "#shared/guards.js";
 import { cardToBlocks, cardToFallbackText } from "#channels/slack/blocks.js";
 import { resolveSlackInboundMrkdwn } from "#channels/slack/inbound-content.js";
 import { slackThreadTsParam } from "#channels/slack/code-channel.js";
-import { renameSlackSession, setSlackSessionStatus } from "#channels/slack/session-status.js";
+import {
+  renameSlackSession,
+  setSlackSessionStatus,
+  type SlackSessionTitleCallbacks,
+} from "#channels/slack/session-status.js";
 import { normalizeSessionTitle, truncateTypingStatus } from "#channels/slack/limits.js";
 import { slackMrkdwnToGfm } from "#channels/slack/mrkdwn.js";
 import { compareSlackTs } from "#channels/slack/thread.js";
@@ -327,10 +331,11 @@ export interface SlackThread {
   /**
    * Set or rename the Slack Agent Session title for this conversation via
    * `agents.sessions.rename` (falling back to `assistant.threads.setTitle`
-   * when Agent Sessions is unsupported). Truncates to Slack's 200-character
-   * limit, skips unchanged titles, and defers on `session_not_found` so the
-   * next `agents.sessions.setStatus` applies it on creation. Failures are
-   * logged and swallowed.
+   * when Agent Sessions is unsupported). Titles are visible to all members of
+   * the channel; in a code channel, renaming the session also renames the
+   * channel. Truncates to Slack's 200-character limit, skips unchanged titles,
+   * and defers on `session_not_found` so the next `agents.sessions.setStatus`
+   * applies it. Failures are logged and swallowed.
    */
   setTitle(title: string): Promise<void>;
 
@@ -546,12 +551,7 @@ export function buildSlackBinding(input: {
   readonly onThreadTsChanged?: (ts: string) => void;
   readonly threadRootGone?: () => Promise<boolean>;
   readonly onPosted?: () => void;
-  readonly sessionTitle?: {
-    readonly get?: () => string | null | undefined;
-    readonly isUnsupported?: () => boolean;
-    readonly onApplied?: (title: string) => void;
-    readonly onDeferred?: (title: string) => void;
-  };
+  readonly sessionTitle?: SlackSessionTitleCallbacks;
   readonly threadCache?: SlackThreadCache;
   readonly unfurls?: SlackUnfurlOptions;
 }): SlackBinding {
@@ -940,7 +940,7 @@ export function buildSlackBinding(input: {
       }
       if (input.sessionTitle?.get?.() === normalized) return;
       if (input.sessionTitle?.isUnsupported?.() !== true) {
-        const result = await renameSlackSession(
+        const { result } = await renameSlackSession(
           {
             channelId: input.channelId,
             codeChannel,

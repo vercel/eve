@@ -1,7 +1,7 @@
 import { createLogger, logError } from "#context/logging.js";
 import type { SlackApiResponse } from "#channels/slack/api.js";
 import { normalizeSessionTitle } from "#channels/slack/limits.js";
-import type { SlackContext, SlackHandle } from "#channels/slack/types.js";
+import type { SlackChannelState, SlackContext, SlackHandle } from "#channels/slack/types.js";
 
 const log = createLogger("slack.session-status");
 
@@ -16,25 +16,38 @@ export type SlackSessionRenameResult =
   | "unsupported"
   | "failed";
 
-/** The Agent Session lifecycle status eve last recorded for the conversation. */
+/** The Agent Session lifecycle status eve last recorded for the current turn. */
 export interface SlackAgentSessionStatus {
   readonly atMs: number;
   readonly failedAtMs?: number;
-  readonly status: SlackSessionStatus | "unsupported" | "failed";
-}
-
-export function isAgentSessionSupported(
-  status: SlackAgentSessionStatus | null | undefined,
-): boolean {
-  return (
-    status?.status === "processing" || status?.status === "suspended" || status?.status === "active"
-  );
+  readonly status: "processing" | "suspended" | "cleared" | "unsupported" | "failed";
 }
 
 export type SlackSessionHandle = Pick<
   SlackHandle,
   "channelId" | "codeChannel" | "request" | "teamId" | "threadTs"
 >;
+
+export interface SlackSessionTitleCallbacks {
+  readonly get?: () => string | null | undefined;
+  readonly isUnsupported?: () => boolean;
+  readonly onApplied?: (title: string) => void;
+  readonly onDeferred?: (title: string) => void;
+}
+
+export function slackSessionTitleCallbacks(state: SlackChannelState): SlackSessionTitleCallbacks {
+  return {
+    get: () => state.agentSessionTitle,
+    isUnsupported: () => state.agentSessionStatus?.status === "unsupported",
+    onApplied(title) {
+      state.agentSessionTitle = title;
+      state.pendingSessionTitle = null;
+    },
+    onDeferred(title) {
+      state.pendingSessionTitle = title;
+    },
+  };
+}
 
 const MISSING_STOP_SUBSCRIPTION_WARNING = "missing_agent_session_stopped_event_subscription";
 const MAX_WARNED_TEAMS = 1_000;
@@ -72,7 +85,10 @@ export async function setSlackSessionStatus(
   slack: SlackSessionHandle,
   status: SlackSessionStatus,
   teamId: string | undefined = slack.teamId,
-  options?: { readonly title?: string },
+  options?: {
+    readonly onTitleConfirmed?: (confirmed: boolean, normalizedTitle: string) => void;
+    readonly title?: string;
+  },
 ): Promise<SlackSessionStatusResult> {
   if (!slack.channelId || (!slack.codeChannel && !slack.threadTs)) return "skipped";
   const normalizedTitle =
@@ -88,6 +104,9 @@ export async function setSlackSessionStatus(
     if (response.ok === true) {
       if (hasSlackWarning(response, MISSING_STOP_SUBSCRIPTION_WARNING)) {
         warnMissingStopSubscriptionOnce(teamId, slack.channelId);
+      }
+      if (normalizedTitle !== undefined) {
+        options?.onTitleConfirmed?.(response.title === normalizedTitle, normalizedTitle);
       }
       return "ok";
     }
@@ -115,10 +134,10 @@ export async function setSlackSessionStatus(
 export async function renameSlackSession(
   slack: SlackSessionHandle,
   title: string,
-): Promise<SlackSessionRenameResult> {
+): Promise<{ readonly normalized?: string; readonly result: SlackSessionRenameResult }> {
   const normalized = normalizeSessionTitle(title);
   if (normalized === undefined || !slack.channelId || (!slack.codeChannel && !slack.threadTs)) {
-    return "skipped";
+    return { result: "skipped" };
   }
   const body = {
     channel_id: slack.channelId,
@@ -127,24 +146,24 @@ export async function renameSlackSession(
   };
   try {
     const response = await slack.request("agents.sessions.rename", body);
-    if (response.ok === true) return "ok";
+    if (response.ok === true) return { normalized, result: "ok" };
     const error = typeof response.error === "string" ? response.error : undefined;
-    if (error === "session_not_found") return "session_not_found";
+    if (error === "session_not_found") return { normalized, result: "session_not_found" };
     if (!slack.codeChannel && error !== undefined && UNSUPPORTED_SESSION_ERRORS.has(error)) {
       log.debug("agents.sessions.rename unavailable for this Slack app", {
         channelId: slack.channelId,
         error,
       });
-      return "unsupported";
+      return { normalized, result: "unsupported" };
     }
     log.warn("agents.sessions.rename returned not-ok", {
       channelId: slack.channelId,
       error: response.error,
     });
-    return "failed";
+    return { normalized, result: "failed" };
   } catch (error) {
     logError(log, "agents.sessions.rename threw", error, { channelId: slack.channelId });
-    return "failed";
+    return { normalized, result: "failed" };
   }
 }
 

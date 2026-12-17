@@ -29,14 +29,18 @@ import type { SlackInteractionCardChain, SlackTaskCardResult } from "#channels/s
 import type { TaskCard } from "#channel/task-card.js";
 import {
   bufferStreamTextDelta,
-  finalizeStreamReply,
+  ensureStreamLifetimeTimer,
   flushStreamNarrationPart,
   pauseSlackStream,
   resetSlackStreamRuntime,
   resolveSlackStreaming,
   type ResolvedSlackStreaming,
 } from "#channels/slack/stream.js";
-import { flushTaskCards, renderFinishedTaskCard } from "#channels/slack/task-card.js";
+import {
+  flushTaskCards,
+  recordStreamedTaskCard,
+  renderLatestTaskCardSnapshot,
+} from "#channels/slack/task-card.js";
 import { refusedAnswerOf, requestBatchOf } from "#channel/interaction-prompts.js";
 import {
   postedIn,
@@ -475,9 +479,28 @@ export function createDefaultSlackEvents(options?: {
   const streaming = options?.streaming ?? resolveSlackStreaming(undefined);
   const taskCard = options?.taskCard;
   return {
-    async "turn.paused"(_event, { channel }) {
-      await flushTaskCards(channel);
-      if (streaming.enabled) await pauseSlackStream(channel);
+    async "turn.paused"(event, ctx) {
+      const { channel } = ctx;
+      const turnId = event.data.turnId;
+      await flushTaskCards(channel, turnId);
+      if (streaming.enabled) {
+        const blockedSnapshot =
+          taskCard !== undefined && ctx.view !== undefined
+            ? renderLatestTaskCardSnapshot(channel, sessionTables(ctx.view), turnId, taskCard)
+            : undefined;
+        const pausedTaskStream = await pauseSlackStream(channel, {
+          blockedCard: blockedSnapshot?.card,
+          turnId,
+        });
+        if (pausedTaskStream && blockedSnapshot !== undefined) {
+          recordStreamedTaskCard(
+            channel.state,
+            turnId,
+            blockedSnapshot.since,
+            blockedSnapshot.card,
+          );
+        }
+      }
       await hideStatus(channel);
     },
 
@@ -496,6 +519,7 @@ export function createDefaultSlackEvents(options?: {
 
     "model.started"(event, ctx) {
       const { channel } = ctx;
+      if (streaming.enabled) ensureStreamLifetimeTimer(channel);
       const turnId = event.scope?.turnId;
       if (turnId === undefined) return;
       const firstRun = turnsJustStarted.delete(channel.state);
@@ -657,27 +681,27 @@ export function createDefaultSlackEvents(options?: {
       stopStatusKeepalive(channel.state);
       channel.state.threadStatus = null;
       await flushTaskCards(channel, turnId);
-      if (streaming.enabled && turnId !== undefined) {
-        const tables = ctx.view === undefined ? undefined : sessionTables(ctx.view);
-        const hasRemainingWork = tables !== undefined && waiting(tables, turnId)?.on === "work";
-        const finalTaskCard =
-          !hasRemainingWork &&
-          tables !== undefined &&
-          channel.state.activeStream?.hasTasks === true &&
-          taskCard !== undefined
-            ? renderFinishedTaskCard(channel, tables, turnId, taskCard)
-            : null;
-        const handled = await finalizeStreamReply(channel, {
-          finalTaskCard,
-          hasRemainingWork,
-          partId: data.partId,
-          streaming,
-          text,
-          turnId,
-        });
-        if (handled) return;
-      }
-      await deliverCompletedSlackReply(channel, text, { rootGone, turnId });
+      const tables = ctx.view === undefined ? undefined : sessionTables(ctx.view);
+      const active = channel.state.activeStream;
+      const finishedSnapshot =
+        streaming.enabled &&
+        turnId !== undefined &&
+        tables !== undefined &&
+        active?.kind === "open" &&
+        active.turnId === turnId &&
+        active.hasTasks &&
+        taskCard !== undefined
+          ? renderLatestTaskCardSnapshot(channel, tables, turnId, taskCard, {
+              requireAllTasksSettled: true,
+              state: "finished",
+            })
+          : undefined;
+      await deliverCompletedSlackReply(channel, text, {
+        finalTaskCard: finishedSnapshot?.card,
+        partId: data.partId,
+        rootGone,
+        turnId,
+      });
     },
 
     async "turn.settled"({ data }, { channel }) {

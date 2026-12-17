@@ -75,7 +75,7 @@ import type { SlackRenderChain } from "#channels/slack/renderers.js";
 import type { SlackTransportOptions } from "#channels/slack/transport.js";
 import type { GenericReceiveInput } from "#shared/channel-definition.js";
 import { createLogger, logError } from "#context/logging.js";
-import { normalizeSessionTitle } from "#channels/slack/limits.js";
+import { slackSessionTitleCallbacks } from "#channels/slack/session-status.js";
 
 const log = createLogger("slack.dispatch");
 const PRIVATE_SLACK_RUN_TITLE = "Private message";
@@ -176,20 +176,6 @@ export async function dispatchSlackMessage(input: {
   const continuationToken = codeChannel
     ? slackCodeChannelContinuationToken(input.message.channelId)
     : slackContinuationToken({ channelId: input.message.channelId, threadTs });
-  const { thread, slack } = buildSlackBinding({
-    api: input.api,
-    appId: input.appId,
-    botToken: input.credentials?.botToken,
-    botUserId: input.botUserId,
-    channelId: input.message.channelId,
-    threadTs,
-    codeChannel,
-    replyThreadTs: () => replyThreadTs ?? undefined,
-    threadHasReplies: isThreadReply,
-    installationTeamId: input.installationTeamId,
-    teamId: input.message.teamId,
-    threadCache: input.threadCache,
-  });
   const channelState: SlackChannelState = {
     channelId: input.message.channelId,
     installationTeamId: input.installationTeamId ?? null,
@@ -200,6 +186,21 @@ export async function dispatchSlackMessage(input: {
     ...(codeChannel && { codeChannel: true, replyThreadTs }),
     ...(edit !== undefined && { quiet: true }),
   };
+  const { thread, slack } = buildSlackBinding({
+    api: input.api,
+    appId: input.appId,
+    botToken: input.credentials?.botToken,
+    botUserId: input.botUserId,
+    channelId: input.message.channelId,
+    threadTs,
+    codeChannel,
+    replyThreadTs: () => replyThreadTs ?? undefined,
+    sessionTitle: slackSessionTitleCallbacks(channelState),
+    threadHasReplies: isThreadReply,
+    installationTeamId: input.installationTeamId,
+    teamId: input.message.teamId,
+    threadCache: input.threadCache,
+  });
   const sessionDefaultAuth =
     author === undefined
       ? null
@@ -287,9 +288,12 @@ export async function dispatchSlackMessage(input: {
     return;
   }
   if (edit === undefined && result.status === "deferred") channelState.quiet = true;
-  if (edit === undefined && result.title !== undefined) {
-    const normalizedTitle = normalizeSessionTitle(result.title);
-    if (normalizedTitle !== undefined) channelState.pendingSessionTitle = normalizedTitle;
+  if (
+    edit === undefined &&
+    result.sessionTitle !== undefined &&
+    result.sessionTitle.trim() !== ""
+  ) {
+    channelState.pendingSessionTitle = result.sessionTitle;
   }
   const acknowledgedBeforeSend =
     acknowledged === undefined && channelState.quiet !== true

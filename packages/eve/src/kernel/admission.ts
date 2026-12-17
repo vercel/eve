@@ -4,15 +4,7 @@ import {
   type PrincipalAuth,
   type TurnPrincipalPolicy,
 } from "#kernel/principal.js";
-import {
-  CONNECTION_EVENT_CHANNEL_KIND,
-  SUBSCRIPTION_CHANNEL_KIND,
-} from "#protocol/session-events/delivery-kinds.js";
-
-const EVENT_CHANNEL_KINDS: ReadonlySet<string> = new Set([
-  SUBSCRIPTION_CHANNEL_KIND,
-  CONNECTION_EVENT_CHANNEL_KIND,
-]);
+import { isEventChannelKind } from "#protocol/session-events/delivery-kinds.js";
 
 export interface SteeringTurn {
   readonly callerCallId: string | undefined;
@@ -33,10 +25,6 @@ export interface AdmissionDelivery {
   readonly principalPolicy?: TurnPrincipalPolicy;
   readonly reply?: true;
   readonly turnPolicy?: "steer" | "queue";
-}
-
-export function isEventChannelKind(channelKind: string): boolean {
-  return EVENT_CHANNEL_KINDS.has(channelKind);
 }
 
 export function isSteeringDelivery(

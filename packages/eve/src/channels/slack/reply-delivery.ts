@@ -1,8 +1,9 @@
 import { replyTextOf } from "#channel/reply.js";
 import { createLogger } from "#context/logging.js";
 import { SLACK_MARKDOWN_TEXT_MAX_LENGTH, truncateMessageText } from "#channels/slack/limits.js";
+import type { SlackCardMessage } from "#channels/slack/renderers.js";
 import { reportUndeliveredReply } from "#channel/undelivered-reply.js";
-import { finalizeStreamReply, resolveSlackStreaming } from "#channels/slack/stream.js";
+import { finalizeStreamReply } from "#channels/slack/stream.js";
 import type {
   SlackChannelInternalEvents,
   SlackChannelState,
@@ -91,27 +92,31 @@ export async function postCompletedSlackReply(
 export async function deliverCompletedSlackReply(
   channel: SlackContext,
   reply: SlackCompletedReply,
-  { rootGone, ...logFields }: { readonly rootGone?: Promise<boolean>; readonly turnId?: string },
+  {
+    finalTaskCard,
+    partId,
+    rootGone,
+    ...logFields
+  }: {
+    readonly finalTaskCard?: SlackCardMessage | null;
+    readonly partId?: string;
+    readonly rootGone?: Promise<boolean>;
+    readonly turnId?: string;
+  },
 ): Promise<void> {
   if (await (rootGone ?? checkThreadRootGone(channel))) {
     log.warn(ROOT_GONE_LOG, logFields);
     return;
   }
   const eventChannel = "state" in channel ? (channel as SlackEventContext) : undefined;
-  const activeStream = eventChannel?.state.activeStream;
-  if (
-    eventChannel !== undefined &&
-    activeStream != null &&
-    activeStream.ts !== "" &&
-    (logFields.turnId === undefined || activeStream.turnId === logFields.turnId)
-  ) {
+  if (eventChannel !== undefined) {
     const { blocks, markdown } = typeof reply === "string" ? { markdown: reply } : reply;
     const finalized = await finalizeStreamReply(eventChannel, {
       ...(blocks !== undefined && { blocks }),
-      hasRemainingWork: false,
-      streaming: resolveSlackStreaming({ taskDisplayMode: activeStream.displayMode }),
+      ...(finalTaskCard !== undefined && { finalTaskCard }),
+      ...(partId !== undefined && { partId }),
       text: markdown,
-      turnId: activeStream.turnId,
+      ...(logFields.turnId !== undefined && { turnId: logFields.turnId }),
     });
     if (finalized) return;
   }

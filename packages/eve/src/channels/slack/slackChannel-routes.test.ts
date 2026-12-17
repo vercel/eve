@@ -8,6 +8,9 @@ import {
   type ChannelReceiveContext,
 } from "#channel/channel-operations.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { SessionKey } from "#context/keys.js";
+import { emptySessionView, foldLine } from "#protocol/session-projection/fold.js";
 import { Card, CardText } from "#channels/slack/cards.js";
 import type { SlackPostInput } from "#channels/slack/api.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
@@ -1384,11 +1387,49 @@ describe("slackChannel message status and guidance", () => {
     );
   });
 
-  it("seeds initial Agent Session title from hook result and keeps deferred monotonic across tool settlement", async () => {
+  it("seeds Slack Agent Session title from opt-in sessionTitle (not workflow title), defers hook-side setTitle, and exposes monotonic deferred on TaskCard", async () => {
+    const answer = fetchMock.getMockImplementation() as (
+      request: string | URL | Request,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (req: string | URL | Request, init?: RequestInit) => {
+      if (String(req).endsWith("agents.sessions.rename")) {
+        return Response.json({ ok: false, error: "session_not_found" });
+      }
+      if (String(req).endsWith("agents.sessions.setStatus")) {
+        const body = decodeSlackApiBody(
+          init?.body,
+          init?.headers ? new Headers(init.headers).get("content-type") : null,
+        ) as Record<string, unknown>;
+        return Response.json({
+          ok: true,
+          ...(typeof body.title === "string" && { title: body.title }),
+        });
+      }
+      return answer(req, init);
+    });
+
+    const seenDeferred: Array<boolean | undefined> = [];
     const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
     const channel = slackChannel({
       credentials: { botToken: "xoxb-test" },
-      onMessage: () => ({ auth: null, status: "deferred", title: "Release triage" }),
+      async onMessage(ctx) {
+        await ctx.thread.setTitle("Hook deferred title");
+        return {
+          auth: null,
+          sessionTitle: "Release triage",
+          status: "deferred",
+          title: "Internal run title",
+        };
+      },
+      renderers: [
+        {
+          taskCard(card) {
+            seenDeferred.push(card.deferred);
+            return null;
+          },
+        },
+      ],
     });
 
     await firePost(channel, threadReply(), send);
@@ -1400,14 +1441,12 @@ describe("slackChannel message status and guidance", () => {
     });
     await harness.deliver(input);
     await harness.step("turn");
-    expect(harness.channel.state.deferredTurnIds).toEqual(["t1"]);
     expect(slackCalls("agents.sessions.setStatus")).toEqual([]);
 
     await harness.step("model");
     await harness.step("tool");
     await harness.step("model");
     expect(harness.channel.state.quietStatus).toBeNull();
-    expect(harness.channel.state.deferredTurnIds).toEqual(["t1"]);
     expect(slackCalls("agents.sessions.setStatus")).toEqual([
       {
         channel_id: "C01",
@@ -1417,6 +1456,108 @@ describe("slackChannel message status and guidance", () => {
       },
     ]);
     expect(slackCalls("assistant.threads.setStatus")).toEqual([]);
+
+    const tables = emptySessionView();
+    const roundTrippedState = JSON.parse(
+      JSON.stringify(harness.channel.state),
+    ) as SlackChannelState;
+    harness.channel.state = roundTrippedState;
+    foldLine(
+      tables,
+      {
+        at: "2026-12-17T00:00:01.000Z",
+        facts: [
+          { data: {}, type: "session.started" },
+          { data: { deliveryId: "d1" }, type: "delivery.admitted" },
+          {
+            data: { cause: { deliveryId: "d1" }, follows: null, turnId: "t1" },
+            type: "turn.started",
+          },
+          {
+            data: { owner: { turnId: "t1" }, runId: "r1" },
+            scope: { runId: "r1", turnId: "t1" },
+            type: "model.requested",
+          },
+          {
+            data: {
+              callId: "c_task",
+              capability: { kind: "agent", name: "researcher" },
+              input: {},
+              owner: { runId: "r1" },
+            },
+            scope: { runId: "r1", turnId: "t1" },
+            type: "call.requested",
+          },
+          {
+            data: {
+              kind: "agent",
+              name: "researcher",
+              startedBy: { callId: "c_task" },
+              taskId: "task_1",
+            },
+            type: "task.started",
+          },
+          {
+            data: { callId: "c_task", taskId: "task_1" },
+            scope: { runId: "r1", turnId: "t1" },
+            type: "call.started",
+          },
+        ],
+      },
+      0,
+      { retention: "operational" },
+    );
+    if (isCompiledChannel(channel)) {
+      const store = new ContextContainer();
+      store.setVirtualContext(SessionKey, {
+        auth: { current: null, initiator: null },
+        sessionId: "s1",
+        turn: { id: "t1", sequence: 0 },
+      });
+      await contextStorage.run(store, () =>
+        channel.adapter.committed?.(
+          {
+            facts: [
+              {
+                data: { callId: "c_task", taskId: "task_1" },
+                scope: { runId: "r1", turnId: "t1" },
+                type: "call.started",
+              },
+            ],
+            position: 0,
+          },
+          { ...harness.channel, view: tables } as never,
+        ),
+      );
+    }
+    expect(seenDeferred).toEqual([true]);
+
+    const titleOnlySend = vi.fn().mockResolvedValue({ sessionId: "s2" });
+    const titleOnlyChannel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      async onMessage(ctx) {
+        await ctx.thread.setTitle("Deferred from hook");
+        return { auth: null, title: "Internal run title only" };
+      },
+    });
+    await firePost(titleOnlyChannel, threadReply(), titleOnlySend);
+    const [, hookInput] = titleOnlySend.mock.calls[0]! as [
+      string,
+      ObservedChannelDelivery<SlackChannelState>,
+    ];
+    const hookHarness = slackRenderingHarness(titleOnlyChannel, {
+      channelId: "C01",
+      teamId: "T01",
+      threadTs: "1700000000.000001",
+    });
+    await hookHarness.deliver(hookInput);
+    await hookHarness.step("turn");
+    expect(slackCalls("agents.sessions.setStatus").at(-1)).toEqual({
+      channel_id: "C01",
+      status: "processing",
+      thread_ts: "1700000000.000001",
+      title: "Deferred from hook",
+    });
   });
 
   it("sends a hook's turnPolicy with its message, in place of the channel's", async () => {

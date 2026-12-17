@@ -18,6 +18,7 @@ import {
   type SlackTransportOptions,
 } from "#channels/slack/transport.js";
 import { composeInteractionCards, composeSlackRenderers } from "#channels/slack/renderers.js";
+import { slackSessionTitleCallbacks } from "#channels/slack/session-status.js";
 import { resolveSlackStreaming, stopSlackStream } from "#channels/slack/stream.js";
 import {
   markDeferredTurn,
@@ -84,17 +85,7 @@ function rebuildSlackContext(
     onPosted() {
       state.postedInThread = true;
     },
-    sessionTitle: {
-      get: () => state.agentSessionTitle,
-      isUnsupported: () => state.agentSessionStatus?.status === "unsupported",
-      onApplied(title) {
-        state.agentSessionTitle = title;
-        state.pendingSessionTitle = null;
-      },
-      onDeferred(title) {
-        state.pendingSessionTitle = title;
-      },
-    },
+    sessionTitle: slackSessionTitleCallbacks(state),
   });
   return { thread, slack, state };
 }
@@ -120,9 +111,13 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     maxBytes: maxBytesOf(uploadPolicy),
   });
   const onAnswers = config.onAnswers ?? defaultOnAnswers;
-  const streaming = resolveSlackStreaming(config.streaming);
-  const interactionCard = composeInteractionCards(config.renderers ?? []);
-  const rendering = composeSlackRenderers(config.renderers ?? [], {
+  const renderers = config.renderers ?? [];
+  const hasReplyOverride = renderers.some(
+    (renderer) => renderer.events?.["content.completed"] !== undefined,
+  );
+  const streaming = resolveSlackStreaming(config.streaming, { hasReplyOverride });
+  const interactionCard = composeInteractionCards(renderers);
+  const rendering = composeSlackRenderers(renderers, {
     events: {
       ...createDefaultSlackEvents({
         streaming,
@@ -295,8 +290,8 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     channel.adapter.close = (state) => {
       const slackState = state as SlackChannelState;
       stopStatusKeepalive(slackState, { close: true });
-      stopTaskCardWrites(slackState, { close: true });
-      stopSlackStream(slackState, { close: true });
+      stopTaskCardWrites(slackState);
+      stopSlackStream(slackState);
     };
   }
   return channel;
@@ -307,9 +302,18 @@ function defaultOnAnswers(ctx: SlackAnswerContext): SlackAnswerResult {
 }
 
 function followSessionTitle(state: SlackChannelState, payload: ChannelDelivery<unknown>): void {
-  if (payload.message === undefined || state.agentSessionTitle != null) return;
+  if (payload.message === undefined) return;
   const stamped = payload.state as Partial<SlackChannelState> | undefined;
-  if (typeof stamped?.pendingSessionTitle === "string" && stamped.pendingSessionTitle.length > 0) {
+  if (typeof stamped?.agentSessionTitle === "string" && stamped.agentSessionTitle.length > 0) {
+    state.agentSessionTitle = stamped.agentSessionTitle;
+    state.pendingSessionTitle = null;
+    return;
+  }
+  if (
+    typeof stamped?.pendingSessionTitle === "string" &&
+    stamped.pendingSessionTitle.length > 0 &&
+    state.agentSessionTitle !== stamped.pendingSessionTitle
+  ) {
     state.pendingSessionTitle = stamped.pendingSessionTitle;
   }
 }

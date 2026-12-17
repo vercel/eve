@@ -36,7 +36,7 @@ async function harness(
       method: string,
       body: Record<string, unknown>,
       attemptIndex: number,
-    ) => Response | undefined;
+    ) => Response | undefined | Promise<Response | undefined>;
     readonly renderers?: readonly SlackRenderer[];
     readonly scheduled?: boolean;
     readonly taskCard?: (card: TaskCard) => SlackTaskCardResult;
@@ -65,7 +65,7 @@ async function harness(
           }
           apiCalls += 1;
           requests.push({ body, method });
-          const custom = options.onApi?.(method, body, apiCalls);
+          const custom = await options.onApi?.(method, body, apiCalls);
           if (custom !== undefined) return custom;
           const ts = body.ts ?? `ts_${requests.length}`;
           return Response.json({
@@ -92,9 +92,16 @@ async function harness(
       : (options.taskCard ?? renderDefaultSlackTaskCard);
   const events = withTaskCards({}, resolvedTaskCard);
   async function commit(...facts: SessionEvent[]): Promise<SessionView> {
-    foldLine(view, { at: `2026-10-13T00:00:${String(10 + position)}.000Z`, facts }, position, {
-      retention: "operational",
-    });
+    const linePosition = position;
+    position += 1;
+    foldLine(
+      view,
+      { at: `2026-10-13T00:00:${String(10 + linePosition)}.000Z`, facts },
+      linePosition,
+      {
+        retention: "operational",
+      },
+    );
     const snapshot = snapshotOf(view);
     const ctx = {
       channel,
@@ -107,8 +114,7 @@ async function harness(
         await events["turn.settled"]?.(fact as never, ctx as never);
       }
     }
-    await events.committed?.({ facts, position }, ctx as never);
-    position += 1;
+    await events.committed?.({ facts, position: linePosition }, ctx as never);
     return view;
   }
   await commit(
@@ -200,7 +206,7 @@ describe("Slack task cards", () => {
 
       expect(requests.map(({ method }) => method)).toEqual(writes);
       expect(lookups).toHaveLength(firstLookup === "ratelimited" ? 2 : 1);
-      stopTaskCardWrites(channel.state, { close: true });
+      stopTaskCardWrites(channel.state);
     },
   );
 
@@ -262,27 +268,24 @@ describe("Slack task cards", () => {
     expect(lookups).toEqual([{ channel: "C1", message_ts: "1.0" }]);
     expect(JSON.stringify(posts[1]?.body.blocks)).not.toContain("c_1");
     expect(JSON.stringify(posts[1]?.body.blocks)).toContain("c_4");
-    stopTaskCardWrites(channel.state, { close: true });
+    stopTaskCardWrites(channel.state);
   });
 
-  it("honors Slack Retry-After on HTTP 429 and skips blind 1s retries when Retry-After exceeds the cap", async () => {
+  it("relies on transport for single 429 retry and enforces server Retry-After cooldown across urgent events", async () => {
     vi.useFakeTimers();
-    let updateCalls = 0;
-    const { channel, commit, requests } = await harness({
+    let persistentUpdateCalls = 0;
+    const persistent = await harness({
       onApi(method) {
         if (method !== "chat.update") return undefined;
-        updateCalls += 1;
-        if (updateCalls === 1) {
-          return new Response(JSON.stringify({ ok: false, error: "ratelimited" }), {
-            headers: { "content-type": "application/json", "retry-after": "3" },
-            status: 429,
-          });
-        }
-        return Response.json({ ok: true, ts: "ts_1" });
+        persistentUpdateCalls += 1;
+        return new Response(JSON.stringify({ ok: false, error: "ratelimited" }), {
+          headers: { "content-type": "application/json", "retry-after": "2" },
+          status: 429,
+        });
       },
     });
-    await commit(requested("c_1"), ...started("c_1", "t_1"));
-    const finishing = commit(
+    await persistent.commit(requested("c_1"), ...started("c_1", "t_1"));
+    const updatePromise = persistent.commit(
       {
         data: { callId: "c_1", outcome: "completed", output: "Done." },
         scope,
@@ -290,31 +293,25 @@ describe("Slack task cards", () => {
       },
       { data: { outcome: "completed", turnId }, type: "turn.settled" },
     );
-    await vi.advanceTimersByTimeAsync(2_999);
-    expect(updateCalls).toBe(1);
-    await vi.advanceTimersByTimeAsync(1);
-    await finishing;
-    expect(updateCalls).toBe(2);
-    expect(requests.map((request) => request.method)).toEqual([
-      "chat.postMessage",
-      "chat.update",
-      "chat.update",
-    ]);
-    stopTaskCardWrites(channel.state, { close: true });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await updatePromise;
+    expect(persistentUpdateCalls).toBe(2);
+    stopTaskCardWrites(persistent.channel.state);
 
-    let cappedUpdateCalls = 0;
-    const capped = await harness({
+    let postCalls = 0;
+    const cooled = await harness({
       onApi(method) {
-        if (method !== "chat.update") return undefined;
-        cappedUpdateCalls += 1;
+        if (method !== "chat.postMessage") return undefined;
+        postCalls += 1;
         return new Response(JSON.stringify({ ok: false, error: "ratelimited" }), {
           headers: { "content-type": "application/json", "retry-after": "60" },
           status: 429,
         });
       },
     });
-    await capped.commit(requested("c_1"), ...started("c_1", "t_1"));
-    await capped.commit(
+    await cooled.commit(requested("c_1"), ...started("c_1", "t_1"));
+    expect(postCalls).toBe(1);
+    await cooled.commit(
       {
         data: { callId: "c_1", outcome: "completed", output: "Done." },
         scope,
@@ -322,25 +319,204 @@ describe("Slack task cards", () => {
       },
       { data: { outcome: "completed", turnId }, type: "turn.settled" },
     );
-    expect(cappedUpdateCalls).toBe(1);
-    stopTaskCardWrites(capped.channel.state, { close: true });
+    expect(postCalls).toBe(1);
+    stopTaskCardWrites(cooled.channel.state);
   });
 
-  it("withdraws a posted card on { action: 'delete' } while keeping null and thrown errors safe", async () => {
-    let mode: "show" | "null" | "throw" | "delete" = "delete";
-    const { channel, commit, requests } = await harness({
+  it("cancels pending coalesced updates on terminal null or throw and fences late in-flight edits", async () => {
+    vi.useFakeTimers();
+
+    for (const terminalMode of ["null", "throw"] as const) {
+      let mode: "show" | "null" | "throw" = "show";
+      const { channel, commit, requests, waitUntilTasks } = await harness({
+        taskCard(card) {
+          if (card.calls.length === 0) return null;
+          if (mode === "null") return null;
+          if (mode === "throw") throw new Error("boom");
+          return {
+            blocks: [
+              { type: "section", text: { type: "mrkdwn", text: `Calls: ${card.calls.length}` } },
+            ],
+            text: `Calls: ${card.calls.length}`,
+          };
+        },
+      });
+
+      await commit(requested("c_1", "search", "tool"));
+      expect(requests.map((request) => request.method)).toEqual(["chat.postMessage"]);
+
+      await commit(requested("c_2", "search", "tool"));
+      expect(requests).toHaveLength(1);
+
+      mode = terminalMode;
+      await commit(
+        {
+          data: { callId: "c_1", outcome: "completed", output: "ok" },
+          scope,
+          type: "call.settled",
+        },
+        {
+          data: { callId: "c_2", outcome: "completed", output: "ok" },
+          scope,
+          type: "call.settled",
+        },
+        { data: { outcome: "completed", turnId }, type: "turn.settled" },
+      );
+      await vi.advanceTimersByTimeAsync(CARD_UPDATE_INTERVAL_MS * 2);
+      await Promise.all(waitUntilTasks);
+      expect(requests.map((request) => request.method)).toEqual(["chat.postMessage"]);
+      expect(channel.state.taskCards).toEqual({});
+      stopTaskCardWrites(channel.state);
+    }
+
+    const updateStarted = Promise.withResolvers<void>();
+    const releaseUpdate = Promise.withResolvers<void>();
+    let allowRender = true;
+    const inflight = await harness({
+      async onApi(method) {
+        if (method === "chat.update") {
+          updateStarted.resolve();
+          await releaseUpdate.promise;
+        }
+        return undefined;
+      },
+      taskCard(card) {
+        if (!allowRender || card.calls.length === 0) return null;
+        return {
+          blocks: [
+            { type: "section", text: { type: "mrkdwn", text: `Calls: ${card.calls.length}` } },
+          ],
+          text: `Calls: ${card.calls.length}`,
+        };
+      },
+    });
+    await inflight.commit(requested("c_1", "search", "tool"));
+    await vi.advanceTimersByTimeAsync(CARD_UPDATE_INTERVAL_MS + 10);
+    const editPromise = inflight.commit(requested("c_2", "search", "tool"));
+    await updateStarted.promise;
+    allowRender = false;
+    await inflight.commit(
+      { data: { callId: "c_1", outcome: "completed", output: "ok" }, scope, type: "call.settled" },
+      { data: { callId: "c_2", outcome: "completed", output: "ok" }, scope, type: "call.settled" },
+      { data: { outcome: "completed", turnId }, type: "turn.settled" },
+    );
+    releaseUpdate.resolve();
+    await editPromise;
+    expect(inflight.channel.state.taskCards).toEqual({});
+    stopTaskCardWrites(inflight.channel.state);
+  });
+
+  it("delivers a terminal card after a short 429 cooldown and honors long cooldowns on chat.delete", async () => {
+    vi.useFakeTimers();
+
+    let updateAttempts = 0;
+    const shortCooldown = await harness({
+      onApi(method) {
+        if (method === "chat.update" && updateAttempts < 2) {
+          updateAttempts += 1;
+          return new Response(JSON.stringify({ error: "ratelimited", ok: false }), {
+            headers: { "content-type": "application/json", "retry-after": "2" },
+            status: 429,
+          });
+        }
+        return undefined;
+      },
+    });
+    await shortCooldown.commit(requested("c_1"), ...started("c_1", "t_1"));
+    const blockedPromise = shortCooldown.commit({
+      data: {
+        interactionId: "ask_1",
+        request: { kind: "question", prompt: "Proceed?" },
+        subject: { taskId: "t_1" },
+      },
+      type: "interaction.opened",
+    });
+    await vi.advanceTimersByTimeAsync(2_100);
+    await blockedPromise;
+    await shortCooldown.commit(
+      { data: { interactionId: "ask_1", outcome: "accepted" }, type: "interaction.settled" },
+      {
+        data: { callId: "c_1", outcome: "completed", output: "done" },
+        scope,
+        type: "call.settled",
+      },
+      { data: { outcome: "completed", taskId: "t_1" }, type: "task.ended" },
+      { data: { outcome: "completed", turnId }, type: "turn.settled" },
+    );
+    await vi.advanceTimersByTimeAsync(3_000);
+    await Promise.all(shortCooldown.waitUntilTasks);
+    const updates = shortCooldown.requests.filter((r) => r.method === "chat.update");
+    expect(updates.at(-1)?.body.text).toContain("Finished");
+    expect(shortCooldown.channel.state.taskCards).toEqual({});
+    stopTaskCardWrites(shortCooldown.channel.state);
+
+    let deleteNow = false;
+    let deleteCalls = 0;
+    const rateLimitedDelete = await harness({
+      onApi(method) {
+        if (method === "chat.delete") {
+          deleteCalls += 1;
+          return new Response(JSON.stringify({ error: "ratelimited", ok: false }), {
+            headers: { "content-type": "application/json", "retry-after": "60" },
+            status: 429,
+          });
+        }
+        return undefined;
+      },
       renderers: [
         defineSlackRenderer({
           taskCard(card, next) {
+            return deleteNow ? { action: "delete" } : next(card);
+          },
+        }),
+      ],
+    });
+    await rateLimitedDelete.commit(requested("c_1"), ...started("c_1", "t_1"));
+    deleteNow = true;
+    await rateLimitedDelete.commit(requested("c_2"), ...started("c_2", "t_2"));
+    await rateLimitedDelete.commit(
+      { data: { callId: "c_1", outcome: "completed", output: "ok" }, scope, type: "call.settled" },
+      { data: { outcome: "completed", taskId: "t_1" }, type: "task.ended" },
+      { data: { callId: "c_2", outcome: "completed", output: "ok" }, scope, type: "call.settled" },
+      { data: { outcome: "completed", taskId: "t_2" }, type: "task.ended" },
+      { data: { outcome: "completed", turnId }, type: "turn.settled" },
+    );
+    expect(deleteCalls).toBe(1);
+    expect(rateLimitedDelete.channel.state.taskCards?.[turnId]?.ts).toBe("ts_1");
+    stopTaskCardWrites(rateLimitedDelete.channel.state);
+  });
+
+  it("withdraws posted cards on { action: 'delete' }, respects renderer composition precedence, and keeps ts when delete fails", async () => {
+    vi.useFakeTimers();
+    let innerMode: "show" | "null" | "throw" | "delete" = "delete";
+    let outerMode: "passthrough" | "override" | "suppress" = "passthrough";
+    let failDelete = false;
+    const { channel, commit, requests } = await harness({
+      onApi(method) {
+        if (method === "chat.delete" && failDelete) {
+          return Response.json({ error: "ratelimited", ok: false });
+        }
+        return undefined;
+      },
+      renderers: [
+        defineSlackRenderer({
+          taskCard(card, next) {
+            if (outerMode === "suppress") return null;
             const inner = next(card);
-            return inner === null ? null : inner;
+            if (outerMode === "override") {
+              return {
+                blocks: [{ type: "section", text: { type: "mrkdwn", text: "Outer override" } }],
+                text: "Outer override",
+              };
+            }
+            return inner;
           },
         }),
         defineSlackRenderer({
           taskCard(card) {
-            if (mode === "null") return null;
-            if (mode === "throw") throw new Error("renderer exploded");
-            if (mode === "delete") return { action: "delete" };
+            if (innerMode === "null") return null;
+            if (innerMode === "throw") throw new Error("renderer exploded");
+            if (innerMode === "delete") return { action: "delete" };
             return {
               blocks: [
                 { type: "section", text: { type: "mrkdwn", text: `Calls: ${card.calls.length}` } },
@@ -355,27 +531,47 @@ describe("Slack task cards", () => {
     await commit(requested("c_0", "search", "tool"));
     expect(requests).toEqual([]);
 
-    mode = "show";
+    innerMode = "show";
     await commit(requested("c_1", "search", "tool"));
     expect(requests.map((request) => request.method)).toEqual(["chat.postMessage"]);
 
-    mode = "null";
+    innerMode = "null";
     await commit({
       data: { callId: "c_1", outcome: "completed", output: "ok" },
       scope,
       type: "call.settled",
     });
-    mode = "throw";
+    innerMode = "throw";
     await commit(requested("c_2", "search", "tool"));
     expect(requests.map((request) => request.method)).toEqual(["chat.postMessage"]);
 
-    mode = "delete";
+    innerMode = "delete";
+    outerMode = "suppress";
+    await commit(requested("c_3", "search", "tool"));
+    expect(requests.map((request) => request.method)).toEqual(["chat.postMessage"]);
+
+    outerMode = "override";
+    await commit(requested("c_4", "search", "tool"));
+    expect(requests.map((request) => request.method)).toEqual(["chat.postMessage"]);
+
+    outerMode = "passthrough";
+    failDelete = true;
+    await commit({
+      data: { callId: "c_2", outcome: "completed", output: "ok" },
+      scope,
+      type: "call.settled",
+    });
+    expect(channel.state.taskCards?.[turnId]?.ts).toBe("ts_1");
+
+    failDelete = false;
+    await vi.advanceTimersByTimeAsync(1_000);
     await commit(
-      { data: { callId: "c_2", outcome: "completed", output: "ok" }, scope, type: "call.settled" },
+      { data: { callId: "c_3", outcome: "completed", output: "ok" }, scope, type: "call.settled" },
+      { data: { callId: "c_4", outcome: "completed", output: "ok" }, scope, type: "call.settled" },
       { data: { outcome: "completed", turnId }, type: "turn.settled" },
     );
-    expect(requests.map((request) => request.method)).toEqual(["chat.postMessage", "chat.delete"]);
-    expect(requests[1]?.body).toEqual({ channel: "C1", ts: "ts_1" });
+    expect(requests.filter((r) => r.method === "chat.delete")).toHaveLength(2);
+    expect(requests.at(-1)?.body).toEqual({ channel: "C1", ts: "ts_1" });
     expect(channel.state.taskCards).toEqual({});
   });
 

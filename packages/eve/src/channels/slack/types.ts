@@ -803,14 +803,21 @@ export type SlackAnswerResult = { readonly auth: SessionAuthContext | null } | n
  * as user messages to session history before the delivery message. `history`
  * entries are added as user and assistant turns before it; when present,
  * `threadContext` keeps its transcript and never seeds. `title` overrides the
- * workflow run title without changing the message sent to the model, and seeds
- * the initial Slack Agent Session title on creation.
+ * workflow run title without changing the message sent to the model.
  */
 export type SlackMentionResult = {
   readonly auth: SessionAuthContext | null;
   readonly context?: readonly string[];
   readonly history?: readonly SessionHistoryMessage[];
   readonly title?: string;
+  /**
+   * Optional Slack Agent Session title applied via `agents.sessions.setStatus`
+   * on creation (falling back to `agents.sessions.rename` when the session
+   * already exists). Unlike {@link title}, which only labels the internal
+   * workflow run, this title is visible to all members of the Slack channel; in
+   * a code channel it also renames the channel.
+   */
+  readonly sessionTitle?: string;
   /**
    * When eve shows that the agent is working on this message. `"immediate"`
    * (the default) runs the renderer chain's `received` acknowledgement and

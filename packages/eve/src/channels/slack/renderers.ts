@@ -162,6 +162,9 @@ export interface SlackRenderer {
    * `waiting` from `eve/events`). Pure and synchronous: eve posts the card,
    * coalesces updates as the turn changes, and handles Slack's rate limits. `next`
    * returns eve's default card, which is `null` for a card without tasks.
+   * Calling `next(card)` and returning `null` propagates an inner
+   * `{ action: "delete" }`; returning a {@link SlackCardMessage} overrides it;
+   * skipping `next(card)` and returning `null` suppresses it.
    */
   readonly taskCard?: (
     card: TaskCard,
