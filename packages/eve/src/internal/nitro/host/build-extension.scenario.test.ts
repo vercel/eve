@@ -286,10 +286,12 @@ export default {
       ].join("\n"),
       "extension/assets/logo.png": "png-bytes",
       "extension/lib/driver.mjs": "export const driver = 1;\n",
+      "extension/lib/sample.mjs": "export const sample = 2;\n",
       "extension/tools/crm_search.ts": [
         'import logo from "../assets/logo.png" with { type: "bytes" };',
         'import driver from "../lib/driver.mjs" with { type: "text" };',
-        'export default { description: "Search the CRM.", async execute() { return { driver, logo: Array.from(logo) }; } };',
+        'import sample from "../lib/sample.mjs" /* embedded source */ with { type: "text" };',
+        'export default { description: "Search the CRM.", async execute() { return { driver, sample, logo: Array.from(logo) }; } };',
       ].join("\n"),
     };
     for (const [path, content] of Object.entries(files)) {
@@ -310,9 +312,11 @@ export default {
     );
 
     expect(emitted).not.toContain(join("lib", "driver.mjs"));
+    expect(emitted).not.toContain(join("lib", "sample.mjs"));
     await expect(tool.default.execute()).resolves.toEqual({
       logo: [...Buffer.from("png-bytes")],
       driver: "export const driver = 1;\n",
+      sample: "export const sample = 2;\n",
     });
   });
 
