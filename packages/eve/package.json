@@ -83,6 +83,11 @@
       "import": "./dist/src/client/index.js",
       "default": "./dist/src/client/index.js"
     },
+    "./client/errors": {
+      "types": "./dist/src/client/errors.d.ts",
+      "import": "./dist/src/client/errors.js",
+      "default": "./dist/src/client/errors.js"
+    },
     "./sessions": {
       "types": "./dist/src/public/sessions/index.d.ts",
       "import": "./dist/src/public/sessions/index.js",
