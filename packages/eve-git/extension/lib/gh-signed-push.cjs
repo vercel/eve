@@ -206,7 +206,11 @@ async function main() {
   }
 
   const published = new Map();
+  const knownRemoteOids = new Set();
   for (const plan of plans) {
+    if (plan.remoteOid !== null) {
+      knownRemoteOids.add(plan.remoteOid);
+    }
     if (plan.alreadyUpToDate) {
       published.set(plan.localOid, plan.localOid);
     }
@@ -297,13 +301,20 @@ async function main() {
     }
   }
 
-  const checkOids = [...new Set([...externalCheckOids, ...candidateOrder])];
+  const signedCandidateOids = findSignedCommitOids(candidateOrder, gitBaseArgs);
+  const externalToCheck = [...externalCheckOids].filter((oid) => !knownRemoteOids.has(oid));
+  for (const oid of externalCheckOids) {
+    if (knownRemoteOids.has(oid) && !published.has(oid)) {
+      published.set(oid, oid);
+    }
+  }
+  const checkOids = [...new Set([...externalToCheck, ...signedCandidateOids])];
   const remoteObjects =
     checkOids.length > 0
       ? await inspectRemoteCommits(githubRepo.owner, githubRepo.name, checkOids, headers)
       : new Map();
 
-  for (const oid of externalCheckOids) {
+  for (const oid of externalToCheck) {
     const info = remoteObjects.get(oid);
     if (!info || !info.exists) {
       fail(
@@ -386,6 +397,42 @@ async function main() {
     return;
   }
 
+  const singleStep = commitsToReplay.length === 1 ? preparedCommits.get(commitsToReplay[0]) : null;
+  const singleDirectFastPath =
+    activePlans.length === 1 &&
+    activePlans[0].remoteOid !== null &&
+    !activePlans[0].forced &&
+    singleStep !== null &&
+    singleStep.kind === "single" &&
+    singleStep.parent === activePlans[0].remoteOid &&
+    singleStep.oid === activePlans[0].localOid;
+
+  if (singleDirectFastPath) {
+    const plan = activePlans[0];
+    const created = await createCommitOnBranch(
+      githubRepo.full,
+      plan.dstBranch,
+      plan.remoteOid,
+      singleStep.message,
+      singleStep.changes,
+      headers,
+    );
+    warnSignOffIfMismatched(created.oid, created.author, singleStep.message);
+    published.set(singleStep.oid, created.oid);
+    fetchAndVerifySingleDirect(
+      fetchTarget,
+      plan.dstBranch,
+      created.oid,
+      singleStep.treeOid,
+      runGit,
+    );
+    reconcileLocalRefs([plan], published, remoteName, parsed.setUpstream, runGit, tryGit);
+    if (!parsed.quiet) {
+      printPushSummary(remoteUrl, [plan], published, gitBaseArgs);
+    }
+    return;
+  }
+
   if (commitsToReplay.length === 0) {
     const refUpdates = activePlans.map((plan) => {
       const signedOid = published.get(plan.localOid) || plan.localOid;
@@ -416,9 +463,41 @@ async function main() {
   const initialParentSigned = published.get(initialParentLocal) || initialParentLocal;
 
   let tempCreated = false;
+  let tempDeletePromise = null;
   let tempHead = initialParentSigned;
   const fetchedOids = new Set();
   const shallow = tryGit("rev-parse", "--is-shallow-repository") === "true";
+
+  const startTempDelete = () => {
+    if (!tempCreated || tempDeletePromise) return tempDeletePromise;
+    tempDeletePromise = fetch(
+      API +
+        "/repos/" +
+        githubRepo.owner +
+        "/" +
+        githubRepo.name +
+        "/git/refs/" +
+        refPath(tempBranch),
+      { method: "DELETE", headers },
+    )
+      .then((response) => {
+        if (!response.ok) {
+          process.stderr.write(
+            "gh-signed-push: could not delete temporary branch " +
+              tempBranch +
+              "; delete it by hand\n",
+          );
+        }
+      })
+      .catch(() => {
+        process.stderr.write(
+          "gh-signed-push: could not delete temporary branch " +
+            tempBranch +
+            "; delete it by hand\n",
+        );
+      });
+    return tempDeletePromise;
+  };
 
   const fetchTempBranch = (extraDepth) => {
     const fetchArgs = ["fetch", "--no-tags", "--refmap="];
@@ -528,31 +607,14 @@ async function main() {
     });
 
     await updateRefsAtomically(remoteState.repositoryId, refUpdates, headers);
+    startTempDelete();
     reconcileLocalRefs(activePlans, published, remoteName, parsed.setUpstream, runGit, tryGit);
     applyUpstreamConfig(plans, remoteName, parsed.setUpstream, runGit);
     if (!parsed.quiet) {
       printPushSummary(remoteUrl, activePlans, published, gitBaseArgs);
     }
   } finally {
-    if (tempCreated) {
-      const deleted = await fetch(
-        API +
-          "/repos/" +
-          githubRepo.owner +
-          "/" +
-          githubRepo.name +
-          "/git/refs/" +
-          refPath(tempBranch),
-        { method: "DELETE", headers },
-      ).catch(() => null);
-      if (!deleted || !deleted.ok) {
-        process.stderr.write(
-          "gh-signed-push: could not delete temporary branch " +
-            tempBranch +
-            "; delete it by hand\n",
-        );
-      }
-    }
+    await startTempDelete();
   }
 }
 
@@ -705,6 +767,50 @@ function prepareMergeReplay(parent1, parent2, mergeOid, mergeTreeOid, runGit, tr
     diffTreeChanges(expectedTree, mergeTreeOid, runGit);
   }
   return { restore, prepChanges };
+}
+
+function fetchAndVerifySingleDirect(fetchTarget, branch, signedOid, localTree, runGit) {
+  runGit("fetch", "--no-tags", "--refmap=", fetchTarget, "refs/heads/" + branch);
+  const fetchedOid = runGit("rev-parse", "FETCH_HEAD").toString().trim();
+  const fetchedTree = runGit("rev-parse", "FETCH_HEAD^{tree}").toString().trim();
+  if (fetchedOid !== signedOid || fetchedTree !== localTree) {
+    throw new Error(
+      "GitHub created commit " +
+        signedOid +
+        " on " +
+        branch +
+        ", but its tree differs from the local commit tree; local refs were left unchanged",
+    );
+  }
+}
+
+function findSignedCommitOids(oids, gitBaseArgs) {
+  if (oids.length === 0) return [];
+  const batch = execFileSync(REAL_GIT, [...gitBaseArgs, "cat-file", "--batch"], {
+    input: oids.join("\n") + "\n",
+    stdio: ["pipe", "pipe", "pipe"],
+    maxBuffer: Infinity,
+  });
+  const signed = [];
+  let offset = 0;
+  for (let i = 0; i < oids.length && offset < batch.length; i += 1) {
+    const headerEnd = batch.indexOf(10, offset);
+    if (headerEnd === -1) break;
+    const meta = batch.subarray(offset, headerEnd).toString("utf8").split(" ");
+    const oid = meta[0];
+    const type = meta[1];
+    const size = Number.parseInt(meta[2] || "0", 10);
+    offset = headerEnd + 1;
+    if (type !== "commit" || !Number.isFinite(size)) continue;
+    const content = batch.subarray(offset, offset + size).toString("utf8");
+    offset += size + 1;
+    const split = content.indexOf("\n\n");
+    const commitHeader = split === -1 ? content : content.slice(0, split);
+    if (/^gpgsig /m.test(commitHeader)) {
+      signed.push(oid);
+    }
+  }
+  return signed;
 }
 
 function reconcileLocalRefs(plans, published, remoteName, setUpstream, runGit, tryGit) {

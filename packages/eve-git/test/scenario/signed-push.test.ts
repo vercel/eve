@@ -125,8 +125,8 @@ async function setupRepo(
   return { dir, remote, seed, work, runPush, runShim, requests, clearLog };
 }
 
-test("fast-forwards an existing branch via verified temp branch and preserves worktree edits", async (t) => {
-  const { remote, work, runPush } = await setupRepo(t);
+test("fast-forwards an existing branch in 2 API calls without a temp branch and preserves worktree edits", async (t) => {
+  const { remote, work, runPush, requests, clearLog } = await setupRepo(t);
   await git(work, "checkout", "-b", "feat");
   await writeFile(join(work, "a.txt"), "one\n");
   await git(work, "add", "a.txt");
@@ -147,9 +147,13 @@ test("fast-forwards an existing branch via verified temp branch and preserves wo
   await writeFile(join(work, "untracked.txt"), "keep me\n");
   await writeFile(join(work, "a.txt"), "dirty unstaged\n");
 
+  await clearLog();
   const second = await runPush(["push"]);
   assert.equal(second.exitCode, 0, second.stderr);
 
+  const afterReqs = await requests();
+  assert.equal(afterReqs.length, 2);
+  assert.equal(afterReqs.filter((r) => r.pathname.endsWith("/git/refs")).length, 0);
   assert.equal(await git(remote, "for-each-ref", "refs/heads/gh-signed-commit"), "");
   assert.equal(
     await git(work, "rev-parse", "HEAD"),
@@ -539,8 +543,32 @@ test("preserves verified prefix commits when pushing one unsigned commit on top 
   await writeFile(join(seed, "b.txt"), "verified b\n");
   await git(seed, "add", "b.txt");
   await git(seed, "commit", "-m", "verified B");
+  const rawCommitB = await git(seed, "cat-file", "commit", "HEAD");
+  const signedCommitBRaw = rawCommitB.replace(
+    "\n\n",
+    "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n fake\n -----END PGP SIGNATURE-----\n\n",
+  );
+  const signedCommitB = (
+    await new Promise<string>((resolve, reject) => {
+      const child = execFile("git", ["hash-object", "-t", "commit", "-w", "--stdin"], {
+        cwd: seed,
+        env: ENV,
+      });
+      let out = "";
+      child.stdout?.on("data", (chunk: Buffer) => {
+        out += chunk.toString();
+      });
+      child.on("error", reject);
+      child.on("close", (code) =>
+        code === 0 ? resolve(out.trim()) : reject(new Error(`hash-object exited ${code}`)),
+      );
+      child.stdin?.end(signedCommitBRaw);
+    })
+  ).trim();
+  await git(seed, "reset", "--hard", signedCommitB);
   await git(seed, "push", "origin", "verified-b");
   const commitB = await git(remote, "rev-parse", "refs/heads/verified-b");
+  assert.equal(commitB, signedCommitB);
 
   await git(work, "fetch", "origin", "verified-b");
   await git(work, "merge", "--ff-only", "FETCH_HEAD");
