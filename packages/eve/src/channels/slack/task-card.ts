@@ -736,7 +736,8 @@ async function writeChangedCard(
   const turnAlreadySettled = lifecycle.turnSettled && !lifecycle.settlingNow;
   const ownsOpenStream =
     channel.state.activeStream?.kind === "open" && channel.state.activeStream.turnId === turnId;
-  const allowStreaming = streaming.enabled && (!turnAlreadySettled || ownsOpenStream);
+  const allowStreaming =
+    streaming.enabled && current.ts === undefined && (!turnAlreadySettled || ownsOpenStream);
 
   if (allowStreaming) {
     if (

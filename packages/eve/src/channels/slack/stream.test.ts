@@ -519,10 +519,12 @@ describe("Slack native streaming", () => {
     ]);
     optedIn.close();
 
+    let switchToNativeTask = false;
     const customNonTaskCard = await createStreamHarness({
       renderers: [
         defineSlackRenderer({
-          taskCard(card) {
+          taskCard(card, next) {
+            if (switchToNativeTask) return next(card);
             if (card.calls.length === 0) return null;
             return {
               blocks: [
@@ -549,7 +551,22 @@ describe("Slack native streaming", () => {
       type: "call.requested",
     });
     expect(customNonTaskCard.ofMethod("chat.postMessage")).toHaveLength(1);
-    expect(customNonTaskCard.ofMethod("chat.stopStream")).toEqual([]);
+    const postedCardTs = customNonTaskCard.state().taskCards?.[turnId]?.ts;
+    expect(postedCardTs).toBeTruthy();
+    switchToNativeTask = true;
+    await customNonTaskCard.commit(
+      taskRequested("c_1"),
+      ...taskStarted("c_1", "t_1"),
+      ...taskSettled("c_1", "t_1"),
+      {
+        data: { callId: "c_tool", outcome: "completed", output: "ok" },
+        scope,
+        type: "call.settled",
+      },
+      turnSettled(),
+    );
+    expect(customNonTaskCard.ofMethod("chat.startStream")).toHaveLength(1);
+    expect(customNonTaskCard.ofMethod("chat.update").at(-1)?.body.ts).toBe(postedCardTs);
     customNonTaskCard.close();
   });
 
