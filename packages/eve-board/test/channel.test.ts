@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mock, test, type TestContext } from "node:test";
+import { test, type TestContext } from "node:test";
 
 import type { ChannelFrom } from "eve/channels";
 import { emptySessionView, foldEvents } from "eve/events";
@@ -20,7 +20,11 @@ import {
   tagBoardSettlement,
 } from "../extension/lib/claims.ts";
 import { createBoardClient } from "../extension/lib/client.ts";
-import { defineBoardClaimTaskTool, defineBoardCompleteTaskTool } from "../extension/lib/tools.ts";
+import {
+  defineBoardClaimTaskTool,
+  defineBoardCompleteTaskTool,
+  defineBoardReplyTool,
+} from "../extension/lib/tools.ts";
 import { createWatch, DEFAULT_WATCH_CHANNEL } from "../extension/lib/watches.ts";
 import { recorder, runTool, startBoard } from "./helpers.ts";
 
@@ -602,35 +606,8 @@ test("the claims hook renews a tool-claimed task across parallel calls, clears i
   assert.equal(readSessionClaim(), null);
 });
 
-test("omitReply reaches the shared surface and updates inbound context guidance", async () => {
+test("omitReply updates the inbound context guidance", async () => {
   const { formatBoardContext, formatTaskContext } = await import("../extension/lib/inbound.ts");
-  const real = await import("eve/internal/channels");
-  const surfaces: { omitReply?: boolean | (() => boolean) }[] = [];
-  const mocked = mock.module("eve/internal/channels", {
-    namedExports: {
-      ...real,
-      surfaceEvents: (surface: (typeof surfaces)[number]) => {
-        surfaces.push(surface);
-        return (real.surfaceEvents as (surface: unknown) => unknown)(surface);
-      },
-    },
-  });
-  try {
-    const { createBoardChannel: createFresh } = await import(
-      `../extension/lib/board-channel.ts?omit=${Math.random()}`
-    );
-    const omitsFor = (omitReply: boolean | undefined) => {
-      createFresh(() => ({ omitReply, profile: "helper" }));
-      const { omitReply: omits } = surfaces.at(-1)!;
-      return typeof omits === "function" ? omits() : omits;
-    };
-    assert.equal(omitsFor(undefined), false);
-    assert.equal(omitsFor(false), false);
-    assert.equal(omitsFor(true), true);
-  } finally {
-    mocked.restore();
-  }
-
   const sample = {
     id: "msg_1",
     re: null,
@@ -653,4 +630,81 @@ test("omitReply reaches the shared surface and updates inbound context guidance"
   const explicitTask = formatTaskContext({ task: sample } as never, undefined, { omitReply: true });
   assert.doesNotMatch(explicitTask, /Your final message is posted/);
   assert.match(explicitTask, /not posted automatically; use a board tool to reply/);
+});
+
+type EventHandler = (event: unknown, ctx: unknown) => Promise<void>;
+
+interface EventCompiledChannel {
+  readonly adapter: Record<string, unknown> & {
+    createAdapterContext(base: { state: BoardChannelState; session: unknown }): object;
+  };
+}
+
+function inEveContext<T>(run: () => Promise<T>): Promise<T> {
+  const storage = (globalThis as Record<symbol, any>)[Symbol.for("eve.context-storage")];
+  const context = {
+    get: () => undefined,
+    require: () => ({
+      auth: { current: null, initiator: null },
+      sessionId: "session-1",
+      turn: { id: "t-1", sequence: 1 },
+    }),
+  };
+  return storage.run({ context }, run);
+}
+
+async function startReplyThread(omitReply: boolean) {
+  const { calls } = await startBoard();
+  const root = await client().post("general", { text: "Hello agent." });
+  const channel = createBoardChannel(() => ({
+    omitReply,
+    profile: "helper",
+  })) as never as EventCompiledChannel;
+  const state: BoardChannelState = { channel: "general", task: null, threadId: root.id };
+  const adapterCtx = channel.adapter.createAdapterContext({ session: {}, state });
+  const emit = (type: string, data: unknown) =>
+    inEveContext(
+      async () =>
+        await (channel.adapter[type] as EventHandler)(
+          { data, type },
+          { ...adapterCtx, view: emptySessionView() },
+        ),
+    );
+  const texts = async () =>
+    (await client().thread(root.id)).replies.map((message: { text: string }) => message.text);
+  return { calls, emit, root, texts };
+}
+
+const finalReply = { kind: "text", phase: "reply", value: "Final answer." };
+const typingCalls = (calls: readonly string[]) => calls.filter((call) => /typing/u.test(call));
+
+test("by default the final reply is posted to the thread", async () => {
+  const { emit, texts } = await startReplyThread(false);
+  await emit("content.completed", finalReply);
+  assert.deepEqual(await texts(), ["Final answer."]);
+});
+
+test("with omitReply the final reply is not posted, typing still shows, and failure notices post", async () => {
+  const { calls, emit, texts } = await startReplyThread(true);
+  await emit("call.requested", {
+    callId: "c-1",
+    capability: { kind: "tool", label: "Reading the cache", name: "read" },
+    owner: { kind: "turn", turnId: "t-1" },
+  });
+  await emit("content.completed", finalReply);
+  assert.equal(typingCalls(calls).length > 0, true);
+  assert.deepEqual(await texts(), []);
+  await emit("turn.settled", { error: { code: "x", message: "boom" }, outcome: "failed" });
+  assert.equal((await texts()).length, 1);
+});
+
+test("with omitReply an explicit reply posts once and the final message adds no duplicate", async () => {
+  const { emit, root, texts } = await startReplyThread(true);
+  await runTool(
+    defineBoardReplyTool(() => ({ profile: "helper" })),
+    { id: root.id, text: "Explicit answer." },
+    { callId: "r1" },
+  );
+  await emit("content.completed", { kind: "text", phase: "reply", value: "Explicit answer." });
+  assert.deepEqual(await texts(), ["Explicit answer."]);
 });
