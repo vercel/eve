@@ -38,7 +38,6 @@ import {
   boardAllows,
   boardErrorCode,
   boardPostId,
-  onBoardPost,
   type BoardCan,
   type BoardClaim,
   type BoardClient,
@@ -445,7 +444,6 @@ export function createBoardChannel(
         await liveTyping.progress(ctx, ctx.view, event.data);
       },
       async "call.started"(event, ctx) {
-        liveTyping.callStarted(ctx, event.data.callId);
         await liveTyping.refresh(ctx);
         if (event.data.taskId === undefined) {
           renewDuringCall(
@@ -458,7 +456,6 @@ export function createBoardChannel(
         }
       },
       async "call.settled"(event, ctx) {
-        liveTyping.callSettled(ctx, event.data.callId);
         await liveTyping.refresh(ctx);
         endRenewal(ctx.channel.state, event.data.callId);
         if (ctx.channel.state.task == null) return;
@@ -483,104 +480,56 @@ export function createBoardChannel(
 const TYPING_LEASE_SECONDS = 60;
 const TYPING_CLEAR_LEASE_SECONDS = 1;
 const TYPING_REFRESH_MS = 30_000;
-const TYPING_RENEWAL_MAX_MS = 10 * 60_000;
 const WAKE_TYPING_LEASE_SECONDS = 8;
 const TYPING_STATUS_MAX_LENGTH = 50;
 
 interface TypingSession {
   readonly live: LiveTurnStatus;
-  readonly calls: Set<string>;
   text: string | undefined;
   sentAtMs: number | null;
-  touchedAtMs: number;
   channel: BoardChannelContext;
-  timer: ReturnType<typeof setInterval> | undefined;
-  timerStartedAtMs: number;
   tail: Promise<void>;
-  closed: boolean;
-  postedSinceWrite: boolean;
 }
 
 export interface TypingContext {
   readonly channel: BoardChannelContext;
-  readonly session: { readonly id: string };
 }
 
-const TYPING_SESSIONS = Symbol.for("eve.board.typing-sessions");
+const typingSessions = new WeakMap<BoardChannelState, TypingSession>();
 
-const typingSessions = ((globalThis as { [TYPING_SESSIONS]?: Map<string, TypingSession> })[
-  TYPING_SESSIONS
-] ??= new Map<string, TypingSession>());
-
-function typingSessionOf({ channel, session }: TypingContext): TypingSession {
-  const now = Date.now();
-  let typing = typingSessions.get(session.id);
+function typingSessionOf({ channel }: TypingContext): TypingSession {
+  let typing = typingSessions.get(channel.state);
   if (typing === undefined) {
-    for (const [id, old] of typingSessions) {
-      if (now - old.touchedAtMs < TYPING_RENEWAL_MAX_MS * 2) continue;
-      closeTypingSession(old);
-      typingSessions.delete(id);
-    }
     typing = {
-      calls: new Set(),
       channel,
-      closed: false,
       live: new LiveTurnStatus({ maxLength: TYPING_STATUS_MAX_LENGTH, now: () => Date.now() }),
-      postedSinceWrite: false,
       sentAtMs: null,
       tail: Promise.resolve(),
       text: undefined,
-      timer: undefined,
-      timerStartedAtMs: now,
-      touchedAtMs: now,
     };
-    typingSessions.set(session.id, typing);
+    typingSessions.set(channel.state, typing);
   }
   typing.channel = channel;
-  typing.touchedAtMs = now;
   return typing;
-}
-
-function stopRenewal(typing: TypingSession): void {
-  if (typing.timer !== undefined) clearInterval(typing.timer);
-  typing.timer = undefined;
-  typing.calls.clear();
-}
-
-function closeTypingSession(typing: TypingSession): void {
-  stopRenewal(typing);
-  typing.closed = true;
 }
 
 function writeTyping(
   typing: TypingSession,
   status: string | undefined,
   lease: number,
-  isClear = false,
 ): Promise<void> {
   const next = typing.tail.then(async () => {
-    const unneeded = isClear ? typing.postedSinceWrite : typing.closed;
-    if (unneeded) return;
     const sentAtMs = Date.now();
     const sent = await sendTyping(typing.channel, status, lease);
-    if (sent) typing.postedSinceWrite = false;
     typing.sentAtMs = sent ? sentAtMs : null;
   });
   typing.tail = next;
   return next;
 }
 
-onBoardPost((message) => {
-  const thread = boardThreadId(message);
-  for (const typing of typingSessions.values()) {
-    if (typing.channel.state.threadId === thread) typing.postedSinceWrite = true;
-  }
-});
-
 export const liveTyping = {
   async turnStarted(ctx: TypingContext, replyTurn: boolean): Promise<void> {
     const typing = typingSessionOf(ctx);
-    stopRenewal(typing);
     typing.live.reset();
     typing.text = undefined;
     typing.sentAtMs = null;
@@ -615,28 +564,18 @@ export const liveTyping = {
 
   async show(ctx: TypingContext, update: { readonly text: string | undefined }): Promise<void> {
     const typing = typingSessionOf(ctx);
-    const now = Date.now();
-    if (update.text === typing.text && typingFresh(typing, now)) return;
+    if (update.text === typing.text && typingFresh(typing, Date.now())) return;
     typing.text = update.text;
     await writeTyping(typing, typing.text, TYPING_LEASE_SECONDS);
   },
 
   async refresh(ctx: TypingContext): Promise<void> {
-    const typing = typingSessions.get(ctx.session.id);
+    const typing = typingSessions.get(ctx.channel.state);
     if (typing === undefined) return;
     typing.channel = ctx.channel;
     if (typing.text === undefined && typing.sentAtMs === null) return;
     if (typingFresh(typing, Date.now())) return;
     await writeTyping(typing, typing.text, TYPING_LEASE_SECONDS);
-  },
-
-  leased(threadId: string, now = Date.now()): boolean {
-    for (const typing of typingSessions.values()) {
-      const { sentAtMs } = typing;
-      if (typing.channel.state.threadId !== threadId || sentAtMs === null) continue;
-      if (now - sentAtMs < TYPING_LEASE_SECONDS * 1000) return true;
-    }
-    return false;
   },
 
   async progress(
@@ -646,55 +585,24 @@ export const liveTyping = {
   ): Promise<void> {
     if (callOf(view, progress.callId)?.parentCallId !== undefined) return;
     if (!progress.label) return await liveTyping.refresh(ctx);
-    if (heldWithin(typingSessions.get(ctx.session.id)?.sentAtMs, Date.now())) return;
+    if (heldWithin(typingSessions.get(ctx.channel.state)?.sentAtMs, Date.now())) return;
     await liveTyping.show(ctx, { text: progress.label });
   },
 
-  callStarted(ctx: TypingContext, callId: string): void {
-    const typing = typingSessionOf(ctx);
-    typing.calls.add(callId);
-    if (typing.timer !== undefined) return;
-    typing.timerStartedAtMs = Date.now();
-    typing.timer = setInterval(() => void renewTyping(typing), TYPING_REFRESH_MS);
-    typing.timer.unref?.();
-  },
-
-  callSettled(ctx: TypingContext, callId: string): void {
-    const typing = typingSessions.get(ctx.session.id);
-    if (typing === undefined) return;
-    typing.calls.delete(callId);
-    if (typing.calls.size === 0) stopRenewal(typing);
-  },
-
   async clear(ctx: TypingContext): Promise<void> {
-    const typing = typingSessions.get(ctx.session.id);
+    const typing = typingSessions.get(ctx.channel.state);
     if (typing === undefined) {
       await sendTyping(ctx.channel, undefined, TYPING_CLEAR_LEASE_SECONDS);
       return;
     }
-    typingSessions.delete(ctx.session.id);
-    closeTypingSession(typing);
-    typing.live.reset();
-    typing.text = undefined;
-    typing.sentAtMs = null;
+    typingSessions.delete(ctx.channel.state);
     typing.channel = ctx.channel;
-    await writeTyping(typing, undefined, TYPING_CLEAR_LEASE_SECONDS, true);
+    await writeTyping(typing, undefined, TYPING_CLEAR_LEASE_SECONDS);
   },
 };
 
-async function renewTyping(typing: TypingSession): Promise<void> {
-  if (typing.closed) return;
-  const now = Date.now();
-  if (now - typing.timerStartedAtMs >= TYPING_RENEWAL_MAX_MS) return stopRenewal(typing);
-  await writeTyping(typing, typing.text, TYPING_LEASE_SECONDS);
-}
-
 function typingFresh(typing: TypingSession, now: number): boolean {
-  return (
-    typing.sentAtMs !== null &&
-    !typing.postedSinceWrite &&
-    now - typing.sentAtMs < TYPING_REFRESH_MS
-  );
+  return typing.sentAtMs !== null && now - typing.sentAtMs < TYPING_REFRESH_MS;
 }
 
 async function sendTyping(
@@ -841,7 +749,7 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
       shorthand: wake.shorthand,
       watch: record.id,
     });
-    if (options?.selfSchedule !== true && !liveTyping.leased(boardThreadId(message))) {
+    if (options?.selfSchedule !== true) {
       await wake.model
         .typing(boardThreadId(message), THINKING_STATUS, { lease: WAKE_TYPING_LEASE_SECONDS })
         .catch((error) =>
