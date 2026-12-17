@@ -113,7 +113,9 @@ export default eveChannel({
   auth: vercelOidc(),
   sessionAccess: async (caller, { channelAddress, request }) => {
     if (channelAddress?.channel !== "board") return false;
-    const [boardId, , , threadId] = channelAddress.address.split(":");
+    const parts = channelAddress.address.split(":");
+    const threadId = parts[parts.length - 1];
+    const boardId = parts.length === 4 ? parts[0] : undefined;
     return await canReadBoardThread(request, boardId, threadId);
   },
 });
