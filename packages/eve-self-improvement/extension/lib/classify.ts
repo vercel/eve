@@ -1,6 +1,11 @@
 import { createHmac } from "node:crypto";
 import { hmacSecret, type Config } from "./config.js";
-import type { ObservationAttributes, ToolCallClassification, ToolCallFacts } from "./types.js";
+import type {
+  Observation,
+  ObservationAttributes,
+  ToolCallClassification,
+  ToolCallFacts,
+} from "./types.js";
 
 const MAX_ATTRIBUTES = 16;
 const MAX_VALUE_LENGTH = 100;
@@ -128,7 +133,13 @@ const httpStatusPattern =
 
 const MAX_ERROR_TEXT = 4096;
 
-function errorText(facts: ToolCallFacts): string | undefined {
+type FailureInput = {
+  name: string;
+  error?: { name?: string; code?: string; message?: string; status?: number; statusCode?: number };
+  output?: unknown;
+};
+
+function errorText(facts: FailureInput): string | undefined {
   const output = record(facts.output);
   for (const value of [
     facts.error?.message,
@@ -137,8 +148,7 @@ function errorText(facts: ToolCallFacts): string | undefined {
     output?.error,
     output?.message,
   ]) {
-    if (typeof value !== "string") continue;
-    const text = value.slice(0, MAX_ERROR_TEXT).trim();
+    const text = diagnosticText(value);
     if (facts.error?.code === "CALL_FAILED" && text === "The call failed.") continue;
     if (facts.error?.code === "ACTION_RESULT_FAILED" && text === "Action failed.") continue;
     if (text) return text;
@@ -199,35 +209,195 @@ export function refineFailureSignature(
   return commandSignature(prefix, category);
 }
 
+const codeCategories = new Map([
+  ["SandboxLeaseTimeoutError", "lease_timeout"],
+  ["GitHubCommandInputError", "invalid_request"],
+  ["TimeoutError", "timeout"],
+  ["ETIMEDOUT", "timeout"],
+  ["UND_ERR_CONNECT_TIMEOUT", "timeout"],
+  ["ECONNRESET", "network"],
+  ["ECONNREFUSED", "network"],
+  ["ENOTFOUND", "network"],
+  ["EAI_AGAIN", "network"],
+  ["ENOENT", "not_found"],
+  ["EACCES", "permission"],
+  ["EPERM", "permission"],
+  ["ACCESS_DENIED", "permission"],
+  ["missing_scope", "permission"],
+  ["invalid_auth", "auth"],
+  ["invalid_action_token", "permission_expired"],
+  ["ratelimited", "rate_limit"],
+]);
+
+const genericCodes = new Set(["CALL_FAILED", "ACTION_RESULT_FAILED", "unrecognized"]);
+
+export function hasCause(category: unknown, code?: string): boolean {
+  return (
+    (typeof category === "string" && category !== "other" && category !== "") ||
+    (!!code && !genericCodes.has(code))
+  );
+}
+
+function diagnosticText(value: unknown): string | undefined {
+  return typeof value === "string" ? value.slice(0, MAX_ERROR_TEXT).trim() || undefined : undefined;
+}
+
+function textStatus(text?: string): number | undefined {
+  const match = text && httpStatusPattern.exec(text);
+  if (!match) return undefined;
+  const parsed = Number(match[1] ?? match[2] ?? match[3]);
+  return parsed >= 300 && parsed <= 599 ? parsed : undefined;
+}
+
+function fallback(text?: string, status?: number): string | undefined {
+  return (
+    statusCategories.get(status ?? 0) ??
+    (text && errorCategories.find(([, pattern]) => pattern.test(text))?.[0])
+  );
+}
+
+function toolDiagnostic(
+  name: string,
+  program: unknown,
+  stderr?: string,
+  text?: string,
+): string | undefined {
+  if (name === "workflow" && text) {
+    if (text.startsWith("ReferenceError: ")) return "reference_error";
+    if (text.startsWith("SyntaxError: ")) return "syntax_error";
+    if (text.startsWith("TypeError: ")) return "type_error";
+    if (/^EXECUTE_(?:CPU|TIME)_LIMIT_REACHED:/u.test(text)) return "timeout";
+    if (/^EXECUTE_(?:CONTINUATION_LIMIT_REACHED|VALUE_TOO_LARGE):/u.test(text))
+      return "resource_limit";
+    if (text.startsWith("EXECUTE_RUNTIME_BUSY:")) return "unavailable";
+  }
+  if (!stderr || !(program === "gh" || name === "gh" || name.endsWith("__gh"))) return undefined;
+  if (/^(?:gh: )?too many API requests needed to fetch logs;/iu.test(stderr))
+    return "actions_log_fanout";
+  if (/^(?:gh: )?failed to parse jq expression\b/iu.test(stderr)) return "jq_parse";
+  if (/^(?:gh: )?(?:variable not defined: \$|function not defined: )/iu.test(stderr))
+    return "jq_compile";
+  if (
+    /^(?:gh: )?(?:cannot iterate over:|expected an (?:array|object) but got:|expected a (?:string for object key|number for indexing (?:an array|a string)) but got:)/iu.test(
+      stderr,
+    )
+  )
+    return "jq_runtime";
+  return undefined;
+}
+
+function decodedOutput(text?: string): Record<string, unknown> | undefined {
+  if (!text?.startsWith("{") && !text?.startsWith("[")) return undefined;
+  try {
+    return record(JSON.parse(text)) ?? {};
+  } catch {
+    return text.startsWith("{") || text.length === MAX_ERROR_TEXT ? {} : undefined;
+  }
+}
+
+function diagnosis(facts: FailureInput, attributes: ObservationAttributes, original?: string) {
+  const envelope = decodedOutput(original);
+  const output = record(facts.output) ?? envelope;
+  const error = record(output?.error);
+  const stderr = diagnosticText(output?.stderr);
+  const reason = diagnosticText(error?.reason) ?? diagnosticText(output?.reason);
+  const text =
+    stderr ??
+    diagnosticText(output?.error) ??
+    diagnosticText(error?.message) ??
+    diagnosticText(output?.message) ??
+    (envelope ? undefined : original) ??
+    reason;
+  const status = [
+    attributes.httpStatus,
+    facts.error?.status,
+    facts.error?.statusCode,
+    output?.httpStatus,
+    output?.statusCode,
+    output?.status,
+    error?.httpStatus,
+    error?.statusCode,
+    error?.status,
+  ].find((v): v is number => typeof v === "number" && Number.isInteger(v) && v >= 400 && v <= 599);
+  const diagnostic = toolDiagnostic(facts.name, attributes.program, stderr, text);
+  const httpStatus = status ?? (diagnostic ? undefined : (textStatus(text) ?? textStatus(reason)));
+  const code = [
+    facts.error?.name,
+    facts.error?.code,
+    error?.code,
+    error?.name,
+    output?.code,
+    output?.error,
+    reason,
+  ].find((v): v is string => typeof v === "string" && v.length <= 80 && codeCategories.has(v));
+  const category =
+    statusCategories.get(status ?? 0) ??
+    (code && codeCategories.get(code)) ??
+    diagnostic ??
+    fallback(text, httpStatus) ??
+    reasonCategory(reason);
+  return { category, httpStatus, text };
+}
+
+function reasonCategory(reason?: string): string | undefined {
+  if (!reason) return undefined;
+  if (/\bpermission(?: for this message)? (?:has )?expired\b/iu.test(reason))
+    return "permission_expired";
+  if (/\b(?:no|missing) (?:\w+ ){0,2}permission\b/iu.test(reason)) return "permission";
+  return fallback(reason);
+}
+
+function exitCategory(code: unknown) {
+  return typeof code === "number" ? exitCategories.get(code) : undefined;
+}
+
+/**
+ * Classify a known failure before a tool adapter replaces its diagnostic. Returns only a built-in
+ * category, or undefined if the cause is unknown. Does not run host callbacks or record telemetry.
+ */
+export function toolFailureCategory(facts: FailureInput): string | undefined {
+  return (
+    exitCategory(record(facts.output)?.exitCode) ?? diagnosis(facts, {}, errorText(facts)).category
+  );
+}
+
+function compareCategories(
+  previous: string | undefined,
+  current: string | undefined,
+  code?: string,
+): Observation["classification"] {
+  if (!hasCause(current, code)) return hasCause(previous, code) ? "lost" : "unresolved";
+  if (!hasCause(previous, code)) return "resolved";
+  return previous && previous !== current ? "changed" : "unchanged";
+}
+
 export function failureAttributes(
   facts: ToolCallFacts,
   attributes: ObservationAttributes,
   secret: string,
-): ObservationAttributes {
+) {
   const added: ObservationAttributes = {};
-  const text = errorText(facts);
-  let status = typeof attributes.httpStatus === "number" ? attributes.httpStatus : undefined;
-  if (status === undefined && text !== undefined) {
-    const match = httpStatusPattern.exec(text);
-    const parsed = Number(match?.[1] ?? match?.[2] ?? match?.[3]);
-    if (parsed >= 300 && parsed <= 599) added.httpStatus = status = parsed;
-  }
-  let category =
-    typeof attributes.errorCategory === "string" && attributes.errorCategory !== "other"
+  const original = errorText(facts);
+  const hostStatus = typeof attributes.httpStatus === "number" ? attributes.httpStatus : undefined;
+  const preferred =
+    typeof attributes.errorCategory === "string" &&
+    attributes.errorCategory !== "other" &&
+    attributes.errorCategory
       ? attributes.errorCategory
-      : undefined;
-  if (category === undefined && typeof attributes.exitCode === "number")
-    category = exitCategories.get(attributes.exitCode);
-  if (category === undefined && status !== undefined) category = statusCategories.get(status);
-  if (category === undefined && text !== undefined)
-    category = errorCategories.find(([, pattern]) => pattern.test(text))?.[0];
+      : exitCategory(attributes.exitCode);
+  const previous = preferred ?? fallback(original, hostStatus ?? textStatus(original));
+  const diagnostic = diagnosis(facts, attributes, original);
+  const category = preferred ?? diagnostic.category;
+  const comparison = compareCategories(previous, category, facts.error?.code);
+  if (diagnostic.httpStatus !== undefined && hostStatus === undefined)
+    added.httpStatus = diagnostic.httpStatus;
   if (category !== undefined && attributes.errorCategory !== category)
     added.errorCategory = category;
   if (category === undefined && attributes.errorShape === undefined) {
-    if (text === undefined) added.errorTextMissing = true;
+    if (diagnostic.text === undefined) added.errorTextMissing = true;
     else
       added.errorShape = createHmac("sha256", secret)
-        .update(`error-shape:${errorTemplate(text)}`)
+        .update(`error-shape:${errorTemplate(diagnostic.text)}`)
         .digest("hex")
         .slice(0, 12);
   }
@@ -236,13 +406,13 @@ export function failureAttributes(
       ? commandSignature(failureCommand(facts.name, attributes), category ?? "other")
       : refineFailureSignature(facts.name, attributes, category);
   if (signature !== undefined) added.failure = signature;
-  return added;
+  return { attributes: added, comparison };
 }
 
 export function classifyCall(
   c: Config,
   facts: ToolCallFacts,
-): { attributes?: ObservationAttributes; degraded?: boolean; failed: boolean } {
+): ToolCallClassification & { classification?: Observation["classification"]; failed: boolean } {
   const base = defaultClassification(facts);
   let host: ToolCallClassification | undefined;
   let failed = false;
@@ -255,13 +425,25 @@ export function classifyCall(
   }
   const merged = { ...base.attributes, ...host?.attributes };
   const degraded = typeof host?.degraded === "boolean" ? host.degraded : base.degraded;
-  const added =
+  const result =
     degraded === true || facts.error || facts.outcome === "failed"
       ? failureAttributes(facts, merged, hmacSecret(c))
       : undefined;
-  const attributes = sanitizeAttributes(added ? { ...added, ...merged, ...added } : merged);
+  const added = result?.attributes;
+  const attributes = sanitizeAttributes(
+    added
+      ? {
+          errorCategory: merged.errorCategory,
+          failure: merged.failure,
+          ...added,
+          ...merged,
+          ...added,
+        }
+      : merged,
+  );
   return {
     ...(attributes && { attributes }),
+    ...(result && { classification: result.comparison }),
     ...(degraded !== undefined && { degraded }),
     failed,
   };
