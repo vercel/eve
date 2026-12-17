@@ -40,7 +40,7 @@ runs:
     # the lockfile verification verdict in one request.
     - name: Restore this job's pnpm store and lockfile verdict
       id: store-cache
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@v6
       with:
         path: |
           ${{ steps.store.outputs.path }}/files
@@ -66,7 +66,7 @@ runs:
     # installed and nothing else alongside the verified lockfile verdict.
     - name: Save this job's pnpm store and lockfile verdict
       if: inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.store-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/save@v6
       with:
         path: |
           ${{ steps.store.outputs.path }}/files

@@ -6,6 +6,7 @@ import {
   resolvePackageRoot,
   resolvePackageSourceDirectoryPath,
 } from "#internal/application/package.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 
 export {
   EVE_INTERNAL_BUILD_OUTPUT_DIRECTORY_ENV,
@@ -28,10 +29,6 @@ function getWorkflowBuildCacheKey(appRoot: string): string {
   return createHash("sha256").update(appRoot).digest("hex").slice(0, 12);
 }
 
-function isVercelBuildEnvironment(): boolean {
-  return Boolean(process.env.VERCEL);
-}
-
 export function resolveWorkflowBuildDirectory(appRoot: string): string {
   const workflowCacheRoot = join(resolvePackageRoot(), ".eve", "workflow-cache");
   return join(workflowCacheRoot, getWorkflowBuildCacheKey(appRoot));
@@ -42,7 +39,7 @@ export function resolveSandboxCacheDirectory(appRoot: string): string {
 }
 
 export function resolveOutputDirectory(appRoot: string): string {
-  if (isVercelBuildEnvironment()) {
+  if (isVercelEnvironment()) {
     return join(appRoot, ".vercel", "output");
   }
 

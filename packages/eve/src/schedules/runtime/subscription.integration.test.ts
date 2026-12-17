@@ -174,7 +174,11 @@ describe("schedule creation and invocation", () => {
       } as never)) as ScheduleRecord;
       expect(write.mock.calls[0]![1].payload).toMatchObject({
         envelope: { payload: { task: "A joke", target: "C999" } },
+        input: { task: "A joke" },
       });
+      await expect(
+        tools.schedule__requests__get!.execute({ name: created.name }, {} as never),
+      ).resolves.toEqual({ ...created, payload: { task: "A joke" } });
       await expect(tools.schedule__requests__list!.execute({}, {} as never)).resolves.toMatchObject(
         { data: [{ name: created.name }] },
       );
@@ -202,7 +206,11 @@ describe("schedule creation and invocation", () => {
       await update.execute(updateInput, { callId: "update-accepted" } as never);
       expect(updateWrite.mock.calls[0]![2].payload).toMatchObject({
         envelope: { payload: { task: "A new joke", target: "C456" } },
+        input: { task: "A new joke" },
       });
+      await expect(
+        tools.schedule__requests__get!.execute({ name: created.name }, {} as never),
+      ).resolves.toMatchObject({ payload: { task: "A new joke" } });
       const timingInput = { name: created.name, expression: { type: "delay", minutes: 10 } };
       await expect(updateRequest(policyContext("timing", timingInput))).resolves.toBe(
         "user-approval",

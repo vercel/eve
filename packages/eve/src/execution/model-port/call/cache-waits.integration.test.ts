@@ -94,18 +94,24 @@ describe("model-coupled prompt-cache context announcements", () => {
     let active: "anthropic-5m" | "gemini" | "anthropic-1h" = "anthropic-5m";
     const dynamicModel: Harness = defineHarness({
       model: () => {
-        if (active === "gemini") return { model: "google/gemini-4-neon" };
+        if (active === "gemini") {
+          return {
+            model: "google/gemini-4-neon",
+            modelOptions: { experimentalCacheAwareWaits: true },
+          };
+        }
         if (active === "anthropic-1h") {
           return {
             model: "claude-opus-5-5",
             modelOptions: {
-              promptCache: { anthropic: { ttl: "1h" }, experimentalCacheAwareWaits: true },
+              promptCache: { anthropic: { ttl: "1h" } },
+              experimentalCacheAwareWaits: true,
             },
           };
         }
         return {
           model: "anthropic/claude-sonnet-4-5",
-          modelOptions: { promptCache: { experimentalCacheAwareWaits: true } },
+          modelOptions: { experimentalCacheAwareWaits: true },
         };
       },
     });
@@ -207,7 +213,7 @@ describe("model-coupled prompt-cache context announcements", () => {
             }),
             model: {
               id: anthropic.model.modelId,
-              promptCache: { experimentalCacheAwareWaits: true },
+              experimentalCacheAwareWaits: true,
               ...(input.referenceOptions !== undefined && {
                 providerOptions: input.referenceOptions,
               }),
@@ -265,7 +271,7 @@ describe("model-coupled prompt-cache context announcements", () => {
           }),
           model: {
             id: "anthropic/claude-sonnet-4-5",
-            promptCache: { experimentalCacheAwareWaits: true },
+            experimentalCacheAwareWaits: true,
           },
         },
         ctx,
@@ -294,7 +300,7 @@ describe("model-coupled prompt-cache context announcements", () => {
       agent: {
         model: {
           id: anthropic.model.modelId,
-          promptCache: { experimentalCacheAwareWaits: true },
+          experimentalCacheAwareWaits: true,
         },
       },
       resolveModel: async () => anthropic.model,

@@ -22,8 +22,13 @@ export function bindSandboxAbortSignal<TSession extends SandboxSession>(
 
   const bound = {
     ...session,
-    run: (options: SandboxRunOptions) =>
-      session.run({ ...options, signal: compose(options.signal) }),
+    run: (options: SandboxRunOptions) => {
+      const signal =
+        Reflect.get(options, Symbol.for("eve.sandbox.cleanup")) === true
+          ? AbortSignal.timeout(5_000)
+          : compose(options.signal);
+      return session.run({ ...options, signal });
+    },
     spawn: (options: SandboxSpawnOptions) =>
       session.spawn({ ...options, signal: compose(options.signal) }),
     readFile: (options: SandboxReadFileOptions) =>

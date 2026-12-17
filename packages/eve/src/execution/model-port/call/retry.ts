@@ -1,5 +1,9 @@
 import { createLogger } from "#context/logging.js";
-import { classifyModelCallError, extractRetryAfterMs } from "#execution/model-port/call/errors.js";
+import {
+  classifyModelCallError,
+  extractModelCallErrorDetails,
+  extractRetryAfterMs,
+} from "#execution/model-port/call/errors.js";
 import { summarizeKnownError } from "#execution/model-port/semantic-errors/index.js";
 import { isModelCallError } from "#shared/model-error.js";
 import { sleep } from "#shared/wait-with-signal.js";
@@ -35,12 +39,14 @@ export async function retryTransientError(
     retryAfter !== undefined
       ? Math.min(MODEL_CALL_RETRY_MAX_DELAY_MS, Math.max(backoff, retryAfter))
       : backoff;
+  const statusCode = extractModelCallErrorDetails(error).statusCode;
   log.warn("model call failed transiently — retrying", {
     attempt,
     delayMs,
+    reason: isModelCallError(error) ? error.reason.kind : "transient",
     sessionId: diag.sessionId,
+    ...(statusCode !== undefined && { statusCode }),
     turnId: diag.turnId,
-    error,
   });
   await sleep(delayMs, signal);
   return true;

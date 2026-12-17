@@ -37,6 +37,14 @@ export function scopeContinuationToken(token: string, servedAgent: string): stri
   return `${namespace}${tag}${separatorIndex < 0 ? "" : token.slice(separatorIndex)}`;
 }
 
+export function unscopeContinuationToken(token: string, servedAgent: string): string {
+  const separatorIndex = token.indexOf(":");
+  const tag = `@${encodeURIComponent(servedAgent)}`;
+  const namespace = separatorIndex < 0 ? token : token.slice(0, separatorIndex);
+  if (!namespace.endsWith(tag)) return token;
+  return `${namespace.slice(0, -tag.length)}${separatorIndex < 0 ? "" : token.slice(separatorIndex)}`;
+}
+
 export function scopeRuntimeContinuations(runtime: Runtime, servedAgent: string): Runtime {
   const scope = (token: string) => scopeContinuationToken(token, servedAgent);
   const scopeRun = (input: RunInput): RunInput =>

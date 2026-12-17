@@ -109,6 +109,8 @@ export default defineExtension({
       /** Authorizes claiming board tasks (`claim_task`) and scheduling board check-ins (`schedule`). Defaults to signed-in callers, schedules, and same-board wakes from team members, agents, deployments, or the agent's own scheduled check-ins, rejecting synced external users and CI workflows. */
       authorizeClaim: authorizeClaim.optional(),
       configurers: removedConfigurers,
+      /** Stops the agent's final message from being posted as a reply in the waking thread, for agents that reply through the board tools. Typing status, approval cards and failure notices still post. Defaults to `false`. */
+      omitReply: z.boolean().optional(),
       /** Base route path for the board wake endpoint (`<route>/wake` or `<route>/:board/wake`). Defaults to `"/eve/v1/board"`. */
       route: z
         .string()

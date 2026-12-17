@@ -170,6 +170,7 @@ export function createBoardChannel(
   settings: () => BoardSettings,
   options: BoardChannelConfig = {},
 ): BoardChannel {
+  const omitReply = () => settings().omitReply === true;
   const deploymentFor = async (state: BoardChannelState) =>
     boardClients(await selectBoardAsync(settings(), undefined, state.board)).deployment;
   const keepClaim = async (state: BoardChannelState) => {
@@ -203,6 +204,7 @@ export function createBoardChannel(
     post: postChunks,
     restart: "thread",
     requests: { showOne: showPrompt },
+    omitReply,
     signIns: boardSignIns,
     typing: async (channel) => {
       await bestEffort("typing", () => channel.board.typing());
@@ -215,7 +217,7 @@ export function createBoardChannel(
     from: ChannelFrom<BoardChannelState>,
     waitUntil: (promise: Promise<unknown>) => void,
   ) => {
-    const wake = coalesced(board.key, () => drainMatches({ board, from }));
+    const wake = coalesced(board.key, () => drainMatches({ board, from, omitReply: omitReply() }));
     if (wake !== undefined) {
       waitUntil(
         wake.catch((error) => logError("board wake-up failed", error, { board: board.key })),
@@ -409,6 +411,7 @@ export function createBoardChannel(
 }
 
 interface Wake {
+  readonly omitReply: boolean;
   readonly boardKey: string | undefined;
   readonly can?: BoardCan;
   readonly deployment: BoardClient;
@@ -425,11 +428,13 @@ interface Wake {
 export async function drainMatches(
   options:
     | {
+        readonly omitReply?: boolean;
         readonly board: ResolvedBoardConfig;
         readonly from: ChannelFrom<BoardChannelState>;
         readonly wait?: number;
       }
     | {
+        readonly omitReply?: boolean;
         readonly settings: BoardSettings;
         readonly board?: string;
         readonly from: ChannelFrom<BoardChannelState>;
@@ -444,6 +449,7 @@ export async function drainMatches(
   const self = await deployment.me();
   const records = new Map<string, Promise<BoardWatchRecord>>();
   const wake: Wake = {
+    omitReply: options.omitReply ?? false,
     boardKey: target.shorthand ? undefined : target.key,
     can: target.can,
     deployment,
@@ -563,7 +569,7 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
     if (record.action.type !== "claim") {
       await start(
         posted,
-        formatBoardContext(posted, boardKey),
+        formatBoardContext(posted, boardKey, { omitReply: wake.omitReply }),
         `${idempotencyPrefix}:${match.id}`,
         {
           selfSchedule,
@@ -605,7 +611,7 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
     await deployment.label(task.id, { set: { [CLAIM_WATCH_LABEL]: record.id } });
     await start(
       task,
-      formatTaskContext(claimed, boardKey),
+      formatTaskContext(claimed, boardKey, { omitReply: wake.omitReply }),
       `${idempotencyPrefix}:task:${task.id}:${claim.epoch}`,
       { selfSchedule: false, task: claim },
     );
