@@ -654,3 +654,157 @@ test("honors non-GitHub pushurl, distinct GitHub pushurl, remote.<name>.push, an
     await git(work, "rev-parse", "refs/heads/local-name"),
   );
 });
+
+test("never replays known remote tips or force-pushes unforced multi-branch stacks with stale tracking refs", async (t) => {
+  const { remote, seed, work, runPush, requests, clearLog } = await setupRepo(t);
+  await git(work, "checkout", "-b", "b1");
+  await writeFile(join(work, "b1.txt"), "v1\n");
+  await git(work, "add", "b1.txt");
+  await git(work, "commit", "-m", "b1 v1");
+  assert.equal((await runPush(["push", "-u", "origin", "b1"])).exitCode, 0);
+  const staleB1 = await git(work, "rev-parse", "b1");
+
+  await git(seed, "fetch", "origin", "b1");
+  await git(seed, "checkout", "-b", "b1", "FETCH_HEAD");
+  await writeFile(join(seed, "b1.txt"), "v2\n");
+  await git(seed, "add", "b1.txt");
+  await git(seed, "commit", "-m", "b1 v2 on remote");
+  await git(seed, "push", "origin", "b1");
+  const remoteB1 = await git(remote, "rev-parse", "refs/heads/b1");
+
+  await git(work, "fetch", "--no-tags", "--refmap=", "origin", "refs/heads/b1");
+  await git(work, "merge", "--ff-only", "FETCH_HEAD");
+  assert.equal(await git(work, "rev-parse", "refs/remotes/origin/b1"), staleB1);
+
+  await writeFile(join(work, "b1-next.txt"), "v3\n");
+  await git(work, "add", "b1-next.txt");
+  await git(work, "commit", "-m", "b1 v3");
+
+  await git(work, "checkout", "-b", "b2");
+  await writeFile(join(work, "b2.txt"), "layer 2\n");
+  await git(work, "add", "b2.txt");
+  await git(work, "commit", "-m", "b2 commit");
+
+  await clearLog();
+  const pushed = await runPush(["push", "origin", "b1", "b2"]);
+  assert.equal(pushed.exitCode, 0, pushed.stderr);
+
+  const newB1 = await git(remote, "rev-parse", "refs/heads/b1");
+  const newB2 = await git(remote, "rev-parse", "refs/heads/b2");
+  assert.equal(await git(remote, "rev-parse", `${newB1}^1`), remoteB1);
+  assert.equal(await git(remote, "rev-parse", `${newB2}^1`), newB1);
+
+  const updateRefsReq = (await requests()).find(
+    (entry) =>
+      entry.pathname === "/graphql" &&
+      String((entry.body as { query?: string })?.query).includes("UpdateRefs"),
+  );
+  assert.ok(updateRefsReq);
+  const updates = (
+    updateRefsReq.body as { variables: { input: { refUpdates: { force: boolean }[] } } }
+  ).variables.input.refUpdates;
+  assert.ok(updates.every((update) => update.force === false));
+});
+
+test("supports raw GitHub URLs, userinfo URLs, combined short flags, @ refspec, push.default checks, and force-if-includes ancestry", async (t) => {
+  const { dir, remote, work, runPush } = await setupRepo(t);
+  await git(work, "checkout", "-b", "feat");
+  await writeFile(join(work, "x.txt"), "v1\n");
+  await git(work, "add", "x.txt");
+  await git(work, "commit", "-m", "v1");
+
+  const rawUrl = "https://x-access-token@github.com/owner/repo.git";
+  await git(work, "config", "--add", `url.${remote}.insteadOf`, rawUrl);
+  const rawPush = await runPush(["push", rawUrl, "@:feat"]);
+  assert.equal(rawPush.exitCode, 0, rawPush.stderr);
+  assert.equal(
+    await git(work, "rev-parse", "feat"),
+    await git(remote, "rev-parse", "refs/heads/feat"),
+  );
+
+  await git(work, "config", "push.default", "nothing");
+  const nothingPush = await runPush(["push"]);
+  assert.equal(nothingPush.exitCode, 1);
+  assert.match(nothingPush.stderr, /push\.default is set to 'nothing'/u);
+
+  await git(work, "config", "push.default", "simple");
+  await git(work, "config", "branch.feat.remote", "origin");
+  await git(work, "config", "branch.feat.merge", "refs/heads/different-name");
+  const simpleMismatch = await runPush(["push"]);
+  assert.equal(simpleMismatch.exitCode, 1);
+  assert.match(simpleMismatch.stderr, /does not match the name of your current branch/u);
+  await git(work, "config", "branch.feat.merge", "refs/heads/feat");
+
+  await git(work, "fetch", "origin", "feat");
+  await writeFile(join(work, "x.txt"), "v2\n");
+  await git(work, "add", "x.txt");
+  await git(work, "commit", "-m", "v2");
+  await git(work, "commit", "--amend", "-m", "v2 amended");
+
+  const dryShort = await runPush(["push", "-fn", "origin", "feat"]);
+  assert.equal(dryShort.exitCode, 0, dryShort.stderr);
+  assert.match(dryShort.stderr, /dry run/u);
+
+  const ifIncludes = await runPush([
+    "push",
+    "--force-with-lease",
+    "--force-if-includes",
+    "origin",
+    "feat",
+  ]);
+  assert.equal(ifIncludes.exitCode, 0, ifIncludes.stderr);
+  assert.equal(
+    await git(work, "rev-parse", "feat"),
+    await git(remote, "rev-parse", "refs/heads/feat"),
+  );
+
+  await writeFile(join(work, "x.txt"), "v3\n");
+  await git(work, "add", "x.txt");
+  await git(work, "commit", "-m", "v3");
+  const combinedForceUpstream = await runPush(["push", "-fu", "origin", "feat"]);
+  assert.equal(combinedForceUpstream.exitCode, 0, combinedForceUpstream.stderr);
+
+  const subdirRun = await runPush(["-C", work, "push", "origin", "feat"], {}, dir);
+  assert.equal(subdirRun.exitCode, 0, subdirRun.stderr);
+});
+
+test("cleans up temp index under -C <subdir> and strips GH_TOKEN from git subprocesses", async (t) => {
+  const { dir, seed, work, runPush } = await setupRepo(t);
+  await git(work, "checkout", "-b", "merge-c");
+  await writeFile(join(work, "base.txt"), "feat side\n");
+  await git(work, "add", "base.txt");
+  await git(work, "commit", "-m", "feat side");
+  assert.equal((await runPush(["-C", work, "push", "origin", "merge-c"], {}, dir)).exitCode, 0);
+
+  await writeFile(join(seed, "base.txt"), "main side\n");
+  await git(seed, "add", "base.txt");
+  await git(seed, "commit", "-m", "main side");
+  await git(seed, "push", "origin", "main");
+
+  await git(work, "fetch", "origin", "main");
+  try {
+    await git(work, "merge", "origin/main");
+  } catch {
+    await writeFile(join(work, "base.txt"), "both\n");
+    await git(work, "add", "base.txt");
+    await git(work, "commit", "-m", "Merge origin/main");
+  }
+
+  const pushed = await runPush(["-C", work, "push", "origin", "merge-c"], {}, dir);
+  assert.equal(pushed.exitCode, 0, pushed.stderr);
+
+  const { readdir } = await import("node:fs/promises");
+  const gitDirEntries = await readdir(join(work, ".git"));
+  assert.equal(
+    gitDirEntries.filter((entry) => entry.startsWith("gh-signed-push-index-")).length,
+    0,
+  );
+
+  const probe = join(dir, "gh-token-probe.txt");
+  await runPush(
+    ["-C", work, "-c", `alias.envprobe=!printf '%s' "$GH_TOKEN" > ${probe}`, "envprobe"],
+    {},
+    dir,
+  );
+  assert.equal(await readFile(probe, "utf8"), "");
+});

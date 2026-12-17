@@ -11,6 +11,8 @@ const TRAILER_LINE = /^[A-Za-z0-9][A-Za-z0-9-]*: \S/;
 const SIGN_OFF_LINE = /^signed-off-by:[ \t]*(.*?)[ \t]*<([^<>\s]+)>[ \t]*$/gim;
 const REAL_GIT = resolveRealGit();
 const API = "https://api.github.com";
+const GH_TOKEN = process.env.GH_TOKEN || "";
+delete process.env.GH_TOKEN;
 
 main().catch((error) => fail(error instanceof Error ? error.message : String(error)));
 
@@ -70,7 +72,7 @@ async function main() {
     passthroughRealGit(rawArgs);
     return;
   }
-  const { githubRepo, remoteUrl, fetchTarget } = pushRemote;
+  const { isNamedRemote, githubRepo, remoteUrl, fetchTarget } = pushRemote;
 
   const expectedRepo = process.env.EVE_GIT_EXPECTED_REPOSITORY?.trim();
   if (expectedRepo && expectedRepo.toLowerCase() !== githubRepo.full.toLowerCase()) {
@@ -86,11 +88,11 @@ async function main() {
     );
   }
 
-  if (!process.env.GH_TOKEN) {
+  if (!GH_TOKEN) {
     fail("GH_TOKEN is not set; invoke git push through the configured authenticated gh tool");
   }
 
-  const refspecs = resolveRefspecs(parsed.refspecs, remoteName, tryGit);
+  const refspecs = resolveRefspecs(parsed.refspecs, remoteName, isNamedRemote, tryGit);
   if (refspecs.every((spec) => spec.kind === "delete" || spec.kind === "tag")) {
     passthroughRealGit(rawArgs);
     return;
@@ -114,7 +116,7 @@ async function main() {
 
   const headers = {
     Accept: "application/vnd.github+json",
-    Authorization: "Bearer " + process.env.GH_TOKEN,
+    Authorization: "Bearer " + GH_TOKEN,
     "Content-Type": "application/json",
     "X-GitHub-Api-Version": "2022-11-28",
   };
@@ -173,10 +175,14 @@ async function main() {
           expectedRemoteOid = expectOid;
         }
       }
-      if (parsed.forceIfIncludes && remoteOid !== null && spec.localBranch) {
-        const reflog = tryGit("reflog", "--format=%H", "refs/heads/" + spec.localBranch) || "";
-        const seen = new Set(reflog.split(/\r?\n/).filter(Boolean));
-        if (!seen.has(remoteOid)) {
+      if (parsed.forceIfIncludes && remoteOid !== null) {
+        const reflogTarget = spec.localBranch ? "refs/heads/" + spec.localBranch : "HEAD";
+        const reflog = tryGit("reflog", "-n", "50", "--format=%H", reflogTarget) || "";
+        const reflogTips = [...new Set(reflog.split(/\r?\n/).filter(Boolean))];
+        const included =
+          isAncestorLocal(remoteOid, localOid) ||
+          reflogTips.some((tip) => isAncestorLocal(remoteOid, tip));
+        if (!included) {
           fail(
             "! [rejected] " +
               spec.dstBranch +
@@ -219,13 +225,24 @@ async function main() {
   const activePlans = plans.filter((plan) => !plan.alreadyUpToDate);
   if (activePlans.length === 0) {
     if (!parsed.dryRun) {
-      applyUpstreamConfig(plans, remoteName, parsed.setUpstream, runGit);
+      applyUpstreamConfig(plans, remoteName, isNamedRemote, parsed.setUpstream, runGit);
     }
     if (!parsed.quiet) {
       process.stderr.write("Everything up-to-date\n");
     }
     return;
   }
+
+  const knownLocalExcludes = [...knownRemoteOids].filter(
+    (oid) => tryGit("rev-parse", "--verify", oid + "^{commit}") !== null,
+  );
+  const remoteRefExcludes =
+    isNamedRemote && tryGit("for-each-ref", "--count=1", "refs/remotes/" + remoteName) !== null
+      ? ["--remotes=" + remoteName]
+      : tryGit("for-each-ref", "--count=1", "refs/remotes") !== null
+        ? ["--remotes"]
+        : [];
+  const nonFfExcludes = [...remoteRefExcludes, ...knownLocalExcludes];
 
   const commitParents = new Map();
   const candidateOrder = [];
@@ -247,8 +264,7 @@ async function main() {
           "--topo-order",
           "--parents",
           plan.localOid,
-          "--not",
-          "--remotes=" + remoteName,
+          ...(nonFfExcludes.length > 0 ? ["--not", ...nonFfExcludes] : []),
         ];
     const lines = runGit(...revArgs)
       .toString()
@@ -426,7 +442,8 @@ async function main() {
       singleStep.treeOid,
       runGit,
     );
-    reconcileLocalRefs([plan], published, remoteName, parsed.setUpstream, runGit, tryGit);
+    reconcileLocalRefs([plan], published, remoteName, isNamedRemote, runGit, tryGit);
+    applyUpstreamConfig(plans, remoteName, isNamedRemote, parsed.setUpstream, runGit);
     if (!parsed.quiet) {
       printPushSummary(remoteUrl, [plan], published, gitBaseArgs);
     }
@@ -434,23 +451,10 @@ async function main() {
   }
 
   if (commitsToReplay.length === 0) {
-    const refUpdates = activePlans.map((plan) => {
-      const signedOid = published.get(plan.localOid) || plan.localOid;
-      const needsForce =
-        plan.remoteOid !== null && !isLocalAncestor(plan.remoteOid, signedOid, gitBaseArgs);
-      const update = {
-        name: "refs/heads/" + plan.dstBranch,
-        afterOid: signedOid,
-        force: needsForce,
-      };
-      if (plan.useCompareAndSwap) {
-        update.beforeOid = plan.expectedRemoteOid;
-      }
-      return update;
-    });
+    const refUpdates = buildRefUpdates(activePlans, published, gitBaseArgs);
     await updateRefsAtomically(remoteState.repositoryId, refUpdates, headers);
-    reconcileLocalRefs(activePlans, published, remoteName, parsed.setUpstream, runGit, tryGit);
-    applyUpstreamConfig(plans, remoteName, parsed.setUpstream, runGit);
+    reconcileLocalRefs(activePlans, published, remoteName, isNamedRemote, runGit, tryGit);
+    applyUpstreamConfig(plans, remoteName, isNamedRemote, parsed.setUpstream, runGit);
     if (!parsed.quiet) {
       printPushSummary(remoteUrl, activePlans, published, gitBaseArgs);
     }
@@ -466,7 +470,6 @@ async function main() {
   let tempDeletePromise = null;
   let tempHead = initialParentSigned;
   const fetchedOids = new Set();
-  const shallow = tryGit("rev-parse", "--is-shallow-repository") === "true";
 
   const startTempDelete = () => {
     if (!tempCreated || tempDeletePromise) return tempDeletePromise;
@@ -499,13 +502,8 @@ async function main() {
     return tempDeletePromise;
   };
 
-  const fetchTempBranch = (extraDepth) => {
-    const fetchArgs = ["fetch", "--no-tags", "--refmap="];
-    if (shallow && extraDepth) {
-      fetchArgs.push("--depth", String(extraDepth));
-    }
-    fetchArgs.push(fetchTarget, "refs/heads/" + tempBranch);
-    runGit(...fetchArgs);
+  const fetchTempBranch = () => {
+    runGit("fetch", "--no-tags", "--refmap=", fetchTarget, "refs/heads/" + tempBranch);
     fetchedOids.add(tempHead);
   };
 
@@ -525,7 +523,7 @@ async function main() {
 
       if (tempHead !== signedParent) {
         if (!fetchedOids.has(tempHead)) {
-          fetchTempBranch(null);
+          fetchTempBranch();
         }
         await requestJson(
           "PATCH",
@@ -568,7 +566,7 @@ async function main() {
     }
 
     if (!fetchedOids.has(tempHead)) {
-      fetchTempBranch(null);
+      fetchTempBranch();
     }
 
     for (const plan of activePlans) {
@@ -591,25 +589,11 @@ async function main() {
       }
     }
 
-    const refUpdates = activePlans.map((plan) => {
-      const signedOid = published.get(plan.localOid);
-      const needsForce =
-        plan.remoteOid !== null && !isLocalAncestor(plan.remoteOid, signedOid, gitBaseArgs);
-      const update = {
-        name: "refs/heads/" + plan.dstBranch,
-        afterOid: signedOid,
-        force: needsForce,
-      };
-      if (plan.useCompareAndSwap) {
-        update.beforeOid = plan.expectedRemoteOid;
-      }
-      return update;
-    });
-
+    const refUpdates = buildRefUpdates(activePlans, published, gitBaseArgs);
     await updateRefsAtomically(remoteState.repositoryId, refUpdates, headers);
     startTempDelete();
-    reconcileLocalRefs(activePlans, published, remoteName, parsed.setUpstream, runGit, tryGit);
-    applyUpstreamConfig(plans, remoteName, parsed.setUpstream, runGit);
+    reconcileLocalRefs(activePlans, published, remoteName, isNamedRemote, runGit, tryGit);
+    applyUpstreamConfig(plans, remoteName, isNamedRemote, parsed.setUpstream, runGit);
     if (!parsed.quiet) {
       printPushSummary(remoteUrl, activePlans, published, gitBaseArgs);
     }
@@ -635,26 +619,25 @@ async function replayMergeOnTemp({
       .split(/\r?\n/)
       .filter((line) => /^(?:Signed-off-by|Co-authored-by): \S/i.test(line))
       .join("\n");
+    const prepMessage = trailers
+      ? { headline: "Prepare merge of " + signedParent2.slice(0, 7), body: trailers }
+      : { headline: "Prepare merge of " + signedParent2.slice(0, 7) };
     const prepCommit = await createCommitOnBranch(
       githubRepo.full,
       tempBranch,
       signedParent1,
-      trailers
-        ? {
-            headline: "Prepare merge of " + step.parent2.slice(0, 7),
-            body: trailers,
-          }
-        : { headline: "Prepare merge of " + step.parent2.slice(0, 7) },
+      prepMessage,
       step.mergePrep.prepChanges,
       headers,
     );
+    warnSignOffIfMismatched(prepCommit.oid, prepCommit.author, prepMessage);
     tip = prepCommit.oid;
   }
 
   const fullMessage = step.message.body
     ? step.message.headline + "\n\n" + step.message.body
     : step.message.headline;
-  const mergeOid = await mergeBranchOnGitHub(
+  const mergeResult = await mergeBranchOnGitHub(
     githubRepo.owner,
     githubRepo.name,
     tempBranch,
@@ -662,9 +645,11 @@ async function replayMergeOnTemp({
     fullMessage,
     headers,
   );
-  if (mergeOid === null) {
+  if (mergeResult === null) {
     throw new Error("GitHub reported " + tip + " already contains " + signedParent2);
   }
+  const mergeOid = mergeResult.sha;
+  warnSignOffIfMismatched(mergeOid, mergeResult.author, step.message);
 
   runGit("fetch", "--no-tags", "--refmap=", fetchTarget, "refs/heads/" + tempBranch);
   const fetchedTip = tryGit("rev-parse", "FETCH_HEAD");
@@ -813,7 +798,33 @@ function findSignedCommitOids(oids, gitBaseArgs) {
   return signed;
 }
 
-function reconcileLocalRefs(plans, published, remoteName, setUpstream, runGit, tryGit) {
+function buildRefUpdates(activePlans, published, gitBaseArgs) {
+  return activePlans.map((plan) => {
+    const signedOid = published.get(plan.localOid) || plan.localOid;
+    const needsForce =
+      plan.remoteOid !== null && !isLocalAncestor(plan.remoteOid, signedOid, gitBaseArgs);
+    if (needsForce && !plan.forced) {
+      fail(
+        "! [rejected] " +
+          plan.src +
+          " -> " +
+          plan.dstBranch +
+          " (non-fast-forward; refusing forced update without --force or --force-with-lease)",
+      );
+    }
+    const update = {
+      name: "refs/heads/" + plan.dstBranch,
+      afterOid: signedOid,
+      force: needsForce,
+    };
+    if (plan.useCompareAndSwap) {
+      update.beforeOid = plan.expectedRemoteOid;
+    }
+    return update;
+  });
+}
+
+function reconcileLocalRefs(plans, published, remoteName, isNamedRemote, runGit, tryGit) {
   for (const plan of plans) {
     const signedOid = published.get(plan.localOid) || plan.localOid;
     if (plan.localBranch) {
@@ -829,9 +840,10 @@ function reconcileLocalRefs(plans, published, remoteName, setUpstream, runGit, t
         );
       }
     }
-    runGit("update-ref", "refs/remotes/" + remoteName + "/" + plan.dstBranch, signedOid);
+    if (isNamedRemote) {
+      runGit("update-ref", "refs/remotes/" + remoteName + "/" + plan.dstBranch, signedOid);
+    }
   }
-  applyUpstreamConfig(plans, remoteName, setUpstream, runGit);
 }
 
 function topoSortCommits(order, commitParents) {
@@ -852,8 +864,8 @@ function topoSortCommits(order, commitParents) {
   return sorted;
 }
 
-function applyUpstreamConfig(plans, remoteName, setUpstream, runGit) {
-  if (!setUpstream) return;
+function applyUpstreamConfig(plans, remoteName, isNamedRemote, setUpstream, runGit) {
+  if (!setUpstream || !isNamedRemote) return;
   for (const plan of plans) {
     if (!plan.localBranch) continue;
     runGit("branch", "--set-upstream-to=" + remoteName + "/" + plan.dstBranch, plan.localBranch);
@@ -1020,9 +1032,19 @@ function parsePushArgs(args) {
     ) {
       continue;
     } else if (arg.startsWith("--repo=")) {
-      parsed.remote = arg.slice("--repo=".length);
+      parsed.remote = arg.slice("--repo=".length) || null;
+      if (!parsed.remote) fail("--repo requires a value");
     } else if (arg === "--repo") {
       parsed.remote = args[++i] || null;
+      if (!parsed.remote) fail("--repo requires a value");
+    } else if (/^-[funqvd46]+$/.test(arg)) {
+      for (const flag of arg.slice(1)) {
+        if (flag === "f") parsed.force = true;
+        else if (flag === "u") parsed.setUpstream = true;
+        else if (flag === "n") parsed.dryRun = true;
+        else if (flag === "q") parsed.quiet = true;
+        else if (flag === "d") parsed.deleteFlag = true;
+      }
     } else {
       fail("unsupported git push option: " + arg);
     }
@@ -1063,24 +1085,46 @@ function resolveRemoteName(explicitRemote, tryGit) {
 }
 
 function resolvePushRemote(remoteName, tryGit) {
-  const configuredPushUrl = tryGit("config", "--get", "remote." + remoteName + ".pushurl");
-  const resolvedPushUrl = tryGit("remote", "get-url", "--push", remoteName);
   const configuredFetchUrl = tryGit("config", "--get", "remote." + remoteName + ".url");
-  const resolvedFetchUrl = tryGit("remote", "get-url", remoteName);
+  const isNamedRemote = configuredFetchUrl !== null;
+  const configuredPushUrl = isNamedRemote
+    ? tryGit("config", "--get", "remote." + remoteName + ".pushurl")
+    : null;
+  const resolvedPushUrl = isNamedRemote
+    ? tryGit("remote", "get-url", "--push", remoteName)
+    : remoteName;
+  const resolvedFetchUrl = isNamedRemote ? tryGit("remote", "get-url", remoteName) : null;
 
-  const candidates = configuredPushUrl
-    ? [resolvedPushUrl, configuredPushUrl].filter(Boolean)
-    : [resolvedPushUrl, resolvedFetchUrl, configuredFetchUrl, remoteName].filter(Boolean);
+  const pushRewrittenToOtherHost =
+    !configuredPushUrl &&
+    Boolean(resolvedPushUrl) &&
+    resolvedPushUrl !== resolvedFetchUrl &&
+    /^(?:https?|ssh|git):\/\/|^[^/\s]+@[^:\s]+:/i.test(resolvedPushUrl) &&
+    parseGitHubRemote(resolvedPushUrl) === null;
 
-  const uniqueCandidates = [...new Set(candidates)];
+  let candidates;
+  if (configuredPushUrl) {
+    candidates = [resolvedPushUrl, configuredPushUrl];
+  } else if (pushRewrittenToOtherHost) {
+    candidates = [resolvedPushUrl];
+  } else {
+    candidates = [resolvedPushUrl, resolvedFetchUrl, configuredFetchUrl, remoteName];
+  }
+
+  const uniqueCandidates = [...new Set(candidates.filter(Boolean))];
   const githubUrl = uniqueCandidates.find((url) => parseGitHubRemote(url) !== null) ?? null;
   const githubRepo = githubUrl ? parseGitHubRemote(githubUrl) : null;
   const hasDistinctPushUrl = Boolean(
-    configuredPushUrl && configuredPushUrl !== configuredFetchUrl && resolvedPushUrl,
+    isNamedRemote &&
+    resolvedPushUrl &&
+    ((configuredPushUrl && configuredPushUrl !== configuredFetchUrl) ||
+      resolvedPushUrl !== resolvedFetchUrl),
   );
-  const fetchTarget = hasDistinctPushUrl ? resolvedPushUrl : remoteName;
+  const fetchTarget =
+    !isNamedRemote || hasDistinctPushUrl ? resolvedPushUrl || remoteName : remoteName;
 
   return {
+    isNamedRemote,
     githubRepo,
     remoteUrl: githubUrl || uniqueCandidates[0] || remoteName,
     fetchTarget,
@@ -1088,26 +1132,35 @@ function resolvePushRemote(remoteName, tryGit) {
 }
 
 function parseGitHubRemote(url) {
-  const patterns = [
-    /^https?:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/i,
-    /^git@github\.com:([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+?)(?:\.git)?$/i,
-    /^ssh:\/\/git@github\.com\/([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/i,
-  ];
-  for (const pattern of patterns) {
-    const match = pattern.exec(url.trim());
-    if (match) {
-      const owner = match[1];
-      const name = match[2];
-      return { owner, name, full: owner + "/" + name };
-    }
+  const trimmed = url.trim();
+  const scp =
+    /^(?:[^@\s]+@)?github\.com:([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+?)(?:\.git)?$/i.exec(
+      trimmed,
+    );
+  if (scp) {
+    return { owner: scp[1], name: scp[2], full: scp[1] + "/" + scp[2] };
   }
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      (parsed.protocol === "https:" || parsed.protocol === "http:" || parsed.protocol === "ssh:") &&
+      parsed.hostname.toLowerCase() === "github.com"
+    ) {
+      const match = /^\/([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/i.exec(
+        parsed.pathname,
+      );
+      if (match) {
+        return { owner: match[1], name: match[2], full: match[1] + "/" + match[2] };
+      }
+    }
+  } catch {}
   return null;
 }
 
-function resolveRefspecs(rawRefspecs, remoteName, tryGit) {
+function resolveRefspecs(rawRefspecs, remoteName, isNamedRemote, tryGit) {
   const currentBranch = tryGit("symbolic-ref", "--quiet", "--short", "HEAD");
   let effectiveRefspecs = rawRefspecs;
-  if (effectiveRefspecs.length === 0) {
+  if (effectiveRefspecs.length === 0 && isNamedRemote) {
     const configuredPush = tryGit("config", "--get-all", "remote." + remoteName + ".push");
     if (configuredPush) {
       effectiveRefspecs = configuredPush
@@ -1117,18 +1170,36 @@ function resolveRefspecs(rawRefspecs, remoteName, tryGit) {
     }
   }
   if (effectiveRefspecs.length === 0) {
+    const pushDefault = (tryGit("config", "--get", "push.default") || "simple").toLowerCase();
+    if (pushDefault === "nothing") {
+      fail("push.default is set to 'nothing'; specify a refspec explicitly");
+    }
     if (!currentBranch) {
       fail(
         "you are not currently on a branch; specify a destination branch such as git push origin HEAD:<branch>",
       );
     }
     let dstBranch = currentBranch;
-    const pushDefault = (tryGit("config", "--get", "push.default") || "simple").toLowerCase();
+    const branchRemote = tryGit("config", "--get", "branch." + currentBranch + ".remote");
+    const merge = tryGit("config", "--get", "branch." + currentBranch + ".merge");
+    const upstreamBranch = merge && merge.startsWith("refs/heads/") ? merge.slice(11) : null;
     if (pushDefault === "upstream" || pushDefault === "tracking") {
-      const merge = tryGit("config", "--get", "branch." + currentBranch + ".merge");
-      if (merge && merge.startsWith("refs/heads/")) {
-        dstBranch = merge.slice("refs/heads/".length);
+      if (upstreamBranch) {
+        dstBranch = upstreamBranch;
       }
+    } else if (
+      pushDefault === "simple" &&
+      upstreamBranch &&
+      branchRemote === remoteName &&
+      upstreamBranch !== currentBranch
+    ) {
+      fail(
+        "the upstream branch of your current branch (" +
+          upstreamBranch +
+          ") does not match the name of your current branch (" +
+          currentBranch +
+          "); specify a refspec explicitly",
+      );
     }
     return [
       {
@@ -1169,20 +1240,17 @@ function resolveRefspecs(rawRefspecs, remoteName, tryGit) {
       }
       const dstBranch = normalizeBranchRef(dst);
       let localBranch = null;
-      if (src === "HEAD" && currentBranch) {
+      if ((src === "HEAD" || src === "@") && currentBranch) {
         localBranch = currentBranch;
       } else if (src.startsWith("refs/heads/")) {
         localBranch = src.slice("refs/heads/".length);
-      } else if (
-        tryGit("show-ref", "--verify", "--quiet", "refs/heads/" + src) !== null ||
-        tryGit("rev-parse", "--verify", "refs/heads/" + src) !== null
-      ) {
+      } else if (tryGit("rev-parse", "--verify", "refs/heads/" + src) !== null) {
         localBranch = src;
       }
-      return { kind: "branch", force, src, dstBranch, localBranch };
+      return { kind: "branch", force, src: src === "@" ? "HEAD" : src, dstBranch, localBranch };
     }
 
-    if (raw === "HEAD") {
+    if (raw === "HEAD" || raw === "@") {
       if (!currentBranch) {
         fail(
           "detached HEAD cannot be pushed without a destination branch; use git push origin HEAD:<branch>",
@@ -1229,7 +1297,7 @@ async function resolveRepoAndRefs(owner, name, refspecs, headers) {
   const query =
     "query ResolvePushRefs(" +
     varDecls.join(", ") +
-    ") { repository(owner: $owner, name: $name) { id defaultBranchRef { name } " +
+    ") { repository(owner: $owner, name: $name) { id " +
     refFields.join(" ") +
     " } }";
   const payload = await graphql(query, variables, headers, "GitHub ref lookup failed");
@@ -1240,7 +1308,6 @@ async function resolveRepoAndRefs(owner, name, refspecs, headers) {
   const remoteOids = refspecs.map((_, i) => repository["b" + i]?.target?.oid ?? null);
   return {
     repositoryId: repository.id,
-    defaultBranch: repository.defaultBranchRef?.name ?? null,
     remoteOids,
   };
 }
@@ -1349,7 +1416,7 @@ async function mergeBranchOnGitHub(owner, name, base, head, commitMessage, heade
         ")",
     );
   }
-  return payload.sha;
+  return { sha: payload.sha, author: payload.commit?.author ?? null };
 }
 
 async function graphql(query, variables, headers, label) {
@@ -1517,6 +1584,7 @@ function ancestors(file) {
 function treeWith(base, entries, runGit, gitBaseArgs) {
   const indexFile = runGit(
     "rev-parse",
+    "--path-format=absolute",
     "--git-path",
     "gh-signed-push-index-" + crypto.randomBytes(4).toString("hex"),
   )

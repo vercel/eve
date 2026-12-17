@@ -174,6 +174,7 @@ test("with signedPush enabled, guidance directs agents to native git push and gh
   assert.ok(tool && "description" in tool && typeof tool.description === "string");
   assert.doesNotMatch(tool.description, /gh-signed-commit/u);
   assert.match(tool.description, /automatically sign commits/u);
+  assert.doesNotMatch(content, /gh-signed-commit/u);
   assert.match(content, /automatically sign commits through GitHub's API/u);
   assert.match(content, /gh stack push/u);
   assert.doesNotMatch(content, /run `gh-signed-commit --repo/u);
