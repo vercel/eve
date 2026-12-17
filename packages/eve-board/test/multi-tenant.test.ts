@@ -301,6 +301,63 @@ for (const deploymentProfile of ["svc", "julian-claude"]) {
   });
 }
 
+test("a resolved profile is matched to its author by the profile name a post is written under", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const route = tenantRoute({
+    multiTenant: {
+      accept: () => true,
+      resolve: onMessages((wake) => [
+        { ...AGENT, profile: "Julian-Claude", sessionAddress: `julian:${wake.message.thread}` },
+      ]),
+    },
+    profile: "svc",
+  });
+  const root = await teams.byId.get("brd_a1")!.as("alice", "/messages", {
+    channel: "work",
+    text: "do this",
+  });
+  const first = recorder();
+  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, first.from, first.deliveries);
+  assert.equal(first.deliveries.length, 1);
+
+  await replyAs("Julian-Claude", rootId(root), "done");
+  const second = recorder();
+  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, second.from, second.deliveries);
+  assert.deepEqual(second.deliveries, []);
+});
+
+test("a post by the deployment's own profile still reaches the resolver, which keeps every other target", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const route = tenantRoute({
+    multiTenant: {
+      accept: () => true,
+      resolve: onMessages((wake) => [
+        { ...SVC, sessionAddress: `svc:${wake.message.thread}` },
+        { ...AGENT, sessionAddress: `julian:${wake.message.thread}` },
+      ]),
+    },
+    profile: "svc",
+  });
+  const root = await teams.byId.get("brd_a1")!.as("alice", "/messages", {
+    channel: "work",
+    text: "do this",
+  });
+  const first = recorder();
+  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, first.from, first.deliveries);
+  assert.equal(first.deliveries.length, 2);
+
+  await replyAs("svc", rootId(root), "svc here");
+  const second = recorder();
+  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, second.from, second.deliveries);
+  assert.deepEqual(
+    second.deliveries.map((delivery) => delivery.address.split(":")[0]),
+    ["julian"],
+  );
+  assert.equal(second.deliveries[0]!.options.auth?.attributes.self_schedule, undefined);
+});
+
 test("a reply from one resolved agent still wakes the other resolved agent but not itself", async () => {
   const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
   await watchWork("team_x", "brd_a1");
@@ -344,7 +401,7 @@ function recordAcks() {
 
 const deployment = () => createBoardClient({ id: "brd_a1", profile: "svc", team: "team_x" });
 
-test("a match reaches the resolver only for a post eve may answer, and each match is acked once as delivered or skipped", async () => {
+test("every posted message reaches the resolver, and each match is acked once as delivered or skipped", async () => {
   const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
   await watchWork("team_x", "brd_a1");
   const a = teams.byId.get("brd_a1")!;
@@ -390,16 +447,13 @@ test("a match reaches the resolver only for a post eve may answer, and each matc
       delivered.includes("last") &&
       delivered.includes("self schedule"),
   );
-  assert.equal(
-    delivered.includes("from the deployment itself"),
-    false,
-    "a self-post wakes nothing",
+  assert.ok(
+    delivered.includes("from the deployment itself") && delivered.includes("scheduled root"),
+    "a post by the deployment's own profile reaches the other agents the resolver picks",
   );
-  assert.equal(delivered.includes("scheduled root"), false, "a self-post wakes nothing");
-  assert.equal(
+  assert.ok(
     seen.includes("from the deployment itself"),
-    false,
-    "the resolver never sees a self-post",
+    "the resolver sees a post by the deployment's own profile",
   );
   assert.equal(acks.filter((ack) => ack.error !== undefined).length, 0);
   assert.equal(

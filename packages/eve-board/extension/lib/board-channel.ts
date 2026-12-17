@@ -46,6 +46,7 @@ import {
   boardErrorCode,
   DEFAULT_BOARD_PROFILE,
   boardPostId,
+  boardProfileName,
   onBoardPost,
   type BoardCan,
   type BoardClaim,
@@ -950,7 +951,13 @@ async function deliverMatch(wake: Wake, match: BoardMatch): Promise<boolean> {
   }
   const posted = event.message;
   if (posted === undefined || posted.deleted) return false;
-  if (posted.by.actor === wake.self.actor && posted.schedule === undefined) return false;
+  if (
+    wake.resolve === undefined &&
+    posted.by.actor === wake.self.actor &&
+    posted.schedule === undefined
+  ) {
+    return false;
+  }
   const deliveries =
     wake.resolve === undefined
       ? await watchDeliveries(wake, match, posted)
@@ -1030,7 +1037,7 @@ async function watchDeliveries(
 }
 
 function profileActor(self: { readonly actor: string }, profile: string): string {
-  return `${self.actor.slice(0, self.actor.lastIndexOf("+") + 1)}${profile}`;
+  return `${self.actor.slice(0, self.actor.lastIndexOf("+") + 1)}${boardProfileName(profile)}`;
 }
 
 async function resolvedDeliveries(
@@ -1234,7 +1241,8 @@ async function deliver(wake: Wake, message: BoardMessage, delivery: Delivery): P
     });
     return false;
   }
-  const selfSchedule = delivery.reply && message.by.actor === wake.self.actor;
+  const selfSchedule =
+    delivery.reply && message.by.actor === wake.self.actor && message.schedule !== undefined;
   const defaults = defaultBoardAuth(message, {
     key: wake.key,
     name: wake.name,

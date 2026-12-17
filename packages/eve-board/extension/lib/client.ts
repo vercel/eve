@@ -526,12 +526,16 @@ function announced<T extends BoardMessage>(message: T): T {
   return message;
 }
 
+export function boardProfileName(profile: string | null | undefined): string {
+  return (profile ?? DEFAULT_BOARD_PROFILE).toLowerCase();
+}
+
 export function createBoardClient(
   board: BoardRef,
   can?: BoardCan,
   outgoing?: BoardOutgoing,
 ): BoardClient {
-  const profile = (board.profile ?? DEFAULT_BOARD_PROFILE).toLowerCase();
+  const profile = boardProfileName(board.profile);
   if (!BOARD_NAME_PATTERN.test(profile)) {
     throw new Error(
       `Board profile "${board.profile}" is invalid: use a letter, then up to 31 letters, numbers, or hyphens.`,
