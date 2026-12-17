@@ -79,6 +79,12 @@ export interface SessionAuthContext {
   readonly issuer?: string;
   readonly principalId: string;
   readonly principalType: string;
+  /**
+   * Admission-only discriminator a channel sets so that deliveries with the same
+   * principal but a different scope never share a turn or a batch. Never recorded
+   * as the caller.
+   */
+  readonly scope?: string;
   readonly subject?: string;
 }
 

@@ -8,7 +8,7 @@ import {
   type SteeringOptions,
   type SteeringTurn,
 } from "#kernel/admission.js";
-import { principalOf } from "#kernel/principal.js";
+import { admissionKeyOf } from "#kernel/principal.js";
 
 export { isSteeringDelivery, isSteeringMessage, type SteeringOptions, type SteeringTurn };
 
@@ -203,7 +203,7 @@ export class SessionInputQueue {
         }),
     );
     const senderOf = ({ delivery }: QueuedDelivery) =>
-      delivery.auth === undefined ? turn.principal : principalOf(delivery.auth);
+      delivery.auth === undefined ? turn.principal : admissionKeyOf(delivery.auth);
     const first = eligible[0];
     if (first === undefined) return undefined;
     const end = eligible.findIndex((entry) => senderOf(entry) !== senderOf(first));
@@ -244,7 +244,7 @@ export class SessionInputQueue {
   }
 
   private takeFollowingDeliveriesFrom(first: QueuedDelivery): QueuedDelivery[] {
-    const principal = principalOf(first.delivery.auth);
+    const principal = admissionKeyOf(first.delivery.auth);
     const following: QueuedDelivery[] = [];
     if (first.delivery.reply === true) return following;
     let callId = first.delivery.caller?.callId;

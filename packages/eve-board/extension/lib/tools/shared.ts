@@ -9,7 +9,7 @@ import {
   type ResolvedBoardConfig,
 } from "../boards.ts";
 import type { BoardChannelMetadata } from "../board-channel.ts";
-import { readSessionClaim } from "../claims.ts";
+import { heldSessionRef, readSessionClaim } from "../claims.ts";
 import {
   BOARD_TEXT_LIMIT,
   BOARD_UPLOAD_LIMIT,
@@ -83,7 +83,14 @@ export async function targetBoard(
   return await selectSessionBoard(
     settings(),
     board,
-    { board: sessionBoard(ctx), profile: meta.boardProfile, team: meta.boardTeam },
+    {
+      board: sessionBoard(ctx),
+      origin: meta.boardOrigin,
+      principal: meta.boardPrincipal,
+      profile: meta.boardProfile,
+      team: meta.boardTeam,
+      turn: meta.boardTurn,
+    },
     options,
   );
 }
@@ -152,7 +159,7 @@ export async function replyTarget(
   }
   const held = activeSessionClaim();
   if (held !== null) {
-    const resolved = await selectSessionBoard(settings(), boardKey, held);
+    const resolved = await selectSessionBoard(settings(), boardKey, heldSessionRef(held, ctx));
     if (boardKey !== undefined && !matchesBoard(resolved, held.board)) {
       throw new Error(
         `Pass the thread's \`id\`: this session holds task #${held.claim.taskId} on board "${held.board}", not "${resolved.key}".`,

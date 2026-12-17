@@ -136,6 +136,8 @@ export default defineExtension({
           resolve: fn<BoardTargetResolver>().optional(),
           /** Gives a session its current profile and grants, so outbound calls and tools act as that profile only. Its `outgoing` vets each post and reply the session writes. Required for sessions with their own profile: without it, a session that `resolve` or a tenant watch starts can't act, because nothing turns its profile into grants. */
           session: fn<BoardSessionResolver>().optional(),
+          /** Signs the `eve-origin` label on agent posts, so a later wake trusts the origin and hop count only when it verifies. Defaults to `BOARD_TOKEN`, then `VERCEL_AUTH_TOKEN`; with none, a tenant wake refuses posts from the deployment's own agent profiles, because their original caller can't be verified. */
+          originKey: z.string().min(16).optional(),
         })
         .optional(),
       /**

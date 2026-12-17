@@ -6,6 +6,7 @@ import {
 } from "#channel/delivery-metadata.js";
 import { SessionInputQueue } from "#execution/session/input-queue.js";
 import { principalOf } from "#execution/session/principal.js";
+import { admissionKeyOf } from "#kernel/principal.js";
 
 function signInCallback(attemptId: string) {
   return {
@@ -192,6 +193,40 @@ describe("SessionInputQueue", () => {
     const secondWithout = send(reverse, "Also cover the launch date.", alice);
     const emptied = reverse.takeSteering(new Set([firstWith, secondWithout]), turn)?.delivery;
     expect(emptied && "steeredBy" in emptied).toBe(false);
+  });
+
+  it("keeps deliveries of one principal with different admission scopes in separate turns and steers", () => {
+    const alice = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "ALICE",
+      principalType: "user" as const,
+    };
+    const first = { ...alice, scope: "origin-a" };
+    const second = { ...alice, scope: "origin-b" };
+    const send = (queue: SessionInputQueue, message: string, auth: typeof alice) =>
+      queue.enqueueDelivery({ auth, kind: "deliver", payloads: [{ message }] })!.sequence;
+
+    const queue = new SessionInputQueue([]);
+    const turn = { callerCallId: undefined, principal: admissionKeyOf(first) };
+    const a1 = send(queue, "from a", first);
+    const b1 = send(queue, "from b", second);
+    const a2 = send(queue, "from a again", first);
+    const admitted = new Set([a1, b1, a2]);
+    expect(queue.takeSteering(admitted, turn)?.sequences).toEqual([a1, a2]);
+    expect(queue.takeSteering(admitted, turn)).toBeUndefined();
+    expect(queue.takeNext()).toMatchObject({ delivery: { auth: second }, sequences: [b1] });
+
+    const batches = new SessionInputQueue([]);
+    const sequences = [
+      send(batches, "a", first),
+      send(batches, "a2", first),
+      send(batches, "b", second),
+      send(batches, "plain", alice),
+    ];
+    expect(batches.takeNext()).toMatchObject({ sequences: sequences.slice(0, 2) });
+    expect(batches.takeNext()).toMatchObject({ sequences: [sequences[2]] });
+    expect(batches.takeNext()).toMatchObject({ sequences: [sequences[3]] });
   });
 
   it("lets a queued message steer a held turn only when it arrived after the hold", () => {

@@ -133,7 +133,7 @@ test("task tools create a task, and settle tools name the claim the session hold
   assert.equal(created.task.state, "ready");
 
   const until = new Date(Date.now() + 60_000).toISOString();
-  const held = { boardTask: { id: created.id, until } };
+  const held = { boardChannel: "work/a", boardTask: { id: created.id, until } };
   assert.deepEqual(
     await run(defineBoardCompleteTaskTool(), { result: "Looks right." }, "c2", held),
     tagBoardSettlement({ result: "Looks right.", settled: "completed", task: created.id }),

@@ -19,6 +19,7 @@ import {
   type BoardRegistration,
   type BoardRegistrationInput,
   type BoardSettings,
+  type OriginStamp,
 } from "./client.ts";
 import {
   BOARD_WAKE_ROUTE,
@@ -144,13 +145,22 @@ function modelCan(can: BoardCan | undefined, watchChannel: string): BoardCan {
 export type BoardClientConfig = Pick<
   BoardSettings,
   "can" | "id" | "name" | "profile" | "team" | "url" | "watchChannel"
-> & { readonly ensure?: boolean; readonly outgoing?: BoardOutgoing };
+> & {
+  readonly ensure?: boolean;
+  readonly outgoing?: BoardOutgoing;
+  readonly stamp?: OriginStamp;
+};
 
 export function boardClients(settings: BoardClientConfig) {
   const watchChannel = settings.watchChannel ?? DEFAULT_WATCH_CHANNEL;
   return {
     deployment: createBoardClient(settings),
-    model: createBoardClient(settings, modelCan(settings.can, watchChannel), settings.outgoing),
+    model: createBoardClient(
+      settings,
+      modelCan(settings.can, watchChannel),
+      settings.outgoing,
+      settings.stamp,
+    ),
     watchChannel,
   };
 }

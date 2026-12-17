@@ -1,5 +1,5 @@
 import type { SessionAuthContext } from "#channel/types.js";
-import { principalOf } from "#execution/session/principal.js";
+import { admissionKeyOf } from "#kernel/principal.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { interactionOwner } from "#protocol/session-projection/selectors.js";
@@ -27,7 +27,7 @@ export function attributeAnswers(input: {
   );
   const openIds = new Set(open.map((row) => row.interactionId));
   const foreign =
-    input.owner !== undefined && principalOf(input.owner) !== principalOf(input.responder);
+    input.owner !== undefined && admissionKeyOf(input.owner) !== admissionKeyOf(input.responder);
   const kept = responses.filter((answer) => !foreign || openIds.has(answer.interactionId));
   if (kept.length === responses.length && !kept.some((answer) => own.has(answer.interactionId))) {
     return undefined;

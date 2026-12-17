@@ -381,3 +381,59 @@ test("registering the schemas twice is accepted, so setup can run on every deplo
   await showCard(contextOf(state), request("int-6", { options: approval.options }));
   assert.equal(parseInteractionCard((await textsIn(root))[0]!)?.status, "open");
 });
+
+test("a Board-only answer to a synced card makes the turn private without changing who it runs as", async () => {
+  const { as } = await startBoard();
+  await registerSchemas(as);
+  await createWatch({
+    action: { type: "converse" },
+    client: client(),
+    id: "w-hitl02",
+    instructions: "Help.",
+    tail: "dev",
+    watchChannel: DEFAULT_WATCH_CHANNEL,
+  });
+  const { deliveries, from } = recorder();
+  const root = (await as("alice", "/messages", { channel: "dev", text: "Ask me." })).message;
+  const click = (text: string) =>
+    `\`\`\`json#eve-interaction-answer@1\n${JSON.stringify({ interactionId: "int-1", text })}\n\`\`\``;
+  await as("bob", "/messages", {
+    noSync: true,
+    re: root.id,
+    text: click("the password is hunter2"),
+  });
+  for (let pull = 0; pull < 6 && deliveries.length < 2; pull += 1) {
+    await drainMatches({ from, settings: settings(), wait: 25 });
+  }
+  const answer = deliveries.find((delivery) => delivery.via === "respond")!;
+  const answerState = (answer.options as { state?: BoardChannelState }).state;
+  assert.equal(answerState?.noSync, true);
+  assert.equal(answerState?.principal, undefined);
+
+  const state: BoardChannelState = { channel: "dev", threadId: root.id, noSync: false };
+  const channel = contextOf(state);
+  await showCard(channel, request("int-1", { allowFreeform: true, kind: "question" }));
+  const compiled = compiledChannel(createBoardChannel(settings));
+  await compiled.adapter.deliver(
+    { answers: [{ interactionId: "int-1", text: "x" }] as never, state: answerState },
+    { state },
+  );
+  assert.equal(state.noSync, true);
+  await settleCard(channel, {
+    interactionId: "int-1",
+    outcome: "accepted",
+    answer: { text: "the password is hunter2" },
+    responder: { id: "bob" },
+  });
+  const card = (await client().thread(root.id)).replies.find(
+    (message) => parseInteractionCard(message.text) !== undefined,
+  );
+  assert.doesNotMatch(card!.text, /hunter2/);
+  assert.equal(parseInteractionCard(card!.text)?.settlement?.text, undefined);
+
+  await compiled.adapter.deliver(
+    { answers: [{ interactionId: "int-2", text: "y" }] as never, state: { noSync: false } },
+    { state },
+  );
+  assert.equal(state.noSync, true, "a synced answer never makes a private turn public");
+});

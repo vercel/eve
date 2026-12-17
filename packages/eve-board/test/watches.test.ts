@@ -9,6 +9,8 @@ import {
   settlementOf,
   type BoardChannelState,
 } from "../extension/lib/board-channel.ts";
+import type { BoardCan } from "../extension/lib/client.ts";
+import type { BoardSessionResolver } from "../extension/lib/tenancy.ts";
 import { tagBoardSettlement, taskSettlementMetaOf } from "../extension/lib/claims.ts";
 import {
   BOARD_TEXT_LIMIT,
@@ -776,6 +778,91 @@ test("a claim watch never takes a task in a channel `can` excludes", async () =>
     [`w-scope1:thread:${open.thread}`],
   );
   assert.equal((await client().thread(secret.id)).message.task?.state, "ready");
+});
+
+async function watchTwoTasks() {
+  const board = await startBoard();
+  await createWatch({
+    action: { queue: { channel: "work/", from: ["vercel:user:alice"] }, type: "claim" },
+    client: client(),
+    id: "w-release",
+    instructions: "Do the task.",
+    tail: "work/",
+    watchChannel: DEFAULT_WATCH_CHANNEL,
+  });
+  const queued = (await board.as("alice", "/tasks", { channel: "work/a", text: "First." })).task;
+  const claimed = (await board.as("alice", "/tasks", { channel: "work/a", text: "Second." })).task;
+  await board.as("alice", `/tasks/${queued.id}/claim`, { lease: 600 });
+  const callsTo = (verb: "claim" | "release") =>
+    board.calls.filter(
+      (call) =>
+        call === (verb === "claim" ? "POST /tasks/claim" : `POST /tasks/${claimed.id}/release`),
+    ).length;
+  const stateOf = async (id: string) => (await client().thread(id)).message.task?.state;
+  const readyTaskClaimed = () => callsTo("claim") > 0;
+  return { callsTo, readyTaskClaimed, claimed, stateOf };
+}
+
+async function drainWatch(from: ChannelFrom<BoardChannelState>, session?: BoardSessionResolver) {
+  for (let pull = 0; pull < 3; pull += 1) {
+    await drainMatches({
+      from,
+      settings: settings(),
+      wait: 25,
+      ...(session !== undefined && { session }),
+    });
+  }
+}
+
+test("a claim watch releases a task it claimed when the grant lookup for that task fails", async () => {
+  const { callsTo, claimed, readyTaskClaimed, stateOf } = await watchTwoTasks();
+  const { deliveries, from } = recorder();
+  await drainWatch(from, async () => {
+    if (readyTaskClaimed()) throw new Error("grants service down");
+    return { can: { "*": "all" }, profile: "helper" };
+  });
+
+  assert.equal(callsTo("claim"), 1);
+  assert.equal(callsTo("release"), 1);
+  assert.equal(deliveries.length, 0);
+  assert.equal(await stateOf(claimed.id), "ready");
+  const again = await createBoardClient({ profile: "other" }).claim(claimed.id, 600);
+  assert.equal(again.task.task?.state, "claimed");
+});
+
+test("a claim watch releases a task it claimed outside the session's scope exactly once, and the task is claimable again", async () => {
+  const { callsTo, claimed, readyTaskClaimed, stateOf } = await watchTwoTasks();
+  const { deliveries, from } = recorder();
+  let narrowed = false;
+  await drainWatch(from, async () => {
+    const narrow = readyTaskClaimed() && !narrowed;
+    narrowed = narrowed || narrow;
+    const can: BoardCan = narrow ? { "other/": "all" } : { "*": "all" };
+    return { can, profile: "helper" };
+  });
+
+  assert.equal(callsTo("release"), 1);
+  assert.deepEqual(
+    deliveries.map((entry) => entry.message),
+    ["Second."],
+  );
+  assert.equal(await stateOf(claimed.id), "claimed");
+});
+
+test("a claim watch releases a claimed task once per claim when delivering it throws", async () => {
+  const { callsTo, claimed, stateOf } = await watchTwoTasks();
+  const attempts: string[] = [];
+  await drainWatch(
+    fakeFrom((address) => {
+      attempts.push(address);
+      throw new Error("the session is busy");
+    }),
+  );
+
+  assert.ok(callsTo("claim") >= 1);
+  assert.equal(attempts.length, callsTo("claim"));
+  assert.equal(callsTo("release"), callsTo("claim"));
+  assert.equal(await stateOf(claimed.id), "ready");
 });
 
 test("a profile with capital letters still runs its watches", async () => {

@@ -8,6 +8,7 @@ const IDENTITY_KEYS = Object.keys({
   issuer: true,
   principalId: true,
   principalType: true,
+  scope: true,
   subject: true,
 } satisfies Record<IdentityKey, true>) as IdentityKey[];
 

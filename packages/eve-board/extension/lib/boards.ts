@@ -8,11 +8,19 @@ import {
   setCached,
   type BoardCan,
   type BoardSettings,
+  type OriginStamp,
   type ListedBoard,
   type ListedBoardsResult,
 } from "./client.ts";
 import { normalizeBoardRouteBase } from "./route.ts";
-import type { BoardOutgoing, BoardSessionRef, BoardTenant } from "./tenancy.ts";
+import { originLabelFor } from "./inbound.ts";
+import type {
+  BoardOrigin,
+  BoardOutgoing,
+  BoardPrincipal,
+  BoardSessionRef,
+  BoardTenant,
+} from "./tenancy.ts";
 
 export const DEFAULT_BOARD_KEY = "default";
 export const DEFAULT_WATCH_CHANNEL = "eve-config/watches";
@@ -34,6 +42,7 @@ export interface ResolvedBoardConfig {
   readonly profile?: string;
   readonly can?: BoardCan;
   readonly outgoing?: BoardOutgoing;
+  readonly stamp?: OriginStamp;
   readonly watchChannel: string;
   readonly authorize?: BoardAuthorize;
   readonly authorizeClaim?: BoardClaimAuthorize;
@@ -497,6 +506,33 @@ export async function resolveWakeBoard(
   );
 }
 
+function chainStart(session: {
+  readonly principal?: BoardPrincipal | null;
+}): BoardOrigin | undefined {
+  const { principal } = session;
+  if (principal == null) return undefined;
+  return { hops: 0, principal: { actor: principal.actor, id: principal.id, kind: principal.kind } };
+}
+
+function frozenCopy<T>(value: T): T {
+  return deepFreeze(structuredClone(value));
+}
+
+function deepFreeze<T>(value: T): T {
+  if (typeof value === "object" && value !== null) {
+    for (const member of Object.values(value)) deepFreeze(member);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+export function originKeyOf(settings: BoardSettings): string | undefined {
+  return (
+    settings.multiTenant?.originKey ??
+    (process.env.BOARD_TOKEN || process.env.VERCEL_AUTH_TOKEN || undefined)
+  );
+}
+
 export function isTenantSession(session: {
   readonly profile?: string | null;
   readonly team?: string | null;
@@ -674,7 +710,16 @@ export async function selectSessionBoard(
         ? await selectBoardAsync(settings, undefined, session.board, {})
         : own,
     );
-  const granted = await resolve({ board: tenant.board, profile, team: tenant.team });
+  const origin = session.origin == null ? undefined : frozenCopy(session.origin);
+  const stamped = origin ?? chainStart(session);
+  const granted = await resolve({
+    board: tenant.board,
+    profile,
+    team: tenant.team,
+    ...(session.principal != null && { principal: frozenCopy(session.principal) }),
+    ...(origin !== undefined && { origin }),
+    ...(session.turn != null && { turn: frozenCopy(session.turn) }),
+  });
   if (granted == null) throw new Error("This session may no longer act on this board.");
   if (
     granted.profile !== profile ||
@@ -686,10 +731,22 @@ export async function selectSessionBoard(
   if (requestedKey !== undefined && !matchesBoard(own, requestedKey)) {
     throw new Error(`This session may reach only board "${own.key}", not "${requestedKey}".`);
   }
+  const originKey = originKeyOf(settings);
   return {
     ...own,
     can: granted.can,
     profile: granted.profile,
     ...(granted.outgoing !== undefined && { outgoing: granted.outgoing }),
+    ...(originKey !== undefined &&
+      stamped !== undefined && {
+        stamp: (messageId, schedule) =>
+          originLabelFor(
+            stamped,
+            originKey,
+            messageId,
+            { profile: granted.profile, tenant },
+            schedule,
+          ),
+      }),
   };
 }

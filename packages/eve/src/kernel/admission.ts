@@ -1,6 +1,7 @@
 import {
   ANONYMOUS_PRINCIPAL,
-  principalOf,
+  admissionKeyOf,
+  admissionScopeOfKey,
   type PrincipalAuth,
   type TurnPrincipalPolicy,
 } from "#kernel/principal.js";
@@ -41,16 +42,22 @@ export function isSteeringDelivery(
     return false;
   }
   if (delivery.reply === true) return false;
+  if (
+    delivery.auth !== undefined &&
+    admissionScopeOfKey(admissionKeyOf(delivery.auth)) !== admissionScopeOfKey(turn.principal)
+  ) {
+    return false;
+  }
   const paused = options?.paused === true || options?.heldOnPerson === true;
   const joinsAnotherTurn =
     delivery.principalPolicy === "retain" &&
     delivery.auth != null &&
-    principalOf(delivery.auth) !== ANONYMOUS_PRINCIPAL;
+    admissionKeyOf(delivery.auth) !== ANONYMOUS_PRINCIPAL;
   return (
     (options?.heldOnPerson === true || (delivery.turnPolicy ?? "steer") === "steer") &&
     (delivery.caller === undefined || delivery.caller.callId === turn.callerCallId) &&
     (delivery.auth === undefined ||
-      principalOf(delivery.auth) === turn.principal ||
+      admissionKeyOf(delivery.auth) === turn.principal ||
       (!paused && joinsAnotherTurn))
   );
 }
@@ -73,7 +80,7 @@ export function activeStepAdmission(
   if (
     isSteeringDelivery(
       { auth, principalPolicy, turnPolicy, payloads: [] },
-      { callerCallId: undefined, principal: principalOf(turnAuth) },
+      { callerCallId: undefined, principal: admissionKeyOf(turnAuth) },
       { paused: open.length > 0 },
     )
   )
@@ -114,7 +121,7 @@ export function canCoalesceFollowup(
 ): boolean {
   if (firstPrincipal === ANONYMOUS_PRINCIPAL) return false;
   if (next.reply === true) return false;
-  if (principalOf(next.auth) !== firstPrincipal) return false;
+  if (admissionKeyOf(next.auth) !== firstPrincipal) return false;
   return (
     activeCallId === undefined || next.caller === undefined || next.caller.callId === activeCallId
   );

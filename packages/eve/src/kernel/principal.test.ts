@@ -29,6 +29,28 @@ describe("kernel/principal", () => {
     expect(() => continueTurnAuth(alice, bob, "match")).toThrow(/another principal/i);
   });
 
+  it("never lets a continuation change the scope of a running turn", () => {
+    const alice = auth("alice");
+    const bob = auth("bob");
+    const scopedA = { ...alice, scope: "origin-a" };
+    const scopedB = { ...alice, scope: "origin-b" };
+    const another = /another principal/i;
+    for (const policy of ["match", "retain"] as const) {
+      expect(() => continueTurnAuth(scopedA, scopedB, policy)).toThrow(another);
+      expect(() => continueTurnAuth(scopedA, alice, policy)).toThrow(another);
+      expect(() => continueTurnAuth(alice, scopedA, policy)).toThrow(another);
+      expect(continueTurnAuth(scopedA, scopedA, policy)).toBe(scopedA);
+    }
+    expect(() => continueTurnAuth(scopedA, { ...bob, scope: "origin-b" }, "retain")).toThrow(
+      another,
+    );
+    expect(() => continueTurnAuth(scopedA, bob, "retain")).toThrow(another);
+    const sameScopeBob = { ...bob, scope: "origin-a" };
+    expect(continueTurnAuth(scopedA, sameScopeBob, "retain")).toBe(scopedA);
+    expect(continueTurnAuth(alice, bob, "retain")).toBe(alice);
+    expect(continueTurnAuth(alice, alice, "retain")).toBe(alice);
+  });
+
   it("tracks steeredBy principals and clears when the caller resumes", () => {
     const alice = auth("alice");
     const bob = auth("bob");

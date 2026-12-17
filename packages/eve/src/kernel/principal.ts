@@ -5,6 +5,7 @@ export interface PrincipalAuth {
   readonly issuer?: string;
   readonly principalId: string;
   readonly principalType: string;
+  readonly scope?: string;
 }
 
 export type TurnPrincipalPolicy = "match" | "retain";
@@ -21,15 +22,27 @@ export function principalOf(auth: PrincipalAuth | null | undefined): string {
   ]);
 }
 
+export function admissionKeyOf(auth: PrincipalAuth | null | undefined): string {
+  const principal = principalOf(auth);
+  if (principal === ANONYMOUS_PRINCIPAL || auth?.scope === undefined) return principal;
+  return `${principal}\n${auth.scope}`;
+}
+
+export function admissionScopeOfKey(key: string): string | undefined {
+  const split = key.indexOf("\n");
+  return split === -1 ? undefined : key.slice(split + 1);
+}
+
 export function continueTurnAuth<
   T extends PrincipalAuth | null | undefined,
   U extends PrincipalAuth | null | undefined = T,
 >(turnAuth: T, auth: U | undefined, policy?: TurnPrincipalPolicy): T | U {
   if (auth === undefined) return turnAuth;
-  if (principalOf(auth) !== principalOf(turnAuth)) {
-    if (policy === "retain" && auth !== null && principalOf(auth) !== ANONYMOUS_PRINCIPAL) {
-      return turnAuth;
-    }
+  const joins = auth !== null && principalOf(auth) !== ANONYMOUS_PRINCIPAL;
+  const sameScope =
+    admissionScopeOfKey(admissionKeyOf(auth)) === admissionScopeOfKey(admissionKeyOf(turnAuth));
+  if (principalOf(auth) !== principalOf(turnAuth) || (joins && !sameScope)) {
+    if (policy === "retain" && joins && sameScope) return turnAuth;
     throw new Error(
       "A message from another principal cannot join a running turn. Gate it with isSteeringDelivery so it waits for the turn to end.",
     );

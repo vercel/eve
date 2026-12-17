@@ -2,6 +2,7 @@ import type { ToolContext } from "eve/tools";
 
 import {
   clearSessionClaim,
+  heldSessionRef,
   heldTaskClient,
   readSessionClaim,
   settleClaim,
@@ -9,8 +10,8 @@ import {
   tagBoardSettlement,
   type WatchSettlementKind,
 } from "../claims.ts";
-import { boardErrorCode, type BoardClient } from "../client.ts";
-import { boardMetadata, type Settings } from "./shared.ts";
+import { boardAllows } from "../client.ts";
+import { boardMetadata, targetBoard, type Settings } from "./shared.ts";
 
 export function holdsTask(ctx: Pick<ToolContext, "channel">): boolean {
   return boardMetadata(ctx).boardTask != null || readSessionClaim() !== null;
@@ -37,6 +38,7 @@ function heldClaim(ctx: ToolContext): string {
 
 export async function settleSessionTask(
   settings: Settings,
+  ctx: ToolContext,
   settled: "completed" | "failed" | "blocked" | "released",
   details: { readonly result?: string; readonly reason?: string; readonly kind?: string },
 ) {
@@ -48,14 +50,8 @@ export async function settleSessionTask(
       `You no longer hold board task #${held.claim.taskId}: its claim ran out. Stop working on it.`,
     );
   }
+  const client = await heldTaskClient(settings(), heldSessionRef(held, ctx));
   stopClaimRenewal(held.claim.token);
-  let client: BoardClient;
-  try {
-    client = await heldTaskClient(settings(), held);
-  } catch (error) {
-    if (boardErrorCode(error) === undefined) clearSessionClaim();
-    throw error;
-  }
   const { claimLost, errorId, problem } = await settleClaim(client, held.claim, {
     settled,
     task: held.claim.taskId,
@@ -86,7 +82,19 @@ export async function settle(
   settled: WatchSettlementKind,
   details: { readonly result?: string; readonly reason?: string; readonly kind?: string },
 ) {
-  const result = await settleSessionTask(settings, settled, details);
+  const result = await settleSessionTask(settings, ctx, settled, details);
   if (result !== undefined) return result;
-  return tagBoardSettlement({ settled, task: heldClaim(ctx), ...details });
+  const task = heldClaim(ctx);
+  const channel = boardMetadata(ctx).boardChannel;
+  const resolved = await targetBoard(settings, undefined, ctx);
+  if (
+    channel == null ||
+    !boardAllows(resolved.can, channel, "read") ||
+    !boardAllows(resolved.can, channel, "label")
+  ) {
+    throw new Error(
+      `This caller may not settle tasks in "${channel ?? "this thread"}" on the board.`,
+    );
+  }
+  return tagBoardSettlement({ settled, task, ...details });
 }

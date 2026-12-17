@@ -2,6 +2,7 @@ import type { SessionAuthContext } from "#channel/types.js";
 import { AuthKey } from "#context/keys.js";
 import type { TurnStepPayload } from "#execution/session/turn-step-types.js";
 import {
+  admissionKeyOf,
   ANONYMOUS_PRINCIPAL,
   continueTurnAuth,
   principalOf,
@@ -15,6 +16,6 @@ export function resolveTurnPrincipal(
   serializedContext: Record<string, unknown>,
 ): string {
   const auth = payload?.delivery?.auth;
-  if (auth !== undefined) return principalOf(auth);
-  return principalOf(serializedContext[AuthKey.name] as SessionAuthContext | null | undefined);
+  if (auth !== undefined) return admissionKeyOf(auth);
+  return admissionKeyOf(serializedContext[AuthKey.name] as SessionAuthContext | null | undefined);
 }

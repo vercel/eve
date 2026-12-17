@@ -20,6 +20,7 @@ const runtimeSessionAuthContextSchema = z
     issuer: z.string().optional(),
     principalId: z.string(),
     principalType: z.enum(["service", "user", "runtime", "unknown"]),
+    scope: z.string().optional(),
     subject: z.string().optional(),
   })
   .strict();

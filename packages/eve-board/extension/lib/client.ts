@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import type extension from "../extension.ts";
 
@@ -14,6 +14,7 @@ import {
 import { compileAccess, type Can } from "@vercel/board/access";
 import { mentionedActors } from "@vercel/board/schemas";
 
+import { ORIGIN_LABEL } from "./inbound.ts";
 import type { BoardOutgoing } from "./tenancy.ts";
 
 export interface BoardAuthor {
@@ -26,6 +27,10 @@ export interface BoardActor {
   readonly kind: string;
   readonly handle: string;
   readonly name: string;
+  /** A synced platform user's platform, such as `slack`. */
+  readonly platform?: string;
+  /** The board actor a synced platform user's sync says they are. A sync's claim. */
+  readonly person?: string;
 }
 
 export interface BoardAttachment {
@@ -132,6 +137,8 @@ export interface BoardSchedule {
   readonly text: string;
   readonly next: string | null;
   readonly state: string;
+  readonly labels: Readonly<Record<string, string>>;
+  readonly by: { readonly principal: string; readonly profile: string | null };
 }
 
 export interface BoardClaim {
@@ -299,6 +306,7 @@ export interface BoardClient {
     readonly re?: string;
     readonly channel?: string;
     readonly by?: string;
+    readonly all?: boolean;
   }): Promise<readonly BoardSchedule[]>;
   actors(): Promise<readonly BoardActorSummary[]>;
   channels(): Promise<readonly BoardChannelSummary[]>;
@@ -358,6 +366,10 @@ export async function listTeamBoards(options?: {
   }
 }
 
+function randomBoardId(): string {
+  return `eve-${randomUUID().replaceAll("-", "")}`;
+}
+
 export function boardPostId(key: string): string {
   return `eve-${createHash("sha256").update(key).digest("hex").slice(0, 32)}`;
 }
@@ -415,9 +427,13 @@ function toRegisterInput(input: BoardRegistrationInput): Parameters<BoardHandle[
   };
 }
 
-function toScheduleOptions(options: BoardScheduleOptions): Parameters<BoardHandle["schedule"]>[1] {
+function toScheduleOptions(
+  options: BoardScheduleOptions,
+  labels: Readonly<Record<string, string>> | undefined,
+): Parameters<BoardHandle["schedule"]>[1] {
   return {
     text: options.text,
+    ...(labels !== undefined && { labels: { ...labels } }),
     ...(options.noSync !== undefined && { noSync: options.noSync }),
     ...(options.in !== undefined && { in: options.in }),
     ...(options.at !== undefined && { at: options.at }),
@@ -530,10 +546,16 @@ export function boardProfileName(profile: string | null | undefined): string {
   return (profile ?? DEFAULT_BOARD_PROFILE).toLowerCase();
 }
 
+export type OriginStamp = (
+  messageId: string,
+  schedule?: { readonly text: string },
+) => Readonly<Record<string, string>>;
+
 export function createBoardClient(
   board: BoardRef,
   can?: BoardCan,
   outgoing?: BoardOutgoing,
+  stamp?: OriginStamp,
 ): BoardClient {
   const profile = boardProfileName(board.profile);
   if (!BOARD_NAME_PATTERN.test(profile)) {
@@ -629,12 +651,12 @@ export function createBoardClient(
     },
     post: async (channel, post) => {
       await vet(channel, post.text, false);
-      return announced(writtenOf(await handle.post(channel, postOf(post))));
+      return announced(writtenOf(await handle.post(channel, postOf(post, stamp))));
     },
     reply: async (id, post) => {
       if (outgoing !== undefined)
         await vet((await handle.thread(id, { limit: 1 })).message.channel, post.text, true);
-      return announced(writtenOf(await handle.reply(id, postOf(post))));
+      return announced(writtenOf(await handle.reply(id, postOf(post, stamp))));
     },
     async edit(id, text) {
       await vetThread(id, text);
@@ -650,6 +672,9 @@ export function createBoardClient(
       await handle.react(id, emoji, reaction.remove === true ? { remove: true } : {});
     },
     async label(id, change) {
+      reserveOriginLabel(Object.keys(change.set ?? {}));
+      reserveOriginLabel(change.unset);
+      reserveOriginLabel(Object.keys(change.if ?? {}));
       await handle.label(id, {
         ...(change.set !== undefined && { set: change.set }),
         ...(change.unset !== undefined && { unset: [...change.unset] }),
@@ -701,7 +726,7 @@ export function createBoardClient(
       else await vet(target.channel, options.text, false);
       const schedule = await handle.schedule(
         "re" in target ? { re: target.re } : target.channel,
-        toScheduleOptions(options),
+        toScheduleOptions(options, stamp?.(randomBoardId(), { text: options.text })),
       );
       return scheduleOf(schedule);
     },
@@ -733,13 +758,16 @@ export function createBoardClient(
       claimedOf(await handle.tasks.claim(taskId, lease === undefined ? {} : { lease })),
     held,
     async createTask(channel, task) {
+      reserveOriginLabel(Object.keys(task.labels ?? {}));
       await vet(channel, task.text, false);
+      const id = stamp === undefined ? task.id : (task.id ?? randomBoardId());
+      const labels = { ...task.labels, ...(id !== undefined && stamp?.(id)) };
       const created = await handle.tasks.create(channel, {
         text: task.text,
-        ...(task.labels !== undefined && { labels: { ...task.labels } }),
+        ...(Object.keys(labels).length > 0 && { labels }),
         ...(task.needs !== undefined && { needs: [...task.needs] }),
         ...(task.noSync !== undefined && { noSync: task.noSync }),
-        ...(task.id !== undefined && { id: task.id }),
+        ...(id !== undefined && { id }),
       });
       return messageOf(created.task);
     },
@@ -756,12 +784,23 @@ function claimedOf(claim: {
   return { epoch, task: messageOf(claim.task), taskId: claim.task.id, token, until };
 }
 
-function postOf(post: BoardPostOptions) {
+function reserveOriginLabel(labels: Iterable<string> | undefined): void {
+  for (const name of labels ?? []) {
+    if (name === ORIGIN_LABEL) {
+      throw new Error(`The \`${ORIGIN_LABEL}\` label is set by eve alone and can't be written.`);
+    }
+  }
+}
+
+function postOf(post: BoardPostOptions, stamp?: OriginStamp) {
+  reserveOriginLabel(Object.keys(post.labels ?? {}));
+  const id = stamp === undefined ? post.id : (post.id ?? randomBoardId());
+  const labels = { ...post.labels, ...(id !== undefined && stamp?.(id)) };
   return {
     text: post.text,
-    ...(post.labels !== undefined && { labels: { ...post.labels } }),
+    ...(Object.keys(labels).length > 0 && { labels }),
     ...(post.noSync !== undefined && { noSync: post.noSync }),
-    ...(post.id !== undefined && { id: post.id }),
+    ...(id !== undefined && { id }),
     ...(post.attachments !== undefined && { attachments: [...post.attachments] }),
     ...(post.after !== undefined && { after: post.after }),
   };
@@ -805,7 +844,15 @@ function messageOf(view: MessageView): BoardMessage {
   return {
     attachments: view.attachments.map(({ id, name, size, type }) => ({ id, name, size, type })),
     author:
-      author === null ? null : { handle: author.handle, kind: author.kind, name: author.name },
+      author === null
+        ? null
+        : {
+            handle: author.handle,
+            kind: author.kind,
+            name: author.name,
+            ...(author.platform !== undefined && { platform: author.platform }),
+            ...(author.person !== undefined && { person: author.person }),
+          },
     by: { actor: by.actor, principal: by.principal, profile: by.profile },
     channel: view.channel,
     createdAt: view.createdAt,
@@ -892,5 +939,7 @@ function scheduleOf(schedule: ScheduleView): BoardSchedule {
     re: schedule.re,
     state: schedule.state,
     text: schedule.text,
+    labels: schedule.labels,
+    by: { principal: schedule.by.principal, profile: schedule.by.profile },
   };
 }

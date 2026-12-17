@@ -79,7 +79,7 @@ import {
   TurnCancelledError,
 } from "#harness/turn-cancellation.js";
 import {
-  principalOf,
+  admissionKeyOf,
   resolvePostDeliverPrincipal,
   resolvePreDeliverPrincipal,
 } from "#kernel/principal.js";
@@ -345,11 +345,11 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             if (between) {
               return (
                 (explicitResponder !== undefined &&
-                  principalOf(responder) === principalOf(explicitResponder)) ||
+                  admissionKeyOf(responder) === admissionKeyOf(explicitResponder)) ||
                 (explicitResponder === undefined && (prevAuth === undefined || prevAuth === null))
               );
             }
-            return responder !== null && principalOf(responder) === principalOf(prevAuth);
+            return responder !== null && admissionKeyOf(responder) === admissionKeyOf(prevAuth);
           });
           hasConvertedStaleAnswers = !hasMatchingAnswers && keptStale.length > 0;
           const nextAnswers = [...matched, ...keptStale];

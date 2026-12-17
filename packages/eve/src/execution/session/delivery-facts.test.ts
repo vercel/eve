@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { planAdmission } from "#execution/session/delivery-facts.js";
+import { planAdmission, principalOf } from "#execution/session/delivery-facts.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 
 const admittedFacts = (admission: ReturnType<typeof planAdmission>) =>
@@ -93,4 +93,20 @@ it("keeps turn context a server's onMessage supplied out of the public admission
   });
   expect(admittedFacts(admitted).map((fact) => fact.type)).toEqual(["delivery.admitted"]);
   expect(JSON.stringify(admittedFacts(admitted))).not.toContain("Verified plan");
+});
+
+it("records a scoped delivery's caller as the plain principal", () => {
+  const auth = {
+    attributes: {},
+    authenticator: "board",
+    issuer: "https://board.example",
+    principalId: "agent-1",
+    principalType: "service" as const,
+  };
+  expect(principalOf({ ...auth, scope: "origin-a" })).toEqual(principalOf(auth));
+  expect(principalOf({ ...auth, scope: "origin-a" })).toEqual({
+    id: "agent-1",
+    issuer: "https://board.example",
+    type: "service",
+  });
 });

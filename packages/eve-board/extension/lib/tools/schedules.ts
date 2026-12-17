@@ -98,7 +98,16 @@ export function defineBoardSchedulesTool(settings: Settings) {
             ? { channel }
             : { by: (await board.me()).actor },
       );
-      return { schedules };
+      return {
+        schedules: schedules.map(({ channel, id, next, re, state, text }) => ({
+          channel,
+          id,
+          next,
+          re,
+          state,
+          text,
+        })),
+      };
     },
   });
 }

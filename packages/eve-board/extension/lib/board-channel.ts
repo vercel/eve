@@ -33,6 +33,7 @@ import {
   boardTenant,
   isPinnedToBoardUrl,
   isTenantSession,
+  originKeyOf,
   resolveWakeBoard,
   parseTenant,
   selectBoardAsync,
@@ -59,21 +60,29 @@ import {
 } from "./client.ts";
 import {
   boardMessageContent,
+  BoardOriginError,
+  unchainedOrigin,
+  boardOriginOf,
+  boardPrincipalOf,
   boardSessionAddress,
   boardThreadId,
   defaultBoardAuth,
+  digestId,
   fetchBoardAttachment,
   formatBoardContext,
   formatTaskContext,
   formatTaskFollowUpContext,
   formatWatchContext,
-  withoutChannelAttributes,
+  type BoardOriginRecords,
 } from "./inbound.ts";
 import type {
+  BoardOrigin,
+  BoardPrincipal,
   BoardSessionResolver,
   BoardTarget,
   BoardTargetResolver,
   BoardTenant,
+  BoardTurnMetadata,
 } from "./tenancy.ts";
 import {
   fitsCard,
@@ -145,6 +154,12 @@ export interface BoardChannelState {
   readonly team?: string | null;
   /** The profile a `multiTenant.resolve` session acts as. `multiTenant.session` turns it back into grants. */
   readonly profile?: string | null;
+  /** Who posted the message the latest turn answers, as the board verified it. Replaced with each delivery, never edited. */
+  principal?: BoardPrincipal | null;
+  /** Where the latest turn's chain of agent posts began, and its hop count. Replaced with each delivery. */
+  origin?: BoardOrigin | null;
+  /** The frozen `turn` facts `multiTenant.resolve` gave the latest turn. Replaced with each delivery. */
+  turn?: BoardTurnMetadata | null;
   /** The task this session claimed, renewed while it works; `null` once it's settled or lost. */
   task?: BoardClaim | null;
   /** Whether the current turn answers a board-only message, so its automatic replies stay off synced platforms. */
@@ -221,6 +236,10 @@ export interface BoardChannelMetadata extends Record<string, unknown> {
   /** The team and profile of a `multiTenant` session, for tools to scope themselves. */
   readonly boardTeam?: string | null;
   readonly boardProfile?: string | null;
+  /** The poster of the latest turn, its agent chain's origin and hop count, and its frozen host facts. */
+  readonly boardPrincipal?: BoardPrincipal | null;
+  readonly boardOrigin?: BoardOrigin | null;
+  readonly boardTurn?: BoardTurnMetadata | null;
 }
 
 /** The board channel's type. */
@@ -287,6 +306,7 @@ export function createBoardChannel(
         drainMatches({
           board,
           from,
+          originKey: originKeyOf(settings()),
           resolve: settings().multiTenant?.resolve,
           session: settings().multiTenant?.session,
         }),
@@ -392,22 +412,31 @@ export function createBoardChannel(
         boardWatch: state.watch ?? null,
         ...(state.team != null && { boardTeam: state.team }),
         ...(state.profile != null && { boardProfile: state.profile }),
+        ...(state.principal != null && { boardPrincipal: state.principal }),
+        ...(state.origin != null && { boardOrigin: state.origin }),
+        ...(state.turn != null && { boardTurn: state.turn }),
       };
     },
 
     deliver(payload, ctx) {
+      if (payload.state?.answeredNoSync !== undefined) {
+        for (const [id, noSync] of Object.entries(payload.state.answeredNoSync)) {
+          recordAnswered(ctx.state, id, noSync);
+        }
+      }
+      if (payload.answers !== undefined && payload.answers.length > 0) {
+        if (payload.state?.noSync === true) ctx.state.noSync = true;
+        return;
+      }
       if (payload.state?.task !== undefined) ctx.state.task = payload.state.task;
       if (payload.state?.noSync !== undefined) ctx.state.noSync = payload.state.noSync;
       const answering = ctx.state.shownPromptId;
       if (payload.answerText !== undefined && answering !== undefined) {
-        ctx.state.answeredNoSync = {
-          ...ctx.state.answeredNoSync,
-          [answering]: ctx.state.noSync === true,
-        };
+        recordAnswered(ctx.state, answering, ctx.state.noSync === true);
       }
-      if (payload.state?.answeredNoSync !== undefined) {
-        ctx.state.answeredNoSync = { ...ctx.state.answeredNoSync, ...payload.state.answeredNoSync };
-      }
+      ctx.state.principal = payload.state?.principal ?? null;
+      ctx.state.origin = payload.state?.origin ?? null;
+      ctx.state.turn = payload.state?.turn ?? null;
     },
 
     routes,
@@ -755,6 +784,11 @@ async function sendTyping(
   }
 }
 
+type Provenance = {
+  readonly origin: BoardOrigin;
+  readonly principal: BoardPrincipal;
+};
+
 interface SessionGrants {
   readonly can: BoardCan | undefined;
   readonly model: BoardClient;
@@ -762,23 +796,28 @@ interface SessionGrants {
 
 interface Wake {
   readonly boardKey: string | undefined;
-  readonly can?: BoardCan;
   readonly deployment: BoardClient;
   readonly key: string;
-  readonly model: BoardClient;
-  readonly sessionFor: (target: {
-    readonly profile: string;
-    readonly can?: BoardCan;
-  }) => Promise<SessionGrants | null>;
-  readonly revoked: boolean;
+  readonly watchGrants: (provenance: Provenance) => Promise<SessionGrants | null>;
+  readonly provenances: Map<string, Promise<Provenance>>;
+  readonly sessionFor: (
+    target: {
+      readonly profile: string;
+      readonly can?: BoardCan;
+      readonly turn?: BoardTurnMetadata;
+    },
+    provenance?: Provenance,
+  ) => Promise<SessionGrants | null>;
   readonly from: ChannelFrom<BoardChannelState>;
   readonly name: string | undefined;
   readonly profile: string;
   readonly resolve: BoardTargetResolver | undefined;
+  readonly originKey: string | undefined;
+  readonly origins: BoardOriginRecords;
   readonly scoped: boolean;
   readonly team: string | undefined;
   readonly tenant: BoardTenant;
-  readonly self: { readonly actor: string };
+  readonly self: { readonly actor: string; readonly principal: string };
   readonly shorthand: boolean;
   readonly watchChannel: string;
   recordOf(id: string): Promise<BoardWatchRecord>;
@@ -791,6 +830,7 @@ export async function drainMatches(
         readonly from: ChannelFrom<BoardChannelState>;
         readonly wait?: number;
         readonly resolve?: BoardTargetResolver;
+        readonly originKey?: string;
         readonly session?: BoardSessionResolver;
       }
     | {
@@ -799,6 +839,7 @@ export async function drainMatches(
         readonly from: ChannelFrom<BoardChannelState>;
         readonly wait?: number;
         readonly resolve?: BoardTargetResolver;
+        readonly originKey?: string;
         readonly session?: BoardSessionResolver;
       },
 ): Promise<number> {
@@ -813,10 +854,7 @@ export async function drainMatches(
   const resolve =
     options.resolve ?? ("settings" in options ? options.settings.multiTenant?.resolve : undefined);
   const tenant = boardTenant(target);
-  const sessionFor = async (resolved: {
-    readonly profile: string;
-    readonly can?: BoardCan;
-  }): Promise<SessionGrants | null> => {
+  const sessionFor: Wake["sessionFor"] = async (resolved, provenance) => {
     if (session === undefined) {
       return {
         can: resolved.can,
@@ -827,6 +865,11 @@ export async function drainMatches(
       board: tenant.board,
       profile: resolved.profile,
       team: tenant.team,
+      ...(provenance !== undefined && {
+        origin: provenance.origin,
+        principal: provenance.principal,
+      }),
+      ...(resolved.turn !== undefined && { turn: Object.freeze({ ...resolved.turn }) }),
     });
     if (
       granted == null ||
@@ -847,10 +890,10 @@ export async function drainMatches(
     };
   };
   const watchProfile = target.profile ?? DEFAULT_BOARD_PROFILE;
-  const watchGrants =
+  const watchGrants: Wake["watchGrants"] = async (provenance) =>
     session !== undefined && resolve === undefined
-      ? await sessionFor({ profile: watchProfile, can: target.can })
-      : undefined;
+      ? await sessionFor({ profile: watchProfile, can: target.can }, provenance)
+      : { can: target.can, model };
   const pullMatches = () =>
     deployment.matches({ limit: MATCHES_PER_PULL, wait }).catch((error: unknown) => {
       if (boardErrorCode(error) === "no_registration") return [];
@@ -860,16 +903,31 @@ export async function drainMatches(
   const records = new Map<string, Promise<BoardWatchRecord>>();
   const wake: Wake = {
     boardKey: target.shorthand ? undefined : target.key,
-    can: watchGrants?.can ?? target.can,
     deployment,
     from: options.from,
     key: target.key,
-    model: watchGrants?.model ?? model,
     sessionFor,
-    revoked: watchGrants === null,
+    watchGrants,
+    provenances: new Map(),
     name: target.name,
     profile: watchProfile,
     resolve,
+    originKey:
+      options.originKey ?? ("settings" in options ? originKeyOf(options.settings) : undefined),
+    origins: {
+      post: async (profile, clientId) => {
+        try {
+          return await boardClients({ ...target, profile }).model.posted(clientId);
+        } catch (error) {
+          if (boardErrorCode(error) === "post_not_found") return undefined;
+          throw error;
+        }
+      },
+      schedule: async ({ channel, id, re }) =>
+        (await deployment.schedules(re === null ? { all: true, channel } : { all: true, re })).find(
+          (schedule) => schedule.id === id,
+        ),
+    },
     scoped: target.tenant !== undefined || session !== undefined,
     team: target.tenant?.team ?? undefined,
     tenant,
@@ -904,7 +962,8 @@ async function handleMatch(wake: Wake, match: BoardMatch): Promise<boolean> {
     await deployment.ack(match, delivered ? undefined : { skip: true });
     return delivered;
   } catch (error) {
-    const misconfigured = error instanceof BoardWatchConfigError;
+    const misconfigured =
+      error instanceof BoardWatchConfigError || error instanceof BoardOriginError;
     if (misconfigured) log.warn(error.message, { match: match.id });
     const outcome = misconfigured
       ? { skip: true }
@@ -928,20 +987,15 @@ interface Delivery {
   readonly watch?: string;
   readonly task?: BoardClaim;
   readonly attributes?: Readonly<Record<string, string>>;
+  readonly turn?: BoardTurnMetadata;
   readonly text?: string;
   readonly answerText?: string;
-  readonly typing?: BoardClient;
+  readonly typing: BoardClient;
 }
 
 async function deliverMatch(wake: Wake, match: BoardMatch): Promise<boolean> {
   const { event } = match;
   if (event.message !== undefined && coversChannel(wake.watchChannel, event.message.channel)) {
-    return false;
-  }
-  if (wake.revoked) {
-    log.warn("this tenant session may no longer act on this board; skipped the match", {
-      profile: wake.profile,
-    });
     return false;
   }
   if (event.type !== "message.posted") {
@@ -991,6 +1045,7 @@ async function watchOf(wake: Wake, match: BoardMatch): Promise<BoardWatchRecord 
 function watchDelivery(
   wake: Wake,
   record: BoardWatchRecord,
+  grants: SessionGrants,
   message: BoardMessage,
   context: string,
   idempotencyKey: string,
@@ -998,12 +1053,12 @@ function watchDelivery(
 ): Delivery {
   return {
     address: boardSessionAddress(record.id, message, wake.boardKey),
-    can: wake.can,
+    can: grants.can,
     context: [formatWatchContext(record, wake.boardKey), context],
     idempotencyKey,
     ...(wake.scoped && { profile: wake.profile }),
     watch: record.id,
-    typing: wake.model,
+    typing: grants.model,
     ...extra,
   };
 }
@@ -1017,23 +1072,49 @@ async function watchDeliveries(
   const record = await watchOf(wake, match);
   if (record === undefined) return [];
   const key = `${keyPrefix(wake)}:${match.id}`;
-  if (record.action.type !== "claim") {
-    return [
-      watchDelivery(wake, record, posted, formatBoardContext(posted, boardKey), key, {
-        reply: true,
-      }),
-    ];
+  let context = formatBoardContext(posted, boardKey);
+  if (record.action.type === "claim") {
+    if (posted.re === null) return [];
+    const root = (await wake.deployment.thread(posted.re)).message;
+    const held = root.task?.claim;
+    if (held?.actor !== wake.self.actor || Date.parse(held.until) <= Date.now()) return [];
+    if (root.labels[CLAIM_WATCH_LABEL] !== record.id) return [];
+    context = formatTaskFollowUpContext(posted, boardKey);
   }
-  if (posted.re === null) return [];
-  const root = (await wake.deployment.thread(posted.re)).message;
-  const held = root.task?.claim;
-  if (held?.actor !== wake.self.actor || Date.parse(held.until) <= Date.now()) return [];
-  if (root.labels[CLAIM_WATCH_LABEL] !== record.id) return [];
-  return [
-    watchDelivery(wake, record, posted, formatTaskFollowUpContext(posted, boardKey), key, {
-      reply: true,
-    }),
-  ];
+  const grants = await wake.watchGrants(await provenanceOf(wake, posted));
+  if (grants === null) {
+    log.warn("this tenant session may no longer act on this board; skipped the match", {
+      profile: wake.profile,
+    });
+    return [];
+  }
+  return [watchDelivery(wake, record, grants, posted, context, key, { reply: true })];
+}
+
+function provenanceOf(wake: Wake, message: BoardMessage): Promise<Provenance> {
+  let provenance = wake.provenances.get(message.id);
+  if (provenance === undefined) {
+    provenance = verifiedProvenance(wake, message);
+    wake.provenances.set(message.id, provenance);
+  }
+  return provenance;
+}
+
+async function verifiedProvenance(wake: Wake, message: BoardMessage): Promise<Provenance> {
+  return {
+    origin: Object.freeze(
+      wake.scoped
+        ? await boardOriginOf(
+            message,
+            wake.self.principal,
+            wake.originKey,
+            wake.origins,
+            wake.tenant,
+          )
+        : unchainedOrigin(message),
+    ),
+    principal: Object.freeze(boardPrincipalOf(message)),
+  };
 }
 
 function profileActor(self: { readonly actor: string }, profile: string): string {
@@ -1047,6 +1128,7 @@ async function resolvedDeliveries(
   posted: BoardMessage,
 ): Promise<readonly Delivery[]> {
   let root: Promise<BoardMessage> | undefined;
+  const provenance = await provenanceOf(wake, posted);
   const targets = await resolve({
     kind: "message",
     matchId: match.id,
@@ -1059,6 +1141,7 @@ async function resolvedDeliveries(
         .thread(posted.re ?? posted.id, { limit: 1 })
         .then((thread) => thread.message)),
     watcher: match.watcher,
+    ...provenance,
   });
   const deliveries: Delivery[] = [];
   for (const target of targets) {
@@ -1068,7 +1151,7 @@ async function resolvedDeliveries(
     ) {
       continue;
     }
-    const grants = await wake.sessionFor(target);
+    const grants = await wake.sessionFor(target, provenance);
     if (grants === null) {
       log.warn("a resolved session may no longer act on this board; skipped it", {
         profile: target.profile,
@@ -1084,6 +1167,7 @@ async function resolvedDeliveries(
       reply: true,
       typing: grants.model,
       ...(target.authAttributes !== undefined && { attributes: target.authAttributes }),
+      ...(target.turn !== undefined && { turn: Object.freeze({ ...target.turn }) }),
       ...(target.text !== undefined && { text: target.text }),
       ...(target.answerText !== undefined && { answerText: target.answerText }),
     });
@@ -1107,6 +1191,7 @@ async function resolvedTaskDelivery(
   const { event } = match;
   const task = event.message;
   if (!CLAIM_EVENTS.has(event.type) || task === undefined || task.deleted) return false;
+  const provenance = await provenanceOf(wake, task);
   const targets = await resolve({
     eventType: event.type,
     kind: "task",
@@ -1115,6 +1200,7 @@ async function resolvedTaskDelivery(
     task,
     tenant: wake.tenant,
     watcher: match.watcher,
+    ...provenance,
   });
   for (const target of targets) {
     if (await claimAndDeliver(wake, task, target)) return true;
@@ -1127,7 +1213,7 @@ async function claimAndDeliver(
   task: BoardMessage,
   target: BoardTarget,
 ): Promise<boolean> {
-  const grants = await wake.sessionFor(target);
+  const grants = await wake.sessionFor(target, await provenanceOf(wake, task));
   if (grants === null) {
     log.warn("a resolved session may no longer act on this board; skipped it", {
       profile: target.profile,
@@ -1166,6 +1252,7 @@ async function claimAndDeliver(
       task: claim,
       typing: client,
       ...(target.authAttributes !== undefined && { attributes: target.authAttributes }),
+      ...(target.turn !== undefined && { turn: Object.freeze({ ...target.turn }) }),
       ...(target.text !== undefined && { text: target.text }),
       ...(target.answerText !== undefined && { answerText: target.answerText }),
     });
@@ -1181,31 +1268,49 @@ async function claimAndDeliver(
 }
 
 async function claimTask(wake: Wake, match: BoardMatch): Promise<boolean> {
-  const { boardKey, can, deployment } = wake;
+  const { boardKey, deployment } = wake;
   const record = await watchOf(wake, match);
+  const queued = match.event.message;
   if (
     record === undefined ||
     record.action.type !== "claim" ||
-    !CLAIM_EVENTS.has(match.event.type)
+    !CLAIM_EVENTS.has(match.event.type) ||
+    queued === undefined ||
+    queued.deleted
   ) {
     return false;
   }
-  const claimed = await wake.model.claimReady({
+  const grants = await wake.watchGrants(await provenanceOf(wake, queued));
+  if (grants === null) {
+    log.warn("this tenant session may no longer act on this board; skipped the match", {
+      profile: wake.profile,
+    });
+    return false;
+  }
+  const claimed = await grants.model.claimReady({
     ...record.action.queue,
     lease: CLAIM_LEASE_SECONDS,
   });
   if (claimed === null) return false;
   const { task, ...claim } = claimed;
-  if (!boardAllows(can, task.channel, "read") || !boardAllows(can, task.channel, "label")) {
-    await deployment.held(claim).release();
-    log.warn("board watch claimed a task outside the agent's read scope; released it", {
-      ...(boardKey !== undefined && { board: boardKey }),
-      task: task.id,
-      watch: record.id,
-    });
-    return false;
-  }
+  let released = false;
   try {
+    const claimedGrants =
+      task.id === queued.id ? grants : await wake.watchGrants(await provenanceOf(wake, task));
+    if (
+      claimedGrants === null ||
+      !boardAllows(claimedGrants.can, task.channel, "read") ||
+      !boardAllows(claimedGrants.can, task.channel, "label")
+    ) {
+      released = true;
+      await deployment.held(claim).release();
+      log.warn("board watch claimed a task outside the agent's read scope; released it", {
+        ...(boardKey !== undefined && { board: boardKey }),
+        task: task.id,
+        watch: record.id,
+      });
+      return false;
+    }
     await deployment.label(task.id, { set: { [CLAIM_WATCH_LABEL]: record.id } });
     return await deliver(
       wake,
@@ -1213,6 +1318,7 @@ async function claimTask(wake: Wake, match: BoardMatch): Promise<boolean> {
       watchDelivery(
         wake,
         record,
+        claimedGrants,
         task,
         formatTaskContext(claimed, boardKey),
         `${keyPrefix(wake)}:task:${task.id}:${claim.epoch}`,
@@ -1220,12 +1326,14 @@ async function claimTask(wake: Wake, match: BoardMatch): Promise<boolean> {
       ),
     );
   } catch (error) {
-    await deployment
-      .held(claim)
-      .release()
-      .catch((releaseError) =>
-        logError("board task release failed", releaseError, { task: task.id }),
-      );
+    if (!released) {
+      await deployment
+        .held(claim)
+        .release()
+        .catch((releaseError) =>
+          logError("board task release failed", releaseError, { task: task.id }),
+        );
+    }
     throw error;
   }
 }
@@ -1245,27 +1353,29 @@ async function deliver(wake: Wake, message: BoardMessage, delivery: Delivery): P
     delivery.profile === undefined ? wake.self.actor : profileActor(wake.self, delivery.profile);
   const selfSchedule =
     delivery.reply && message.by.actor === recipient && message.schedule !== undefined;
-  const defaults = defaultBoardAuth(message, {
+  const provenance = await provenanceOf(wake, message);
+  const posted = defaultBoardAuth(message, {
     key: wake.key,
     name: wake.name,
     selfSchedule,
     shorthand: wake.shorthand,
     ...(delivery.watch !== undefined && { watch: delivery.watch }),
+    ...(wake.scoped && { origin: provenance.origin }),
+    ...(delivery.attributes !== undefined && { extra: delivery.attributes }),
+    ...(delivery.turn !== undefined && { turn: delivery.turn }),
   });
-  if (delivery.typing !== undefined && !selfSchedule) {
+  const auth = scopedByOrigin(posted, provenance.origin);
+  if (!selfSchedule) {
     await delivery.typing
       .typing(boardThreadId(message), THINKING_STATUS, { lease: WAKE_TYPING_LEASE_SECONDS })
       .catch((error) => logError("board.typing.error", error, { thread: boardThreadId(message) }));
   }
   await deliverToSession(wake.from(delivery.address), message, {
-    auth: {
-      ...defaults,
-      attributes: { ...withoutChannelAttributes(delivery.attributes), ...defaults.attributes },
-    },
+    auth,
     boardKey,
     context: delivery.context,
     idempotencyKey: delivery.idempotencyKey,
-    notice: delivery.typing ?? wake.model,
+    notice: delivery.typing,
     reply: delivery.reply,
     selfSchedule,
     state: {
@@ -1277,11 +1387,21 @@ async function deliver(wake: Wake, message: BoardMessage, delivery: Delivery): P
       threadId: boardThreadId(message),
       ...(delivery.watch !== undefined && { watch: delivery.watch }),
       ...(delivery.task !== undefined && { task: delivery.task }),
+      ...(wake.scoped && {
+        origin: provenance.origin,
+        principal: provenance.principal,
+      }),
+      ...(delivery.turn !== undefined && { turn: delivery.turn }),
     },
     ...(delivery.text !== undefined && { text: delivery.text }),
     ...(delivery.answerText !== undefined && { answerText: delivery.answerText }),
   });
   return true;
+}
+
+function scopedByOrigin(auth: SessionAuthContext, origin: BoardOrigin): SessionAuthContext {
+  if (origin.hops === 0) return auth;
+  return { ...auth, scope: digestId(JSON.stringify(origin)) };
 }
 
 async function deliverToSession(
@@ -1307,7 +1427,10 @@ async function deliverToSession(
     const outcome = await respondToPrompt(source, answer, {
       auth,
       idempotencyKey,
-      state: { ...state, answeredNoSync: { [answer.interactionId]: message.noSync } },
+      state: {
+        answeredNoSync: { [answer.interactionId]: message.noSync },
+        ...(message.noSync && { noSync: true }),
+      },
     });
     if (outcome === "inactive") {
       await input.notice.reply(boardThreadId(message), {
@@ -1363,6 +1486,13 @@ async function respondToPrompt(
     log.warn("board prompt answered after its session ended", { error });
     return "inactive";
   }
+}
+
+function recordAnswered(state: BoardChannelState, interactionId: string, noSync: boolean): void {
+  state.answeredNoSync = {
+    ...state.answeredNoSync,
+    [interactionId]: noSync || state.answeredNoSync?.[interactionId] === true,
+  };
 }
 
 function stateSlot(state: BoardChannelState): ClaimSlot {

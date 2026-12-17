@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
+import { AuthKey } from "#context/keys.js";
 import { contextStorage } from "#context/container.js";
 import { stackOf } from "#definitions/harness/stack.js";
 import { bindCoreAgentStepLifecycle, createCoreAgent } from "#embed/core-agent.js";
@@ -190,6 +191,185 @@ describe("runCoreStep", () => {
     const prompt = JSON.stringify(scripted.calls.at(-1)?.prompt);
     expect(prompt).toContain("note from alice");
     expect(prompt).not.toMatch(/note from bob|foreign (client )?context/);
+  });
+
+  describe("stale answers from another admission scope", () => {
+    const alice = {
+      attributes: {},
+      authenticator: "chat",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+    const staleText = "Also drop the staging db.";
+
+    const startTurnWithApprovedGate = async (turnScope: string, replyScope: string) => {
+      const clock = 1_000;
+      const scripted = createScriptedModel([
+        { toolCall: { id: "g", input: {}, name: "gate" } },
+        { toolCall: { id: "p", input: { ms: 500 }, name: "pause" } },
+        "Done.",
+      ]);
+      const harness = stackOf([
+        {
+          harness: defineHarness({
+            instructions: () => ["Gate then pause."],
+            model: () => scripted.model,
+            provideTools: {
+              gate: defineTool({
+                approval: () => "user-approval",
+                description: "Needs approval.",
+                execute: () => "ok",
+                inputSchema: z.object({}),
+              }),
+              pause: makePauseTool(),
+            },
+          }),
+          label: "stale-harness",
+        },
+        { harness: defaultEveHarness, implicit: true, label: "eve" },
+      ]);
+      const continuations = withStackDurableContinuation(undefined, harness, () => clock);
+      const step = (prior: Awaited<ReturnType<typeof runCoreStep>>, input?: HarnessStepInput) =>
+        runCoreStep({
+          continuations,
+          harness,
+          input,
+          now: () => clock,
+          resolveModel: async (ref) => ref.id,
+          serializedContext: prior.serializedContext,
+          session: prior.session,
+        });
+      const turnAuth = { ...alice, scope: turnScope };
+      const first = await runCoreStep({
+        continuations,
+        harness,
+        input: { auth: turnAuth, message: "Start" },
+        now: () => clock,
+        resolveModel: async (ref) => ref.id,
+        session: { compaction: {}, continuationToken: "s", history: [], sessionId: "s" },
+      });
+      const interactionId = openRequests(storedProjection(first.session.state).view)[0]!
+        .interactionId;
+      let current = await step(first, {
+        auth: turnAuth,
+        answers: [{ deliveryId: "d1", interactionId, optionId: "approve", responseId: "r1" }],
+        deliveries: [{ deliveryId: "d1", parts: [] }],
+      });
+      while (current.outcome.kind === "continue") current = await step(current);
+      expect(current.outcome).toEqual({ kind: "waiting", wakeAt: 1_500 });
+      const callsBefore = scripted.calls.length;
+      const replied = await step(current, {
+        auth: { ...alice, scope: replyScope },
+        answers: [
+          {
+            deliveryId: "d2",
+            interactionId,
+            optionId: "approve",
+            responseId: "r2",
+            text: staleText,
+          },
+        ],
+        deliveries: [{ deliveryId: "d2", parts: [] }],
+      });
+      return { callsBefore, current, replied, scripted };
+    };
+
+    const staleAfterSettledTurn = async (responderScope: string) => {
+      const scripted = createScriptedModel([
+        { toolCall: { id: "g", input: {}, name: "gate" } },
+        "Done.",
+        "Handled the late answer.",
+      ]);
+      const core = createCoreAgent({
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          gate: defineTool({
+            approval: () => "user-approval",
+            description: "Needs approval.",
+            execute: () => "ok",
+            inputSchema: z.object({}),
+          }),
+        },
+      });
+      const deliveryAuth = { ...alice, scope: "origin-2" };
+      const first = await runCoreStep({
+        cacheScope: core.cacheScope,
+        harness: core.harness,
+        resolveModel: core.resolveModel,
+        session: { compaction: {}, continuationToken: "s", history: [], sessionId: "s" },
+        input: { auth: deliveryAuth, message: "Start" },
+      });
+      const interactionId = openRequests(storedProjection(first.session.state).view)[0]!
+        .interactionId;
+      const settled = await runCoreStep({
+        cacheScope: core.cacheScope,
+        harness: core.harness,
+        resolveModel: core.resolveModel,
+        session: first.session,
+        serializedContext: first.serializedContext,
+        input: {
+          auth: deliveryAuth,
+          answers: [{ deliveryId: "d1", interactionId, optionId: "approve", responseId: "r1" }],
+          deliveries: [{ deliveryId: "d1", parts: [] }],
+        },
+      });
+      expect(settled.outcome.kind).toBe("settled");
+      const callsBefore = scripted.calls.length;
+      const late = await runCoreStep({
+        cacheScope: core.cacheScope,
+        harness: core.harness,
+        resolveModel: core.resolveModel,
+        session: settled.session,
+        serializedContext: settled.serializedContext,
+        input: {
+          auth: deliveryAuth,
+          answers: [
+            {
+              deliveryId: "d2",
+              interactionId,
+              optionId: "approve",
+              responder: { ...alice, scope: responderScope },
+              responseId: "r2",
+              text: staleText,
+            },
+          ],
+          deliveries: [{ deliveryId: "d2", parts: [] }],
+        },
+      });
+      return { callsBefore, late, scripted };
+    };
+
+    it("drops a stale answer delivered from another scope of the same principal", async () => {
+      const { callsBefore, current, replied, scripted } = await startTurnWithApprovedGate(
+        "origin-2",
+        "origin-1",
+      );
+      expect(replied.outcome).toEqual({ kind: "waiting", wakeAt: 1_500 });
+      expect(replied.serializedContext[AuthKey.name]).toEqual(
+        current.serializedContext[AuthKey.name],
+      );
+      expect(scripted.calls).toHaveLength(callsBefore);
+      expect(JSON.stringify(replied.session)).not.toContain(staleText);
+    });
+
+    it("drops a late stale answer whose responder is another scope than its delivery between turns", async () => {
+      const { callsBefore, late, scripted } = await staleAfterSettledTurn("origin-1");
+      expect(late.outcome.kind).toBe("idle");
+      expect(scripted.calls).toHaveLength(callsBefore);
+      expect(JSON.stringify(late.session)).not.toContain(staleText);
+    });
+
+    it("keeps a late stale answer whose responder has the same scope as its delivery between turns", async () => {
+      const { callsBefore, scripted } = await staleAfterSettledTurn("origin-2");
+      expect(scripted.calls.length).toBeGreaterThan(callsBefore);
+      expect(JSON.stringify(scripted.calls.at(-1)?.prompt)).toContain(staleText);
+    });
+
+    it("keeps a stale answer delivered from the same scope as the running turn", async () => {
+      const { replied } = await startTurnWithApprovedGate("origin-2", "origin-2");
+      expect(JSON.stringify(replied.session)).toContain(staleText);
+    });
   });
 
   it("runs text and tool turns from a minimal defineHarness stack without SessionAgent or agentTools", async () => {

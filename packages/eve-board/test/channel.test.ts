@@ -256,7 +256,10 @@ test("only a settle tool's tagged call settles the held task and arbitrary tools
     { result: "Fixed in #12." },
     {
       callId: "c-2",
-      metadata: { boardTask: { id: task.id, until: state.task!.until } },
+      metadata: {
+        boardChannel: state.channel,
+        boardTask: { id: task.id, until: state.task!.until },
+      },
     },
   );
   await settleAfterCall(client(), { board, state }, viewWithCall("c-2", "board__complete_task"), {
@@ -568,23 +571,24 @@ test("the claims hook renews a tool-claimed task across parallel calls, clears i
   );
   const initialUntil = readSessionClaim()!.claim.until;
   let currentSettings: Record<string, unknown> = settings();
+  const turnContext = { channel: { kind: "channel:slack", metadata: {} } };
   const hook = createBoardClaimsHook(() => currentSettings as ReturnType<typeof settings>);
   const events = hook.events as Record<
     string,
     (event: unknown, ctx: unknown) => Promise<void> | void
   >;
 
-  await events["call.started"]!({ data: { callId: "c-1" } }, {});
-  await events["call.started"]!({ data: { callId: "c-2" } }, {});
+  await events["call.started"]!({ data: { callId: "c-1" } }, turnContext);
+  await events["call.started"]!({ data: { callId: "c-2" } }, turnContext);
   await tick();
   assert.equal(renewalsOf(calls, String(task.id)), 1);
-  await events["call.settled"]!({ data: { callId: "c-1" } }, {});
+  await events["call.settled"]!({ data: { callId: "c-1" } }, turnContext);
   assert.ok(Date.parse(readSessionClaim()!.claim.until) > Date.parse(initialUntil));
-  await events["call.settled"]!({ data: { callId: "c-2" } }, {});
+  await events["call.settled"]!({ data: { callId: "c-2" } }, turnContext);
 
   const heldClaim = readSessionClaim()!.claim;
   await client().held(heldClaim).release();
-  await events["call.started"]!({ data: { callId: "c-3", taskId: "sub-1" } }, {});
+  await events["call.started"]!({ data: { callId: "c-3", taskId: "sub-1" } }, turnContext);
   assert.equal(readSessionClaim(), null);
   await events["turn.settled"]!({}, {});
 
@@ -598,6 +602,6 @@ test("the claims hook renews a tool-claimed task across parallel calls, clears i
     boards: { renamed: { name: "other" } },
     profile: "helper",
   };
-  await events["turn.started"]!({}, {});
+  await events["turn.started"]!({}, turnContext);
   assert.equal(readSessionClaim(), null);
 });
