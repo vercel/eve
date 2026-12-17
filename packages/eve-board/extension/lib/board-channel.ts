@@ -1026,7 +1026,7 @@ async function resolvedDeliveries(
       continue;
     }
     deliveries.push({
-      address: target.sessionAddress,
+      address: sessionAddress(wake, target.sessionAddress),
       can: grants.can,
       context: [formatBoardContext(posted, wake.boardKey)],
       idempotencyKey: `${keyPrefix(wake)}:${posted.id}:${target.profile}`,
@@ -1039,6 +1039,11 @@ async function resolvedDeliveries(
     });
   }
   return deliveries;
+}
+
+function sessionAddress(wake: Pick<Wake, "tenant">, address: string): string {
+  const { board, team } = wake.tenant;
+  return team === null ? `${board}/${address}` : `${team}/${board}/${address}`;
 }
 
 const CLAIM_MISSES = new Set([
@@ -1107,7 +1112,7 @@ async function claimAndDeliver(
   const { task: claimedTask, ...claim } = claimed;
   try {
     return await deliver(wake, claimedTask, {
-      address: target.sessionAddress,
+      address: sessionAddress(wake, target.sessionAddress),
       can: grants.can,
       context: [formatTaskContext(claimed, wake.boardKey)],
       idempotencyKey: `${keyPrefix(wake)}:task:${task.id}:${claim.epoch}`,
