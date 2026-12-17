@@ -198,6 +198,8 @@ export type BoardReceiveTarget =
 
 /** How the board channel runs turns and downloads attachments. Board settings come from the extension's configuration. */
 export interface BoardChannelConfig {
+  /** Whether the agent's final assistant message is automatically posted as a reply in the waking thread. Defaults to `true`. Set to `false` when replies are sent explicitly via tools. */
+  readonly autoReply?: boolean;
   readonly turnPolicy?: TurnPolicy;
   /** Size and media-type limits for attachments eve downloads from the board. */
   readonly uploadPolicy?: UploadPolicyInput;
@@ -255,6 +257,7 @@ export function createBoardChannel(
   settings: () => BoardSettings,
   options: BoardChannelConfig = {},
 ): BoardChannel {
+  const autoReply = options.autoReply ?? settings().autoReply ?? true;
   const limits = threadContextLimits(options.threadContext);
   const deploymentFor = async (state: BoardChannelState) =>
     boardClients(await selectSessionBoard(settings(), undefined, state)).deployment;
@@ -302,6 +305,7 @@ export function createBoardChannel(
       board.tenant === undefined ? board.key : `${board.tenant.team}/${board.key}`,
       () =>
         drainMatches({
+          autoReply,
           board,
           from,
           resolve: settings().multiTenant?.resolve,
@@ -533,7 +537,11 @@ export function createBoardChannel(
     uploadPolicy: options.uploadPolicy,
 
     events: {
-      ...surface,
+      ...(autoReply
+        ? surface
+        : Object.fromEntries(
+            Object.entries(surface).filter(([event]) => event !== "content.completed"),
+          )),
       committed: showNextPrompt,
       async "turn.started"(event, ctx) {
         await keepClaim(ctx.channel.state);
@@ -544,7 +552,7 @@ export function createBoardChannel(
       },
       async "content.completed"(event, ctx) {
         await liveTyping.completed(ctx, event.data);
-        await surface["content.completed"]?.(event, ctx);
+        if (autoReply) await surface["content.completed"]?.(event, ctx);
       },
       async "call.requested"(event, ctx) {
         await keepClaim(ctx.channel.state);
@@ -814,6 +822,7 @@ interface SessionGrants {
 }
 
 interface Wake {
+  readonly autoReply: boolean;
   readonly boardKey: string | undefined;
   readonly can?: BoardCan;
   readonly deployment: BoardClient;
@@ -839,6 +848,7 @@ interface Wake {
 export async function drainMatches(
   options:
     | {
+        readonly autoReply?: boolean;
         readonly board: ResolvedBoardConfig;
         readonly from: ChannelFrom<BoardChannelState>;
         readonly wait?: number;
@@ -847,6 +857,7 @@ export async function drainMatches(
         readonly wakeContext?: BoardChannelConfig["wakeContext"];
       }
     | {
+        readonly autoReply?: boolean;
         readonly settings: BoardSettings;
         readonly board?: string;
         readonly from: ChannelFrom<BoardChannelState>;
@@ -915,6 +926,7 @@ export async function drainMatches(
   const [self, firstPull] = await Promise.all([deployment.me(), pullMatches()]);
   const records = new Map<string, Promise<BoardWatchRecord>>();
   const wake: Wake = {
+    autoReply: options.autoReply ?? true,
     boardKey: target.shorthand ? undefined : target.key,
     can: watchGrants?.can ?? target.can,
     deployment,
@@ -1069,9 +1081,16 @@ async function watchDeliveries(
   const key = `${keyPrefix(wake)}:${match.id}`;
   if (record.action.type !== "claim") {
     return [
-      watchDelivery(wake, record, posted, formatBoardContext(posted, boardKey), key, {
-        reply: true,
-      }),
+      watchDelivery(
+        wake,
+        record,
+        posted,
+        formatBoardContext(posted, boardKey, { autoReply: wake.autoReply }),
+        key,
+        {
+          reply: true,
+        },
+      ),
     ];
   }
   if (posted.re === null) return [];
@@ -1118,7 +1137,7 @@ async function resolvedDeliveries(
     deliveries.push({
       address: target.sessionAddress,
       can: grants.can,
-      context: [formatBoardContext(posted, wake.boardKey)],
+      context: [formatBoardContext(posted, wake.boardKey, { autoReply: wake.autoReply })],
       idempotencyKey: `${keyPrefix(wake)}:${posted.id}:${target.profile}`,
       profile: target.profile,
       reply: true,
@@ -1199,7 +1218,7 @@ async function claimAndDeliver(
     return await deliver(wake, claimedTask, {
       address: target.sessionAddress,
       can: grants.can,
-      context: [formatTaskContext(claimed, wake.boardKey)],
+      context: [formatTaskContext(claimed, wake.boardKey, { autoReply: wake.autoReply })],
       idempotencyKey: `${keyPrefix(wake)}:task:${task.id}:${claim.epoch}`,
       profile: target.profile,
       releaseOnIdle: target.releaseOnIdle ?? true,
@@ -1255,7 +1274,7 @@ async function claimTask(wake: Wake, match: BoardMatch): Promise<boolean> {
         wake,
         record,
         task,
-        formatTaskContext(claimed, boardKey),
+        formatTaskContext(claimed, boardKey, { autoReply: wake.autoReply }),
         `${keyPrefix(wake)}:task:${task.id}:${claim.epoch}`,
         { reply: false, task: claim },
       ),

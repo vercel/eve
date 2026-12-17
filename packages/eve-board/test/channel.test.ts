@@ -607,3 +607,102 @@ test("the claims hook renews a tool-claimed task across parallel calls, clears i
   await events["turn.started"]!({}, {});
   assert.equal(readSessionClaim(), null);
 });
+
+test("autoReply: false suppresses content.completed posting and updates inbound context guidance", async () => {
+  const { formatBoardContext, formatTaskContext } = await import("../extension/lib/inbound.ts");
+  const defaultChannel = createBoardChannel(() => ({ profile: "helper" }));
+  const explicitChannel = createBoardChannel(() => ({ profile: "helper" }), { autoReply: false });
+  const defaultAdapter = (defaultChannel as unknown as { adapter: Record<string, unknown> }).adapter;
+  const explicitAdapter = (explicitChannel as unknown as { adapter: Record<string, unknown> }).adapter;
+  assert.equal(typeof defaultAdapter["content.completed"], "function");
+  assert.equal(typeof explicitAdapter["content.completed"], "function");
+
+  let posted = 0;
+  const onCompleted = explicitAdapter["content.completed"] as (
+    event: { data: { kind: string; value: string } },
+    ctx: { channel: { state: Record<string, unknown>; board: { reply: () => Promise<void>; typing: () => Promise<void> } } },
+  ) => Promise<void>;
+  await onCompleted(
+    { data: { kind: "text", value: "final text" } },
+    {
+      channel: {
+        state: { channel: "general", threadId: "msg_1" },
+        board: {
+          reply: async () => {
+            posted += 1;
+          },
+          typing: async () => {},
+        },
+      },
+    },
+  );
+  assert.equal(posted, 0);
+
+  const sample = {
+    id: "msg_1",
+    re: null,
+    thread: "msg_1",
+    channel: "general",
+    text: "hello",
+    author: { kind: "person", handle: "ada" },
+    by: { actor: "user:1", principal: "user:1", profile: null },
+    attachments: [],
+    labels: {},
+  } as never;
+
+  const defaultBoard = formatBoardContext(sample);
+  assert.match(defaultBoard, /Your final message is posted as your reply/);
+
+  const explicitBoard = formatBoardContext(sample, undefined, { autoReply: false });
+  assert.doesNotMatch(explicitBoard, /Your final message is posted/);
+  assert.match(explicitBoard, /not posted automatically; use a board tool to reply/);
+
+  const explicitTask = formatTaskContext({ task: sample } as never, undefined, { autoReply: false });
+  assert.doesNotMatch(explicitTask, /Your final message is posted/);
+  assert.match(explicitTask, /not posted automatically; use a board tool to reply/);
+
+  const delivered: Array<{ context?: readonly string[] }> = [];
+  await drainMatches({
+    autoReply: false,
+    board: {
+      key: "general",
+      name: "General",
+      boardId: "brd_1",
+      client: {
+        watchers: async () => [
+          {
+            id: "w_1",
+            name: "mentions",
+            poll: async () => [
+              {
+                id: "m_1",
+                message: sample,
+                ack: async () => {},
+              },
+            ],
+          },
+        ],
+        typing: async () => {},
+      } as never,
+      model: {
+        typing: async () => {},
+      } as never,
+    } as never,
+    from: (() => ({
+      send: async (input: { context?: readonly string[] }) => {
+        delivered.push(input);
+      },
+    })) as never,
+    resolve: async () => [
+      {
+        can: { general: "all" },
+        profile: "ada-builder",
+        sessionAddress: "addr_1",
+      },
+    ],
+  });
+  assert.equal(delivered.length, 1);
+  const ctxText = delivered[0]?.context?.[0] ?? "";
+  assert.doesNotMatch(ctxText, /Your final message is posted/);
+  assert.match(ctxText, /not posted automatically; use a board tool to reply/);
+});
