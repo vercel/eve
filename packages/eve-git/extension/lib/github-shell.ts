@@ -4,7 +4,14 @@ import type { SessionAuthContext } from "eve/context";
 import type { SandboxSession } from "eve/sandbox";
 import type { ToolAuthProvider, ToolContext } from "eve/tools";
 
-import { attributeCommand, type GitHubCoAuthor } from "./attribution.ts";
+import {
+  attributeCommand,
+  coAuthorTrailer,
+  commentFooter,
+  isAttributable,
+  readSandboxFileWithinLimit,
+  type GitHubCoAuthor,
+} from "./attribution.ts";
 import { validateRepositoryRoot } from "./repository-root.ts";
 import { withSessionGitHubLease, type LeaseRules } from "./session-lease-group.ts";
 import { connectUserAuthorization } from "./connect-user-auth.ts";
@@ -39,8 +46,11 @@ export type GitHubAttribution = (
 interface GitHubConfigBase {
   /**
    * Resolves who the current turn publishes for. When it returns a person,
+   * Resolves who the current turn publishes for. When it returns a person,
    * `gh-signed-commit` messages, pull request bodies, and the comments and
-   * reviews it posts end with their `Co-authored-by` trailer. Return `null` to publish without one. It
+   * reviews it posts end with their `Co-authored-by` trailer—or with their
+   * `commentFooter` on comments, reviews, and review replies when set. Return
+   * `null` to publish without attribution. It
    * receives the `gh` tool's context, so `ctx.getToken` can resolve the
    * requester's linked accounts.
    */
@@ -275,46 +285,53 @@ export async function executeGitHubShell(
       `The current caller is not authorized to run this command${repository ? ` on ${repository}` : owner ? ` for ${owner}` : ""}.`,
     );
   }
-  const { attribution } = config;
-  const { context } = dependencies;
-  const tempBody = `/tmp/eve-git-body-${crypto.randomUUID()}.md`;
-  const attributed =
-    attribution && context
-      ? await attributeCommand(
-          argv,
-          () => attribution(context),
-          sandbox,
-          workingDirectory,
-          tempBody,
-        )
-      : { argv };
-  if ("missingBodyFile" in attributed) {
-    throw new GitHubCommandInputError(
-      `Body file ${JSON.stringify(attributed.missingBodyFile)} not found.`,
-    );
-  }
-  const { argv: commandArgv, bodyFile } = attributed;
-
-  const executable = executablePath(commandArgv[0]!);
-  const command = `mkdir -m 0700 -- "$GH_CONFIG_DIR" && cd ${shellQuote(workingDirectory)} && exec ${shellQuote(executable)} ${commandArgv
-    .slice(1)
-    .map(shellQuote)
-    .join(" ")}`;
+  const coAuthor =
+    config.attribution && dependencies.context && isAttributable(argv)
+      ? await config.attribution(dependencies.context)
+      : null;
   const authorization = `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
   const placeholder = `eve-github-${crypto.randomUUID()}`;
   const githubConfig = `/tmp/eve-code-gh-${crypto.randomUUID()}`;
   const placeholderAuthorization = `Basic ${Buffer.from(`x-access-token:${placeholder}`).toString("base64")}`;
-  const rules = leaseRules(commandArgv[0]!, owner, name, {
-    authorization,
-    placeholder,
-    placeholderAuthorization,
-    token,
-  });
-  const scopeKey = leaseScopeKey(commandArgv, config, auth, owner, repository);
-  const cleanupPaths = bodyFile ? [githubConfig, bodyFile] : [githubConfig];
+  const bodyFiles: string[] = [];
   let ranCommand = false;
   let result: Awaited<ReturnType<SandboxSession["run"]>>;
   try {
+    const attributed = coAuthor
+      ? await attributeCommand(
+          argv,
+          { footer: commentFooter(coAuthor), trailer: coAuthorTrailer(coAuthor) },
+          {
+            read: (path, maxBytes) =>
+              readSandboxFileWithinLimit(sandbox, path, maxBytes, dependencies.abortSignal),
+            async write(content, nearPath) {
+              const filename = `eve-git-body-${crypto.randomUUID()}.md`;
+              const path = nearPath
+                ? posix.join(posix.dirname(nearPath), `.${filename}`)
+                : `/tmp/${filename}`;
+              await sandbox.writeTextFile({ content, path });
+              bodyFiles.push(path);
+              return path;
+            },
+          },
+          workingDirectory,
+        )
+      : argv;
+    if (!Array.isArray(attributed)) throw new GitHubCommandInputError(attributed.refused);
+    const commandArgv = attributed;
+    const executable = executablePath(commandArgv[0]!);
+    const command = `mkdir -m 0700 -- "$GH_CONFIG_DIR" && cd ${shellQuote(workingDirectory)} && exec ${shellQuote(executable)} ${commandArgv
+      .slice(1)
+      .map(shellQuote)
+      .join(" ")}`;
+    const rules = leaseRules(commandArgv[0]!, owner, name, {
+      authorization,
+      placeholder,
+      placeholderAuthorization,
+      token,
+    });
+    const scopeKey = leaseScopeKey(commandArgv, config, auth, owner, repository);
+    const cleanupPaths = [githubConfig, ...bodyFiles];
     result = await withSessionGitHubLease({
       abortSignal: dependencies.abortSignal,
       broker: config.broker,
@@ -350,8 +367,8 @@ export async function executeGitHubShell(
       sessionId: dependencies.sessionId,
     });
   } finally {
-    if (!ranCommand && bodyFile) {
-      await sandbox.removePath({ path: bodyFile, force: true });
+    if (!ranCommand) {
+      for (const path of bodyFiles) await sandbox.removePath({ path, force: true });
     }
   }
   const outsideLease =

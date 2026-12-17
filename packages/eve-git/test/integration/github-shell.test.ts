@@ -965,6 +965,125 @@ test("attributes pull requests to the person the tool context resolves", async (
   );
 });
 
+function textStream(value: string): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(Buffer.from(value, "utf8"));
+      controller.close();
+    },
+  });
+}
+
+test("footers comments with the co-author's footer and refuses ones it cannot footer", async () => {
+  const runs: Parameters<SandboxSession["run"]>[0][] = [];
+  const files = new Map([["/workspace/reply.md", "Fixed."]]);
+  const lockCommands: string[] = [];
+  const config = {
+    ...CONFIG,
+    attribution: () => ({
+      name: "octocat",
+      email: "1+octocat@users.noreply.github.com",
+      commentFooter: "<sub>Sent using V</sub>",
+    }),
+  };
+  const dependencies = {
+    context: { session: { id: "session-1" } } as ToolContext,
+    sessionId: "session-1",
+    async getConnectToken() {
+      return "secret-token";
+    },
+    async getSandbox() {
+      return {
+        ...fakeSandbox(runs, { exitCode: 0, stdout: "", stderr: "" }, [], lockCommands),
+        readFile: async ({ path }: { path: string }) => {
+          const content = files.get(path);
+          return content === undefined ? null : textStream(content);
+        },
+        writeTextFile: async ({ content, path }: { content: string; path: string }) => {
+          files.set(path, content);
+        },
+      } as SandboxSession;
+    },
+  };
+
+  await executeGitHubShell(
+    { ...READ, command: 'gh pr comment 12 --repo vercel/internal-agents --body "-Fixed the typo"' },
+    config,
+    dependencies,
+  );
+  assert.match(
+    runs.at(-1)?.command ?? "",
+    /'--body' '-Fixed the typo\n\n<sub>Sent using V<\/sub>'$/u,
+  );
+
+  await executeGitHubShell(
+    {
+      ...READ,
+      command: "gh api repos/vercel/internal-agents/pulls/12/comments/99/replies -F body=@reply.md",
+    },
+    config,
+    dependencies,
+  );
+  const copy = /'body=@(\/tmp\/eve-git-body-[^']+)'$/u.exec(runs.at(-1)?.command ?? "")?.[1] ?? "";
+  assert.ok(copy, "the command passes a footered copy of the body file");
+  assert.equal(files.get(copy), "Fixed.\n\n<sub>Sent using V</sub>");
+  assert.equal(files.get("/workspace/reply.md"), "Fixed.");
+  assert.ok(
+    lockCommands.some((command) => command.includes(copy)),
+    "the footered copy is removed during lease cleanup after the command runs",
+  );
+
+  const ran = runs.length;
+  await assert.rejects(
+    executeGitHubShell(
+      {
+        ...READ,
+        command:
+          'gh api graphql -f \'query=mutation { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: "T", body: "Fixed."}) { comment { id } } }\'',
+      },
+      config,
+      dependencies,
+    ),
+    (error: unknown) =>
+      isGitHubCommandInputError(error) && /\/replies -f body=/u.test(error.message),
+  );
+  assert.equal(runs.length, ran, "a refused comment never runs");
+
+  let cancelled = false;
+  const oversizedDeps = {
+    ...dependencies,
+    async getSandbox() {
+      return {
+        ...fakeSandbox(runs, { exitCode: 0, stdout: "", stderr: "" }),
+        readFile: async () =>
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.enqueue(new Uint8Array(256 * 1024));
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+      } as SandboxSession;
+    },
+  };
+  for (const command of [
+    "gh pr comment 12 --repo vercel/internal-agents --body-file huge.md",
+    "gh api repos/vercel/internal-agents/issues/12/comments --input huge.json",
+    "gh api graphql -F query=@huge.graphql",
+  ]) {
+    cancelled = false;
+    await assert.rejects(
+      executeGitHubShell({ ...READ, command }, config, oversizedDeps),
+      (error: unknown) =>
+        isGitHubCommandInputError(error) &&
+        /exceeds the 1 MiB attribution size limit/u.test(error.message),
+    );
+    assert.equal(cancelled, true, `oversized stream must cancel for ${command}`);
+  }
+  assert.equal(runs.length, ran, "oversized attribution inputs never run");
+});
+
 test("serializes credential leases across sessions that share one sandbox", async () => {
   const lockRoot = mkdtempSync(join(tmpdir(), "eve-git-lease-"));
   const lockPath = join(lockRoot, "lease.lock");
@@ -1482,7 +1601,7 @@ test("names the refusals the agent can fix by changing its input", async () => {
         async getSandbox() {
           return {
             ...fakeSandbox([], { exitCode: 0, stdout: "", stderr: "" }),
-            readTextFile: async () => null,
+            readFile: async () => null,
           };
         },
       },
@@ -1551,8 +1670,8 @@ test("folds githubConfig and bodyFile cleanup into finishReleaseCommand without 
   try {
     const sandbox: SandboxSession = {
       ...fakeSandbox([], { exitCode: 0, stdout: "", stderr: "" }),
-      async readTextFile() {
-        return "PR body";
+      async readFile() {
+        return textStream("PR body");
       },
       async writeTextFile(options) {
         const localPath = join(workDir, basename(options.path));
@@ -1828,8 +1947,8 @@ test("keeps the credential placeholder out of the lock owner, temp paths, and ar
         async getSandbox() {
           return {
             ...fakeSandbox(runs, { exitCode: 0, stdout: "", stderr: "" }, [], lockCommands),
-            async readTextFile() {
-              return "PR body";
+            async readFile() {
+              return textStream("PR body");
             },
             async writeTextFile(options) {
               writtenBodyFiles.push(options.path);
