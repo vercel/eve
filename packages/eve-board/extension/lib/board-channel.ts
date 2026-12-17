@@ -18,6 +18,7 @@ import { SessionNotActiveError } from "eve/sessions";
 import { call as callOf, nextPrompt, type Interaction, type SessionView } from "eve/events";
 import {
   createLogger,
+  heldWithin,
   LiveTurnStatus,
   postedIn,
   startsReplyTurn,
@@ -48,7 +49,6 @@ import {
   boardPostId,
   boardProfileName,
   narrowBoardCan,
-  onBoardPost,
   sameBoardProfile,
   type BoardCan,
   type BoardClaim,
@@ -135,6 +135,12 @@ const CLAIM_EVENTS = new Set([
   "task.unblocked",
 ]);
 
+/** The messages one prompt went out as, and whether the first holds a typed card that edits can settle. */
+export interface BoardPostedCard {
+  readonly ids: readonly string[];
+  readonly typed: boolean;
+}
+
 /** JSON-serializable state for one board thread's session. */
 export interface BoardChannelState {
   /** The board key or discovered board ID (`brd_…`) for this session, or omitted on a pinned single-board mount. */
@@ -163,8 +169,8 @@ export interface BoardChannelState {
   pendingSignIns?: Record<string, string>;
   /** The open approval, question, and budget cards in this thread, by interaction ID, for the edit when they settle. */
   cards?: Record<string, string>;
-  /** The sign-in cards posted to a private channel, by interaction ID. */
-  privateCards?: Record<string, string>;
+  /** The sign-in cards posted to a private channel, by interaction ID, for the edit when they end. */
+  privateCards?: Record<string, BoardPostedCard>;
 }
 
 export interface BoardThreadHandle {
@@ -424,14 +430,16 @@ export function createBoardChannel(
       }
       if (payload.state?.noSync !== undefined) ctx.state.noSync = payload.state.noSync;
       const answering = ctx.state.shownPromptId;
+      const attempts: [string, boolean][] = Object.entries(payload.state?.answeredNoSync ?? {});
       if (payload.answerText !== undefined && answering !== undefined) {
-        ctx.state.answeredNoSync = {
-          ...ctx.state.answeredNoSync,
-          [answering]: ctx.state.noSync === true,
-        };
+        attempts.unshift([answering, ctx.state.noSync === true]);
       }
-      if (payload.state?.answeredNoSync !== undefined) {
-        ctx.state.answeredNoSync = { ...ctx.state.answeredNoSync, ...payload.state.answeredNoSync };
+      if (attempts.length > 0) {
+        const answered = { ...ctx.state.answeredNoSync };
+        for (const [interactionId, boardOnly] of attempts) {
+          answered[interactionId] = answered[interactionId] === true || boardOnly;
+        }
+        ctx.state.answeredNoSync = answered;
       }
     },
 
@@ -529,7 +537,6 @@ export function createBoardChannel(
         await liveTyping.progress(ctx, ctx.view, event.data);
       },
       async "call.started"(event, ctx) {
-        liveTyping.callStarted(ctx, event.data.callId);
         await liveTyping.refresh(ctx);
         if (event.data.taskId === undefined) {
           if ((await heldBoardClient(settings(), ctx.channel.state)) === null) return;
@@ -544,7 +551,6 @@ export function createBoardChannel(
         }
       },
       async "call.settled"(event, ctx) {
-        liveTyping.callSettled(ctx, event.data.callId);
         await liveTyping.refresh(ctx);
         endRenewal(ctx.channel.state, event.data.callId);
         if (ctx.channel.state.task == null) return;
@@ -568,102 +574,56 @@ export function createBoardChannel(
 const TYPING_LEASE_SECONDS = 60;
 const TYPING_CLEAR_LEASE_SECONDS = 1;
 const TYPING_REFRESH_MS = 30_000;
-const TYPING_RENEWAL_MAX_MS = 10 * 60_000;
 const WAKE_TYPING_LEASE_SECONDS = 8;
 const TYPING_STATUS_MAX_LENGTH = 50;
 
 interface TypingSession {
   readonly live: LiveTurnStatus;
-  readonly calls: Set<string>;
   text: string | undefined;
   sentAtMs: number | null;
-  touchedAtMs: number;
   channel: BoardChannelContext;
-  timer: ReturnType<typeof setInterval> | undefined;
-  timerStartedAtMs: number;
   tail: Promise<void>;
-  closed: boolean;
-  postedSinceWrite: boolean;
 }
 
 export interface TypingContext {
   readonly channel: BoardChannelContext;
-  readonly session: { readonly id: string };
 }
 
-const TYPING_SESSIONS = Symbol.for("eve.board.typing-sessions");
+const typingSessions = new WeakMap<BoardChannelState, TypingSession>();
 
-const typingSessions = ((globalThis as { [TYPING_SESSIONS]?: Map<string, TypingSession> })[
-  TYPING_SESSIONS
-] ??= new Map<string, TypingSession>());
-
-function typingSessionOf({ channel, session }: TypingContext): TypingSession {
-  const now = Date.now();
-  let typing = typingSessions.get(session.id);
+function typingSessionOf({ channel }: TypingContext): TypingSession {
+  let typing = typingSessions.get(channel.state);
   if (typing === undefined) {
-    for (const [id, old] of typingSessions) {
-      if (now - old.touchedAtMs < TYPING_RENEWAL_MAX_MS * 2) continue;
-      closeTypingSession(old);
-      typingSessions.delete(id);
-    }
     typing = {
-      calls: new Set(),
       channel,
-      closed: false,
       live: new LiveTurnStatus({ maxLength: TYPING_STATUS_MAX_LENGTH, now: () => Date.now() }),
-      postedSinceWrite: false,
       sentAtMs: null,
       tail: Promise.resolve(),
       text: undefined,
-      timer: undefined,
-      timerStartedAtMs: now,
-      touchedAtMs: now,
     };
-    typingSessions.set(session.id, typing);
+    typingSessions.set(channel.state, typing);
   }
   typing.channel = channel;
-  typing.touchedAtMs = now;
   return typing;
-}
-
-function stopRenewal(typing: TypingSession): void {
-  if (typing.timer !== undefined) clearInterval(typing.timer);
-  typing.timer = undefined;
-  typing.calls.clear();
-}
-
-function closeTypingSession(typing: TypingSession): void {
-  stopRenewal(typing);
-  typing.closed = true;
 }
 
 function writeTyping(
   typing: TypingSession,
   status: string | undefined,
   lease: number,
-  isClear = false,
 ): Promise<void> {
   const next = typing.tail.then(async () => {
-    const unneeded = isClear ? typing.postedSinceWrite : typing.closed;
-    if (unneeded) return;
-    await sendTyping(typing.channel, status, lease);
-    typing.postedSinceWrite = false;
+    const sentAtMs = Date.now();
+    const sent = await sendTyping(typing.channel, status, lease);
+    typing.sentAtMs = sent ? sentAtMs : null;
   });
   typing.tail = next;
   return next;
 }
 
-onBoardPost((message) => {
-  const thread = boardThreadId(message);
-  for (const typing of typingSessions.values()) {
-    if (typing.channel.state.threadId === thread) typing.postedSinceWrite = true;
-  }
-});
-
 export const liveTyping = {
   async turnStarted(ctx: TypingContext, replyTurn: boolean): Promise<void> {
     const typing = typingSessionOf(ctx);
-    stopRenewal(typing);
     typing.live.reset();
     typing.text = undefined;
     typing.sentAtMs = null;
@@ -698,22 +658,17 @@ export const liveTyping = {
 
   async show(ctx: TypingContext, update: { readonly text: string | undefined }): Promise<void> {
     const typing = typingSessionOf(ctx);
-    const now = Date.now();
-    if (update.text === typing.text && typing.sentAtMs !== null && !typingLapsing(typing, now)) {
-      return;
-    }
+    if (update.text === typing.text && typingFresh(typing, Date.now())) return;
     typing.text = update.text;
-    typing.sentAtMs = now;
     await writeTyping(typing, typing.text, TYPING_LEASE_SECONDS);
   },
 
   async refresh(ctx: TypingContext): Promise<void> {
-    const typing = typingSessions.get(ctx.session.id);
+    const typing = typingSessions.get(ctx.channel.state);
     if (typing === undefined) return;
     typing.channel = ctx.channel;
-    const now = Date.now();
-    if (!typingLapsing(typing, now)) return;
-    typing.sentAtMs = now;
+    if (typing.text === undefined && typing.sentAtMs === null) return;
+    if (typingFresh(typing, Date.now())) return;
     await writeTyping(typing, typing.text, TYPING_LEASE_SECONDS);
   },
 
@@ -723,61 +678,38 @@ export const liveTyping = {
     progress: { readonly callId: string; readonly label?: string },
   ): Promise<void> {
     if (callOf(view, progress.callId)?.parentCallId !== undefined) return;
-    if (progress.label) await liveTyping.show(ctx, { text: progress.label });
-    else await liveTyping.refresh(ctx);
-  },
-
-  callStarted(ctx: TypingContext, callId: string): void {
-    const typing = typingSessionOf(ctx);
-    typing.calls.add(callId);
-    if (typing.timer !== undefined) return;
-    typing.timerStartedAtMs = Date.now();
-    typing.timer = setInterval(() => void renewTyping(typing), TYPING_REFRESH_MS);
-    typing.timer.unref?.();
-  },
-
-  callSettled(ctx: TypingContext, callId: string): void {
-    const typing = typingSessions.get(ctx.session.id);
-    if (typing === undefined) return;
-    typing.calls.delete(callId);
-    if (typing.calls.size === 0) stopRenewal(typing);
+    if (!progress.label) return await liveTyping.refresh(ctx);
+    if (heldWithin(typingSessions.get(ctx.channel.state)?.sentAtMs, Date.now())) return;
+    await liveTyping.show(ctx, { text: progress.label });
   },
 
   async clear(ctx: TypingContext): Promise<void> {
-    const typing = typingSessions.get(ctx.session.id);
-    if (typing === undefined)
-      return await sendTyping(ctx.channel, undefined, TYPING_CLEAR_LEASE_SECONDS);
-    typingSessions.delete(ctx.session.id);
-    closeTypingSession(typing);
-    typing.live.reset();
-    typing.text = undefined;
-    typing.sentAtMs = null;
+    const typing = typingSessions.get(ctx.channel.state);
+    if (typing === undefined) {
+      await sendTyping(ctx.channel, undefined, TYPING_CLEAR_LEASE_SECONDS);
+      return;
+    }
+    typingSessions.delete(ctx.channel.state);
     typing.channel = ctx.channel;
-    await writeTyping(typing, undefined, TYPING_CLEAR_LEASE_SECONDS, true);
+    await writeTyping(typing, undefined, TYPING_CLEAR_LEASE_SECONDS);
   },
 };
 
-async function renewTyping(typing: TypingSession): Promise<void> {
-  if (typing.closed) return;
-  const now = Date.now();
-  if (now - typing.timerStartedAtMs >= TYPING_RENEWAL_MAX_MS) return stopRenewal(typing);
-  typing.sentAtMs = now;
-  await writeTyping(typing, typing.text, TYPING_LEASE_SECONDS);
-}
-
-function typingLapsing(typing: TypingSession, now: number): boolean {
-  return typing.sentAtMs !== null && now - typing.sentAtMs >= TYPING_REFRESH_MS;
+function typingFresh(typing: TypingSession, now: number): boolean {
+  return typing.sentAtMs !== null && now - typing.sentAtMs < TYPING_REFRESH_MS;
 }
 
 async function sendTyping(
   channel: BoardChannelContext,
   status: string | undefined,
   lease: number,
-): Promise<void> {
+): Promise<boolean> {
   try {
     await channel.board.typing(status, { lease });
+    return true;
   } catch (error) {
     logError("board.typing.error", error, { thread: channel.state.threadId });
+    return false;
   }
 }
 
@@ -881,7 +813,8 @@ export async function drainMatches(
       if (boardErrorCode(error) === "no_registration") return [];
       throw error;
     });
-  const [self, firstPull] = await Promise.all([deployment.me(), pullMatches()]);
+  const self = await deployment.me();
+  const firstPull = await pullMatches();
   const records = new Map<string, Promise<BoardWatchRecord>>();
   const wake: Wake = {
     boardKey: target.shorthand ? undefined : target.key,
@@ -1533,15 +1466,20 @@ function cardOf(request: Interaction): InteractionCard {
 }
 
 const SIGN_IN_PRIVATE_NEXT = "I sent you the sign-in link privately.";
-const SIGN_IN_UNDELIVERED_NEXT =
-  "I couldn't send the sign-in link privately. Continue in a direct message with this agent.";
+const SIGN_IN_UNDELIVERED = "I couldn't send the sign-in link privately.";
+const SIGN_IN_DIRECT_MESSAGE = " Continue in a direct message with this agent.";
+const SIGN_IN_CONTINUATION_ENDED = "(sign-in link removed)";
 const STALE_PROMPT_NOTICE = "That prompt is no longer open. Send a new message to start again.";
 
 function signInCard(
   signIn: SignIn,
   where:
     | { readonly private: true }
-    | { readonly private: false; readonly privateChannel?: string } = {
+    | {
+        readonly private: false;
+        readonly privateChannel?: string;
+        readonly directMessage?: boolean;
+      } = {
     private: false,
   },
 ): InteractionCard {
@@ -1556,7 +1494,11 @@ function signInCard(
       }
     : {
         description:
-          where.privateChannel === undefined ? SIGN_IN_UNDELIVERED_NEXT : SIGN_IN_PRIVATE_NEXT,
+          where.privateChannel !== undefined
+            ? SIGN_IN_PRIVATE_NEXT
+            : where.directMessage === false
+              ? SIGN_IN_UNDELIVERED
+              : `${SIGN_IN_UNDELIVERED}${SIGN_IN_DIRECT_MESSAGE}`,
         signIn: {
           provider: signIn.name,
           ...(where.privateChannel !== undefined && { privateChannel: where.privateChannel }),
@@ -1572,17 +1514,22 @@ function signInCard(
   };
 }
 
+const cardId = (posted: BoardPostedCard) => (posted.typed ? posted.ids[0] : undefined);
+
 async function postCard(
   send: (text: string) => Promise<BoardMessage>,
   card: InteractionCard,
-): Promise<string | undefined> {
+): Promise<BoardPostedCard> {
   const plainText = async () => {
-    for (const chunk of splitBoardText(renderInteractionFallback(card))) await send(chunk);
-    return undefined;
+    const ids: string[] = [];
+    for (const chunk of splitBoardText(renderInteractionFallback(card))) {
+      ids.push((await send(chunk)).id);
+    }
+    return { ids, typed: false };
   };
   if (!fitsCard(card, BOARD_TEXT_LIMIT)) return await plainText();
   try {
-    return (await send(renderInteractionMessage(card))).id;
+    return { ids: [(await send(renderInteractionMessage(card))).id], typed: true };
   } catch (error) {
     if (boardErrorCode(error) !== "schema_not_found") throw error;
     log.warn("board has no eve-interaction schema; posted the prompt as plain text", {
@@ -1593,9 +1540,13 @@ async function postCard(
 }
 
 export async function showCard(channel: BoardEventContext, request: Interaction): Promise<boolean> {
+  const cards = postedIn(channel.state, "cards");
+  if (cards.get(request.interactionId) !== undefined) return true;
   const noSync = channel.state.noSync === true;
-  const id = await postCard((text) => channel.board.reply({ noSync, text }), cardOf(request));
-  if (id !== undefined) postedIn(channel.state, "cards").set(request.interactionId, id);
+  const id = cardId(
+    await postCard((text) => channel.board.reply({ noSync, text }), cardOf(request)),
+  );
+  if (id !== undefined) cards.set(request.interactionId, id);
   return id !== undefined;
 }
 
@@ -1609,7 +1560,6 @@ export async function showNextPrompt(
   _line: unknown,
   { channel, view }: { readonly channel: BoardEventContext; readonly view: SessionView },
 ): Promise<void> {
-  if (channel.state.shownPromptId === undefined) return;
   const head = nextPrompt(view);
   if (head === undefined) {
     delete channel.state.shownPromptId;
@@ -1666,7 +1616,14 @@ export async function settleCard(
       ...(answeredBy !== undefined && { answeredBy }),
       settledAt: new Date().toISOString(),
     };
-    await channel.board.edit(id, renderInteractionMessage(settleInteractionCard(card, settled)));
+    const full = renderInteractionMessage(settleInteractionCard(card, settled));
+    const { text: _answer, ...compact } = settled;
+    await channel.board.edit(
+      id,
+      full.length <= BOARD_TEXT_LIMIT
+        ? full
+        : renderInteractionMessage(settleInteractionCard(card, compact)),
+    );
   });
 }
 
@@ -1682,7 +1639,10 @@ export function boardSignIns(
     const target = await privateChannelOf(signIn);
     return target !== undefined && target === channel.state.channel;
   };
-  const privateCards = postedIn(channel.state, "privateCards");
+  const rememberPrivate = (interactionId: string, posted: BoardPostedCard | undefined) => {
+    const { [interactionId]: _previous, ...rest } = channel.state.privateCards ?? {};
+    channel.state.privateCards = posted === undefined ? rest : { ...rest, [interactionId]: posted };
+  };
   const endedCard = (signIn: SignIn, data: { readonly outcome: string }) =>
     renderInteractionMessage(
       settleInteractionCard(signInCard(signIn), {
@@ -1695,26 +1655,34 @@ export function boardSignIns(
       const card = parseInteractionCard(text);
       return card === undefined
         ? (await channel.board.reply(text)).id
-        : await postCard((rendered) => channel.board.reply(rendered), card);
+        : cardId(await postCard((rendered) => channel.board.reply(rendered), card));
     },
     postChallenge: async () => undefined,
     async deliverPrivately(signIn) {
       const target = await privateChannelOf(signIn);
       if (target === undefined || (await inPrivateChannel(signIn))) return false;
       try {
-        const id = await postCard(
+        const posted = await postCard(
           (text) => channel.board.post(target, { noSync: true, text }),
           signInCard(signIn, { private: true }),
         );
-        if (id !== undefined) privateCards.set(signIn.interactionId, id);
+        rememberPrivate(signIn.interactionId, posted);
         return true;
       } catch (error) {
         logError("board sign-in delivery failed", error, { channel: target });
         return false;
       }
     },
-    async postStatus(signIn, delivered) {
+    async postStatus(signIn, delivered, alreadyPosted) {
+      if (alreadyPosted === true) return undefined;
       const here = await inPrivateChannel(signIn);
+      const directMessage = privateChannelFor !== undefined;
+      if (!here && !delivered && !directMessage) {
+        log.warn(
+          "board sign-in link can't be sent privately: set privateChannelFor on boardChannel to map a person to their private channel",
+          { interactionId: signIn.interactionId },
+        );
+      }
       const card = signInCard(
         signIn,
         here
@@ -1722,11 +1690,14 @@ export function boardSignIns(
           : {
               private: false,
               privateChannel: delivered ? await privateChannelOf(signIn) : undefined,
+              directMessage,
             },
       );
-      return await postCard(
-        (text) => channel.board.reply({ noSync: here || channel.state.noSync === true, text }),
-        card,
+      return cardId(
+        await postCard(
+          (text) => channel.board.reply({ noSync: here || channel.state.noSync === true, text }),
+          card,
+        ),
       );
     },
     async edit(messageId, text) {
@@ -1734,12 +1705,19 @@ export function boardSignIns(
     },
     formatEnded: endedCard,
     async settlePrivate(signIn, text) {
-      const id = privateCards.get(signIn.interactionId);
-      if (id === undefined) return;
-      privateCards.set(signIn.interactionId, undefined);
-      await bestEffort("sign-in edit", () => channel.board.edit(id, text));
+      const posted = channel.state.privateCards?.[signIn.interactionId];
+      if (posted === undefined) return;
+      rememberPrivate(signIn.interactionId, undefined);
+      const ended = parseInteractionCard(text);
+      const first = posted.typed || ended === undefined ? text : renderInteractionFallback(ended);
+      for (const [index, id] of posted.ids.entries()) {
+        await bestEffort("sign-in edit", () =>
+          channel.board.edit(id, index === 0 ? first : SIGN_IN_CONTINUATION_ENDED),
+        );
+      }
     },
     posted: postedIn(channel.state, "pendingSignIns"),
+    includeResponders: true,
     private: false,
   };
 }

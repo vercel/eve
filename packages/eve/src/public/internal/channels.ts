@@ -1,7 +1,9 @@
 export { surfaceEvents } from "#channel/surface.js";
 export { startsReplyTurn } from "#channel/reply-turn.js";
 export {
+  heldWithin,
   LiveTurnStatus,
+  STATUS_HOLD_MS,
   THINKING_STATUS,
   WRITING_STATUS,
   type LiveDeltaResult,

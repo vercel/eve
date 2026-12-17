@@ -18,6 +18,7 @@ import {
   parseInteractionAnswer,
   parseInteractionCard,
   renderInteractionFallback,
+  renderInteractionProse,
   renderInteractionMessage,
   settleInteractionCard,
   type InteractionCard,
@@ -134,6 +135,7 @@ test("an approval posts as a typed card in its thread and settles in place with 
   assert.equal(settled?.status, "settled");
   assert.equal(settled?.settlement?.outcome, "approved");
   assert.equal(settled?.settlement?.optionId, "approve");
+  assert.equal(settled?.settlement?.answeredBy, "bob");
 });
 
 test("a board without the schemas gets the same prompt as plain text", async () => {
@@ -380,4 +382,53 @@ test("registering the schemas twice is accepted, so setup can run on every deplo
   const { root, state } = await thread(as, "dev");
   await showCard(contextOf(state), request("int-6", { options: approval.options }));
   assert.equal(parseInteractionCard((await textsIn(root))[0]!)?.status, "open");
+});
+
+test("a card that allows a custom answer says so in its prose, so a reader without the schemas can answer", () => {
+  const card: InteractionCard = { ...approval, kind: "question", allowFreeform: true };
+  assert.match(renderInteractionProse(card), /reply with a custom answer/u);
+  assert.match(renderInteractionFallback(card), /reply with a custom answer/u);
+  assert.doesNotMatch(renderInteractionProse(approval), /custom answer/u);
+});
+
+test("a typed block whose optional fields have the wrong shape is not a card", () => {
+  const block = (body: object) =>
+    `Prompt\n\n\`\`\`json#eve-interaction@1\n${JSON.stringify({ interactionId: "i", kind: "question", status: "open", title: "T", ...body })}\n\`\`\``;
+  for (const bad of [
+    { options: "invalid" },
+    { options: [{ id: "a" }] },
+    { kind: "mystery" },
+    { allowFreeform: "yes" },
+    { signIn: { url: "x" } },
+    { settlement: { outcome: "weird" } },
+  ]) {
+    assert.equal(parseInteractionCard(block(bad)), undefined, JSON.stringify(bad));
+  }
+  const good = parseInteractionCard(block({ options: [{ id: "a", label: "A" }] }));
+  assert.equal(renderInteractionMessage(good!).includes("1. A"), true);
+});
+
+test("without privateChannelFor, the undelivered sign-in notice doesn't send the person to a direct message, and a warning says why", async (t) => {
+  const { as } = await startBoard();
+  await registerSchemas(as);
+  const { root, state } = await thread(as, "dev");
+  const warn = t.mock.method(console, "warn", () => undefined);
+  const signIns = boardSignIns(contextOf(state), undefined);
+  const signIn = {
+    interactionId: "int-5",
+    name: "github",
+    displayName: "GitHub",
+    url: "https://example.test/sign-in?token=secret",
+    principalId: "alice",
+  } as never;
+
+  const delivered = await signIns.deliverPrivately!(signIn);
+  await signIns.postStatus!(signIn, delivered);
+  const [text] = await textsIn(root);
+  assert.match(text!, /couldn't send the sign-in link privately/u);
+  assert.doesNotMatch(text!, /direct message/u);
+  assert.ok(
+    warn.mock.calls.some(({ arguments: [line] }) => String(line).includes("privateChannelFor")),
+    "a warning names privateChannelFor",
+  );
 });
