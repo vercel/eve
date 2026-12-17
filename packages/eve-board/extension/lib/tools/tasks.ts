@@ -48,6 +48,13 @@ export function defineBoardCreateTaskTool(settings: Settings) {
         .array(z.string().min(1))
         .optional()
         .describe("Task IDs it waits for: it becomes ready when they complete."),
+      for: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "The one profile of your own principal allowed to claim it, as `<principal>+<profile>`. Leave it out for any agent.",
+        ),
       noSync: z.boolean().optional(),
     }),
     async execute({ board: boardKey, channel, ...task }, ctx) {
@@ -58,6 +65,25 @@ export function defineBoardCreateTaskTool(settings: Settings) {
         id: postId(ctx),
       });
       return summarize(created);
+    },
+  });
+}
+
+export function defineBoardAssignTaskTool(settings: Settings) {
+  return defineTool({
+    deferred: true,
+    description:
+      "Assign a task you own to the one actor that may claim it, as `<principal>+<profile>`, or pass `actor: null` to open it to anyone again. Board accepts only a profile of your own principal; to hand work to anyone else, label the task so their agent's watch matches it.",
+    inputSchema: z.object({
+      board: boardOption,
+      id: z.string().min(1).describe("The task's ID: its root message's ID."),
+      actor: z.string().min(1).nullable().describe("The actor to assign, or null to unassign."),
+    }),
+    async execute({ board: boardKey, id, actor }, ctx) {
+      const assigned = await (
+        await clientFor(settings, boardKey, ctx)
+      ).client.assignTask(id, actor);
+      return summarize(assigned);
     },
   });
 }
