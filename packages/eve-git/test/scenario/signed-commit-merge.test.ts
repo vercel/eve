@@ -150,16 +150,11 @@ test("publishes a resolved conflict as prep, two-parent merge, and resolution co
 
   const body =
     "Resolved main conflicts.\n\nSigned-off-by: Alice <alice@example.test>\nCo-authored-by: bot <bot@example.test>";
-  const { stdout } = await run([
-    "--repo",
-    "owner/repo",
-    "--branch",
-    "feature",
-    "-m",
-    "Merge main",
-    "-b",
-    body,
-  ]);
+  const { stdout } = await run(
+    ["--repo", "owner/repo", "--branch", "feature", "-m", "Merge main", "-b", body],
+    work,
+    { FAKE_AUTHOR_NAME: "Alice", FAKE_AUTHOR_EMAIL: "alice@example.test" },
+  );
   const finalOid = stdout.trim();
 
   assert.equal(await git(remote, "rev-parse", "feature"), finalOid);
