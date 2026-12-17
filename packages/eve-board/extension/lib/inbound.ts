@@ -6,6 +6,29 @@ import type { BoardClaimedTask, BoardClient, BoardMessage } from "./client.ts";
 const PERSON_KINDS = new Set(["person", "external"]);
 const ATTACHMENT_URL = "board-attachment:";
 
+const CHANNEL_ATTRIBUTES: ReadonlySet<string> = new Set([
+  "actor_kind",
+  "board",
+  "board_key",
+  "board_name",
+  "channel",
+  "message_id",
+  "principal",
+  "profile",
+  "schedule_id",
+  "self_schedule",
+  "thread_id",
+  "watch",
+]);
+
+export function withoutChannelAttributes(
+  attributes: Readonly<Record<string, string>> | undefined,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(attributes ?? {}).filter(([key]) => !CHANNEL_ATTRIBUTES.has(key)),
+  );
+}
+
 export function boardThreadId(message: Pick<BoardMessage, "id" | "re">): string {
   return message.re ?? message.id;
 }

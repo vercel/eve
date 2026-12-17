@@ -1,10 +1,14 @@
 import type { BoardCan, BoardMessage } from "./client.ts";
 
-/** The (team, board) pair a tenant wake route names. */
+/**
+ * The (team, board) pair a wake belongs to. A board the tenant wake route names carries the route's team and board ID;
+ * a configured or pinned board is the deployment's own tenant: its configured board ID or key, and its team, which is
+ * `null` when none is configured.
+ */
 export interface BoardTenant {
-  /** The team slug or ID from the route, such as `team_x`. */
-  readonly team: string;
-  /** The board ID from the route, such as `brd_123`. */
+  /** The team slug or ID, such as `team_x`, or `null` for the deployment's own team. */
+  readonly team: string | null;
+  /** The board ID such as `brd_123`, or the configured board key. */
   readonly board: string;
 }
 
@@ -21,7 +25,7 @@ export interface BoardPostedMatch {
   readonly mentions: readonly string[];
   /** The deployment's own actor, so a resolver can ignore its own posts. */
   readonly self: { readonly actor: string };
-  readonly tenant: BoardTenant | null;
+  readonly tenant: BoardTenant;
   /**
    * The thread's root message, such as a task a reply answers, fetched on first call and then reused. A resolver that
    * never calls it costs no request.
@@ -42,7 +46,7 @@ export interface BoardTaskMatch {
   readonly task: BoardMessage;
   /** The deployment's own actor. */
   readonly self: { readonly actor: string };
-  readonly tenant: BoardTenant | null;
+  readonly tenant: BoardTenant;
 }
 
 /** What `resolve` receives: a posted message, or a task that is ready to claim. */
@@ -56,7 +60,7 @@ export interface BoardTarget {
   readonly can: BoardCan;
   /** Names the Eve session. The same address continues the same session. */
   readonly sessionAddress: string;
-  /** Added to the turn's auth attributes. The turn's principal stays the message's author. */
+  /** Added to the turn's auth attributes. The turn's principal stays the message's author, and the attributes the channel sets from the message (such as `actor_kind`) are kept. */
   readonly authAttributes?: Readonly<Record<string, string>>;
   /** Replaces the message text as the turn's input. */
   readonly text?: string;
@@ -66,7 +70,7 @@ export interface BoardTarget {
 
 /**
  * Chooses the sessions for one posted message or ready task: `[]` starts none and acks the match as skipped. It
- * replaces the watch lookup, so a match needs no watch record. Eve calls it only for posts it may answer: not
+ * replaces the watch lookup on every board the deployment serves, so a match needs no watch record. Eve calls it only for posts it may answer: not
  * deleted, not in the watch channel, and not the deployment's own unless a schedule posted them. For a task, each
  * target is a candidate in order: eve claims the task as the first target that wins the claim and starts its session
  * with the claim held.
@@ -118,5 +122,5 @@ export type BoardSessionResolver = (
   session: Required<BoardSessionRef> & { readonly profile: string },
 ) => Promise<BoardSessionScope | null | undefined> | BoardSessionScope | null | undefined;
 
-/** Whether a tenant wake route serves this (team, board). Unset, any well-formed pair is served. */
+/** Whether the tenant wake route serves this (team, board). The route takes no credentials, so only a pair this accepts is served. */
 export type BoardTenantAccept = (tenant: BoardTenant) => Promise<boolean> | boolean;

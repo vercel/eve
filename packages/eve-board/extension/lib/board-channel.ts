@@ -30,6 +30,8 @@ import {
 import {
   matchesBoard,
   resolveBoards,
+  boardTenant,
+  isPinnedToBoardUrl,
   isTenantSession,
   resolveWakeBoard,
   parseTenant,
@@ -64,6 +66,7 @@ import {
   formatTaskContext,
   formatTaskFollowUpContext,
   formatWatchContext,
+  withoutChannelAttributes,
 } from "./inbound.ts";
 import type {
   BoardSessionResolver,
@@ -271,6 +274,12 @@ export function createBoardChannel(
     from: ChannelFrom<BoardChannelState>,
     waitUntil: (promise: Promise<unknown>) => void,
   ) => {
+    try {
+      boardClients(board);
+    } catch (error) {
+      logError("board wake-up failed", error, { board: board.key });
+      return Response.json({ error: "This board can't be reached.", ok: false }, { status: 502 });
+    }
     const wake = coalesced(
       board.tenant === undefined ? board.key : `${board.tenant.team}/${board.key}`,
       () =>
@@ -333,23 +342,26 @@ export function createBoardChannel(
     },
   ) => {
     const tenant = parseTenant(params?.team, params?.board);
-    const accepted =
-      tenant === null ? false : ((await settings().multiTenant?.accept?.(tenant)) ?? true);
-    if (tenant === null || !accepted) {
+    const current = settings();
+    if (
+      tenant === null ||
+      isPinnedToBoardUrl(current) ||
+      (await current.multiTenant?.accept?.(tenant)) !== true
+    ) {
       return Response.json({ error: "Unknown board.", ok: false }, { status: 404 });
     }
-    return wakeTarget(tenantBoardConfig(settings(), tenant), from, waitUntil);
+    return wakeTarget(tenantBoardConfig(current, tenant), from, waitUntil);
   };
-  const routes =
-    settings().multiTenant === undefined
-      ? [
-          POST<BoardChannelState>(`${routeBase}/wake`, handleShorthandWake),
-          POST<BoardChannelState>(`${routeBase}/:board/wake`, wakeHandler(true)),
-          ...(routeBase === DEFAULT_BOARD_ROUTE_BASE
-            ? [POST<BoardChannelState>(LEGACY_BOARD_WAKE_ROUTE, handleShorthandWake)]
-            : []),
-        ]
-      : [POST<BoardChannelState>(`${routeBase}/:team/:board/wake`, tenantWakeHandler)];
+  const routes = [
+    POST<BoardChannelState>(`${routeBase}/wake`, handleShorthandWake),
+    POST<BoardChannelState>(`${routeBase}/:board/wake`, wakeHandler(true)),
+    ...(routeBase === DEFAULT_BOARD_ROUTE_BASE
+      ? [POST<BoardChannelState>(LEGACY_BOARD_WAKE_ROUTE, handleShorthandWake)]
+      : []),
+    ...(settings().multiTenant?.accept === undefined
+      ? []
+      : [POST<BoardChannelState>(`${routeBase}/:team/:board/wake`, tenantWakeHandler)]),
+  ];
 
   const channel = defineChannel<
     BoardChannelState,
@@ -762,7 +774,9 @@ interface Wake {
   readonly name: string | undefined;
   readonly profile: string;
   readonly resolve: BoardTargetResolver | undefined;
-  readonly tenant: BoardTenant | undefined;
+  readonly scoped: boolean;
+  readonly team: string | undefined;
+  readonly tenant: BoardTenant;
   readonly self: { readonly actor: string };
   readonly shorthand: boolean;
   readonly watchChannel: string;
@@ -796,30 +810,28 @@ export async function drainMatches(
   const session =
     options.session ?? ("settings" in options ? options.settings.multiTenant?.session : undefined);
   const resolve =
-    target.tenant === undefined
-      ? undefined
-      : (options.resolve ??
-        ("settings" in options ? options.settings.multiTenant?.resolve : undefined));
+    options.resolve ?? ("settings" in options ? options.settings.multiTenant?.resolve : undefined);
+  const tenant = boardTenant(target);
   const sessionFor = async (resolved: {
     readonly profile: string;
     readonly can?: BoardCan;
   }): Promise<SessionGrants | null> => {
-    if (target.tenant === undefined || session === undefined) {
+    if (session === undefined) {
       return {
         can: resolved.can,
         model: boardClients({ ...target, can: resolved.can, profile: resolved.profile }).model,
       };
     }
     const granted = await session({
-      board: target.tenant.board,
+      board: tenant.board,
       profile: resolved.profile,
-      team: target.tenant.team,
+      team: tenant.team,
     });
     if (
       granted == null ||
       granted.profile !== resolved.profile ||
-      (granted.team != null && granted.team !== target.tenant.team) ||
-      (granted.board != null && granted.board !== target.tenant.board)
+      (granted.team != null && granted.team !== tenant.team) ||
+      (granted.board != null && granted.board !== tenant.board)
     ) {
       return null;
     }
@@ -835,7 +847,7 @@ export async function drainMatches(
   };
   const watchProfile = target.profile ?? DEFAULT_BOARD_PROFILE;
   const watchGrants =
-    target.tenant !== undefined && session !== undefined && resolve === undefined
+    session !== undefined && resolve === undefined
       ? await sessionFor({ profile: watchProfile, can: target.can })
       : undefined;
   const pullMatches = () =>
@@ -857,7 +869,9 @@ export async function drainMatches(
     name: target.name,
     profile: watchProfile,
     resolve,
-    tenant: target.tenant,
+    scoped: target.tenant !== undefined || session !== undefined,
+    team: target.tenant?.team ?? undefined,
+    tenant,
     recordOf(id) {
       let record = records.get(id);
       if (record === undefined) {
@@ -980,7 +994,7 @@ function watchDelivery(
     can: wake.can,
     context: [formatWatchContext(record, wake.boardKey), context],
     idempotencyKey,
-    ...(wake.tenant !== undefined && { profile: wake.profile }),
+    ...(wake.scoped && { profile: wake.profile }),
     watch: record.id,
     typing: wake.model,
     ...extra,
@@ -1028,7 +1042,7 @@ async function resolvedDeliveries(
     mentions: mentionedActors(posted.text),
     message: posted,
     self: wake.self,
-    tenant: wake.tenant ?? null,
+    tenant: wake.tenant,
     thread: () =>
       (root ??= wake.deployment
         .thread(posted.re ?? posted.id, { limit: 1 })
@@ -1082,7 +1096,7 @@ async function resolvedTaskDelivery(
     matchId: match.id,
     self: wake.self,
     task,
-    tenant: wake.tenant ?? null,
+    tenant: wake.tenant,
     watcher: match.watcher,
   });
   for (const target of targets) {
@@ -1224,7 +1238,10 @@ async function deliver(wake: Wake, message: BoardMessage, delivery: Delivery): P
       .catch((error) => logError("board.typing.error", error, { thread: boardThreadId(message) }));
   }
   await deliverToSession(wake.from(delivery.address), message, {
-    auth: { ...defaults, attributes: { ...defaults.attributes, ...delivery.attributes } },
+    auth: {
+      ...defaults,
+      attributes: { ...withoutChannelAttributes(delivery.attributes), ...defaults.attributes },
+    },
     boardKey,
     context: delivery.context,
     idempotencyKey: delivery.idempotencyKey,
@@ -1236,7 +1253,7 @@ async function deliver(wake: Wake, message: BoardMessage, delivery: Delivery): P
       channel: message.channel,
       noSync: message.noSync,
       ...(delivery.profile !== undefined && { profile: delivery.profile }),
-      ...(wake.tenant !== undefined && { team: wake.tenant.team }),
+      ...(wake.team !== undefined && { team: wake.team }),
       threadId: boardThreadId(message),
       ...(delivery.watch !== undefined && { watch: delivery.watch }),
       ...(delivery.task !== undefined && { task: delivery.task }),

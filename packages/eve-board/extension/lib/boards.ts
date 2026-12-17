@@ -12,7 +12,7 @@ import {
   type ListedBoardsResult,
 } from "./client.ts";
 import { normalizeBoardRouteBase } from "./route.ts";
-import type { BoardOutgoing, BoardSessionRef, BoardSessionScope, BoardTenant } from "./tenancy.ts";
+import type { BoardOutgoing, BoardSessionRef, BoardTenant } from "./tenancy.ts";
 
 export const DEFAULT_BOARD_KEY = "default";
 export const DEFAULT_WATCH_CHANNEL = "eve-config/watches";
@@ -78,6 +78,10 @@ const directoryCache = new Map<string, DirectoryEntry>();
 
 function hasBoardUrlEnv(): boolean {
   return Boolean(process.env.BOARD_URL?.trim());
+}
+
+export function isPinnedToBoardUrl(settings: BoardSettings): boolean {
+  return settings.url !== undefined || hasBoardUrlEnv();
 }
 
 function normalizedNameKey(name: string): string {
@@ -600,7 +604,7 @@ const TENANT_BOARD_PATTERN = /^brd_[A-Za-z0-9_-]{1,120}$/u;
 export function parseTenant(
   team: string | undefined,
   board: string | undefined,
-): BoardTenant | null {
+): { readonly team: string; readonly board: string } | null {
   if (team === undefined || board === undefined) return null;
   return TENANT_TEAM_PATTERN.test(team) && TENANT_BOARD_PATTERN.test(board)
     ? { board, team }
@@ -609,18 +613,16 @@ export function parseTenant(
 
 export function tenantBoardConfig(
   settings: BoardSettings,
-  tenant: BoardTenant,
-  scope?: { readonly profile: string; readonly can: BoardCan; readonly outgoing?: BoardOutgoing },
+  tenant: { readonly team: string; readonly board: string },
 ): ResolvedBoardConfig {
   const routeBase = normalizeBoardRouteBase(settings.route);
   return {
     authorize: settings.authorize,
     authorizeClaim: settings.authorizeClaim,
-    can: scope === undefined ? settings.can : scope.can,
+    can: settings.can,
     id: tenant.board,
     key: tenant.board,
-    ...(scope?.outgoing !== undefined && { outgoing: scope.outgoing }),
-    profile: scope === undefined ? settings.profile : scope.profile,
+    profile: settings.profile,
     registrationRouteBase: `${routeBase}/${tenant.team}/${tenant.board}`,
     routeBase,
     shorthand: false,
@@ -628,6 +630,10 @@ export function tenantBoardConfig(
     tenant,
     watchChannel: settings.watchChannel ?? DEFAULT_WATCH_CHANNEL,
   };
+}
+
+export function boardTenant(board: ResolvedBoardConfig): BoardTenant {
+  return board.tenant ?? { board: board.id ?? board.key, team: board.team ?? null };
 }
 
 export async function selectSessionBoard(
@@ -643,32 +649,30 @@ export async function selectSessionBoard(
   const resolve = settings.multiTenant?.session;
   if (resolve === undefined || profile === undefined) {
     throw new Error(
-      "A tenant session can't act on this board: it needs a profile and `multiTenant.session` to turn it into grants.",
+      "A scoped session can't act on this board: it needs a profile and `multiTenant.session` to turn it into grants.",
     );
   }
-  const granted = await resolve({
-    board: session.board ?? null,
-    profile,
-    team: session.team ?? null,
-  });
+  const own =
+    session.team != null && session.board != null
+      ? tenantBoardConfig(settings, { board: session.board, team: session.team })
+      : await selectBoardAsync(settings, undefined, session.board, options);
+  const tenant = boardTenant(own);
+  const granted = await resolve({ board: tenant.board, profile, team: tenant.team });
   if (granted == null) throw new Error("This session may no longer act on this board.");
-  if (granted.profile !== profile) {
-    throw new Error("The session's grants belong to a different profile or board.");
-  }
-  const scope: BoardSessionScope = granted;
-  const team = scope?.team ?? session.team;
-  const board = scope?.board ?? session.board;
   if (
-    (session.team != null && team !== session.team) ||
-    (session.board != null && board !== session.board)
+    granted.profile !== profile ||
+    (granted.team != null && granted.team !== tenant.team) ||
+    (granted.board != null && granted.board !== tenant.board)
   ) {
     throw new Error("The session's grants belong to a different profile or board.");
   }
-  if (team == null || board == null) {
-    throw new Error("This session has no team and board to act on.");
+  if (requestedKey !== undefined && !matchesBoard(own, requestedKey)) {
+    throw new Error(`This session may reach only board "${own.key}", not "${requestedKey}".`);
   }
-  if (requestedKey !== undefined && requestedKey !== board) {
-    throw new Error(`This session may reach only board "${board}", not "${requestedKey}".`);
-  }
-  return tenantBoardConfig(settings, { board, team }, scope);
+  return {
+    ...own,
+    can: granted.can,
+    profile: granted.profile,
+    ...(granted.outgoing !== undefined && { outgoing: granted.outgoing }),
+  };
 }

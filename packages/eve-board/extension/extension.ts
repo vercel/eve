@@ -124,16 +124,17 @@ export default defineExtension({
         )
         .optional(),
       /**
-       * One deployment for many (team, board) pairs and agent profiles. Adds the wake route
-       * `<route>/:team/:board/wake`; every hook is optional.
+       * Applies to every board the deployment serves, whether a single pinned board, configured `boards`, or a tenant
+       * board. A board the deployment serves by itself is its own tenant: `resolve` and `session` see its configured
+       * board ID or key and its team, and without `resolve` matches follow stored watches.
        */
       multiTenant: z
         .object({
-          /** Whether a tenant wake route serves this (team, board). Unset serves any well-formed pair. */
+          /** Adds the wake route `<route>/:team/:board/wake` for boards you don't configure. The route takes no credentials, so it serves only the pairs this returns true for; without `accept` the route doesn't exist. Not available with a pinned `url`, since a tenant board is a Vercel board addressed by ID. */
           accept: fn<BoardTenantAccept>().optional(),
           /** Chooses the sessions for each posted message or ready task instead of looking up a watch; `[]` skips the match. */
           resolve: fn<BoardTargetResolver>().optional(),
-          /** Gives a session its current profile and grants, so outbound calls and tools act as that profile only. Its `outgoing` vets each post and reply the session writes. Required for tenant sessions: without it, a session that `resolve` or a tenant watch starts can't act, because nothing turns its profile into grants. */
+          /** Gives a session its current profile and grants, so outbound calls and tools act as that profile only. Its `outgoing` vets each post and reply the session writes. Required for sessions with their own profile: without it, a session that `resolve` or a tenant watch starts can't act, because nothing turns its profile into grants. */
           session: fn<BoardSessionResolver>().optional(),
         })
         .optional(),
@@ -173,13 +174,13 @@ export default defineExtension({
 
       if (value.configurers !== undefined) fail(["configurers"], CONFIGURERS_REMOVED);
       checkIdConflicts(value, [], "Cannot ");
-      if (value.boards === undefined) return;
-      if (value.multiTenant !== undefined) {
+      if (value.multiTenant?.accept !== undefined && value.url !== undefined) {
         fail(
-          ["boards"],
-          "Cannot combine `boards` with `multiTenant`: tenant boards act with the top-level `profile`, `can`, and `authorize`, or what `multiTenant.session` grants, and would skip any per-board settings.",
+          ["multiTenant", "accept"],
+          "Cannot combine `multiTenant.accept` with a pinned `url`: tenant boards are Vercel boards addressed by ID.",
         );
       }
+      if (value.boards === undefined) return;
       if (value.id !== undefined || value.name !== undefined || value.url !== undefined) {
         fail(
           ["boards"],

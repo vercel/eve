@@ -82,6 +82,7 @@ test("a tenant wake route gives each (team, board) its own handle and refuses un
   await watchWork("team_y", "brd_b1");
   const route = tenantRoute({
     multiTenant: {
+      accept: () => true,
       resolve: onMessages((wake) => [{ ...AGENT, sessionAddress: `s-${wake.message.id}` }]),
     },
     profile: "svc",
@@ -150,20 +151,22 @@ test("a tenant wake route gives each (team, board) its own handle and refuses un
   assert.equal(refused.status, 404);
 });
 
-test("a tenant-mode channel serves only the tenant route, so no wake skips the session grants", async () => {
-  const channel = compiledChannel(createBoardChannel(() => ({ multiTenant: {}, profile: "svc" })));
-  assert.deepEqual(
-    channel.routes.map((route) => `${route.method} ${route.path}`),
-    [`POST ${TENANT_ROUTE}`],
-  );
-});
-
-test("the tenant route exists only when multiTenant is set", async () => {
-  const channel = compiledChannel(createBoardChannel(() => ({ profile: "svc" })));
+test("the tenant route is added beside the ordinary wake routes, and only when multiTenant.accept is set", async () => {
+  const paths = (settings: BoardSettings) =>
+    compiledChannel(createBoardChannel(() => settings)).routes.map(
+      (route) => `${route.method} ${route.path}`,
+    );
+  assert.deepEqual(paths({ multiTenant: { accept: () => true }, profile: "svc" }), [
+    "POST /eve/v1/board/wake",
+    "POST /eve/v1/board/:board/wake",
+    "POST /board/wake",
+    `POST ${TENANT_ROUTE}`,
+  ]);
   assert.equal(
-    channel.routes.some((route) => route.path === TENANT_ROUTE),
+    paths({ multiTenant: { resolve: () => [] } }).includes(`POST ${TENANT_ROUTE}`),
     false,
   );
+  assert.equal(paths({ profile: "svc" }).includes(`POST ${TENANT_ROUTE}`), false);
 });
 
 test("a resolver skips a match with [], starts one session per target, and keeps its keys when a match is delivered again", async () => {
@@ -189,7 +192,7 @@ test("a resolver skips a match with [], starts one session per target, and keeps
     ];
     return targets;
   });
-  const settings: BoardSettings = { multiTenant: { resolve }, profile: "svc" };
+  const settings: BoardSettings = { multiTenant: { accept: () => true, resolve }, profile: "svc" };
   const route = tenantRoute(settings);
   const a = teams.byId.get("brd_a1")!;
   await a.as("alice", "/messages", { channel: "work", text: "skip this" });
@@ -270,6 +273,7 @@ test("a match reaches the resolver only for a post eve may answer, and each matc
   const seen: string[] = [];
   const settings: BoardSettings = {
     multiTenant: {
+      accept: () => true,
       resolve: onMessages((posted) => {
         seen.push(posted.message.text);
         return [{ ...AGENT, sessionAddress: `s-${posted.message.id}` }];
@@ -294,7 +298,7 @@ test("a match reaches the resolver only for a post eve may answer, and each matc
     pull += 1
   ) {
     await drainMatches({
-      board: tenantBoardConfig(settings, tenant, SVC),
+      board: { ...tenantBoardConfig(settings, tenant), ...SVC },
       from,
       resolve: settings.multiTenant?.resolve,
       wait: 1,
@@ -346,6 +350,7 @@ test("two watchers matching one post give the same turn key per profile, so eve 
   const matched: string[] = [];
   const route = tenantRoute({
     multiTenant: {
+      accept: () => true,
       resolve: onMessages((posted) => {
         matched.push(posted.watcher);
         return [
@@ -384,6 +389,7 @@ test("a delivery that fails is acked once with an error and starts no turn twice
   const acks = recordAcks();
   const route = tenantRoute({
     multiTenant: {
+      accept: () => true,
       resolve: onMessages((posted) => [{ ...AGENT, sessionAddress: `s-${posted.message.thread}` }]),
     },
     profile: "svc",
@@ -423,7 +429,7 @@ test("a target's answerText is what a typed answer settles against, and the raw 
       ...(wake.message.text.startsWith("@") && { answerText: "1" }),
     },
   ]);
-  const route = tenantRoute({ multiTenant: { resolve }, profile: "svc" });
+  const route = tenantRoute({ multiTenant: { accept: () => true, resolve }, profile: "svc" });
   const a = teams.byId.get("brd_a1")!;
   await a.as("alice", "/messages", { channel: "work", text: "@julian 1" });
   await a.as("alice", "/messages", { channel: "work", text: "approve it" });
@@ -449,6 +455,7 @@ test("a click answer on a resolved session that ended posts the stale-prompt not
   await watchWork("team_x", "brd_a1");
   const route = tenantRoute({
     multiTenant: {
+      accept: () => true,
       resolve: onMessages((wake) => [{ ...AGENT, sessionAddress: `s-${wake.message.thread}` }]),
     },
     profile: "svc",
@@ -485,6 +492,7 @@ test("the stale-prompt notice is written as the resolved session and goes throug
     const reasons: unknown[] = [];
     const route = tenantRoute({
       multiTenant: {
+        accept: () => true,
         resolve: onMessages((wake) => [{ ...AGENT, sessionAddress: `s-${wake.message.thread}` }]),
         session: () => ({
           ...AGENT,
@@ -531,6 +539,7 @@ test("a target whose grants don't cover the message's channel is skipped", async
   await watchWork("team_x", "brd_a1");
   const route = tenantRoute({
     multiTenant: {
+      accept: () => true,
       resolve: onMessages((wake) => [
         {
           can: { "other/": "all" },
@@ -560,6 +569,7 @@ test("a session acts as its own profile, only with that profile's grants, and on
   const asked: unknown[] = [];
   const settings: BoardSettings = {
     multiTenant: {
+      accept: () => true,
       session: (session) => {
         asked.push(session);
         if (session.profile === "julian-claude") {
@@ -647,6 +657,7 @@ test("a session's outgoing hook vets every post and reply it writes, in tools an
   const seen: unknown[] = [];
   const settings: BoardSettings = {
     multiTenant: {
+      accept: () => true,
       session: () => ({
         ...AGENT,
         board: "brd_a1",
@@ -746,14 +757,118 @@ test("outgoing also vets tasks, schedules, and edits, so no write path reaches a
   assert.equal(calls.filter((call) => call.includes("work/human")).length, 0);
 });
 
-test("multiTenant can't be combined with per-board settings, which tenant sessions would skip", () => {
+test("multiTenant combines with configured boards, but not with a pinned url when it adds the tenant route", () => {
   const parses = (input: unknown) =>
     (extension.schema as { safeParse(input: unknown): { success: boolean } }).safeParse(input)
       .success;
-  assert.equal(parses({ multiTenant: {}, profile: "svc" }), true);
-  assert.equal(parses({ boards: { a: { can: ["read"], name: "alpha" } } }), true);
-  assert.equal(parses({ boards: { a: { can: ["read"], name: "alpha" } }, multiTenant: {} }), false);
-  assert.equal(parses({ boards: { "*": true }, multiTenant: {} }), false);
+  assert.equal(parses({ multiTenant: { accept: () => true }, profile: "svc" }), true);
+  assert.equal(
+    parses({
+      boards: { a: { can: ["read"], name: "alpha" } },
+      multiTenant: { accept: () => true, resolve: () => [] },
+    }),
+    true,
+  );
+  assert.equal(parses({ boards: { "*": true }, multiTenant: { accept: () => true } }), true);
+  assert.equal(parses({ multiTenant: { resolve: () => [] }, url: "http://board.test" }), true);
+  assert.equal(parses({ multiTenant: { accept: () => true }, url: "http://board.test" }), false);
+});
+
+test("a pinned single board is the deployment's own tenant: its wake resolves sessions with the same resolver and grants as a tenant board", async () => {
+  const { as } = await startBoard();
+  await createBoardClient({ profile: "svc" }).register({
+    url: null,
+    watch: { "r-work": { tail: "work/" } },
+  });
+  const seen: Array<{ team: string | null; board: string }> = [];
+  const granted: Array<{ team: string | null; board: string | null; profile: string }> = [];
+  const settings: BoardSettings = {
+    multiTenant: {
+      resolve: onMessages((match) => {
+        seen.push(match.tenant);
+        return [{ ...AGENT, sessionAddress: `julian:${match.message.thread}` }];
+      }),
+      session: (ref) => {
+        granted.push(ref);
+        return { ...AGENT };
+      },
+    },
+    profile: "svc",
+  };
+  const route = compiledChannel(createBoardChannel(() => settings)).routes.find(
+    (candidate) => candidate.path === "/eve/v1/board/wake",
+  )!;
+  const root = (await as("alice", "/messages", { channel: "work", text: "hello" })).message;
+
+  const { deliveries, from } = recorder();
+  await triggerWake(route, "https://agent.test/eve/v1/board/wake", {}, from, deliveries);
+
+  assert.equal(deliveries.length, 1);
+  const [delivery] = deliveries;
+  assert.equal(delivery!.address, `julian:${root.thread}`);
+  assert.equal(delivery!.message, "hello");
+  assert.equal(delivery!.options.state?.profile, "julian-claude");
+  assert.equal(delivery!.options.state?.team, undefined);
+  assert.deepEqual(seen, [{ board: "default", team: null }]);
+  assert.deepEqual(granted[0], { board: "default", profile: "julian-claude", team: null });
+
+  const channel = compiledChannel(createBoardChannel(() => settings));
+  const { board } = channel.adapter.createAdapterContext({
+    session: {},
+    state: {
+      channel: "work",
+      task: null,
+      ...delivery!.options.state,
+      threadId: root.id,
+    } as BoardChannelState,
+  });
+  const reply = await board.reply("hi back");
+  assert.equal(reply.re, root.id);
+});
+
+test("a pinned single board without resolve still follows its stored watches", async () => {
+  const { as } = await startBoard();
+  await createWatch({
+    action: { type: "converse" },
+    client: createBoardClient({ profile: "svc" }),
+    id: "w-work",
+    instructions: "Answer it.",
+    tail: "work/",
+    watchChannel: DEFAULT_WATCH_CHANNEL,
+  });
+  const settings: BoardSettings = { multiTenant: { accept: () => true }, profile: "svc" };
+  const route = compiledChannel(createBoardChannel(() => settings)).routes.find(
+    (candidate) => candidate.path === "/eve/v1/board/wake",
+  )!;
+  await as("alice", "/messages", { channel: "work", text: "hello" });
+  const { deliveries, from } = recorder();
+  await triggerWake(route, "https://agent.test/eve/v1/board/wake", {}, from, deliveries);
+  assert.equal(deliveries.length, 1);
+  assert.equal(deliveries[0]!.options.state?.watch, "w-work");
+});
+
+test("a wake that can't reach its board answers an error instead of success, and a pinned deployment serves no tenant board", async () => {
+  await startBoard();
+  const channel = compiledChannel(
+    createBoardChannel(() => ({ id: "brd_123", multiTenant: { resolve: () => [] } })),
+  );
+  const ordinary = channel.routes.find((route) => route.path === "/eve/v1/board/wake")!;
+  const unreachable = await ordinary.handler(
+    new Request("https://agent.test/eve/v1/board/wake", { method: "POST" }),
+    { from: recorder().from, params: {}, waitUntil: () => undefined },
+  );
+  assert.equal(unreachable.status, 502);
+
+  const tenant = tenantRoute({ multiTenant: { accept: () => true }, profile: "svc" });
+  const refused = await tenant.handler(
+    new Request("https://agent.test/eve/v1/board/team_x/brd_a1/wake", { method: "POST" }),
+    {
+      from: recorder().from,
+      params: { board: "brd_a1", team: "team_x" },
+      waitUntil: () => undefined,
+    },
+  );
+  assert.equal(refused.status, 404);
 });
 
 test("the boards tool tells a tenant session about its own board only", async () => {
@@ -763,7 +878,10 @@ test("the boards tool tells a tenant session about its own board only", async ()
   ]);
   const settings: BoardSettings = {
     can: { "work/": "all" },
-    multiTenant: { session: () => ({ ...SVC, board: "brd_a1", team: "team_x" }) },
+    multiTenant: {
+      accept: () => true,
+      session: () => ({ ...SVC, board: "brd_a1", team: "team_x" }),
+    },
     profile: "svc",
   };
   const channel = compiledChannel(createBoardChannel(() => settings));
@@ -805,7 +923,7 @@ test("a tenant session never inherits the deployment's grants: it acts only thro
 
   const unresolved: BoardSettings = {
     can: { "work/": "all" },
-    multiTenant: { resolve: () => [] },
+    multiTenant: { accept: () => true, resolve: () => [] },
     profile: "svc",
   };
   await assert.rejects(
@@ -819,6 +937,7 @@ test("a tenant session never inherits the deployment's grants: it acts only thro
 
   const resolved: BoardSettings = {
     multiTenant: {
+      accept: () => true,
       resolve: () => [],
       session: (session) =>
         session.profile === "svc" ? { ...SVC, board: "brd_a1", team: "team_x" } : null,
@@ -844,6 +963,7 @@ test("a task claimed in a tenant session renews and settles under the session's 
   const asked: unknown[] = [];
   const settings: BoardSettings = {
     multiTenant: {
+      accept: () => true,
       session: (session) => {
         asked.push(session);
         return session.profile === "julian-claude"
@@ -904,6 +1024,7 @@ test("a tenant wake on the default watch path starts sessions in the wake's team
   const a = teams.byId.get("brd_a1")!;
   const settings: BoardSettings = {
     multiTenant: {
+      accept: () => true,
       session: () => ({ ...SVC, board: "brd_a1", profile: "eve", team: "team_x" }),
     },
   };
@@ -944,6 +1065,7 @@ test("the default watch path acts with the session's grants read fresh at each w
   };
   const route = tenantRoute({
     multiTenant: {
+      accept: () => true,
       session: () =>
         grants.current === null ? null : { ...grants.current, board: "brd_a1", team: "team_x" },
     },
@@ -982,6 +1104,7 @@ test("a session grant scoped to another team or board delivers nothing from this
   };
   const route = tenantRoute({
     multiTenant: {
+      accept: () => true,
       session: () => ({ can: { "work/": "all" }, profile: "eve", ...scope.current }),
     },
   });
@@ -1023,7 +1146,7 @@ test("task wakes act with the session's current grants too: a revoked session or
   const first = await newTask("One.");
   const revoked = recorder();
   await wakeOnce(
-    tenantRoute({ multiTenant: { session } }),
+    tenantRoute({ multiTenant: { accept: () => true, session } }),
     { board: "brd_a1", team: "team_x" },
     revoked.from,
     revoked.deliveries,
@@ -1034,6 +1157,7 @@ test("task wakes act with the session's current grants too: a revoked session or
   grants.current = { can: { "other/": "all" }, profile: "eve" };
   const resolver = tenantRoute({
     multiTenant: {
+      accept: () => true,
       resolve: (match) =>
         match.kind === "task"
           ? [{ ...AGENT, profile: "eve", sessionAddress: `eve:${match.task.id}` }]
@@ -1068,7 +1192,10 @@ test("a watch match is acked once too: plain when it started a session, skipped 
   const a = teams.byId.get("brd_a1")!;
   const acks = recordAcks();
   const route = tenantRoute({
-    multiTenant: { session: () => ({ ...SVC, board: "brd_a1", profile: "eve", team: "team_x" }) },
+    multiTenant: {
+      accept: () => true,
+      session: () => ({ ...SVC, board: "brd_a1", profile: "eve", team: "team_x" }),
+    },
   });
   await createBoardClient({ id: "brd_a1", team: "team_x" }).post("work", {
     text: "from the deployment itself",
@@ -1116,6 +1243,7 @@ test("a resolver sees a ready task as kind task, the claim goes to the first tar
   const seen: string[] = [];
   const route = tenantRoute({
     multiTenant: {
+      accept: () => true,
       resolve: (match) => {
         seen.push(match.kind);
         if (match.kind === "message") return [];
@@ -1153,6 +1281,7 @@ test("a task another profile already holds is a clean miss for the resolver's ta
   const a = teams.byId.get("brd_a1")!;
   const route = tenantRoute({
     multiTenant: {
+      accept: () => true,
       resolve: (match) =>
         match.kind === "task"
           ? [{ ...AGENT, profile: "malte-claude", sessionAddress: `malte:${match.task.id}` }]
@@ -1185,13 +1314,13 @@ test("two wakes racing for one task start exactly one session", async () => {
   const params = { board: "brd_a1", team: "team_x" };
   await Promise.all([
     wakeOnce(
-      tenantRoute({ multiTenant: { resolve }, profile: "svc" }),
+      tenantRoute({ multiTenant: { accept: () => true, resolve }, profile: "svc" }),
       params,
       one.from,
       one.deliveries,
     ),
     wakeOnce(
-      tenantRoute({ multiTenant: { resolve }, profile: "svc" }),
+      tenantRoute({ multiTenant: { accept: () => true, resolve }, profile: "svc" }),
       params,
       two.from,
       two.deliveries,
@@ -1207,6 +1336,7 @@ test("a send that fails after the claim releases it so another profile can claim
   const a = teams.byId.get("brd_a1")!;
   const route = tenantRoute({
     multiTenant: {
+      accept: () => true,
       resolve: (match) =>
         match.kind === "task" ? [{ ...AGENT, sessionAddress: `julian:${match.task.id}` }] : [],
     },
@@ -1234,6 +1364,7 @@ test("a candidate without read or label on the task's channel never claims it", 
   const a = teams.byId.get("brd_a1")!;
   const route = tenantRoute({
     multiTenant: {
+      accept: () => true,
       resolve: (match): readonly BoardTarget[] =>
         match.kind === "task"
           ? [
@@ -1269,6 +1400,7 @@ test("a reply in a held task's thread routes to the profile that holds the claim
   const a = teams.byId.get("brd_a1")!;
   const route = tenantRoute({
     multiTenant: {
+      accept: () => true,
       resolve: async (match) => {
         if (match.kind !== "message" || match.message.re === null) return [];
         const holder = (await match.thread()).task?.claim?.actor.split("+").pop();
@@ -1303,6 +1435,35 @@ test("a reply in a held task's thread routes to the profile that holds the claim
   assert.equal(delivery.options.auth?.attributes.principalId, "vercel:user:mallory");
 });
 
+test("resolver auth attributes never override the attributes the channel sets from the message", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const a = teams.byId.get("brd_a1")!;
+  const route = tenantRoute({
+    multiTenant: {
+      accept: () => true,
+      resolve: onMessages((wake) => [
+        {
+          ...AGENT,
+          authAttributes: { actor_kind: "forged", agent: "julian-claude", self_schedule: "true" },
+          sessionAddress: `s-${wake.message.id}`,
+        },
+      ]),
+    },
+    profile: "svc",
+  });
+  await a.as("alice", "/messages", { channel: "work/a", text: "hello" });
+
+  const run = recorder();
+  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, run.from, run.deliveries);
+
+  assert.equal(run.deliveries.length, 1);
+  const attributes = (run.deliveries[0] as Delivery).options.auth?.attributes;
+  assert.notEqual(attributes?.actor_kind, "forged");
+  assert.equal(attributes?.self_schedule, undefined);
+  assert.equal(attributes?.agent, "julian-claude");
+});
+
 test("a message match's thread() fetches the thread root once and only when called", async () => {
   const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
   await watchWork("team_x", "brd_a1");
@@ -1310,6 +1471,7 @@ test("a message match's thread() fetches the thread root once and only when call
   const roots: Array<string | undefined> = [];
   const route = tenantRoute({
     multiTenant: {
+      accept: () => true,
       resolve: async (match) => {
         if (match.kind !== "message" || match.message.text !== "Any news?") return [];
         const first = await match.thread();
