@@ -78,7 +78,13 @@ import {
 import { hasStage, runHarnessObservers, type HarnessStack } from "#definitions/harness/stack.js";
 import { compactHistory } from "#execution/compaction/control.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
-import { withCoreHost, type HostPorts, type StepLifecycleScope } from "#context/core-host.js";
+import {
+  CoreHostKey,
+  resolveCoreHost,
+  withCoreHost,
+  type HostPorts,
+  type StepLifecycleScope,
+} from "#context/core-host.js";
 import { clearSession, createKernel } from "#execution/core/kernel-host.js";
 import { runSlice } from "#execution/core/model-call-batching.js";
 import { waitOf } from "#execution/core/step-session.js";
@@ -252,10 +258,12 @@ async function settleInterruptedCalls(
 
 export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult> {
   const hostPorts = input.hostPorts ?? EMPTY_HOST_PORTS;
-  const stepLifecycle = hostPorts.host?.stepLifecycle;
+  const resolvedHostPorts = resolveCoreHost(hostPorts);
+  const stepLifecycle = resolvedHostPorts.host.stepLifecycle;
   const execute = async (): Promise<CoreStepResult> => {
     const stack = input.harness;
     const ctx = await hydrateCoreContext(input.serializedContext, stepLifecycle?.seedContext);
+    ctx.setVirtualContext(CoreHostKey, resolvedHostPorts);
     ctx.set(SessionIdKey, input.session.sessionId);
     if (input.agentIdentity !== undefined) {
       ctx.setVirtualContext(AgentIdentityKey, input.agentIdentity);
@@ -338,7 +346,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         ? undefined
         : ctx.get(UploadPolicyKey),
       react: (facts) =>
-        reactTo(ctx, stack, facts, session.history, !isActiveContext(ctx), priority),
+        reactTo(ctx, stack, facts, session.history, !isActiveContext(ctx), hostPorts, priority),
       serializedContext: serializeCoreContext(ctx),
       session: dropClosedRecords(saveSessionProjection(session, ctx), currentProjection(ctx)),
     });
@@ -754,14 +762,16 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           await lifecycleScope.onEnd?.("completed");
         }
         if (lifecycleScope !== undefined) {
-          slice = { ...slice, session: await lifecycleScope.commit(slice.session) };
+          if (lifecycleScope.commit !== undefined) {
+            slice = { ...slice, session: await lifecycleScope.commit(slice.session) };
+          }
           computedIdleWakeAt = lifecycleScope.idleWakeAt?.();
         }
       } catch (error) {
-        await lifecycleScope?.rollback(error);
+        await lifecycleScope?.rollback?.(error);
         throw error;
       } finally {
-        await lifecycleScope?.dispose();
+        await lifecycleScope?.dispose?.();
       }
     });
 
@@ -785,12 +795,15 @@ async function reactTo(
   facts: readonly SessionEvent[],
   history: HarnessSession["history"],
   isolate: boolean,
+  hostPorts: HostPorts,
   priority?: "foreground" | "background",
 ): Promise<void> {
   if (facts.length === 0 || !hasStage(stack, "on")) return;
   try {
     const run = () =>
-      contextStorage.run(ctx, () => runHarnessObservers(ctx, stack, facts, history));
+      withCoreHost(hostPorts, () =>
+        contextStorage.run(ctx, () => runHarnessObservers(ctx, stack, facts, history)),
+      );
     await (isolate ? runWithIsolatedAsyncContext(run, { priority }) : run());
   } catch (error) {
     log.warn("the harness event handlers could not run", { error });

@@ -1125,15 +1125,16 @@ export function harnessStepDraft(
   );
   const loadTools = once(async () => {
     let resolved = await runTools();
-    if (outputSchema !== undefined && !resolved.entries.has(REPLY_TOOL_NAME)) {
-      const replyEntry = baseTools.entries.get(REPLY_TOOL_NAME);
-      if (replyEntry !== undefined) {
-        resolved = {
-          ...resolved,
-          catalog: undefined,
-          entries: new Map([...resolved.entries, [REPLY_TOOL_NAME, replyEntry]]),
-        };
-      }
+    const reply =
+      outputSchema && !resolved.entries.has(REPLY_TOOL_NAME)
+        ? baseTools.entries.get(REPLY_TOOL_NAME)
+        : undefined;
+    if (reply) {
+      resolved = {
+        ...resolved,
+        catalog: undefined,
+        entries: new Map([...resolved.entries, [REPLY_TOOL_NAME, reply]]),
+      };
     }
     const s = input.where.step;
     return withCtx(() =>

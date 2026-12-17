@@ -1,6 +1,6 @@
 import type { LanguageModel } from "ai";
 
-import type { NativeCompactionPort } from "#context/core-host.js";
+import type { NativeCompactionPort, ResolvedCoreHost } from "#context/core-host.js";
 import { stepCatalog, stepSystem, type StepSource } from "#definitions/harness/stack.js";
 import type { RequestPrefix } from "#execution/compaction/strategy.js";
 import { modelInstructions } from "#execution/model-port/call/request.js";
@@ -9,20 +9,26 @@ import { modelIdentity, resolveBaseModelProfile } from "#execution/model-port/pr
 import type { HarnessSession } from "#harness/types.js";
 
 export async function requestPrefix(
-  step: StepSource & { readonly session: Pick<HarnessSession, "outputSchema" | "rootSessionId"> },
+  step: StepSource & {
+    readonly hostPorts?: ResolvedCoreHost;
+    readonly session: Pick<HarnessSession, "outputSchema" | "rootSessionId">;
+  },
   model: LanguageModel,
   nativeCompaction?: NativeCompactionPort,
 ): Promise<RequestPrefix> {
   const profile = resolveBaseModelProfile(
     model,
     undefined,
-    nativeCompaction?.nativeFor(modelIdentity(model)),
+    (nativeCompaction ?? step.hostPorts?.provider.nativeCompaction)?.nativeFor(
+      modelIdentity(model),
+    ),
   );
   return {
     instructions: modelInstructions({ instructions: await stepSystem(step), profile }),
     tools: await prepareModelTools({
       catalog: await stepCatalog(step),
       profile,
+      webSearchProvider: step.hostPorts?.provider.webSearchProvider,
     }),
   };
 }

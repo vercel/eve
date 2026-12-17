@@ -1,4 +1,4 @@
-import { coreHost } from "#context/core-host.js";
+import type { ModelErrorsPort } from "#context/core-host.js";
 import {
   extractErrorSignals,
   summarizeKnownErrorSignals,
@@ -151,10 +151,16 @@ function coreRejection(signals: ErrorSignals): UpstreamRejectionSummary | null {
     : null;
 }
 
-const gwOf = (signals: ErrorSignals, known: SemanticErrorSummary | null) =>
-  coreHost().provider?.modelErrors?.describeGatewayFailure?.(signals, known);
+const gwOf = (
+  signals: ErrorSignals,
+  known: SemanticErrorSummary | null,
+  modelErrors?: ModelErrorsPort,
+) => modelErrors?.describeGatewayFailure?.(signals, known);
 
-export function describeModelCallError(error: unknown): {
+export function describeModelCallError(
+  error: unknown,
+  modelErrors?: ModelErrorsPort,
+): {
   readonly message: string;
   readonly refused: boolean;
   readonly rejection: UpstreamRejectionSummary | null;
@@ -162,7 +168,7 @@ export function describeModelCallError(error: unknown): {
 } {
   const signals = extractErrorSignals(error);
   const known = summarizeKnownErrorSignals(signals);
-  const gw = gwOf(signals, known);
+  const gw = gwOf(signals, known, modelErrors);
   const summary = gw?.maskedByok?.message === undefined ? known : null;
   const rejection =
     summary === null ? (gw ? (gw.rejection ?? null) : coreRejection(signals)) : null;
@@ -174,9 +180,12 @@ export function describeModelCallError(error: unknown): {
   };
 }
 
-export function extractUpstreamRejectionMessage(error: unknown): UpstreamRejectionSummary | null {
+export function extractUpstreamRejectionMessage(
+  error: unknown,
+  modelErrors?: ModelErrorsPort,
+): UpstreamRejectionSummary | null {
   const signals = extractErrorSignals(error);
-  const gw = gwOf(signals, null);
+  const gw = gwOf(signals, null, modelErrors);
   return gw ? (gw.rejection ?? null) : coreRejection(signals);
 }
 
@@ -200,9 +209,12 @@ export function extractUnsupportedProviderToolTypes(error: unknown): readonly st
   return [...found];
 }
 
-export function extractModelCallErrorDetails(error: unknown): JsonObject {
+export function extractModelCallErrorDetails(
+  error: unknown,
+  modelErrors?: ModelErrorsPort,
+): JsonObject {
   const signals = extractErrorSignals(error);
-  const gw = gwOf(signals, null);
+  const gw = gwOf(signals, null, modelErrors);
   const details: Record<string, JsonValue> = {};
   for (const c of walkCauseChain(error)) {
     if (c instanceof ContentFilteredModelResponseError) {
@@ -321,7 +333,10 @@ export function refusesOnlyTheCaller(error: unknown, perUserModel: boolean): boo
   return perUserModel && status !== undefined && status >= 400 && status < 500;
 }
 
-function classifyReason(error: unknown): {
+function classifyReason(
+  error: unknown,
+  modelErrors?: ModelErrorsPort,
+): {
   readonly class: "retry" | "recoverable" | "terminal";
   readonly reason: ModelErrorReason;
   readonly retryable: boolean;
@@ -345,7 +360,7 @@ function classifyReason(error: unknown): {
 
   const signals = extractErrorSignals(error);
   const summary = summarizeKnownErrorSignals(signals);
-  const gw = gwOf(signals, summary);
+  const gw = gwOf(signals, summary, modelErrors);
   const { statusCode: status, upstreamType } = readModelSignals(signals);
   const hasTag = (tag: SemanticErrorSummary["tags"][number]) =>
     summary?.tags.includes(tag) === true;
@@ -450,10 +465,13 @@ function classifyReason(error: unknown): {
   return out("recoverable", "unknown");
 }
 
-export function classifyModelCallError(error: unknown): "retry" | "recoverable" | "terminal" {
+export function classifyModelCallError(
+  error: unknown,
+  modelErrors?: ModelErrorsPort,
+): "retry" | "recoverable" | "terminal" {
   if (isTurnCancellation(error) || credentialErrorIn(error) !== undefined) return "terminal";
   if (isModelCallError(error)) {
-    if (error.cause !== undefined) return classifyModelCallError(error.cause);
+    if (error.cause !== undefined) return classifyModelCallError(error.cause, modelErrors);
     const { kind } = error.reason;
     return kind === "rate_limit" || kind === "transient"
       ? "retry"
@@ -461,7 +479,7 @@ export function classifyModelCallError(error: unknown): "retry" | "recoverable" 
         ? "terminal"
         : "recoverable";
   }
-  return classifyReason(error).class;
+  return classifyReason(error, modelErrors).class;
 }
 
 export function extractRetryAfterMs(error: unknown): number | undefined {
@@ -500,7 +518,7 @@ export function isImageRejectionError(error: unknown): boolean {
   return summarizeKnownErrorSignals(s)?.id === "model-image-rejected" || isImageRejectionSignals(s);
 }
 
-export function toModelCallError(error: unknown): ModelCallError {
+export function toModelCallError(error: unknown, modelErrors?: ModelErrorsPort): ModelCallError {
   if (isModelCallError(error)) return error;
   for (const link of walkCauseChain(error)) {
     if (isObject(link) && link.name === "AI_NoSuchProviderReferenceError") {
@@ -520,6 +538,6 @@ export function toModelCallError(error: unknown): ModelCallError {
     }
   }
   const cause = toError(error);
-  const { reason, retryable } = classifyReason(error);
+  const { reason, retryable } = classifyReason(error, modelErrors);
   return createModelCallError({ cause, message: cause.message, reason, retryable });
 }

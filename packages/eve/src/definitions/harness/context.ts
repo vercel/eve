@@ -2,7 +2,7 @@ import type { ModelMessage } from "ai";
 
 import { buildBaseToolContext } from "#context/build-base-tool-context.js";
 import { contextStorage } from "#context/container.js";
-import { coreHost } from "#context/core-host.js";
+import { hostOf } from "#context/core-host.js";
 import type { ContextReader } from "#context/key.js";
 import { PendingDataPublicationsKey } from "#context/keys.js";
 import { sessionFrameOf } from "#definitions/frame.js";
@@ -59,9 +59,9 @@ export function structuredReplyTool(
     description: REPLY_TOOL_DESCRIPTION,
     endsTurn: true as const,
     execute: async (value: unknown) => {
-      const ctx = options?.session ? undefined : contextStorage.getStore();
+      const ctx = contextStorage.getStore();
       const session = options?.session ?? (ctx && appliedSession<HarnessSession>(ctx));
-      const port = options?.backgroundTasks ?? coreHost().host?.backgroundTasks;
+      const port = options?.backgroundTasks ?? hostOf(ctx).host?.backgroundTasks;
       const working = session?.state && port?.workingTaskIds(session as HarnessSession);
       if (working?.length) throw new Error(port!.workingError(working));
       return value as JsonValue;
@@ -130,9 +130,13 @@ export function harnessObserverContext(
   const tasks =
     where.tasks ??
     (session &&
-      (where.backgroundTasks ?? coreHost().host?.backgroundTasks)?.snapshot?.(session, view, {
-        finalReplyOnly: where.finalReplyOnly,
-      }));
+      (where.backgroundTasks ?? hostOf(container).host?.backgroundTasks)?.snapshot?.(
+        session,
+        view,
+        {
+          finalReplyOnly: where.finalReplyOnly,
+        },
+      ));
   return {
     ...frame,
     history,
@@ -267,14 +271,9 @@ export function fromPublicTools(
     }
     fail(`offered a tool "${existing.name}" the layers below don't have. ${PROVIDE_TOOLS_HINT}`);
   }
-  const omitted = new Set<string>(byConn.keys());
-  for (const name of table.entries.keys()) {
-    if (!entries.has(name)) omitted.add(name);
-  }
-  if (resolvedLazy !== undefined) {
-    for (const name of resolvedLazy.keys()) {
-      if (!entries.has(name)) omitted.add(name);
-    }
+  const omitted = new Set(byConn.keys());
+  for (const k of [...table.entries.keys(), ...(resolvedLazy?.keys() ?? [])]) {
+    if (!entries.has(k)) omitted.add(k);
   }
   const lazySource =
     omitted.size > 0 && table.lazySource?.narrow
@@ -434,7 +433,7 @@ export function coreToolDefinition(
               });
               store.setVirtualContext(PendingDataPublicationsKey, pending);
             };
-      const toolAuth = coreHost().auth?.authorization?.createToolAuth?.({
+      const toolAuth = hostOf(store).auth?.authorization?.createToolAuth?.({
         ...(options.approval !== undefined && { responder: options.approval.responder }),
         scope: name,
       });
