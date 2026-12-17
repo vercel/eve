@@ -172,7 +172,7 @@ export function createBoardChannel(
   settings: () => BoardSettings,
   options: BoardChannelConfig = {},
 ): BoardChannel {
-  const autoReply = options.autoReply ?? true;
+  const autoReply = options.autoReply ?? settings().autoReply ?? true;
   const deploymentFor = async (state: BoardChannelState) =>
     boardClients(await selectBoardAsync(settings(), undefined, state.board)).deployment;
   const keepClaim = async (state: BoardChannelState) => {
