@@ -770,6 +770,7 @@ export function resolveScheduleCollectionValues(
       definition.tool !== false && !toolFiles.has(scheduleCollectionToolSlot({ name, namedScope }));
     return {
       ...sourceRefOf(source),
+      application,
       definition,
       kind: "schedules",
       name,

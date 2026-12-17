@@ -124,6 +124,7 @@ function hostScheduleCollection(
       scheduleCollectionToolSlot({ name: collection.name, namedScope: host.namedScope }),
     );
   return {
+    application: host.application,
     definition: host.definition,
     kind: "schedules",
     logicalPath: collection.logicalPath,
