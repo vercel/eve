@@ -3,6 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { createRequire } from "node:module";
+import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
+import { createParser, isTypeOnlyImportClause } from "./guard-ast.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const SRC = path.join(ROOT, "packages/eve/src");
@@ -75,10 +78,6 @@ const ALLOWED_CORE_TYPE_FILES = new Set([
   "tools/definition.ts",
 ]);
 
-const rootRequire = createRequire(import.meta.url);
-const ts = createRequire(rootRequire.resolve("@microsoft/api-extractor/package.json"))(
-  "typescript",
-);
 const require = createRequire(path.join(ROOT, "packages/eve/package.json"));
 const { rolldown } = require("rolldown");
 
@@ -256,10 +255,10 @@ function resolveInternalSpecifier(fromRel, spec) {
 
 function isNodeGlobalReference(node) {
   const parent = node.parent;
-  if (!ts.isIdentifier(node) && !ts.isStringLiteralLike(node)) return false;
+  if (!ts.isIdentifier(node) && !ts.isStringLiteralLikeNode(node)) return false;
   if (!NODE_GLOBALS.has(node.text) || parent === undefined) return false;
   if (
-    ts.isStringLiteralLike(node) ||
+    ts.isStringLiteralLikeNode(node) ||
     (ts.isPropertyAccessExpression(parent) && parent.name === node)
   ) {
     if (!ts.isElementAccessExpression(parent) && !ts.isPropertyAccessExpression(parent)) {
@@ -271,7 +270,7 @@ function isNodeGlobalReference(node) {
       ts.isAsExpression(target) ||
       ts.isSatisfiesExpression(target) ||
       ts.isNonNullExpression(target) ||
-      ts.isTypeAssertionExpression(target)
+      ts.isTypeAssertion(target)
     ) {
       target = target.expression;
     }
@@ -280,24 +279,24 @@ function isNodeGlobalReference(node) {
   if (ts.isQualifiedName(parent)) return parent.right !== node;
   return !(
     (ts.isMethodDeclaration(parent) ||
-      ts.isMethodSignature(parent) ||
+      ts.isMethodSignatureDeclaration(parent) ||
       ts.isPropertyAssignment(parent) ||
       ts.isPropertyDeclaration(parent) ||
-      ts.isPropertySignature(parent)) &&
+      ts.isPropertySignatureDeclaration(parent)) &&
     parent.name === node
   );
 }
 
 function isValueImportDeclaration(node) {
-  return !node.importClause?.isTypeOnly;
+  return !isTypeOnlyImportClause(node.importClause);
 }
 
 function isValueExportDeclaration(node) {
   return !node.isTypeOnly;
 }
 
-function collectBannedTypeEdges(fromRel, text, checkNodeGlobals) {
-  const sourceFile = ts.createSourceFile(fromRel, text, ts.ScriptTarget.Latest, true);
+function collectBannedTypeEdges(parse, fromRel, text, checkNodeGlobals) {
+  const sourceFile = parse(fromRel, text);
   const bannedTargets = new Set();
   const coreTargets = new Set();
   const recordSpecifier = (spec, isValue) => {
@@ -352,7 +351,7 @@ function collectBannedTypeEdges(fromRel, text, checkNodeGlobals) {
         `Core module "${fromRel}" references the Node global "${node.text}"; use Web APIs or ${NODE_RUNTIME}`,
       );
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(sourceFile);
   return {
@@ -411,13 +410,17 @@ const formatProvenance = (node, target) => {
   for (let cur = node; cur !== null; cur = typeParent.get(cur) ?? null) chain.push(cur);
   return chain.reverse().join(" -> ");
 };
-for (const rel of typeParent.keys()) {
-  const isBundled = bundledFiles.has(rel);
-  const text = isBundled ? bundledTexts.get(rel) : fs.readFileSync(path.join(SRC, rel), "utf8");
-  const { bannedTargets, coreTargets } = collectBannedTypeEdges(rel, text, isBundled);
-  for (const target of bannedTargets) bannedTypeEdges.push(formatProvenance(rel, target));
-  for (const next of coreTargets) {
-    if (!typeParent.has(next)) typeParent.set(next, rel);
+{
+  using api = new API();
+  const parse = createParser(api);
+  for (const rel of typeParent.keys()) {
+    const isBundled = bundledFiles.has(rel);
+    const text = isBundled ? bundledTexts.get(rel) : fs.readFileSync(path.join(SRC, rel), "utf8");
+    const { bannedTargets, coreTargets } = collectBannedTypeEdges(parse, rel, text, isBundled);
+    for (const target of bannedTargets) bannedTypeEdges.push(formatProvenance(rel, target));
+    for (const next of coreTargets) {
+      if (!typeParent.has(next)) typeParent.set(next, rel);
+    }
   }
 }
 

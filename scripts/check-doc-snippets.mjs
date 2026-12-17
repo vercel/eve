@@ -15,15 +15,15 @@
  * of that entry. Run eve's build first to materialize generated extension sources.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
 import { relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import * as ts from "typescript/ast";
+import { API, ModuleKind, ModuleResolutionKind, ScriptTarget } from "typescript/sync";
+import { createParser } from "./guard-ast.mjs";
 
 const repoRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const docsDir = `${repoRoot}/docs`;
 const pkg = JSON.parse(readFileSync(`${repoRoot}/packages/eve/package.json`, "utf8"));
-const require = createRequire(import.meta.url);
-const ts = createRequire(require.resolve("@microsoft/api-extractor/package.json"))("typescript");
 const entries = new Map();
 for (const [key, value] of Object.entries(pkg.exports ?? {})) {
   const declaration = typeof value === "object" ? value.types : value;
@@ -35,27 +35,31 @@ for (const [key, value] of Object.entries(pkg.exports ?? {})) {
     existsSync(implementation) ? implementation : source,
   );
 }
-const program = ts.createProgram([...entries.values()], {
-  module: ts.ModuleKind.NodeNext,
-  moduleResolution: ts.ModuleResolutionKind.NodeNext,
-  target: ts.ScriptTarget.ES2022,
-  customConditions: ["eve-source"],
-  noEmit: true,
-  skipLibCheck: true,
-});
-const checker = program.getTypeChecker();
+using api = new API();
 const exportedNames = new Map();
-for (const [entry, source] of entries) {
-  const file = program.getSourceFile(source);
-  if (file === undefined) throw new Error(`Build eve before checking docs: missing ${source}`);
-  const symbol = checker.getSymbolAtLocation(file);
-  exportedNames.set(
-    entry,
-    new Set(
-      symbol === undefined ? [] : checker.getExportsOfModule(symbol).map((symbol) => symbol.name),
-    ),
-  );
+{
+  using program = api.createProgram([...entries.values()], {
+    module: ModuleKind.NodeNext,
+    moduleResolution: ModuleResolutionKind.NodeNext,
+    target: ScriptTarget.ES2022,
+    customConditions: ["eve-source"],
+    noEmit: true,
+    skipLibCheck: true,
+  });
+  const { checker } = program.getProject();
+  for (const [entry, source] of entries) {
+    const file = program.getSourceFile(source);
+    if (file === undefined) throw new Error(`Build eve before checking docs: missing ${source}`);
+    const symbol = checker.getSymbolAtLocation(file);
+    exportedNames.set(
+      entry,
+      new Set(
+        symbol === undefined ? [] : checker.getExportsOfModule(symbol).map((symbol) => symbol.name),
+      ),
+    );
+  }
 }
+const parse = createParser(api);
 
 // Build the set of valid bare import specifiers from the exports map:
 //   "."            -> "eve"
@@ -92,13 +96,7 @@ for (const abs of walk(docsDir)) {
   while ((block = fenceRe.exec(source)) !== null) {
     blockCount += 1;
     const code = block[2];
-    const parsed = ts.createSourceFile(
-      "snippet.tsx",
-      code,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TSX,
-    );
+    const parsed = parse("snippet.tsx", code);
     for (const statement of parsed.statements) {
       if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier))
         continue;
@@ -135,18 +133,17 @@ if (failures.length === 0) {
   process.stdout.write(
     `[docs:snippets] ok — ${specCount} eve import path${specCount === 1 ? "" : "s"} across ${blockCount} code blocks resolve, with valid imported names.\n`,
   );
-  process.exit(0);
-}
-
-process.stderr.write("[docs:snippets] FAIL\n\n");
-for (const { file, spec, name } of failures) {
+} else {
+  process.stderr.write("[docs:snippets] FAIL\n\n");
+  for (const { file, spec, name } of failures) {
+    process.stderr.write(
+      name === undefined
+        ? `  docs/${file}\n    → imports \`${spec}\`, which is not an exported subpath of \`eve\`\n\n`
+        : `  docs/${file}\n    → \`${spec}\` does not export \`${name}\`\n\n`,
+    );
+  }
   process.stderr.write(
-    name === undefined
-      ? `  docs/${file}\n    → imports \`${spec}\`, which is not an exported subpath of \`eve\`\n\n`
-      : `  docs/${file}\n    → \`${spec}\` does not export \`${name}\`\n\n`,
+    `Valid \`eve\` subpaths come from packages/eve/package.json#exports. Fix the import or add the export.\n`,
   );
+  process.exitCode = 1;
 }
-process.stderr.write(
-  `Valid \`eve\` subpaths come from packages/eve/package.json#exports. Fix the import or add the export.\n`,
-);
-process.exit(1);
