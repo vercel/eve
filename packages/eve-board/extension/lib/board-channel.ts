@@ -140,8 +140,6 @@ export type BoardReceiveTarget =
 
 /** How the board channel runs turns and downloads attachments. Board settings come from the extension's configuration. */
 export interface BoardChannelConfig {
-  /** Whether the agent's final assistant message is automatically posted as a reply in the waking thread. Defaults to `true`. Set to `false` when replies are sent explicitly via tools. */
-  readonly autoReply?: boolean;
   readonly turnPolicy?: TurnPolicy;
   /** Size and media-type limits for attachments eve downloads from the board. */
   readonly uploadPolicy?: UploadPolicyInput;
@@ -172,7 +170,7 @@ export function createBoardChannel(
   settings: () => BoardSettings,
   options: BoardChannelConfig = {},
 ): BoardChannel {
-  const autoReply = options.autoReply ?? settings().autoReply ?? true;
+  const omitReply = () => settings().omitReply === true;
   const deploymentFor = async (state: BoardChannelState) =>
     boardClients(await selectBoardAsync(settings(), undefined, state.board)).deployment;
   const keepClaim = async (state: BoardChannelState) => {
@@ -206,6 +204,7 @@ export function createBoardChannel(
     post: postChunks,
     restart: "thread",
     requests: { showOne: showPrompt },
+    omitReply,
     signIns: boardSignIns,
     typing: async (channel) => {
       await bestEffort("typing", () => channel.board.typing());
@@ -218,7 +217,7 @@ export function createBoardChannel(
     from: ChannelFrom<BoardChannelState>,
     waitUntil: (promise: Promise<unknown>) => void,
   ) => {
-    const wake = coalesced(board.key, () => drainMatches({ autoReply, board, from }));
+    const wake = coalesced(board.key, () => drainMatches({ board, from, omitReply: omitReply() }));
     if (wake !== undefined) {
       waitUntil(
         wake.catch((error) => logError("board wake-up failed", error, { board: board.key })),
@@ -369,11 +368,7 @@ export function createBoardChannel(
     uploadPolicy: options.uploadPolicy,
 
     events: {
-      ...(autoReply
-        ? surface
-        : Object.fromEntries(
-            Object.entries(surface).filter(([event]) => event !== "content.completed"),
-          )),
+      ...surface,
       async "turn.started"(event, ctx) {
         await keepClaim(ctx.channel.state);
         await surface["turn.started"]?.(event, ctx);
@@ -416,7 +411,7 @@ export function createBoardChannel(
 }
 
 interface Wake {
-  readonly autoReply: boolean;
+  readonly omitReply: boolean;
   readonly boardKey: string | undefined;
   readonly can?: BoardCan;
   readonly deployment: BoardClient;
@@ -433,13 +428,13 @@ interface Wake {
 export async function drainMatches(
   options:
     | {
-        readonly autoReply?: boolean;
+        readonly omitReply?: boolean;
         readonly board: ResolvedBoardConfig;
         readonly from: ChannelFrom<BoardChannelState>;
         readonly wait?: number;
       }
     | {
-        readonly autoReply?: boolean;
+        readonly omitReply?: boolean;
         readonly settings: BoardSettings;
         readonly board?: string;
         readonly from: ChannelFrom<BoardChannelState>;
@@ -454,7 +449,7 @@ export async function drainMatches(
   const self = await deployment.me();
   const records = new Map<string, Promise<BoardWatchRecord>>();
   const wake: Wake = {
-    autoReply: options.autoReply ?? true,
+    omitReply: options.omitReply ?? false,
     boardKey: target.shorthand ? undefined : target.key,
     can: target.can,
     deployment,
@@ -574,7 +569,7 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
     if (record.action.type !== "claim") {
       await start(
         posted,
-        formatBoardContext(posted, boardKey, { autoReply: wake.autoReply }),
+        formatBoardContext(posted, boardKey, { omitReply: wake.omitReply }),
         `${idempotencyPrefix}:${match.id}`,
         {
           selfSchedule,
@@ -616,7 +611,7 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
     await deployment.label(task.id, { set: { [CLAIM_WATCH_LABEL]: record.id } });
     await start(
       task,
-      formatTaskContext(claimed, boardKey, { autoReply: wake.autoReply }),
+      formatTaskContext(claimed, boardKey, { omitReply: wake.omitReply }),
       `${idempotencyPrefix}:task:${task.id}:${claim.epoch}`,
       { selfSchedule: false, task: claim },
     );

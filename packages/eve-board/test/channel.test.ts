@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test, type TestContext } from "node:test";
+import { mock, test, type TestContext } from "node:test";
 
 import type { ChannelFrom } from "eve/channels";
 import { emptySessionView, foldEvents } from "eve/events";
@@ -602,14 +602,34 @@ test("the claims hook renews a tool-claimed task across parallel calls, clears i
   assert.equal(readSessionClaim(), null);
 });
 
-test("autoReply: false omits content.completed and updates inbound context guidance", async () => {
+test("omitReply reaches the shared surface and updates inbound context guidance", async () => {
   const { formatBoardContext, formatTaskContext } = await import("../extension/lib/inbound.ts");
-  const defaultChannel = createBoardChannel(() => ({ profile: "helper" }));
-  const explicitChannel = createBoardChannel(() => ({ profile: "helper" }), { autoReply: false });
-  const defaultAdapter = (defaultChannel as unknown as { adapter: Record<string, unknown> }).adapter;
-  const explicitAdapter = (explicitChannel as unknown as { adapter: Record<string, unknown> }).adapter;
-  assert.equal(typeof defaultAdapter["content.completed"], "function");
-  assert.equal(explicitAdapter["content.completed"], undefined);
+  const real = await import("eve/internal/channels");
+  const surfaces: { omitReply?: boolean | (() => boolean) }[] = [];
+  const mocked = mock.module("eve/internal/channels", {
+    namedExports: {
+      ...real,
+      surfaceEvents: (surface: (typeof surfaces)[number]) => {
+        surfaces.push(surface);
+        return (real.surfaceEvents as (surface: unknown) => unknown)(surface);
+      },
+    },
+  });
+  try {
+    const { createBoardChannel: createFresh } = await import(
+      `../extension/lib/board-channel.ts?omit=${Math.random()}`
+    );
+    const omitsFor = (omitReply: boolean | undefined) => {
+      createFresh(() => ({ omitReply, profile: "helper" }));
+      const { omitReply: omits } = surfaces.at(-1)!;
+      return typeof omits === "function" ? omits() : omits;
+    };
+    assert.equal(omitsFor(undefined), false);
+    assert.equal(omitsFor(false), false);
+    assert.equal(omitsFor(true), true);
+  } finally {
+    mocked.restore();
+  }
 
   const sample = {
     id: "msg_1",
@@ -626,11 +646,11 @@ test("autoReply: false omits content.completed and updates inbound context guida
   const defaultBoard = formatBoardContext(sample);
   assert.match(defaultBoard, /Your final message is posted as your reply/);
 
-  const explicitBoard = formatBoardContext(sample, undefined, { autoReply: false });
+  const explicitBoard = formatBoardContext(sample, undefined, { omitReply: true });
   assert.doesNotMatch(explicitBoard, /Your final message is posted/);
   assert.match(explicitBoard, /not posted automatically; use a board tool to reply/);
 
-  const explicitTask = formatTaskContext({ task: sample } as never, undefined, { autoReply: false });
+  const explicitTask = formatTaskContext({ task: sample } as never, undefined, { omitReply: true });
   assert.doesNotMatch(explicitTask, /Your final message is posted/);
   assert.match(explicitTask, /not posted automatically; use a board tool to reply/);
 });
