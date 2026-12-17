@@ -1052,7 +1052,7 @@ async function resolvedDeliveries(
 
 function sessionAddress(wake: Pick<Wake, "tenant">, address: string): string {
   const { board, team } = wake.tenant;
-  return team === null ? `${board}/${address}` : `${team}/${board}/${address}`;
+  return team === null ? `/${board}/${address}` : `${team}/${board}/${address}`;
 }
 
 const CLAIM_MISSES = new Set([

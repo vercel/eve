@@ -1255,7 +1255,7 @@ test("a pinned single board is the deployment's own tenant: its wake resolves se
 
   assert.equal(deliveries.length, 1);
   const [delivery] = deliveries;
-  assert.equal(delivery!.address, `default/julian:${root.thread}`);
+  assert.equal(delivery!.address, `/default/julian:${root.thread}`);
   assert.equal(delivery!.message, "hello");
   assert.equal(delivery!.options.state?.profile, "julian-claude");
   assert.equal(delivery!.options.state?.team, undefined);
@@ -1274,6 +1274,47 @@ test("a pinned single board is the deployment's own tenant: its wake resolves se
   });
   const reply = await board.reply("hi back");
   assert.equal(reply.re, root.id);
+});
+
+test("the deployment's own board and a tenant board never share a session, even when their scoped addresses would read alike", async () => {
+  const { as } = await startBoard();
+  await createBoardClient({ profile: "svc" }).register({
+    url: null,
+    watch: { "r-work": { tail: "work/" } },
+  });
+  const pinned: BoardSettings = {
+    multiTenant: {
+      resolve: onMessages(() => [{ ...AGENT, sessionAddress: "brd_b1/x" }]),
+      session: () => ({ ...AGENT }),
+    },
+    profile: "svc",
+  };
+  const ownRoute = compiledChannel(createBoardChannel(() => pinned)).routes.find(
+    (candidate) => candidate.path === "/eve/v1/board/wake",
+  )!;
+  await as("alice", "/messages", { channel: "work", text: "own" });
+  const own = recorder();
+  await triggerWake(ownRoute, "https://agent.test/eve/v1/board/wake", {}, own.from, own.deliveries);
+
+  const teams = await startTeamBoards([{ id: "brd_b1", name: "B", team: "default" }]);
+  await watchWork("default", "brd_b1");
+  const route = tenantRoute({
+    multiTenant: {
+      accept: () => true,
+      resolve: onMessages(() => [{ ...AGENT, sessionAddress: "x" }]),
+      session: (ref) => ({ ...AGENT, board: ref.board ?? undefined, team: ref.team ?? undefined }),
+    },
+    profile: "svc",
+  });
+  await teams.byId.get("brd_b1")!.as("bob", "/messages", { channel: "work", text: "tenant" });
+  const tenant = recorder();
+  await wakeOnce(route, { board: "brd_b1", team: "default" }, tenant.from, tenant.deliveries);
+
+  assert.equal(own.deliveries.length, 1);
+  assert.equal(tenant.deliveries.length, 1);
+  assert.equal(own.deliveries[0]!.address, "/default/brd_b1/x");
+  assert.equal(tenant.deliveries[0]!.address, "default/brd_b1/x");
+  assert.notEqual(own.deliveries[0]!.address, tenant.deliveries[0]!.address);
 });
 
 test("a pinned single board without resolve still follows its stored watches", async () => {
