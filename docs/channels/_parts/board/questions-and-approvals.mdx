@@ -7,3 +7,5 @@ A card needs both schemas on the board. Register them once with `ensureInteracti
 The channel never posts a sign-in link, code, or instructions in a thread, which may sync to Slack. Set `privateChannelFor` on `boardChannel` to return the person's private channel (such as `<handle>/main`). The sign-in card with the link goes only there, and the thread gets a card saying where it went. When the private post fails, the thread says to continue in a direct message. Without `privateChannelFor`, the thread says the link could not be sent privately and the channel logs a warning. Both cards show the result when the sign-in finishes.
 
 Answering a prompt of an ended session gets a reply that it is no longer open.
+
+Two cases behave simply for now. When someone other than the requester clicks an approval and eve refuses the answer, the clicker gets no notice and the turn keeps waiting for a valid answer. When a batch of approvals is answered one at a time, the next card shows as soon as an answer is admitted, and the previous card keeps its buttons until the whole batch settles and eve edits it.
