@@ -3,20 +3,24 @@ import { z } from "#compiled/zod/index.js";
 
 import { deriveEveScheduleQueueTopic } from "#schedules/runtime/queue-namespace.js";
 
+export const SCHEDULE_DISPATCH_PAYLOAD_VERSION = 1 as const;
 const referenceSchema = z.string().min(1);
+export const scheduleDispatchPayloadSchema = z
+  .looseObject({
+    eve: z.looseObject({
+      application: referenceSchema,
+      collection: referenceSchema,
+      version: z.literal(SCHEDULE_DISPATCH_PAYLOAD_VERSION),
+    }),
+    payload: z.unknown(),
+  })
+  .refine((value) => Object.hasOwn(value, "payload"));
 const queueMessageSchema = z.looseObject({
   executionId: referenceSchema.optional(),
   firedAt: z.string().optional(),
   name: referenceSchema,
   namespace: referenceSchema,
-  payload: z.looseObject({
-    eve: z.looseObject({
-      application: referenceSchema,
-      collection: referenceSchema,
-      version: z.literal(1),
-    }),
-    payload: z.unknown(),
-  }),
+  payload: scheduleDispatchPayloadSchema,
   scheduleId: referenceSchema,
   scheduledAt: z.string().optional(),
   source: z.literal("dynamic"),

@@ -3,7 +3,7 @@ import { failureNotice, type FailureNoticeOptions } from "#channel/reply.js";
 import { callLabel, showsActivity } from "#protocol/session-projection/ui-selectors.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
-import { waiting } from "#protocol/session-projection/ui-selectors.js";
+import { idle, waiting } from "#protocol/session-projection/ui-selectors.js";
 import { workingTaskNames } from "#channel/task-card.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ChannelEventContext } from "#definitions/authoring/channel.js";
@@ -459,6 +459,12 @@ export function defaultInteractionEvents(
 
 export const defaultEvents: SlackChannelInternalEvents = {
   async "turn.paused"(_event, { channel }) {
+    await hideStatus(channel);
+  },
+
+  async "delivery.settled"({ data }, { channel, view }) {
+    const codeChannel = channel.slack.codeChannel || channel.state.codeChannel === true;
+    if (data.outcome !== "ignored" || codeChannel || !idle(sessionTables(view))) return;
     await hideStatus(channel);
   },
 

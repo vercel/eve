@@ -19,6 +19,7 @@ export interface ChannelSurface<TChannel> {
   post(channel: TChannel, text: string): Promise<unknown>;
   readonly restart: string;
   readonly requests: ButtonRequests<TChannel> | TextRequests<TChannel>;
+  readonly autoReply?: boolean | ((channel: TChannel) => boolean);
   signIns(channel: TChannel): SignInSurface;
 }
 
@@ -95,7 +96,10 @@ export function surfaceEvents<TChannel extends { readonly state: object }>(
       await settleSignIn(view, event.data, surface.signIns(channel));
     },
     async "content.completed"({ data }, { channel }) {
-      await post(channel, replyTextOf(data));
+      const { autoReply = true } = surface;
+      if (typeof autoReply === "function" ? autoReply(channel) : autoReply) {
+        await post(channel, replyTextOf(data));
+      }
     },
     async "turn.settled"({ data }, { channel }) {
       await post(channel, failureNotice(data, "turn"));

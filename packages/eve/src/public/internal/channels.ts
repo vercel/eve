@@ -1,4 +1,5 @@
 export { surfaceEvents } from "#channel/surface.js";
+export { createContextTagNeutralizer, type ContextTagNeutralizer } from "#channel/context-block.js";
 export {
   postedIn,
   signInChallengeText,

@@ -31,6 +31,7 @@ import type { ScheduleProviderContext } from "#schedules/provider-types.js";
 import {
   createScheduleCollectionPayload,
   validateSchedulePayload,
+  parseSchedulePayload,
   type ScheduleCollectionPayload,
 } from "#schedules/runtime/payload.js";
 import {
@@ -46,23 +47,27 @@ export interface ScheduleBoundCallContext extends ScheduleScopeContext {
   readonly operationId?: () => string;
 }
 
-export interface PreparedScheduleCreate<TPrepared = unknown> {
+export interface PreparedScheduleCreate<TPrepared = unknown, TInput = unknown> {
   readonly displayName: string;
   readonly expression: import("#schedules/subscription.js").ScheduleTiming;
   readonly envelope: ScheduleEnvelope<TPrepared>;
+  readonly input?: TInput;
 }
 
-export interface PreparedScheduleUpdate<TPrepared = unknown> {
+export interface PreparedScheduleUpdate<TPrepared = unknown, TInput = unknown> {
   readonly name: string;
   readonly namespace: string;
   readonly expression?: import("#schedules/subscription.js").ScheduleTiming;
   readonly envelope?: ScheduleEnvelope<TPrepared>;
+  readonly input?: TInput;
 }
 
 export type PreparedScheduleWrite = PreparedScheduleCreate | PreparedScheduleUpdate;
 
 export interface ScheduleCollectionClient<TInput, TPrepared> extends ScheduleClient<TInput> {
-  prepareCreate(input: ScheduleClientCreate<unknown>): Promise<PreparedScheduleCreate<TPrepared>>;
+  prepareCreate(
+    input: ScheduleClientCreate<unknown>,
+  ): Promise<PreparedScheduleCreate<TPrepared, TInput>>;
   create(
     input: ScheduleClientCreate<TInput>,
     approved?: PreparedScheduleCreate,
@@ -70,7 +75,7 @@ export interface ScheduleCollectionClient<TInput, TPrepared> extends ScheduleCli
   prepareUpdate(
     name: string,
     patch: ScheduleClientUpdate<unknown>,
-  ): Promise<PreparedScheduleUpdate<TPrepared>>;
+  ): Promise<PreparedScheduleUpdate<TPrepared, TInput>>;
   update(
     name: string,
     patch: ScheduleClientUpdate<TInput>,
@@ -154,6 +159,8 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
     if (creator === null)
       throw new Error("Writing a schedule payload requires an authenticated principal.");
     const validated = await validateSchedulePayload<TPayload>(definition.inputSchema, value);
+    const editableInput =
+      definition.preparePayload === undefined ? undefined : snapshotScheduleInput(validated);
     const preparedPayload = (
       definition.preparePayload === undefined
         ? validated
@@ -164,11 +171,16 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
             expression,
           })
     ) as TPrepared;
-    return createScheduleCollectionPayload({
+    const stored = createScheduleCollectionPayload({
       application: callContext.application,
       collection: callContext.collection,
       envelope: { version: 3, payload: preparedPayload, scope, principal: creator },
-    }).envelope;
+      ...(definition.preparePayload !== undefined && { input: editableInput }),
+    });
+    return {
+      envelope: stored.envelope,
+      ...(stored.input !== undefined && { input: stored.input as TPayload }),
+    };
   };
 
   const validateTiming = async (timing: ScheduleTiming): Promise<void> => {
@@ -189,20 +201,22 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
     const { scope, provider } = await resolveNamespace("update", normalized);
     const stored = await definition.provider.get(provider, normalized);
     if (stored === null) throw new Error("Schedule was not found in the authorized scope.");
-    const prepared: PreparedScheduleUpdate<TPrepared> = {
+    const preparedPayload =
+      patch.payload === undefined
+        ? undefined
+        : await prepareEnvelope(
+            patch.payload,
+            scope,
+            "update",
+            normalized,
+            patch.expression ?? stored.expression,
+          );
+    const prepared: PreparedScheduleUpdate<TPrepared, TPayload> = {
       name: normalized,
       namespace: provider.namespace,
       expression: patch.expression,
-      envelope:
-        patch.payload === undefined
-          ? undefined
-          : await prepareEnvelope(
-              patch.payload,
-              scope,
-              "update",
-              normalized,
-              patch.expression ?? stored.expression,
-            ),
+      envelope: preparedPayload?.envelope,
+      ...(preparedPayload?.input !== undefined && { input: preparedPayload.input }),
     };
     return { prepared: snapshotPreparedWrite(prepared), provider };
   };
@@ -211,16 +225,18 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
     const displayName = validateScheduleName(input.name);
     await validateTiming(input.expression);
     const { scope, provider } = await resolveNamespace("create", displayName);
+    const preparedPayload = await prepareEnvelope(
+      input.payload,
+      scope,
+      "create",
+      displayName,
+      input.expression,
+    );
     const prepared = snapshotPreparedWrite({
       displayName,
       expression: input.expression,
-      envelope: await prepareEnvelope(
-        input.payload,
-        scope,
-        "create",
-        displayName,
-        input.expression,
-      ),
+      envelope: preparedPayload.envelope,
+      ...(preparedPayload.input !== undefined && { input: preparedPayload.input }),
     });
     return { prepared, provider };
   };
@@ -241,6 +257,7 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
         application: callContext.application,
         collection: callContext.collection,
         envelope: prepared.envelope,
+        ...(prepared.input !== undefined && { input: prepared.input }),
       });
       return projectScheduleRecord(
         await definition.provider.create(provider, { expression, name, payload }),
@@ -267,6 +284,7 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
                 application: callContext.application,
                 collection: callContext.collection,
                 envelope: prepared.envelope,
+                ...(prepared.input !== undefined && { input: prepared.input }),
               }),
       };
       return projectScheduleRecord(
@@ -290,9 +308,23 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
     },
     async get(name) {
       const normalized = validateScheduleName(name);
-      const { provider } = await resolveNamespace("get", normalized);
-      const record = await definition.provider.get(provider, normalized);
-      return record === null ? null : projectScheduleRecord(record);
+      const { scope, provider } = await resolveNamespace("get", normalized);
+      const [record, stored] = await Promise.all([
+        definition.provider.get(provider, normalized),
+        definition.provider.getPayload === undefined
+          ? Promise.resolve(null)
+          : definition.provider.getPayload(provider, normalized),
+      ]);
+      if (record === null) return null;
+      const metadata = projectScheduleRecord(record);
+      if (stored === null) return metadata;
+      const parsed = parseSchedulePayload(stored, callContext);
+      if (!isDeepStrictEqual(scope, parsed.envelope.scope))
+        throw new Error("The stored schedule payload does not match the authorized scope.");
+      if (parsed.input !== undefined) return { ...metadata, payload: parsed.input as TPayload };
+      if (definition.preparePayload === undefined)
+        return { ...metadata, payload: parsed.envelope.payload as TPayload };
+      return metadata;
     },
     async invoke(name) {
       const normalized = validateScheduleName(name);
@@ -309,6 +341,16 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
       return { ...page, data: page.data.map(projectScheduleRecord) };
     },
   };
+}
+
+function snapshotScheduleInput(value: unknown): unknown {
+  try {
+    const json = JSON.stringify(value);
+    if (json === undefined || Buffer.byteLength(json) > 64 * 1024) throw new Error();
+    return JSON.parse(json);
+  } catch {
+    throw new Error("Invalid scheduled collection payload; recreate the schedule.");
+  }
 }
 
 function snapshotPreparedWrite<T extends PreparedScheduleWrite>(prepared: T): T {

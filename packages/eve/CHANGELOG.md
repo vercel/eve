@@ -1,5 +1,19 @@
 # eve
 
+## 1.18.0
+
+Released 2026-12-17 · [Compare with 1.17.0](https://github.com/vercel/eve/compare/eve%401.17.0...eve%401.18.0)
+
+### Features
+
+- Dynamic schedules now return the editable input payload from `get` so callers and agents can inspect and edit saved schedules. ([#7975](https://github.com/vercel/eve/pull/7975))
+- Keep Slack's assistant thread status indicator visible during long active turns by refreshing it every 75 seconds until the status is cleared, hidden, or the step closes. ([#7958](https://github.com/vercel/eve/pull/7958))
+
+### Bug Fixes
+
+- Release the GitHub sandbox lock when a tool call is cancelled so later commands don't time out waiting for it. ([#7973](https://github.com/vercel/eve/pull/7973))
+- Slack tool-approval cards now share a 3,000-character preview budget across input fields instead of cutting each value at 500 characters. ([#7326](https://github.com/vercel/eve/pull/7326))
+
 ## 1.17.0
 
 Released 2026-12-16 · [Compare with 1.16.0](https://github.com/vercel/eve/compare/eve%401.16.0...eve%401.17.0)

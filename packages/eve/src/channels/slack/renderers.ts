@@ -127,8 +127,8 @@ export interface SlackRenderer {
    * is still deciding, and another channel message once `onMessage`
    * dispatches it. A mention or DM's session starts without waiting for it, so
    * it has no ordering guarantee relative to the turn's output. eve's default
-   * sets the `Thinking...` status. If the hook drops the message, eve clears
-   * the thread status.
+   * sets the `Thinking...` status. If the hook drops the message, or the
+   * session ignores it while idle, eve clears the thread status.
    */
   readonly received?: (
     message: SlackMessage,
