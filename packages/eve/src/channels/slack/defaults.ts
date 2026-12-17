@@ -25,7 +25,18 @@ import {
   settleRequestCard,
   showAnswerChange,
 } from "#channels/slack/request-cards.js";
-import type { SlackInteractionCardChain } from "#channels/slack/renderers.js";
+import type { SlackInteractionCardChain, SlackTaskCardResult } from "#channels/slack/renderers.js";
+import type { TaskCard } from "#channel/task-card.js";
+import {
+  bufferStreamTextDelta,
+  finalizeStreamReply,
+  flushStreamNarrationPart,
+  pauseSlackStream,
+  resetSlackStreamRuntime,
+  resolveSlackStreaming,
+  type ResolvedSlackStreaming,
+} from "#channels/slack/stream.js";
+import { flushTaskCards, renderFinishedTaskCard } from "#channels/slack/task-card.js";
 import { refusedAnswerOf, requestBatchOf } from "#channel/interaction-prompts.js";
 import {
   postedIn,
@@ -457,178 +468,239 @@ export function defaultInteractionEvents(
   };
 }
 
-export const defaultEvents: SlackChannelInternalEvents = {
-  async "turn.paused"(_event, { channel }) {
-    await hideStatus(channel);
-  },
+export function createDefaultSlackEvents(options?: {
+  readonly streaming?: ResolvedSlackStreaming;
+  readonly taskCard?: (card: TaskCard) => SlackTaskCardResult;
+}): SlackChannelInternalEvents {
+  const streaming = options?.streaming ?? resolveSlackStreaming(undefined);
+  const taskCard = options?.taskCard;
+  return {
+    async "turn.paused"(_event, { channel }) {
+      await flushTaskCards(channel);
+      if (streaming.enabled) await pauseSlackStream(channel);
+      await hideStatus(channel);
+    },
 
-  async "delivery.settled"({ data }, { channel, view }) {
-    const codeChannel = channel.slack.codeChannel || channel.state.codeChannel === true;
-    if (data.outcome !== "ignored" || codeChannel || !idle(sessionTables(view))) return;
-    await hideStatus(channel);
-  },
+    async "delivery.settled"({ data }, { channel, view }) {
+      const codeChannel = channel.slack.codeChannel || channel.state.codeChannel === true;
+      if (data.outcome !== "ignored" || codeChannel || !idle(sessionTables(view))) return;
+      await hideStatus(channel);
+    },
 
-  "model.settled"(event, ctx) {
-    const turnId = event.scope?.turnId;
-    if (turnId === undefined || waiting(sessionTables(ctx.view), turnId)?.on !== "work") return;
-    const working = workingTaskNames(sessionTables(ctx.view), turnId);
-    if (working.length > 0) showStatusBehindTurn(ctx, () => ({ text: waitingOnTasks(working) }));
-  },
+    "model.settled"(event, ctx) {
+      const turnId = event.scope?.turnId;
+      if (turnId === undefined || waiting(sessionTables(ctx.view), turnId)?.on !== "work") return;
+      const working = workingTaskNames(sessionTables(ctx.view), turnId);
+      if (working.length > 0) showStatusBehindTurn(ctx, () => ({ text: waitingOnTasks(working) }));
+    },
 
-  "model.started"(event, ctx) {
-    const { channel } = ctx;
-    const turnId = event.scope?.turnId;
-    if (turnId === undefined) return;
-    const firstRun = turnsJustStarted.delete(channel.state);
-    const pending = channel.state.pendingTaskResults;
-    channel.state.pendingTaskResults = null;
-    const results = pending?.turnId === turnId ? reviewingResults(pending.names) : undefined;
-    showStatusBehindTurn(ctx, () => {
-      const text = results ?? channel.state.threadStatus?.text ?? "Thinking...";
-      return { text, force: !firstRun || text !== "Thinking..." };
-    });
-  },
-
-  "turn.started"(event, ctx) {
-    const { channel } = ctx;
-    channel.state.pendingTaskResults = null;
-    channel.state.pendingToolCallMessage = null;
-    streamByState.delete(channel.state);
-    if (startsReplyTurn(event, ctx.view)) return;
-    turnsJustStarted.add(channel.state);
-    showStatusBehindTurn(ctx, () => ({ text: "Thinking...", force: true }));
-  },
-
-  "content.delta"(event, ctx) {
-    const { data } = event;
-    const { channel } = ctx;
-    const found = deltaStream(channel.state, data, event.scope?.runId);
-    if (found === undefined) return;
-    const { kind, stream } = found;
-    if (kind === "reasoning") {
-      if (stream.reasoning === "") stream.reasoningShownAtMs = null;
-      stream.reasoning += data.delta;
-      showReasoning(ctx, stream);
-      return;
-    }
-    if (kind !== "text") return;
-    const before = stream.replyChars;
-    stream.replyChars += data.delta.length;
-    if (before === 0 && stream.replyChars > 0 && stream.rootGone === undefined) {
-      stream.rootGone = checkThreadRootGone(channel);
-    }
-    if (before < WRITING_REPLY_MIN_CHARS && stream.replyChars >= WRITING_REPLY_MIN_CHARS) {
-      showStatusBehindTurn(ctx, () => ({ text: "Writing a reply..." }));
-    }
-  },
-
-  "call.requested"({ data }, ctx) {
-    const { channel } = ctx;
-    const { capability, owner } = data;
-    if ("callId" in owner) return;
-    const narration = channel.state.pendingToolCallMessage;
-    channel.state.pendingToolCallMessage = null;
-    const counts = showsActivity(capability);
-    if (!narration && !counts) return;
-    if ("turnId" in owner) {
-      const text = narration ?? callLabel(data);
-      showStatusBehindTurn(ctx, () => ({ text }));
-      return;
-    }
-    if (!("runId" in owner)) return;
-    const stream = stepStream(channel.state, owner.runId);
-    const label = callLabel(data);
-    const calls =
-      !narration && stream.calls
-        ? { ...stream.calls, count: stream.calls.count + 1 }
-        : { count: counts ? 1 : 0, label: narration ?? label, narrated: narration != null };
-    stream.calls = calls;
-    const text = calls.narrated ? calls.label : withMoreCalls(calls.label, calls.count);
-    showStatusBehindTurn(ctx, () => ({ text }));
-  },
-
-  "call.started"(_event, ctx) {
-    const { channel } = ctx;
-    if (channel.state.agentSessionStatus?.status !== "suspended") return;
-    const text = channel.state.threadStatus?.text ?? "Working...";
-    showStatusBehindTurn(ctx, () => ({ force: true, text }));
-  },
-
-  "call.progress"({ data }, ctx) {
-    const { channel } = ctx;
-    const label = data.label;
-    if (!label || madeInsideCall(ctx.view, data.callId)) return;
-    if (heldWithin(lastStatusActivityAtMs(channel), Date.now())) return;
-    showStatusBehindTurn(ctx, () => ({ text: label }));
-  },
-
-  "call.settled"(event, ctx) {
-    const { data } = event;
-    const { channel } = ctx;
-    const { taskId, turnId } = event.scope ?? {};
-    if (taskId !== undefined && turnId !== undefined && data.outcome !== "interrupted") {
-      const task = sessionTables(ctx.view).tasks[taskId];
+    "model.started"(event, ctx) {
+      const { channel } = ctx;
+      const turnId = event.scope?.turnId;
+      if (turnId === undefined) return;
+      const firstRun = turnsJustStarted.delete(channel.state);
       const pending = channel.state.pendingTaskResults;
-      const names = pending?.turnId === turnId ? pending.names : [];
-      const name = task?.kind === "agent" ? task.name : null;
-      channel.state.pendingTaskResults = { names: [...names, name], turnId };
-    }
-    if (data.label && !madeInsideCall(ctx.view, data.callId)) {
-      const text = data.label;
-      showStatusBehindTurn(ctx, () => ({ text }));
-    }
-  },
+      channel.state.pendingTaskResults = null;
+      const results = pending?.turnId === turnId ? reviewingResults(pending.names) : undefined;
+      showStatusBehindTurn(ctx, () => {
+        const text = results ?? channel.state.threadStatus?.text ?? "Thinking...";
+        return { text, force: !firstRun || text !== "Thinking..." };
+      });
+    },
 
-  async "content.completed"({ data }, ctx) {
-    const { channel } = ctx;
-    if (data.kind === "reasoning") {
-      const stream = streamByState.get(channel.state);
-      if (stream === undefined || stream.runId !== data.runId || typeof data.value !== "string")
+    "turn.started"(event, ctx) {
+      const { channel } = ctx;
+      channel.state.pendingTaskResults = null;
+      channel.state.pendingToolCallMessage = null;
+      streamByState.delete(channel.state);
+      resetSlackStreamRuntime(channel.state);
+      if (
+        channel.state.activeStream != null &&
+        channel.state.activeStream.turnId !== event.data.turnId
+      ) {
+        channel.state.activeStream = null;
+      }
+      if (startsReplyTurn(event, ctx.view)) return;
+      turnsJustStarted.add(channel.state);
+      showStatusBehindTurn(ctx, () => ({ text: "Thinking...", force: true }));
+    },
+
+    "content.delta"(event, ctx) {
+      const { data } = event;
+      const { channel } = ctx;
+      const found = deltaStream(channel.state, data, event.scope?.runId);
+      if (found === undefined) return;
+      const { kind, stream } = found;
+      if (kind === "reasoning") {
+        if (stream.reasoning === "") stream.reasoningShownAtMs = null;
+        stream.reasoning += data.delta;
+        showReasoning(ctx, stream);
         return;
-      stream.reasoning = data.value;
-      showReasoning(ctx, stream, { complete: true });
-      stream.reasoning = "";
-      return;
-    }
-    if (data.kind !== "text") return;
-    const text = typeof data.value === "string" ? data.value : "";
-    if (contentPhase(data.phase) === "narration") {
-      channel.state.pendingToolCallMessage = text ? (firstNonEmptyLine(text) ?? null) : null;
-      return;
-    }
-    channel.state.pendingToolCallMessage = null;
-    if (!text) {
-      await clearStatus(channel);
-      return;
-    }
-    const stream = streamByState.get(channel.state);
-    const prefetched =
-      stream !== undefined && stream.runId === data.runId ? stream.rootGone : undefined;
-    if (prefetched !== undefined && stream !== undefined) stream.rootGone = undefined;
-    const rootGone = prefetched ?? checkThreadRootGone(channel);
-    await statusWritesSettled(channel, { dropPending: true });
-    stopStatusKeepalive(channel.state);
-    channel.state.threadStatus = null;
-    await deliverCompletedSlackReply(channel, text, { rootGone, turnId: ctx.session.turn.id });
-  },
+      }
+      if (kind !== "text") return;
+      const before = stream.replyChars;
+      stream.replyChars += data.delta.length;
+      if (before === 0 && stream.replyChars > 0 && stream.rootGone === undefined) {
+        stream.rootGone = checkThreadRootGone(channel);
+      }
+      if (streaming.enabled) {
+        const turnId = event.scope?.turnId ?? ctx.session?.turn?.id;
+        if (turnId !== undefined) {
+          bufferStreamTextDelta(ctx, {
+            delta: data.delta,
+            partId: data.partId,
+            streaming,
+            turnId,
+          });
+        }
+      }
+      if (before < WRITING_REPLY_MIN_CHARS && stream.replyChars >= WRITING_REPLY_MIN_CHARS) {
+        showStatusBehindTurn(ctx, () => ({ text: "Writing a reply..." }));
+      }
+    },
 
-  async "turn.settled"({ data }, { channel }) {
-    const notice =
-      data.outcome === "failed" ? failureNotice(data, "turn", SLACK_FAILURE_NOTICE) : undefined;
-    await clearStatus(channel, { clearTyping: notice === undefined });
-    if (notice !== undefined) await channel.thread.post(notice);
-  },
+    "call.requested"({ data }, ctx) {
+      const { channel } = ctx;
+      const { capability, owner } = data;
+      if ("callId" in owner) return;
+      const narration = channel.state.pendingToolCallMessage;
+      channel.state.pendingToolCallMessage = null;
+      const counts = showsActivity(capability);
+      if (!narration && !counts) return;
+      if ("turnId" in owner) {
+        const text = narration ?? callLabel(data);
+        showStatusBehindTurn(ctx, () => ({ text }));
+        return;
+      }
+      if (!("runId" in owner)) return;
+      const stream = stepStream(channel.state, owner.runId);
+      const label = callLabel(data);
+      const calls =
+        !narration && stream.calls
+          ? { ...stream.calls, count: stream.calls.count + 1 }
+          : { count: counts ? 1 : 0, label: narration ?? label, narrated: narration != null };
+      stream.calls = calls;
+      const text = calls.narrated ? calls.label : withMoreCalls(calls.label, calls.count);
+      showStatusBehindTurn(ctx, () => ({ text }));
+    },
 
-  async "session.ended"({ data }, { channel }) {
-    if (channel.state.agentSessionStatus != null) await clearStatus(channel);
-    const notice = failureNotice(
-      data,
-      {
-        followUp: "Start a new thread to continue — I can't pick this one back up.",
-        restart: "thread",
-      },
-      SLACK_FAILURE_NOTICE,
-    );
-    if (notice !== undefined) await channel.thread.post(notice);
-  },
-};
+    "call.started"(_event, ctx) {
+      const { channel } = ctx;
+      if (channel.state.agentSessionStatus?.status !== "suspended") return;
+      const text = channel.state.threadStatus?.text ?? "Working...";
+      showStatusBehindTurn(ctx, () => ({ force: true, text }));
+    },
+
+    "call.progress"({ data }, ctx) {
+      const { channel } = ctx;
+      const label = data.label;
+      if (!label || madeInsideCall(ctx.view, data.callId)) return;
+      if (heldWithin(lastStatusActivityAtMs(channel), Date.now())) return;
+      showStatusBehindTurn(ctx, () => ({ text: label }));
+    },
+
+    "call.settled"(event, ctx) {
+      const { data } = event;
+      const { channel } = ctx;
+      const { taskId, turnId } = event.scope ?? {};
+      if (taskId !== undefined && turnId !== undefined && data.outcome !== "interrupted") {
+        const task = sessionTables(ctx.view).tasks[taskId];
+        const pending = channel.state.pendingTaskResults;
+        const names = pending?.turnId === turnId ? pending.names : [];
+        const name = task?.kind === "agent" ? task.name : null;
+        channel.state.pendingTaskResults = { names: [...names, name], turnId };
+      }
+      if (data.label && !madeInsideCall(ctx.view, data.callId)) {
+        const text = data.label;
+        showStatusBehindTurn(ctx, () => ({ text }));
+      }
+    },
+
+    async "content.completed"(event, ctx) {
+      const { data } = event;
+      const { channel } = ctx;
+      if (data.kind === "reasoning") {
+        const stream = streamByState.get(channel.state);
+        if (stream === undefined || stream.runId !== data.runId || typeof data.value !== "string")
+          return;
+        stream.reasoning = data.value;
+        showReasoning(ctx, stream, { complete: true });
+        stream.reasoning = "";
+        return;
+      }
+      if (data.kind !== "text") return;
+      const text = typeof data.value === "string" ? data.value : "";
+      const turnId = event.scope?.turnId ?? ctx.session?.turn?.id;
+      if (contentPhase(data.phase) === "narration") {
+        channel.state.pendingToolCallMessage = text ? (firstNonEmptyLine(text) ?? null) : null;
+        if (streaming.enabled && turnId !== undefined) {
+          await flushStreamNarrationPart(channel, {
+            partId: data.partId,
+            streaming,
+            text,
+            turnId,
+          });
+        }
+        return;
+      }
+      channel.state.pendingToolCallMessage = null;
+      if (!text) {
+        await clearStatus(channel);
+        return;
+      }
+      const stream = streamByState.get(channel.state);
+      const prefetched =
+        stream !== undefined && stream.runId === data.runId ? stream.rootGone : undefined;
+      if (prefetched !== undefined && stream !== undefined) stream.rootGone = undefined;
+      const rootGone = prefetched ?? checkThreadRootGone(channel);
+      await statusWritesSettled(channel, { dropPending: true });
+      stopStatusKeepalive(channel.state);
+      channel.state.threadStatus = null;
+      await flushTaskCards(channel, turnId);
+      if (streaming.enabled && turnId !== undefined) {
+        const tables = ctx.view === undefined ? undefined : sessionTables(ctx.view);
+        const hasRemainingWork = tables !== undefined && waiting(tables, turnId)?.on === "work";
+        const finalTaskCard =
+          !hasRemainingWork &&
+          tables !== undefined &&
+          channel.state.activeStream?.hasTasks === true &&
+          taskCard !== undefined
+            ? renderFinishedTaskCard(channel, tables, turnId, taskCard)
+            : null;
+        const handled = await finalizeStreamReply(channel, {
+          finalTaskCard,
+          hasRemainingWork,
+          partId: data.partId,
+          streaming,
+          text,
+          turnId,
+        });
+        if (handled) return;
+      }
+      await deliverCompletedSlackReply(channel, text, { rootGone, turnId });
+    },
+
+    async "turn.settled"({ data }, { channel }) {
+      const notice =
+        data.outcome === "failed" ? failureNotice(data, "turn", SLACK_FAILURE_NOTICE) : undefined;
+      await clearStatus(channel, { clearTyping: notice === undefined });
+      if (notice !== undefined) await channel.thread.post(notice);
+    },
+
+    async "session.ended"({ data }, { channel }) {
+      const status = channel.state.agentSessionStatus?.status;
+      if (status === "processing" || status === "suspended") await clearStatus(channel);
+      const notice = failureNotice(
+        data,
+        {
+          followUp: "Start a new thread to continue — I can't pick this one back up.",
+          restart: "thread",
+        },
+        SLACK_FAILURE_NOTICE,
+      );
+      if (notice !== undefined) await channel.thread.post(notice);
+    },
+  };
+}
+
+export const defaultEvents: SlackChannelInternalEvents = createDefaultSlackEvents();

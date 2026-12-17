@@ -96,6 +96,12 @@ export type {
   ContextFact,
 } from "#protocol/session-events/families/context.js";
 
+export {
+  SUBSCRIPTION_CHANNEL_KIND,
+  CONNECTION_EVENT_CHANNEL_KIND,
+  isEventDelivery,
+} from "#protocol/session-events/delivery-kinds.js";
+
 export type {
   DeliverySource,
   DeliveryAdmittedData,

@@ -1340,6 +1340,16 @@ describe("slackChannel message status and guidance", () => {
       trace: "post:Thinking... turn:Thinking... model hidden model:Thinking...",
     },
   ])("$name", async ({ request, status, steps = ["turn", "model", "tool", "model"], trace }) => {
+    const answer = fetchMock.getMockImplementation() as (
+      request: string | URL | Request,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (req: string | URL | Request, init?: RequestInit) => {
+      if (String(req).endsWith("agents.sessions.setStatus")) {
+        return Response.json({ ok: false, error: "feature_disabled" });
+      }
+      return answer(req, init);
+    });
     const edits: unknown[] = [];
     const channel = slackChannel({
       credentials: { botToken: "xoxb-test" },
@@ -1372,6 +1382,41 @@ describe("slackChannel message status and guidance", () => {
     expect("message" in input && input.message).toEqual(
       expect.stringContaining(`<guidance>\n${guidance}\n</guidance>`),
     );
+  });
+
+  it("seeds initial Agent Session title from hook result and keeps deferred monotonic across tool settlement", async () => {
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onMessage: () => ({ auth: null, status: "deferred", title: "Release triage" }),
+    });
+
+    await firePost(channel, threadReply(), send);
+    const [, input] = send.mock.calls[0]! as [string, ObservedChannelDelivery<SlackChannelState>];
+    const harness = slackRenderingHarness(channel, {
+      channelId: "C01",
+      teamId: "T01",
+      threadTs: "1700000000.000001",
+    });
+    await harness.deliver(input);
+    await harness.step("turn");
+    expect(harness.channel.state.deferredTurnIds).toEqual(["t1"]);
+    expect(slackCalls("agents.sessions.setStatus")).toEqual([]);
+
+    await harness.step("model");
+    await harness.step("tool");
+    await harness.step("model");
+    expect(harness.channel.state.quietStatus).toBeNull();
+    expect(harness.channel.state.deferredTurnIds).toEqual(["t1"]);
+    expect(slackCalls("agents.sessions.setStatus")).toEqual([
+      {
+        channel_id: "C01",
+        status: "processing",
+        thread_ts: "1700000000.000001",
+        title: "Release triage",
+      },
+    ]);
+    expect(slackCalls("assistant.threads.setStatus")).toEqual([]);
   });
 
   it("sends a hook's turnPolicy with its message, in place of the channel's", async () => {
@@ -1424,7 +1469,7 @@ describe("slackChannel message status and guidance", () => {
       init?: RequestInit,
     ) => Promise<Response>;
     fetchMock.mockImplementation(async (request: string | URL | Request, init?: RequestInit) => {
-      if (String(request).endsWith("assistant.threads.setStatus")) await slack.promise;
+      if (String(request).endsWith("agents.sessions.setStatus")) await slack.promise;
       return answer(request, init);
     });
     const background: Promise<unknown>[] = [];
@@ -1447,16 +1492,12 @@ describe("slackChannel message status and guidance", () => {
       scope: { runId: "r1", turnId: "t1" },
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(operations()).toEqual(["agents.sessions.setStatus", "assistant.threads.setStatus"]);
+    expect(operations()).toEqual(["agents.sessions.setStatus"]);
     slack.resolve();
     await replied;
     await Promise.all(background);
 
-    expect(operations()).toEqual([
-      "agents.sessions.setStatus",
-      "assistant.threads.setStatus",
-      "chat.postMessage",
-    ]);
+    expect(operations()).toEqual(["agents.sessions.setStatus", "chat.postMessage"]);
   });
 
   it("overlaps chat.getPermalink with an in-flight status write when completing without deltas", async () => {
@@ -1468,7 +1509,7 @@ describe("slackChannel message status and guidance", () => {
     ) => Promise<Response>;
     let permalinkStarted = false;
     fetchMock.mockImplementation(async (request: string | URL | Request, init?: RequestInit) => {
-      if (String(request).endsWith("assistant.threads.setStatus")) await status.promise;
+      if (String(request).endsWith("agents.sessions.setStatus")) await status.promise;
       if (String(request).endsWith("chat.getPermalink")) {
         permalinkStarted = true;
         permalink.resolve();

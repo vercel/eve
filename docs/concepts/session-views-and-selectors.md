@@ -87,6 +87,8 @@ Call filters combine: `{ kind: "tool", name: "search", turnId }` requires all th
 
 `reply` selects the turn's answer, not narration or reasoning. Use `parts` for other content, such as `parts(view, { kind: "reasoning" })` for reasoning blocks. Values can be referenced rather than inline; selectors do not fetch referenced payloads.
 
+Use `isEventDelivery(delivery)` (along with `SUBSCRIPTION_CHANNEL_KIND` and `CONNECTION_EVENT_CHANNEL_KIND` from `eve/events`) to tell whether a delivery from `deliveries(view, { turnId })` came from an unattended channel subscription or connection event rather than a human message.
+
 ### Waiting and interactions
 
 | `waiting(view, turnId)` returns       | Meaning                                                 |

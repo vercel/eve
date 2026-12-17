@@ -15,9 +15,21 @@ import { createLogger, logError } from "#context/logging.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import { slackThreadTsParam } from "#channels/slack/code-channel.js";
 import { truncateMessageText } from "#channels/slack/limits.js";
-import type { SlackCardMessage } from "#channels/slack/renderers.js";
+import {
+  isDeleteTaskCard,
+  type SlackCardMessage,
+  type SlackTaskCardResult,
+} from "#channels/slack/renderers.js";
 import { checkThreadRootGone } from "#channels/slack/reply-delivery.js";
+import {
+  finishSlackStream,
+  resolveSlackStreaming,
+  withdrawTaskCardStream,
+  writeTaskCardToStream,
+  type ResolvedSlackStreaming,
+} from "#channels/slack/stream.js";
 import { restoreStatus } from "#channels/slack/thread-status.js";
+import { slackRetryAfterMs } from "#channels/slack/transport.js";
 import type {
   SlackChannelInternalEvents,
   SlackChannelState,
@@ -43,6 +55,8 @@ const MAX_LINE_LENGTH = 100;
 const MAX_BLOCKER_LABEL_LENGTH = 200;
 const MAX_TRACKED_TURNS = 20;
 const WRITE_RETRY_MS = 1_000;
+const MAX_CARD_RETRY_AFTER_MS = 15_000;
+export const CARD_UPDATE_INTERVAL_MS = 2_500;
 
 type SlackTaskStatus = "in_progress" | "complete" | "error";
 
@@ -300,15 +314,151 @@ export interface SlackTaskCardState {
   readonly fingerprint?: string;
   /** Where the card it shows begins; absent for the turn's first. */
   readonly since?: number;
+  /** Epoch ms of the last Slack write for this card. */
+  readonly lastWriteAtMs?: number;
+}
+
+interface PendingCardUpdate {
+  readonly card: SlackCardMessage;
+  readonly channel: SlackEventContext;
+  readonly channelId: string;
+  readonly fingerprint: string;
+  readonly state: TaskCard["state"];
+  readonly threadTs: string;
+  readonly turnId: string;
+}
+
+interface ScheduledTimer {
+  readonly resolve: () => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+interface TaskCardScheduler {
+  closed: boolean;
+  readonly finishedTurns: Set<string>;
+  readonly pendingByTurn: Map<string, PendingCardUpdate>;
+  queue: Promise<void>;
+  rateLimitedUntilMs: number;
+  readonly timersByTurn: Map<string, ScheduledTimer>;
+}
+
+const schedulers = new WeakMap<SlackChannelState, TaskCardScheduler>();
+
+function schedulerFor(state: SlackChannelState): TaskCardScheduler {
+  let scheduler = schedulers.get(state);
+  if (scheduler === undefined) {
+    scheduler = {
+      closed: false,
+      finishedTurns: new Set(),
+      pendingByTurn: new Map(),
+      queue: Promise.resolve(),
+      rateLimitedUntilMs: 0,
+      timersByTurn: new Map(),
+    };
+    schedulers.set(state, scheduler);
+  }
+  return scheduler;
+}
+
+function cancelTurnTimer(scheduler: TaskCardScheduler, turnId: string): void {
+  const scheduled = scheduler.timersByTurn.get(turnId);
+  if (scheduled === undefined) return;
+  clearTimeout(scheduled.timer);
+  scheduler.timersByTurn.delete(turnId);
+  scheduled.resolve();
+}
+
+export function stopTaskCardWrites(
+  state: SlackChannelState,
+  options?: { readonly close?: boolean },
+): void {
+  const scheduler = schedulers.get(state);
+  if (scheduler === undefined) return;
+  for (const turnId of scheduler.timersByTurn.keys()) {
+    cancelTurnTimer(scheduler, turnId);
+  }
+  scheduler.pendingByTurn.clear();
+  if (options?.close === true) scheduler.closed = true;
+}
+
+function enqueueCardOp(state: SlackChannelState, fn: () => Promise<void>): Promise<void> {
+  const scheduler = schedulerFor(state);
+  const next = scheduler.queue.then(fn, fn);
+  scheduler.queue = next.catch(() => undefined);
+  return next;
+}
+
+export function markDeferredTurn(state: SlackChannelState, turnId: string): void {
+  const current = state.deferredTurnIds ?? [];
+  if (current.includes(turnId)) return;
+  const next = [...current, turnId];
+  state.deferredTurnIds =
+    next.length > MAX_TRACKED_TURNS ? next.slice(next.length - MAX_TRACKED_TURNS) : next;
+}
+
+export function isDeferredTurn(state: SlackChannelState, turnId: string): boolean {
+  return state.deferredTurnIds?.includes(turnId) === true;
+}
+
+export function renderFinishedTaskCard(
+  channel: SlackEventContext,
+  view: SessionView,
+  turnId: string,
+  taskCard: (card: TaskCard) => SlackTaskCardResult,
+): SlackCardMessage | null {
+  if (view.turns[turnId] === undefined) return null;
+  const audience = normalizeChannelAudience(channel.state.audience);
+  const cards = taskCards(view, turnId, audience, {
+    deferred: isDeferredTurn(channel.state, turnId),
+  });
+  const latest = cards.at(-1);
+  if (latest === undefined) return null;
+  const rendered = renderCard(taskCard, { ...latest, state: "finished" });
+  return rendered === null || isDeleteTaskCard(rendered) ? null : rendered;
+}
+
+export async function flushTaskCards(channel: SlackEventContext, turnId?: string): Promise<void> {
+  const scheduler = schedulers.get(channel.state);
+  if (scheduler === undefined) return;
+  const targets = turnId === undefined ? [...scheduler.pendingByTurn.keys()] : [turnId];
+  const flushed: Promise<void>[] = [];
+  for (const id of targets) {
+    cancelTurnTimer(scheduler, id);
+    const pending = scheduler.pendingByTurn.get(id);
+    if (pending === undefined) continue;
+    scheduler.pendingByTurn.delete(id);
+    flushed.push(enqueueCardOp(channel.state, () => applyCardMessageWrite(pending, scheduler)));
+  }
+  if (flushed.length > 0) await Promise.all(flushed);
+  await scheduler.queue;
 }
 
 export function withTaskCards(
   events: SlackChannelInternalEvents,
-  taskCard: (card: TaskCard) => SlackCardMessage | null,
+  taskCard: (card: TaskCard) => SlackTaskCardResult,
+  streaming: ResolvedSlackStreaming = resolveSlackStreaming(undefined),
 ): SlackChannelInternalEvents {
   const committed = events.committed;
+  const turnSettled = events["turn.settled"];
   return {
     ...events,
+    async "turn.settled"(event, ctx) {
+      const turnId = event.data.turnId;
+      const scheduled = ctx.session.schedule !== undefined;
+      await writeTaskCards(
+        ctx.channel,
+        sessionTables(ctx.view),
+        turnId,
+        taskCard,
+        scheduled,
+        streaming,
+        ctx.waitUntil,
+      );
+      if (streaming.enabled) {
+        await finishSlackStream(ctx.channel, turnId);
+      }
+      await turnSettled?.(event, ctx);
+    },
     async committed(line, ctx) {
       try {
         await committed?.(line, ctx);
@@ -318,9 +468,19 @@ export function withTaskCards(
         const turnIds = new Set([
           ...line.facts.flatMap((fact) => fact.scope?.turnId ?? []),
           ...Object.keys(channel.state.taskCards ?? {}),
+          ...(channel.state.activeStream != null ? [channel.state.activeStream.turnId] : []),
         ]);
-        for (const turnId of turnIds)
-          await writeTaskCards(channel, sessionTables(view), turnId, taskCard, scheduled);
+        for (const turnId of turnIds) {
+          await writeTaskCards(
+            channel,
+            sessionTables(view),
+            turnId,
+            taskCard,
+            scheduled,
+            streaming,
+            ctx.waitUntil,
+          );
+        }
       }
     },
   };
@@ -330,42 +490,162 @@ async function writeTaskCards(
   channel: SlackEventContext,
   view: SessionView,
   turnId: string,
-  taskCard: (card: TaskCard) => SlackCardMessage | null,
+  taskCard: (card: TaskCard) => SlackTaskCardResult,
   scheduled: boolean,
+  streaming: ResolvedSlackStreaming,
+  waitUntil?: (task: Promise<unknown>) => void,
 ): Promise<void> {
   if (view.turns[turnId] === undefined) return;
+  const scheduler = schedulerFor(channel.state);
+  if (scheduler.finishedTurns.has(turnId)) return;
   const audience = normalizeChannelAudience(channel.state.audience);
-  const cards = taskCards(view, turnId, audience);
+  const cards = taskCards(view, turnId, audience, {
+    deferred: isDeferredTurn(channel.state, turnId),
+  });
   const since = channel.state.taskCards?.[turnId]?.since ?? 0;
   for (const card of cards) {
     if (card.since < since) continue;
     if (card.since > (channel.state.taskCards?.[turnId]?.since ?? 0)) {
+      cancelTurnTimer(scheduler, turnId);
+      scheduler.pendingByTurn.delete(turnId);
       rememberCard(channel.state, turnId, { since: card.since });
     }
-    await writeChangedCard(channel, turnId, card, taskCard, scheduled);
+    await writeChangedCard(channel, turnId, card, taskCard, scheduled, streaming, waitUntil);
   }
-  if (cards.at(-1)?.state === "finished") forgetTurn(channel.state, turnId);
+  if (cards.at(-1)?.state === "finished") {
+    forgetTurn(channel.state, turnId);
+    scheduler.finishedTurns.add(turnId);
+    if (scheduler.finishedTurns.size > MAX_TRACKED_TURNS * 2) {
+      const oldest = scheduler.finishedTurns.values().next().value;
+      if (oldest !== undefined) scheduler.finishedTurns.delete(oldest);
+    }
+  }
 }
 
 async function writeChangedCard(
   channel: SlackEventContext,
   turnId: string,
   view: TaskCard,
-  taskCard: (card: TaskCard) => SlackCardMessage | null,
+  taskCard: (card: TaskCard) => SlackTaskCardResult,
   scheduled: boolean,
+  streaming: ResolvedSlackStreaming,
+  waitUntil?: (task: Promise<unknown>) => void,
 ): Promise<void> {
   const { channelId, codeChannel } = channel.state;
   const threadTs = (codeChannel ? channel.state.replyThreadTs : channel.state.threadTs) ?? "";
   if (!channelId || !(threadTs || codeChannel) || scheduled) return;
-  const card = renderCard(taskCard, view);
-  if (card === null) return;
+  const rendered = renderCard(taskCard, view);
+  if (rendered === null) return;
+
+  const scheduler = schedulerFor(channel.state);
+
+  if (isDeleteTaskCard(rendered)) {
+    cancelTurnTimer(scheduler, turnId);
+    scheduler.pendingByTurn.delete(turnId);
+    if (streaming.enabled) {
+      const deletedStream = await withdrawTaskCardStream(channel, turnId, {
+        finished: view.state === "finished",
+      });
+      if (deletedStream) return;
+    }
+    await enqueueCardOp(channel.state, async () => {
+      const current = channel.state.taskCards?.[turnId];
+      if (current?.ts === undefined) return;
+      await deleteCardWithRetry(channel, channelId, current.ts, scheduler);
+      rememberCard(channel.state, turnId, {
+        ...(current.since !== undefined && { since: current.since }),
+      });
+    });
+    return;
+  }
+
+  if (streaming.enabled) {
+    const streamed = await writeTaskCardToStream(channel, turnId, rendered, streaming, {
+      finalize: view.state === "finished",
+    });
+    if (streamed === "handled") return;
+  }
+
   const current = channel.state.taskCards?.[turnId] ?? {};
-  const fingerprint = createHash("sha256").update(JSON.stringify(card)).digest("base64url");
-  if (fingerprint === current.fingerprint) return;
-  const ts = await writeCardWithRetry(channel, { card, channelId, threadTs, ts: current.ts });
+  const fingerprint = createHash("sha256").update(JSON.stringify(rendered)).digest("base64url");
+  const pending = scheduler.pendingByTurn.get(turnId);
+  if (pending === undefined && fingerprint === current.fingerprint) return;
+  if (pending !== undefined && fingerprint === pending.fingerprint && view.state === "working") {
+    return;
+  }
+
+  const update: PendingCardUpdate = {
+    card: rendered,
+    channel,
+    channelId,
+    fingerprint,
+    state: view.state,
+    threadTs,
+    turnId,
+  };
+
+  const isFirstPost = current.ts === undefined;
+  const isUrgent = isFirstPost || view.state !== "working";
+  const now = Date.now();
+  const nextAllowedAt = Math.max(
+    (current.lastWriteAtMs ?? 0) + CARD_UPDATE_INTERVAL_MS,
+    scheduler.rateLimitedUntilMs,
+  );
+
+  if (isUrgent || now >= nextAllowedAt) {
+    cancelTurnTimer(scheduler, turnId);
+    scheduler.pendingByTurn.delete(turnId);
+    await enqueueCardOp(channel.state, () => applyCardMessageWrite(update, scheduler));
+    return;
+  }
+
+  if (scheduler.closed) return;
+  scheduler.pendingByTurn.set(turnId, update);
+  if (scheduler.timersByTurn.has(turnId)) return;
+
+  const delayMs = Math.max(0, nextAllowedAt - now);
+  let resolveDone!: () => void;
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve;
+  });
+  const timer = setTimeout(() => {
+    scheduler.timersByTurn.delete(turnId);
+    if (scheduler.closed) {
+      scheduler.pendingByTurn.delete(turnId);
+      resolveDone();
+      return;
+    }
+    const latest = scheduler.pendingByTurn.get(turnId);
+    if (latest === undefined) {
+      resolveDone();
+      return;
+    }
+    scheduler.pendingByTurn.delete(turnId);
+    void enqueueCardOp(channel.state, () => applyCardMessageWrite(latest, scheduler)).finally(
+      resolveDone,
+    );
+  }, delayMs);
+  timer.unref?.();
+  scheduler.timersByTurn.set(turnId, { resolve: resolveDone, timer });
+  waitUntil?.(done);
+}
+
+async function applyCardMessageWrite(
+  update: PendingCardUpdate,
+  scheduler: TaskCardScheduler,
+): Promise<void> {
+  const { card, channel, channelId, fingerprint, state, threadTs, turnId } = update;
+  const current = channel.state.taskCards?.[turnId] ?? {};
+  if (fingerprint === current.fingerprint && current.ts !== undefined) return;
+  const ts = await writeCardWithRetry(
+    channel,
+    { card, channelId, threadTs, ts: current.ts },
+    scheduler,
+  );
   if (ts === undefined) return;
-  rememberCard(channel.state, turnId, { ...current, fingerprint, ts });
-  if (ts !== current.ts && view.state === "working") await restoreStatus(channel);
+  const lastWriteAtMs = Date.now();
+  rememberCard(channel.state, turnId, { ...current, fingerprint, lastWriteAtMs, ts });
+  if (ts !== current.ts && state === "working") await restoreStatus(channel);
 }
 
 function rememberCard(state: SlackChannelState, turnId: string, card: SlackTaskCardState): void {
@@ -380,12 +660,15 @@ function rememberCard(state: SlackChannelState, turnId: string, card: SlackTaskC
 function forgetTurn(state: SlackChannelState, turnId: string): void {
   const { [turnId]: _finished, ...cards } = state.taskCards ?? {};
   state.taskCards = cards;
+  if (state.deferredTurnIds?.includes(turnId)) {
+    state.deferredTurnIds = state.deferredTurnIds.filter((id) => id !== turnId);
+  }
 }
 
 function renderCard(
-  taskCard: (card: TaskCard) => SlackCardMessage | null,
+  taskCard: (card: TaskCard) => SlackTaskCardResult,
   view: TaskCard,
-): SlackCardMessage | null {
+): SlackTaskCardResult {
   try {
     return taskCard(view);
   } catch (error) {
@@ -404,28 +687,107 @@ interface CardWrite {
 async function writeCardWithRetry(
   channel: SlackEventContext,
   write: CardWrite,
+  scheduler: TaskCardScheduler,
 ): Promise<string | undefined> {
   for (const attempt of [1, 2]) {
     try {
-      return await writeCard(channel, write);
+      const result = await writeCard(channel, write);
+      if (result.kind === "ok") return result.ts;
+      if (result.kind === "skip") return undefined;
+      const delayMs = result.retryAfterMs ?? WRITE_RETRY_MS;
+      scheduler.rateLimitedUntilMs = Math.max(scheduler.rateLimitedUntilMs, Date.now() + delayMs);
+      if (attempt === 1 && delayMs <= MAX_CARD_RETRY_AFTER_MS) {
+        await sleep(delayMs);
+        continue;
+      }
+      log.warn("task card write rate limited", { attempt, channelId: write.channelId, delayMs });
+      return undefined;
     } catch (error) {
+      const retryAfterMs = slackRetryAfterMs(error);
+      if (retryAfterMs !== undefined) {
+        scheduler.rateLimitedUntilMs = Math.max(
+          scheduler.rateLimitedUntilMs,
+          Date.now() + retryAfterMs,
+        );
+        if (attempt === 1 && retryAfterMs <= MAX_CARD_RETRY_AFTER_MS) {
+          await sleep(retryAfterMs);
+          continue;
+        }
+        log.warn("task card write rate limited", {
+          attempt,
+          channelId: write.channelId,
+          delayMs: retryAfterMs,
+        });
+        return undefined;
+      }
       logError(log, "task card write failed", error, { attempt });
-      if (attempt === 1) await new Promise((resolve) => setTimeout(resolve, WRITE_RETRY_MS));
+      if (attempt === 1) await sleep(WRITE_RETRY_MS);
     }
   }
   return undefined;
 }
 
-async function writeCard(
+async function deleteCardWithRetry(
   channel: SlackEventContext,
-  write: CardWrite,
-): Promise<string | undefined> {
+  channelId: string,
+  ts: string,
+  scheduler: TaskCardScheduler,
+): Promise<void> {
+  for (const attempt of [1, 2]) {
+    try {
+      const response = await channel.slack.request("chat.delete", { channel: channelId, ts });
+      if (response.ok === true || response.error === "message_not_found") return;
+      if (response.error === "ratelimited") {
+        const delayMs = slackRetryAfterMs(response) ?? WRITE_RETRY_MS;
+        scheduler.rateLimitedUntilMs = Math.max(scheduler.rateLimitedUntilMs, Date.now() + delayMs);
+        if (attempt === 1 && delayMs <= MAX_CARD_RETRY_AFTER_MS) {
+          await sleep(delayMs);
+          continue;
+        }
+        return;
+      }
+      throw slackError(response.error);
+    } catch (error) {
+      const retryAfterMs = slackRetryAfterMs(error);
+      if (retryAfterMs !== undefined) {
+        scheduler.rateLimitedUntilMs = Math.max(
+          scheduler.rateLimitedUntilMs,
+          Date.now() + retryAfterMs,
+        );
+        if (attempt === 1 && retryAfterMs <= MAX_CARD_RETRY_AFTER_MS) {
+          await sleep(retryAfterMs);
+          continue;
+        }
+        return;
+      }
+      logError(log, "task card delete failed", error, { attempt, channelId, ts });
+      if (attempt === 1) await sleep(WRITE_RETRY_MS);
+    }
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
+type CardWriteOutcome =
+  | { readonly kind: "ok"; readonly ts: string }
+  | { readonly kind: "skip" }
+  | { readonly kind: "ratelimited"; readonly retryAfterMs?: number };
+
+async function writeCard(channel: SlackEventContext, write: CardWrite): Promise<CardWriteOutcome> {
   const { slack, state } = channel;
   const message = { blocks: write.card.blocks, channel: write.channelId, text: write.card.text };
   if (write.ts !== undefined) {
-    if (await checkThreadRootGone(channel)) return undefined;
+    if (await checkThreadRootGone(channel)) return { kind: "skip" };
     const updated = await slack.request("chat.update", { ...message, ts: write.ts });
-    if (updated.ok === true) return write.ts;
+    if (updated.ok === true) return { kind: "ok", ts: write.ts };
+    if (updated.error === "ratelimited") {
+      return { kind: "ratelimited", retryAfterMs: slackRetryAfterMs(updated) };
+    }
     if (updated.error !== "message_not_found") throw slackError(updated.error);
   }
   const posted = await slack.request("chat.postMessage", {
@@ -435,13 +797,16 @@ async function writeCard(
     unfurl_media: false,
   });
   if (posted.ok !== true) {
-    if (state.deletedThreadTs === write.threadTs) return undefined;
+    if (posted.error === "ratelimited") {
+      return { kind: "ratelimited", retryAfterMs: slackRetryAfterMs(posted) };
+    }
+    if (state.deletedThreadTs === write.threadTs) return { kind: "skip" };
     throw slackError(posted.error);
   }
   if (typeof posted.ts !== "string" || posted.ts === "") {
     throw new Error("Slack did not return a ts for the task card.");
   }
-  return posted.ts;
+  return { kind: "ok", ts: posted.ts };
 }
 
 function slackError(error: string | undefined): Error {

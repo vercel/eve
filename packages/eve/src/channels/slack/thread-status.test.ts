@@ -12,6 +12,7 @@ import {
   clearStatus,
   hideStatus,
   restoreStatus,
+  SESSION_STATUS_REFRESH_MS,
   showStatus,
   showStatusBehindTurn,
   STATUS_KEEPALIVE_INTERVAL_MS,
@@ -346,21 +347,25 @@ describe("Slack ordinary-thread Agent Session lifecycle", () => {
     return { channel, ctx, events, sessionStatuses, startTyping, waitUntilTasks };
   }
 
-  it("transitions processing once, suspends after clearing typing, resumes on call.started, and clears on every settle outcome", async () => {
-    const { channel, ctx, events, sessionStatuses, waitUntilTasks } = createThreadSessionHarness();
+  it("transitions processing once, suppresses redundant assistant.threads.setStatus, suspends, resumes on call.started, and clears on every settle outcome", async () => {
+    const { channel, ctx, events, sessionStatuses, startTyping, waitUntilTasks } =
+      createThreadSessionHarness();
 
     await showStatus(channel, "Thinking...");
     showStatusBehindTurn(ctx, () => ({ text: "Running bash..." }));
     showStatusBehindTurn(ctx, () => ({ text: "Writing a reply..." }));
     await statusWritesSettled(channel);
     await Promise.all(waitUntilTasks);
+    await restoreStatus(channel);
     expect(sessionStatuses()).toEqual(["processing"]);
+    expect(startTyping).not.toHaveBeenCalled();
 
     await hideStatus(channel);
     expect(events.slice(-2)).toEqual([
-      { api: "assistant.threads.setStatus", value: "" },
+      { api: "agents.sessions.setStatus", value: "processing" },
       { api: "agents.sessions.setStatus", value: "suspended" },
     ]);
+    expect(startTyping).not.toHaveBeenCalled();
 
     defaultEvents["call.started"]!(
       {
@@ -373,6 +378,7 @@ describe("Slack ordinary-thread Agent Session lifecycle", () => {
     await statusWritesSettled(channel);
     await Promise.all(waitUntilTasks);
     expect(sessionStatuses()).toEqual(["processing", "suspended", "processing"]);
+    expect(startTyping).not.toHaveBeenCalled();
 
     for (const outcome of ["completed", "cancelled", "failed"] as const) {
       const turn = createThreadSessionHarness();
@@ -391,7 +397,37 @@ describe("Slack ordinary-thread Agent Session lifecycle", () => {
         turn.ctx,
       );
       expect(turn.sessionStatuses()).toEqual(["processing", "active"]);
+      expect(turn.startTyping).not.toHaveBeenCalled();
     }
+  });
+
+  it("sends pendingSessionTitle on the first agents.sessions.setStatus call and remembers Agent Sessions support across turns", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const { channel, startTyping } = createThreadSessionHarness((body) => {
+      bodies.push(body);
+      return { ok: true };
+    });
+    channel.state.pendingSessionTitle = "  Deploy   triage  ";
+
+    await showStatus(channel, "Thinking...");
+    await clearStatus(channel);
+    await showStatus(channel, "Turn 2...");
+    await clearStatus(channel);
+
+    expect(bodies).toEqual([
+      {
+        channel_id: "C01",
+        status: "processing",
+        thread_ts: "1700000000.000001",
+        title: "Deploy triage",
+      },
+      { channel_id: "C01", status: "active", thread_ts: "1700000000.000001" },
+      { channel_id: "C01", status: "processing", thread_ts: "1700000000.000001" },
+      { channel_id: "C01", status: "active", thread_ts: "1700000000.000001" },
+    ]);
+    expect(channel.state.agentSessionTitle).toBe("Deploy triage");
+    expect(channel.state.pendingSessionTitle).toBeNull();
+    expect(startTyping).not.toHaveBeenCalled();
   });
 
   it.each(["not_authorized", "feature_disabled"] as const)(
@@ -457,21 +493,23 @@ describe("Slack thread status active-step keepalive", () => {
     vi.useRealTimers();
   });
 
-  function createActiveHarness() {
+  function createActiveHarness(sessionSupported = false) {
     const startTyping = vi.fn(async (_status?: string) => {});
-    const request = vi.fn(async () => ({ ok: true }));
+    const request = vi.fn(async () =>
+      sessionSupported ? { ok: true } : { error: "feature_disabled", ok: false },
+    );
     const state = {} as SlackChannelState;
     const channel: SlackEventContext = {
       slack: { channelId: "C01", codeChannel: false, request, threadTs: "1.0" } as never,
       state,
       thread: { startTyping } as never,
     };
-    return { channel, startTyping };
+    return { channel, request, startTyping };
   }
 
-  it("refreshes the active status every keepalive interval and resets when status changes", async () => {
+  it("refreshes legacy assistant status every keepalive interval and refreshes Agent Sessions only every 30m", async () => {
     vi.useFakeTimers();
-    const { channel, startTyping } = createActiveHarness();
+    const { channel, startTyping } = createActiveHarness(false);
 
     await showStatus(channel, "Thinking...");
     expect(startTyping.mock.calls.map(([text]) => text)).toEqual(["Thinking..."]);
@@ -504,6 +542,22 @@ describe("Slack thread status active-step keepalive", () => {
     ]);
 
     await clearStatus(channel);
+
+    const agentSession = createActiveHarness(true);
+    await showStatus(agentSession.channel, "Thinking...");
+    expect(agentSession.request).toHaveBeenCalledTimes(1);
+    expect(agentSession.startTyping).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS * 3);
+    expect(agentSession.request).toHaveBeenCalledTimes(1);
+    expect(agentSession.startTyping).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(SESSION_STATUS_REFRESH_MS);
+    await statusWritesSettled(agentSession.channel);
+    expect(agentSession.request).toHaveBeenCalledTimes(2);
+    expect(agentSession.startTyping).not.toHaveBeenCalled();
+
+    await clearStatus(agentSession.channel);
   });
 
   it("stops refreshing on clearStatus, hideStatus, and adapter.close", async () => {

@@ -17,8 +17,8 @@ import { isObject } from "#shared/guards.js";
 import { cardToBlocks, cardToFallbackText } from "#channels/slack/blocks.js";
 import { resolveSlackInboundMrkdwn } from "#channels/slack/inbound-content.js";
 import { slackThreadTsParam } from "#channels/slack/code-channel.js";
-import { setSlackSessionStatus } from "#channels/slack/session-status.js";
-import { truncateTypingStatus } from "#channels/slack/limits.js";
+import { renameSlackSession, setSlackSessionStatus } from "#channels/slack/session-status.js";
+import { normalizeSessionTitle, truncateTypingStatus } from "#channels/slack/limits.js";
 import { slackMrkdwnToGfm } from "#channels/slack/mrkdwn.js";
 import { compareSlackTs } from "#channels/slack/thread.js";
 import {
@@ -325,6 +325,16 @@ export interface SlackThread {
   startTyping(status?: string): Promise<void>;
 
   /**
+   * Set or rename the Slack Agent Session title for this conversation via
+   * `agents.sessions.rename` (falling back to `assistant.threads.setTitle`
+   * when Agent Sessions is unsupported). Truncates to Slack's 200-character
+   * limit, skips unchanged titles, and defers on `session_not_found` so the
+   * next `agents.sessions.setStatus` applies it on creation. Failures are
+   * logged and swallowed.
+   */
+  setTitle(title: string): Promise<void>;
+
+  /**
    * Fetch replies in this thread into {@link recentMessages} via
    * `conversations.replies` (newest 50 messages across up to 12 pages).
    * Overlapping calls share one request. Failures are logged and swallowed
@@ -536,6 +546,12 @@ export function buildSlackBinding(input: {
   readonly onThreadTsChanged?: (ts: string) => void;
   readonly threadRootGone?: () => Promise<boolean>;
   readonly onPosted?: () => void;
+  readonly sessionTitle?: {
+    readonly get?: () => string | null | undefined;
+    readonly isUnsupported?: () => boolean;
+    readonly onApplied?: (title: string) => void;
+    readonly onDeferred?: (title: string) => void;
+  };
   readonly threadCache?: SlackThreadCache;
   readonly unfurls?: SlackUnfurlOptions;
 }): SlackBinding {
@@ -561,21 +577,24 @@ export function buildSlackBinding(input: {
   }
 
   function recordThreadPost(
-    operation: "chat.postMessage" | "files.completeUploadExternal",
+    operation: "chat.postMessage" | "chat.startStream" | "files.completeUploadExternal",
     response: SlackApiResponse,
   ): void {
     if (!response.ok) return;
     const posted =
       operation === "files.completeUploadExternal"
         ? Array.isArray(response.files) && response.files.length > 0
-        : isObject(response.message) && response.message.thread_ts === currentThreadTs;
+        : operation === "chat.startStream"
+          ? typeof response.ts === "string" && response.ts.length > 0
+          : isObject(response.message) && response.message.thread_ts === currentThreadTs;
     if (posted) input.onPosted?.();
   }
 
   const request: SlackHandle["request"] = async (operation, body) => {
     const upload = operation === "files.completeUploadExternal";
+    const postOrStream = operation === "chat.postMessage" || operation === "chat.startStream";
     if (
-      (!upload && operation !== "chat.postMessage") ||
+      (!upload && !postOrStream) ||
       !isObject(body) ||
       !targetsThread(upload ? body.channel_id : body.channel, body.thread_ts)
     ) {
@@ -912,6 +931,51 @@ export function buildSlackBinding(input: {
         }
       } catch (error) {
         logError(log, "startTyping threw — swallowed", error, { channelId: input.channelId });
+      }
+    },
+    async setTitle(title) {
+      const normalized = normalizeSessionTitle(title);
+      if (normalized === undefined || !input.channelId || (!codeChannel && !currentThreadTs)) {
+        return;
+      }
+      if (input.sessionTitle?.get?.() === normalized) return;
+      if (input.sessionTitle?.isUnsupported?.() !== true) {
+        const result = await renameSlackSession(
+          {
+            channelId: input.channelId,
+            codeChannel,
+            request,
+            teamId: input.teamId,
+            threadTs: currentThreadTs,
+          },
+          normalized,
+        );
+        if (result === "ok") {
+          input.sessionTitle?.onApplied?.(normalized);
+          return;
+        }
+        if (result === "session_not_found") {
+          input.sessionTitle?.onDeferred?.(normalized);
+          return;
+        }
+        if (result !== "unsupported") return;
+      }
+      if (codeChannel || !currentThreadTs) return;
+      try {
+        const response = await request("assistant.threads.setTitle", {
+          channel_id: input.channelId,
+          thread_ts: currentThreadTs,
+          title: normalized,
+        });
+        if (response.ok === true) {
+          input.sessionTitle?.onApplied?.(normalized);
+        } else {
+          log.warn("assistant.threads.setTitle returned not-ok", {
+            error: response.error,
+          });
+        }
+      } catch (error) {
+        logError(log, "setTitle threw — swallowed", error, { channelId: input.channelId });
       }
     },
     refresh() {

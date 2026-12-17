@@ -8,7 +8,7 @@ import {
   slackContinuationToken,
 } from "#channels/slack/api.js";
 import {
-  defaultEvents,
+  createDefaultSlackEvents,
   defaultInteractionEvents,
   defaultReceived,
 } from "#channels/slack/defaults.js";
@@ -18,7 +18,13 @@ import {
   type SlackTransportOptions,
 } from "#channels/slack/transport.js";
 import { composeInteractionCards, composeSlackRenderers } from "#channels/slack/renderers.js";
-import { renderDefaultSlackTaskCard, withTaskCards } from "#channels/slack/task-card.js";
+import { resolveSlackStreaming, stopSlackStream } from "#channels/slack/stream.js";
+import {
+  markDeferredTurn,
+  renderDefaultSlackTaskCard,
+  stopTaskCardWrites,
+  withTaskCards,
+} from "#channels/slack/task-card.js";
 import { stopStatusKeepalive } from "#channels/slack/thread-status.js";
 import { createSlackConversationKindReader } from "#channels/slack/privacy.js";
 import { createSlackUserResolver } from "#channels/slack/user-info.js";
@@ -78,6 +84,17 @@ function rebuildSlackContext(
     onPosted() {
       state.postedInThread = true;
     },
+    sessionTitle: {
+      get: () => state.agentSessionTitle,
+      isUnsupported: () => state.agentSessionStatus?.status === "unsupported",
+      onApplied(title) {
+        state.agentSessionTitle = title;
+        state.pendingSessionTitle = null;
+      },
+      onDeferred(title) {
+        state.pendingSessionTitle = title;
+      },
+    },
   });
   return { thread, slack, state };
 }
@@ -103,10 +120,14 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     maxBytes: maxBytesOf(uploadPolicy),
   });
   const onAnswers = config.onAnswers ?? defaultOnAnswers;
+  const streaming = resolveSlackStreaming(config.streaming);
   const interactionCard = composeInteractionCards(config.renderers ?? []);
   const rendering = composeSlackRenderers(config.renderers ?? [], {
     events: {
-      ...defaultEvents,
+      ...createDefaultSlackEvents({
+        streaming,
+        taskCard: (card) => rendering.taskCard(card),
+      }),
       ...defaultInteractionEvents(config.approvalChannel, interactionCard),
     },
     received: defaultReceived,
@@ -129,8 +150,10 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
           channel.state.replyThreadTs = channel.state.pendingReplyThreadTs;
           channel.state.pendingReplyThreadTs = undefined;
         }
-        channel.state.quietStatus = channel.state.pendingQuietTurn === true;
+        const startedQuiet = channel.state.pendingQuietTurn === true;
+        channel.state.quietStatus = startedQuiet;
         channel.state.pendingQuietTurn = null;
+        if (startedQuiet) markDeferredTurn(channel.state, event.data.turnId);
         await renderTurnStarted?.(event, ctx);
       },
       async "call.settled"(event, ctx) {
@@ -147,6 +170,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
       },
     },
     rendering.taskCard,
+    streaming,
   );
 
   const handledEvents = new Set<string>();
@@ -202,6 +226,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
       followReplyThread(channel.state, payload);
       followTriggeringMessage(channel.state, payload);
       followQuietTurn(channel.state, payload);
+      followSessionTitle(channel.state, payload);
       return withUndeliveredReplyNote(channel.state, payload, "Slack");
     },
 
@@ -268,7 +293,10 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
   }));
   if (isCompiledChannel(channel)) {
     channel.adapter.close = (state) => {
-      stopStatusKeepalive(state as SlackChannelState, { close: true });
+      const slackState = state as SlackChannelState;
+      stopStatusKeepalive(slackState, { close: true });
+      stopTaskCardWrites(slackState, { close: true });
+      stopSlackStream(slackState, { close: true });
     };
   }
   return channel;
@@ -276,6 +304,14 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
 
 function defaultOnAnswers(ctx: SlackAnswerContext): SlackAnswerResult {
   return { auth: ctx.defaultAuth };
+}
+
+function followSessionTitle(state: SlackChannelState, payload: ChannelDelivery<unknown>): void {
+  if (payload.message === undefined || state.agentSessionTitle != null) return;
+  const stamped = payload.state as Partial<SlackChannelState> | undefined;
+  if (typeof stamped?.pendingSessionTitle === "string" && stamped.pendingSessionTitle.length > 0) {
+    state.pendingSessionTitle = stamped.pendingSessionTitle;
+  }
 }
 
 function followReplyThread(state: SlackChannelState, payload: ChannelDelivery<unknown>): void {

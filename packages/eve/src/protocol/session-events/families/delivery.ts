@@ -11,17 +11,8 @@ import {
   known,
 } from "../common.js";
 import type { Envelope, JsonObject, JsonValue, Principal, UserPart } from "../envelope.js";
-
-/**
- * Where a delivery came from: a channel (with the schedule or hook that sent it), a control, or a
- * sign-in callback. A hook's `ctx.continue()` names the hook's slug and the session's channel.
- * The set is open. A parent session records which of its calls sent a child's delivery on its own
- * `child.sent`.
- */
-export type DeliverySource =
-  | { readonly channel: string; readonly scheduleId?: string; readonly hook?: string }
-  | { readonly control: string }
-  | { readonly callback: string };
+import type { DeliverySource } from "../delivery-kinds.js";
+export type { DeliverySource };
 
 /** The payload of `delivery.admitted`: the session accepted a delivery, with who sent it and from where. */
 export interface DeliveryAdmittedData {

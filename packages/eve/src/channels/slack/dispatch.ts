@@ -75,6 +75,7 @@ import type { SlackRenderChain } from "#channels/slack/renderers.js";
 import type { SlackTransportOptions } from "#channels/slack/transport.js";
 import type { GenericReceiveInput } from "#shared/channel-definition.js";
 import { createLogger, logError } from "#context/logging.js";
+import { normalizeSessionTitle } from "#channels/slack/limits.js";
 
 const log = createLogger("slack.dispatch");
 const PRIVATE_SLACK_RUN_TITLE = "Private message";
@@ -286,6 +287,10 @@ export async function dispatchSlackMessage(input: {
     return;
   }
   if (edit === undefined && result.status === "deferred") channelState.quiet = true;
+  if (edit === undefined && result.title !== undefined) {
+    const normalizedTitle = normalizeSessionTitle(result.title);
+    if (normalizedTitle !== undefined) channelState.pendingSessionTitle = normalizedTitle;
+  }
   const acknowledgedBeforeSend =
     acknowledged === undefined && channelState.quiet !== true
       ? acknowledgeMessage(input.received, input.message, { slack, thread })

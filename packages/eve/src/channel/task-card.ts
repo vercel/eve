@@ -29,14 +29,22 @@ export interface TaskCard {
   readonly view: SessionView;
   /** Who reads the card. A failed task's error and a request's prompt are for `private` only. */
   readonly audience: ChannelAudience;
+  /**
+   * `true` when the turn started from a quiet/deferred delivery (such as a message whose hook
+   * returned `status: "deferred"` or a message edit). Monotonic for the life of the turn and not
+   * cleared when a tool call settles.
+   */
+  readonly deferred?: boolean;
 }
 
 export function taskCards(
   view: SessionTables,
   turnId: string,
   audience: ChannelAudience,
+  options?: { readonly deferred?: boolean },
 ): readonly TaskCard[] {
   const calls = turnCalls(view, turnId);
+  const deferred = options?.deferred === true;
   const starts = [0];
   let open: CallRow[] = [];
   for (const row of calls) {
@@ -69,6 +77,7 @@ export function taskCards(
     return {
       audience,
       calls: shown.flatMap((row) => call(snapshot, row.callId) ?? []),
+      deferred,
       since,
       state,
       turnId,
@@ -87,7 +96,9 @@ function turnCalls(view: SessionTables, turnId: string): readonly CallRow[] {
   return Object.values(view.calls)
     .filter(
       (row) =>
-        showsActivity(row.capability) && !("callId" in row.owner) && callTurn(view, row) === turnId,
+        showsActivity(row.capability) &&
+        (!("callId" in row.owner) || row.taskId !== undefined) &&
+        callTurn(view, row) === turnId,
     )
     .sort((a, b) => a.introducedAt - b.introducedAt);
 }

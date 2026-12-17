@@ -4,8 +4,15 @@ import {
   type PrincipalAuth,
   type TurnPrincipalPolicy,
 } from "#kernel/principal.js";
+import {
+  CONNECTION_EVENT_CHANNEL_KIND,
+  SUBSCRIPTION_CHANNEL_KIND,
+} from "#protocol/session-events/delivery-kinds.js";
 
-const EVENT_CHANNEL_KINDS: ReadonlySet<string> = new Set(["channel-subscriptions", "mcp-events"]);
+const EVENT_CHANNEL_KINDS: ReadonlySet<string> = new Set([
+  SUBSCRIPTION_CHANNEL_KIND,
+  CONNECTION_EVENT_CHANNEL_KIND,
+]);
 
 export interface SteeringTurn {
   readonly callerCallId: string | undefined;

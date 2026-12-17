@@ -1,7 +1,8 @@
 import type { ChannelDeliveryMetadata, SessionTraceSeed } from "#channel/types.js";
-
-export const SUBSCRIPTION_CHANNEL_KIND = "channel-subscriptions";
-export const CONNECTION_EVENT_CHANNEL_KIND = "mcp-events";
+export {
+  CONNECTION_EVENT_CHANNEL_KIND,
+  SUBSCRIPTION_CHANNEL_KIND,
+} from "#protocol/session-events/delivery-kinds.js";
 
 export interface ChannelDeliverySource {
   readonly acceptedDeploymentId?: string;
