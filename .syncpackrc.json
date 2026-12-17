@@ -57,13 +57,7 @@
     {
       "label": "Projects that need the TypeScript compiler API pin TypeScript 6",
       "dependencies": ["typescript"],
-      "packages": [
-        "eve-docs",
-        "framework-next",
-        "framework-next-multi-agent",
-        "framework-nuxt",
-        "web-chat-next-template"
-      ],
+      "packages": ["framework-next", "framework-nuxt"],
       "dependencyTypes": ["dev"],
       "pinVersion": "6.0.3"
     },

@@ -8,6 +8,8 @@ overrides:
   "@mongodb-js/zstd:optional": "-"
   "node-liblzma:optional": "-"
 minimumReleaseAgeExclude:
+  - "typescript@7.1.2"
+  - "@typescript/*@7.1.2"
   - "@ai-sdk/*"
   - ai
   - eve
