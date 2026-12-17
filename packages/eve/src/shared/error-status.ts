@@ -1,5 +1,18 @@
 import { isObject } from "#shared/guards.js";
 
+export const TRANSIENT_NETWORK_CODES: ReadonlySet<string> = new Set([
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ENOTFOUND",
+  "EPIPE",
+  "ETIMEDOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_SOCKET",
+]);
+
 export function* walkErrorChain(error: unknown): Generator<unknown> {
   let current: unknown = error;
   const seen = new Set<unknown>();

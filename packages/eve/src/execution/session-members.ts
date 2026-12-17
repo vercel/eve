@@ -38,7 +38,10 @@ export function sessionMembersAttribute(
   return keys.size === 0 ? NO_MEMBERS : [...keys].join(" ");
 }
 
-export async function readSessionMembers(sessionId: string): Promise<SessionMembers> {
+export async function readSessionMembers(
+  sessionId: string,
+  options?: { readonly signal?: AbortSignal },
+): Promise<SessionMembers> {
   const inProcess = readInProcessRun(sessionId);
   if (inProcess !== undefined) {
     const attribute = inProcess.attributes[SESSION_MEMBERS_ATTRIBUTE];
@@ -46,7 +49,7 @@ export async function readSessionMembers(sessionId: string): Promise<SessionMemb
       ? { kind: "denied" }
       : sessionMembers(attribute, inProcess.attributes[SESSION_AGENT_ATTRIBUTE]);
   }
-  const run = await readWorldRun(sessionId, { resolveData: "none" });
+  const run = await readWorldRun(sessionId, { resolveData: "none" }, options);
   if (run === undefined) return { kind: "denied" };
   const attribute = run.attributes?.[SESSION_MEMBERS_ATTRIBUTE];
   if (attribute !== undefined) {

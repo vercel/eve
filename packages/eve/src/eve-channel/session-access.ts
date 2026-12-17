@@ -19,7 +19,7 @@ export async function admitToSession(input: {
   if (operator && !isRequestBoundToAgent(input.request)) return undefined;
   let members: Awaited<ReturnType<typeof readSessionMembers>>;
   try {
-    members = await readSessionMembers(sessionId);
+    members = await readSessionMembers(sessionId, { signal: input.request.signal });
   } catch (error) {
     const errorId = logError(log, "session access check failed", error, { sessionId });
     return Response.json(
