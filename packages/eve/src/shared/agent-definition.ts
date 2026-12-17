@@ -17,7 +17,7 @@ import {
  */
 export interface AgentModelOptionsDefinition {
   readonly providerOptions?: Record<string, JsonObject>;
-  /** Prompt-cache breakpoints eve places for this model. */
+  /** Prompt-cache settings for this model. `promptCache.anthropic` applies to direct models and Anthropic models on AI Gateway; other settings apply to any model. */
   readonly promptCache?: AgentPromptCacheDefinition;
   /**
    * Adds an `agent:<name>` tag to `providerOptions.gateway.tags` on this model's AI Gateway
@@ -30,10 +30,11 @@ export interface AgentModelOptionsDefinition {
 }
 
 /**
- * Prompt caching for direct models and Anthropic models on AI Gateway.
+ * Prompt-cache settings. `anthropic` applies to direct models and Anthropic models on AI Gateway;
+ * `experimentalCacheAwareWaits` applies to any model.
  */
 export interface AgentPromptCacheDefinition {
-  /** Experimental: announce the active model's Anthropic prompt-cache wait budget in user-role context messages whenever model caching state changes. Off by default. */
+  /** Experimental: announce the active model's prompt-cache wait budget in user-role context messages whenever model caching state changes. Covers Anthropic 5m and 1h caches and OpenAI, Codex and Azure models whose `providerOptions` set an explicit cache lifetime (`promptCacheOptions.ttl` or `promptCacheRetention`). Other models announce nothing. Off by default. */
   readonly experimentalCacheAwareWaits?: boolean;
   /**
    * Places Anthropic cache breakpoints on every call. eve already does this for Anthropic models

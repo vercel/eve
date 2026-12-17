@@ -94,7 +94,12 @@ describe("model-coupled prompt-cache context announcements", () => {
     let active: "anthropic-5m" | "gemini" | "anthropic-1h" = "anthropic-5m";
     const dynamicModel: Harness = defineHarness({
       model: () => {
-        if (active === "gemini") return { model: "google/gemini-4-neon" };
+        if (active === "gemini") {
+          return {
+            model: "google/gemini-4-neon",
+            modelOptions: { promptCache: { experimentalCacheAwareWaits: true } },
+          };
+        }
         if (active === "anthropic-1h") {
           return {
             model: "claude-opus-5-5",
@@ -185,6 +190,114 @@ describe("model-coupled prompt-cache context announcements", () => {
       "Turn 5",
     ]);
     expect(ctx.get(HistoryStateKey)?.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY]).toBe("1h");
+  });
+
+  it("announces explicit OpenAI cache lifetimes across mid-session model changes", async () => {
+    const anthropic = mockModel({ modelId: "anthropic/claude-sonnet-4-5" });
+    const openai30m = mockModel({ modelId: "openai/gpt-5.6" });
+    const openai24h = mockModel({ modelId: "openai/gpt-5.5" });
+    const openaiImplicit = mockModel({ modelId: "openai/gpt-5.4" });
+    const anthropic1h = mockModel({ modelId: "claude-opus-5-5", provider: "anthropic.messages" });
+    const waits = { experimentalCacheAwareWaits: true };
+    const ttl30m: Record<string, JsonObject> = { openai: { promptCacheOptions: { ttl: "30m" } } };
+    const retention24h: Record<string, JsonObject> = { openai: { promptCacheRetention: "24h" } };
+
+    let active = "anthropic";
+    const harness: Harness = defineHarness({
+      model: () => {
+        switch (active) {
+          case "openai-30m":
+            return {
+              model: "openai/gpt-5.6",
+              modelOptions: {
+                promptCache: waits,
+                providerOptions: ttl30m,
+              },
+            };
+          case "openai-24h":
+            return {
+              model: "openai/gpt-5.5",
+              modelOptions: {
+                promptCache: waits,
+                providerOptions: retention24h,
+              },
+            };
+          case "openai-implicit":
+            return { model: "openai/gpt-5.4", modelOptions: { promptCache: waits } };
+          case "anthropic-1h":
+            return {
+              model: "claude-opus-5-5",
+              modelOptions: { promptCache: { anthropic: { ttl: "1h" }, ...waits } },
+            };
+          default:
+            return { model: "anthropic/claude-sonnet-4-5", modelOptions: { promptCache: waits } };
+        }
+      },
+    });
+
+    const ctx = new ContextContainer();
+    const runTurn = async (session: HarnessSession, message: string) =>
+      await contextStorage.run(ctx, () =>
+        createTestKernel({
+          agent: {
+            harness,
+            instructions: "Base rules.",
+            model: { id: "anthropic/claude-sonnet-4-5" },
+          },
+          ctx,
+          handleEvent: async (publication) => {
+            foldPublication(ctx, publication);
+          },
+          resolveModel: async (ref) =>
+            ({
+              "openai/gpt-5.6": openai30m,
+              "openai/gpt-5.5": openai24h,
+              "openai/gpt-5.4": openaiImplicit,
+              "claude-opus-5-5": anthropic1h,
+            })[ref.id]?.model ?? anthropic.model,
+          tools: new Map(),
+        })(session, { message }),
+      );
+    const announced = () =>
+      ctx.get(HistoryStateKey)?.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY];
+
+    let session: HarnessSession = {
+      compaction: {},
+      continuationToken: "http:test",
+      history: [],
+      sessionId: "openai-switch",
+    };
+    session = (await runTurn(session, "Turn 1")).session;
+    expect(announced()).toBe("5m");
+
+    active = "openai-30m";
+    session = (await runTurn(session, "Turn 2")).session;
+    expect(systemTexts(openai30m.prompts[0]!)).toEqual(["Base rules."]);
+    expect(userTexts(openai30m.prompts[0]!)).toEqual([
+      expect.stringContaining("~5m"),
+      "Turn 1",
+      expect.stringContaining("~30m"),
+      "Turn 2",
+    ]);
+    expect(userTexts(openai30m.prompts[0]!)[2]).toContain("<=1500s");
+    expect(announced()).toBe("30m");
+
+    active = "openai-24h";
+    session = (await runTurn(session, "Turn 3")).session;
+    expect(userTexts(openai24h.prompts[0]!).at(-2)).toContain("<=72000s");
+    expect(announced()).toBe("24h");
+
+    active = "openai-implicit";
+    session = (await runTurn(session, "Turn 4")).session;
+    expect(userTexts(openaiImplicit.prompts[0]!).at(-2)).toContain(
+      "no longer uses the 24h wait budget",
+    );
+    expect(announced()).toBe("");
+
+    active = "anthropic-1h";
+    session = (await runTurn(session, "Turn 5")).session;
+    expect(userTexts(anthropic1h.prompts[0]!).at(-2)).toContain("<=3000s");
+    expect(announced()).toBe("1h");
   });
 
   it("respects request-stage gateway caching overrides", async () => {

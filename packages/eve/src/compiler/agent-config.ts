@@ -183,12 +183,12 @@ export async function normalizeModelRef(input: {
         );
   const checkCache = (routing: ModelRouting) => {
     if (
-      input.promptCache !== undefined &&
+      input.promptCache?.anthropic !== undefined &&
       routing.kind === "gateway" &&
       routing.target !== "anthropic"
     ) {
       throw new Error(
-        `${input.sourcePath}: modelOptions.promptCache applies to Anthropic models and to models eve calls directly, but "${formatLanguageModelGatewayId(input.value)}" routes through AI Gateway, which manages its own prompt caching. Remove promptCache, or configure Gateway caching with providerOptions.gateway.caching.`,
+        `${input.sourcePath}: modelOptions.promptCache.anthropic applies to Anthropic models and to models eve calls directly, but "${formatLanguageModelGatewayId(input.value)}" routes through AI Gateway, which manages its own prompt caching. Remove promptCache.anthropic, or configure Gateway caching with providerOptions.gateway.caching.`,
       );
     }
   };
