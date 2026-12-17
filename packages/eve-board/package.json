@@ -34,6 +34,10 @@
       "types": "./dist/tools/index.d.ts",
       "default": "./dist/tools/index.mjs"
     },
+    "./hitl": {
+      "types": "./dist/extension/lib/hitl.d.ts",
+      "default": "./dist/extension/lib/hitl.mjs"
+    },
     "./channel": {
       "types": "./dist/extension/lib/channel.d.ts",
       "default": "./dist/extension/lib/channel.mjs"
