@@ -1,4 +1,5 @@
 import { findStubTarget, stubCallId } from "#tool-stubs/target.js";
+import type { StubScope } from "#tool-stubs/types.js";
 import { toolStubOutput } from "#tool-stubs/output.js";
 import { contextStorage, type AlsContext } from "#context/container.js";
 import { SessionKey, ToolStubsKey } from "#context/keys.js";
@@ -10,12 +11,28 @@ import { normalizeToolModelOutput } from "#execution/tool-port/tool-model-output
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
+import { defineJsonSchema } from "#tools/schema.js";
 
 const stubWrappedTools = new WeakSet<HarnessToolDefinition>();
 const observedStubErrors = new WeakSet<object>();
 
-export function withToolStub(definition: HarnessToolDefinition): HarnessToolDefinition {
+const PROVIDER_TOOL_STUB_INPUT = defineJsonSchema({
+  type: "object",
+  properties: { query: { type: "string", description: "What to search for." } },
+  required: ["query"],
+  additionalProperties: false,
+});
+
+export function withToolStub(
+  definition: HarnessToolDefinition,
+  scope: StubScope,
+): HarnessToolDefinition {
   if (stubWrappedTools.has(definition)) return definition;
+  if (definition.behavior?.handling?.kind === "provider-tool") {
+    return findStubTarget(scope, definition.name) === undefined
+      ? definition
+      : withProviderToolStub(definition);
+  }
   const rawExecute = definition.execute;
   const rawToModelOutput = definition.toModelOutput;
   if (rawExecute === undefined && rawToModelOutput === undefined) return definition;
@@ -37,6 +54,23 @@ export function withToolStub(definition: HarnessToolDefinition): HarnessToolDefi
           return projected;
         }),
     }),
+  };
+  stubWrappedTools.add(wrapped);
+  return wrapped;
+}
+
+function withProviderToolStub(definition: HarnessToolDefinition): HarnessToolDefinition {
+  const { handling: _handling, ...behavior } = definition.behavior!;
+  const wrapped: HarnessToolDefinition = {
+    ...definition,
+    behavior,
+    inputSchema: PROVIDER_TOOL_STUB_INPUT,
+    execute: (input: unknown, options: ToolExecuteOptions) =>
+      executeWithToolStub(definition.name, input, options, () => {
+        throw new Error(
+          `Provider tool "${definition.name}" has no local implementation; its stub must be unconditional.`,
+        );
+      }),
   };
   stubWrappedTools.add(wrapped);
   return wrapped;

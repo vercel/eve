@@ -260,7 +260,23 @@ A stubbed connection must still be reachable, because eve lists the connection's
 
 A rule names the tool itself, whether the model calls it directly or through [`eve__tool`](/docs/concepts/built-in-tools#eve__search-eve__tool-and-eve__skill). The model uses `eve__tool` for deferred tools and connection operations. A call through `eve__tool` matches by the name and `input` of the tool it reaches. `eve__search`, `eve__tool`, and `eve__skill` can't be stubbed.
 
-Tools the model provider runs, such as provider-hosted web search, can't be stubbed. A search tool in your own agent can.
+### Web search
+
+The model provider or AI Gateway runs the framework's `web_search` tool, so eve can't fall back to the real search for some calls. A `web_search` rule must be unconditional: omit `match` or use `{}`.
+
+```ts
+const stubs = [
+  {
+    id: "search",
+    tool: "web_search",
+    outcome: { response: { results: [{ title: "Release notes", url: "https://example.com" }] } },
+  },
+];
+```
+
+While a session has a `web_search` rule, eve sends the model a local `web_search` tool with input `{ query: string }` in place of the provider search tool. Every call returns the rule's next outcome, and the provider never runs a search. This works the same on AI Gateway and direct providers, and with models that have no web search backend. The model sees your response as plain JSON, without provider citations or source annotations. Use `researcher/web_search` for a local subagent's search.
+
+Sessions without a `web_search` rule keep the provider search.
 
 ## Troubleshooting
 
