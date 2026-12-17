@@ -16,7 +16,7 @@ import type {
 } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { encodeLineBytes } from "#protocol/session-events/envelope.js";
+import { fitLineBytes } from "#protocol/session-events/envelope.js";
 import { linesOf } from "#protocol/session-lines.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { SessionUsageLimit } from "#shared/agent-definition.js";
@@ -619,11 +619,13 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
                 }
                 continue;
               }
-              for (const line of linesOf(item.publication, at)) {
+              for (const raw of linesOf(item.publication, at)) {
+                const fitted = fitLineBytes(raw);
+                if (fitted === undefined) continue;
                 const seq = first + staged.length;
-                if (hasChannelWork) channelItems.push({ kind: "line", line, seq });
+                if (hasChannelWork) channelItems.push({ kind: "line", line: fitted.line, seq });
                 staged.push({
-                  encoded: bytesToBase64(encodeLineBytes(line)),
+                  encoded: bytesToBase64(fitted.bytes),
                   seq,
                 });
               }

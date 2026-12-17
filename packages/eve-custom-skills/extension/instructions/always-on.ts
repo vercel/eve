@@ -5,10 +5,7 @@ import { loadMemoizedTurnSkills, type ScopeSkills } from "../lib/runtime.ts";
 
 function renderAlwaysOn(scopes: readonly ScopeSkills[]): string {
   const sections = scopes.flatMap(({ scope, skills }) => {
-    const section = renderAlwaysOnSection(
-      skills.filter((skill) => skill.applicationMode === "always"),
-      scope,
-    );
+    const section = renderAlwaysOnSection(skills, scope);
     return section === null ? [] : [section];
   });
   const unavailable = scopes.filter((loaded) => loaded.unavailable === true);
@@ -19,6 +16,10 @@ function renderAlwaysOn(scopes: readonly ScopeSkills[]): string {
 }
 
 export default defineDynamic(async (ctx: DynamicContext) => {
-  const content = await loadMemoizedTurnSkills(ctx, renderAlwaysOn);
+  const content = await loadMemoizedTurnSkills(
+    ctx,
+    (skill) => skill.applicationMode === "always",
+    renderAlwaysOn,
+  );
   return content ? defineInstructions({ content }) : null;
 });

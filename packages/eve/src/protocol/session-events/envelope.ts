@@ -143,6 +143,80 @@ export function encodeLineBytes(line: StoredLine | TransportRecord): Uint8Array 
   return bytes;
 }
 
+const REFERENCEABLE_FIELDS: Readonly<Record<string, readonly [inline: string, ref: string]>> = {
+  "call.settled": ["output", "outputRef"],
+  "content.completed": ["value", "valueRef"],
+};
+
+const VALUE_PREVIEW_LENGTH = 256;
+
+export interface FittedLine<TLine extends StoredLine> {
+  readonly line: TLine;
+  readonly bytes: Uint8Array;
+}
+
+export function fitLineBytes<TLine extends StoredLine>(
+  line: TLine,
+  limit: number = MAX_SESSION_LINE_BYTES,
+): FittedLine<TLine> | undefined {
+  let bytes = lineEncoder.encode(encodeLine(line));
+  if (bytes.byteLength <= limit) return { line, bytes };
+  if (!("facts" in line)) return undefined;
+  const commit = line as CommitLine;
+
+  const candidates: {
+    readonly factIndex: number;
+    readonly inlineField: string;
+    readonly refField: string;
+    readonly json: string;
+    readonly size: number;
+  }[] = [];
+
+  commit.facts.forEach((fact, factIndex) => {
+    const { data, type } = fact as { type?: unknown; data?: Record<string, unknown> };
+    const fields = typeof type === "string" ? REFERENCEABLE_FIELDS[type] : undefined;
+    if (fields === undefined || data === undefined) return;
+    const [inlineField, refField] = fields;
+    const value = data[inlineField];
+    if (value === undefined || data[refField] !== undefined) return;
+    const json = JSON.stringify(value) ?? "";
+    candidates.push({
+      factIndex,
+      inlineField,
+      refField,
+      json,
+      size: lineEncoder.encode(json).byteLength,
+    });
+  });
+
+  candidates.sort((a, b) => b.size - a.size);
+
+  const facts = [...commit.facts];
+  let rewritten: CommitLine = commit;
+  for (const candidate of candidates) {
+    const reference: ValueReference = {
+      mediaType: "application/json",
+      preview:
+        candidate.json.length <= VALUE_PREVIEW_LENGTH
+          ? candidate.json
+          : `${candidate.json.slice(0, VALUE_PREVIEW_LENGTH)}…`,
+      size: candidate.size,
+      withheld: true,
+    };
+    const { data, ...rest } = facts[candidate.factIndex] as { data: Record<string, unknown> };
+    const { [candidate.inlineField]: _moved, ...keptData } = data;
+    facts[candidate.factIndex] = {
+      ...rest,
+      data: { ...keptData, [candidate.refField]: reference },
+    };
+    rewritten = { ...commit, facts };
+    bytes = lineEncoder.encode(encodeLine(rewritten));
+    if (bytes.byteLength <= limit) return { line: rewritten as TLine, bytes };
+  }
+
+  throw new SessionLineTooLargeError(bytes.byteLength, limit);
+}
+
 /**
  * What caused something, by the entity that did. The set is open: a reader that meets a cause it
  * doesn't know treats it as the system's.

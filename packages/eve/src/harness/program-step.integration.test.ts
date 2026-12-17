@@ -1,6 +1,8 @@
 import { MockLanguageModelV4 } from "ai/test";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { registerInProcessSubscriptions } from "#execution/hosts.js";
+import { createInProcessSubscriptionOwners } from "#hosts/local/subscriptions.js";
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
@@ -16,6 +18,8 @@ import { createStreamChecker, type Violation } from "#protocol/session-events/ch
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { schemaViolation } from "#protocol/session-events/schemas.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
+import { z } from "#compiled/zod/index.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { defineOpenAPIConnection } from "#definitions/authoring/connections/openapi.js";
 import agentTool from "#public/tools/agent.js";
@@ -110,6 +114,7 @@ function tool(name: string, definition: unknown): readonly [string, unknown] {
 async function withProgramSession<T>(
   input: {
     readonly approval?: Parameters<typeof defineAgent>[0]["approval"];
+    readonly channels?: Readonly<Record<string, unknown>>;
     readonly connections?: Readonly<Record<string, unknown>>;
     readonly js: string;
     readonly maxSubagents?: number;
@@ -134,6 +139,7 @@ async function withProgramSession<T>(
       }),
       name: "program-session",
     },
+    ...(input.channels !== undefined && { channels: input.channels }),
     ...(input.connections !== undefined && { connections: input.connections }),
     tools: {
       [toolName]: workflow({
@@ -509,6 +515,67 @@ describe("workflow({ mode: 'execute', tools: true }) program step", () => {
           },
         ]);
         expect(await violations(runtime, asked.sessionId)).toEqual([]);
+      },
+    );
+  });
+
+  it("starts and stops subscriptions in a program with agent approval and channel checks", async () => {
+    const local = createInProcessSubscriptionOwners();
+    const restore = registerInProcessSubscriptions(local.owners);
+    onTestFinished(() => {
+      restore();
+      local.close();
+    });
+    const accepted: string[] = [];
+    const builds = defineChannel({
+      routes: [POST("/builds", async () => new Response())],
+      experimental: {
+        subscriptions: {
+          catalog: ["finished", "private", "blocked"].map((name) => ({
+            name,
+            description: name,
+            inputSchema: z.object({ project: z.string() }),
+          })),
+          onSubscribe: ({ subscription }) => {
+            if (subscription.event === "private") throw new Error("Project unavailable.");
+            accepted.push(subscription.event);
+          },
+          onEvent: () => null,
+        },
+      },
+    });
+    await withProgramSession(
+      {
+        channels: { builds },
+        tools: [],
+        approval: ({ toolName, toolInput }) =>
+          toolName === "eve__subscribe" && toolInput?.event === "blocked"
+            ? { type: "denied", reason: "Blocked by policy." }
+            : "approved",
+        js: `
+          return Promise.all(["finished", "private", "blocked"].map(async event => {
+            try {
+              const result = await tools.eve__subscribe({
+                source: "builds", event, input: { project: "web" }, ttlMs: 600000
+              });
+              const stopped = await tools.eve__subscription_stop({ id: result.id });
+              return [result.status, stopped.status];
+            } catch (error) {
+              return error.message;
+            }
+          }));
+        `,
+      },
+      async ({ alice, results }) => {
+        await (await alice.send("Watch builds.", { auth: null })).result();
+        expect(results[0]).toMatchObject({
+          result: [
+            ["active", "stopping"],
+            expect.stringContaining("Project unavailable."),
+            "Blocked by policy.",
+          ],
+        });
+        expect(accepted).toEqual(["finished"]);
       },
     );
   });

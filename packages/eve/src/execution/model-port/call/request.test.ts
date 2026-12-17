@@ -24,7 +24,7 @@ const direct = (ttl: "5m" | "1h") =>
 const target = (
   profile: Parameters<typeof cacheAwareWaitTtl>[0]["profile"],
   enabled: boolean | undefined = true,
-) => ({ profile, reference: { promptCache: { experimentalCacheAwareWaits: enabled } } });
+) => ({ profile, reference: { experimentalCacheAwareWaits: enabled } });
 
 const marker = (ttl: "5m" | "1h") => ({
   anthropic: { cacheControl: { type: "ephemeral", ...(ttl === "1h" && { ttl }) } },

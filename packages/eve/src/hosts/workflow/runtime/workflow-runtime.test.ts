@@ -690,6 +690,63 @@ describe("createWorkflowRuntime#createSession", () => {
     expect(startMock.mock.calls[0]?.[2]?.attributes).not.toHaveProperty("$eve.session_agent");
   });
 
+  it("records the channel address a session starts under, without the served agent's scope", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_current");
+    const compiledArtifactsSource = {
+      agentId: "tenant-1/alpha",
+      appRoot: "/agents/alpha",
+      kind: "disk",
+    } satisfies RuntimeCompiledArtifactsSource;
+    mockBundleAndRun(compiledArtifactsSource);
+    startMock.mockResolvedValue({ runId: OWNER_RUN_ID });
+
+    await buildRuntime(compiledArtifactsSource).createSession({
+      adapter,
+      auth: null,
+      continuationToken: "board:b1:a1:thread:t1",
+      input: { message: "hello" },
+    });
+
+    expect(startMock.mock.calls[0]?.[2]?.attributes).toMatchObject({
+      "$eve.session_address": "board:b1:a1:thread:t1",
+    });
+  });
+
+  it("records a scheduled send's placeholder token as the address", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_current");
+    const compiledArtifactsSource = {} as RuntimeCompiledArtifactsSource;
+    mockBundleAndRun(compiledArtifactsSource);
+    startMock.mockResolvedValue({ runId: OWNER_RUN_ID });
+    const placeholder = `slack:eve-scheduled-send:${"a".repeat(64)}`;
+
+    await buildRuntime(compiledArtifactsSource).createSession({
+      adapter,
+      auth: null,
+      continuationToken: placeholder,
+      input: { message: "hello" },
+    });
+
+    expect(startMock).toHaveBeenCalledTimes(1);
+    expect(startMock.mock.calls[0]?.[2]?.attributes).toMatchObject({
+      "$eve.session_address": placeholder,
+    });
+  });
+
+  it("records no address for a session started without a continuation", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_current");
+    const compiledArtifactsSource = {} as RuntimeCompiledArtifactsSource;
+    mockBundleAndRun(compiledArtifactsSource);
+    startMock.mockResolvedValue({ runId: OWNER_RUN_ID });
+
+    await buildRuntime(compiledArtifactsSource).createSession({
+      adapter,
+      auth: null,
+      input: { message: "hello" },
+    });
+
+    expect(startMock.mock.calls[0]?.[2]?.attributes).not.toHaveProperty("$eve.session_address");
+  });
+
   it("refuses to start a session on a world without atomic start hooks", async () => {
     const compiledArtifactsSource = {} as RuntimeCompiledArtifactsSource;
     mockBundleAndRun(compiledArtifactsSource);
@@ -1447,6 +1504,49 @@ describe("createWorkflowRuntime#getLineStream", () => {
     expect(await reader.read()).toEqual({ done: false, value: { line: 1 } });
     expect(await reader.read()).toEqual({ done: true, value: undefined });
   });
+
+  it.each(["completed", "failed", "cancelled"] as const)(
+    "bounds a followed line stream to history when a %s run leaves its stream open",
+    async (status) => {
+      getRunRecordMock.mockResolvedValue({ status });
+      const stored = [{ line: 0 }, { line: 1 }];
+      const cancels: Array<number | undefined> = [];
+      getRunMock.mockImplementation(() => ({
+        getReadable(readOptions?: { startIndex?: number }) {
+          const startIndex = readOptions?.startIndex;
+          const readable = new ReadableStream<Uint8Array>({
+            start(controller) {
+              if (startIndex === undefined) return;
+              for (const record of stored.slice(startIndex)) {
+                controller.enqueue(encoder.encode(`${JSON.stringify(record)}\n`));
+              }
+            },
+            cancel() {
+              cancels.push(startIndex);
+            },
+          });
+          return Object.assign(readable, { getTailIndex: async () => stored.length - 1 });
+        },
+      }));
+
+      const runtime = createWorkflowRuntime({
+        compiledArtifactsSource: {} as RuntimeCompiledArtifactsSource,
+      });
+      const replayed: unknown[] = [];
+      for await (const record of await runtime.getLineStream("session-ended", { startIndex: 0 })) {
+        replayed.push(record);
+      }
+      expect(replayed).toEqual(stored);
+
+      const pastTail: unknown[] = [];
+      for await (const record of await runtime.getLineStream("session-ended", { startIndex: 2 })) {
+        pastTail.push(record);
+      }
+      expect(pastTail).toEqual([]);
+      expect(cancels).toContain(0);
+      expect(cancels).toContain(2);
+    },
+  );
 
   it("cancels the opened stream when the session check fails", async () => {
     getRunRecordMock.mockRejectedValue(new WorkflowRunNotFoundError("session-1"));

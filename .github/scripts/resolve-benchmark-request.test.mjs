@@ -591,7 +591,7 @@ test("the consumer runs the in-repo eve-bench action and owns its model selectio
   );
   assert.doesNotMatch(workflow, /vercel-labs\/eve-bench/u);
   assert.doesNotMatch(workflow, /EVE_BENCH_SSH_KEY/u);
-  assert.match(workflow, /uses: \.\/apps\/eve-bench/u);
+  assert.match(workflow, /uses: \$\/apps\/eve-bench/u);
   assert.match(workflow, /reasoning: \$\{\{ needs\.request\.outputs\.reasoning \}\}\n/u);
   assert.doesNotMatch(workflow, /runner-revision:/u);
   assert.match(workflow, /blob-token: \$\{\{ secrets\.EVE_BENCH_BLOB_READ_WRITE_TOKEN \}\}/u);
@@ -606,5 +606,5 @@ test("the consumer runs the in-repo eve-bench action and owns its model selectio
     /agent-paths: \$\{\{ needs\.request\.outputs\.agent-source == 'true' && '\["apps\/bench-agent"\]' \|\| '' \}\}\n/u,
   );
   assert.doesNotMatch(workflow, /^\s+task:/mu);
-  assert.equal((workflow.match(/uses: \.\/apps\/eve-bench/gu) ?? []).length, 1);
+  assert.equal((workflow.match(/uses: \$\/apps\/eve-bench/gu) ?? []).length, 1);
 });

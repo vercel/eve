@@ -22,3 +22,17 @@ export interface WebSearchSelection {
   /** Used when `provider` can't serve the model; without it, that model gets no `web_search`. */
   readonly fallback?: WebSearchFallbackProvider;
 }
+
+export const WEB_SEARCH_TOOL_NAME = "web_search";
+
+export function resolveFrameworkToolFromUpstreamType(type: string): string | null {
+  switch (type) {
+    case WEB_SEARCH_TOOL_NAME:
+    case "web_search_20250305":
+    case "web_search_tool_result":
+    case "web_search_call.action.sources":
+      return WEB_SEARCH_TOOL_NAME;
+    default:
+      return null;
+  }
+}

@@ -13,7 +13,7 @@ import {
   resolveMaxOutputTokens,
 } from "#execution/model-port/call/recovery.js";
 import { retryTransientError } from "#execution/model-port/call/retry.js";
-import { toAiSdkMessages } from "#execution/model-port/message-codec.js";
+import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import { stripInlineImages } from "#harness/strip-inline-images.js";
@@ -26,7 +26,11 @@ import {
   type HarnessRequest,
   type HarnessTool,
 } from "#shared/harness-definition.js";
-import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
+import {
+  awaitsProviderToolResult,
+  flattenProviderToolHistory,
+} from "#shared/provider-tool-history.js";
+import { resolveFrameworkToolFromUpstreamType } from "#shared/web-search.js";
 
 const log = createLogger("harness.tool-loop");
 
@@ -34,12 +38,6 @@ const DEFAULT_MAX_EMPTY_RESPONSE_RETRIES = 3;
 const NO_REPEAT_NOTICE =
   "Do not repeat writes or other side effects that already completed. Do not mention this notice.";
 const EMPTY_RESPONSE_NUDGE = `Your previous reply was empty and was not delivered. Continue the current user request. Reuse completed results when they satisfy the request. If existing results are stale or insufficient, use the appropriate read tools to get fresh results. ${NO_REPEAT_NOTICE}`;
-
-const UPSTREAM_TOOL_TYPE_TO_FRAMEWORK_NAME: Readonly<Record<string, string>> = {
-  web_search_20250305: "web_search",
-  web_search: "web_search",
-  "web_search_call.action.sources": "web_search",
-};
 
 const maxOutputTokensState = defineState<Readonly<Record<string, number | null>> | undefined>(
   "eve/max-output-tokens",
@@ -253,8 +251,8 @@ function collectUnsupportedTools(
 ): readonly string[] {
   const added: string[] = [];
   for (const type of upstreamTypes) {
-    const name = UPSTREAM_TOOL_TYPE_TO_FRAMEWORK_NAME[type];
-    if (name !== undefined && !disabled.has(name) && !added.includes(name)) added.push(name);
+    const name = resolveFrameworkToolFromUpstreamType(type);
+    if (name !== null && !disabled.has(name) && !added.includes(name)) added.push(name);
   }
   return added;
 }
@@ -266,6 +264,15 @@ function buildTurnRecoveryOverride(
   nudge: EmptyResponseNudge | undefined,
 ): HarnessCallOverrides | undefined {
   const tools = filterDisabledTools(request.tools, disabled);
+  const messages =
+    disabled.size > 0
+      ? fromAiSdkMessages(
+          flattenProviderToolHistory(
+            toAiSdkMessages(nudge?.messages ?? request.messages),
+            disabled,
+          ),
+        )
+      : nudge?.messages;
   const notes: { readonly text: string }[] = [];
   if (disabledNote !== undefined) notes.push({ text: disabledNote });
   if (nudge?.instruction !== undefined) notes.push({ text: nudge.instruction });
@@ -273,14 +280,14 @@ function buildTurnRecoveryOverride(
   if (
     tools === undefined &&
     instructions === undefined &&
-    nudge?.messages === undefined &&
+    messages === undefined &&
     nudge?.reasoning === undefined
   ) {
     return undefined;
   }
   return {
     ...(instructions !== undefined && { instructions }),
-    ...(nudge?.messages !== undefined && { messages: nudge.messages }),
+    ...(messages !== undefined && { messages }),
     ...(nudge?.reasoning !== undefined && { reasoning: nudge.reasoning }),
     ...(tools !== undefined && { tools }),
   };

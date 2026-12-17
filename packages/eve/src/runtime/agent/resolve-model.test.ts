@@ -113,6 +113,33 @@ describe("dynamic runtime model resolution", () => {
     expect(modelMetadata).not.toHaveBeenCalled();
   });
 
+  it("carries experimentalCacheAwareWaits on a non-Anthropic AI Gateway selection", async () => {
+    const result = await resolveRuntimeModelSelection({
+      selection: {
+        model: "google/gemini-4-neon",
+        modelContextWindowTokens: 200_000,
+        modelOptions: { experimentalCacheAwareWaits: true },
+      },
+      durability: "durable",
+      modelMetadata: metadataSource(),
+    });
+    expect(result.reference.experimentalCacheAwareWaits).toBe(true);
+  });
+
+  it("rejects a non-boolean experimentalCacheAwareWaits in a dynamic selection", async () => {
+    await expect(
+      resolveRuntimeModelSelection({
+        selection: {
+          model: "google/gemini-4-neon",
+          modelContextWindowTokens: 200_000,
+          modelOptions: { experimentalCacheAwareWaits: "true" as never },
+        },
+        durability: "durable",
+        modelMetadata: metadataSource(),
+      }),
+    ).rejects.toThrow('"modelOptions.experimentalCacheAwareWaits" must be a boolean');
+  });
+
   it("carries prompt cache options on an Anthropic AI Gateway selection", async () => {
     const result = await resolveRuntimeModelSelection({
       selection: {

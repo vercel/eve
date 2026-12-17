@@ -1,7 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { emptySessionView } from "#protocol/session-projection/public-view.js";
+import { emptySessionView as emptyTables, foldLine } from "#protocol/session-projection/fold.js";
+import { snapshotOf } from "#protocol/session-projection/session-view.js";
 import { defaultEvents } from "#channels/slack/defaults.js";
+import { slackChannel } from "#channels/slack/slackChannel.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import type { SlackChannelState, SlackEventContext } from "#channels/slack/types.js";
 import {
@@ -10,7 +14,9 @@ import {
   restoreStatus,
   showStatus,
   showStatusBehindTurn,
+  STATUS_KEEPALIVE_INTERVAL_MS,
   statusWritesSettled,
+  stopStatusKeepalive,
 } from "#channels/slack/thread-status.js";
 import type { ChannelEventContext } from "#definitions/authoring/channel.js";
 
@@ -247,6 +253,55 @@ describe("Slack thread status coalescing", () => {
   });
 });
 
+describe("Slack thread status after an ignored delivery", () => {
+  function queuedView() {
+    const tables = emptyTables();
+    foldLine(
+      tables,
+      {
+        at: "2026-12-16T00:00:00.000Z",
+        facts: [
+          { data: {}, type: "session.started" },
+          { data: { deliveryId: "d_1" }, type: "delivery.admitted" },
+        ],
+      } as never,
+      0,
+      { retention: "operational" },
+    );
+    return snapshotOf(tables);
+  }
+
+  async function settle(
+    outcome: "ignored" | "applied",
+    options: { readonly busy?: boolean; readonly codeChannel?: boolean } = {},
+  ) {
+    const { calls, channel, ctx, gates } = createHarness();
+    (channel.slack as { codeChannel: boolean }).codeChannel = options.codeChannel === true;
+    const context = options.busy === true ? { ...ctx, view: queuedView() } : ctx;
+    const settled = defaultEvents["delivery.settled"]!(
+      { data: { deliveryId: "d_2", outcome }, type: "delivery.settled" } as never,
+      context,
+    );
+    await vi.waitFor(() => expect(gates.length).toBeLessThanOrEqual(1));
+    gates[0]?.resolve();
+    await settled;
+    return [
+      ...calls,
+      ...vi.mocked(channel.slack.request).mock.calls.map(([operation]) => operation),
+    ];
+  }
+
+  it("hides the status when an idle session ignores a delivery", async () => {
+    expect(await settle("ignored")).toEqual([undefined]);
+  });
+
+  it("leaves the status alone while work is queued, after an applied delivery, or in a code channel", async () => {
+    expect(await settle("ignored", { busy: true })).toEqual([]);
+    expect(await settle("applied")).toEqual([]);
+    expect(await settle("ignored", { codeChannel: true })).toEqual([]);
+  });
+});
+
 describe("Slack ordinary-thread Agent Session lifecycle", () => {
   function createThreadSessionHarness(
     sessionResponse: (body: Record<string, unknown>) => Record<string, unknown> = () => ({
@@ -394,5 +449,151 @@ describe("Slack ordinary-thread Agent Session lifecycle", () => {
     await showStatus(quiet.channel, "Thinking...");
     await clearStatus(quiet.channel);
     expect(quiet.sessionStatuses()).toEqual([]);
+  });
+});
+
+describe("Slack thread status active-step keepalive", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function createActiveHarness() {
+    const startTyping = vi.fn(async (_status?: string) => {});
+    const request = vi.fn(async () => ({ ok: true }));
+    const state = {} as SlackChannelState;
+    const channel: SlackEventContext = {
+      slack: { channelId: "C01", codeChannel: false, request, threadTs: "1.0" } as never,
+      state,
+      thread: { startTyping } as never,
+    };
+    return { channel, startTyping };
+  }
+
+  it("refreshes the active status every keepalive interval and resets when status changes", async () => {
+    vi.useFakeTimers();
+    const { channel, startTyping } = createActiveHarness();
+
+    await showStatus(channel, "Thinking...");
+    expect(startTyping.mock.calls.map(([text]) => text)).toEqual(["Thinking..."]);
+
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS - 1_000);
+    expect(startTyping).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await statusWritesSettled(channel);
+    expect(startTyping.mock.calls.map(([text]) => text)).toEqual(["Thinking...", "Thinking..."]);
+
+    await vi.advanceTimersByTimeAsync(40_000);
+    await showStatus(channel, "Running bash...");
+    expect(startTyping.mock.calls.map(([text]) => text)).toEqual([
+      "Thinking...",
+      "Thinking...",
+      "Running bash...",
+    ]);
+
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS - 1_000);
+    expect(startTyping).toHaveBeenCalledTimes(3);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await statusWritesSettled(channel);
+    expect(startTyping.mock.calls.map(([text]) => text)).toEqual([
+      "Thinking...",
+      "Thinking...",
+      "Running bash...",
+      "Running bash...",
+    ]);
+
+    await clearStatus(channel);
+  });
+
+  it("stops refreshing on clearStatus, hideStatus, and adapter.close", async () => {
+    vi.useFakeTimers();
+    const first = createActiveHarness();
+    await showStatus(first.channel, "Thinking...");
+    await clearStatus(first.channel);
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS * 2);
+    expect(first.startTyping.mock.calls.map(([text]) => text ?? "")).toEqual(["Thinking...", ""]);
+
+    const second = createActiveHarness();
+    await showStatus(second.channel, "Working...");
+    await hideStatus(second.channel);
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS * 2);
+    expect(second.startTyping.mock.calls.map(([text]) => text ?? "")).toEqual(["Working...", ""]);
+
+    const third = createActiveHarness();
+    await showStatus(third.channel, "Long step...");
+    const compiled = slackChannel();
+    expect(isCompiledChannel(compiled)).toBe(true);
+    if (isCompiledChannel(compiled)) {
+      compiled.adapter.close?.(third.channel.state);
+    }
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS * 2);
+    expect(third.startTyping.mock.calls.map(([text]) => text)).toEqual(["Long step..."]);
+  });
+
+  it("drains an in-flight keepalive write before clearStatus clears the indicator", async () => {
+    vi.useFakeTimers();
+    const { calls, channel, gates } = createHarness();
+
+    const initial = showStatus(channel, "Thinking...");
+    await Promise.resolve();
+    gates[0]!.resolve();
+    await initial;
+
+    vi.advanceTimersByTime(STATUS_KEEPALIVE_INTERVAL_MS);
+    expect(calls).toEqual(["Thinking...", "Thinking..."]);
+
+    const clearing = clearStatus(channel);
+    expect(calls).toEqual(["Thinking...", "Thinking..."]);
+
+    gates[1]!.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toEqual(["Thinking...", "Thinking...", undefined]);
+    gates[2]!.resolve();
+    await clearing;
+    stopStatusKeepalive(channel.state, { close: true });
+  });
+
+  it("does not arm keepalive timers for code channels", async () => {
+    vi.useFakeTimers();
+    const startTyping = vi.fn(async () => {});
+    const state = { codeChannel: true } as SlackChannelState;
+    const channel: SlackEventContext = {
+      slack: { channelId: "C01", codeChannel: true, request: vi.fn(), threadTs: "" } as never,
+      state,
+      thread: { startTyping } as never,
+    };
+
+    await showStatus(channel, "Thinking...");
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS * 3);
+    expect(startTyping).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels a pending keepalive before showStatus writes so a slow write cannot be overwritten by stale text", async () => {
+    vi.useFakeTimers();
+    const { calls, channel, gates } = createHarness();
+
+    const first = showStatus(channel, "Thinking...");
+    await Promise.resolve();
+    gates[0]!.resolve();
+    await first;
+
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS - 1_000);
+    const second = showStatus(channel, "Waiting for sign-in...");
+    await Promise.resolve();
+    expect(calls).toEqual(["Thinking...", "Waiting for sign-in..."]);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(calls).toEqual(["Thinking...", "Waiting for sign-in..."]);
+
+    gates[1]!.resolve();
+    await second;
+    expect(channel.state.threadStatus?.text).toBe("Waiting for sign-in...");
+
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS);
+    expect(calls).toEqual(["Thinking...", "Waiting for sign-in...", "Waiting for sign-in..."]);
+    gates[2]!.resolve();
+    await statusWritesSettled(channel);
+    stopStatusKeepalive(channel.state, { close: true });
   });
 });
