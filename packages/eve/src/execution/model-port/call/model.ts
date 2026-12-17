@@ -41,16 +41,28 @@ export function gatewayAgentTag(
   if (tag.length <= MAX_GATEWAY_TAG_LENGTH) return tag;
 }
 
+type DefaultGatewayProvider = {
+  readonly languageModel?: (modelId: string) => Exclude<LanguageModel, string>;
+};
+
+export function resolveDefaultLanguageModel(
+  model: LanguageModel,
+): Exclude<LanguageModel, string> | undefined {
+  if (typeof model !== "string") return model;
+  const provider =
+    (Reflect.get(globalThis, "AI_SDK_DEFAULT_PROVIDER") as DefaultGatewayProvider | undefined) ??
+    gateway;
+  return typeof provider.languageModel === "function" ? provider.languageModel(model) : undefined;
+}
+
 export function withGatewayTraceContext(
   model: LanguageModel,
   profile: ModelProfile,
   createTraceContextHeaders?: () => Record<string, string> | undefined,
 ): LanguageModel {
   if (!profile.gateway || createTraceContextHeaders === undefined) return model;
-  const provider = globalThis.AI_SDK_DEFAULT_PROVIDER ?? gateway;
-  if (typeof model === "string" && typeof provider.languageModel !== "function") return model;
-  const gatewayModel = typeof model === "string" ? provider.languageModel(model) : model;
-  if (gatewayModel.provider.split(".")[0] !== "gateway") return model;
+  const gatewayModel = resolveDefaultLanguageModel(model);
+  if (gatewayModel === undefined || gatewayModel.provider.split(".")[0] !== "gateway") return model;
   const middleware: LanguageModelMiddleware = {
     async transformParams({ params }) {
       const traceHeaders = createTraceContextHeaders();

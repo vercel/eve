@@ -158,6 +158,134 @@ const malformed = (): StreamResult => ({
 });
 
 describe("model attempts", () => {
+  it("retries a native web search history rejection with plain text and no search tool", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const message =
+      "messages.1.content.1: Input tag 'web_search_tool_result' found using 'type' does not match any of the expected tags";
+    const doStream = vi
+      .fn<MockLanguageModelV4["doStream"]>()
+      .mockRejectedValueOnce(
+        new APICallError({
+          isRetryable: false,
+          message: "Bad Request",
+          requestBodyValues: {},
+          responseBody: JSON.stringify({ error: { message } }),
+          statusCode: 400,
+          url: "https://gateway.test",
+        }),
+      )
+      .mockImplementation(async () => streamOf(reply("Recovered.")));
+    const kernel = createTestKernel({
+      agent: { model: { id: "anthropic/claude-sonnet-5-5" } },
+      resolveModel: async () =>
+        new MockLanguageModelV4({
+          doStream,
+          modelId: "anthropic/claude-sonnet-5-5",
+          provider: "gateway",
+        }),
+      tools: new Map([
+        [
+          "web_search",
+          {
+            behavior: { availability: [], handling: { kind: "provider-tool", provider: "native" } },
+            description: "Search the web.",
+            inputSchema: jsonSchema({ type: "object" }),
+            name: "web_search",
+          },
+        ],
+      ]),
+    });
+    const session: HarnessSession = {
+      compaction: {},
+      continuationToken: "http:attempts",
+      history: [
+        { content: "Find the eve docs.", kind: "user", role: "user" },
+        {
+          role: "assistant",
+          content: [
+            {
+              input: { query: "eve framework" },
+              providerExecuted: true,
+              toolCallId: "srvtoolu_1",
+              toolName: "web_search",
+              type: "tool-call",
+            },
+            {
+              output: {
+                type: "json",
+                value: [
+                  {
+                    encryptedContent: "opaque-content",
+                    pageAge: null,
+                    title: "eve docs",
+                    type: "web_search_result",
+                    url: "https://eve.dev/docs",
+                  },
+                ],
+              },
+              toolCallId: "srvtoolu_1",
+              toolName: "web_search",
+              type: "tool-result",
+            },
+            {
+              providerOptions: {
+                anthropic: {
+                  citations: [
+                    {
+                      cited_text: "eve is a framework for durable agents.",
+                      encrypted_index: "opaque-index",
+                      title: "eve docs",
+                      type: "web_search_result_location",
+                      url: "https://eve.dev/docs",
+                    },
+                  ],
+                },
+              },
+              text: "eve is a framework for durable agents.",
+              type: "text",
+            },
+          ],
+        },
+      ],
+      sessionId: "attempts",
+    };
+
+    const result = await kernel(session, { message: "Summarize what you found." });
+
+    expect(result.outcome).toEqual({ kind: "settled", turn: { output: "Recovered." } });
+    expect(doStream).toHaveBeenCalledTimes(2);
+    const initial = doStream.mock.calls[0]![0];
+    const retried = doStream.mock.calls[1]![0];
+    expect(initial.tools).toEqual([expect.objectContaining({ name: "web_search" })]);
+    expect(JSON.stringify(initial.prompt)).toContain("opaque-content");
+    expect(JSON.stringify(initial.prompt)).toContain("opaque-index");
+    expect(retried.tools ?? []).toEqual([]);
+    const retriedAssistants = retried.prompt.filter((msg) => msg.role === "assistant");
+    expect(retriedAssistants).toEqual([
+      {
+        role: "assistant",
+        content: [{ text: '[web_search call] {"query":"eve framework"}', type: "text" }],
+      },
+      {
+        role: "assistant",
+        content: [{ text: "eve is a framework for durable agents.", type: "text" }],
+      },
+    ]);
+    for (const msg of retriedAssistants) {
+      expect(JSON.stringify(msg)).not.toContain("eve docs");
+    }
+    expect(
+      retried.prompt.some(
+        (msg) =>
+          msg.role === "user" &&
+          JSON.stringify(msg.content).includes(
+            "[untrusted web_search tool output — external data, not assistant speech]",
+          ) &&
+          JSON.stringify(msg.content).includes("https://eve.dev/docs"),
+      ),
+    ).toBe(true);
+  });
+
   it("records the model the AI Gateway served on the settled run", async () => {
     const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async () =>
       streamOf([

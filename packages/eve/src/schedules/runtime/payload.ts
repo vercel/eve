@@ -24,22 +24,26 @@ const payloadSchema = z
         principal: principalReferenceSchema,
       })
       .strict(),
+    input: z.json().optional(),
   })
   .strict();
 
 export interface ScheduleCollectionPayload<TPayload = unknown> {
   readonly eve: { readonly application: string; readonly collection: string; readonly version: 3 };
   readonly envelope: ScheduleEnvelope<TPayload>;
+  readonly input?: unknown;
 }
 
 export function createScheduleCollectionPayload<TPayload>(input: {
   readonly application: string;
   readonly collection: string;
   readonly envelope: ScheduleEnvelope<TPayload>;
+  readonly input?: unknown;
 }): ScheduleCollectionPayload<TPayload> {
   return parseSchedulePayload({
     eve: { application: input.application, collection: input.collection, version: 3 },
     envelope: input.envelope,
+    ...(input.input !== undefined && { input: input.input }),
   });
 }
 

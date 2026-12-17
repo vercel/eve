@@ -8,6 +8,7 @@ import { storedProjection } from "#harness/session-machine/view.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import {
   encodeLineBytes,
+  fitLineBytes,
   isStoredLine,
   type StoredLine,
 } from "#protocol/session-events/envelope.js";
@@ -973,7 +974,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           ? {
               kind: liveProgress ? "stored" : "ephemeral",
               emit(progress) {
-                if (liveProgress) run.writer!.put(run.nextSeq++, lineJson({ progress }), false);
+                if (liveProgress) {
+                  const fitted = fitLineBytes({ progress });
+                  if (fitted !== undefined)
+                    run.writer!.put(run.nextSeq++, text.decode(fitted.bytes), false);
+                }
                 return dispatchChannelProgress(config.channelHost, log, {
                   drive: run,
                   event: progress,
@@ -999,8 +1004,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           : [];
       for (const item of flushed) {
         if (item.progress) {
-          if (liveProgress)
-            staged.push({ line: { progress: item.publication }, seq: first + staged.length });
+          if (liveProgress) {
+            const fitted = fitLineBytes({ progress: item.publication });
+            if (fitted !== undefined)
+              staged.push({ line: fitted.line, seq: first + staged.length });
+          }
           channelItems?.push({
             event: item.publication,
             kind: "progress",
@@ -1008,10 +1016,12 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           });
           continue;
         }
-        for (const line of linesOf(item.publication, new Date(item.at).toISOString())) {
+        for (const raw of linesOf(item.publication, new Date(item.at).toISOString())) {
+          const fitted = fitLineBytes(raw);
+          if (fitted === undefined) continue;
           const seq = first + staged.length;
-          staged.push({ line, seq });
-          channelItems?.push({ kind: "line", line, seq });
+          staged.push({ line: fitted.line, seq });
+          channelItems?.push({ kind: "line", line: fitted.line, seq });
         }
       }
       run.nextSeq = first + staged.length;

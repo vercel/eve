@@ -90,7 +90,7 @@ jobs:
           fi
 
       - name: Checkout code under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           ref: ${{ steps.target.outputs.ref }}
           persist-credentials: false
@@ -109,13 +109,13 @@ jobs:
           fi
 
       - name: Checkout benchmark harness
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           path: .benchmark-harness
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .benchmark-harness/.nvmrc
 
@@ -150,7 +150,7 @@ jobs:
 
       - name: Upload plan
         if: steps.skip.outputs.run == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: benchmark-plan
           path: ${{ runner.temp }}/plan.json
@@ -181,22 +181,22 @@ jobs:
       EVALS_PER_LEG: ${{ needs.plan.outputs.evals_per_leg }}
     steps:
       - name: Checkout code under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
 
       - name: Checkout benchmark harness
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           path: .benchmark-harness
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -207,7 +207,7 @@ jobs:
         # release since 0.49.0); older releases read no image tag. The release's
         # checkout also predates this action.
         if: inputs.release == ''
-        uses: ./.github/actions/sandbox-image
+        uses: $/.github/actions/sandbox-image
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -263,7 +263,7 @@ jobs:
 
       - name: Upload leg artifact
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: benchmark-leg-${{ matrix.leg_id }}
           path: ${{ runner.temp }}/leg
@@ -310,22 +310,22 @@ jobs:
       WORKFLOW_POSTGRES_WORKER_CONCURRENCY: "50"
     steps:
       - name: Checkout code under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
 
       - name: Checkout benchmark harness
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           path: .benchmark-harness
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -336,7 +336,7 @@ jobs:
         # release since 0.49.0); older releases read no image tag. The release's
         # checkout also predates this action.
         if: inputs.release == ''
-        uses: ./.github/actions/sandbox-image
+        uses: $/.github/actions/sandbox-image
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -438,7 +438,7 @@ jobs:
 
       - name: Upload leg artifact
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: benchmark-leg-${{ matrix.leg_id }}
           path: ${{ runner.temp }}/leg
@@ -472,16 +472,16 @@ jobs:
       EVALS_PER_LEG: ${{ needs.plan.outputs.evals_per_leg }}
     steps:
       - name: Checkout planned commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -490,7 +490,7 @@ jobs:
         run: pnpm add --global vercel@latest && vercel --version
 
       - name: Resolve eve sandbox image
-        uses: ./.github/actions/sandbox-image
+        uses: $/.github/actions/sandbox-image
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -565,7 +565,7 @@ jobs:
 
       - name: Upload leg artifact
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: benchmark-leg-${{ matrix.leg_id }}
           path: ${{ runner.temp }}/leg
@@ -584,22 +584,22 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout code under test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
 
       - name: Checkout benchmark harness
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           path: .benchmark-harness
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -662,7 +662,7 @@ jobs:
 
       - name: Upload startup results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@v7
         with:
           name: benchmark-dev-startup
           path: ${{ runner.temp }}/dev-startup
@@ -681,17 +681,17 @@ jobs:
       deployment: false
     steps:
       - name: Checkout harness
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           # main's code, never the planned commit: a backfill plans a release.
           ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: "pnpm"
@@ -700,7 +700,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Download plan
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@v8
         with:
           name: benchmark-plan
           path: ${{ runner.temp }}/plan
@@ -711,7 +711,7 @@ jobs:
       - name: Download leg artifacts
         # No match is valid (every leg failed to upload); records mark those legs missing.
         continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@v8
         with:
           pattern: benchmark-leg-*
           path: ${{ runner.temp }}/legs
@@ -719,7 +719,7 @@ jobs:
       - name: Download startup results
         # Absent when the dev-startup job did not upload; its records are marked missing.
         continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@v8
         with:
           name: benchmark-dev-startup
           path: ${{ runner.temp }}/dev-startup

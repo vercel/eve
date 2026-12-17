@@ -1,4 +1,12 @@
 export { surfaceEvents } from "#channel/surface.js";
+export { startsReplyTurn } from "#channel/reply-turn.js";
+export {
+  LiveTurnStatus,
+  THINKING_STATUS,
+  WRITING_STATUS,
+  type LiveDeltaResult,
+  type LiveStatusShownCheck,
+} from "#channel/live-status.js";
 export {
   postedIn,
   signInChallengeText,

@@ -7,6 +7,7 @@ import {
   UNSPECIFIED_INPUT_SCHEMA,
   defineJsonSchema,
   isToolSchema,
+  resolveModelSchema,
   serializeInputSchema,
   serializeOutputSchema,
   toInputSchema,
@@ -483,6 +484,35 @@ describe("toModelSchema", () => {
     expect(output).not.toBe(first);
     expect(await asSchema(first).jsonSchema).toEqual(await asSchema(second).jsonSchema);
     expect(emitInput).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolves Standard, async, AI SDK, and lazy schemas for validation without asSchema", async () => {
+    const asyncStandard = {
+      "~standard": {
+        jsonSchema: { input: () => ({ type: "object" }), output: () => ({ type: "object" }) },
+        validate: async (value: unknown) =>
+          typeof (value as { readonly count?: unknown })?.count === "number"
+            ? { value }
+            : { issues: [{ message: "count must be a number", path: ["count"] }] },
+        vendor: "async-test",
+        version: 1 as const,
+      },
+    };
+    const native = jsonSchema({ type: "object" });
+
+    await expect(
+      resolveModelSchema(asyncStandard, "input")?.validate?.({ count: 3 }),
+    ).resolves.toEqual({ success: true, value: { count: 3 } });
+    await expect(
+      resolveModelSchema(asyncStandard, "input")?.validate?.({ count: "bad" }),
+    ).resolves.toMatchObject({ success: false });
+    expect(resolveModelSchema(native, "input")).toBe(native);
+    expect(resolveModelSchema(() => native, "input")).toBe(native);
+    await expect(
+      resolveModelSchema(() => asyncStandard as never, "input")?.validate?.({ count: 7 }),
+    ).resolves.toEqual({ success: true, value: { count: 7 } });
+    expect(resolveModelSchema(undefined, "input")).toBeUndefined();
+    expect(() => resolveModelSchema({ type: "object" } as never, "input")).toThrow(TypeError);
   });
 });
 

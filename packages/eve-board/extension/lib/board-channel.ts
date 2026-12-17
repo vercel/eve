@@ -5,19 +5,20 @@ import {
   type Channel,
   type ChannelContinuationOps,
   type ChannelFrom,
+  type ChannelRespondOptions,
   type ChannelSendOptions,
   type ChannelSource,
   type MessageContent,
   type TurnPolicy,
   type UploadPolicyInput,
 } from "eve/channels";
-import { call as callOf, type Interaction, type SessionView } from "eve/events";
+import { SessionNotActiveError } from "eve/sessions";
+import { call as callOf, nextPrompt, type Interaction, type SessionView } from "eve/events";
 import {
   createLogger,
   postedIn,
-  renderTextInteraction,
   surfaceEvents,
-  type PromptQueueState,
+  type SignIn,
   type SignInSurface,
 } from "eve/internal/channels";
 
@@ -52,6 +53,18 @@ import {
   formatTaskFollowUpContext,
   formatWatchContext,
 } from "./inbound.ts";
+import {
+  fitsCard,
+  parseInteractionAnswer,
+  parseInteractionCard,
+  renderInteractionFallback,
+  renderInteractionMessage,
+  settleInteractionCard,
+  type InteractionAnswer,
+  type InteractionCard,
+  type InteractionCardOutcome,
+  type InteractionCardSettlement,
+} from "./hitl.ts";
 import {
   DEFAULT_BOARD_ROUTE_BASE,
   LEGACY_BOARD_WAKE_ROUTE,
@@ -96,8 +109,14 @@ const CLAIM_EVENTS = new Set([
   "task.unblocked",
 ]);
 
+/** The messages one prompt went out as, and whether the first holds a typed card that edits can settle. */
+export interface BoardPostedCard {
+  readonly ids: readonly string[];
+  readonly typed: boolean;
+}
+
 /** JSON-serializable state for one board thread's session. */
-export interface BoardChannelState extends PromptQueueState {
+export interface BoardChannelState {
   /** The board key or discovered board ID (`brd_…`) for this session, or omitted on a pinned single-board mount. */
   readonly board?: string | null;
   readonly channel: string | null;
@@ -109,11 +128,23 @@ export interface BoardChannelState extends PromptQueueState {
   task?: BoardClaim | null;
   /** Whether the current turn answers a board-only message, so its automatic replies stay off synced platforms. */
   noSync?: boolean;
+  /** Whether each answered interaction's answer was a board-only message, by interaction ID, until its card settles. */
+  answeredNoSync?: Record<string, boolean>;
+  /** The request a typed reply answers: the one prompt shown now, while the others wait. */
+  shownPromptId?: string;
   pendingSignIns?: Record<string, string>;
+  /** The open approval, question, and budget cards in this thread, by interaction ID, for the edit when they settle. */
+  cards?: Record<string, string>;
+  /** The sign-in cards posted to a private channel, by interaction ID, for the edit when they end. */
+  privateCards?: Record<string, BoardPostedCard>;
 }
 
 export interface BoardThreadHandle {
   reply(input: string | BoardPostOptions): Promise<BoardMessage>;
+  post(channel: string, input: BoardPostOptions): Promise<BoardMessage>;
+  edit(messageId: string, text: string): Promise<void>;
+  read(messageId: string): Promise<BoardMessage>;
+  handleOf(actor: string): Promise<string | undefined>;
   typing(status?: string): Promise<void>;
 }
 
@@ -143,6 +174,15 @@ export interface BoardChannelConfig {
   readonly turnPolicy?: TurnPolicy;
   /** Size and media-type limits for attachments eve downloads from the board. */
   readonly uploadPolicy?: UploadPolicyInput;
+  /**
+   * The private channel where this person (a board actor ID) can be sent a sign-in link, such as their
+   * own `<handle>/main`, or `undefined` for none. A link only goes into that channel, never into a
+   * shared thread, and is never synced to Slack. Without it, sign-in cards in shared threads carry no link.
+   */
+  readonly privateChannelFor?: (
+    principalId: string,
+    state: BoardChannelState,
+  ) => string | undefined;
 }
 
 /** What the board channel reports about a session to tools, hooks, and instrumentation. */
@@ -170,6 +210,7 @@ export function createBoardChannel(
   settings: () => BoardSettings,
   options: BoardChannelConfig = {},
 ): BoardChannel {
+  const omitReply = () => settings().omitReply === true;
   const deploymentFor = async (state: BoardChannelState) =>
     boardClients(await selectBoardAsync(settings(), undefined, state.board)).deployment;
   const keepClaim = async (state: BoardChannelState) => {
@@ -202,8 +243,9 @@ export function createBoardChannel(
   const surface = surfaceEvents<BoardEventContext>({
     post: postChunks,
     restart: "thread",
-    requests: { showOne: showPrompt },
-    signIns: boardSignIns,
+    requests: { show: showRequest, settle: settleCard },
+    omitReply,
+    signIns: (channel) => boardSignIns(channel, options.privateChannelFor),
     typing: async (channel) => {
       await bestEffort("typing", () => channel.board.typing());
     },
@@ -215,7 +257,7 @@ export function createBoardChannel(
     from: ChannelFrom<BoardChannelState>,
     waitUntil: (promise: Promise<unknown>) => void,
   ) => {
-    const wake = coalesced(board.key, () => drainMatches({ board, from }));
+    const wake = coalesced(board.key, () => drainMatches({ board, from, omitReply: omitReply() }));
     if (wake !== undefined) {
       waitUntil(
         wake.catch((error) => logError("board wake-up failed", error, { board: board.key })),
@@ -296,6 +338,26 @@ export function createBoardChannel(
     deliver(payload, ctx) {
       if (payload.state?.task !== undefined) ctx.state.task = payload.state.task;
       if (payload.state?.noSync !== undefined) ctx.state.noSync = payload.state.noSync;
+      const answering = ctx.state.shownPromptId;
+      const cards = postedIn(ctx.state, "cards");
+      const known = (interactionId: string) =>
+        interactionId === answering || cards.get(interactionId) !== undefined;
+      const answered: Record<string, boolean> = {};
+      for (const [interactionId, boardOnly] of Object.entries(ctx.state.answeredNoSync ?? {})) {
+        if (known(interactionId)) answered[interactionId] = boardOnly;
+      }
+      if (payload.answerText !== undefined && answering !== undefined) {
+        answered[answering] = answered[answering] === true || ctx.state.noSync === true;
+      }
+      for (const [interactionId, boardOnly] of Object.entries(
+        payload.state?.answeredNoSync ?? {},
+      )) {
+        if (known(interactionId)) {
+          answered[interactionId] = answered[interactionId] === true || boardOnly;
+        }
+      }
+      if (Object.keys(answered).length > 0) ctx.state.answeredNoSync = answered;
+      else delete ctx.state.answeredNoSync;
     },
 
     routes,
@@ -367,6 +429,7 @@ export function createBoardChannel(
 
     events: {
       ...surface,
+      committed: showNextPrompt,
       async "turn.started"(event, ctx) {
         await keepClaim(ctx.channel.state);
         await surface["turn.started"]?.(event, ctx);
@@ -409,6 +472,7 @@ export function createBoardChannel(
 }
 
 interface Wake {
+  readonly omitReply: boolean;
   readonly boardKey: string | undefined;
   readonly can?: BoardCan;
   readonly deployment: BoardClient;
@@ -425,11 +489,13 @@ interface Wake {
 export async function drainMatches(
   options:
     | {
+        readonly omitReply?: boolean;
         readonly board: ResolvedBoardConfig;
         readonly from: ChannelFrom<BoardChannelState>;
         readonly wait?: number;
       }
     | {
+        readonly omitReply?: boolean;
         readonly settings: BoardSettings;
         readonly board?: string;
         readonly from: ChannelFrom<BoardChannelState>;
@@ -444,6 +510,7 @@ export async function drainMatches(
   const self = await deployment.me();
   const records = new Map<string, Promise<BoardWatchRecord>>();
   const wake: Wake = {
+    omitReply: options.omitReply ?? false,
     boardKey: target.shorthand ? undefined : target.key,
     can: target.can,
     deployment,
@@ -518,35 +585,58 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
   const posted = match.event.message;
   if (posted !== undefined && coversChannel(wake.watchChannel, posted.channel)) return false;
   const idempotencyPrefix = boardKey === undefined ? "board" : `board:${boardKey}`;
-  const start = (
+  const start = async (
     message: BoardMessage,
     context: string,
     idempotencyKey: string,
-    options?: { readonly selfSchedule?: boolean; readonly task?: BoardClaim },
-  ) =>
-    sendRecovering(
-      wake.from(boardSessionAddress(record.id, message, boardKey)),
-      boardMessageContent(message, boardKey),
-      {
-        auth: defaultBoardAuth(message, {
-          key: wake.key,
-          name: wake.name,
-          selfSchedule: options?.selfSchedule ?? false,
-          shorthand: wake.shorthand,
-          watch: record.id,
-        }),
-        context: [formatWatchContext(record, boardKey), context],
+    options?: {
+      readonly selfSchedule?: boolean;
+      readonly task?: BoardClaim;
+      readonly reply?: boolean;
+    },
+  ) => {
+    const source = wake.from(boardSessionAddress(record.id, message, boardKey));
+    const auth = defaultBoardAuth(message, {
+      key: wake.key,
+      name: wake.name,
+      selfSchedule: options?.selfSchedule ?? false,
+      shorthand: wake.shorthand,
+      watch: record.id,
+    });
+    const state = {
+      ...(boardKey !== undefined && { board: boardKey }),
+      channel: message.channel,
+      noSync: message.noSync,
+      threadId: boardThreadId(message),
+      watch: record.id,
+      ...(options?.task !== undefined && { task: options.task }),
+    };
+    const answer =
+      options?.reply === true && options.selfSchedule !== true
+        ? parseInteractionAnswer(message.text)
+        : undefined;
+    if (answer !== undefined) {
+      const outcome = await respondToPrompt(source, answer, {
+        auth,
         idempotencyKey,
-        state: {
-          ...(boardKey !== undefined && { board: boardKey }),
-          channel: message.channel,
+        state: { ...state, answeredNoSync: { [answer.interactionId]: message.noSync } },
+      });
+      if (outcome === "inactive") {
+        await wake.model.reply(boardThreadId(message), {
           noSync: message.noSync,
-          threadId: boardThreadId(message),
-          watch: record.id,
-          ...(options?.task !== undefined && { task: options.task }),
-        },
-      },
-    );
+          text: STALE_PROMPT_NOTICE,
+        });
+      }
+      return true;
+    }
+    return sendRecovering(source, boardMessageContent(message, boardKey), {
+      auth,
+      context: [formatWatchContext(record, boardKey), context],
+      idempotencyKey,
+      state,
+      ...(options?.reply === true && { answerText: message.text }),
+    });
+  };
 
   if (match.event.type === "message.posted") {
     if (posted === undefined || posted.deleted) return false;
@@ -563,11 +653,9 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
     if (record.action.type !== "claim") {
       await start(
         posted,
-        formatBoardContext(posted, boardKey),
+        formatBoardContext(posted, boardKey, { omitReply: wake.omitReply }),
         `${idempotencyPrefix}:${match.id}`,
-        {
-          selfSchedule,
-        },
+        { reply: true, selfSchedule },
       );
       return true;
     }
@@ -580,7 +668,7 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
       posted,
       formatTaskFollowUpContext(posted, boardKey),
       `${idempotencyPrefix}:${match.id}`,
-      { selfSchedule },
+      { reply: true, selfSchedule },
     );
     return true;
   }
@@ -605,7 +693,7 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
     await deployment.label(task.id, { set: { [CLAIM_WATCH_LABEL]: record.id } });
     await start(
       task,
-      formatTaskContext(claimed, boardKey),
+      formatTaskContext(claimed, boardKey, { omitReply: wake.omitReply }),
       `${idempotencyPrefix}:task:${task.id}:${claim.epoch}`,
       { selfSchedule: false, task: claim },
     );
@@ -635,6 +723,28 @@ async function sendRecovering(
     });
     await source.end({ reason: "Stranded by an eve upgrade; the board thread starts over." });
     return await source.send(message, options);
+  }
+}
+
+async function respondToPrompt(
+  source: ChannelSource<BoardChannelState>,
+  answer: InteractionAnswer,
+  options: ChannelRespondOptions<BoardChannelState>,
+): Promise<"delivered" | "inactive"> {
+  const { interactionId, optionId, text } = answer;
+  try {
+    if (optionId !== undefined && text !== undefined) {
+      await source.respond([{ interactionId, optionId, text }], options);
+    } else if (optionId !== undefined) {
+      await source.respond([{ interactionId, optionId }], options);
+    } else {
+      await source.respond([{ interactionId, text: text ?? "" }], options);
+    }
+    return "delivered";
+  } catch (error) {
+    if (!SessionStrandedError.is(error) && !SessionNotActiveError.is(error)) throw error;
+    log.warn("board prompt answered after its session ended", { error });
+    return "inactive";
   }
 }
 
@@ -711,27 +821,289 @@ function threadHandle(
         threadId,
         typeof post === "string" ? { noSync: state.noSync === true, text: post } : post,
       ),
+    post: async (channel, post) => await (await client()).post(channel, post),
+    edit: async (messageId, text) => await (await client()).edit(messageId, text),
+    read: async (messageId) => {
+      const { message, replies } = await (await client()).thread(threadId);
+      const found = [message, ...replies].find((entry) => entry.id === messageId);
+      if (found === undefined) throw new Error(`message ${messageId} is not in thread ${threadId}`);
+      return found;
+    },
+    handleOf: async (actor) =>
+      (await (await client()).actors()).find((entry) => entry.id === actor)?.handle,
     typing: async (status) => await (await client()).typing(threadId, status),
   };
 }
 
-async function showPrompt(channel: BoardEventContext, request: Interaction): Promise<void> {
-  const body = renderTextInteraction(request.request);
-  const freeform =
-    request.request.allowFreeform === true ? "\n\nYou can also reply with a custom answer." : "";
-  await postChunks(channel, `${body}${freeform}\n\nReply in this thread to answer.`);
+function cardOf(request: Interaction): InteractionCard {
+  const { allowFreeform, options, prompt, title } = request.request;
+  const [first = "", ...rest] = prompt.split("\n");
+  const heading = title ?? first;
+  const description = title === undefined ? rest.join("\n").trim() : prompt;
+  return {
+    interactionId: request.interactionId,
+    kind: request.request.kind,
+    status: "open",
+    title: heading.length > 0 ? heading : "Input needed",
+    ...(description.length > 0 && { description }),
+    ...(allowFreeform === true && { allowFreeform }),
+    ...(options !== undefined && options.length > 0 && { options }),
+  };
 }
 
-function boardSignIns(channel: BoardEventContext): SignInSurface {
-  const post = async (text: string) => (await channel.board.reply(text)).id;
+const SIGN_IN_PRIVATE_NEXT = "I sent you the sign-in link privately.";
+const SIGN_IN_UNDELIVERED = "I couldn't send the sign-in link privately.";
+const SIGN_IN_DIRECT_MESSAGE = " Continue in a direct message with this agent.";
+const SIGN_IN_CONTINUATION_ENDED = "(sign-in link removed)";
+const STALE_PROMPT_NOTICE = "That prompt is no longer open. Send a new message to start again.";
+
+function signInCard(
+  signIn: SignIn,
+  where:
+    | { readonly private: true }
+    | {
+        readonly private: false;
+        readonly privateChannel?: string;
+        readonly directMessage?: boolean;
+      } = {
+    private: false,
+  },
+): InteractionCard {
+  const challenge = where.private
+    ? {
+        ...(signIn.instructions !== undefined && { description: signIn.instructions }),
+        signIn: {
+          provider: signIn.name,
+          ...(signIn.url !== undefined && { url: signIn.url }),
+          ...(signIn.userCode !== undefined && { userCode: signIn.userCode }),
+        },
+      }
+    : {
+        description:
+          where.privateChannel !== undefined
+            ? SIGN_IN_PRIVATE_NEXT
+            : where.directMessage === false
+              ? SIGN_IN_UNDELIVERED
+              : `${SIGN_IN_UNDELIVERED}${SIGN_IN_DIRECT_MESSAGE}`,
+        signIn: {
+          provider: signIn.name,
+          ...(where.privateChannel !== undefined && { privateChannel: where.privateChannel }),
+        },
+      };
   return {
-    post,
+    interactionId: signIn.interactionId,
+    kind: "sign-in",
+    status: "open",
+    title: `Authorization required for ${signIn.displayName}`,
+    ...(signIn.principalId !== undefined && { forPrincipal: signIn.principalId }),
+    ...challenge,
+  };
+}
+
+const cardId = (posted: BoardPostedCard) => (posted.typed ? posted.ids[0] : undefined);
+
+async function postCard(
+  send: (text: string) => Promise<BoardMessage>,
+  card: InteractionCard,
+): Promise<BoardPostedCard> {
+  const plainText = async () => {
+    const ids: string[] = [];
+    for (const chunk of splitBoardText(renderInteractionFallback(card))) {
+      ids.push((await send(chunk)).id);
+    }
+    return { ids, typed: false };
+  };
+  if (!fitsCard(card, BOARD_TEXT_LIMIT)) return await plainText();
+  try {
+    return { ids: [(await send(renderInteractionMessage(card))).id], typed: true };
+  } catch (error) {
+    if (boardErrorCode(error) !== "schema_not_found") throw error;
+    log.warn("board has no eve-interaction schema; posted the prompt as plain text", {
+      interactionId: card.interactionId,
+    });
+    return await plainText();
+  }
+}
+
+export async function showCard(channel: BoardEventContext, request: Interaction): Promise<boolean> {
+  const cards = postedIn(channel.state, "cards");
+  if (cards.get(request.interactionId) !== undefined) return true;
+  const noSync = channel.state.noSync === true;
+  const id = cardId(
+    await postCard((text) => channel.board.reply({ noSync, text }), cardOf(request)),
+  );
+  if (id !== undefined) cards.set(request.interactionId, id);
+  return id !== undefined;
+}
+
+export async function showRequest(channel: BoardEventContext, request: Interaction): Promise<void> {
+  if (channel.state.shownPromptId !== undefined) return;
+  await showCard(channel, request);
+  channel.state.shownPromptId = request.interactionId;
+}
+
+export async function showNextPrompt(
+  _line: unknown,
+  { channel, view }: { readonly channel: BoardEventContext; readonly view: SessionView },
+): Promise<void> {
+  const head = nextPrompt(view);
+  if (head === undefined) {
+    delete channel.state.shownPromptId;
+    return;
+  }
+  if (head.interactionId === channel.state.shownPromptId) return;
+  await showCard(channel, head);
+  channel.state.shownPromptId = head.interactionId;
+}
+
+function outcomeOf(kind: InteractionCard["kind"], outcome: string): InteractionCardOutcome {
+  if (outcome === "expired") return "expired";
+  if (outcome === "accepted") {
+    return kind === "approval" ? "approved" : kind === "sign-in" ? "completed" : "answered";
+  }
+  if (outcome === "declined" && kind === "approval") return "denied";
+  return "cancelled";
+}
+
+export async function settleCard(
+  channel: BoardEventContext,
+  settlement: {
+    readonly interactionId: string;
+    readonly outcome: string;
+    readonly answer?: { readonly optionId?: string; readonly text?: string };
+    readonly responder?: { readonly id: string };
+  },
+): Promise<void> {
+  const answeredNoSync = channel.state.answeredNoSync?.[settlement.interactionId];
+  if (channel.state.answeredNoSync !== undefined) {
+    delete channel.state.answeredNoSync[settlement.interactionId];
+  }
+  const cards = postedIn(channel.state, "cards");
+  const id = cards.get(settlement.interactionId);
+  if (id === undefined) return;
+  cards.set(settlement.interactionId, undefined);
+  await bestEffort("card edit", async () => {
+    const message = await channel.board.read(id);
+    const card = parseInteractionCard(message.text);
+    if (card === undefined) return;
+    const redacted = !message.noSync && answeredNoSync !== false;
+    const answer = redacted ? undefined : settlement.answer;
+    const label = card.options?.find((option) => option.id === answer?.optionId)?.label;
+    const answeredBy =
+      redacted || settlement.responder === undefined
+        ? undefined
+        : ((await channel.board.handleOf(settlement.responder.id).catch(() => undefined)) ??
+          settlement.responder.id);
+    const settled: InteractionCardSettlement = {
+      outcome: outcomeOf(card.kind, settlement.outcome),
+      ...(answer?.optionId !== undefined && { optionId: answer.optionId }),
+      ...(label !== undefined && { label }),
+      ...(answer?.text !== undefined && { text: answer.text }),
+      ...(answeredBy !== undefined && { answeredBy }),
+      settledAt: new Date().toISOString(),
+    };
+    const full = renderInteractionMessage(settleInteractionCard(card, settled));
+    const { text: _answer, ...compact } = settled;
+    await channel.board.edit(
+      id,
+      full.length <= BOARD_TEXT_LIMIT
+        ? full
+        : renderInteractionMessage(settleInteractionCard(card, compact)),
+    );
+  });
+}
+
+export function boardSignIns(
+  channel: BoardEventContext,
+  privateChannelFor: BoardChannelConfig["privateChannelFor"],
+): SignInSurface {
+  const privateChannelOf = (signIn: SignIn) =>
+    signIn.principalId === undefined
+      ? undefined
+      : privateChannelFor?.(signIn.principalId, channel.state);
+  const inPrivateChannel = (signIn: SignIn) => {
+    const target = privateChannelOf(signIn);
+    return target !== undefined && target === channel.state.channel;
+  };
+  const rememberPrivate = (interactionId: string, posted: BoardPostedCard | undefined) => {
+    const { [interactionId]: _previous, ...rest } = channel.state.privateCards ?? {};
+    channel.state.privateCards = posted === undefined ? rest : { ...rest, [interactionId]: posted };
+  };
+  const endedCard = (signIn: SignIn, data: { readonly outcome: string }) =>
+    renderInteractionMessage(
+      settleInteractionCard(signInCard(signIn), {
+        outcome: outcomeOf("sign-in", data.outcome),
+        settledAt: new Date().toISOString(),
+      }),
+    );
+  return {
+    post: async (text) => {
+      const card = parseInteractionCard(text);
+      return card === undefined
+        ? (await channel.board.reply(text)).id
+        : cardId(await postCard((rendered) => channel.board.reply(rendered), card));
+    },
     postChallenge: async () => undefined,
-    postStatus: (signIn) =>
-      post(
-        `Authorization required for ${signIn.displayName}. Board threads are shared, so connect it through a private channel with this agent, then reply here.`,
-      ),
+    async deliverPrivately(signIn) {
+      const target = privateChannelOf(signIn);
+      if (target === undefined || inPrivateChannel(signIn)) return false;
+      try {
+        const posted = await postCard(
+          (text) => channel.board.post(target, { noSync: true, text }),
+          signInCard(signIn, { private: true }),
+        );
+        rememberPrivate(signIn.interactionId, posted);
+        return true;
+      } catch (error) {
+        logError("board sign-in delivery failed", error, { channel: target });
+        return false;
+      }
+    },
+    async postStatus(signIn, delivered, alreadyPosted) {
+      if (alreadyPosted === true) return undefined;
+      const here = inPrivateChannel(signIn);
+      const directMessage = privateChannelFor !== undefined;
+      if (!here && !delivered && !directMessage) {
+        log.warn(
+          "board sign-in link can't be sent privately: set privateChannelFor on boardChannel to map a person to their private channel",
+          { interactionId: signIn.interactionId },
+        );
+      }
+      const card = signInCard(
+        signIn,
+        here
+          ? { private: true }
+          : {
+              private: false,
+              privateChannel: delivered ? privateChannelOf(signIn) : undefined,
+              directMessage,
+            },
+      );
+      return cardId(
+        await postCard(
+          (text) => channel.board.reply({ noSync: here || channel.state.noSync === true, text }),
+          card,
+        ),
+      );
+    },
+    async edit(messageId, text) {
+      await bestEffort("sign-in edit", () => channel.board.edit(messageId, text));
+    },
+    formatEnded: endedCard,
+    async settlePrivate(signIn, text) {
+      const posted = channel.state.privateCards?.[signIn.interactionId];
+      if (posted === undefined) return;
+      rememberPrivate(signIn.interactionId, undefined);
+      const ended = parseInteractionCard(text);
+      const first = posted.typed || ended === undefined ? text : renderInteractionFallback(ended);
+      for (const [index, id] of posted.ids.entries()) {
+        await bestEffort("sign-in edit", () =>
+          channel.board.edit(id, index === 0 ? first : SIGN_IN_CONTINUATION_ENDED),
+        );
+      }
+    },
     posted: postedIn(channel.state, "pendingSignIns"),
+    includeResponders: true,
     private: false,
   };
 }
@@ -744,12 +1116,14 @@ function splitBoardText(text: string, limit = BOARD_TEXT_LIMIT): string[] {
   const chunks: string[] = [];
   let rest = text;
   while (rest.length > limit) {
-    const cut = rest.lastIndexOf("\n", limit);
+    const newline = rest.lastIndexOf("\n", limit);
+    const space = rest.lastIndexOf(" ", limit);
+    const cut = newline > limit / 2 ? newline : space;
     let end = cut > limit / 2 ? cut : limit;
     const last = rest.charCodeAt(end - 1);
     if (last >= 0xd800 && last <= 0xdbff) end -= 1;
     chunks.push(rest.slice(0, end));
-    rest = rest.slice(end).replace(/^\n/u, "");
+    rest = rest.slice(end).replace(/^[\n ]/u, "");
   }
   if (rest.length > 0) chunks.push(rest);
   return chunks;

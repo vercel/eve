@@ -180,6 +180,8 @@ export interface ScheduleProvider {
   ): Promise<ScheduleRecord>;
   list(context: ScheduleProviderContext, query: ScheduleList): Promise<SchedulePage>;
   get(context: ScheduleProviderContext, name: string): Promise<ScheduleRecord | null>;
+  /** Reads the stored provider payload separately; returns null when unavailable for this name. */
+  getPayload?(context: ScheduleProviderContext, name: string): Promise<unknown>;
   /** Patch supplied fields; preserve identity, state, target, and omitted fields. */
   update<TPayload>(
     context: ScheduleProviderContext,
@@ -216,7 +218,8 @@ export interface ScheduleClient<TPayload> {
   delete(name: string): Promise<boolean>;
   disable(name: string): Promise<ScheduleRecord>;
   enable(name: string): Promise<ScheduleRecord>;
-  get(name: string): Promise<ScheduleRecord | null>;
+  /** Reads identity, timing, state, timestamps, and editable payload when stored. */
+  get(name: string): Promise<(ScheduleRecord & { readonly payload?: TPayload }) | null>;
   invoke(name: string): Promise<void>;
   list(input?: ScheduleList): Promise<SchedulePage>;
   /** Timing-only updates keep the stored payload and creator; payload replacement captures the updating caller as creator. */

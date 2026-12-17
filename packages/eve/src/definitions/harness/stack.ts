@@ -1370,11 +1370,13 @@ function definedModelOptions({
   gatewayAgentTag,
   providerOptions,
   promptCache,
+  experimentalCacheAwareWaits,
 }: AgentModelOptionsDefinition) {
   return {
     ...(gatewayAgentTag !== undefined && { gatewayAgentTag }),
     ...(providerOptions !== undefined && { providerOptions }),
     ...(promptCache !== undefined && { promptCache }),
+    ...(experimentalCacheAwareWaits !== undefined && { experimentalCacheAwareWaits }),
   };
 }
 

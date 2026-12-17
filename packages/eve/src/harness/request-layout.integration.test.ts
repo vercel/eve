@@ -83,9 +83,9 @@ function normalize(value: unknown): unknown {
   };
   const patterns: readonly [string, RegExp][] = [
     ["time", /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g],
+    ["request", /(?<=requestId\\?"\s*:\s*\\?")[A-Za-z0-9_-]{12,36}/g],
     ["uuid", /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi],
     ["ulid", /(?<![0-9A-Za-z])[0-9A-HJKMNP-TV-Z]{26}(?![0-9A-Za-z])/g],
-    ["request", /(?<=requestId\\?"\s*:\s*\\?")[A-Za-z0-9_-]{12,32}/g],
     ["id", /\b(?:sess|turn|req|call|del|int|task|agent|run|wrun|step|msg|evt)_[A-Za-z0-9]{8,}\b/g],
     ["id", /\b(?:agent|task)-[a-z0-9]{6,}\b/g],
   ];
