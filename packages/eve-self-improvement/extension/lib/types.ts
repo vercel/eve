@@ -54,6 +54,7 @@ export interface Observation {
   outcome?: string;
   durationMs?: number;
   fingerprint?: string;
+  classification?: "resolved" | "unresolved" | "changed" | "unchanged" | "lost";
   transcript?: TranscriptLabel;
   feedback?: "correction" | "success" | "failure";
   confidence?: number;
@@ -141,6 +142,13 @@ export interface TraceInsights {
 export interface FailureCoverage {
   failures: number;
   uncategorized: number;
+  comparison?: {
+    compared: number;
+    resolved: number;
+    changed: number;
+    lost: number;
+    unresolved: number;
+  };
   withShape: number;
   missingText: number;
   unrecorded: number;
@@ -221,7 +229,13 @@ export interface Evidence {
   observationsComplete: boolean;
 }
 /** A capability or UX signal that can justify an improvement. */
-export type Metric = "correction" | "failure" | "latency" | "redundancy" | "friction";
+export type Metric =
+  | "correction"
+  | "classification"
+  | "failure"
+  | "latency"
+  | "redundancy"
+  | "friction";
 /** Counts of reviewed exchanges and recurring quality patterns, never the source text. */
 export interface TranscriptInsights {
   completed: number;
@@ -367,6 +381,7 @@ export interface Experiment {
   evidence?: FindingEvidence;
   traces?: TraceInsights;
   transcripts?: TranscriptInsights;
+  failureCoverage?: Report["failureCoverage"];
   context?: AnalysisContext;
   hypothesis?: Hypothesis;
   attempts: number;
@@ -414,6 +429,8 @@ export interface Report {
     | "interrupted";
   checks: Check[];
   findings: Finding[];
+  /** Failed tool calls and same-call classification changes, without individual error fingerprints. */
+  failureCoverage?: Pick<FailureCoverage, "failures" | "uncategorized" | "comparison">;
   transcripts?: TranscriptInsights;
   experiment?: Pick<
     Experiment,

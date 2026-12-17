@@ -79,6 +79,7 @@ export async function compileAgentConfig(
     extra: {
       readonly contextWindowTokens?: number;
       readonly promptCache?: AgentPromptCacheDefinition;
+      readonly experimentalCacheAwareWaits?: boolean;
       readonly sourceField?: InternalAgentModelDefinition["sourceField"];
     },
   ) =>
@@ -101,6 +102,7 @@ export async function compileAgentConfig(
         {
           contextWindowTokens: def.modelContextWindowTokens,
           promptCache: def.modelOptions?.promptCache,
+          experimentalCacheAwareWaits: def.modelOptions?.experimentalCacheAwareWaits,
         },
       );
   const compactionModel =
@@ -168,6 +170,7 @@ export async function normalizeModelRef(input: {
   readonly gatewayAgentTag?: boolean;
   readonly modelCatalog: CompiledRuntimeModelCatalogLoader;
   readonly promptCache?: AgentPromptCacheDefinition;
+  readonly experimentalCacheAwareWaits?: boolean;
   readonly providerOptions?: Record<string, JsonObject>;
   readonly purpose: string;
   readonly source: ModuleSourceRef;
@@ -217,6 +220,9 @@ export async function normalizeModelRef(input: {
   const options = {
     ...(input.gatewayAgentTag !== undefined && { gatewayAgentTag: input.gatewayAgentTag }),
     ...(input.promptCache !== undefined && { promptCache: input.promptCache }),
+    ...(input.experimentalCacheAwareWaits !== undefined && {
+      experimentalCacheAwareWaits: input.experimentalCacheAwareWaits,
+    }),
     providerOptions,
   };
   if (typeof input.value === "string") {

@@ -80,6 +80,8 @@ export type ChannelAdapter<TCtx extends ChannelAdapterContext<any> = ChannelAdap
   /** @internal */
   createAdapterContext?(base: ChannelAdapterContext<StateOf<TCtx>>): TCtx;
 
+  close?(state: StateOf<TCtx>): void;
+
   readonly fetchFile?: FetchFileFunction;
 
   readonly uploadPolicy?: UploadPolicy;
@@ -214,6 +216,7 @@ export function createAdapterEventDispatcher(input: {
     },
   ) => Promise<void>;
   readonly onAfterDeliver?: () => void;
+  readonly onClose?: () => void;
 }): AdapterEventDispatcher {
   const bg = createBackgroundWork({ adapterKind: input.adapter.kind });
   return {
@@ -255,6 +258,9 @@ export function createAdapterEventDispatcher(input: {
       input.onAfterDeliver?.();
     },
     settle: () => bg.settle(),
-    close: bg.close,
+    close() {
+      bg.close();
+      input.onClose?.();
+    },
   };
 }

@@ -1,10 +1,20 @@
 import type { SessionAuthContext } from "#channel/types.js";
 import { isRequestBoundToAgent, requestMayReachSessionAgent } from "#execution/request-agent.js";
-import { isSessionOperator, readSessionMembers } from "#execution/session-members.js";
-import type { EveChannelConfig } from "#eve-channel/types.js";
+import {
+  isSessionOperator,
+  readSessionMembers,
+  SESSION_ADDRESS_UNRECORDED,
+} from "#execution/session-members.js";
+import type { EveChannelConfig, EveSessionChannelAddress } from "#eve-channel/types.js";
 import { createLogger, logError } from "#context/logging.js";
 
 const log = createLogger("eve.channel.session-access");
+
+function parseChannelAddress(recorded: string): EveSessionChannelAddress | undefined {
+  const separator = recorded.indexOf(":");
+  if (separator <= 0 || separator === recorded.length - 1) return undefined;
+  return { address: recorded.slice(separator + 1), channel: recorded.slice(0, separator) };
+}
 
 export async function admitToSession(input: {
   readonly sessionAccess: EveChannelConfig["sessionAccess"];
@@ -35,8 +45,15 @@ export async function admitToSession(input: {
   if (members.includes(caller)) return undefined;
   if (forwarded !== undefined && members.includes(forwarded)) return undefined;
   if (input.sessionAccess === undefined) return input.unavailable();
+  if (members.address === SESSION_ADDRESS_UNRECORDED) return input.unavailable();
+  const channelAddress =
+    members.address === undefined ? undefined : parseChannelAddress(members.address);
   try {
-    const allowed = await input.sessionAccess(caller, { request: input.request, sessionId });
+    const allowed = await input.sessionAccess(caller, {
+      ...(channelAddress !== undefined && { channelAddress }),
+      request: input.request,
+      sessionId,
+    });
     return allowed ? undefined : input.unavailable();
   } catch (error) {
     const errorId = logError(log, "sessionAccess handler failed", error, {

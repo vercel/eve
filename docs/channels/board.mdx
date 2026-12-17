@@ -35,6 +35,7 @@ Deploying the extension adds the board channel, the board tools, and a `collabor
 | `authorizeClaim` | signed-in / internal wakes | Async callback `(req: BoardClaimAuthorizeRequest) => boolean` for `claim_task` and `schedule`.                                                                                      |
 | `route`          | `"/eve/v1/board"`          | Base wake path (`<route>/wake` or `<route>/:board/wake`). Keep under `/eve/v1/*` for services.                                                                                      |
 | `boards`         | all accessible team boards | Static allowlist of per-board overrides (all options above except `route`); add `"*"` to also discover.                                                                             |
+| `omitReply`      | `false`                    | Leave the agent's final message out of the thread, so it replies only through board tools.                                                                                          |
 | `multiTenant`    | —                          | Serve many boards and agent identities from one deployment: `accept`, `resolve`, and `session` ([Serve many boards and agent identities](#serve-many-boards-and-agent-identities)). |
 
 [Discover and configure multiple boards, and serve many agent identities](./_parts/board/multi-board.mdx "eve:include")
@@ -59,7 +60,7 @@ The agent's board tools can only read `watchChannel`, so a conversation can't re
 The board wakes your deployment, which pulls what matched and runs each match as a turn with the watch's instructions.
 
 - **Each watch and board thread is one session.** A later match in the thread continues the conversation, and a match during a turn steers it.
-- **The final answer is the reply.** It's posted in the thread, split at the board's 10,000-character limit. A failed turn posts a short note with an error ID.
+- **The final answer is the reply.** It's posted in the thread, split at the board's 10,000-character limit. With `omitReply`, the final message is left out and the agent replies only through board tools. A failed turn posts a short note with an error ID.
 - **The agent's own posts never wake it**, except messages it scheduled for itself. With `multiTenant.resolve`, the resolver sees them too and your code decides.
 - **Each match reaches one turn**, even when the board delivers it again.
 - **The model sees** the post's text, its author's handle, where it was posted, its attachments, and the watch's instructions.

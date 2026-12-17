@@ -253,6 +253,7 @@ export function createBoardChannel(
   settings: () => BoardSettings,
   options: BoardChannelConfig = {},
 ): BoardChannel {
+  const omitReply = () => settings().omitReply === true;
   const keepClaim = async (state: BoardChannelState) => {
     const client = state.task == null ? null : await heldBoardClient(settings(), state);
     if (client !== null) await keepBoardClaim(client, state);
@@ -286,6 +287,7 @@ export function createBoardChannel(
     restart: "thread",
     requests: { show: showRequest, settle: settleCard },
     signIns: (channel) => boardSignIns(channel, options.privateChannelFor),
+    omitReply,
   });
 
   const routeBase = normalizeBoardRouteBase(settings().route);
@@ -306,6 +308,7 @@ export function createBoardChannel(
         drainMatches({
           board,
           from,
+          omitReply: omitReply(),
           resolve: settings().multiTenant?.resolve,
           session: settings().multiTenant?.session,
         }),
@@ -431,17 +434,25 @@ export function createBoardChannel(
       }
       if (payload.state?.noSync !== undefined) ctx.state.noSync = payload.state.noSync;
       const answering = ctx.state.shownPromptId;
-      const attempts: [string, boolean][] = Object.entries(payload.state?.answeredNoSync ?? {});
-      if (payload.answerText !== undefined && answering !== undefined) {
-        attempts.unshift([answering, ctx.state.noSync === true]);
+      const cards = postedIn(ctx.state, "cards");
+      const known = (interactionId: string) =>
+        interactionId === answering || cards.get(interactionId) !== undefined;
+      const answered: Record<string, boolean> = {};
+      for (const [interactionId, boardOnly] of Object.entries(ctx.state.answeredNoSync ?? {})) {
+        if (known(interactionId)) answered[interactionId] = boardOnly;
       }
-      if (attempts.length > 0) {
-        const answered = { ...ctx.state.answeredNoSync };
-        for (const [interactionId, boardOnly] of attempts) {
+      if (payload.answerText !== undefined && answering !== undefined) {
+        answered[answering] = answered[answering] === true || ctx.state.noSync === true;
+      }
+      for (const [interactionId, boardOnly] of Object.entries(
+        payload.state?.answeredNoSync ?? {},
+      )) {
+        if (known(interactionId)) {
           answered[interactionId] = answered[interactionId] === true || boardOnly;
         }
-        ctx.state.answeredNoSync = answered;
       }
+      if (Object.keys(answered).length > 0) ctx.state.answeredNoSync = answered;
+      else delete ctx.state.answeredNoSync;
     },
 
     routes,
@@ -720,6 +731,7 @@ interface SessionGrants {
 }
 
 interface Wake {
+  readonly omitReply: boolean;
   readonly boardKey: string | undefined;
   readonly can?: BoardCan;
   readonly deployment: BoardClient;
@@ -746,6 +758,7 @@ interface Wake {
 export async function drainMatches(
   options:
     | {
+        readonly omitReply?: boolean;
         readonly board: ResolvedBoardConfig;
         readonly from: ChannelFrom<BoardChannelState>;
         readonly wait?: number;
@@ -753,6 +766,7 @@ export async function drainMatches(
         readonly session?: BoardSessionResolver;
       }
     | {
+        readonly omitReply?: boolean;
         readonly settings: BoardSettings;
         readonly board?: string;
         readonly from: ChannelFrom<BoardChannelState>;
@@ -818,6 +832,7 @@ export async function drainMatches(
   const firstPull = await pullMatches();
   const records = new Map<string, Promise<BoardWatchRecord>>();
   const wake: Wake = {
+    omitReply: options.omitReply ?? false,
     boardKey: target.shorthand ? undefined : target.key,
     can: watchGrants?.can ?? target.can,
     deployment,
@@ -979,9 +994,16 @@ async function watchDeliveries(
   const key = `${keyPrefix(wake)}:${match.id}`;
   if (record.action.type !== "claim") {
     return [
-      watchDelivery(wake, record, posted, formatBoardContext(posted, boardKey), key, {
-        reply: true,
-      }),
+      watchDelivery(
+        wake,
+        record,
+        posted,
+        formatBoardContext(posted, boardKey, { omitReply: wake.omitReply }),
+        key,
+        {
+          reply: true,
+        },
+      ),
     ];
   }
   if (posted.re === null) return [];
@@ -1038,7 +1060,7 @@ async function resolvedDeliveries(
     deliveries.push({
       address: sessionAddress(wake, target.sessionAddress),
       can: grants.can,
-      context: [formatBoardContext(posted, wake.boardKey)],
+      context: [formatBoardContext(posted, wake.boardKey, { omitReply: wake.omitReply })],
       idempotencyKey: `${keyPrefix(wake)}:${posted.id}:${target.profile}`,
       profile: target.profile,
       reply: true,
@@ -1132,7 +1154,7 @@ async function claimAndDeliver(
     return await deliver(wake, claimedTask, {
       address: sessionAddress(wake, target.sessionAddress),
       can: grants.can,
-      context: [formatTaskContext(claimed, wake.boardKey)],
+      context: [formatTaskContext(claimed, wake.boardKey, { omitReply: wake.omitReply })],
       idempotencyKey: `${keyPrefix(wake)}:task:${task.id}:${claim.epoch}`,
       profile: target.profile,
       releaseOnIdle: target.releaseOnIdle ?? true,
@@ -1188,7 +1210,7 @@ async function claimTask(wake: Wake, match: BoardMatch): Promise<boolean> {
         wake,
         record,
         task,
-        formatTaskContext(claimed, boardKey),
+        formatTaskContext(claimed, boardKey, { omitReply: wake.omitReply }),
         `${keyPrefix(wake)}:task:${task.id}:${claim.epoch}`,
         { reply: false, task: claim },
       ),

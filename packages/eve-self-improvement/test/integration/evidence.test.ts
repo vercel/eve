@@ -478,6 +478,49 @@ test("uncategorized failures are counted with their most common unknown error sh
   });
 });
 
+test("only recurring coverage gaps in complete windows compete with other findings", () => {
+  const unknown = Array.from({ length: 5 }, (_, i) =>
+    observation(i, {
+      outcome: "failed",
+      error: { code: i === 0 ? "unrecognized" : "CALL_FAILED" },
+      attributes: { errorShape: "abc", ...(i === 1 && { errorCategory: "other" }) },
+    }),
+  );
+  const known = Array.from({ length: 16 }, (_, i) =>
+    observation(50 + i, { outcome: "failed", error: { code: "ACCESS_DENIED" } }),
+  );
+  const data = evidence([...unknown, ...known.slice(0, 15), observation(80)]);
+  const [gap, failure] = rankFindings(data);
+  assert.equal(gap.metric, "classification");
+  assert.equal(gap.target, "search");
+  assert.equal(gap.count, 5);
+  assert.equal(gap.samples, 20);
+  assert.equal(gap.principals, 2);
+  assert.equal(failure.metric, "failure");
+  assert.notEqual(gap.id, failure.id);
+  assert.equal(describeFinding(data, gap).samples, 21);
+  const other = unknown.map((o) => ({ ...o, target: "deploy" }));
+  const multi = evidence([...data.observations, ...other]);
+  const next = rankFindings(multi, undefined, [], new Set(), new Set([gap.id]));
+  assert.equal(next[0].metric, "classification");
+  assert.equal(next[0].target, "deploy");
+  assert.equal(rankFindings(multi).filter((f) => f.metric === "classification").length, 1);
+  for (const window of [
+    evidence([...unknown, ...known]),
+    evidence(unknown.map((o) => ({ ...o, session: "retry" }))),
+    evidence(unknown.map((o) => ({ ...o, delegated: { root: "one", parent: "one" } }))),
+    evidence(unknown.map((o) => ({ ...o, kind: "turn" as const }))),
+    evidence([...unknown, observation(90, { kind: "gap", count: 1 })]),
+    { ...data, observationsComplete: false },
+  ])
+    assert.ok(!rankFindings(window).some((f) => f.metric === "classification"));
+  assert.ok(
+    !rankFindings(data, undefined, [], new Set(["session-1"])).some(
+      (f) => f.metric === "classification",
+    ),
+  );
+});
+
 test("unknown failure groups are bounded and account for the long tail", async () => {
   const { uncategorizedFailures } = await import("../../extension/lib/analyze.js");
   const failures = Array.from({ length: 12 }, (_, i) =>

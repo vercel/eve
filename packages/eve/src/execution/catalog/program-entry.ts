@@ -1,5 +1,10 @@
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { SEARCH_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
+import {
+  SEARCH_TOOL_NAME,
+  SKILL_TOOL_NAME,
+  STOP_SUBSCRIPTION_TOOL,
+  SUBSCRIBE_TOOL,
+} from "#protocol/catalog-tools.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import { closestNames } from "./rank.js";
 import type { CatalogSkill } from "#execution/catalog/skills.js";
@@ -19,6 +24,10 @@ export function programEntry(
     return { issue: `"${name}" can't be called from a program; use search({ query }).` };
   }
   const direct = { issue: `"${name}" is in your tool list; call it directly.` };
+  if (name === SUBSCRIBE_TOOL || name === STOP_SUBSCRIPTION_TOOL) {
+    const entry = callable.get(name);
+    return entry?.frameworkTool && entry.rootOnly && entry.execute ? { entry } : direct;
+  }
   if (eveNamespaceReservation(name) !== undefined) return direct;
   const entry = callable.get(name);
   if (entry === undefined) {

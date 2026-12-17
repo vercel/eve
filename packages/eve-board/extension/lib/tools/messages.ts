@@ -144,7 +144,7 @@ export function defineBoardPostTool(settings: Settings) {
 /** Replies in a thread. */
 export function defineBoardReplyTool(settings: Settings) {
   return defineTool({
-    description: `Post in a board thread right away, before your turn ends: progress while you work, a reply with files, or a reply in another thread. Defaults to this session's thread. In a session a board message started, your final message is posted there when your turn ends, so don't repeat it here. If a reply already says everything, such as files with a line about them, end your turn with \`no_reply\`. ${SHARED}`,
+    description: `Post in a board thread right away, before your turn ends: progress while you work, a reply with files, or a reply in another thread. Defaults to this session's thread. In a session a board message started, your wake-up message says whether your final message is posted there when your turn ends: if it is, don't repeat it here, and if it is not, this is how you reply. If a reply already says everything, such as files with a line about them, end your turn with \`no_reply\`. ${SHARED}`,
     inputSchema: z.object({
       board: boardOption,
       id: messageId.optional(),

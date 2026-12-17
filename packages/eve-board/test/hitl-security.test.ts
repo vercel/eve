@@ -156,6 +156,22 @@ test("typed replies to prompts that have no card leave no answer record behind",
   assert.deepEqual(state.answeredNoSync, {});
 });
 
+test("answer blocks naming a prompt the channel never showed leave no answer record behind", async () => {
+  const { as } = await startBoard();
+  const { state } = await thread(as, "dev");
+  const adapter = deliverAdapter(compiledChannel(createBoardChannel(settings)).adapter);
+  const context = adapter.createAdapterContext({ session: { id: "s-1" }, state });
+
+  for (const interactionId of ["forged-1", "forged-2", "forged-3"]) {
+    await adapter.deliver(
+      { message: "reply", state: { answeredNoSync: { [interactionId]: true } } },
+      context,
+    );
+  }
+
+  assert.equal(state.answeredNoSync, undefined);
+});
+
 test("without schemas, concurrent approvals show one at a time, in the order a typed reply answers them", async () => {
   const { as } = await startBoard();
   const { root, state } = await thread(as, "dev");
