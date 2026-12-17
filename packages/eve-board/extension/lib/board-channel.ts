@@ -1003,7 +1003,11 @@ interface Delivery {
 
 async function deliverMatch(wake: Wake, match: BoardMatch): Promise<boolean> {
   const { event } = match;
-  if (event.message !== undefined && coversChannel(wake.watchChannel, event.message.channel)) {
+  if (
+    !wake.stored &&
+    event.message !== undefined &&
+    coversChannel(wake.watchChannel, event.message.channel)
+  ) {
     return false;
   }
   if (wake.revoked) {
@@ -1112,6 +1116,12 @@ async function provenanceOf(wake: Wake, message: BoardMessage): Promise<Provenan
   };
 }
 
+async function storedWatchFor(wake: Wake, match: BoardMatch): Promise<WakeWatch | undefined> {
+  return wake.stored && WATCH_ID_PATTERN.test(match.watcher)
+    ? await wake.recordOf(match.watcher)
+    : undefined;
+}
+
 async function resolvedDeliveries(
   wake: Wake,
   resolve: BoardTargetResolver,
@@ -1119,10 +1129,7 @@ async function resolvedDeliveries(
   posted: BoardMessage,
 ): Promise<readonly Delivery[]> {
   let root: Promise<BoardMessage> | undefined;
-  const watch =
-    wake.stored && WATCH_ID_PATTERN.test(match.watcher)
-      ? await wake.recordOf(match.watcher)
-      : undefined;
+  const watch = await storedWatchFor(wake, match);
   const provenance = await provenanceOf(wake, posted);
   const targets = await resolve({
     kind: "message",
@@ -1184,6 +1191,7 @@ async function resolvedTaskDelivery(
   const { event } = match;
   const task = event.message;
   if (!CLAIM_EVENTS.has(event.type) || task === undefined || task.deleted) return false;
+  const watch = await storedWatchFor(wake, match);
   const provenance = await provenanceOf(wake, task);
   const targets = await resolve({
     eventType: event.type,
@@ -1193,10 +1201,11 @@ async function resolvedTaskDelivery(
     task,
     tenant: wake.tenant ?? null,
     watcher: match.watcher,
+    ...(watch?.stored !== undefined && { watch: watch.stored }),
     ...provenance,
   });
   for (const target of targets) {
-    if (await claimAndDeliver(wake, task, target)) return true;
+    if (await claimAndDeliver(wake, task, target, watch)) return true;
   }
   return false;
 }
@@ -1205,6 +1214,7 @@ async function claimAndDeliver(
   wake: Wake,
   task: BoardMessage,
   target: BoardTarget,
+  watch: WakeWatch | undefined,
 ): Promise<boolean> {
   const grants = await wake.sessionFor(target, await provenanceOf(wake, task));
   if (grants === null) {
@@ -1238,7 +1248,10 @@ async function claimAndDeliver(
     return await deliver(wake, claimedTask, {
       address: target.sessionAddress,
       can: grants.can,
-      context: [formatTaskContext(claimed, wake.boardKey)],
+      context: [
+        ...(watch === undefined ? [] : [formatWatchContext(watch, wake.boardKey)]),
+        formatTaskContext(claimed, wake.boardKey),
+      ],
       idempotencyKey: `${keyPrefix(wake)}:task:${task.id}:${claim.epoch}`,
       profile: target.profile,
       reply: false,

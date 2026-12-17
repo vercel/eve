@@ -48,7 +48,7 @@ const watchChannel = z
 const isWatchStore = (value: unknown): value is BoardWatchStore =>
   typeof value === "object" &&
   value !== null &&
-  ["get", "list", "put", "delete"].every(
+  ["get", "list", "put", "delete", "withLock"].every(
     (method) => typeof (value as Record<string, unknown>)[method] === "function",
   );
 

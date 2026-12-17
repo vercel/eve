@@ -2,8 +2,8 @@ import { BOARD_TAIL_LIMIT, BOARD_TEXT_LIMIT, type BoardClient } from "./client.t
 import type { BoardStoredWatch, BoardTenant, BoardWatchStore } from "./tenancy.ts";
 import {
   assertWatchId,
+  heldRegistration,
   MAX_WATCHES,
-  serialized,
   tooManyWatches,
   writeRegistration,
   type BoardWatch,
@@ -20,10 +20,7 @@ export interface StoredWatchScope {
 }
 
 async function exclusively<T>(scope: StoredWatchScope, run: () => Promise<T>): Promise<T> {
-  const { store, tenant } = scope;
-  return store.withLock === undefined
-    ? await serialized(`watches\n${tenant.team}\n${tenant.board}`, run)
-    : await store.withLock(tenant, run);
+  return await scope.store.withLock(scope.tenant, run);
 }
 
 function ownedBy(scope: StoredWatchScope, watch: BoardStoredWatch | undefined, verb: string) {
@@ -107,14 +104,23 @@ export async function listStoredWatches(
   scope: StoredWatchScope,
   details: boolean,
 ): Promise<BoardWatch[]> {
-  const rows = await scope.store.list(scope.tenant);
+  const [rows, held] = await Promise.all([
+    scope.store.list(scope.tenant),
+    heldRegistration(scope.client),
+  ]);
   return rows
     .filter((row) => row.owner === scope.owner)
-    .map((row) =>
-      details
+    .map((row): BoardWatch => {
+      const base = details
         ? { action: row.action, id: row.id, instructions: row.instructions, tail: row.tail }
-        : { id: row.id, tail: row.tail },
-    );
+        : { id: row.id, tail: row.tail };
+      return held?.watch[row.id] === undefined
+        ? {
+            ...base,
+            problem: `Board watch ${row.id} isn't registered on the board, so it never fires. Remove it with unwatch and create it again.`,
+          }
+        : base;
+    });
 }
 
 export async function removeStoredWatch(

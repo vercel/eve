@@ -116,6 +116,8 @@ export interface BoardTaskMatch {
   readonly matchId: string;
   /** The watcher that matched. */
   readonly watcher: string;
+  /** The stored watch that matched, when `watcher` is one kept in a `multiTenant.watches` store. */
+  readonly watch?: BoardStoredWatch;
   /** The task's message. Who it is for is `task.task?.for`. */
   readonly task: BoardMessage;
   /** The deployment's own actor. */
@@ -221,7 +223,7 @@ export type BoardTenantAccept = (tenant: BoardTenant) => Promise<boolean> | bool
 export interface BoardStoredWatch {
   /** The watch's ID, such as `w-7k3p2q`: 8 characters, unique within the board. */
   readonly id: string;
-  /** The principal ID of the caller who created the watch. Only that principal may update or remove it. */
+  /** The board actor ID of the caller who created the watch, which is unique per synced user and per agent profile. Only that actor may update, list or remove it. */
   readonly owner: string;
   /** The board profile of the session that created the watch, which `resolve` can wake when the watch matches. */
   readonly profile?: string;
@@ -250,8 +252,8 @@ export interface BoardWatchStore {
   delete(tenant: BoardTenant, id: string): Promise<void>;
   /**
    * Runs `run` while no other caller holds the same board's lock, such as under a Postgres advisory lock, so two
-   * changes to one board's watches never overwrite each other across instances. Without it, eve serializes changes
-   * only inside one process.
+   * changes to one board's watches never overwrite each other across instances. Eve runs each whole registration
+   * change, the store write and the board registration, inside it.
    */
-  withLock?<T>(tenant: BoardTenant, run: () => Promise<T>): Promise<T>;
+  withLock<T>(tenant: BoardTenant, run: () => Promise<T>): Promise<T>;
 }

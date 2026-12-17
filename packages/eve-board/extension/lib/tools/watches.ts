@@ -34,7 +34,7 @@ function storedScope(
   const store = settings().multiTenant?.watches;
   if (store === undefined || config.tenant === undefined) return undefined;
   const { boardPrincipal, boardProfile } = boardMetadata(ctx);
-  const owner = boardPrincipal?.id;
+  const owner = boardPrincipal?.actor;
   if (owner === undefined) {
     throw new Error("This session has no verified Board caller, so it can't manage watches.");
   }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import extension from "../extension/extension.ts";
 import type { BoardChannelState } from "../extension/lib/board-channel.ts";
 import { createBoardChannel } from "../extension/lib/board-channel.ts";
 import { createBoardClient, type BoardSettings } from "../extension/lib/client.ts";
@@ -29,12 +30,21 @@ const person = (id: string): BoardPrincipal => ({
   kind: "person",
 });
 
+const syncedUser = (handle: string): BoardPrincipal => ({
+  actor: `board:sync:slack+${handle}`,
+  handle,
+  id: "board:sync:slack",
+  kind: "synced_user",
+  platform: "slack",
+});
+
 const ALICE = person("vercel:user:alice");
 const BOB = person("vercel:user:bob");
 
 function memoryStore() {
   const rows = new Map<string, BoardStoredWatch>();
   const calls: string[] = [];
+  let lock: Promise<void> = Promise.resolve();
   const key = (tenant: BoardTenant, id: string) => `${tenant.board}/${id}`;
   const store: BoardWatchStore = {
     async delete(tenant, id) {
@@ -52,6 +62,14 @@ function memoryStore() {
     async put(tenant, watch) {
       calls.push(`put ${watch.id}`);
       rows.set(key(tenant, watch.id), watch);
+    },
+    async withLock(_tenant, run) {
+      const turn = lock.then(run);
+      lock = turn.then(
+        () => undefined,
+        () => undefined,
+      );
+      return await turn;
     },
   };
   return { calls, rows, store };
@@ -281,4 +299,197 @@ test("a match on a stored watch carries its instructions into the turn, and a wa
   );
   assert.deepEqual(seen, [], "the resolver never sees a watch without instructions");
   assert.equal(lost.deliveries.length, 0);
+});
+
+test("synced users sharing one principal ID own their watches separately: one can't update, remove or list another's", async () => {
+  await startTeamBoards([{ id: TENANT.board, name: "A", team: TENANT.team }]);
+  const { rows, store } = memoryStore();
+  const settings = tenantSettings(store);
+  const watch = defineBoardWatchTool(() => settings);
+  const watches = defineBoardWatchesTool(() => settings);
+  const unwatch = defineBoardUnwatchTool(() => settings);
+  const ana = syncedUser("ana");
+  const bo = syncedUser("bo");
+
+  const created = await runTool(
+    watch,
+    { channel: "work/", instructions: "Summarize it.", text: "ship" },
+    toolOptions(settings, ana, "c1"),
+  );
+  assert.equal(rows.get(`${TENANT.board}/${created.id}`)?.owner, ana.actor);
+  assert.deepEqual((await runTool(watches, {}, toolOptions(settings, bo, "c2"))).watches, []);
+  await assert.rejects(
+    runTool(
+      watch,
+      { channel: "work/", id: created.id, instructions: "Take over.", text: "ship" },
+      toolOptions(settings, bo, "c3"),
+    ),
+    /belongs to another caller/u,
+  );
+  await assert.rejects(
+    runTool(unwatch, { id: created.id }, toolOptions(settings, bo, "c4")),
+    /belongs to another caller/u,
+  );
+  assert.equal(rows.get(`${TENANT.board}/${created.id}`)?.instructions, "Summarize it.");
+  assert.equal((await runTool(watches, {}, toolOptions(settings, ana, "c5"))).watches.length, 1);
+});
+
+test("a watch store must offer withLock, and every registration change runs inside it", async () => {
+  const parses = (watches: unknown) =>
+    (extension.schema as { safeParse(input: unknown): { success: boolean } }).safeParse({
+      multiTenant: { watches },
+      profile: "svc",
+    }).success;
+  const { store } = memoryStore();
+  const { withLock: _removed, ...unlocked } = store;
+  assert.equal(parses(store), true);
+  assert.equal(parses(unlocked), false);
+
+  const teams = await startTeamBoards([{ id: TENANT.board, name: "A", team: TENANT.team }]);
+  const board = teams.byId.get(TENANT.board)!;
+  const registrations = () =>
+    board.calls.filter((call) => /^(POST|PUT) \/watchers$/u.test(call)).length;
+  const inside: number[] = [];
+  const locked: BoardWatchStore = {
+    ...store,
+    async withLock(tenant, run) {
+      const before = registrations();
+      const result = await store.withLock(tenant, run);
+      inside.push(registrations() - before);
+      return result;
+    },
+  };
+  const settings = tenantSettings(locked);
+  const created = await runTool(
+    defineBoardWatchTool(() => settings),
+    { channel: "work/", instructions: "Summarize it.", text: "ship" },
+    toolOptions(settings, ALICE, "c1"),
+  );
+  await runTool(
+    defineBoardUnwatchTool(() => settings),
+    { id: created.id },
+    toolOptions(settings, ALICE, "c2"),
+  );
+  assert.deepEqual(inside, [1, 1], "the board registration is written under the store's lock");
+});
+
+test("a listed stored watch the board doesn't have registered carries a problem", async () => {
+  await startTeamBoards([{ id: TENANT.board, name: "A", team: TENANT.team }]);
+  const { store } = memoryStore();
+  const settings = tenantSettings(store);
+  const watches = defineBoardWatchesTool(() => settings);
+  const created = await runTool(
+    defineBoardWatchTool(() => settings),
+    { channel: "work/", instructions: "Summarize it.", text: "ship" },
+    toolOptions(settings, ALICE, "c1"),
+  );
+  const [healthy] = (await runTool(watches, {}, toolOptions(settings, ALICE, "c2"))).watches;
+  assert.equal(healthy.problem, undefined);
+
+  await createBoardClient({ id: TENANT.board, team: TENANT.team }).register({
+    url: null,
+    watch: {},
+  });
+  for (const details of [false, true]) {
+    const [lost] = (await runTool(watches, { details }, toolOptions(settings, ALICE, "c3")))
+      .watches;
+    assert.equal(lost.id, created.id);
+    assert.match(lost.problem, new RegExp(`${created.id} isn't registered on the board`, "u"));
+  }
+});
+
+test("a stored claim watch's task events reach a resolver with the stored watch, carry its instructions, and skip a watch the store lost", async () => {
+  const teams = await startTeamBoards([{ id: TENANT.board, name: "A", team: TENANT.team }]);
+  const board = teams.byId.get(TENANT.board)!;
+  const { rows, store } = memoryStore();
+  const watched: unknown[] = [];
+  const settings = tenantSettings(store, {
+    multiTenant: {
+      resolve: (match: BoardResolveMatch) => {
+        if (match.kind !== "task") return [];
+        watched.push(match.watch);
+        return [{ ...AGENT, sessionAddress: `s-${match.task.id}` }];
+      },
+      session: () => ({ ...AGENT, board: TENANT.board, team: TENANT.team }),
+      watches: store,
+    },
+  });
+  const created = await runTool(
+    defineBoardWatchTool(() => settings),
+    {
+      channel: "work/",
+      claim: { channel: "work/", from: [ALICE.id] },
+      instructions: "Fix it and say so.",
+    },
+    toolOptions(settings, ALICE, "c1"),
+  );
+  const route = compiledChannel(createBoardChannel(() => settings)).routes.find(
+    (candidate) => candidate.path === "/eve/v1/board/:team/:board/wake",
+  )!;
+  const wake = async (text: string) => {
+    const { task } = await board.as("alice", "/tasks", { channel: "work/a", text });
+    const run = recorder();
+    await triggerWake(
+      route,
+      `https://agent.test/eve/v1/board/${TENANT.team}/${TENANT.board}/wake`,
+      { ...TENANT },
+      run.from,
+      run.deliveries,
+    );
+    return { deliveries: run.deliveries, task };
+  };
+
+  const first = await wake("Fix the cache.");
+  assert.deepEqual(watched, [rows.get(`${TENANT.board}/${created.id}`)]);
+  assert.equal(first.deliveries.length, 1);
+  const context = first.deliveries[0]!.options.context as readonly string[] | undefined;
+  assert.ok(
+    context?.some(
+      (part) => part.includes(`board watch ${created.id}`) && part.includes("Fix it and say so."),
+    ),
+    "the claimed task's turn carries the watch's instructions",
+  );
+
+  rows.clear();
+  watched.length = 0;
+  const lost = await wake("Fix the build.");
+  assert.deepEqual(watched, [], "the resolver never sees a watch the store lost");
+  assert.equal(lost.deliveries.length, 0);
+  const { message } = await createBoardClient({ id: TENANT.board, team: TENANT.team }).thread(
+    lost.task.id,
+  );
+  assert.equal(message.task?.state, "ready", "no session claimed the task");
+});
+
+test("a stored watch may cover the configured watch channel", async () => {
+  const teams = await startTeamBoards([{ id: TENANT.board, name: "A", team: TENANT.team }]);
+  const board = teams.byId.get(TENANT.board)!;
+  const { store } = memoryStore();
+  const settings = tenantSettings(store, {
+    multiTenant: {
+      resolve: (match: BoardResolveMatch) =>
+        match.kind === "message" ? [{ ...AGENT, sessionAddress: `s-${match.message.id}` }] : [],
+      session: () => ({ ...AGENT, board: TENANT.board, team: TENANT.team }),
+      watches: store,
+    },
+    watchChannel: "work/hooks",
+  });
+  await runTool(
+    defineBoardWatchTool(() => settings),
+    { channel: "work/hooks", instructions: "Answer in one line." },
+    toolOptions(settings, ALICE, "c1"),
+  );
+  const route = compiledChannel(createBoardChannel(() => settings)).routes.find(
+    (candidate) => candidate.path === "/eve/v1/board/:team/:board/wake",
+  )!;
+  await board.as("carol", "/messages", { channel: "work/hooks", text: "hello" });
+  const run = recorder();
+  await triggerWake(
+    route,
+    `https://agent.test/eve/v1/board/${TENANT.team}/${TENANT.board}/wake`,
+    { ...TENANT },
+    run.from,
+    run.deliveries,
+  );
+  assert.equal(run.deliveries.length, 1);
 });
