@@ -51,9 +51,10 @@ Merge the telemetry policy with existing host instrumentation when present.
 The extension reads Agent Runs metadata and stores pseudonymized outcomes;
 it does not fetch conversation transcripts or raw tool arguments. Pass optional `telemetry.classify(call)` to add short,
 content-free attributes to each tool observation, such as a subcommand or an
-error category, and to mark calls whose result reports a failure. Failed calls
-keep their error class and code, a non-zero `exitCode` counts as a failure,
-and delegated subagent calls are observed too. Before choosing `no-action`,
+error category, and to mark calls whose result reports a failure. The host
+can inspect the error code locally. The extension masks unrecognized codes
+copied from provider results before storing the observation. A non-zero
+`exitCode` counts as a failure, and delegated subagent calls are observed too. Before choosing `no-action`,
 the analyst checks for gaps in evidence collection. A reproducible gap can
 trigger a tested draft PR without a separate request. Set `telemetry.traces`
 to read recent Agent Runs traces and keep only content-free aggregates such as
@@ -62,9 +63,9 @@ statuses, error codes, finish reasons, step counts and token usage. Pass optiona
 
 ## Diagnose unclassified tool failures
 
-When tool calls fail, `Report.failureCoverage` counts failures and those without a specific category or error code. Each failed or degraded call counts, including retries. A generic `CALL_FAILED` or `ACTION_RESULT_FAILED` code alone does not explain a failure.
+`Report.failureCoverage` counts failed or degraded tool executions, including retries, and how many lack a specific category or error code. A generic `CALL_FAILED` or `ACTION_RESULT_FAILED` code alone does not explain a failure. A blocked repeat still appears in the session as a failed call but does not count as another execution.
 
-Blocked validation repeats count separately from executions. The extension checks known error names, codes, HTTP status fields, and explicit diagnostics before it falls back to error text. It keeps the host's specific category. If a tool replaces an error before returning it, preserve a safe error name or classify the result in `telemetry.classify`. Don't put private details in identifiers. The extension cannot recover information that the tool discarded.
+The extension checks known error names, codes, HTTP status fields, and explicit diagnostics before it falls back to error text. It keeps the host's specific category. If a tool replaces an error before returning it, preserve a safe error name or classify the result in `telemetry.classify`. Don't put private details in identifiers. The extension cannot recover information that the tool discarded.
 
 Use `toolFailureCategory` from `@eve/self-improvement/telemetry` in a tool adapter to label a known failure **before** replacing its message. Pass the tool name and the original `error` or failed `output`. The helper returns a built-in category or `undefined`; it does not decide whether the call failed, run the host classifier, or store anything. For example, a tracing adapter can use the same categories as the observation hook:
 
