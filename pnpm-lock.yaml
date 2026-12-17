@@ -2017,8 +2017,8 @@ importers:
         specifier: 'catalog:'
         version: 4.0.0
       '@vercel/schedules':
-        specifier: 0.0.3
-        version: 0.0.3
+        specifier: 0.1.0
+        version: 0.1.0
       '@vercel/sdk':
         specifier: 1.28.63
         version: 1.28.63
@@ -9814,8 +9814,8 @@ packages:
     resolution: {integrity: sha512-wFYlkheUEofX47e5MWKQ80MumZ+tYmqLc+Ni3DT4mMRXiQdbyg1caH7hSr24CgnGVWmRO0QV8oQwi6Pgyt9CRQ==}
     engines: {node: '>=22.19.0'}
 
-  '@vercel/schedules@0.0.3':
-    resolution: {integrity: sha512-7wTFQjt5U000dmGBkoT47kK8erg3PSo0S+oOd9hOlV+YqnzbRUvOeybkqkr/Ced7wpelk/x7W8itRdsrSnr+LQ==}
+  '@vercel/schedules@0.1.0':
+    resolution: {integrity: sha512-PZLhPCpAwAkUnD7x1qyEozoWPrIr+sUCrlEESBJhLfNBXcj2FLUlbdcgVAPCGnUKZKn0br8cZPqX8wEv7TzyYQ==}
     engines: {node: '>=20.0.0'}
 
   '@vercel/sdk@1.28.63':
@@ -25424,7 +25424,7 @@ snapshots:
       - bare-abort-controller
       - react-native-b4a
 
-  '@vercel/schedules@0.0.3':
+  '@vercel/schedules@0.1.0':
     dependencies:
       '@vercel/oidc': 3.8.10
 
