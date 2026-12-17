@@ -3,6 +3,7 @@ import {
   SUBSCRIPTION_DELIVERY_WORKFLOW_NAME,
   SUBSCRIPTION_KEY_WORKFLOW_NAME,
   SUBSCRIPTION_WORKFLOW_NAME,
+  TOOL_STUB_PLAYBACK_WORKFLOW_NAME,
   WORKFLOW_ENTRY_NAME,
   WORKFLOW_TOOL_RUN_WORKFLOW_NAME,
 } from "#hosts/workflow/runtime/stable-workflow-names.js";
@@ -32,4 +33,8 @@ export const subscriptionDeliveryWorkflowReference = {
 
 export const subscriptionKeyWorkflowReference = {
   workflowId: `workflow//${STABLE_ID_BASE}//${SUBSCRIPTION_KEY_WORKFLOW_NAME}`,
+};
+
+export const toolStubPlaybackWorkflowReference = {
+  workflowId: `workflow//${STABLE_ID_BASE}//${TOOL_STUB_PLAYBACK_WORKFLOW_NAME}`,
 };
