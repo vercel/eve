@@ -625,7 +625,12 @@ test("autoReply: false suppresses content.completed posting and updates inbound 
   let posted = 0;
   const onCompleted = explicitAdapter["content.completed"] as (
     event: { data: { kind: string; value: string } },
-    ctx: { channel: { state: Record<string, unknown>; board: { reply: () => Promise<void>; typing: () => Promise<void> } } },
+    ctx: {
+      state: Record<string, unknown>;
+      board: { reply: () => Promise<void>; typing: () => Promise<void> };
+      continuation: undefined;
+      view: ReturnType<typeof emptySessionView>;
+    },
   ) => Promise<void>;
   const onLazyCompleted = lazyAdapter["content.completed"] as typeof onCompleted;
   const ctx = {
