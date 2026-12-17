@@ -1117,6 +1117,36 @@ test("a watch's instructions are the record this agent posted under the watch's 
   assert.equal((await find("w-twice")).instructions, "Summarize it.");
 });
 
+test("an instruction record outside the configured watch channel is not the watch's record", async () => {
+  await startBoard();
+  const self = await client().me();
+  await createWatch({
+    action: converse,
+    client: client(),
+    id: "w-moved",
+    instructions: "Summarize it.",
+    tail: "incidents",
+    watchChannel: "eve-config/old",
+  });
+
+  await assert.rejects(
+    findWatchRecord({
+      client: client(),
+      id: "w-moved",
+      self,
+      watchChannel: DEFAULT_WATCH_CHANNEL,
+    }),
+    /has no instructions in "eve-config\/watches"/u,
+  );
+
+  await removeWatch({ client: client(), id: "w-moved", watchChannel: DEFAULT_WATCH_CHANNEL });
+  const [stale] = await client().threads({
+    channel: "eve-config/old",
+    label: ["eve-watch=w-moved"],
+  });
+  assert.equal(stale!.message.labels["eve-watch-state"], undefined);
+});
+
 test("a deployment registers the wake route the board can reach", () => {
   const env = { ...process.env };
   try {

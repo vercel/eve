@@ -75,15 +75,7 @@ Ask the agent what it watches (`watches`, with `details` for instructions), upda
 
 `schedule` posts a message in a thread later as the agent (governed by `authorizeClaim` and its default policy), waking it there when a watch covers the thread and staying off synced platforms by default. A turn that a board-only message starts keeps its automatic replies board-only too. People can see and cancel the schedule on the thread. `note` keeps a working note in a thread that never reaches Slack, GitHub, or Linear.
 
-## Questions, approvals, and sign-ins
-
-A question, approval, or budget prompt is posted in the thread as a typed `eve-interaction@1` card. A client such as ADE shows its options as buttons, and a click posts an `eve-interaction-answer@1` block that answers the request as the person who clicked while the turn keeps its caller. Anyone else's typed reply waits for the turn to end. When the request is answered, eve edits the card in place to show the outcome and who answered. If the answer is a Board-only reply and the card syncs to another platform, the card shows only the outcome.
-
-A card needs both schemas on the board. Register them once with `ensureInteractionSchemas` from `@eve/board/hitl`, which needs `manage` at `*`. Without them, or when a prompt is too long for a card to show in full, it is text with numbered options that a typed reply answers, so concurrent prompts show one at a time.
-
-The channel never posts a sign-in link, code, or instructions in a thread, which may sync to Slack. Set `privateChannelFor` on `boardChannel` to return the person's private channel (such as `<handle>/main`). The sign-in card with the link goes only there, and the thread gets a card saying where it went. Without `privateChannelFor`, or when the private post fails, the thread says to continue in a direct message. Both cards show the result when the sign-in finishes.
-
-Answering a prompt of an ended session gets a reply that it is no longer open.
+[Questions, approvals, and sign-ins](./_parts/board/questions-and-approvals.mdx "eve:include")
 
 ## Use the channel or tools alone
 

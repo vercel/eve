@@ -240,9 +240,13 @@ async function ownPost(client: BoardClient, postId: string): Promise<BoardMessag
   }
 }
 
-async function ownRecord(client: BoardClient, id: string): Promise<BoardMessage | undefined> {
+async function ownRecord(
+  client: BoardClient,
+  id: string,
+  watchChannel: string,
+): Promise<BoardMessage | undefined> {
   const message = await ownPost(client, watchRecordId(id));
-  return message?.deleted ? undefined : message;
+  return message?.deleted || message?.channel !== watchChannel ? undefined : message;
 }
 
 export async function findWatchRecord(input: {
@@ -251,7 +255,7 @@ export async function findWatchRecord(input: {
   readonly id: string;
   readonly self: { readonly actor: string };
 }): Promise<BoardWatchRecord> {
-  const message = await ownRecord(input.client, input.id);
+  const message = await ownRecord(input.client, input.id, input.watchChannel);
   const { id } = input;
   if (message === undefined) {
     throw new BoardWatchConfigError(
@@ -646,7 +650,7 @@ export async function removeWatch(input: {
     },
   });
   const self = await client.me();
-  const record = await ownRecord(client, id);
+  const record = await ownRecord(client, id, input.watchChannel);
   if (record?.by.actor === self.actor) {
     await client.label(record.id, { set: { [STATE_LABEL]: "retired" } });
   }

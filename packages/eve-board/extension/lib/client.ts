@@ -533,17 +533,6 @@ function createBoardHandle(board: BoardRef): BoardHandle {
   }
 }
 
-const postListeners = new Set<(message: BoardMessage) => void>();
-
-export function onBoardPost(listener: (message: BoardMessage) => void): void {
-  postListeners.add(listener);
-}
-
-function announced<T extends BoardMessage>(message: T): T {
-  for (const listener of postListeners) listener(message);
-  return message;
-}
-
 export function boardProfileName(profile: string | null | undefined): string {
   return (profile ?? DEFAULT_BOARD_PROFILE).toLowerCase();
 }
@@ -647,12 +636,12 @@ export function createBoardClient(
     },
     post: async (channel, post) => {
       await vet(channel, post.text, false);
-      return announced(writtenOf(await handle.post(channel, postOf(post))));
+      return writtenOf(await handle.post(channel, postOf(post)));
     },
     reply: async (id, post) => {
       if (outgoing !== undefined)
         await vet((await handle.thread(id, { limit: 1 })).message.channel, post.text, true);
-      return announced(writtenOf(await handle.reply(id, postOf(post))));
+      return writtenOf(await handle.reply(id, postOf(post)));
     },
     async edit(id, text) {
       await vetThread(id, text);
