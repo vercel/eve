@@ -804,7 +804,7 @@ function buildRefUpdates(activePlans, published, gitBaseArgs) {
     const needsForce =
       plan.remoteOid !== null && !isLocalAncestor(plan.remoteOid, signedOid, gitBaseArgs);
     if (needsForce && !plan.forced) {
-      fail(
+      throw new Error(
         "! [rejected] " +
           plan.src +
           " -> " +
