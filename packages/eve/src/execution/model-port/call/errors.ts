@@ -13,6 +13,7 @@ import {
   type ScopedAuthorizationRequiredError,
 } from "#shared/authorization-errors.js";
 import { toError, toErrorMessage, walkCauseChain } from "#shared/errors.js";
+import { definedFields } from "#shared/objects.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import {
@@ -21,6 +22,7 @@ import {
   type ModelCallError,
   type ModelErrorReason,
 } from "#shared/model-error.js";
+import { resolveFrameworkToolFromUpstreamType } from "#shared/web-search.js";
 
 const CONTEXT_OVERFLOW_RE =
   /prompt is too long|exceed context limit|input is too long|maximum context length|exceeds the context window|input token count.*exceeds the maximum/i;
@@ -237,7 +239,7 @@ export function extractMaxOutputTokensRejection(
     return undefined;
   }
   const hit =
-    /(?:<=|maximum(?:\s+of)?|at most|limit(?:\s+of)?|cannot exceed|must be less than or equal to|max(?:imum)?\s+value\s+is|up to)\s*([0-9,]+)/i.exec(
+    /(?:<=|>|maximum(?:\s+of)?|at most|limit(?:\s+of)?|cannot exceed|must be less than or equal to|max(?:imum)?\s+value\s+is|up to)\s*([0-9,]+)/i.exec(
       text,
     )?.[1];
   const parsed = hit ? Number(hit.replaceAll(",", "")) : Number.NaN;
@@ -347,6 +349,14 @@ function classifyReason(error: unknown): {
   const { statusCode: status, upstreamType } = readModelSignals(signals);
   const hasTag = (tag: SemanticErrorSummary["tags"][number]) =>
     summary?.tags.includes(tag) === true;
+  const unsupportedTools = [
+    ...new Set(
+      extractUnsupportedProviderToolTypes(error).flatMap((t) => {
+        const name = resolveFrameworkToolFromUpstreamType(t);
+        return name !== null ? [name] : [];
+      }),
+    ),
+  ];
   const out = (
     cls: "retry" | "recoverable" | "terminal",
     kind:
@@ -359,7 +369,18 @@ function classifyReason(error: unknown): {
     withStatus = true,
   ) => ({
     class: cls,
-    reason: { kind, ...(withStatus && status !== undefined && { status }) } as ModelErrorReason,
+    reason: (kind !== "request_rejected"
+      ? definedFields({ kind, status: withStatus ? status : undefined })
+      : definedFields({
+          imageRejected:
+            summary?.id === "model-image-rejected" || isImageRejectionSignals(signals)
+              ? (true as const)
+              : undefined,
+          kind,
+          maxOutputTokensLimit: extractMaxOutputTokensRejection(error)?.maxAllowed,
+          status,
+          unsupportedTools: unsupportedTools.length ? unsupportedTools : undefined,
+        })) as ModelErrorReason,
     retryable: cls === "retry",
   });
 
@@ -421,7 +442,8 @@ function classifyReason(error: unknown): {
     gw?.gatewayTerminal ||
     (upstreamType !== undefined && TERMINAL_TYPES.has(upstreamType)) ||
     (status !== undefined && status >= 400 && status < 500) ||
-    summary?.id === "model-capability-unsupported"
+    summary?.id === "model-capability-unsupported" ||
+    unsupportedTools.length > 0
   ) {
     return out("terminal", "request_rejected");
   }
@@ -471,6 +493,9 @@ export function isContextOverflowError(error: unknown): boolean {
 }
 
 export function isImageRejectionError(error: unknown): boolean {
+  if (isModelCallError(error)) {
+    return error.reason.kind === "request_rejected" && error.reason.imageRejected === true;
+  }
   const s = extractErrorSignals(error);
   return summarizeKnownErrorSignals(s)?.id === "model-image-rejected" || isImageRejectionSignals(s);
 }

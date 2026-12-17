@@ -145,6 +145,16 @@ export function validateHarnessRequest(value: unknown, label: string): HarnessRe
         mustBe(label, `providerOptions.${ns}`, "an object");
     }
   }
+  const pc = value.promptCache;
+  if (pc !== undefined) {
+    if (!isObject(pc)) mustBe(label, "promptCache", "an object");
+    if (pc.mode !== undefined && pc.mode !== "auto" && pc.mode !== "off") {
+      mustBe(label, "promptCache.mode", '"auto" or "off"');
+    }
+    if (pc.ttl !== undefined && pc.ttl !== "5m" && pc.ttl !== "1h") {
+      mustBe(label, "promptCache.ttl", '"5m" or "1h"');
+    }
+  }
   const validated: unknown =
     Array.isArray(value.instructions) &&
     value.instructions.length === instructions.length &&

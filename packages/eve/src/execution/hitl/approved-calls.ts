@@ -21,6 +21,7 @@ import type {
   StepCoordinates,
 } from "#harness/session-machine/view.js";
 import { toErrorMessage } from "#shared/errors.js";
+import { definedFields } from "#shared/objects.js";
 import type { AuthorizationChallenge, SignInCompleted } from "#harness/authorization.js";
 import { signInAttemptKey } from "#harness/hitl/sign-ins.js";
 import type { PromotedTaskCall } from "#harness/types.js";
@@ -121,22 +122,22 @@ export async function runApprovedCalls(input: {
           reportSignIns(approval, invoked ? failure : undefined),
       };
     }),
-    {
+    definedFields({
       abortSignal: input.abortSignal,
       allowTaskPromotion: input.allowTaskPromotion === true,
       approvalMemory: input.approvalMemory,
-      ...(input.beforeToolStart !== undefined && { beforeToolStart: input.beforeToolStart }),
-      ...(input.continuations !== undefined && { continuations: input.continuations }),
+      beforeToolStart: input.beforeToolStart,
+      continuations: input.continuations,
       ctx: input.ctx,
-      ...(input.event !== undefined && { event: input.event }),
-      ...(input.excludedTools !== undefined && { excludedTools: input.excludedTools }),
+      event: input.event,
+      excludedTools: input.excludedTools,
       messages: input.messages,
-      mode: "recheck",
+      mode: "recheck" as const,
       publish: input.publish,
       telemetry: input.telemetry,
       tools: input.tools,
       view: input.view,
-    },
+    }),
   );
   return {
     approvals: batch.asks,

@@ -55,6 +55,7 @@ export function prepareStepRequest(input: {
   readonly ctx?: Pick<ContextAccessor, "get">;
   readonly messages: readonly ModelMessage[];
   readonly profile: ModelProfile;
+  readonly promptCache?: "none";
   readonly providerOptions?: Record<string, JsonObject>;
   readonly session: HarnessSession;
   readonly suppressGatewayTranscripts?: boolean;
@@ -71,6 +72,7 @@ export function prepareStepRequest(input: {
     auth: input.auth ?? null,
     ctx: input.ctx,
     profile,
+    ...(input.promptCache !== undefined && { promptCache: input.promptCache }),
     providerOptions: input.providerOptions,
     session: input.session,
     suppressGatewayTranscripts: input.suppressGatewayTranscripts,

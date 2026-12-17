@@ -13,6 +13,7 @@ import {
   isNoOutputGeneratedError,
   ModelStreamStalledError,
   normalizeModelStreamError,
+  toModelCallError,
   extractUpstreamRejectionMessage,
 } from "#execution/model-port/call/errors.js";
 import { modelCallErrorInfo } from "#execution/model-port/call/failure.js";
@@ -1388,5 +1389,46 @@ describe("isImageRejectionError", () => {
     });
     expect(isImageRejectionError(error)).toBe(false);
     expect(classifyModelCallError(error)).toBe("terminal");
+  });
+
+  it("populates normalized semantic facts on request_rejected ModelErrorReason", () => {
+    const toolErr = toModelCallError(
+      directApiCallError({
+        message: "tool type 'web_search_20250305' is not supported",
+        responseBody: JSON.stringify({
+          error: { message: "tool type 'web_search_20250305' is not supported" },
+        }),
+        statusCode: 400,
+      }),
+    );
+    expect(toolErr.reason).toEqual({
+      kind: "request_rejected",
+      status: 400,
+      unsupportedTools: ["web_search"],
+    });
+
+    const imageErr = toModelCallError(
+      directApiCallError({
+        message: "Could not process image: image exceeds 5 MB maximum",
+        statusCode: 400,
+      }),
+    );
+    expect(imageErr.reason).toEqual({
+      imageRejected: true,
+      kind: "request_rejected",
+      status: 400,
+    });
+
+    const tokensErr = toModelCallError(
+      directApiCallError({
+        message: "max_tokens must be less than or equal to 8192",
+        statusCode: 400,
+      }),
+    );
+    expect(tokensErr.reason).toEqual({
+      kind: "request_rejected",
+      maxOutputTokensLimit: 8192,
+      status: 400,
+    });
   });
 });

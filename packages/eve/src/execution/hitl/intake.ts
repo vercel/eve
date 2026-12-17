@@ -48,6 +48,7 @@ import type {
   StepResult,
 } from "#harness/types.js";
 import { isObject } from "#shared/guards.js";
+import { definedFields } from "#shared/objects.js";
 import type { JsonObject } from "#shared/json.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
@@ -613,17 +614,20 @@ export async function askStepApprovals(
     readonly tools: HarnessToolLookup;
   },
 ): Promise<void> {
-  const next = askApprovals(store.view(), {
-    endsTurn: input.endsTurn,
-    event: input.event,
-    ...(input.excludedTools !== undefined && { excludedTools: input.excludedTools }),
-    messages: input.messages,
-    program: input.program,
-    requests: input.requests,
-    requester: currentRequester(runtime),
-    responseAuthRequiredRequestIds: responsePolicyRequestIds(input.tools, input.requests),
-    tasks: input.tasks,
-  });
+  const next = askApprovals(
+    store.view(),
+    definedFields({
+      endsTurn: input.endsTurn,
+      event: input.event,
+      excludedTools: input.excludedTools,
+      messages: input.messages,
+      program: input.program,
+      requester: currentRequester(runtime),
+      requests: input.requests,
+      responseAuthRequiredRequestIds: responsePolicyRequestIds(input.tools, input.requests),
+      tasks: input.tasks,
+    }),
+  );
   const { history } = store.session();
   await store.apply(next, [...history, ...committedMessages(next)]);
 }
@@ -667,14 +671,14 @@ export async function parkBatch(
   if (step.extendHistory !== undefined) {
     store.setSession(changeHistory(store.session(), { extend: step.extendHistory }));
   }
-  const parked = {
-    ...(step.endsTurn === true && { endsTurn: true as const }),
-    ...(step.excludedTools !== undefined && { excludedTools: step.excludedTools }),
-    ...(step.program !== undefined && { program: step.program }),
+  const parked = definedFields({
+    endsTurn: step.endsTurn === true ? (true as const) : undefined,
     event: step.event,
+    excludedTools: step.excludedTools,
     messages: step.messages,
+    program: step.program,
     tasks,
-  };
+  });
   await (asks.length > 0
     ? askStepApprovals(runtime, store, { ...parked, requests: asks, tools: step.tools })
     : store.apply(suspendStep(store.view(), parked)));
@@ -688,12 +692,12 @@ export async function parkBatch(
     const toStopped = (callId: string, toolName: string, input: unknown) => {
       const version = step.tools.get(toolName)?.version;
       return {
-        call: {
+        call: definedFields({
           callId,
           input: isObject(input) ? (input as JsonObject) : {},
           toolName,
-          ...(version !== undefined && { version }),
-        },
+          version,
+        }),
         connections,
       };
     };

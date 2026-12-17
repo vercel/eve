@@ -32,6 +32,7 @@ import {
   type InstructionBlock,
 } from "#shared/harness-definition.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
+import { definedFields } from "#shared/objects.js";
 import { checksSessionEvents } from "#shared/dev-checks.js";
 import { deepEqual } from "#shared/deep-equal.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
@@ -71,6 +72,9 @@ interface CompactionStageSnapshot {
   readonly tools: Readonly<Record<string, HarnessTool>>;
 }
 
+export const OVERFLOW_UNCOMPACTED_MESSAGE =
+  "The model rejected the request as longer than its context window, and the compaction strategy kept the history as it was.";
+
 interface HistoryBeforeCallInput {
   readonly messages: readonly HarnessModelMessage[];
   readonly promptMessages: readonly HarnessModelMessage[];
@@ -88,54 +92,46 @@ export async function historyBeforeCall(
   store: SessionStore,
   input: HistoryBeforeCallInput,
 ): Promise<HarnessModelMessage[] | undefined> {
-  const {
-    messages,
-    model,
-    overflow,
-    promptMessages,
-    reference,
-    renew,
-    request,
-    requestEnvelopeTokens,
-    snapshot,
-  } = input;
-  const prompt = validateHarnessModelMessages(promptMessages);
-  const config = compactionConfig(store.session().compaction, reference, {
+  const prompt = validateHarnessModelMessages(input.promptMessages);
+  const compaction = compactionConfig(store.session().compaction, input.reference, {
     messages: prompt,
-    requestEnvelopeTokens,
+    requestEnvelopeTokens: input.requestEnvelopeTokens,
   });
-  const tokens = getInputTokenCount(
+  const size = getInputTokenCount(
     prompt,
-    config,
-    requestEnvelopeTokens,
-    config.requestEnvelopeTokens,
+    compaction,
+    input.requestEnvelopeTokens,
+    compaction.requestEnvelopeTokens,
   );
   const { projection } = store.view();
-  const change = lazyChange(runtime, store, {
-    changeId: nextChangeId(projection),
-    prompt,
-    runId: nextRunId(projection),
-    started: {
-      kind: "compaction",
-      trigger: { inputTokens: tokens },
-      turnId: store.position().turnId,
-    },
-  });
-  return await decideHistory(runtime, store, {
-    change,
-    compaction: config,
-    messages,
-    overflow: overflow === true,
-    turnLiveModel: model,
-    turnModel: async () => ({ model, renew }),
-    turnReference: reference,
-    promptMessages: prompt,
-    request,
-    requestEnvelopeTokens,
-    size: tokens,
-    ...(snapshot !== undefined && { snapshot }),
-    telemetryTurnId: activeTurnId(store.position()),
-  });
+  return await decideHistory(
+    runtime,
+    store,
+    definedFields({
+      change: lazyChange(runtime, store, {
+        changeId: nextChangeId(projection),
+        prompt,
+        runId: nextRunId(projection),
+        started: {
+          kind: "compaction" as const,
+          trigger: { inputTokens: size },
+          turnId: store.position().turnId,
+        },
+      }),
+      compaction,
+      messages: input.messages,
+      overflow: input.overflow === true,
+      promptMessages: prompt,
+      request: input.request,
+      requestEnvelopeTokens: input.requestEnvelopeTokens,
+      size,
+      snapshot: input.snapshot,
+      telemetryTurnId: activeTurnId(store.position()),
+      turnLiveModel: input.model,
+      turnModel: async () => ({ model: input.model, renew: input.renew }),
+      turnReference: input.reference,
+    }),
+  );
 }
 
 interface LazyChange {
@@ -215,11 +211,7 @@ export async function decideHistory(
   const turnModel = once(input.turnModel);
   const stack = config.harness;
   if (!hasStage(stack, "compact")) {
-    if (overflow === true) {
-      throw new CompactionOverLimitError(
-        "The model rejected the request as longer than its context window, and the compaction strategy kept the history as it was.",
-      );
-    }
+    if (overflow === true) throw new CompactionOverLimitError(OVERFLOW_UNCOMPACTED_MESSAGE);
     return undefined;
   }
   const compactionChoice = once(() =>
@@ -242,7 +234,11 @@ export async function decideHistory(
     if (fixedRequest !== undefined) return Promise.resolve(fixedRequest);
     let cached = cachedPrefixes.get(model);
     if (cached === undefined) {
-      cached = requestPrefix(stepSourceOf(runtime, store), model);
+      cached = requestPrefix(
+        stepSourceOf(runtime, store),
+        model,
+        runtime.hostPorts.provider.nativeCompaction,
+      );
       cachedPrefixes.set(model, cached);
     }
     return cached;
@@ -257,7 +253,7 @@ export async function decideHistory(
     options?: CompactionCallOptions,
   ): Promise<HarnessCompactionCallResult> => {
     callFailures.forEach(throwIfSessionStreamDead);
-    await openChange();
+    await change.open();
     const defaultChoice = await compactionChoice();
     const executor =
       executors.get(request.model) ??
@@ -297,15 +293,18 @@ export async function decideHistory(
       (request.instructions === undefined && request.tools === "turn" ? "turn" : "none");
     let called: Awaited<ReturnType<typeof run>>;
     try {
-      called = await run({
-        instructions,
-        ...(request.maxOutputTokens !== undefined && { maxOutputTokens: request.maxOutputTokens }),
-        messages: toAiSdkMessages(request.messages),
-        promptCache,
-        ...(request.providerOptions !== undefined && { providerOptions: request.providerOptions }),
-        ...(request.reasoning !== undefined && { reasoning: request.reasoning }),
-        ...(turnTools !== undefined && turnTools),
-      });
+      called = await run(
+        definedFields({
+          instructions,
+          maxOutputTokens: request.maxOutputTokens,
+          messages: toAiSdkMessages(request.messages),
+          promptCache,
+          providerOptions: request.providerOptions,
+          publicTools: turnTools?.publicTools,
+          reasoning: request.reasoning,
+          tools: turnTools?.tools,
+        }),
+      );
     } catch (error) {
       callFailures.push(error);
       if (isContextOverflowError(error)) throw new CompactionOverflowError({ cause: error });
@@ -326,9 +325,13 @@ export async function decideHistory(
       startSummaryRun({ changeId: change.changeId, modelId, runId: change.runId }),
     );
   };
-  const openChange = () => change.open();
   const scale = estimateScale(compaction);
-  const fixedTokens = aroundHistory(input, scale);
+  const fixedTokens =
+    (input.requestEnvelopeTokens ?? 0) * scale +
+    Math.max(
+      0,
+      estimateTokens(input.promptMessages, scale) - estimateTokens(input.messages, scale),
+    );
   const allowsNative = (choice: Awaited<ReturnType<typeof compactionChoice>>): boolean =>
     choice === undefined ||
     (choice.reference.id === turnReference.id &&
@@ -343,17 +346,13 @@ export async function decideHistory(
       };
     }
     const choice = await compactionChoice();
-    if (choice === undefined) return { allowNative: true, ...(await turnIdentity()) };
     const allowNative = allowsNative(choice);
-    if (choice.model !== undefined && !isDefinedModel(choice.model)) {
+    if (choice?.model !== undefined && !isDefinedModel(choice.model)) {
       return { allowNative, ...modelIdentity(choice.model) };
     }
-    if (allowNative) return { allowNative: true, ...(await turnIdentity()) };
-    return {
-      allowNative: false,
-      modelId: choice.reference.id,
-      provider: "compaction.model",
-    };
+    return allowNative
+      ? { allowNative: true, ...(await turnIdentity()) }
+      : { allowNative: false, modelId: choice!.reference.id, provider: "compaction.model" };
   });
   const loadSnapshot = once(async (): Promise<CompactionStageSnapshot> => {
     if (initialSnapshot !== undefined) return initialSnapshot;
@@ -363,46 +362,47 @@ export async function decideHistory(
       tools: toPublicTools(await draft.tools()),
     };
   });
-  const baseFor = (history: readonly HarnessModelMessage[]) => async () => {
-    const { instructions, tools } = await loadSnapshot();
-    return harnessContext(ctx, {
-      history,
-      instructions,
-      model: modelSnapshotOf(turnReference),
-      sessionId: store.session().sessionId,
-      tools,
-      view: store.view().projection.view,
-    });
-  };
   const defaultThreshold = agentSettings(runtime).thresholdPercent;
-  const runAt = (run: DecideRun, history: readonly HarnessModelMessage[]): StrategyRun => ({
-    abortSignal: config.abortSignal ?? new AbortController().signal,
-    base: baseFor(history),
-    call: run.call,
-    ...(defaultThreshold !== undefined && { defaultThreshold }),
-    estimateRatio: scale,
-    fixedTokens,
-    getSandbox: async (options) => {
-      const access = ctx.get(SandboxKey);
-      return (options?.start === true ? await access?.get() : access?.peek?.()) ?? undefined;
-    },
-    identity,
-    overflow: run.overflow,
-    requested: run.requested,
-    summaryRatio: estimateRatio(compaction),
-    model: {
-      ...(compaction.contextWindowTokens !== undefined && {
+  const nativeCompaction = runtime.hostPorts.provider.nativeCompaction;
+  const runAt = (run: DecideRun, history: readonly HarnessModelMessage[]): StrategyRun =>
+    definedFields<StrategyRun>({
+      abortSignal: config.abortSignal ?? new AbortController().signal,
+      base: async () => {
+        const { instructions, tools } = await loadSnapshot();
+        const session = store.session();
+        return harnessContext(
+          ctx,
+          definedFields({
+            history,
+            instructions,
+            model: modelSnapshotOf(turnReference),
+            outputSchema: session.outputSchema,
+            sessionId: session.sessionId,
+            tools,
+            view: store.view().projection.view,
+          }),
+        );
+      },
+      call: run.call,
+      defaultThreshold,
+      estimateRatio: scale,
+      fixedTokens,
+      getSandbox: async (options) => {
+        const access = ctx.get(SandboxKey);
+        return (options?.start === true ? await access?.get() : access?.peek?.()) ?? undefined;
+      },
+      identity,
+      model: definedFields({
         contextWindowTokens: compaction.contextWindowTokens,
+        maxOutputTokens: turnReference.maxOutputTokens,
+        reasoning: turnReference.reasoning,
       }),
-      ...(input.turnReference.maxOutputTokens !== undefined && {
-        maxOutputTokens: input.turnReference.maxOutputTokens,
-      }),
-      ...(input.turnReference.reasoning !== undefined && {
-        reasoning: input.turnReference.reasoning,
-      }),
-    },
-    recompacting: compaction.recentRewrite === true,
-  });
+      nativeCompaction,
+      overflow: run.overflow,
+      recompacting: compaction.recentRewrite === true,
+      requested: run.requested,
+      summaryRatio: estimateRatio(compaction),
+    });
   const compactLayers = stack.layers.flatMap((layer) =>
     typeof layer.definition?.compact === "function" ? [layer.definition.compact] : [],
   );
@@ -418,45 +418,73 @@ export async function decideHistory(
         compact(await compactionContext(runAt(run, history), { history, tokens }), () => below()),
       (): readonly EveModelMessage[] | undefined => undefined,
     );
-  const attempt = async (): Promise<HarnessModelMessage[] | undefined> => {
+  const spendUsage = () => {
+    const spent = summaryUsage.filter((delta) => delta !== undefined);
+    const usage =
+      spent.length === 0
+        ? undefined
+        : spent.reduce<Usage>((total, delta) => addTokenUsage(total, usageOf(delta)), NO_USAGE);
+    if (usage !== undefined && betweenTurns === true) {
+      store.setSession(markUsageReported(store.session(), usage));
+    }
+    return usage;
+  };
+  const finishChange = async (messages: readonly HarnessModelMessage[]) => {
+    await store.publish(
+      completeCompaction({
+        changeId: change.changeId,
+        responseModelId,
+        runId: change.runId,
+        runOpen,
+        summarized: summaryUsage.length > 0,
+        usage: spendUsage(),
+      }),
+      messages,
+    );
+  };
+
+  let messages: HarnessModelMessage[];
+  try {
     const kept = await decide(
-      {
-        call,
-        overflow: input.overflow === true,
-        requested: input.requested === true,
-      },
+      { call, overflow: overflow === true, requested: input.requested === true },
       before,
       input.size,
     );
     callFailures.forEach(throwIfSessionStreamDead);
-    if (kept === undefined) return undefined;
-    const next = toAiSdkMessages(kept) as HarnessModelMessage[];
-    if (deepEqual(next, before)) return undefined;
-    await openChange();
-    const checked = checkHistory(before, next, {
-      limit: fitLimit(compaction.contextWindowTokens, fixedTokens),
-      scale,
-    });
-    await assertFixpoint(
-      checked,
-      (history, tokens) =>
-        decide(
-          {
-            call: refuseCall,
-            overflow: false,
-            requested: false,
+    const next = kept === undefined ? undefined : (toAiSdkMessages(kept) as HarnessModelMessage[]);
+    if (next === undefined || deepEqual(next, before)) {
+      if (overflow === true) throw new CompactionOverLimitError(OVERFLOW_UNCOMPACTED_MESSAGE);
+      if (change.opened) await finishChange(before);
+      return undefined;
+    }
+    await change.open();
+    const limit =
+      compaction.contextWindowTokens === undefined
+        ? Number.POSITIVE_INFINITY
+        : Math.max(1, compaction.contextWindowTokens - fixedTokens);
+    messages = checkHistory(before, next, { limit, scale });
+    if (checksSessionEvents()) {
+      const again = await decide(
+        {
+          call: () => {
+            throw new Error("The compaction strategy compacts what it already returned.");
           },
-          history,
-          tokens,
-        ),
-      { fixedTokens, scale },
-    );
-    return checked;
-  };
-
-  const failOpenChange = async (error: unknown) => {
-    const usage = summaryUsageOf(summaryUsage);
-    countSummaryUsage(store, input.betweenTurns, usage);
+          overflow: false,
+          requested: false,
+        },
+        messages,
+        estimateTokens(messages, scale) + fixedTokens,
+      );
+      if (again !== undefined && !deepEqual(toAiSdkMessages(again), messages)) {
+        throw new Error(
+          "The compaction strategy changes what it returned when asked again. Return the history as it is when nothing needs to change.",
+        );
+      }
+    }
+  } catch (error) {
+    callFailures.forEach(throwIfSessionStreamDead);
+    throwIfSessionStreamDead(error);
+    const usage = spendUsage();
     if (change.opened) {
       await store.publish(
         failChange(store.view().projection.view, {
@@ -466,29 +494,9 @@ export async function decideHistory(
         }),
       );
     }
-  };
-
-  let messages: HarnessModelMessage[];
-  try {
-    const kept = await attempt();
-    if (kept === undefined) {
-      if (input.overflow === true) {
-        throw new CompactionOverLimitError(
-          "The model rejected the request as longer than its context window, and the compaction strategy kept the history as it was.",
-        );
-      }
-      if (change.opened)
-        await settleChange(store, { ...input, responseModelId, runOpen, summaryUsage }, before);
-      return undefined;
-    }
-    messages = kept;
-  } catch (error) {
-    callFailures.forEach(throwIfSessionStreamDead);
-    throwIfSessionStreamDead(error);
-    await failOpenChange(error);
     throw error;
   }
-  await settleChange(store, { ...input, responseModelId, runOpen, summaryUsage }, messages);
+  await finishChange(messages);
   const rewritten = changeHistory(store.session(), { rewrite: messages });
   store.setSession({ ...rewritten, compaction: { ...rewritten.compaction, recentRewrite: true } });
   return messages;
@@ -498,93 +506,6 @@ interface DecideRun {
   readonly call: StrategyRun["call"];
   readonly overflow: boolean;
   readonly requested: boolean;
-}
-
-function refuseCall(): never {
-  throw new Error("The compaction strategy compacts what it already returned.");
-}
-
-function fitLimit(window: number | undefined, fixedTokens: number): number {
-  if (window === undefined) return Number.POSITIVE_INFINITY;
-  return Math.max(1, window - fixedTokens);
-}
-
-function aroundHistory(
-  input: {
-    readonly messages: readonly HarnessModelMessage[];
-    readonly promptMessages: readonly HarnessModelMessage[];
-    readonly requestEnvelopeTokens: number | undefined;
-  },
-  scale = 1,
-): number {
-  const around = Math.max(
-    0,
-    estimateTokens(input.promptMessages, scale) - estimateTokens(input.messages, scale),
-  );
-  return (input.requestEnvelopeTokens ?? 0) * scale + around;
-}
-
-async function assertFixpoint(
-  history: HarnessModelMessage[],
-  again: (
-    history: readonly HarnessModelMessage[],
-    tokens: number,
-  ) => Promise<readonly EveModelMessage[] | undefined>,
-  input: {
-    readonly fixedTokens: number;
-    readonly scale: number;
-  },
-): Promise<void> {
-  if (!checksSessionEvents()) return;
-  const kept = await again(history, estimateTokens(history, input.scale) + input.fixedTokens);
-  if (kept !== undefined && !deepEqual(toAiSdkMessages(kept), history)) {
-    throw new Error(
-      "The compaction strategy changes what it returned when asked again. Return the history as it is when nothing needs to change.",
-    );
-  }
-}
-
-async function settleChange(
-  store: SessionStore,
-  input: {
-    readonly betweenTurns?: true;
-    readonly change: LazyChange;
-    readonly responseModelId: string | undefined;
-    readonly runOpen: boolean;
-    readonly summaryUsage: readonly (TokenUsageDelta | undefined)[];
-  },
-  messages: readonly HarnessModelMessage[],
-): Promise<void> {
-  const { change } = input;
-  const usage = summaryUsageOf(input.summaryUsage);
-  countSummaryUsage(store, input.betweenTurns, usage);
-  await store.publish(
-    completeCompaction({
-      changeId: change.changeId,
-      responseModelId: input.responseModelId,
-      runId: change.runId,
-      runOpen: input.runOpen,
-      summarized: input.summaryUsage.length > 0,
-      usage,
-    }),
-    messages,
-  );
-}
-
-function countSummaryUsage(
-  store: SessionStore,
-  betweenTurns: true | undefined,
-  usage: Usage | undefined,
-) {
-  if (usage !== undefined && betweenTurns === true) {
-    store.setSession(markUsageReported(store.session(), usage));
-  }
-}
-
-function summaryUsageOf(deltas: readonly (TokenUsageDelta | undefined)[]): Usage | undefined {
-  const spent = deltas.filter((delta) => delta !== undefined);
-  if (spent.length === 0) return undefined;
-  return spent.reduce<Usage>((total, delta) => addTokenUsage(total, usageOf(delta)), NO_USAGE);
 }
 
 export function compactedTurnInput<Message extends ModelMessage>(

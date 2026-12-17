@@ -10,13 +10,16 @@ import { declarationVersionFor, overrideDeclarationVersion } from "#definitions/
 import { programOf, registrationOf, TOOL_REGISTRATION } from "#execution/core/tool-registration.js";
 import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { currentView } from "#harness/session-machine/current.js";
+import { appliedSession, currentView } from "#harness/session-machine/current.js";
+import type { BackgroundTasksPort, HarnessSession } from "#harness/types.js";
 import type { JsonValue } from "#protocol/session-events/envelope.js";
 import { validateCustomDataPayload } from "#protocol/session-events/custom-data.js";
 import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
+import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import { eveModelMessageText } from "#shared/eve-message.js";
+import type { JsonObject } from "#shared/json.js";
 import { CATALOG_BOUND_TOOL } from "#shared/step-catalog.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 import {
@@ -30,13 +33,63 @@ import {
   type InstructionsInput,
 } from "#shared/harness-definition.js";
 import type { ToolContext, ToolDefinition } from "#tools/definition.js";
-import { serializeInputSchema, toInputSchema, toOutputSchema } from "#tools/schema.js";
+import {
+  defineJsonSchema,
+  serializeInputSchema,
+  toInputSchema,
+  toOutputSchema,
+} from "#tools/schema.js";
 import type { Section, ToolEntry, ToolTable } from "./stack.js";
+
+const REPLY_TOOL_DESCRIPTION =
+  "Reply with your final answer in the required structure by calling this tool. Call it when you are done, as your final step; do not answer in prose.";
+
+export function structuredReplyTool(
+  schema: JsonObject,
+  options?: {
+    readonly backgroundTasks?: BackgroundTasksPort;
+    readonly framework?: boolean;
+    readonly session?: Pick<HarnessSession, "state">;
+  },
+): ToolDefinition<any, any> {
+  const toolSchema = defineJsonSchema(schema);
+  const tool = {
+    [TOOL_BRAND]: true as const,
+    description: REPLY_TOOL_DESCRIPTION,
+    endsTurn: true as const,
+    execute: async (value: unknown) => {
+      const session =
+        options?.session ??
+        (() => {
+          const ctx = contextStorage.getStore();
+          return ctx === undefined ? undefined : appliedSession<HarnessSession>(ctx);
+        })();
+      const port = options?.backgroundTasks ?? coreHost().host?.backgroundTasks;
+      const working =
+        session?.state === undefined ? [] : (port?.workingTaskIds(session as HarnessSession) ?? []);
+      if (working.length > 0) {
+        throw new Error(
+          port?.workingError(working) ??
+            `Cannot give final reply while tasks are still working: ${working.join(", ")}.`,
+        );
+      }
+      return value as JsonValue;
+    },
+    inputSchema: toolSchema,
+    label: false as const,
+    outputSchema: toolSchema,
+  };
+  if (options?.framework === true) {
+    Object.defineProperty(tool, FRAMEWORK_TOOL, { enumerable: true, value: true });
+  }
+  return tool as ToolDefinition<any, any>;
+}
 
 export type HarnessWhere = {
   readonly history: readonly ModelMessage[];
   readonly instructions?: readonly InstructionBlock[];
   readonly model?: HarnessModelSnapshot;
+  readonly outputSchema?: JsonObject;
   readonly sessionId?: string;
   readonly tools?: Readonly<Record<string, HarnessTool>>;
   readonly view?: SessionView;
@@ -44,9 +97,10 @@ export type HarnessWhere = {
 
 export function harnessObserverContext(
   container: ContextReader,
-  where: Pick<HarnessWhere, "history" | "sessionId" | "view">,
+  where: Pick<HarnessWhere, "history" | "outputSchema" | "sessionId" | "view">,
 ): HarnessObserverContext {
   const frame = sessionFrameOf(container, {
+    ...(where.outputSchema !== undefined && { outputSchema: where.outputSchema }),
     ...(where.sessionId !== undefined && { sessionId: where.sessionId }),
     view: where.view ?? currentView(container),
   });
@@ -334,7 +388,7 @@ export function coreToolDefinition(
       options: Parameters<NonNullable<HarnessToolDefinition["execute"]>>[1],
     ) => {
       const base = buildBaseToolContext({ options, toolName: name });
-      const store = contextStorage.getStore();
+      const store = options.ctx;
       let settled = false;
       const emitData =
         store === undefined

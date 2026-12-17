@@ -10,6 +10,7 @@ import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js"
 import { openInteractions } from "#protocol/session-projection/selectors.js";
 import type { PendingContinuationDelivery } from "#shared/continuation.js";
 import type { MessageContent } from "#shared/message-content.js";
+import { definedFields } from "#shared/objects.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { ActorDeliverResult } from "./fenced-actor.js";
 import {
@@ -130,18 +131,16 @@ function continuationToStepInput(
     `continue_${crypto.randomUUID()}`;
   const auth: SessionAuthContext | null =
     continuation.auth !== undefined ? continuation.auth : (recordAuth?.current ?? null);
-  return {
+  return definedFields({
     auth,
-    ...(contexts.length > 0 && { context: contexts }),
+    context: contexts.length ? contexts : undefined,
     deliveries: [{ deliveryId, parts: textPartsOf(message) }],
     deliveryId,
-    ...(message !== undefined && { message }),
-    ...(continuation.principalPolicy !== undefined && {
-      principalPolicy: continuation.principalPolicy,
-    }),
-    ...(continuation.steeredBy !== undefined && { steeredBy: continuation.steeredBy }),
-    ...(continuation.turnPolicy !== undefined && { turnPolicy: continuation.turnPolicy }),
-  };
+    message,
+    principalPolicy: continuation.principalPolicy,
+    steeredBy: continuation.steeredBy,
+    turnPolicy: continuation.turnPolicy,
+  });
 }
 
 export function addressDeliveryInput(input: HarnessStepInput, channelMeta?: ChannelDeliveryMeta) {

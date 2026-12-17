@@ -1,5 +1,6 @@
 import type { RelayRoute, RemoteAgentBinding } from "#shared/session-types.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
+import { definedFields } from "#shared/objects.js";
 import type { JsonValue } from "#shared/json.js";
 import { isSessionInboxAddress } from "#shared/session-inbox-address.js";
 
@@ -42,15 +43,15 @@ export function parseRelay(value: unknown): Relay | undefined {
     isObject(receipts) && Object.values(receipts).every((id) => typeof id === "string")
       ? (receipts as Record<string, string>)
       : undefined;
-  return {
+  return definedFields({
     childContinuationToken,
-    ...(inputSource !== undefined && { inputSource }),
-    ...(childSessionInbox !== undefined && { childSessionInbox }),
-    ...(parsedRemote !== undefined && { remote: parsedRemote }),
-    ...(control !== undefined && { workflowAsk: { control } }),
-    ...(runId !== undefined && { runId }),
-    ...(validReceipts !== undefined && { receipts: validReceipts }),
-  };
+    childSessionInbox,
+    inputSource,
+    receipts: validReceipts,
+    remote: parsedRemote,
+    runId,
+    workflowAsk: control !== undefined ? { control } : undefined,
+  });
 }
 
 function parseRemoteAgentBinding(
@@ -70,13 +71,13 @@ function parseRemoteAgentBinding(
   ) {
     return undefined;
   }
-  return {
+  return definedFields({
+    dynamicBinding: dynamicBinding as JsonValue,
+    earlierProtocol,
+    forwardPrincipal,
     name,
-    url,
+    resolverId,
     sessionId,
-    ...(resolverId !== undefined && { resolverId }),
-    ...(forwardPrincipal !== undefined && { forwardPrincipal }),
-    ...(dynamicBinding !== undefined && { dynamicBinding: dynamicBinding as JsonValue }),
-    ...(earlierProtocol !== undefined && { earlierProtocol }),
-  };
+    url,
+  });
 }

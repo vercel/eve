@@ -5,7 +5,6 @@ import {
   stageToolResultMedia,
 } from "#execution/attachments/staging.js";
 import { registerCoreHost } from "#context/core-host.js";
-import { defaultCompaction } from "#execution/compaction/strategies/default.js";
 import { eveModelErrorsPort } from "#execution/model-port/call/gateway-errors.js";
 import { eveGatewayModelPort } from "#internal/gateway-model.js";
 import {
@@ -85,7 +84,6 @@ export function ensureEveCoreHostRegistered(): void {
       gateway: eveGatewayModelPort,
       modelErrors: eveModelErrorsPort,
       nativeCompaction: {
-        defaultStrategy: defaultCompaction,
         nativeFor: nativeCompactionFor,
         prepareNative: prepareNativeCompactionRequest,
         warnUnreadable: unreadableCompactionWarning,

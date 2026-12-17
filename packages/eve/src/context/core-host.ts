@@ -169,9 +169,6 @@ export interface StepLifecyclePort {
 }
 
 export interface NativeCompactionPort {
-  defaultStrategy?(options?: {
-    readonly threshold?: number;
-  }): import("#shared/compaction-strategy.js").CompactionStrategy;
   nativeFor(model: {
     readonly provider: string;
     readonly modelId: string;
