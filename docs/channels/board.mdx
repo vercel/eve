@@ -145,7 +145,11 @@ Ask the agent what it watches (`watches`, with `details` for instructions), upda
 
 `schedule` posts a message in a thread later as the agent (governed by `authorizeClaim` and its default policy), waking it there when a watch covers the thread and staying off synced platforms by default. A turn that a board-only message starts keeps its automatic replies board-only too. People can see and cancel the schedule on the thread. `note` keeps a working note in a thread that never reaches Slack, GitHub, or Linear.
 
-[Questions, approvals, and sign-ins](./_parts/board/questions-and-approvals.mdx "eve:include")
+## Questions, approvals, and sign-ins
+
+Board threads have no buttons. A question or approval is posted as a text reply with numbered options, and the requester's next reply in the thread answers it.
+
+Board threads are shared and often synced to a Slack channel, so the channel never posts a sign-in link there. When a tool needs a connection the person hasn't authorized, the agent replies that they must connect through a private channel with the agent, then reply in the thread.
 
 ## Use the channel or tools alone
 

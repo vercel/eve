@@ -5,7 +5,7 @@ import { local } from "@vercel/board/backend-local";
 import type { ChannelFrom, ChannelSendOptions } from "eve/channels";
 
 import type {
-  BoardEventContext,
+  BoardChannelContext,
   BoardChannelState,
   BoardReceiveTarget,
 } from "../extension/lib/board-channel.ts";
@@ -358,7 +358,7 @@ export interface CompiledMultiBoardChannel {
     ctx: { from: ChannelFrom<BoardChannelState> },
   ): Promise<unknown>;
   readonly adapter: {
-    createAdapterContext(base: { state: BoardChannelState; session: unknown }): BoardEventContext;
+    createAdapterContext(base: { state: BoardChannelState; session: unknown }): BoardChannelContext;
     fetchFile(
       url: string,
       context?: { readonly state: Readonly<Record<string, unknown>> },
@@ -433,35 +433,24 @@ export interface Delivery {
   readonly address: string;
   readonly message: unknown;
   readonly options: ChannelSendOptions<BoardChannelState>;
-  readonly via: "respond" | "send";
 }
 
 export function fakeFrom(
-  send: (
-    address: string,
-    message: unknown,
-    options: Delivery["options"],
-    via: Delivery["via"],
-  ) => void,
+  send: (address: string, message: unknown, options: Delivery["options"]) => void,
 ): ChannelFrom<BoardChannelState> {
   return ((address: string) => ({
     async end() {},
-    async respond(answers: unknown, options: Delivery["options"]) {
-      send(address, answers, options, "respond");
-      return { id: "delivery" };
-    },
     async send(message: unknown, options: Delivery["options"]) {
-      send(address, message, options, "send");
+      send(address, message, options);
       return { id: "delivery" };
     },
   })) as never;
 }
 
-export function recorder(failRespondWith?: unknown) {
+export function recorder() {
   const deliveries: Delivery[] = [];
-  const from = fakeFrom((address, message, options, via) => {
-    deliveries.push({ address, message, options, via });
-    if (via === "respond" && failRespondWith !== undefined) throw failRespondWith;
+  const from = fakeFrom((address, message, options) => {
+    deliveries.push({ address, message, options });
   });
   return { deliveries, from };
 }
