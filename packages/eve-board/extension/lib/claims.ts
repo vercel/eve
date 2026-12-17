@@ -10,7 +10,7 @@ import {
   type BoardClient,
   type BoardSettings,
 } from "./client.ts";
-import type { BoardSessionRef } from "./tenancy.ts";
+import { BoardSessionLookupError, type BoardSessionRef } from "./tenancy.ts";
 import { boardClients } from "./watches.ts";
 
 const log = createLogger("board.claims");
@@ -285,6 +285,10 @@ function sessionSlot(): ClaimSlot {
   };
 }
 
+export function keepsClaim(error: unknown): boolean {
+  return boardErrorCode(error) !== undefined || error instanceof BoardSessionLookupError;
+}
+
 export async function heldTaskClient(
   settings: BoardSettings,
   held: BoardSessionRef & { readonly channel: string | null },
@@ -302,7 +306,7 @@ export function createBoardClaimsHook(settings: () => BoardSettings): HookDefini
     try {
       return await heldTaskClient(settings(), held);
     } catch (error) {
-      if (boardErrorCode(error) !== undefined) {
+      if (keepsClaim(error)) {
         log.warn("couldn't resolve the held task's board; keeping the claim", {
           board: boardKey,
           error,

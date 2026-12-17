@@ -70,8 +70,10 @@ export interface BoardTarget {
 
 /**
  * Chooses the sessions for one posted message or ready task: `[]` starts none and acks the match as skipped. It
- * replaces the watch lookup on every board the deployment serves, so a match needs no watch record. Eve calls it only for posts it may answer: not
- * deleted, not in the watch channel, and not the deployment's own unless a schedule posted them. For a task, each
+ * replaces the watch lookup on every board the deployment serves, so a match needs no watch record. Eve calls it for
+ * every post that isn't deleted and isn't in the watch channel, the deployment's own posts included (compare
+ * `match.self`), so a resolver with side effects sees them too. Afterward eve drops a target that is the deployment's
+ * own profile answering its own post, unless a schedule posted it. For a task, each
  * target is a candidate in order: eve claims the task as the first target that wins the claim and starts its session
  * with the claim held.
  */
@@ -124,3 +126,10 @@ export type BoardSessionResolver = (
 
 /** Whether the tenant wake route serves this (team, board). The route takes no credentials, so only a pair this accepts is served. */
 export type BoardTenantAccept = (tenant: BoardTenant) => Promise<boolean> | boolean;
+
+export class BoardSessionLookupError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "BoardSessionLookupError";
+  }
+}

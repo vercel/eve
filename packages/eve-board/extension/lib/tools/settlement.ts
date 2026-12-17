@@ -3,13 +3,14 @@ import type { ToolContext } from "eve/tools";
 import {
   clearSessionClaim,
   heldTaskClient,
+  keepsClaim,
   readSessionClaim,
   settleClaim,
   stopClaimRenewal,
   tagBoardSettlement,
   type WatchSettlementKind,
 } from "../claims.ts";
-import { boardErrorCode, type BoardClient } from "../client.ts";
+import type { BoardClient } from "../client.ts";
 import { boardMetadata, type Settings } from "./shared.ts";
 
 export function holdsTask(ctx: Pick<ToolContext, "channel">): boolean {
@@ -53,7 +54,7 @@ export async function settleSessionTask(
   try {
     client = await heldTaskClient(settings(), held);
   } catch (error) {
-    if (boardErrorCode(error) === undefined) clearSessionClaim();
+    if (!keepsClaim(error)) clearSessionClaim();
     throw error;
   }
   const { claimLost, errorId, problem } = await settleClaim(client, held.claim, {
@@ -88,5 +89,13 @@ export async function settle(
 ) {
   const result = await settleSessionTask(settings, settled, details);
   if (result !== undefined) return result;
-  return tagBoardSettlement({ settled, task: heldClaim(ctx), ...details });
+  const task = heldClaim(ctx);
+  const { board, boardProfile, boardTask, boardTeam } = boardMetadata(ctx);
+  await heldTaskClient(settings(), {
+    board,
+    channel: boardTask?.channel ?? null,
+    profile: boardProfile,
+    team: boardTeam,
+  });
+  return tagBoardSettlement({ settled, task, ...details });
 }

@@ -4,7 +4,9 @@ import {
   getCached,
   isVercelBoardName,
   listTeamBoards,
+  narrowBoardCan,
   normalizeBoardName,
+  sameBoardProfile,
   setCached,
   type BoardCan,
   type BoardSettings,
@@ -12,7 +14,12 @@ import {
   type ListedBoardsResult,
 } from "./client.ts";
 import { normalizeBoardRouteBase } from "./route.ts";
-import type { BoardOutgoing, BoardSessionRef, BoardTenant } from "./tenancy.ts";
+import {
+  BoardSessionLookupError,
+  type BoardOutgoing,
+  type BoardSessionRef,
+  type BoardTenant,
+} from "./tenancy.ts";
 
 export const DEFAULT_BOARD_KEY = "default";
 export const DEFAULT_WATCH_CHANNEL = "eve-config/watches";
@@ -487,7 +494,11 @@ export async function resolveWakeBoard(
 
   if (set.shorthand) return undefined;
   const staticHit = set.byKey.get(boardParam);
-  if (staticHit !== undefined) return staticHit;
+  if (staticHit !== undefined) {
+    return fallback === undefined || staticHit.id !== undefined
+      ? staticHit
+      : await enrichMetadata(fallback, staticHit, true);
+  }
   if (fallback === undefined || !BOARD_ID_PATTERN.test(boardParam)) return undefined;
   return await resolveFromDirectory(
     set,
@@ -617,28 +628,30 @@ export function tenantBoardConfig(
 ): ResolvedBoardConfig {
   const routeBase = normalizeBoardRouteBase(settings.route);
   const raw = settings.boards ?? {};
-  const configured = Object.values(raw).find(
-    (entry) => typeof entry === "object" && entry !== null && entry.id === tenant.board,
-  );
+  const configured = Object.entries(raw).flatMap(([key, entry]) =>
+    typeof entry === "object" &&
+    entry !== null &&
+    entry.id !== undefined &&
+    (entry.id === tenant.board || key === tenant.board)
+      ? [{ entry, id: entry.id, key }]
+      : [],
+  )[0];
   const wildcard = raw["*"];
   const own =
-    typeof configured === "object"
-      ? configured
-      : typeof wildcard === "object" && wildcard !== null
-        ? wildcard
-        : undefined;
+    configured?.entry ?? (typeof wildcard === "object" && wildcard !== null ? wildcard : undefined);
+  const id = configured?.id ?? tenant.board;
   return {
     authorize: own?.authorize ?? settings.authorize,
     authorizeClaim: own?.authorizeClaim ?? settings.authorizeClaim,
     can: own?.can ?? settings.can,
-    id: tenant.board,
-    key: tenant.board,
+    id,
+    key: configured?.key ?? tenant.board,
     profile: own?.profile ?? settings.profile,
-    registrationRouteBase: `${routeBase}/${tenant.team}/${tenant.board}`,
+    registrationRouteBase: `${routeBase}/${tenant.team}/${id}`,
     routeBase,
     shorthand: false,
     team: tenant.team,
-    tenant,
+    tenant: { board: id, team: tenant.team },
     watchChannel: own?.watchChannel ?? settings.watchChannel ?? DEFAULT_WATCH_CHANNEL,
   };
 }
@@ -663,21 +676,26 @@ export async function selectSessionBoard(
       "A scoped session can't act on this board: it needs a profile and `multiTenant.session` to turn it into grants.",
     );
   }
-  const own =
+  let own =
     session.team != null && session.board != null
       ? tenantBoardConfig(settings, { board: session.board, team: session.team })
       : await selectBoardAsync(settings, undefined, session.board, options);
-  const tenant =
-    own.tenant ??
-    boardTenant(
-      options.needsMetadata === true
-        ? await selectBoardAsync(settings, undefined, session.board, {})
-        : own,
-    );
-  const granted = await resolve({ board: tenant.board, profile, team: tenant.team });
+  if (own.tenant === undefined && own.id === undefined) {
+    own = await selectBoardAsync(settings, undefined, session.board, {
+      ...options,
+      needsMetadata: true,
+    });
+  }
+  const tenant = boardTenant(own);
+  let granted;
+  try {
+    granted = await resolve({ board: tenant.board, profile, team: tenant.team });
+  } catch (error) {
+    throw new BoardSessionLookupError(error);
+  }
   if (granted == null) throw new Error("This session may no longer act on this board.");
   if (
-    granted.profile !== profile ||
+    !sameBoardProfile(granted.profile, profile) ||
     (granted.team != null && granted.team !== tenant.team) ||
     (granted.board != null && granted.board !== tenant.board)
   ) {
@@ -688,7 +706,7 @@ export async function selectSessionBoard(
   }
   return {
     ...own,
-    can: granted.can,
+    can: narrowBoardCan(own.can, granted.can),
     profile: granted.profile,
     ...(granted.outgoing !== undefined && { outgoing: granted.outgoing }),
   };

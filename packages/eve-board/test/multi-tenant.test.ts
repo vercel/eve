@@ -6,7 +6,11 @@ import { SessionNotActiveError } from "eve/sessions";
 import extension from "../extension/extension.ts";
 
 import type { BoardChannelState } from "../extension/lib/board-channel.ts";
-import { createBoardChannel, drainMatches } from "../extension/lib/board-channel.ts";
+import {
+  createBoardChannel,
+  drainMatches,
+  heldBoardClient,
+} from "../extension/lib/board-channel.ts";
 import {
   boardTenant,
   resolveWakeBoard,
@@ -14,7 +18,12 @@ import {
   tenantBoardConfig,
 } from "../extension/lib/boards.ts";
 import { createBoardClaimsHook, readSessionClaim } from "../extension/lib/claims.ts";
-import { createBoardClient, type BoardCan, type BoardSettings } from "../extension/lib/client.ts";
+import {
+  boardAllows,
+  createBoardClient,
+  type BoardCan,
+  type BoardSettings,
+} from "../extension/lib/client.ts";
 import { ensureInteractionSchemas } from "../extension/lib/hitl.ts";
 import type {
   BoardPostedMatch,
@@ -725,25 +734,32 @@ test("the stale-prompt notice is written as the resolved session and goes throug
 test("a target whose grants don't cover the message's channel is skipped", async () => {
   const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
   await watchWork("team_x", "brd_a1");
+  const acks = recordAcks();
+  const seen: string[] = [];
   const route = tenantRoute({
     multiTenant: {
       accept: () => true,
-      resolve: onMessages((wake) => [
-        {
-          can: { "other/": "all" },
-          profile: "julian-claude",
-          sessionAddress: `s:${wake.message.id}`,
-        },
-      ]),
+      resolve: onMessages((wake) => {
+        seen.push(wake.message.text);
+        return [
+          {
+            can: { "other/": "all" },
+            profile: "julian-claude",
+            sessionAddress: `s:${wake.message.id}`,
+          },
+        ];
+      }),
     },
     profile: "svc",
   });
   await teams.byId.get("brd_a1")!.as("alice", "/messages", { channel: "work", text: "hi" });
   const { deliveries, from } = recorder();
-  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, from, deliveries).catch(
-    () => undefined,
-  );
+  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, from, deliveries);
+  assert.deepEqual(seen, ["hi"]);
   assert.equal(deliveries.length, 0);
+  assert.equal(acks.length, 1);
+  assert.equal(acks[0]!.skip, true);
+  assert.equal(acks[0]!.error, undefined);
 });
 
 test("a session acts as its own profile, only with that profile's grants, and only on its own board", async () => {
@@ -989,7 +1005,7 @@ test("a tenant wake and its session rebuild apply a configured board's overrides
     team: "team_x",
   });
   assert.equal(rebuilt.authorizeClaim, deny);
-  assert.deepEqual(rebuilt.can, AGENT.can);
+  assert.deepEqual(rebuilt.can, { "work/": ["read"] });
 
   const rebuiltByAlias = await selectSessionBoard(settings, undefined, {
     board: "brd_a1",
@@ -1087,14 +1103,16 @@ async function holdUnderNarrowableGrants() {
   const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
   const a = teams.byId.get("brd_a1")!;
   const { task } = await a.as("alice", "/tasks", { channel: "work/a", text: "Fix the cache." });
-  const grants = { current: AGENT.can as BoardCan };
+  const grants = { current: AGENT.can as BoardCan, failing: false };
   const settings: BoardSettings = {
     multiTenant: {
       accept: () => true,
-      session: (session) =>
-        session.profile === "julian-claude"
+      session: (session) => {
+        if (grants.failing) throw new Error("grants lookup is down");
+        return session.profile === "julian-claude"
           ? { board: "brd_a1", can: grants.current, profile: "julian-claude", team: "team_x" }
-          : null,
+          : null;
+      },
     },
     profile: "svc",
   };
@@ -1884,4 +1902,271 @@ test("a message match's thread() fetches the thread root once and only when call
     1,
     "the root is fetched once per match",
   );
+});
+
+const TWO_BOARDS = [
+  { default: true, id: "brd_gen", name: "General" },
+  { id: "brd_sec", name: "Security" },
+] as const;
+
+test("a tenant wake of a configured board keeps its configured key, and the stored session rebuilds with the board's physical id", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const asked: string[] = [];
+  const settings: BoardSettings = {
+    boards: { security: { id: "brd_a1", team: "team_x" } },
+    multiTenant: {
+      accept: () => true,
+      resolve: onMessages((wake) => [{ ...AGENT, sessionAddress: `s-${wake.message.id}` }]),
+      session: (ref) => {
+        asked.push(`${ref.team}/${ref.board}`);
+        return ref.board === "brd_a1" && ref.team === "team_x"
+          ? { ...AGENT, board: ref.board, team: ref.team }
+          : null;
+      },
+    },
+    profile: "svc",
+  };
+  await teams.byId.get("brd_a1")!.as("alice", "/messages", { channel: "work", text: "hi" });
+  const { deliveries, from } = recorder();
+  await wakeOnce(tenantRoute(settings), { board: "brd_a1", team: "team_x" }, from, deliveries);
+  const stored = deliveries[0]!.options.state!;
+  assert.equal(stored.board, "security");
+
+  const rebuilt = await selectSessionBoard(settings, "security", {
+    board: stored.board,
+    profile: stored.profile,
+    team: stored.team,
+  });
+  assert.equal(rebuilt.key, "security");
+  assert.equal(rebuilt.id, "brd_a1");
+  assert.equal(asked.at(-1), "team_x/brd_a1");
+});
+
+test("a wake by board id of a board a name-only override configures hands the tenant hooks the board id, as the rebuilt session does", async () => {
+  await startTeamBoards([...TWO_BOARDS]);
+  const asked: string[] = [];
+  const settings: BoardSettings = {
+    boards: { "*": true, security: { team: "vercel" } },
+    multiTenant: {
+      session: (ref) => {
+        asked.push(`${ref.team}/${ref.board}`);
+        return { ...AGENT, board: ref.board ?? undefined, team: ref.team ?? undefined };
+      },
+    },
+    profile: "svc",
+  };
+  for (const param of ["security", "brd_sec"]) {
+    asked.length = 0;
+    const wakeBoard = (await resolveWakeBoard(settings, param))!;
+    assert.equal(boardTenant(wakeBoard).board, "brd_sec", param);
+    await selectSessionBoard(settings, undefined, { board: wakeBoard.key, profile: AGENT.profile });
+    assert.deepEqual(asked, ["vercel/brd_sec"], param);
+  }
+});
+
+test("a session never gains more than its board's configured ceiling, whatever its grants say", async () => {
+  const settings: BoardSettings = {
+    boards: { a: { can: ["read"], id: "brd_a1", team: "team_x" } },
+    multiTenant: {
+      accept: () => true,
+      session: (ref) => ({ ...AGENT, board: ref.board ?? undefined, team: ref.team ?? undefined }),
+    },
+  };
+  const rebuilt = await selectSessionBoard(settings, undefined, {
+    board: "brd_a1",
+    profile: "julian-claude",
+    team: "team_x",
+  });
+  assert.equal(boardAllows(rebuilt.can, "work/one", "read"), true);
+  assert.equal(boardAllows(rebuilt.can, "work/one", "post"), false);
+  assert.equal(boardAllows(rebuilt.can, "work/one", "label"), false);
+});
+
+test("a resolved session can't claim a task its board's ceiling doesn't let it label", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const a = teams.byId.get("brd_a1")!;
+  const route = tenantRoute({
+    can: ["read"],
+    multiTenant: {
+      accept: () => true,
+      resolve: (match) =>
+        match.kind === "task" ? [{ ...AGENT, sessionAddress: `s:${match.task.id}` }] : [],
+      session: (ref) => ({ ...AGENT, board: ref.board ?? undefined, team: ref.team ?? undefined }),
+    },
+    profile: "svc",
+  });
+  const { task } = await a.as("alice", "/tasks", { channel: "work/a", text: "Fix the cache." });
+  const { deliveries, from } = recorder();
+  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, from, deliveries);
+  assert.equal(deliveries.length, 0);
+  const state = (await deployment().thread(task.id)).message.task?.state;
+  assert.equal(state, "ready");
+});
+
+async function holdByResolver() {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const a = teams.byId.get("brd_a1")!;
+  const grants = {
+    current: { "work/": "all", "open/": ["read", "label"] } as BoardCan,
+    failing: false,
+  };
+  const settings: BoardSettings = {
+    multiTenant: {
+      accept: () => true,
+      resolve: (match) =>
+        match.kind === "task" ? [{ ...AGENT, sessionAddress: `s:${match.task.id}` }] : [],
+      session: (ref) => {
+        if (grants.failing) throw new Error("grants lookup is down");
+        return ref.profile === "julian-claude"
+          ? { board: "brd_a1", can: grants.current, profile: "julian-claude", team: "team_x" }
+          : null;
+      },
+    },
+    profile: "svc",
+  };
+  const { task } = await a.as("alice", "/tasks", { channel: "work/a", text: "Fix the cache." });
+  const { deliveries, from } = recorder();
+  await wakeOnce(tenantRoute(settings), { board: "brd_a1", team: "team_x" }, from, deliveries);
+  const state: BoardChannelState = {
+    channel: null,
+    task: null,
+    threadId: null,
+    ...deliveries[0]!.options.state,
+  };
+  const channel = compiledChannel(createBoardChannel(() => settings));
+  const serverTask = async () => (await deployment().thread(task.id)).message.task;
+  return { channel, grants, serverTask, settings, state };
+}
+
+test("a channel-held claim is checked against the task's own channel, not the channel the session's latest message came from", async () => {
+  const { grants, settings, state } = await holdByResolver();
+  assert.equal(state.channel, "work/a");
+  assert.notEqual(state.task, null);
+
+  grants.current = { "open/": ["read", "label"], "work/": ["read"] };
+  const moved = { ...state, channel: "open/x" };
+  assert.equal(await heldBoardClient(settings, moved), null);
+  assert.equal(moved.task, null);
+});
+
+test("a settlement tool refuses a channel-held task once its grants no longer let the session label its channel", async () => {
+  const { channel, grants, serverTask, settings, state } = await holdByResolver();
+  const metadata = channel.adapter.instrumentation.metadata(state);
+
+  grants.current = { "work/": ["read"] };
+  await assert.rejects(
+    runTool(
+      defineBoardCompleteTaskTool(() => settings),
+      { result: "Fixed." },
+      { callId: "c-5", metadata },
+    ),
+    /may no longer work tasks in "work\/a"/,
+  );
+  assert.equal((await serverTask())?.state, "claimed");
+});
+
+test("revoked grants stop a channel-held claim's renewal and clear it, and a failing grants lookup keeps it", async () => {
+  const { grants, settings, state } = await holdByResolver();
+
+  grants.failing = true;
+  assert.equal(await heldBoardClient(settings, state), null);
+  assert.notEqual(state.task, null);
+
+  grants.failing = false;
+  grants.current = { "work/": ["read"] };
+  assert.equal(await heldBoardClient(settings, state), null);
+  assert.equal(state.task, null);
+});
+
+test("a session claim survives a failing grants lookup, which is not a revocation", async () => {
+  const { grants, metadata, serverState, settings } = await holdUnderNarrowableGrants();
+  const events = createBoardClaimsHook(() => settings).events as Record<
+    string,
+    (event: unknown, ctx: unknown) => Promise<void>
+  >;
+  grants.failing = true;
+  await events["turn.started"]!({}, {});
+  assert.notEqual(readSessionClaim(), null);
+  await assert.rejects(
+    runTool(
+      defineBoardCompleteTaskTool(() => settings),
+      { result: "Fixed." },
+      { callId: "cl9", channelKind: "channel:slack", metadata },
+    ),
+    /grants lookup is down/,
+  );
+  assert.notEqual(readSessionClaim(), null);
+  assert.equal((await serverState())?.state, "claimed");
+
+  grants.failing = false;
+  grants.current = { "work/": ["read"] };
+  await events["turn.started"]!({}, {});
+  assert.equal(readSessionClaim(), null);
+});
+
+test("a resolver's profile spelling and the session hook's lowercase one are the same profile", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const settings: BoardSettings = {
+    multiTenant: {
+      accept: () => true,
+      resolve: onMessages((wake) => [
+        { ...AGENT, profile: "Julian-Claude", sessionAddress: `s-${wake.message.id}` },
+      ]),
+      session: (ref) =>
+        ref.profile.toLowerCase() === "julian-claude"
+          ? { ...AGENT, board: ref.board ?? undefined, team: ref.team ?? undefined }
+          : null,
+    },
+    profile: "svc",
+  };
+  await teams.byId.get("brd_a1")!.as("alice", "/messages", { channel: "work", text: "hi" });
+  const { deliveries, from } = recorder();
+  await wakeOnce(tenantRoute(settings), { board: "brd_a1", team: "team_x" }, from, deliveries);
+  assert.equal(deliveries.length, 1);
+
+  const state: BoardChannelState = {
+    channel: null,
+    task: null,
+    threadId: null,
+    ...deliveries[0]!.options.state,
+  };
+  const ctx = compiledChannel(createBoardChannel(() => settings)).adapter.createAdapterContext({
+    session: {},
+    state,
+  });
+  await ctx.board.reply("answered");
+});
+
+test("a resolver's replacement text keeps the post's attachments", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const settings: BoardSettings = {
+    multiTenant: {
+      accept: () => true,
+      resolve: onMessages((wake) => [
+        { ...AGENT, sessionAddress: `s-${wake.message.id}`, text: "rewritten" },
+      ]),
+    },
+    profile: "svc",
+  };
+  const file = await deployment().upload({
+    data: new Uint8Array([1, 2, 3]),
+    name: "proof.bin",
+    type: "application/octet-stream",
+  });
+  await deployment().post("work", { attachments: [file.id], text: "original" });
+  const { deliveries, from } = recorder();
+  await wakeOnce(tenantRoute(settings), { board: "brd_a1", team: "team_x" }, from, deliveries);
+  assert.equal(teams.byId.size, 1);
+  const message = deliveries[0]!.message;
+  assert.ok(Array.isArray(message));
+  assert.deepEqual(
+    message.map((part: { type: string }) => part.type),
+    ["text", "file"],
+  );
+  assert.equal(message[0].text, "rewritten");
 });

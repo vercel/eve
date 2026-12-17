@@ -47,7 +47,9 @@ import {
   DEFAULT_BOARD_PROFILE,
   boardPostId,
   boardProfileName,
+  narrowBoardCan,
   onBoardPost,
+  sameBoardProfile,
   type BoardCan,
   type BoardClaim,
   type BoardClaimedTask,
@@ -99,6 +101,7 @@ import {
   keepClaimInSlot,
   renewClaimBeforeTask,
   heldTaskClient,
+  keepsClaim,
   renewClaimDuringCall,
   settleClaim,
   settlementOf,
@@ -147,6 +150,8 @@ export interface BoardChannelState {
   readonly profile?: string | null;
   /** The task this session claimed, renewed while it works; `null` once it's settled or lost. */
   task?: BoardClaim | null;
+  /** The channel of the task the session claimed. A later message can move `channel` while the claim stays held, so grants are checked here. */
+  taskChannel?: string | null;
   /** Whether the current turn answers a board-only message, so its automatic replies stay off synced platforms. */
   noSync?: boolean;
   /** Whether each answered interaction's answer was a board-only message, by interaction ID, until its card settles. */
@@ -213,7 +218,12 @@ export interface BoardChannelMetadata extends Record<string, unknown> {
   /** The board channel the session's thread is in. */
   readonly boardChannel: string | null;
   /** The task the session holds, with when its claim ends, or `null`. */
-  readonly boardTask: { readonly id: string; readonly until: string } | null;
+  readonly boardTask: {
+    readonly id: string;
+    readonly until: string;
+    /** The task's own channel, which the session's grants must still let it label. */
+    readonly channel: string | null;
+  } | null;
   /** The root message ID of the session's thread. */
   readonly boardThread: string | null;
   /** The watch whose match started the session. */
@@ -234,9 +244,9 @@ export function createBoardChannel(
   settings: () => BoardSettings,
   options: BoardChannelConfig = {},
 ): BoardChannel {
-  const deploymentFor = (state: BoardChannelState) => heldTaskClient(settings(), state);
   const keepClaim = async (state: BoardChannelState) => {
-    if (state.task != null) await keepBoardClaim(await deploymentFor(state), state);
+    const client = state.task == null ? null : await heldBoardClient(settings(), state);
+    if (client !== null) await keepBoardClaim(client, state);
   };
 
   const draining = new Map<string, { again: boolean }>();
@@ -387,7 +397,14 @@ export function createBoardChannel(
       return {
         board: state.board ?? null,
         boardChannel: state.channel,
-        boardTask: state.task == null ? null : { id: state.task.taskId, until: state.task.until },
+        boardTask:
+          state.task == null
+            ? null
+            : {
+                channel: state.taskChannel ?? state.channel,
+                id: state.task.taskId,
+                until: state.task.until,
+              },
         boardThread: state.threadId,
         boardWatch: state.watch ?? null,
         ...(state.team != null && { boardTeam: state.team }),
@@ -396,7 +413,10 @@ export function createBoardChannel(
     },
 
     deliver(payload, ctx) {
-      if (payload.state?.task !== undefined) ctx.state.task = payload.state.task;
+      if (payload.state?.task !== undefined) {
+        ctx.state.task = payload.state.task;
+        ctx.state.taskChannel = payload.state.taskChannel ?? null;
+      }
       if (payload.state?.noSync !== undefined) ctx.state.noSync = payload.state.noSync;
       const answering = ctx.state.shownPromptId;
       if (payload.answerText !== undefined && answering !== undefined) {
@@ -507,13 +527,15 @@ export function createBoardChannel(
         liveTyping.callStarted(ctx, event.data.callId);
         await liveTyping.refresh(ctx);
         if (event.data.taskId === undefined) {
+          if ((await heldBoardClient(settings(), ctx.channel.state)) === null) return;
           renewDuringCall(
-            () => deploymentFor(ctx.channel.state),
+            () => heldTaskClient(settings(), heldTaskRef(ctx.channel.state)),
             ctx.channel.state,
             event.data.callId,
           );
         } else if (ctx.channel.state.task != null) {
-          await renewBeforeTask(await deploymentFor(ctx.channel.state), ctx.channel.state);
+          const client = await heldBoardClient(settings(), ctx.channel.state);
+          if (client !== null) await renewBeforeTask(client, ctx.channel.state);
         }
       },
       async "call.settled"(event, ctx) {
@@ -521,12 +543,8 @@ export function createBoardChannel(
         await liveTyping.refresh(ctx);
         endRenewal(ctx.channel.state, event.data.callId);
         if (ctx.channel.state.task == null) return;
-        await settleAfterCall(
-          await deploymentFor(ctx.channel.state),
-          ctx.channel,
-          ctx.view,
-          event.data,
-        );
+        const client = await heldBoardClient(settings(), ctx.channel.state);
+        if (client !== null) await settleAfterCall(client, ctx.channel, ctx.view, event.data);
       },
       async "turn.settled"(event, ctx) {
         await liveTyping.clear(ctx);
@@ -818,10 +836,8 @@ export async function drainMatches(
     readonly can?: BoardCan;
   }): Promise<SessionGrants | null> => {
     if (session === undefined) {
-      return {
-        can: resolved.can,
-        model: boardClients({ ...target, can: resolved.can, profile: resolved.profile }).model,
-      };
+      const can = narrowBoardCan(target.can, resolved.can);
+      return { can, model: boardClients({ ...target, can, profile: resolved.profile }).model };
     }
     const granted = await session({
       board: tenant.board,
@@ -830,17 +846,18 @@ export async function drainMatches(
     });
     if (
       granted == null ||
-      granted.profile !== resolved.profile ||
+      !sameBoardProfile(granted.profile, resolved.profile) ||
       (granted.team != null && granted.team !== tenant.team) ||
       (granted.board != null && granted.board !== tenant.board)
     ) {
       return null;
     }
+    const can = narrowBoardCan(target.can, granted.can);
     return {
-      can: granted.can,
+      can,
       model: boardClients({
         ...target,
-        can: granted.can,
+        can,
         profile: granted.profile,
         ...(granted.outgoing !== undefined && { outgoing: granted.outgoing }),
       }).model,
@@ -1276,7 +1293,7 @@ async function deliver(wake: Wake, message: BoardMessage, delivery: Delivery): P
       ...(wake.team !== undefined && { team: wake.team }),
       threadId: boardThreadId(message),
       ...(delivery.watch !== undefined && { watch: delivery.watch }),
-      ...(delivery.task !== undefined && { task: delivery.task }),
+      ...(delivery.task !== undefined && { task: delivery.task, taskChannel: message.channel }),
     },
     ...(delivery.text !== undefined && { text: delivery.text }),
     ...(delivery.answerText !== undefined && { answerText: delivery.answerText }),
@@ -1317,7 +1334,11 @@ async function deliverToSession(
     }
     return true;
   }
-  return sendRecovering(source, input.text ?? boardMessageContent(message, input.boardKey), {
+  const content = boardMessageContent(
+    input.text === undefined ? message : { ...message, text: input.text },
+    input.boardKey,
+  );
+  return sendRecovering(source, content, {
     auth,
     context: [...input.context],
     idempotencyKey,
@@ -1372,6 +1393,28 @@ function stateSlot(state: BoardChannelState): ClaimSlot {
       state.task = claim;
     },
   };
+}
+
+function heldTaskRef(state: BoardChannelState) {
+  return { ...state, channel: state.taskChannel ?? state.channel };
+}
+
+export async function heldBoardClient(
+  settings: BoardSettings,
+  state: BoardChannelState,
+): Promise<BoardClient | null> {
+  try {
+    return await heldTaskClient(settings, heldTaskRef(state));
+  } catch (error) {
+    if (keepsClaim(error)) {
+      log.warn("couldn't resolve the held task's board; keeping the claim", { error });
+      return null;
+    }
+    log.warn("the session's grants no longer cover its held task; clearing the claim", { error });
+    if (state.task != null) stopClaimRenewal(state.task.token);
+    state.task = null;
+    return null;
+  }
 }
 
 export function renewDuringCall(

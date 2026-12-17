@@ -373,6 +373,22 @@ export function boardAllows(
   return channel.endsWith("/") ? access.at(name, channel) : access.can(name, channel);
 }
 
+export function narrowBoardCan(
+  ceiling: BoardCan | undefined,
+  granted: BoardCan | undefined,
+): BoardCan | undefined {
+  if (ceiling === undefined || ceiling === "all") return granted;
+  if (granted === undefined) return ceiling;
+  return compileAccess(toBoardCan(ceiling)).narrow(toBoardCan(granted)).summary();
+}
+
+export function sameBoardProfile(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  return boardProfileName(a) === boardProfileName(b);
+}
+
 function toBoardCan(can: BoardCan): Can {
   if (can === "all") return "all";
   if (Array.isArray(can)) return [...can];
