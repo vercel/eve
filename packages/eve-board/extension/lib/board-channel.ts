@@ -554,7 +554,6 @@ export interface TypingContext {
 
 const TYPING_SESSIONS = Symbol.for("eve.board.typing-sessions");
 
-// Shared across copies of this module in one process, so a turn that ends in one copy stops the renewal timer another copy started.
 const typingSessions = ((globalThis as { [TYPING_SESSIONS]?: Map<string, TypingSession> })[
   TYPING_SESSIONS
 ] ??= new Map<string, TypingSession>());
