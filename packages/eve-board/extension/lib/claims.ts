@@ -6,6 +6,7 @@ import { selectSessionBoard } from "./boards.ts";
 import {
   boardAllows,
   boardErrorCode,
+  boardProfileName,
   type BoardClaim,
   type BoardClient,
   type BoardSettings,
@@ -15,8 +16,10 @@ import { boardClients } from "./watches.ts";
 
 const log = createLogger("board.claims");
 
-export const CLAIM_LEASE_SECONDS = 3600;
+export const CLAIM_LEASE_SECONDS = 300;
 export const CLAIM_WATCH_LABEL = "eve-claim-watch";
+export const releasedByLabel = (profile: string): string =>
+  `eve-released-by-${boardProfileName(profile)}`;
 export const BOARD_TASK_SETTLEMENT_TAG = "eve.board.task_settlement" as const;
 export const BOARD_TASK_SETTLEMENT_TOOL_META = Symbol.for("eve.board.task-settlement-tool");
 const RENEW_EVERY_MS = 30_000;
@@ -221,15 +224,10 @@ export function endClaimRenewal(slot: ClaimSlot, callId?: string): void {
 
 export async function keepClaimInSlot(client: BoardClient, slot: ClaimSlot): Promise<void> {
   const claim = slot.get();
-  if (claim != null && claimDue(claim)) await renewSlot(client, slot);
+  if (claim != null && !renewedRecently(claim)) await renewClaimInSlot(client, slot);
 }
 
-export async function renewClaimBeforeTask(client: BoardClient, slot: ClaimSlot): Promise<void> {
-  const claim = slot.get();
-  if (claim != null && !renewedRecently(claim)) await renewSlot(client, slot);
-}
-
-async function renewSlot(client: BoardClient, slot: ClaimSlot): Promise<void> {
+export async function renewClaimInSlot(client: BoardClient, slot: ClaimSlot): Promise<void> {
   const claim = slot.get();
   if (claim == null) return;
   const renewed = await renewClaim(client, claim);
@@ -268,7 +266,7 @@ export async function settleClaim(
       }
       return {
         errorId: id,
-        problem: `eve couldn't ${verb} on the board (error id ${id}). Its claim runs out within the hour, and the task goes back to the queue.`,
+        problem: `eve couldn't ${verb} on the board (error id ${id}). Its claim runs out within five minutes, and the task goes back to the queue.`,
       };
     }
   }
@@ -351,7 +349,7 @@ export function createBoardClaimsHook(settings: () => BoardSettings): HookDefini
           );
         } else {
           const client = await resolveClient(held);
-          if (client !== null) await renewClaimBeforeTask(client, sessionSlot());
+          if (client !== null) await renewClaimInSlot(client, sessionSlot());
         }
       },
       async "call.settled"(event) {

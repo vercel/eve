@@ -4,6 +4,9 @@ import { afterEach } from "node:test";
 import { local } from "@vercel/board/backend-local";
 import type { ChannelFrom, ChannelSendOptions } from "eve/channels";
 
+import { ContextContainer, contextStorage } from "../../eve/dist/src/context/container.js";
+import { SessionKey } from "../../eve/dist/src/context/keys.js";
+
 import type {
   BoardEventContext,
   BoardChannelState,
@@ -340,6 +343,8 @@ export async function startTeamBoards(seeds: readonly TeamBoardSeed[]) {
   };
 }
 
+type EventContext = BoardEventContext & { continuation: undefined; view: unknown };
+
 export interface CompiledMultiBoardChannel {
   readonly routes: readonly {
     readonly method: string;
@@ -364,7 +369,20 @@ export interface CompiledMultiBoardChannel {
       context?: { readonly state: Readonly<Record<string, unknown>> },
     ): Promise<{ bytes: Buffer; mediaType?: string } | null>;
     readonly instrumentation: { metadata(state: BoardChannelState): Record<string, unknown> };
+    "turn.settled"(event: unknown, ctx: EventContext): Promise<void>;
+    "call.started"(event: unknown, ctx: EventContext): Promise<void>;
+    "call.settled"(event: unknown, ctx: EventContext): Promise<void>;
   };
+}
+
+export async function inEveContext<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
+  const ctx = new ContextContainer();
+  ctx.setVirtualContext(SessionKey, {
+    auth: { current: null, initiator: null },
+    sessionId,
+    turn: { id: "turn_0", sequence: 0 },
+  });
+  return await contextStorage.run(ctx, run);
 }
 
 export const compiledChannel = (channel: unknown) => channel as CompiledMultiBoardChannel;

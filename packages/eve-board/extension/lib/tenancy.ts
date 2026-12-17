@@ -69,6 +69,8 @@ export interface BoardTarget {
   readonly text?: string;
   /** What a pending approval or question settles against when a person types an answer, instead of the raw message text. */
   readonly answerText?: string;
+  /** For a ready task: whether a turn that ends still holding its claim releases it. Defaults to true. */
+  readonly releaseOnIdle?: boolean;
 }
 
 /**
