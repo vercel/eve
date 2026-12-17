@@ -8,6 +8,9 @@ import {
   type ChannelReceiveContext,
 } from "#channel/channel-operations.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { SessionKey } from "#context/keys.js";
+import { emptySessionView, foldLine } from "#protocol/session-projection/fold.js";
 import { Card, CardText } from "#channels/slack/cards.js";
 import type { SlackPostInput } from "#channels/slack/api.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
@@ -1340,6 +1343,16 @@ describe("slackChannel message status and guidance", () => {
       trace: "post:Thinking... turn:Thinking... model hidden model:Thinking...",
     },
   ])("$name", async ({ request, status, steps = ["turn", "model", "tool", "model"], trace }) => {
+    const answer = fetchMock.getMockImplementation() as (
+      request: string | URL | Request,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (req: string | URL | Request, init?: RequestInit) => {
+      if (String(req).endsWith("agents.sessions.setStatus")) {
+        return Response.json({ ok: false, error: "feature_disabled" });
+      }
+      return answer(req, init);
+    });
     const edits: unknown[] = [];
     const channel = slackChannel({
       credentials: { botToken: "xoxb-test" },
@@ -1372,6 +1385,148 @@ describe("slackChannel message status and guidance", () => {
     expect("message" in input && input.message).toEqual(
       expect.stringContaining(`<guidance>\n${guidance}\n</guidance>`),
     );
+  });
+
+  it("seeds Slack Agent Session title from opt-in sessionTitle (not workflow title), defers hook-side setTitle, and exposes monotonic deferred on TaskCard", async () => {
+    const answer = fetchMock.getMockImplementation() as (
+      request: string | URL | Request,
+      init?: RequestInit,
+    ) => Promise<Response>;
+    fetchMock.mockImplementation(async (req: string | URL | Request, init?: RequestInit) => {
+      if (String(req).endsWith("agents.sessions.rename")) {
+        return Response.json({ ok: false, error: "session_not_found" });
+      }
+      if (String(req).endsWith("agents.sessions.setStatus")) {
+        const body = decodeSlackApiBody(
+          init?.body,
+          init?.headers ? new Headers(init.headers).get("content-type") : null,
+        ) as Record<string, unknown>;
+        return Response.json({
+          ok: true,
+          ...(typeof body.title === "string" && { title: body.title }),
+        });
+      }
+      return answer(req, init);
+    });
+
+    const seenDeferred: Array<boolean | undefined> = [];
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      async onMessage(ctx) {
+        await ctx.thread.setTitle("Hook deferred title");
+        return {
+          auth: null,
+          sessionTitle: "Release triage",
+          status: "deferred",
+          title: "Internal run title",
+        };
+      },
+      renderers: [
+        {
+          taskCard(card) {
+            seenDeferred.push(card.deferred);
+            return null;
+          },
+        },
+      ],
+    });
+
+    await firePost(channel, threadReply(), send);
+    const [, input] = send.mock.calls[0]! as [string, ObservedChannelDelivery<SlackChannelState>];
+    const harness = slackRenderingHarness(channel, {
+      channelId: "C01",
+      teamId: "T01",
+      threadTs: "1700000000.000001",
+    });
+    await harness.deliver(input);
+    await harness.step("turn");
+    expect(slackCalls("agents.sessions.setStatus")).toEqual([]);
+
+    await harness.step("model");
+    await harness.step("tool");
+    await harness.step("model");
+    expect(harness.channel.state.quietStatus).toBeNull();
+    expect(slackCalls("agents.sessions.setStatus")).toEqual([
+      {
+        channel_id: "C01",
+        status: "processing",
+        thread_ts: "1700000000.000001",
+        title: "Release triage",
+      },
+    ]);
+    expect(slackCalls("assistant.threads.setStatus")).toEqual([]);
+
+    const tables = emptySessionView();
+    harness.channel.state = JSON.parse(JSON.stringify(harness.channel.state)) as SlackChannelState;
+    const callFact = {
+      data: {
+        callId: "c_task",
+        capability: { kind: "tool" as const, name: "search" },
+        input: {},
+        owner: { runId: "r1" },
+      },
+      scope: { runId: "r1", turnId: "t1" },
+      type: "call.requested" as const,
+    };
+    foldLine(
+      tables,
+      {
+        at: "2026-12-17T00:00:01.000Z",
+        facts: [
+          { data: {}, type: "session.started" },
+          {
+            data: { cause: { deliveryId: "d1" }, follows: null, turnId: "t1" },
+            type: "turn.started",
+          },
+          callFact,
+        ],
+      },
+      0,
+      { retention: "operational" },
+    );
+    if (isCompiledChannel(channel)) {
+      const store = new ContextContainer();
+      store.setVirtualContext(SessionKey, {
+        auth: { current: null, initiator: null },
+        sessionId: "s1",
+        turn: { id: "t1", sequence: 0 },
+      });
+      await contextStorage.run(store, () =>
+        channel.adapter.committed?.({ facts: [callFact], position: 0 }, {
+          ...harness.channel,
+          view: tables,
+        } as never),
+      );
+    }
+    expect(seenDeferred).toEqual([true]);
+
+    const titleOnlySend = vi.fn().mockResolvedValue({ sessionId: "s2" });
+    const titleOnlyChannel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      async onMessage(ctx) {
+        await ctx.thread.setTitle("Deferred from hook");
+        return { auth: null, title: "Internal run title only" };
+      },
+    });
+    await firePost(titleOnlyChannel, threadReply(), titleOnlySend);
+    const [, hookInput] = titleOnlySend.mock.calls[0]! as [
+      string,
+      ObservedChannelDelivery<SlackChannelState>,
+    ];
+    const hookHarness = slackRenderingHarness(titleOnlyChannel, {
+      channelId: "C01",
+      teamId: "T01",
+      threadTs: "1700000000.000001",
+    });
+    await hookHarness.deliver(hookInput);
+    await hookHarness.step("turn");
+    expect(slackCalls("agents.sessions.setStatus").at(-1)).toEqual({
+      channel_id: "C01",
+      status: "processing",
+      thread_ts: "1700000000.000001",
+      title: "Deferred from hook",
+    });
   });
 
   it("sends a hook's turnPolicy with its message, in place of the channel's", async () => {
@@ -1424,7 +1579,7 @@ describe("slackChannel message status and guidance", () => {
       init?: RequestInit,
     ) => Promise<Response>;
     fetchMock.mockImplementation(async (request: string | URL | Request, init?: RequestInit) => {
-      if (String(request).endsWith("assistant.threads.setStatus")) await slack.promise;
+      if (String(request).endsWith("agents.sessions.setStatus")) await slack.promise;
       return answer(request, init);
     });
     const background: Promise<unknown>[] = [];
@@ -1447,16 +1602,12 @@ describe("slackChannel message status and guidance", () => {
       scope: { runId: "r1", turnId: "t1" },
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(operations()).toEqual(["agents.sessions.setStatus", "assistant.threads.setStatus"]);
+    expect(operations()).toEqual(["agents.sessions.setStatus"]);
     slack.resolve();
     await replied;
     await Promise.all(background);
 
-    expect(operations()).toEqual([
-      "agents.sessions.setStatus",
-      "assistant.threads.setStatus",
-      "chat.postMessage",
-    ]);
+    expect(operations()).toEqual(["agents.sessions.setStatus", "chat.postMessage"]);
   });
 
   it("overlaps chat.getPermalink with an in-flight status write when completing without deltas", async () => {
@@ -1468,7 +1619,7 @@ describe("slackChannel message status and guidance", () => {
     ) => Promise<Response>;
     let permalinkStarted = false;
     fetchMock.mockImplementation(async (request: string | URL | Request, init?: RequestInit) => {
-      if (String(request).endsWith("assistant.threads.setStatus")) await status.promise;
+      if (String(request).endsWith("agents.sessions.setStatus")) await status.promise;
       if (String(request).endsWith("chat.getPermalink")) {
         permalinkStarted = true;
         permalink.resolve();

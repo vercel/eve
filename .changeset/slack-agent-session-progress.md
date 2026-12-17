@@ -1,0 +1,7 @@
+---
+"eve": minor
+---
+
+Add native Slack streaming, coalesced task-card updates, task-card withdrawal, Agent Session title management, and `isEventDelivery()`.
+
+`slackChannel()` now supports opt-in native Slack streaming via `streaming: true` or `streaming: { taskDisplayMode?: "plan" | "timeline", text?: boolean }`, combining diffed `plan_update` / `task_update` chunks and `markdown_text` reply chunks in one unified message with automatic fallback to `chat.postMessage` and `chat.update` when a stream hits the 9-minute proactive timeout, approaches 12,000 characters, pauses for HITL, or targets unsupported surfaces (disabling speculative text deltas by default when a custom `content.completed` renderer is present). Task-card `chat.update` writes coalesce intermediate `working` updates on a ~2.5s trailing window, flush immediately on `blocked` and `finished` transitions, and respect Slack's `Retry-After` cooldowns on HTTP 429 responses. `renderers[].taskCard` can return `{ action: "delete" }` to withdraw an already-posted card while keeping `null` safe, receives a monotonic `deferred` flag for quiet turns and edits, and surfaces background tasks launched inside `workflow()` programs. Once `agents.sessions.setStatus` succeeds, `slackChannel()` stops sending redundant `assistant.threads.setStatus` writes, supports opt-in `sessionTitle` on message-hook results, and exposes `thread.setTitle(title)` via `agents.sessions.rename`. `eve/events` now exports `isEventDelivery()`.

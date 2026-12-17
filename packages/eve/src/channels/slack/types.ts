@@ -37,6 +37,7 @@ import type {
   SlackMessageEdit,
 } from "#channels/slack/inbound.js";
 import type { SlackAgentSessionStatus } from "#channels/slack/session-status.js";
+import type { SlackActiveStreamState, SlackStreamingOption } from "#channels/slack/stream.js";
 import type { SlackThreadStatus } from "#channels/slack/thread-status.js";
 import type { SlackUsersOption } from "#channels/slack/user-info.js";
 import type { LoadThreadContextMessagesOptions } from "#channels/slack/thread.js";
@@ -214,10 +215,33 @@ export interface SlackChannelState extends UndeliveredReplyState {
   threadStatus?: SlackThreadStatus | null;
   /**
    * The Slack Agent Session lifecycle status (`processing`, `suspended`,
-   * `unsupported`, or `failed`) eve last recorded for the current turn.
+   * `active`, `unsupported`, or `failed`) eve last recorded for the conversation.
    * @internal
    */
   agentSessionStatus?: SlackAgentSessionStatus | null;
+  /**
+   * The Slack Agent Session title eve last confirmed for this conversation.
+   * @internal
+   */
+  agentSessionTitle?: string | null;
+  /**
+   * A Slack Agent Session title waiting to be applied on the next
+   * `agents.sessions.setStatus` creation call.
+   * @internal
+   */
+  pendingSessionTitle?: string | null;
+  /**
+   * Turn ids that started from a deferred/quiet delivery (message with
+   * `status: "deferred"` or message edit). Monotonic per turn so `TaskCard`
+   * exposes `deferred` even after a tool settles.
+   * @internal
+   */
+  deferredTurnIds?: readonly string[];
+  /**
+   * Active native Slack streaming message state for the current turn.
+   * @internal
+   */
+  activeStream?: SlackActiveStreamState | null;
   /**
    * Stamped on the delivery of an edit or a message whose hook returned
    * `status: "deferred"`, so `deliver` can tell it from one that shows status.
@@ -787,6 +811,14 @@ export type SlackMentionResult = {
   readonly history?: readonly SessionHistoryMessage[];
   readonly title?: string;
   /**
+   * Optional Slack Agent Session title applied via `agents.sessions.setStatus`
+   * on creation (falling back to `agents.sessions.rename` when the session
+   * already exists). Unlike {@link title}, which only labels the internal
+   * workflow run, this title is visible to all members of the Slack channel; in
+   * a code channel it also renames the channel.
+   */
+  readonly sessionTitle?: string;
+  /**
    * When eve shows that the agent is working on this message. `"immediate"`
    * (the default) runs the renderer chain's `received` acknowledgement and
    * shows the thread status through the turn. `"deferred"` skips the
@@ -1122,6 +1154,14 @@ export interface SlackChannelConfig {
    * and ignores clicks without a user id.
    */
   onStop?(ctx: SlackStopContext, event: SlackStopEvent): SlackStopResult | Promise<SlackStopResult>;
+
+  /**
+   * Streams replies and task-card progress in one unified Slack message via
+   * `chat.startStream`, `chat.appendStream`, and `chat.stopStream`, falling back
+   * to `chat.postMessage` and `chat.update` when a turn approaches Slack's
+   * 10-minute stream limit or hits a streaming constraint. Off by default.
+   */
+  readonly streaming?: SlackStreamingOption;
 
   /**
    * Renderers that wrap eve's default Slack rendering, outermost first. Omit

@@ -100,13 +100,17 @@ export {
 export {
   defineSlackRenderer,
   type SlackCardMessage,
+  type SlackDeleteTaskCard,
   type SlackInteractionCard,
   type SlackInteractionCardParts,
   type SlackRenderer,
   type SlackRendererEvents,
   type SlackRenderHandler,
   type SlackRenderNext,
+  type SlackTaskCardResult,
 } from "#channels/slack/renderers.js";
+
+export type { SlackStreamingOption, SlackTaskDisplayMode } from "#channels/slack/stream.js";
 
 export type { TaskCard } from "#channel/task-card.js";
 

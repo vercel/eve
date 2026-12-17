@@ -67,25 +67,29 @@ export const slackMessage = (
  */
 export const slackThread = (
   overrides: Partial<SlackThread> = {}
-): SlackThread => ({
-  listParticipants: vi
-    .fn<SlackThread["listParticipants"]>()
-    .mockResolvedValue([]),
-  mentionUser: (userId) => `<@${userId}>`,
-  post: vi
-    .fn<SlackThread["post"]>()
-    .mockResolvedValue({ id: "posted-ts", raw: { ok: true } }),
-  postDirectMessage: vi.fn<SlackThread["postDirectMessage"]>(
-    unsupported("DMs")
-  ),
-  postEphemeral: vi
-    .fn<SlackThread["postEphemeral"]>()
-    .mockResolvedValue({ id: "ephemeral-ts", raw: { ok: true } }),
-  recentMessages: [],
-  refresh: vi.fn<SlackThread["refresh"]>().mockResolvedValue(),
-  startTyping: vi.fn<SlackThread["startTyping"]>().mockResolvedValue(),
-  ...overrides,
-});
+): SlackThread => {
+  const thread = {
+    listParticipants: vi
+      .fn<SlackThread["listParticipants"]>()
+      .mockResolvedValue([]),
+    mentionUser: (userId: string) => `<@${userId}>`,
+    post: vi
+      .fn<SlackThread["post"]>()
+      .mockResolvedValue({ id: "posted-ts", raw: { ok: true } }),
+    postDirectMessage: vi.fn<SlackThread["postDirectMessage"]>(
+      unsupported("DMs")
+    ),
+    postEphemeral: vi
+      .fn<SlackThread["postEphemeral"]>()
+      .mockResolvedValue({ id: "ephemeral-ts", raw: { ok: true } }),
+    recentMessages: [],
+    refresh: vi.fn<SlackThread["refresh"]>().mockResolvedValue(),
+    setTitle: vi.fn<(title: string) => Promise<void>>().mockResolvedValue(),
+    startTyping: vi.fn<SlackThread["startTyping"]>().mockResolvedValue(),
+    ...overrides,
+  };
+  return thread;
+};
 
 /* The `ctx.slack` handle; `request` defaults to an `{ ok: true }` spy. */
 const slackHandle = (overrides: Partial<SlackHandle> = {}): SlackHandle => ({

@@ -1,6 +1,6 @@
 ## Delivery
 
-eve shows short work, such as reasoning and tool calls, in the thread status. It shows [tasks](/docs/tools/tasks) in a [task card](#task-card). Replies post as ordinary messages.
+On plain Slack apps without Agents enabled, eve shows short work, such as reasoning and tool calls, in the thread status. On Slack apps with Agents enabled, Slack displays its fixed `"Working..."` indicator and native Stop button while a session is `processing`. In both modes, eve shows [tasks](/docs/tools/tasks) in a [task card](#task-card) and posts replies as ordinary messages (or streams both together when [`streaming`](#native-streaming) is enabled).
 
 | Moment                                            | Thread status                                                                                           |
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -23,7 +23,26 @@ eve shows short work, such as reasoning and tool calls, in the thread status. It
 
 Slack clears a thread status after two minutes without a message from the app. A tool that runs longer than two minutes without reporting progress loses its status. Report progress with [`label.delta`](/docs/tools#label-tool-activity), or run the work as a [task](/docs/tools/tasks).
 
-For Slack apps with Agents enabled, eve also updates the thread's Agent Session status (`processing` while working, `suspended` while waiting on input, and `active` when the turn ends or fails). When the app subscribes to the `agent_session_stopped` bot event (included in the generated app manifest, requiring only `chat:write`), Slack displays a native Stop button while the session is `processing`. Clicking Stop cancels the active turn and clears the status; authorize or reject clicks with [`onStop`](#restrict-who-can-invoke-the-agent). Plain Slack apps without Agents enabled keep showing the thread status without Agent Sessions.
+For Slack apps with Agents enabled, eve updates the thread's Agent Session status (`processing` while working, `suspended` while waiting on input, and `active` when the turn ends or fails). Once `agents.sessions.setStatus` succeeds for a session, eve stops sending redundant `assistant.threads.setStatus` writes. Plain Slack apps without Agents enabled fall back to `assistant.threads.setStatus`. When the app subscribes to the `agent_session_stopped` bot event (included in the generated app manifest, requiring only `chat:write`), Slack displays a native Stop button while the session is `processing`. Clicking Stop cancels the active turn and clears the status; authorize or reject clicks with [`onStop`](#restrict-who-can-invoke-the-agent).
+
+Returning `sessionTitle` from a message hook sets the Slack Agent Session title (passing `title` on `agents.sessions.setStatus` creation and falling back to `agents.sessions.rename` if the session already exists). Unlike `title`, which only labels the internal workflow run, `sessionTitle` and `thread.setTitle(title)` are visible to all members of the Slack channel; in a code channel, renaming the session also renames the channel. Call `ctx.thread.setTitle(title)` in a message hook or `ctx.channel.thread.setTitle(title)` in a renderer to rename the session via `agents.sessions.rename` (falling back to `assistant.threads.setTitle` on plain apps).
+
+### Native streaming
+
+Set `streaming: true` (or `streaming: { taskDisplayMode: "timeline" }`) on `slackChannel()` to stream task-card progress (`plan_update` and `task_update` chunks) and reply text (`markdown_text` chunks) in one unified Slack message via `chat.startStream`, `chat.appendStream`, and `chat.stopStream`.
+
+```ts title="agent/channels/slack.ts"
+import { slackChannel } from "eve/channels/slack";
+
+export default slackChannel({
+  streaming: true, // taskDisplayMode defaults to "plan"; pass { taskDisplayMode: "timeline" } for interleaved cards
+});
+```
+
+- Streams open lazily on the first visible task update or streamed reply text, so turns that end with `no_reply` before emitting task progress or text post nothing; if a custom `taskCard` already opened a task-only stream, returning `{ action: "delete" }` deletes it.
+- In `plan` mode (the default), task cards render inside one collapsible plan block above the streamed reply. In `timeline` mode, task cards interleave with streamed text.
+- Speculative raw text streaming turns off automatically when a custom renderer handles `content.completed`, so reply renderers can redact, rewrite, or replace the reply before Slack shows it (while task progress still streams live). Pass `streaming: { text: true }` to stream raw text deltas alongside a `content.completed` renderer, or `streaming: { text: false }` for task-progress-only streaming.
+- While the worker is active, eve closes an open stream when it reaches 9 minutes (ahead of Slack's 10-minute server auto-expiry, which still applies if a serverless step is dormant for 10 minutes), approaches Slack's 12,000-character markdown limit (11,500 characters buffered), pauses for HITL input, lacks a channel recipient user/team ID, or hits an unsupported surface, then falls back to `chat.postMessage` and `chat.update` (or `eve-response.md` snippets).
 
 Replies up to 12,000 characters post inline. A longer reply uploads as an `eve-response.md` snippet, with a short note in the thread. eve also uploads a reply that Slack refuses as too large or malformed: `msg_too_long`, `msg_blocks_too_long`, `msg_blocks_too_many`, `invalid_blocks`, or `invalid_blocks_format`. Snippets need the `files:write` scope and keep any change a [renderer](#customize-rendering) made, such as a redaction. eve logs each fallback in a `Slack refused the final reply` warning, without the reply text.
 
@@ -42,7 +61,7 @@ Approval and question cards show their prompt, tool input, and answer as literal
 
 ## Task card
 
-When a turn starts its first task, eve posts a task card in the thread. eve updates the card in place until the turn and its tasks finish. One task shows as a Slack `task_card` block; several show as a `plan` block with one row per task. Work inside a task, including the tasks it starts, adds no rows. The card needs only the `chat:write` scope. Schedule sessions and sessions without a Slack thread get no card.
+When a turn starts its first task (including background tasks launched inside `workflow()` programs), eve posts a task card in the thread immediately, coalesces intermediate `working` `chat.update` writes on a ~2.5-second trailing window while respecting Slack's `Retry-After` headers, and flushes immediately on `blocked` or `finished` transitions. One task shows as a Slack `task_card` block; several show as a `plan` block with one row per task. Work inside a task, including the tasks it starts, adds no rows. The card needs only the `chat:write` scope. Schedule sessions and sessions without a Slack thread get no card.
 
 Each row shows:
 

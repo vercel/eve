@@ -188,6 +188,7 @@ function slackBaseHref(base: string | undefined, option: string): string | undef
 }
 
 const slackResponseErrors = new WeakSet<object>();
+const slackRetryAfterByTarget = new WeakMap<object, number>();
 
 export async function callSlackApiTrackingResponse(
   operation: string,
@@ -195,16 +196,26 @@ export async function callSlackApiTrackingResponse(
   options: SlackApiOptions,
 ): Promise<SlackApiResponse> {
   let responded = false;
+  let retryAfterMs: number | undefined;
   const observe: typeof globalThis.fetch = async (input, init) => {
     const response = await (options.fetch ?? globalThis.fetch)(input, init);
     responded = true;
+    const retryAfter = response.headers.get("retry-after");
+    if (response.status === 429 || (retryAfter !== null && retryAfter.trim() !== "")) {
+      retryAfterMs = parseRetryAfterMs(retryAfter);
+    }
     return response;
   };
   try {
-    return await callSlackApiPrimitive(operation, body, { ...options, fetch: observe });
+    const result = await callSlackApiPrimitive(operation, body, { ...options, fetch: observe });
+    if (retryAfterMs !== undefined && typeof result === "object" && result !== null) {
+      slackRetryAfterByTarget.set(result, retryAfterMs);
+    }
+    return result;
   } catch (error) {
-    if (responded && typeof error === "object" && error !== null) {
-      slackResponseErrors.add(error);
+    if (typeof error === "object" && error !== null) {
+      if (responded) slackResponseErrors.add(error);
+      if (retryAfterMs !== undefined) slackRetryAfterByTarget.set(error, retryAfterMs);
     }
     throw error;
   }
@@ -212,4 +223,10 @@ export async function callSlackApiTrackingResponse(
 
 export function isSlackResponseError(error: unknown): boolean {
   return typeof error === "object" && error !== null && slackResponseErrors.has(error);
+}
+
+export function slackRetryAfterMs(target: unknown): number | undefined {
+  return typeof target === "object" && target !== null
+    ? slackRetryAfterByTarget.get(target)
+    : undefined;
 }

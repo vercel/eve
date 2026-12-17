@@ -1614,6 +1614,66 @@ describe("auto-anchor on first post", () => {
     });
   });
 
+  it("sets and renames Agent Session titles with dedupe, deferral, truncation, and assistant fallback", async () => {
+    let applied: string | undefined;
+    let deferred: string | undefined;
+    const seen: Array<{ readonly body: Record<string, unknown>; readonly method: string }> = [];
+    let renameResponse: Record<string, unknown> = { ok: true };
+    const { thread } = buildSlackBinding({
+      api: {
+        async fetch(url, init) {
+          const method = String(url).split("/").at(-1)!;
+          const body = decodeSlackApiBody(
+            init?.body,
+            new Headers(init?.headers).get("content-type"),
+          ) as Record<string, unknown>;
+          seen.push({ body, method });
+          return Response.json(method === "agents.sessions.rename" ? renameResponse : { ok: true });
+        },
+      },
+      botToken: "xoxb-test",
+      channelId: "C01",
+      sessionTitle: {
+        get: () => applied,
+        onApplied: (title) => {
+          applied = title;
+        },
+        onDeferred: (title) => {
+          deferred = title;
+        },
+      },
+      teamId: "T01",
+      threadTs: "1.0",
+    });
+
+    await thread.setTitle("   ");
+    expect(seen).toHaveLength(0);
+
+    await thread.setTitle("  Incident\n  triage  ");
+    await thread.setTitle("Incident triage");
+    expect(seen.filter((c) => c.method === "agents.sessions.rename")).toHaveLength(1);
+    expect(applied).toBe("Incident triage");
+
+    renameResponse = { ok: false, error: "session_not_found" };
+    await thread.setTitle("Deferred title");
+    expect(deferred).toBe("Deferred title");
+
+    renameResponse = { ok: false, error: "feature_disabled" };
+    await thread.setTitle("Legacy title");
+    expect(seen.find((c) => c.method === "assistant.threads.setTitle")?.body).toEqual({
+      channel_id: "C01",
+      thread_ts: "1.0",
+      title: "Legacy title",
+    });
+
+    renameResponse = { ok: true };
+    await thread.setTitle("a".repeat(250));
+    const renameBody = seen.filter((c) => c.method === "agents.sessions.rename").at(-1)?.body as {
+      title: string;
+    };
+    expect(renameBody.title.length).toBeLessThanOrEqual(200);
+  });
+
   it("invokes onThreadTsChanged exactly once even on concurrent first-posts", async () => {
     const anchors: string[] = [];
     const { thread } = buildSlackBinding({

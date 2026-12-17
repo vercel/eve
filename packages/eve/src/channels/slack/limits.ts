@@ -19,6 +19,8 @@ export const SLACK_MAX_BLOCKS_PER_MESSAGE = 50;
 
 export const SLACK_CONTAINER_TITLE_MAX_LENGTH = 150;
 
+export const SLACK_SESSION_TITLE_MAX_LENGTH = 200;
+
 export const SLACK_MODAL_TITLE_MAX_LENGTH = 24;
 
 export function truncateTypingStatus(status: string): string {
@@ -59,4 +61,10 @@ export function truncateContainerTitle(value: string): string {
 
 export function truncateModalTitle(value: string): string {
   return truncateWithEllipsis(value, SLACK_MODAL_TITLE_MAX_LENGTH);
+}
+
+export function normalizeSessionTitle(value: string): string | undefined {
+  const collapsed = value.replace(/\s+/gu, " ").trim();
+  if (collapsed.length === 0) return undefined;
+  return truncateWithEllipsis(collapsed, SLACK_SESSION_TITLE_MAX_LENGTH);
 }

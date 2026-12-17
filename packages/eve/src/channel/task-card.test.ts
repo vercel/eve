@@ -123,4 +123,42 @@ describe("task cards read from the server's tables", () => {
     ]);
     expect(taskCards(view, turnId, "private").map((card) => card.calls.length)).toEqual([3]);
   });
+
+  it("surfaces nested workflow() background tasks while omitting non-task nested helper calls", () => {
+    const view = serverView([
+      ...opening,
+      [requested("prog", "workflow")],
+      [
+        {
+          data: {
+            callId: "prog/1",
+            capability: { kind: "tool", name: "lookup_order" },
+            input: { id: "o1" },
+            owner: { callId: "prog" },
+          },
+          scope,
+          type: "call.requested",
+        },
+        {
+          data: {
+            callId: "prog/2",
+            capability: { kind: "agent", name: "researcher" },
+            input: { message: "Check logs" },
+            owner: { callId: "prog" },
+          },
+          scope,
+          type: "call.requested",
+        },
+      ],
+      [...startsTask("prog/2", "t_nested", "researcher"), settled("prog/1", { ok: true })],
+    ]);
+
+    const [card] = taskCards(view, turnId, "private", { deferred: true });
+    expect(card?.deferred).toBe(true);
+    expect(card?.calls.map((entry) => [entry.callId, entry.parentCallId, entry.taskId])).toEqual([
+      ["prog", undefined, undefined],
+      ["prog/2", "prog", "t_nested"],
+    ]);
+    expect(workingTaskNames(view, turnId)).toEqual(["researcher"]);
+  });
 });

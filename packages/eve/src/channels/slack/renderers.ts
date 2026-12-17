@@ -82,6 +82,23 @@ export interface SlackCardMessage {
   readonly text: string;
 }
 
+/** Explicit instruction from a `taskCard` renderer to delete an already-posted task card. */
+export interface SlackDeleteTaskCard {
+  readonly action: "delete";
+}
+
+/**
+ * Result of a {@link SlackRenderer.taskCard} hook:
+ * - a {@link SlackCardMessage} to post or update the card,
+ * - `{ action: "delete" }` to withdraw (delete) a posted card (no-op if none was posted), or
+ * - `null` to skip posting or leave an already-posted card unchanged.
+ */
+export type SlackTaskCardResult = SlackCardMessage | SlackDeleteTaskCard | null;
+
+export function isDeleteTaskCard(result: SlackTaskCardResult): result is SlackDeleteTaskCard {
+  return result !== null && "action" in result && result.action === "delete";
+}
+
 /** One input request as eve is about to post or update it. */
 export interface SlackInteractionCard {
   /**
@@ -138,17 +155,21 @@ export interface SlackRenderer {
   /** Handlers for session events, such as posting replies and questions. */
   readonly events?: SlackRendererEvents;
   /**
-   * Returns the message for one of a turn's task cards, or `null` for none. Runs
-   * for every turn that calls a tool; the card holds the turn's calls as rows,
-   * with the tables to read them by (`callState`, `callLabel`, `waiting` from
-   * `eve/events`). Pure and synchronous: eve posts the card, updates it as the
-   * turn changes, and handles Slack's rate limits. `next` returns eve's default
-   * card, which is `null` for a card without tasks.
+   * Returns the message for one of a turn's task cards, `{ action: "delete" }` to
+   * withdraw an already-posted card, or `null` for none (leaving any posted card
+   * unchanged). Runs for every turn that calls a tool; the card holds the turn's
+   * calls as rows, with the tables to read them by (`callState`, `callLabel`,
+   * `waiting` from `eve/events`). Pure and synchronous: eve posts the card,
+   * coalesces updates as the turn changes, and handles Slack's rate limits. `next`
+   * returns eve's default card, which is `null` for a card without tasks.
+   * Calling `next(card)` and returning `null` propagates an inner
+   * `{ action: "delete" }`; returning a {@link SlackCardMessage} overrides it;
+   * skipping `next(card)` and returning `null` suppresses it.
    */
   readonly taskCard?: (
     card: TaskCard,
     next: (card: TaskCard) => SlackCardMessage | null,
-  ) => SlackCardMessage | null;
+  ) => SlackTaskCardResult;
   /**
    * Returns the messages for one approval, question, or budget prompt. Runs when the request
    * opens, and again when an answer is admitted or refused and when it settles. Pure and
@@ -176,7 +197,7 @@ export function defineSlackRenderer(renderer: SlackRenderer): SlackRenderer {
 export interface SlackRenderChain {
   readonly events: SlackChannelInternalEvents;
   readonly received: (message: SlackMessage, channel: SlackContext) => Promise<void>;
-  readonly taskCard: (card: TaskCard) => SlackCardMessage | null;
+  readonly taskCard: (card: TaskCard) => SlackTaskCardResult;
 }
 
 type AnyHandler = (...args: unknown[]) => void | Promise<void>;
@@ -310,9 +331,19 @@ function composeTaskCard(
   defaults: SlackRenderChain,
   view: TaskCard,
   index: number,
-): SlackCardMessage | null {
+): SlackTaskCardResult {
   if (index === renderers.length) return defaults.taskCard(view);
   const taskCard = renderers[index]!.taskCard;
   if (taskCard === undefined) return composeTaskCard(renderers, defaults, view, index + 1);
-  return taskCard(view, (next) => composeTaskCard(renderers, defaults, next, index + 1));
+  let innerDeleted = false;
+  const result = taskCard(view, (next) => {
+    const inner = composeTaskCard(renderers, defaults, next, index + 1);
+    if (isDeleteTaskCard(inner)) {
+      innerDeleted = true;
+      return null;
+    }
+    return inner;
+  });
+  if (result === null && innerDeleted) return { action: "delete" };
+  return result;
 }

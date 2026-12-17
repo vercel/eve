@@ -1,6 +1,7 @@
 import { createLogger, logError } from "#context/logging.js";
 import type { SlackApiResponse } from "#channels/slack/api.js";
-import type { SlackContext, SlackHandle } from "#channels/slack/types.js";
+import { normalizeSessionTitle } from "#channels/slack/limits.js";
+import type { SlackChannelState, SlackContext, SlackHandle } from "#channels/slack/types.js";
 
 const log = createLogger("slack.session-status");
 
@@ -8,17 +9,49 @@ export type SlackSessionStatus = "active" | "processing" | "suspended";
 
 export type SlackSessionStatusResult = "ok" | "skipped" | "unsupported" | "failed";
 
-/** The Agent Session lifecycle status eve last recorded for the conversation. */
+export type SlackSessionRenameResult =
+  | "ok"
+  | "skipped"
+  | "session_not_found"
+  | "unsupported"
+  | "failed";
+
+/** The Agent Session lifecycle status eve last recorded for the current turn. */
 export interface SlackAgentSessionStatus {
   readonly atMs: number;
   readonly failedAtMs?: number;
-  readonly status: SlackSessionStatus | "unsupported" | "failed";
+  readonly status: "processing" | "suspended" | "cleared" | "unsupported" | "failed";
 }
 
 export type SlackSessionHandle = Pick<
   SlackHandle,
   "channelId" | "codeChannel" | "request" | "teamId" | "threadTs"
 >;
+
+export interface SlackSessionTitleCallbacks {
+  readonly get?: () => string | null | undefined;
+  readonly isUnsupported?: () => boolean;
+  readonly onApplied?: (title: string) => void;
+  readonly onCleared?: () => void;
+  readonly onDeferred?: (title: string) => void;
+}
+
+export function slackSessionTitleCallbacks(state: SlackChannelState): SlackSessionTitleCallbacks {
+  return {
+    get: () => state.agentSessionTitle,
+    isUnsupported: () => state.agentSessionStatus?.status === "unsupported",
+    onApplied(title) {
+      state.agentSessionTitle = title;
+      state.pendingSessionTitle = null;
+    },
+    onCleared() {
+      state.pendingSessionTitle = null;
+    },
+    onDeferred(title) {
+      state.pendingSessionTitle = title;
+    },
+  };
+}
 
 const MISSING_STOP_SUBSCRIPTION_WARNING = "missing_agent_session_stopped_event_subscription";
 const MAX_WARNED_TEAMS = 1_000;
@@ -52,42 +85,110 @@ function warnMissingStopSubscriptionOnce(teamId: string | undefined, channelId: 
   );
 }
 
+type AgentSessionCallResult =
+  | { readonly kind: "ok"; readonly response: SlackApiResponse }
+  | { readonly kind: "skipped" | "unsupported" | "failed"; readonly error?: string };
+
+async function callAgentSession(
+  slack: SlackSessionHandle,
+  method: "agents.sessions.setStatus" | "agents.sessions.rename",
+  extraBody: Record<string, unknown>,
+  logContext?: Record<string, unknown>,
+): Promise<AgentSessionCallResult> {
+  if (!slack.channelId || (!slack.codeChannel && !slack.threadTs)) return { kind: "skipped" };
+  const body = {
+    channel_id: slack.channelId,
+    ...(!slack.codeChannel && { thread_ts: slack.threadTs }),
+    ...extraBody,
+  };
+  try {
+    const response = await slack.request(method, body);
+    if (response.ok === true) return { kind: "ok", response };
+    const error = typeof response.error === "string" ? response.error : undefined;
+    if (method === "agents.sessions.rename" && error === "session_not_found") {
+      return { error, kind: "failed" };
+    }
+    if (!slack.codeChannel && error !== undefined && UNSUPPORTED_SESSION_ERRORS.has(error)) {
+      log.debug(`${method} unavailable for this Slack app`, {
+        channelId: slack.channelId,
+        error,
+        ...logContext,
+      });
+      return { error, kind: "unsupported" };
+    }
+    log.warn(`${method} returned not-ok`, {
+      channelId: slack.channelId,
+      error: response.error,
+      ...logContext,
+    });
+    return { error, kind: "failed" };
+  } catch (error) {
+    logError(log, `${method} threw`, error, { channelId: slack.channelId, ...logContext });
+    return { kind: "failed" };
+  }
+}
+
+export async function applyPendingSessionTitle(
+  slack: SlackSessionHandle,
+  title: string,
+  callbacks: SlackSessionTitleCallbacks,
+): Promise<void> {
+  const renamed = await renameSlackSession(slack, title);
+  if (renamed.result === "ok" && renamed.normalized !== undefined) {
+    callbacks.onApplied?.(renamed.normalized);
+  } else if (renamed.result !== "session_not_found") {
+    callbacks.onCleared?.();
+  }
+}
+
 export async function setSlackSessionStatus(
   slack: SlackSessionHandle,
   status: SlackSessionStatus,
   teamId: string | undefined = slack.teamId,
+  options?: {
+    readonly title?: string;
+    readonly titleCallbacks?: SlackSessionTitleCallbacks;
+  },
 ): Promise<SlackSessionStatusResult> {
-  if (!slack.channelId || (!slack.codeChannel && !slack.threadTs)) return "skipped";
-  const body = slack.codeChannel
-    ? { channel_id: slack.channelId, status }
-    : { channel_id: slack.channelId, status, thread_ts: slack.threadTs };
-  try {
-    const response = await slack.request("agents.sessions.setStatus", body);
-    if (response.ok === true) {
-      if (hasSlackWarning(response, MISSING_STOP_SUBSCRIPTION_WARNING)) {
-        warnMissingStopSubscriptionOnce(teamId, slack.channelId);
-      }
-      return "ok";
-    }
-    const error = typeof response.error === "string" ? response.error : undefined;
-    if (!slack.codeChannel && error !== undefined && UNSUPPORTED_SESSION_ERRORS.has(error)) {
-      log.debug("agents.sessions.setStatus unavailable for this Slack app", {
-        channelId: slack.channelId,
-        error,
-        status,
-      });
-      return "unsupported";
-    }
-    log.warn("agents.sessions.setStatus returned not-ok", {
-      channelId: slack.channelId,
-      error: response.error,
+  const normalizedTitle =
+    options?.title === undefined ? undefined : normalizeSessionTitle(options.title);
+  const outcome = await callAgentSession(
+    slack,
+    "agents.sessions.setStatus",
+    {
       status,
-    });
-    return "failed";
-  } catch (error) {
-    logError(log, "agents.sessions.setStatus threw", error, { channelId: slack.channelId, status });
-    return "failed";
+      ...(normalizedTitle !== undefined && { title: normalizedTitle }),
+    },
+    { status },
+  );
+  if (outcome.kind !== "ok") {
+    if (outcome.kind === "unsupported") options?.titleCallbacks?.onCleared?.();
+    return outcome.kind;
   }
+  if (hasSlackWarning(outcome.response, MISSING_STOP_SUBSCRIPTION_WARNING)) {
+    warnMissingStopSubscriptionOnce(teamId, slack.channelId);
+  }
+  if (normalizedTitle !== undefined && options?.titleCallbacks !== undefined) {
+    if (outcome.response.title === normalizedTitle) {
+      options.titleCallbacks.onApplied?.(normalizedTitle);
+    } else {
+      await applyPendingSessionTitle(slack, normalizedTitle, options.titleCallbacks);
+    }
+  }
+  return "ok";
+}
+
+export async function renameSlackSession(
+  slack: SlackSessionHandle,
+  title: string,
+): Promise<{ readonly normalized?: string; readonly result: SlackSessionRenameResult }> {
+  const normalized = normalizeSessionTitle(title);
+  if (normalized === undefined) return { result: "skipped" };
+  const outcome = await callAgentSession(slack, "agents.sessions.rename", { title: normalized });
+  if (outcome.kind === "ok") return { normalized, result: "ok" };
+  if (outcome.kind === "skipped") return { result: "skipped" };
+  if (outcome.error === "session_not_found") return { normalized, result: "session_not_found" };
+  return { normalized, result: outcome.kind };
 }
 
 export async function clearSlackStatus(

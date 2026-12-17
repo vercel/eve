@@ -96,6 +96,8 @@ export type {
   ContextFact,
 } from "#protocol/session-events/families/context.js";
 
+export { isEventDelivery } from "#protocol/session-events/delivery-kinds.js";
+
 export type {
   DeliverySource,
   DeliveryAdmittedData,
