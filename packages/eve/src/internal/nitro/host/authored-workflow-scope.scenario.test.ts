@@ -20,6 +20,8 @@ import { prepareProductionApplicationHost } from "./prepare-application-host.js"
 const ALIAS_MARKER = "workflow-alias-resolved";
 const WORKFLOW_ASSET_MARKER = "workflow-raw-asset-embedded";
 const STEP_ASSET_MARKER = "step-raw-asset-embedded";
+const TEXT_ATTRIBUTE_MARKER = "step-text-attribute-embedded";
+const BYTES_ATTRIBUTE_MARKER = "step-bytes-attribute-embedded";
 
 function readWorkflowCode(buildDir: string): Promise<string> {
   return readFile(join(buildDir, "workflows.code.txt"), "utf8");
@@ -148,29 +150,40 @@ export async function deliver() {
   it.each([
     { layout: "a standalone app", member: "", toPackageRoot: "../.." },
     { layout: "a workspace member", member: "agents/probe/", toPackageRoot: "../../../.." },
-  ])("embeds ?raw assets imported by workflow and step modules in $layout", async (input) => {
-    const app = await scenarioApp({
-      name: "workflow-raw-assets",
-      installDependencies: true,
-      files: {
-        [`${input.member}agent/agent.ts`]:
-          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });',
-        [`${input.member}agent/instructions.md`]: "Call the probe tool.",
-        [`${input.member}agent/tools/probe.ts`]: `import { defineWorkflowTool } from "eve/tools"; import { run } from "${input.toPackageRoot}/lib/run"; export default defineWorkflowTool({ description: "Probe", inputSchema: {}, execute: run });`,
-        "lib/run.ts":
-          'import header from "../prompts/workflow.txt?raw"; import { readPrompt } from "./step"; export async function run() { "use workflow"; return header + (await readPrompt()); }',
-        "lib/step.ts":
-          'import prompt from "../prompts/step.md?raw"; export async function readPrompt() { "use step"; return prompt; }',
-        "prompts/workflow.txt": WORKFLOW_ASSET_MARKER,
-        "prompts/step.md": STEP_ASSET_MARKER,
-      },
-    });
-    const appRoot = join(await realpath(app.appRoot), input.member);
-    const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: true });
-    const serverSource = await readServerSources(outputDir);
-    expect(serverSource).toContain(STEP_ASSET_MARKER);
-    expect(serverSource).toContain(WORKFLOW_ASSET_MARKER);
-  });
+  ])(
+    "embeds ?raw and import attribute assets imported by workflow and step modules in $layout",
+    async (input) => {
+      const app = await scenarioApp({
+        name: "workflow-raw-assets",
+        installDependencies: true,
+        files: {
+          [`${input.member}agent/agent.ts`]:
+            'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });',
+          [`${input.member}agent/instructions.md`]: "Call the probe tool.",
+          [`${input.member}agent/tools/probe.ts`]: `import { defineWorkflowTool } from "eve/tools"; import { run } from "${input.toPackageRoot}/lib/run"; export default defineWorkflowTool({ description: "Probe", inputSchema: {}, execute: run });`,
+          "lib/run.ts":
+            'import header from "../prompts/workflow.txt?raw"; import { readPrompt } from "./step"; export async function run() { "use workflow"; return header + (await readPrompt()); }',
+          "lib/step.ts": [
+            'import prompt from "../prompts/step.md?raw";',
+            'import text from "../prompts/text.md" with { type: "text" };',
+            'import bytes from "../prompts/bytes.bin" with { type: "bytes" };',
+            'export async function readPrompt() { "use step"; return prompt + text + bytes.length; }',
+          ].join("\n"),
+          "prompts/workflow.txt": WORKFLOW_ASSET_MARKER,
+          "prompts/step.md": STEP_ASSET_MARKER,
+          "prompts/text.md": TEXT_ATTRIBUTE_MARKER,
+          "prompts/bytes.bin": BYTES_ATTRIBUTE_MARKER,
+        },
+      });
+      const appRoot = join(await realpath(app.appRoot), input.member);
+      const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: true });
+      const serverSource = await readServerSources(outputDir);
+      expect(serverSource).toContain(STEP_ASSET_MARKER);
+      expect(serverSource).toContain(WORKFLOW_ASSET_MARKER);
+      expect(serverSource).toContain(TEXT_ATTRIBUTE_MARKER);
+      expect(serverSource).toContain(Buffer.from(BYTES_ATTRIBUTE_MARKER).toString("base64"));
+    },
+  );
 
   it("embeds ?raw assets from node_modules imported by workflow and step modules", async () => {
     const app = await scenarioApp({

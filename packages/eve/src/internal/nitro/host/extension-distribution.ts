@@ -183,7 +183,15 @@ function isAuthoredModule(logicalPath: string): boolean {
   );
 }
 
-const STATIC_IMPORT_SPECIFIER_PATTERN = /(?:from\s+|import\s*\(\s*)(?:"([^"\n]+)"|'([^'\n]+)')/g;
+const STATIC_IMPORT_SPECIFIER_PATTERN =
+  /(?:from\s+|import\s*\(\s*)(?:"([^"\n]+)"|'([^'\n]+)')(\s*(?:with|assert|,\s*\{\s*with\s*:)\s*\{\s*["']?type["']?\s*:\s*["'](?:text|bytes)["'])?/g;
+
+function readRelativeImport(match: RegExpMatchArray): { asset: boolean; path: string } | undefined {
+  const specifier = match[1] ?? match[2];
+  if (!specifier?.startsWith(".")) return undefined;
+  if (specifier.endsWith("?raw")) return { asset: true, path: specifier.slice(0, -4) };
+  return { asset: match[3] !== undefined, path: specifier };
+}
 
 async function collectRawOnlyAssetLogicalPaths(input: {
   readonly candidateModuleFiles: readonly ExtensionSourceFile[];
@@ -203,11 +211,11 @@ async function collectRawOnlyAssetLogicalPaths(input: {
   const rawTargets = new Set<string>();
   for (const { file, code } of sources) {
     for (const match of code.matchAll(STATIC_IMPORT_SPECIFIER_PATTERN)) {
-      const specifier = match[1] ?? match[2];
-      if (!specifier || !specifier.endsWith("?raw") || !specifier.startsWith(".")) continue;
+      const specifier = readRelativeImport(match);
+      if (!specifier?.asset) continue;
       const target = relative(
         input.sourceRoot,
-        resolve(dirname(file.absolutePath), specifier.slice(0, -4)),
+        resolve(dirname(file.absolutePath), specifier.path),
       ).replaceAll("\\", "/");
       if (candidateByLogicalPath.has(target)) rawTargets.add(target);
     }
@@ -221,11 +229,11 @@ async function collectRawOnlyAssetLogicalPaths(input: {
   for (const { file, code } of sources) {
     if (rawTargets.has(file.logicalPath)) continue;
     for (const match of code.matchAll(STATIC_IMPORT_SPECIFIER_PATTERN)) {
-      const specifier = match[1] ?? match[2];
-      if (!specifier || specifier.endsWith("?raw") || !specifier.startsWith(".")) continue;
+      const specifier = readRelativeImport(match);
+      if (specifier === undefined || specifier.asset) continue;
       const target = relative(
         input.sourceRoot,
-        resolve(dirname(file.absolutePath), specifier),
+        resolve(dirname(file.absolutePath), specifier.path),
       ).replaceAll("\\", "/");
       if (candidateByLogicalPath.has(target)) protectedLogicalPaths.add(target);
     }

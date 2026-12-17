@@ -127,9 +127,18 @@ Authored modules may import relative non-code assets from anywhere inside their 
 ```ts title="agent/tools/read_template.ts"
 import icon from "../../assets/icon.png";
 import template from "../../prompts/template.txt?raw";
+import readme from "../../README.md" with { type: "text" };
+import photo from "../../assets/photo.png" with { type: "bytes" };
 ```
 
-`?raw` embeds any file as UTF-8 text, including code files such as `.json` and files without an extension, such as a `Dockerfile`. Other non-code asset imports produce a data URL with an inferred media type. Compilation, local development, and production builds use the same resolution behavior.
+`?raw` and `with { type: "text" }` embed any file as UTF-8 text, including code files such as `.json` and files without an extension, such as a `Dockerfile`. `with { type: "bytes" }` embeds the file as a `Uint8Array`. Other non-code asset imports produce a data URL with an inferred media type. Compilation, local development, and production builds use the same resolution behavior.
+
+To type `text` and `bytes` imports with TypeScript 7.1 or later, declare them in a `.d.ts` file in your project:
+
+```ts title="asset-imports.d.ts"
+declare module "*" with { type: "text" } { const content: string; export default content; }
+declare module "*" with { type: "bytes" } { const content: Uint8Array; export default content; }
+```
 
 A workspace package bundled from TypeScript source can import its own assets the same way. Each import may reach files inside the project package or the importing module's package. eve rejects imports that escape both, so package those files with the application or the workspace package.
 
