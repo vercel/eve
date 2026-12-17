@@ -19,7 +19,6 @@ export interface ChannelSurface<TChannel> {
   post(channel: TChannel, text: string): Promise<unknown>;
   readonly restart: string;
   readonly requests: ButtonRequests<TChannel> | TextRequests<TChannel>;
-  /** Skips posting the agent's final reply when true (or when it returns true for the channel), for channels whose agents reply through tools. Failure notices still post. Defaults to false. */
   readonly omitReply?: boolean | ((channel: TChannel) => boolean);
   signIns(channel: TChannel): SignInSurface;
 }
