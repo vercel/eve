@@ -65,14 +65,12 @@ async function main() {
   }
 
   const remoteName = resolveRemoteName(parsed.remote, tryGit);
-  const remoteUrls = resolveRemoteUrls(remoteName, tryGit);
-  const githubRepo = remoteUrls.map(parseGitHubRemote).find(Boolean) ?? null;
-  if (!githubRepo) {
+  const pushRemote = resolvePushRemote(remoteName, tryGit);
+  if (!pushRemote.githubRepo) {
     passthroughRealGit(rawArgs);
     return;
   }
-  const remoteUrl =
-    remoteUrls.find((url) => parseGitHubRemote(url) !== null) || remoteUrls[0] || remoteName;
+  const { githubRepo, remoteUrl, fetchTarget } = pushRemote;
 
   const expectedRepo = process.env.EVE_GIT_EXPECTED_REPOSITORY?.trim();
   if (expectedRepo && expectedRepo.toLowerCase() !== githubRepo.full.toLowerCase()) {
@@ -92,7 +90,7 @@ async function main() {
     fail("GH_TOKEN is not set; invoke git push through the configured authenticated gh tool");
   }
 
-  const refspecs = resolveRefspecs(parsed.refspecs, tryGit);
+  const refspecs = resolveRefspecs(parsed.refspecs, remoteName, tryGit);
   if (refspecs.every((spec) => spec.kind === "delete" || spec.kind === "tag")) {
     passthroughRealGit(rawArgs);
     return;
@@ -388,34 +386,6 @@ async function main() {
     return;
   }
 
-  const singleDirectFastPath =
-    activePlans.length === 1 &&
-    activePlans[0].remoteOid !== null &&
-    !activePlans[0].forced &&
-    commitsToReplay.length === 1 &&
-    preparedCommits.get(commitsToReplay[0]).kind === "single";
-
-  if (singleDirectFastPath) {
-    const plan = activePlans[0];
-    const step = preparedCommits.get(commitsToReplay[0]);
-    const created = await createCommitOnBranch(
-      githubRepo.full,
-      plan.dstBranch,
-      plan.remoteOid,
-      step.message,
-      step.changes,
-      headers,
-    );
-    warnSignOffIfMismatched(created.oid, created.author, step.message);
-    published.set(step.oid, created.oid);
-    fetchAndVerifySingleDirect(remoteName, plan.dstBranch, created.oid, step.treeOid, runGit);
-    reconcileLocalRefs([plan], published, remoteName, parsed.setUpstream, runGit, tryGit);
-    if (!parsed.quiet) {
-      printPushSummary(remoteUrl, [plan], published, gitBaseArgs);
-    }
-    return;
-  }
-
   if (commitsToReplay.length === 0) {
     const refUpdates = activePlans.map((plan) => {
       const signedOid = published.get(plan.localOid) || plan.localOid;
@@ -455,7 +425,7 @@ async function main() {
     if (shallow && extraDepth) {
       fetchArgs.push("--depth", String(extraDepth));
     }
-    fetchArgs.push(remoteName, "refs/heads/" + tempBranch);
+    fetchArgs.push(fetchTarget, "refs/heads/" + tempBranch);
     runGit(...fetchArgs);
     fetchedOids.add(tempHead);
   };
@@ -508,7 +478,7 @@ async function main() {
           signedParent2,
           step,
           headers,
-          remoteName,
+          fetchTarget,
           runGit,
           tryGit,
         });
@@ -593,7 +563,7 @@ async function replayMergeOnTemp({
   signedParent2,
   step,
   headers,
-  remoteName,
+  fetchTarget,
   runGit,
   tryGit,
 }) {
@@ -634,7 +604,7 @@ async function replayMergeOnTemp({
     throw new Error("GitHub reported " + tip + " already contains " + signedParent2);
   }
 
-  runGit("fetch", "--no-tags", "--refmap=", remoteName, "refs/heads/" + tempBranch);
+  runGit("fetch", "--no-tags", "--refmap=", fetchTarget, "refs/heads/" + tempBranch);
   const fetchedTip = tryGit("rev-parse", "FETCH_HEAD");
   const fetchedP1 = tryGit("rev-parse", "FETCH_HEAD^1");
   const fetchedP2 = tryGit("rev-parse", "FETCH_HEAD^2");
@@ -670,7 +640,7 @@ async function replayMergeOnTemp({
     headers,
   );
   warnSignOffIfMismatched(resolution.oid, resolution.author, step.message);
-  runGit("fetch", "--no-tags", "--refmap=", remoteName, "refs/heads/" + tempBranch);
+  runGit("fetch", "--no-tags", "--refmap=", fetchTarget, "refs/heads/" + tempBranch);
   if (tryGit("rev-parse", "FETCH_HEAD^{tree}") !== step.treeOid) {
     throw new Error("GitHub merge resolution " + resolution.oid + " tree differs from local merge");
   }
@@ -737,25 +707,10 @@ function prepareMergeReplay(parent1, parent2, mergeOid, mergeTreeOid, runGit, tr
   return { restore, prepChanges };
 }
 
-function fetchAndVerifySingleDirect(remoteName, branch, signedOid, localTree, runGit) {
-  runGit("fetch", "--no-tags", "--refmap=", remoteName, "refs/heads/" + branch);
-  const fetchedOid = runGit("rev-parse", "FETCH_HEAD").toString().trim();
-  const fetchedTree = runGit("rev-parse", "FETCH_HEAD^{tree}").toString().trim();
-  if (fetchedOid !== signedOid || fetchedTree !== localTree) {
-    throw new Error(
-      "GitHub created commit " +
-        signedOid +
-        " on " +
-        branch +
-        ", but its tree differs from the local commit tree; local refs were left unchanged",
-    );
-  }
-}
-
 function reconcileLocalRefs(plans, published, remoteName, setUpstream, runGit, tryGit) {
   for (const plan of plans) {
     const signedOid = published.get(plan.localOid) || plan.localOid;
-    if (plan.localBranch && plan.localBranch === plan.dstBranch) {
+    if (plan.localBranch) {
       const currentRefOid = tryGit("rev-parse", "--verify", "refs/heads/" + plan.localBranch);
       if (currentRefOid === plan.localOid && signedOid !== plan.localOid) {
         runGit(
@@ -1001,15 +956,29 @@ function resolveRemoteName(explicitRemote, tryGit) {
   return "origin";
 }
 
-function resolveRemoteUrls(remoteName, tryGit) {
-  const candidates = [
-    tryGit("remote", "get-url", "--push", remoteName),
-    tryGit("config", "--get", "remote." + remoteName + ".pushurl"),
-    tryGit("remote", "get-url", remoteName),
-    tryGit("config", "--get", "remote." + remoteName + ".url"),
-    remoteName,
-  ];
-  return [...new Set(candidates.filter(Boolean))];
+function resolvePushRemote(remoteName, tryGit) {
+  const configuredPushUrl = tryGit("config", "--get", "remote." + remoteName + ".pushurl");
+  const resolvedPushUrl = tryGit("remote", "get-url", "--push", remoteName);
+  const configuredFetchUrl = tryGit("config", "--get", "remote." + remoteName + ".url");
+  const resolvedFetchUrl = tryGit("remote", "get-url", remoteName);
+
+  const candidates = configuredPushUrl
+    ? [resolvedPushUrl, configuredPushUrl].filter(Boolean)
+    : [resolvedPushUrl, resolvedFetchUrl, configuredFetchUrl, remoteName].filter(Boolean);
+
+  const uniqueCandidates = [...new Set(candidates)];
+  const githubUrl = uniqueCandidates.find((url) => parseGitHubRemote(url) !== null) ?? null;
+  const githubRepo = githubUrl ? parseGitHubRemote(githubUrl) : null;
+  const hasDistinctPushUrl = Boolean(
+    configuredPushUrl && configuredPushUrl !== configuredFetchUrl && resolvedPushUrl,
+  );
+  const fetchTarget = hasDistinctPushUrl ? resolvedPushUrl : remoteName;
+
+  return {
+    githubRepo,
+    remoteUrl: githubUrl || uniqueCandidates[0] || remoteName,
+    fetchTarget,
+  };
 }
 
 function parseGitHubRemote(url) {
@@ -1029,9 +998,19 @@ function parseGitHubRemote(url) {
   return null;
 }
 
-function resolveRefspecs(rawRefspecs, tryGit) {
+function resolveRefspecs(rawRefspecs, remoteName, tryGit) {
   const currentBranch = tryGit("symbolic-ref", "--quiet", "--short", "HEAD");
-  if (rawRefspecs.length === 0) {
+  let effectiveRefspecs = rawRefspecs;
+  if (effectiveRefspecs.length === 0) {
+    const configuredPush = tryGit("config", "--get-all", "remote." + remoteName + ".push");
+    if (configuredPush) {
+      effectiveRefspecs = configuredPush
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+    }
+  }
+  if (effectiveRefspecs.length === 0) {
     if (!currentBranch) {
       fail(
         "you are not currently on a branch; specify a destination branch such as git push origin HEAD:<branch>",
@@ -1056,7 +1035,7 @@ function resolveRefspecs(rawRefspecs, tryGit) {
     ];
   }
 
-  return rawRefspecs.map((token) => {
+  return effectiveRefspecs.map((token) => {
     let force = false;
     let raw = token;
     if (raw.startsWith("+")) {

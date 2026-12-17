@@ -28,7 +28,10 @@ const GH_TOOL_REPOSITORY = {
 } as const;
 
 /** Describes the `gh` tool for app-installation (`repository`) or user-scoped (`caller`) tokens. */
-export function ghToolDescription(scope: keyof typeof GH_TOOL_SCOPE): string {
+export function ghToolDescription(scope: keyof typeof GH_TOOL_SCOPE, signedPush = false): string {
+  if (signedPush) {
+    return `Run one authenticated gh or git command in the sandbox. The full gh and git CLI surface is available. ${GH_TOOL_REPOSITORY[scope]} The agent's access policy decides whether each command runs. ${GH_TOOL_SCOPE[scope]} The sandbox process receives only a placeholder GH_TOKEN that the firewall exchanges on matching GitHub requests. Commands run without an approval prompt; description records the GitHub-side result the command intends to produce. Use simple argv quoting only, never environment assignments, pipes, redirects, substitutions, or other shell syntax. gh alias and extension commands may execute local code, but remain sandboxed. Git pushes to GitHub (including --force-with-lease and gh stack push/submit/sync) automatically sign commits through GitHub's API. Use ordinary bash for local git status, diff, add, commit, merge, and rebase.`;
+  }
   return `Run one authenticated gh, git, or gh-signed-commit command in the sandbox. The full gh and git CLI surface is available. ${GH_TOOL_REPOSITORY[scope]} The agent's access policy decides whether each command runs. ${GH_TOOL_SCOPE[scope]} The sandbox process receives only a placeholder GH_TOKEN that the firewall exchanges on matching GitHub requests. Commands run without an approval prompt; description records the GitHub-side result the command intends to produce. Use simple argv quoting only, never environment assignments, pipes, redirects, substitutions, or other shell syntax. gh alias and extension commands may execute local code, but remain sandboxed. Use gh-signed-commit only with --repo. Use ordinary bash for local git status, diff, add, commit, and rebase.`;
 }
 
@@ -46,7 +49,10 @@ const ghOutputSchema = z.object({
 /** The Connect-brokered `gh` tool, rebuilt by the dynamic resolver with its current config. */
 export function defineGhTool(
   github: () => GitHubConfig | undefined,
-  description = ghToolDescription(github()?.principalType === "user" ? "caller" : "repository"),
+  description = ghToolDescription(
+    github()?.principalType === "user" ? "caller" : "repository",
+    github()?.signedPush === true,
+  ),
 ) {
   const tool = defineTool({
     description,

@@ -125,8 +125,8 @@ async function setupRepo(
   return { dir, remote, seed, work, runPush, runShim, requests, clearLog };
 }
 
-test("fast-forwards an existing branch with one direct createCommitOnBranch call and preserves worktree edits", async (t) => {
-  const { remote, work, runPush, requests } = await setupRepo(t);
+test("fast-forwards an existing branch via verified temp branch and preserves worktree edits", async (t) => {
+  const { remote, work, runPush } = await setupRepo(t);
   await git(work, "checkout", "-b", "feat");
   await writeFile(join(work, "a.txt"), "one\n");
   await git(work, "add", "a.txt");
@@ -147,12 +147,10 @@ test("fast-forwards an existing branch with one direct createCommitOnBranch call
   await writeFile(join(work, "untracked.txt"), "keep me\n");
   await writeFile(join(work, "a.txt"), "dirty unstaged\n");
 
-  const beforeReqs = (await requests()).length;
   const second = await runPush(["push"]);
   assert.equal(second.exitCode, 0, second.stderr);
 
-  const afterReqs = (await requests()).slice(beforeReqs);
-  assert.equal(afterReqs.filter((r) => r.pathname.endsWith("/git/refs")).length, 0);
+  assert.equal(await git(remote, "for-each-ref", "refs/heads/gh-signed-commit"), "");
   assert.equal(
     await git(work, "rev-parse", "HEAD"),
     await git(remote, "rev-parse", "refs/heads/feat"),
@@ -525,5 +523,106 @@ test("rejects mismatched EVE_GIT_EXPECTED_REPOSITORY and supports --dry-run and 
   assert.equal(
     await git(work, "rev-parse", "shallow-feat"),
     await git(remote, "rev-parse", "refs/heads/shallow-feat"),
+  );
+});
+
+test("preserves verified prefix commits when pushing one unsigned commit on top of them", async (t) => {
+  const { remote, seed, work, runPush } = await setupRepo(t);
+  await git(work, "checkout", "-b", "feat");
+  await writeFile(join(work, "a.txt"), "a\n");
+  await git(work, "add", "a.txt");
+  await git(work, "commit", "-m", "commit A");
+  assert.equal((await runPush(["push", "-u", "origin", "feat"])).exitCode, 0);
+
+  await git(seed, "fetch", "origin", "feat");
+  await git(seed, "checkout", "-b", "verified-b", "FETCH_HEAD");
+  await writeFile(join(seed, "b.txt"), "verified b\n");
+  await git(seed, "add", "b.txt");
+  await git(seed, "commit", "-m", "verified B");
+  await git(seed, "push", "origin", "verified-b");
+  const commitB = await git(remote, "rev-parse", "refs/heads/verified-b");
+
+  await git(work, "fetch", "origin", "verified-b");
+  await git(work, "merge", "--ff-only", "FETCH_HEAD");
+  await writeFile(join(work, "c.txt"), "unsigned c\n");
+  await git(work, "add", "c.txt");
+  await git(work, "commit", "-m", "unsigned C");
+  const expectedTree = await git(work, "rev-parse", "HEAD^{tree}");
+
+  const pushed = await runPush(["push", "origin", "feat"]);
+  assert.equal(pushed.exitCode, 0, pushed.stderr);
+
+  const remoteTip = await git(remote, "rev-parse", "refs/heads/feat");
+  assert.equal(await git(remote, "rev-parse", `${remoteTip}^1`), commitB);
+  assert.equal(await git(remote, "rev-parse", `${remoteTip}^{tree}`), expectedTree);
+  assert.equal(await git(remote, "show", `${remoteTip}:b.txt`), "verified b");
+  assert.equal(await git(remote, "show", `${remoteTip}:c.txt`), "unsigned c");
+});
+
+test("honors non-GitHub pushurl, distinct GitHub pushurl, remote.<name>.push, and renamed destination sync", async (t) => {
+  const { dir, remote, work, runPush, requests, clearLog } = await setupRepo(t);
+  await git(work, "checkout", "-b", "local-name");
+  await writeFile(join(work, "r.txt"), "v1\n");
+  await git(work, "add", "r.txt");
+  await git(work, "commit", "-m", "renamed v1");
+
+  const firstRenamed = await runPush(["push", "origin", "local-name:remote-name"]);
+  assert.equal(firstRenamed.exitCode, 0, firstRenamed.stderr);
+  assert.equal(
+    await git(work, "rev-parse", "refs/heads/local-name"),
+    await git(remote, "rev-parse", "refs/heads/remote-name"),
+  );
+
+  await writeFile(join(work, "r.txt"), "v2\n");
+  await git(work, "add", "r.txt");
+  await git(work, "commit", "-m", "renamed v2");
+  const secondRenamed = await runPush(["push", "origin", "local-name:remote-name"]);
+  assert.equal(secondRenamed.exitCode, 0, secondRenamed.stderr);
+  assert.equal(
+    await git(work, "rev-parse", "refs/heads/local-name"),
+    await git(remote, "rev-parse", "refs/heads/remote-name"),
+  );
+
+  await git(
+    work,
+    "config",
+    "remote.origin.push",
+    "refs/heads/local-name:refs/heads/configured-dst",
+  );
+  const configuredPush = await runPush(["push"]);
+  assert.equal(configuredPush.exitCode, 0, configuredPush.stderr);
+  assert.equal(
+    await git(remote, "rev-parse", "refs/heads/configured-dst"),
+    await git(work, "rev-parse", "refs/heads/local-name"),
+  );
+  await git(work, "config", "--unset-all", "remote.origin.push");
+
+  const otherBare = join(dir, "other.git");
+  await git(dir, "init", "--bare", otherBare);
+  await git(work, "remote", "set-url", "--push", "origin", otherBare);
+  await clearLog();
+  const nonGitHubPush = await runPush(["push", "origin", "local-name"]);
+  assert.equal(nonGitHubPush.exitCode, 0, nonGitHubPush.stderr);
+  assert.equal((await requests()).length, 0);
+  assert.notEqual(await git(otherBare, "for-each-ref", "refs/heads/local-name"), "");
+
+  const upstreamBare = join(dir, "upstream.git");
+  await git(dir, "init", "--bare", upstreamBare);
+  await git(work, "remote", "set-url", "origin", "https://github.com/upstream/repo.git");
+  await git(
+    work,
+    "config",
+    `url.${upstreamBare}.insteadOf`,
+    "https://github.com/upstream/repo.git",
+  );
+  await git(work, "remote", "set-url", "--push", "origin", "https://github.com/owner/repo.git");
+  await writeFile(join(work, "r.txt"), "v3\n");
+  await git(work, "add", "r.txt");
+  await git(work, "commit", "-m", "distinct pushurl");
+  const distinctPush = await runPush(["push", "origin", "local-name:distinct-dst"]);
+  assert.equal(distinctPush.exitCode, 0, distinctPush.stderr);
+  assert.equal(
+    await git(remote, "rev-parse", "refs/heads/distinct-dst"),
+    await git(work, "rev-parse", "refs/heads/local-name"),
   );
 });
