@@ -129,3 +129,5 @@ minimumReleaseAgeExclude:
   - "@stripe/link-sdk@3.1.0"
   - "claude-mem@15.18.1"
   - "quickjs-wasi@3.10.0"
+  - "rolldown@1.5.1"
+  - "@rolldown/*@1.5.1"
