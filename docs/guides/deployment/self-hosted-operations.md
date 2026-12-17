@@ -27,16 +27,15 @@ A session is **stranded** when another eve version built its workflow run, so th
 
 Use the [Postgres world](./workflow-worlds#use-the-postgres-world) to serve an agent from several `eve start` processes. Replicas of the same deployment share queued work, so any of those replicas can continue its sessions. The local world serves one process.
 
-Configure each replica the same way, with two differences:
-
-- Run schedules on one replica only; see [Run schedules](#run-schedules).
-- Give every replica access to the same sandboxes. A session records its sandbox, and the next replica to run the session resumes it. A Docker sandbox lives on the Docker daemon of the host that created it. A replica that can't find it starts a fresh sandbox without the earlier files if its own daemon has the build's sandbox image, and fails with `SandboxTemplateNotProvisionedError` otherwise. For replicas on several hosts, use a provider every replica can reach, such as [Vercel Sandbox](../../sandbox/vercel) or a [custom provider](../../sandbox/custom-providers).
+Configure each replica the same way, and give every replica access to the same sandboxes. A session records its sandbox, and the next replica to run the session resumes it. A Docker sandbox lives on the Docker daemon of the host that created it. A replica that can't find it starts a fresh sandbox without the earlier files if its own daemon has the build's sandbox image, and fails with `SandboxTemplateNotProvisionedError` otherwise. For replicas on several hosts, use a provider every replica can reach, such as [Vercel Sandbox](../../sandbox/vercel) or a [custom provider](../../sandbox/custom-providers).
 
 ## Run schedules
 
 `eve start` runs every authored schedule. On a custom HTTP-only host or preset, run Nitro scheduled tasks or invoke the same work from your scheduler.
 
-When you run several replicas, start one normally and start the others with `eve start --no-schedules`, or set `EVE_SCHEDULES_DISABLED=1` in their environment. See [`eve start`](../../reference/cli#eve-start). With the [Helm chart](./postgres-multi-deployment#deploy-with-the-helm-chart), `worker` pods skip schedules on their own; run one `service` replica.
+On the [Postgres world](./workflow-worlds#use-the-postgres-world), eve 1.19 and later runs each tick of a schedule on one replica. Before a tick fires, each process claims it in the `eve.schedule_ticks` table, keyed on the schedule and the tick's scheduled time, and only the winner fires it. The database role must be able to create the `eve` schema on the first tick. A tick whose winner stops before firing is skipped. A replica on an earlier eve doesn't claim ticks, so during a rollout from one, both versions can fire the same tick.
+
+On other worlds, start one replica normally and start the others with `eve start --no-schedules`, or set `EVE_SCHEDULES_DISABLED=1` in their environment. See [`eve start`](../../reference/cli#eve-start). With the [Helm chart](./postgres-multi-deployment#deploy-with-the-helm-chart), `worker` pods skip schedules on their own.
 
 ## Run workspace members
 
@@ -116,4 +115,4 @@ These settings set the World's default period for eve's [run data retention](../
 | Sign-in links or remote agent callbacks point at `localhost`                    | Whether `WORKFLOW_LOCAL_BASE_URL` is set                                                                                             | [Set the public callback origin](./self-hosting#set-the-public-callback-origin)                                              |
 | A local world session stalls behind a proxy                                     | With `WORKFLOW_LOCAL_BASE_URL` pointing at the proxy, whether the proxy forwards `/.well-known/workflow/` without rewriting the path | Forward both [proxy route prefixes](./self-hosting#configure-proxy-routes)                                                   |
 | Requests return `409` with `code: "session_stranded"` after an upgrade          | The eve version in the response                                                                                                      | End the session, or send a new message to its channel address; see [Recover a stranded session](#recover-a-stranded-session) |
-| Schedules run more than once                                                    | How many replicas run without `--no-schedules`                                                                                       | [Run schedules](#run-schedules) on one replica                                                                               |
+| Schedules run more than once                                                    | Whether replicas without `--no-schedules` use a world other than Postgres, or run eve 1.18 or earlier                                | [Run schedules](#run-schedules) on one replica, or upgrade eve on every replica                                              |

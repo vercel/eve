@@ -160,7 +160,25 @@ export function renderHostHandler(input: {
 export function renderScheduleTaskModule(input: {
   readonly description: string;
   readonly taskName: string;
+  readonly tickClaim?: {
+    readonly agent: string;
+    readonly cron: string;
+    readonly pgModulePath: string;
+    readonly schedule: string;
+    readonly timezone?: string;
+  };
 }): string {
+  const { tickClaim } = input;
+  const dispatchArgs = [JSON.stringify(input.taskName), "config"];
+  if (tickClaim !== undefined) {
+    const claim = {
+      agent: tickClaim.agent,
+      cron: tickClaim.cron,
+      schedule: tickClaim.schedule,
+      ...(tickClaim.timezone !== undefined && { timezone: tickClaim.timezone }),
+    };
+    dispatchArgs.push(`{ ...${JSON.stringify(claim)}, Pool: (pg.default ?? pg).Pool }`);
+  }
   return [
     importRouteConfig,
     ...renderLazyModuleLoader(
@@ -168,11 +186,21 @@ export function renderScheduleTaskModule(input: {
       "scheduleTaskModule",
       importSourceModule("src/internal/nitro/routes/schedule-task.ts"),
     ),
+    ...(tickClaim === undefined
+      ? []
+      : renderLazyModuleLoader(
+          "loadPg",
+          "pgModule",
+          stringifyEsmImportSpecifier(tickClaim.pgModulePath),
+          false,
+        )),
     `export default {`,
     `  meta: { description: ${JSON.stringify(input.description)} },`,
     `  async run(event) {`,
-    `    const [, { dispatchScheduleTask }] = await Promise.all([ensureWorkflowWorldInstalled(), loadScheduleTask()]);`,
-    `    return { result: await dispatchScheduleTask(${JSON.stringify(input.taskName)}, config) };`,
+    tickClaim === undefined
+      ? `    const [, { dispatchScheduleTask }] = await Promise.all([ensureWorkflowWorldInstalled(), loadScheduleTask()]);`
+      : `    const [, { dispatchScheduleTask }, pg] = await Promise.all([ensureWorkflowWorldInstalled(), loadScheduleTask(), loadPg()]);`,
+    `    return { result: await dispatchScheduleTask(${dispatchArgs.join(", ")}) };`,
     `  },`,
     `};`,
   ].join("\n");
