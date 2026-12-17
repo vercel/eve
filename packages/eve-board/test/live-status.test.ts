@@ -91,6 +91,11 @@ async function liveThread(t: TestContext, options: { typingStatus?: number } = {
         text: capability.hidden === true ? undefined : capability.label,
       }),
     settled: () => liveTyping.clear(channel),
+    settledInFreshModule: async () => {
+      const fresh = await import(`../extension/lib/board-channel.ts?fresh=${Math.random()}`);
+      assert.notEqual(fresh.liveTyping, liveTyping, "a second copy of the module");
+      await fresh.liveTyping.clear(channel);
+    },
     reply: async () => void (await channel.channel.board.reply({ text: "done" })),
     startThread: async () =>
       void (await createBoardClient(settings()).post("work", { text: "elsewhere" })),
@@ -289,6 +294,19 @@ test("a turn that ends while calls are running, by error or abort, stops every t
   thread.hold("c-2");
 
   await thread.settled();
+  thread.advance(30_000);
+  await tick(30_000);
+
+  assert.deepEqual(thread.sent, [{ lease: 60, status: "Thinking..." }, { lease: 1 }]);
+});
+
+test("a turn cleared by another copy of the module stops the timer the first copy started", async (t) => {
+  const thread = await liveThread(t);
+  const tick = intervals(t);
+  await thread.started();
+  thread.hold("c-1");
+
+  await thread.settledInFreshModule();
   thread.advance(30_000);
   await tick(30_000);
 
