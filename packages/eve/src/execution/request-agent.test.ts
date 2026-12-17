@@ -8,12 +8,29 @@ import {
   bindRequestToAgent,
   requestMayReachSessionAgent,
   scopeRuntimeContinuations,
+  scopeContinuationToken,
   servedAgentId,
+  unscopeContinuationToken,
 } from "#execution/request-agent.js";
 
 function request(): Request {
   return new Request("https://eve.test/");
 }
+
+describe("unscopeContinuationToken", () => {
+  it.each(["slack:C1", "slack", "slack:C1:thread:@alpha"])(
+    "undoes scopeContinuationToken for %s",
+    (token) => {
+      expect(
+        unscopeContinuationToken(scopeContinuationToken(token, "tenant-1/alpha"), "tenant-1/alpha"),
+      ).toBe(token);
+    },
+  );
+
+  it("leaves a token scoped to another agent as it is", () => {
+    expect(unscopeContinuationToken("slack@beta:C1", "alpha")).toBe("slack@beta:C1");
+  });
+});
 
 describe("servedAgentId", () => {
   it("names a materialized agent by its reference, not by where its files are", () => {

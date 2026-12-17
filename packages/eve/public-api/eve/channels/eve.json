@@ -12,6 +12,7 @@
   "EveMessageResultOrPromise",
   "EveSessionAccess",
   "EveSessionAccessContext",
+  "EveSessionChannelAddress",
   "EveVercelOidcOptions",
   "ForwardedAssertion",
   "MAX_MESSAGE_PARTS",

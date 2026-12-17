@@ -74,8 +74,16 @@ import {
 } from "#execution/session-commands.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { buildInvocationAttributes } from "#execution/invocation/metadata.js";
-import { SESSION_AGENT_ATTRIBUTE, scopeRuntimeContinuations } from "#execution/request-agent.js";
-import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
+import {
+  SESSION_AGENT_ATTRIBUTE,
+  scopeRuntimeContinuations,
+  unscopeContinuationToken,
+} from "#execution/request-agent.js";
+import {
+  SESSION_MEMBERS_ATTRIBUTE,
+  sessionAddressAttributes,
+  sessionMembersAttribute,
+} from "#execution/session-members.js";
 import { isAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
@@ -184,6 +192,12 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
       [EVE_PREWARM_ATTRIBUTE]: "1",
       [EVE_STREAM_VERSION_ATTRIBUTE]: EVE_MESSAGE_STREAM_VERSION,
       [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
+      ...(parentLineage.sessionId === undefined &&
+        sessionAddressAttributes(
+          servedAgent === undefined || input.continuationToken === undefined
+            ? input.continuationToken
+            : unscopeContinuationToken(input.continuationToken, servedAgent),
+        )),
       ...(servedAgent !== undefined && { [SESSION_AGENT_ATTRIBUTE]: servedAgent }),
       ...(input.externalInvocation === undefined
         ? {}
