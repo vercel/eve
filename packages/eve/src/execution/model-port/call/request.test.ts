@@ -1,5 +1,7 @@
 import type { LanguageModel, ModelMessage, SystemModelMessage } from "ai";
 import { describe, expect, it } from "vitest";
+import { createOpenAI } from "#compiled/@ai-sdk/openai/index.js";
+import type { JsonObject } from "#shared/json.js";
 import { announce } from "#definitions/messages.js";
 
 import {
@@ -71,28 +73,33 @@ describe("cache-aware waits", () => {
     const ttl = (model: LanguageModel, options: Record<string, unknown> | undefined) =>
       cacheAwareWaitTtl(target(other, true, model), options);
 
-    it.each([
+    const ttl30m = { openai: { promptCacheOptions: { ttl: "30m" } } };
+    const ttl12h = { openai: { promptCacheOptions: { ttl: "12h" } } };
+    const cases = [
       ["openai.responses", "gpt-5.5", { openai: { promptCacheRetention: "in_memory" } }, "5m"],
       ["openai.responses", "gpt-5.5", retention24h, "24h"],
-      ["openai.responses", "gpt-5.5-2026-04-23", retention24h, "24h"],
-      ["openai.responses", "my-deployment", retention24h, "24h"],
-      ["openai.responses", "gpt-5.5", { openai: { promptCacheOptions: { ttl: "30m" } } }, "30m"],
-      ["openai.responses", "gpt-6-sol", { openai: { promptCacheOptions: { ttl: "12h" } } }, "12h"],
+      ["openai.responses", "gpt-5.5", ttl30m, undefined],
+      ["openai.responses", "gpt-5.5", ttl12h, undefined],
+      ["openai.responses", "gpt-5.6", ttl30m, "30m"],
+      ["openai.responses", "gpt-5.6", ttl12h, "12h"],
+      ["openai.responses", "gpt-6-sol", ttl12h, "12h"],
       ["openai.responses", "gpt-6-sol", retention24h, undefined],
-      ["openai.responses", "gpt-6-sol-2026-01-01", retention24h, undefined],
+      ["openai.responses", "gpt-5.5-2026-04-23", retention24h, undefined],
+      ["openai.responses", "my-deployment", retention24h, undefined],
       ["openai.responses", "gpt-7-unlisted", retention24h, undefined],
       ["openai.responses", "gpt-5.5", {}, undefined],
       ["openai.responses", "gpt-5.5", undefined, undefined],
       ["openai.responses", "gpt-5.5", { openai: { promptCacheRetention: "forever" } }, undefined],
-      ["openai.responses", "gpt-5.5", { openai: { promptCacheOptions: { ttl: "7d" } } }, undefined],
+      ["openai.responses", "gpt-5.6", { openai: { promptCacheOptions: { ttl: "7d" } } }, undefined],
       [
         "openai.responses",
         "gpt-6-sol",
         { openai: { promptCacheOptions: { ttl: "30m" }, promptCacheRetention: "24h" } },
         "30m",
       ],
-      ["openai.chat", "gpt-5.5", { openai: { promptCacheOptions: { ttl: "30m" } } }, "30m"],
-      ["openai.chat", "gpt-6-sol", { openai: { promptCacheOptions: { ttl: "12h" } } }, undefined],
+      ["openai.chat", "gpt-5.6", ttl30m, "30m"],
+      ["openai.chat", "gpt-5.6", ttl12h, undefined],
+      ["openai.chat", "gpt-6-sol", ttl12h, undefined],
       ["openai.chat", "gpt-5.5", retention24h, "24h"],
       ["codex.responses", "gpt-5-codex", retention24h, "24h"],
       ["codex.responses", "gpt-6-luna-fast", retention24h, undefined],
@@ -108,13 +115,42 @@ describe("cache-aware waits", () => {
         "5m",
       ],
       ["anthropic.messages", "claude-sonnet-4-5", retention24h, undefined],
-    ] as const)("%s %s with %j gives %s", (provider, modelId, options, expected) => {
+    ] as const;
+
+    it.each(cases)("%s %s with %j gives %s", (provider, modelId, options, expected) => {
       return expect(ttl(sdkModel(provider, modelId), options)).resolves.toBe(expected);
     });
 
+    it.each(cases.filter(([, , , expected]) => expected !== undefined))(
+      "%s %s with %j is sent by the SDK",
+      async (provider, modelId, options, expected) => {
+        const [name = "", api] = provider.split(".");
+        let body: Record<string, unknown> | undefined;
+        const sdk = createOpenAI({
+          apiKey: "test",
+          name,
+          fetch: async (_url, init) => {
+            body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+            throw new Error("captured");
+          },
+        });
+        const model = api === "chat" ? sdk.chat(modelId) : sdk.responses(modelId);
+        await Promise.resolve(
+          model.doGenerate({
+            prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+            providerOptions: options as Record<string, JsonObject>,
+          }),
+        ).catch(() => undefined);
+        const sent =
+          (body?.prompt_cache_options as { ttl?: string } | undefined)?.ttl ??
+          { in_memory: "5m", "24h": "24h" }[String(body?.prompt_cache_retention)];
+        expect(sent).toBe(expected);
+      },
+    );
+
     it.each([
       ["openai/gpt-5.5", retention24h, "24h"],
-      ["openai/gpt-5.5", { openai: { promptCacheOptions: { ttl: "30m" } } }, "30m"],
+      ["openai/gpt-5.6", ttl30m, "30m"],
       ["openai/gpt-6-sol", retention24h, undefined],
       ["openai/gpt-5.5", undefined, undefined],
       ["google/gemini-3-pro", retention24h, undefined],

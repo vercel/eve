@@ -45,30 +45,43 @@ const CACHE_AWARE_WAIT_BUDGET_SECONDS: Readonly<Record<CacheAwareWaitTtl, number
 
 const OPENAI_CACHE_FAMILIES: ReadonlySet<string> = new Set(["openai", "codex", "azure"]);
 
-async function serializedOpenAIRequest(
-  name: string,
-  endpoint: "chat" | "responses",
+interface OpenAICacheSupport {
+  readonly retention?: boolean;
+  readonly options?: boolean;
+}
+
+type OpenAIEndpoint = "chat" | "responses";
+
+async function openaiCacheSupport(
   modelId: string,
+  endpoint: OpenAIEndpoint,
+): Promise<OpenAICacheSupport | undefined> {
+  const { openaiModelCapabilities } = await import("#compiled/@ai-sdk/openai/index.js");
+  const capabilities: unknown = openaiModelCapabilities(modelId);
+  const endpoints = isObject(capabilities) ? capabilities.endpoints : undefined;
+  const entry = isObject(endpoints) ? endpoints[endpoint] : undefined;
+  const support = isObject(entry) && isObject(entry.capabilities) ? entry.capabilities : undefined;
+  const cache = isObject(support) ? support.promptCache : undefined;
+  return isObject(cache)
+    ? { options: cache.options === true, retention: cache.retention === true }
+    : undefined;
+}
+
+function openaiRequestOptions(
+  family: string,
+  endpoint: OpenAIEndpoint,
   providerOptions: Readonly<Record<string, unknown>> | undefined,
-): Promise<Readonly<Record<string, unknown>> | undefined> {
-  const { createOpenAI } = await import("#compiled/@ai-sdk/openai/index.js");
-  let body: unknown;
-  const sdk = createOpenAI({
-    apiKey: "cache-wait-probe",
-    name,
-    fetch: async (_url, init) => {
-      body = JSON.parse(String(init?.body));
-      throw new Error("cache-wait probe");
-    },
-  });
-  const model = endpoint === "chat" ? sdk.chat(modelId) : sdk.responses(modelId);
-  await Promise.resolve(
-    model.doGenerate({
-      prompt: [{ role: "user", content: [{ type: "text", text: "probe" }] }],
-      providerOptions: providerOptions as Record<string, JsonObject> | undefined,
-    }),
-  ).catch(() => undefined);
-  return isObject(body) ? body : undefined;
+): Readonly<Record<string, unknown>> | undefined {
+  const openai = providerOptions?.openai;
+  if (family !== "azure") return isObject(openai) ? openai : undefined;
+  const azure = providerOptions?.azure;
+  if (endpoint === "chat") {
+    return isObject(azure) || isObject(openai)
+      ? { ...(isObject(openai) ? openai : {}), ...(isObject(azure) ? azure : {}) }
+      : undefined;
+  }
+  const first = azure ?? openai;
+  return isObject(first) ? first : undefined;
 }
 
 async function explicitOpenAICacheTtl(
@@ -80,18 +93,25 @@ async function explicitOpenAICacheTtl(
   const viaGateway = vendor === "gateway";
   const family = viaGateway ? model.modelId.slice(0, Math.max(slash, 0)) : vendor;
   if (viaGateway ? family !== "openai" : !OPENAI_CACHE_FAMILIES.has(family)) return undefined;
-  const request = await serializedOpenAIRequest(
-    family,
-    api === "chat" && !viaGateway ? "chat" : "responses",
+  const endpoint: OpenAIEndpoint = api === "chat" && !viaGateway ? "chat" : "responses";
+  const options = openaiRequestOptions(family, endpoint, providerOptions);
+  if (options === undefined) return undefined;
+  const support = await openaiCacheSupport(
     viaGateway ? model.modelId.slice(slash + 1) : model.modelId,
-    providerOptions,
+    endpoint,
   );
-  const ttl = isObject(request?.prompt_cache_options)
-    ? request.prompt_cache_options.ttl
+  const lifetime = isObject(options.promptCacheOptions)
+    ? options.promptCacheOptions.ttl
     : undefined;
-  if (ttl === "30m" || ttl === "12h") return ttl;
-  if (request?.prompt_cache_retention === "in_memory") return "5m";
-  if (request?.prompt_cache_retention === "24h") return "24h";
+  if (
+    support?.options === true &&
+    (lifetime === "30m" || (lifetime === "12h" && endpoint === "responses"))
+  ) {
+    return lifetime;
+  }
+  if (support?.retention !== true) return undefined;
+  if (options.promptCacheRetention === "in_memory") return "5m";
+  if (options.promptCacheRetention === "24h") return "24h";
   return undefined;
 }
 
