@@ -65,7 +65,6 @@ export default defineDynamicSchedules({
 | `scope`          | `byPrincipal`              | Decides which caller can manage which schedules.                                                                                  |
 | `scopes`         | None                       | Named scopes, in place of `scope`, for schedules with more than one owner. See [Declare named scopes](#declare-named-scopes).     |
 | `provider`       | `vercelScheduleProvider()` | Stores schedules and fires them. See [Choose a provider and test locally](#choose-a-provider-and-test-locally).                   |
-| `readPayload`    | None                       | Enables opt-in payload reads by projecting the saved payload back to an editable input.                                           |
 | `preparePayload` | None                       | Checks and reshapes the payload before eve saves it. See [Prepare payloads and destinations](#prepare-payloads-and-destinations). |
 | `tool`           | `true`                     | How the model reaches the management tools. See [Expose management tools](#expose-management-tools).                              |
 | `approval`       | User approval for changes  | Approval policy for each operation the model calls.                                                                               |

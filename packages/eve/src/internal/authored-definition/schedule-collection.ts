@@ -41,7 +41,6 @@ const DEFINITION_KEYS = [
   "scope",
   "inputSchema",
   "preparePayload",
-  "readPayload",
   "run",
   "auth",
   "events",
@@ -80,8 +79,6 @@ export function normalizeScheduleCollectionDefinition(
     throw new Error(`${message} "inputSchema" must supply a Standard Schema validate function.`);
   if (record.preparePayload !== undefined && typeof record.preparePayload !== "function")
     throw new Error(`${message} "preparePayload" must be a function when provided.`);
-  if (record.readPayload !== undefined && typeof record.readPayload !== "function")
-    throw new Error(`${message} "readPayload" must be a function when provided.`);
   if (typeof record.run !== "function")
     throw new Error(`${message} "run" is required and must be a function.`);
   if (record.scope !== undefined && typeof record.scope !== "function")

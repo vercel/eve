@@ -72,32 +72,40 @@ describe("dynamic schedules client", () => {
     });
   });
 
-  it("reads only the opted-in editable projection and uses it for a complete replacement", async () => {
-    const { definition, client: metadataOnly, provider } = setup();
-    const client = createScheduleCollectionClient(
+  it("returns editable inputs from get without leaking prepared data and supports read-edit-replace", async () => {
+    const { definition, client: plain, provider } = setup();
+    const prepared = createScheduleCollectionClient(
       defineDynamicSchedules({
         provider,
         inputSchema: definition.inputSchema,
         preparePayload: (editable) => ({ editable, privateDestination: "captured-channel" }),
-        readPayload: (prepared) => prepared.editable,
         auth: () => null,
         run: () => {},
       }),
       callContext,
     );
-    const created = await client.create(input);
-    await expect(client.get(created.name)).resolves.not.toHaveProperty("payload");
-    await expect(client.list()).resolves.toEqual({ cursor: null, data: [created] });
-    await expect(metadataOnly.get(created.name, { includePayload: true })).rejects.toThrow(
-      "does not expose payloads",
-    );
+    const created = await prepared.create(input);
+    await expect(prepared.list()).resolves.toEqual({ cursor: null, data: [created] });
 
-    const projected = await client.get(created.name, { includePayload: true });
-    expect(projected).toEqual({ ...created, payload });
-    await client.update(created.name, { payload: { ...projected!.payload!, task: "Be concise." } });
-    await expect(client.get(created.name, { includePayload: true })).resolves.toMatchObject({
+    const current = await prepared.get(created.name);
+    expect(current).toEqual({ ...created, payload });
+    await prepared.update(created.name, { payload: { ...current!.payload!, task: "Be concise." } });
+    await expect(prepared.get(created.name)).resolves.toMatchObject({
       payload: { ...payload, task: "Be concise." },
     });
+
+    const plainCreated = await plain.create(input);
+    await expect(plain.get(plainCreated.name)).resolves.toEqual({ ...plainCreated, payload });
+
+    const legacy = await plain.create(input);
+    await expect(prepared.get(legacy.name)).resolves.toEqual(legacy);
+
+    const { getPayload: _getPayload, ...metadataOnlyProvider } = provider;
+    const withoutGetPayload = createScheduleCollectionClient(
+      { ...definition, provider: metadataOnlyProvider },
+      callContext,
+    );
+    await expect(withoutGetPayload.get(plainCreated.name)).resolves.toEqual(plainCreated);
   });
 
   it("asks the provider to validate timing before it prepares a create or a timing update", async () => {
@@ -224,7 +232,7 @@ describe("dynamic schedules client", () => {
       client.update(created.name, { expression: { type: "delay", minutes: 0 } }),
     ).rejects.toThrow();
     expect(update).not.toHaveBeenCalled();
-    await expect(client.get(created.name)).resolves.toEqual(created);
+    await expect(client.get(created.name)).resolves.toEqual({ ...created, payload });
   });
 
   it("tells preparePayload the timing a write leaves the schedule with", async () => {
