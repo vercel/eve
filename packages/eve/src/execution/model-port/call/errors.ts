@@ -349,19 +349,26 @@ function classifyReason(error: unknown): {
     summary?.tags.includes(tag) === true;
   const out = (
     cls: "retry" | "recoverable" | "terminal",
-    kind: "auth" | "transient" | "request_rejected" | "unknown",
+    kind:
+      | "auth"
+      | "transient"
+      | "request_rejected"
+      | "unknown"
+      | "context_overflow"
+      | "content_filtered",
+    withStatus = true,
   ) => ({
     class: cls,
-    reason: { kind, ...(status !== undefined && { status }) } as ModelErrorReason,
+    reason: { kind, ...(withStatus && status !== undefined && { status }) } as ModelErrorReason,
     retryable: cls === "retry",
   });
 
   if (gw?.maskedByok?.transient) return out("retry", "transient");
   if (summary?.id === "model-context-overflow" || isOverflowSignals(signals)) {
-    return { class: "recoverable", reason: { kind: "context_overflow" }, retryable: false };
+    return out("recoverable", "context_overflow", false);
   }
   if (isRefusedSignals(signals, summary)) {
-    return { class: "recoverable", reason: { kind: "content_filtered" }, retryable: false };
+    return out("recoverable", "content_filtered", false);
   }
   if (
     hasTag("recoverable") ||
@@ -473,9 +480,11 @@ export function toModelCallError(error: unknown): ModelCallError {
   for (const link of walkCauseChain(error)) {
     if (isObject(link) && link.name === "AI_NoSuchProviderReferenceError") {
       const available = isObject(link.reference)
-        ? Object.entries(link.reference)
-            .filter(([, v]) => typeof v === "string" && v.length > 0)
-            .map(([k]) => k)
+        ? Object.keys(link.reference)
+            .filter((k) => {
+              const v = (link.reference as Record<string, unknown>)[k];
+              return typeof v === "string" && v.length > 0;
+            })
             .sort()
         : [];
       return createModelCallError({

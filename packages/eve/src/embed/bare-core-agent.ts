@@ -181,13 +181,13 @@ export function assembleCoreAgent(
   }
 
   const userHarness = stackOf([
-    ...(inputHarness === undefined ? [] : [{ harness: inputHarness, label: id }]),
-    ...(defaults?.implicitHarness === undefined
-      ? []
-      : [{ harness: defaults.implicitHarness, implicit: true as const, label: "eve" }]),
+    ...(inputHarness ? [{ harness: inputHarness, label: id }] : []),
+    ...(defaults?.implicitHarness
+      ? [{ harness: defaults.implicitHarness, implicit: true as const, label: "eve" }]
+      : []),
   ]);
 
-  if (defaults?.applyDefaults !== undefined) {
+  if (defaults?.applyDefaults) {
     const harnessProvidedToolNames = new Set<string>();
     for (const layer of [...userHarness.layers, ...preLayers, ...postLayers]) {
       for (const name of layer.staticTools?.keys() ?? []) harnessProvidedToolNames.add(name);
@@ -214,9 +214,7 @@ export function assembleCoreAgent(
       resolveTools: async (_run, below) => {
         const lower = await below();
         const entries = new Map(lower.entries);
-        for (const [name, entry] of staticEntries) {
-          if (!entries.has(name)) entries.set(name, entry);
-        }
+        for (const [name, entry] of staticEntries) if (!entries.has(name)) entries.set(name, entry);
         return { ...lower, entries };
       },
       staticTools: staticEntries,
@@ -247,25 +245,24 @@ export function assembleCoreAgent(
             compaction?.model;
           return reference !== undefined ? { reference } : below();
         }
-        if (model === undefined) return below();
-        return typeof model === "string"
-          ? { reference: modelReference }
-          : { model, reference: modelReference };
+        return model === undefined
+          ? below()
+          : typeof model === "string"
+            ? { reference: modelReference }
+            : { model, reference: modelReference };
       },
     } satisfies HarnessLayer,
   ];
 
   let activeStages = userHarness.activeStages;
   for (const layer of [...preLayers, ...postLayers]) {
-    if (layer.definition !== undefined) activeStages |= stagesOf(layer.definition);
+    if (layer.definition) activeStages |= stagesOf(layer.definition);
   }
   const stack: HarnessStack = {
     activeStages,
     layers: [
       ...preLayers,
-      ...(approval !== undefined && defaults?.approvalLayer !== undefined
-        ? [defaults.approvalLayer(approval)]
-        : []),
+      ...(approval && defaults?.approvalLayer ? [defaults.approvalLayer(approval)] : []),
       ...userHarness.layers,
       ...baseLayers,
       ...postLayers,
@@ -293,7 +290,7 @@ export function assembleCoreAgent(
       ...(nodeId !== undefined && { nodeId }),
     },
     cacheScope: id,
-    ...(defaultSettings !== undefined && { defaultSettings }),
+    ...(defaultSettings && { defaultSettings }),
     ...(eagerToolExecution === true && { eagerToolExecution: true }),
     harness: stack,
     modelReference,

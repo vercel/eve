@@ -5,7 +5,6 @@ import {
   runRequestStage,
   type CallAttemptRequest,
   type HarnessStack,
-  type ToolTable,
 } from "#definitions/harness/stack.js";
 import { announce } from "#definitions/messages.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
@@ -74,7 +73,6 @@ export async function shapeAttemptRequest(
   active: AttemptModelTarget,
   initialCatalog: StepCatalog,
   activeDraftTools: Readonly<Record<string, HarnessTool>>,
-  activeToolTable: ToolTable | undefined,
   activeInitialInstructions: readonly InstructionBlock[],
   activeSnapshot: HarnessModelSnapshot,
   override: CallAttemptRequest,
@@ -139,9 +137,9 @@ export async function shapeAttemptRequest(
         model: activeSnapshot,
         purpose: "turn",
         step: store.position().stepIndex,
+        toolDirectory: initialCatalog.directory,
       }),
       async () => baseRequest,
-      { ...(activeToolTable !== undefined && { toolTable: activeToolTable }) },
     );
     shapedRequest = shaped;
     if (shaped !== baseRequest) {
@@ -195,21 +193,20 @@ export async function shapeAttemptRequest(
   }
 
   if (pendingAnnouncements.length > 0 && shapedRequest !== undefined) {
-    const finalRequest: HarnessRequest =
-      effectiveProviderOptions === shapedRequest.providerOptions
-        ? shapedRequest
-        : effectiveProviderOptions === undefined
-          ? (({ providerOptions: _dropped, ...rest }) => rest)(shapedRequest)
-          : { ...shapedRequest, providerOptions: effectiveProviderOptions };
+    let finalRequest = shapedRequest;
+    if (effectiveProviderOptions !== shapedRequest.providerOptions) {
+      const { providerOptions: _, ...rest } = shapedRequest;
+      finalRequest =
+        effectiveProviderOptions === undefined
+          ? rest
+          : { ...rest, providerOptions: effectiveProviderOptions };
+    }
     const attemptAnnouncements: Record<string, Announcement> = {};
     for (const entry of pendingAnnouncements) {
-      const resolvedAnnouncement = typeof entry === "function" ? entry(finalRequest) : entry;
-      if (resolvedAnnouncement === undefined) continue;
-      const { key, metadata, ...rest } = resolvedAnnouncement;
-      attemptAnnouncements[key] = {
-        ...rest,
-        ...(metadata !== undefined && { metadata: { ...metadata } }),
-      };
+      const resolved = typeof entry === "function" ? entry(finalRequest) : entry;
+      if (!resolved) continue;
+      const { key, metadata, ...rest } = resolved;
+      attemptAnnouncements[key] = metadata ? { ...rest, metadata: { ...metadata } } : rest;
     }
     if (Object.keys(attemptAnnouncements).length > 0) {
       const next = announce(
@@ -223,7 +220,7 @@ export async function shapeAttemptRequest(
         if (added.length > 0) {
           const out = [...callMessages];
           const first = turnMessages[0];
-          const firstText = first ? messageTextOf(first.content) : undefined;
+          const firstText = first && messageTextOf(first.content);
           const index = first
             ? out.findLastIndex(
                 (m) =>

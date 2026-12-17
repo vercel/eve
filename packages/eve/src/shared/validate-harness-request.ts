@@ -9,14 +9,12 @@ import {
   type InstructionsInput,
 } from "#shared/instructions.js";
 
-function failRequest(label: string, message: string): never {
+function fail(label: string, message: string): never {
   throw new DefinitionFailedError(label, new Error(`Harness request layer "${label}" ${message}`));
 }
-
 function failField(label: string, field: string, msg: string): never {
-  failRequest(label, `field "${field}" ${msg}`);
+  fail(label, `field "${field}" ${msg}`);
 }
-
 function mustBe(label: string, field: string, expected: string): never {
   failField(label, field, `must be ${expected}.`);
 }
@@ -27,13 +25,14 @@ const FILE_SOURCE_FIELDS: Readonly<Record<string, string>> = {
   url: "url",
 };
 
-function fileSourceIssue(source: unknown): [field: string, expected: string] | undefined {
+function fileSourceIssue(source: unknown): [string, string] | undefined {
   if (!isObject(source)) return ["source", "an object"];
-  if (typeof source.kind === "string" && Object.hasOwn(FILE_SOURCE_FIELDS, source.kind)) {
-    const field = FILE_SOURCE_FIELDS[source.kind]!;
+  const kind = source.kind;
+  if (typeof kind === "string" && Object.hasOwn(FILE_SOURCE_FIELDS, kind)) {
+    const field = FILE_SOURCE_FIELDS[kind]!;
     return typeof source[field] === "string" ? undefined : [`source.${field}`, "a string"];
   }
-  if (source.kind !== "provider") return ["source.kind", '"base64", "url", "blob", or "provider"'];
+  if (kind !== "provider") return ["source.kind", '"base64", "url", "blob", or "provider"'];
   if (!isObject(source.references)) return ["source.references", "an object"];
   for (const [key, ref] of Object.entries(source.references)) {
     if (typeof ref !== "string") return [`source.references.${key}`, "a string"];
@@ -53,60 +52,37 @@ export function validateMessagePart(
       ? `messages[${msgIndex}].content[${partIndex}]`
       : `messages[${msgIndex}].content[${partIndex}].output[${nestedIndex}]`;
   if (!isObject(part)) mustBe(label, at, "a part object");
-  if (
-    nestedIndex === undefined &&
-    toolRole &&
-    part.type !== "tool-result" &&
-    part.type !== "provider-opaque"
-  ) {
+  const t = part.type;
+  if (nestedIndex === undefined && toolRole && t !== "tool-result" && t !== "provider-opaque") {
     mustBe(label, `${at}.type`, '"tool-result" or "provider-opaque" for role "tool"');
   }
-  if (
-    nestedIndex !== undefined &&
-    part.type !== "text" &&
-    part.type !== "file" &&
-    part.type !== "provider-opaque"
-  ) {
-    failField(label, `${at}.type`, `is invalid (${String(part.type)}).`);
+  if (nestedIndex !== undefined && t !== "text" && t !== "file" && t !== "provider-opaque") {
+    failField(label, `${at}.type`, `is invalid (${String(t)}).`);
   }
-  switch (part.type) {
-    case "text":
-    case "reasoning":
-      if (typeof part.text !== "string") mustBe(label, `${at}.text`, "a string");
-      return;
-    case "file": {
-      if (typeof part.mediaType !== "string") mustBe(label, `${at}.mediaType`, "a string");
-      const issue = fileSourceIssue(part.source);
-      if (issue !== undefined) mustBe(label, `${at}.${issue[0]}`, issue[1]);
-      return;
+  if (t === "text" || t === "reasoning") {
+    if (typeof part.text !== "string") mustBe(label, `${at}.text`, "a string");
+  } else if (t === "file") {
+    if (typeof part.mediaType !== "string") mustBe(label, `${at}.mediaType`, "a string");
+    const issue = fileSourceIssue(part.source);
+    if (issue) mustBe(label, `${at}.${issue[0]}`, issue[1]);
+  } else if (t === "tool-call" || t === "tool-result") {
+    if (typeof part.callId !== "string" || typeof part.toolName !== "string") {
+      failField(label, at, 'must include string "callId" and "toolName".');
     }
-    case "tool-call":
-    case "tool-result":
-      if (typeof part.callId !== "string" || typeof part.toolName !== "string") {
-        failField(label, at, 'must include string "callId" and "toolName".');
-      }
-      if (
-        part.type === "tool-result" &&
-        part.outputKind === "content" &&
-        Array.isArray(part.output)
-      ) {
-        for (let k = 0; k < part.output.length; k += 1) {
-          validateMessagePart(part.output[k], label, msgIndex, partIndex, false, k);
-        }
-      }
-      return;
-    case "provider-opaque":
-      if (typeof part.provider !== "string") mustBe(label, `${at}.provider`, "a string");
-      return;
-    default:
-      failField(label, `${at}.type`, `is invalid (${String(part.type)}).`);
+    if (t === "tool-result" && part.outputKind === "content" && Array.isArray(part.output)) {
+      part.output.forEach((p, k) => validateMessagePart(p, label, msgIndex, partIndex, false, k));
+    }
+  } else if (t === "provider-opaque") {
+    if (typeof part.provider !== "string") mustBe(label, `${at}.provider`, "a string");
+  } else {
+    failField(label, `${at}.type`, `is invalid (${String(t)}).`);
   }
 }
 
 export function validateHarnessRequest(value: unknown, label: string): HarnessRequest {
-  if (!isObject(value)) failRequest(label, "must return a request object.");
-  if ("model" in value && value.model !== undefined) {
-    failRequest(label, 'cannot set "model"; change models in the "model" or "call" stage instead.');
+  if (!isObject(value)) fail(label, "must return a request object.");
+  if (value.model !== undefined) {
+    fail(label, 'cannot set "model"; change models in the "model" or "call" stage instead.');
   }
   if (value.instructions === undefined) failField(label, "instructions", "is required.");
   let instructions: readonly InstructionBlock[];
@@ -119,24 +95,21 @@ export function validateHarnessRequest(value: unknown, label: string): HarnessRe
     throw new DefinitionFailedError(label, error);
   }
   if (!Array.isArray(value.messages)) mustBe(label, "messages", "an array");
-  for (let i = 0; i < value.messages.length; i += 1) {
-    const msg = value.messages[i];
+  value.messages.forEach((msg, i) => {
     if (!isEveModelMessage(msg)) {
       mustBe(label, `messages[${i}]`, "a valid message with role system, user, assistant, or tool");
     }
-    if (msg.role !== "tool" && typeof msg.content === "string") continue;
+    const toolRole = msg.role === "tool";
+    if (!toolRole && typeof msg.content === "string") return;
     if (!Array.isArray(msg.content)) {
       mustBe(
         label,
         `messages[${i}].content`,
-        msg.role === "tool" ? 'an array of parts for role "tool"' : "a string or an array of parts",
+        toolRole ? 'an array of parts for role "tool"' : "a string or an array of parts",
       );
     }
-    const toolRole = msg.role === "tool";
-    for (let j = 0; j < msg.content.length; j += 1) {
-      validateMessagePart(msg.content[j], label, i, j, toolRole);
-    }
-  }
+    msg.content.forEach((part, j) => validateMessagePart(part, label, i, j, toolRole));
+  });
   if (!isObject(value.tools)) mustBe(label, "tools", "a tool map object");
   for (const [name, tool] of Object.entries(value.tools)) {
     if (tool === undefined) continue;
@@ -147,37 +120,29 @@ export function validateHarnessRequest(value: unknown, label: string): HarnessRe
     if (
       typeof tool.name !== "string" ||
       typeof tool.description !== "string" ||
-      typeof tool.deferred !== "boolean"
+      (tool.visibility !== "direct" && tool.visibility !== "hidden")
     ) {
-      failField(
-        label,
-        `tools.${name}`,
-        'must have string "name", string "description", and boolean "deferred".',
-      );
+      failField(label, `tools.${name}`, 'must have string "name", "description", and visibility.');
     }
   }
+  const mot = value.maxOutputTokens;
   if (
-    value.maxOutputTokens !== undefined &&
-    value.maxOutputTokens !== null &&
-    (typeof value.maxOutputTokens !== "number" ||
-      !Number.isFinite(value.maxOutputTokens) ||
-      value.maxOutputTokens <= 0)
+    mot !== undefined &&
+    mot !== null &&
+    (typeof mot !== "number" || !Number.isFinite(mot) || mot <= 0)
   ) {
     mustBe(label, "maxOutputTokens", "a positive finite number or null");
   }
-  if (
-    value.reasoning !== undefined &&
-    typeof value.reasoning !== "string" &&
-    !isObject(value.reasoning)
-  ) {
+  const reasoning = value.reasoning;
+  if (reasoning !== undefined && typeof reasoning !== "string" && !isObject(reasoning)) {
     mustBe(label, "reasoning", "a string or object");
   }
-  if (value.providerOptions !== undefined) {
-    if (!isObject(value.providerOptions)) mustBe(label, "providerOptions", "an object");
-    for (const [ns, opts] of Object.entries(value.providerOptions)) {
-      if (opts !== undefined && !isObject(opts)) {
+  const po = value.providerOptions;
+  if (po !== undefined) {
+    if (!isObject(po)) mustBe(label, "providerOptions", "an object");
+    for (const [ns, opts] of Object.entries(po)) {
+      if (opts !== undefined && !isObject(opts))
         mustBe(label, `providerOptions.${ns}`, "an object");
-      }
     }
   }
   const validated: unknown =

@@ -289,26 +289,31 @@ const WEB_SEARCH_UNREGISTERED =
 const ATTACHMENTS_UNREGISTERED =
   "Sandbox attachment staging requires the full eve host or an explicit HostPorts.attachments port.";
 
+const failAttachments = (): never => failClosed("attachments", ATTACHMENTS_UNREGISTERED);
+const copyMessages = async <T>(messages: readonly T[]): Promise<T[]> => [...messages];
+
 const UNREGISTERED_ATTACHMENTS: AttachmentStager = {
-  hydrateSandboxAttachments: () => failClosed("attachments", ATTACHMENTS_UNREGISTERED),
-  stageAttachmentsToSandbox: () => failClosed("attachments", ATTACHMENTS_UNREGISTERED),
-  stageHistoryAttachments: () => failClosed("attachments", ATTACHMENTS_UNREGISTERED),
-  stageToolResultMedia: () => failClosed("attachments", ATTACHMENTS_UNREGISTERED),
+  hydrateSandboxAttachments: failAttachments,
+  stageAttachmentsToSandbox: failAttachments,
+  stageHistoryAttachments: failAttachments,
+  stageToolResultMedia: failAttachments,
 };
 
 export const NOOP_ATTACHMENTS: AttachmentStager = {
-  hydrateSandboxAttachments: async (messages) => [...messages],
+  hydrateSandboxAttachments: copyMessages,
   stageAttachmentsToSandbox: async (message) => message,
-  stageHistoryAttachments: async (messages) => [...messages],
-  stageToolResultMedia: async (messages) => [...messages],
+  stageHistoryAttachments: copyMessages,
+  stageToolResultMedia: copyMessages,
 };
+
+const failWebSearch = (): never => failClosed("webSearchProvider", WEB_SEARCH_UNREGISTERED);
 
 const DEFAULT_CORE_HOST: ResolvedCoreHost = {
   attachments: NOOP_ATTACHMENTS,
   telemetry: DEFAULT_TELEMETRY,
   webSearchProvider: {
-    resolveWebSearchBackend: () => failClosed("webSearchProvider", WEB_SEARCH_UNREGISTERED),
-    resolveWebSearchProviderTool: () => failClosed("webSearchProvider", WEB_SEARCH_UNREGISTERED),
+    resolveWebSearchBackend: failWebSearch,
+    resolveWebSearchProviderTool: failWebSearch,
   },
 };
 

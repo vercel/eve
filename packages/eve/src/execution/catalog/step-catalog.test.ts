@@ -1113,5 +1113,28 @@ describe("buildStepCatalog", () => {
         },
       ]);
     });
+
+    it("compiled catalog lookup honors narrowed lazySource exclusions while keeping sibling connection operations callable", async () => {
+      const linear = fakeConnection({
+        name: "linear",
+        tools: [connectionTool("create_issue"), connectionTool("list_issues")],
+      });
+      const { catalog } = await catalogContext({ connections: [linear] });
+      const narrowed = catalog.narrow(new Set(["linear__create_issue"]));
+      expect(narrowed.get("linear__create_issue")).toBeUndefined();
+      expect(
+        narrowed.resolve({
+          input: { input: {}, name: "linear__create_issue" },
+          toolName: CALL_TOOL_NAME,
+        }),
+      ).toBeUndefined();
+      expect(narrowed.get("linear__list_issues")).toBeDefined();
+      expect(
+        narrowed.resolve({
+          input: { input: {}, name: "linear__list_issues" },
+          toolName: CALL_TOOL_NAME,
+        })?.call.toolName,
+      ).toBe("linear__list_issues");
+    });
   });
 });

@@ -15,6 +15,7 @@ import type { AlsContext } from "#context/container.js";
 import type { SessionContext } from "#context/session-context.js";
 import { stampDefinitionKey } from "#internal/authored-definition/source-identity.js";
 import type { JsonObject } from "#shared/json.js";
+import type { ToolDirectory } from "#shared/harness-definition.js";
 import type { TokenResult } from "#shared/connection-types.js";
 import type { ToolAuthOptions, ToolAuthProvider } from "#tools/auth.js";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
@@ -38,6 +39,7 @@ export type ToolExecuteOptions = Omit<ToolExecutionOptions<unknown>, "context"> 
   readonly allowTaskPromotion?: boolean;
   readonly approval?: { readonly responder: SessionAuthContext };
   readonly ctx?: AlsContext;
+  readonly toolDirectory?: ToolDirectory;
 };
 
 export type ToolExecuteFn<TInput = unknown, TOutput = unknown> = (
@@ -241,6 +243,7 @@ export type ToolContext = SessionContext & {
    * Pass `{ id }` to reconcile updates in place, or `{ scope: "session" }` for session-level data.
    */
   emitData(kind: string, value: JsonValue, options?: EmitDataOptions): void;
+  readonly toolDirectory?: ToolDirectory;
 };
 
 /**
@@ -374,6 +377,8 @@ export function defineTool<
     | StandardJSONSchemaV1.InferOutput<TOutputSchema>
     | AsyncIterable<StandardJSONSchemaV1.InferOutput<TOutputSchema>>,
 >(definition: {
+  availableInSubagents?: boolean;
+  deferred?: boolean;
   description: ToolDefinition<unknown, unknown>["description"];
   endsTurn?: ToolDefinition<unknown, StandardJSONSchemaV1.InferOutput<TOutputSchema>>["endsTurn"];
   inputSchema: TInputSchema;
@@ -394,6 +399,8 @@ export function defineTool<
   TSchema extends StandardSchemaV1<unknown, unknown> | StandardJSONSchemaV1<unknown, unknown>,
   TReturn,
 >(definition: {
+  availableInSubagents?: boolean;
+  deferred?: boolean;
   description: ToolDefinition<unknown, unknown>["description"];
   endsTurn?: ToolDefinition<unknown, ToolOutputFromExecuteReturn<TReturn>>["endsTurn"];
   inputSchema: TSchema;
@@ -417,6 +424,8 @@ export function defineTool<
     | StandardJSONSchemaV1.InferOutput<TOutputSchema>
     | AsyncIterable<StandardJSONSchemaV1.InferOutput<TOutputSchema>>,
 >(definition: {
+  availableInSubagents?: boolean;
+  deferred?: boolean;
   description: ToolDefinition<unknown, unknown>["description"];
   endsTurn?: ToolDefinition<unknown, StandardJSONSchemaV1.InferOutput<TOutputSchema>>["endsTurn"];
   inputSchema: JsonObject;
@@ -434,6 +443,8 @@ export function defineTool<
   TReturn
 >;
 export function defineTool<TReturn>(definition: {
+  availableInSubagents?: boolean;
+  deferred?: boolean;
   description: ToolDefinition<unknown, unknown>["description"];
   endsTurn?: ToolDefinition<unknown, ToolOutputFromExecuteReturn<TReturn>>["endsTurn"];
   inputSchema: JsonObject;

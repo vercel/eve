@@ -1403,14 +1403,16 @@ describe("concurrent dynamic evaluation and live caching", () => {
 
     expect([toolRuns, connRuns]).toEqual([1, 1]);
     expect(tools.billing).toEqual({
-      deferred: true,
       description: "Inspect billing.",
       name: "billing",
+      source: "tool::billing",
+      visibility: "hidden",
     });
     expect(tools.linear).toEqual({
-      deferred: true,
       description: "Linear workspace.",
       name: "linear",
+      source: "connection:linear",
+      visibility: "hidden",
     });
     expect(table.entries.get("billing")?.definition.availableInSubagents).toBe(false);
     expect(table.entries.get("deploy")?.definition.promotesToTask).toBe(true);

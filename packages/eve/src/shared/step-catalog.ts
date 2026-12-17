@@ -5,8 +5,24 @@ import type { ApprovalPolicy } from "#approval/definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { CallResolver, HarnessToolLookup, HarnessToolMap } from "#harness/types.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
+import type { ToolDirectory } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
+
+export const ROUTE_TOOL: unique symbol = /*#__PURE__*/ Symbol.for("eve:route-tool");
+export const CATALOG_BOUND_TOOL: unique symbol = /*#__PURE__*/ Symbol.for("eve:catalog-bound-tool");
+export const TOOL_WHEN: unique symbol = /*#__PURE__*/ Symbol.for("eve:tool-when");
+const directoryCatalogs = /*#__PURE__*/ new WeakMap<ToolDirectory, StepCatalog>();
+
+export function registerDirectoryCatalog(directory: ToolDirectory, catalog: StepCatalog): void {
+  directoryCatalogs.set(directory, catalog);
+}
+
+export function stepCatalogOfDirectory(
+  directory: ToolDirectory | undefined,
+): StepCatalog | undefined {
+  return directory === undefined ? undefined : directoryCatalogs.get(directory);
+}
 
 export interface CatalogChannel {
   readonly name: string;
@@ -46,11 +62,35 @@ export interface RouteMiss {
 
 export type RouteIssue = StandardSchemaV1.Issue;
 
+export interface RouteContext {
+  readonly catalog: StepCatalog;
+  readonly callable: Callable;
+  readonly advertisedNames: ReadonlySet<string>;
+}
+
 export interface Route {
   readonly inputSchema: JsonObject;
-  target(input: unknown): RouteTarget | RouteMiss;
-  explain?(entry: HarnessToolDefinition, issues: readonly RouteIssue[]): readonly RouteIssue[];
+  target(input: unknown, ctx: RouteContext): RouteTarget | RouteMiss;
+  explain?(
+    entry: HarnessToolDefinition,
+    issues: readonly RouteIssue[],
+    ctx: RouteContext,
+  ): readonly RouteIssue[];
+  build?(
+    shown: HarnessToolDefinition,
+    route: Route,
+    catalog: StepCatalog,
+    ctx: RouteContext,
+  ): HarnessToolDefinition;
 }
+
+export interface RouteToolConfig {
+  readonly description: string;
+  readonly frameworkTool?: boolean;
+  readonly inputSchema: JsonObject;
+  readonly route: Route;
+}
+
 export interface Callable {
   readonly agentApproval: ApprovalPolicy | undefined;
   readonly entries: HarnessToolMap;
@@ -68,8 +108,10 @@ export interface StepCatalog extends HarnessToolLookup {
   readonly callable: Callable;
   readonly connections: readonly ResolvedConnectionDefinition[];
   readonly deferred: HarnessToolMap;
+  readonly directory: ToolDirectory;
   readonly entries: HarnessToolMap;
   readonly skills: ReadonlyMap<string, CatalogSkill>;
+  readonly sources?: ReadonlyMap<string, string>;
   readonly subagent: boolean;
   describe(definition: HarnessToolDefinition): string;
   narrow(excluded: ReadonlySet<string>): StepCatalog;

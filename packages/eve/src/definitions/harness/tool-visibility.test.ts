@@ -1,0 +1,654 @@
+import { describe, expect, it } from "vitest";
+import { z } from "#compiled/zod/index.js";
+
+import { buildDirectoryHarness, toolCatalogHarness } from "#compiler/stack/catalog.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
+import { defineState } from "#definitions/authoring/state.js";
+import { createCoreSession, memory } from "#embed/core-session.js";
+import { createConnectionLazySource } from "#execution/catalog/step-catalog.js";
+import { codeModeHarness } from "#execution/code-mode/harness.js";
+import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { CALL_TOOL_NAME, SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
+import { defineDurableTool } from "#public/internal/index.js";
+import { defineHarness } from "#shared/harness-definition.js";
+import { connectionRegistry, connectionTool, fakeConnection } from "#testing/catalog-fixtures.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
+import { defineTool } from "#tools/definition.js";
+import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
+
+installWorkflowSandboxRuntime();
+
+const MODEL_OPTIONS = { modelId: "claude-sonnet-4-5", provider: "anthropic" } as const;
+
+describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and defineHarness strategies", () => {
+  it("Strategy 1 — flatToolsHarness promotes hidden tools to direct so the model calls them natively", async () => {
+    const flatToolsHarness = defineHarness({
+      async tools(_ctx, below) {
+        const lower = await below();
+        return Object.fromEntries(
+          Object.entries(lower).map(([k, t]) => [k, { ...t, visibility: "direct" as const }]),
+        );
+      },
+    });
+
+    const scripted = createScriptedModel(
+      [
+        { toolCall: { id: "c1", input: { id: "inv_9" }, name: "refund_invoice" } },
+        "Refunded inv_9.",
+      ],
+      MODEL_OPTIONS,
+    );
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: flatToolsHarness,
+        model: scripted.model,
+        name: "flat-tools-agent",
+        tools: {
+          refund_invoice: defineTool({
+            deferred: true,
+            description: "Refund a paid invoice.",
+            execute: async ({ id }) => ({ refunded: id }),
+            inputSchema: z.object({ id: z.string() }),
+          }),
+        },
+      },
+      sessionId: "vis-flat-1",
+      storage: memory(),
+    });
+
+    const res = await session.send("Refund inv_9.");
+    expect(res.settledTurn?.output).toBe("Refunded inv_9.");
+    expect((scripted.calls[0]?.tools ?? []).map((t) => t.name)).toEqual(["refund_invoice"]);
+    expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain('"refunded":"inv_9"');
+  });
+
+  it("Strategy 2 — unlockOnSearchHarness unlocks both static hidden tools and lazy MCP connection tools via ToolDirectory + resolveLazy", async () => {
+    const unlocked = defineState<readonly string[]>("vis-test.unlocked-tools", () => []);
+    let describedMeta: unknown;
+    let lazyExcludedResult: unknown = "unset";
+
+    const linear = fakeConnection({
+      description: "Linear issue tracker.",
+      name: "linear",
+      tools: [
+        connectionTool(
+          "create_issue",
+          {
+            properties: { title: { type: "string" } },
+            required: ["title"],
+            type: "object",
+          },
+          "Create a Linear issue.",
+        ),
+      ],
+    });
+    const secretConn = fakeConnection({
+      description: "Excluded internal connection.",
+      name: "internal_only",
+      tools: [connectionTool("wipe", { type: "object" }, "Wipe data.")],
+    });
+    const registry = connectionRegistry([linear, secretConn]);
+
+    const searchTools = defineTool({
+      description: "Search hidden tools and unlock matching ones for direct use.",
+      execute: async ({ query }, ctx) => {
+        const matches = await ctx.toolDirectory!.list({ query, visibility: "hidden" });
+        const names = matches.map((m) => m.name);
+        if (names[0] !== undefined) {
+          describedMeta = await ctx.toolDirectory!.describe(names[0]);
+        }
+        unlocked.update((prev) => [...new Set([...prev, ...names])]);
+        return { unlocked: matches.map((m) => ({ description: m.description, name: m.name })) };
+      },
+      inputSchema: z.object({ query: z.string() }),
+    });
+
+    const unlockOnSearchHarness = defineHarness({
+      provideTools: { search_tools: searchTools },
+      async tools(ctx, below) {
+        const tools = { ...(await below()) };
+        delete tools.internal_only;
+        lazyExcludedResult = await ctx.resolveLazy("internal_only__wipe");
+        for (const name of unlocked.get()) {
+          if (tools[name] !== undefined) {
+            tools[name] = { ...tools[name]!, visibility: "direct" };
+          } else {
+            const lazy = await ctx.resolveLazy(name);
+            if (lazy !== undefined) {
+              tools[name] = { ...lazy, visibility: "direct" };
+            }
+          }
+        }
+        return tools;
+      },
+    });
+
+    const connectionSeedLayer = {
+      id: "test.connections",
+      label: "test connections",
+      resolveTools: async (run: { readonly container: any }, below: () => Promise<any>) => {
+        const lower = await below();
+        const connections = [linear.definition];
+        return {
+          ...lower,
+          connections,
+          lazySource: createConnectionLazySource(connections, registry, run.container),
+        };
+      },
+    };
+
+    const scripted = createScriptedModel(
+      [
+        { toolCall: { id: "s1", input: { query: "invoice" }, name: "search_tools" } },
+        { toolCall: { id: "s2", input: { query: "issue" }, name: "search_tools" } },
+        { toolCall: { id: "c1", input: { id: "inv_7" }, name: "refund_invoice" } },
+        { toolCall: { id: "c2", input: { title: "Fix login" }, name: "linear__create_issue" } },
+        "Unlocked and executed both tools.",
+      ],
+      MODEL_OPTIONS,
+    );
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: unlockOnSearchHarness,
+        model: scripted.model,
+        name: "unlock-on-search-agent",
+        postLayers: [connectionSeedLayer],
+        tools: {
+          refund_invoice: defineTool({
+            deferred: true,
+            description: "Refund a paid invoice.",
+            execute: async ({ id }) => ({ refunded: id }),
+            inputSchema: z.object({ id: z.string() }),
+          }),
+        },
+      },
+      hostPorts: {
+        stepLifecycle: {
+          seedContext(ctx) {
+            ctx.set(ConnectionRegistryKey, registry);
+          },
+        },
+      },
+      sessionId: "vis-unlock-1",
+      storage: memory(),
+    });
+
+    const res = await session.send("Refund inv_7 and file a Linear issue.");
+    expect(res.settledTurn?.output).toBe("Unlocked and executed both tools.");
+    expect((scripted.calls[0]?.tools ?? []).map((t) => t.name)).toEqual(["search_tools"]);
+    expect((scripted.calls[1]?.tools ?? []).map((t) => t.name).sort()).toEqual([
+      "refund_invoice",
+      "search_tools",
+    ]);
+    expect((scripted.calls[2]?.tools ?? []).map((t) => t.name).sort()).toEqual([
+      "linear__create_issue",
+      "refund_invoice",
+      "search_tools",
+    ]);
+    expect(JSON.stringify(scripted.calls[4]?.prompt)).toContain("create_issue");
+    expect(JSON.stringify(scripted.calls[4]?.prompt)).toContain("Fix login");
+    expect(lazyExcludedResult).toBeUndefined();
+    expect(describedMeta).toMatchObject({
+      inputSchema: expect.objectContaining({ type: "object" }),
+      name: "linear__create_issue",
+      visibility: "hidden",
+    });
+    expect("execute" in (describedMeta as object)).toBe(false);
+  });
+
+  it("Strategy 3 — phasedToolsHarness gates tools by phase and forbids omitted tools even indirectly", async () => {
+    const phase = defineState<"plan" | "execute">("vis-test.phase", () => "plan");
+    const phaseAllowlist: Readonly<Record<"plan" | "execute", ReadonlySet<string>>> = {
+      execute: new Set(["deploy_release", "try_indirect"]),
+      plan: new Set(["draft_plan", "enter_execute", "try_indirect"]),
+    };
+    let deployRuns = 0;
+
+    const proxyCaller = defineDurableTool<{ readonly target: string }>({
+      description: "Attempt an indirect call to another tool.",
+      inputSchema: z.object({ target: z.string() }),
+      async run({ target }, ctx) {
+        const res = await ctx.callTool("0", target, {});
+        return res.ok
+          ? { code: "", ok: true, value: res.value ?? null }
+          : { code: res.code, ok: false, value: null };
+      },
+    });
+
+    const phasedToolsHarness = defineHarness({
+      provideTools: {
+        enter_execute: defineTool({
+          description: "Switch to execute phase.",
+          execute: async () => {
+            phase.update(() => "execute");
+            return { phase: "execute" };
+          },
+          inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+        }),
+        try_indirect: proxyCaller,
+      },
+      async tools(_ctx, below) {
+        const allowed = phaseAllowlist[phase.get()];
+        const lower = await below();
+        return Object.fromEntries(Object.entries(lower).filter(([name]) => allowed.has(name)));
+      },
+    });
+
+    const scripted = createScriptedModel(
+      [
+        { toolCall: { id: "p1", input: { target: "deploy_release" }, name: "try_indirect" } },
+        { toolCall: { id: "p2", input: {}, name: "enter_execute" } },
+        { toolCall: { id: "p3", input: {}, name: "deploy_release" } },
+        "Deployed after phase transition.",
+      ],
+      MODEL_OPTIONS,
+    );
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: phasedToolsHarness,
+        model: scripted.model,
+        name: "phased-agent",
+        tools: {
+          deploy_release: defineTool({
+            description: "Deploy release to production.",
+            execute: async () => {
+              deployRuns += 1;
+              return { deployed: true };
+            },
+            inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+          }),
+          draft_plan: defineTool({
+            description: "Draft a rollout plan.",
+            execute: async () => ({ drafted: true }),
+            inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+          }),
+        },
+      },
+      sessionId: "vis-phase-1",
+      storage: memory(),
+    });
+
+    const res = await session.send("Deploy when ready.");
+    expect(res.settledTurn?.output).toBe("Deployed after phase transition.");
+    expect((scripted.calls[0]?.tools ?? []).map((t) => t.name).sort()).toEqual([
+      "draft_plan",
+      "enter_execute",
+      "try_indirect",
+    ]);
+    expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain('"ok":false');
+    expect((scripted.calls[2]?.tools ?? []).map((t) => t.name).sort()).toEqual([
+      "deploy_release",
+      "try_indirect",
+    ]);
+    expect(deployRuns).toBe(1);
+  });
+
+  it("Strategy 4 — toolCatalogHarness discovers and invokes hidden tools added by an outer harness with 1-receipt rewrite and attempt-local announcements", async () => {
+    const outerHarness = defineHarness({
+      provideTools: {
+        outer_secret: defineTool({
+          deferred: true,
+          description: "Run an outer deferred secret operation.",
+          execute: async ({ code }) => ({ secretResult: `ok:${code}` }),
+          inputSchema: z.object({ code: z.string() }),
+        }),
+      },
+    });
+
+    const scripted = createScriptedModel(
+      [
+        { toolCall: { id: "s1", input: { query: "outer_secret" }, name: SEARCH_TOOL_NAME } },
+        {
+          toolCall: {
+            id: "c1",
+            input: { input: { code: "alpha-42" }, name: "outer_secret" },
+            name: CALL_TOOL_NAME,
+          },
+        },
+        "Outer secret completed.",
+      ],
+      MODEL_OPTIONS,
+    );
+
+    const requested: string[] = [];
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness([outerHarness, toolCatalogHarness()]),
+        model: scripted.model,
+        name: "catalog-outer-agent",
+        tools: {
+          inner_secret: defineTool({
+            deferred: true,
+            description: "Inner deferred helper.",
+            execute: async () => ({ ok: true }),
+            inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+          }),
+        },
+      },
+      onEvent: async (pub) => {
+        const list = Array.isArray(pub) ? pub : [pub];
+        for (const event of list) {
+          if (event.type === "call.requested") requested.push(event.data.capability.name);
+        }
+      },
+      sessionId: "vis-catalog-1",
+      storage: memory(),
+    });
+
+    const res = await session.send("Run the outer secret operation.");
+    expect(res.settledTurn?.output).toBe("Outer secret completed.");
+    expect((scripted.calls[0]?.tools ?? []).map((t) => t.name).sort()).toEqual([
+      SEARCH_TOOL_NAME,
+      CALL_TOOL_NAME,
+    ]);
+    expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain("outer_secret");
+    expect(JSON.stringify(scripted.calls[2]?.prompt)).toContain("ok:alpha-42");
+    expect(requested).toEqual([SEARCH_TOOL_NAME, "outer_secret"]);
+    expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain("eve__search");
+  });
+
+  it("Strategy 5 — codeModeHarness calls hidden tools from workflow({ js }) while strictly forbidding tools omitted by tools()", async () => {
+    let forbiddenRuns = 0;
+
+    const filterHarness = defineHarness({
+      async tools(_ctx, below) {
+        const { forbidden_op: _dropped, ...rest } = await below();
+        return rest;
+      },
+    });
+
+    const js = `
+      const sum = await tools.hidden_add({ a: 20, b: 22 });
+      let blocked = "";
+      try {
+        await tools.forbidden_op({});
+      } catch (error) {
+        blocked = error.message;
+      }
+      return { blocked, total: sum.total };
+    `;
+
+    const scripted = createScriptedModel(
+      [{ toolCall: { id: "w1", input: { js }, name: "workflow" } }, "Program complete."],
+      MODEL_OPTIONS,
+    );
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness([filterHarness, codeModeHarness({ name: "workflow" })]),
+        model: scripted.model,
+        name: "code-mode-vis-agent",
+        tools: {
+          forbidden_op: defineTool({
+            deferred: true,
+            description: "Omitted operation.",
+            execute: async () => {
+              forbiddenRuns += 1;
+              return { forbidden: true };
+            },
+            inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+          }),
+          hidden_add: defineTool({
+            deferred: true,
+            description: "Add two numbers.",
+            execute: async ({ a, b }) => ({ total: a + b }),
+            inputSchema: z.object({ a: z.number(), b: z.number() }),
+          }),
+        },
+      },
+      sessionId: "vis-codemode-1",
+      storage: memory(),
+    });
+
+    const res = await session.send("Run the workflow.");
+    expect(res.settledTurn?.output).toBe("Program complete.");
+    expect((scripted.calls[0]?.tools ?? []).map((t) => t.name)).toEqual(["workflow"]);
+    expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain('"total":42');
+    expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain('No tool named \\"forbidden_op\\"');
+    expect(forbiddenRuns).toBe(0);
+  });
+
+  it("buildDirectoryHarness composes SearchableSource with fail-closed ownerTool pruning via ToolDirectory.has and sticky call() recording", async () => {
+    const allowRunbooks = defineState<boolean>("vis-test.allow-runbooks", () => true);
+    let sourceSearches = 0;
+
+    const ownerGate = defineHarness({
+      async tools(_ctx, below) {
+        const lower = await below();
+        if (allowRunbooks.get()) return lower;
+        const { read_runbook: _removed, ...rest } = lower;
+        return rest;
+      },
+    });
+
+    const directoryHarness = buildDirectoryHarness({
+      sources: [
+        {
+          announce: () => ({
+            key: "vis-test.runbooks",
+            render: (previous) =>
+              previous === undefined
+                ? "Runbooks available via eve__search and read_runbook."
+                : undefined,
+            value: "runbooks-v1",
+          }),
+          kind: "runbook",
+          ownerTool: "read_runbook",
+          search: (query) => {
+            sourceSearches += 1;
+            return query.includes("oncall")
+              ? [
+                  {
+                    description: "Escalation steps for oncall incidents.",
+                    kind: "runbook",
+                    name: "oncall-escalation",
+                  },
+                ]
+              : [];
+          },
+        },
+      ],
+      stickyStateKey: "vis-test.directory-offered",
+    });
+
+    const scripted = createScriptedModel(
+      [
+        { toolCall: { id: "r1", input: { query: "oncall" }, name: SEARCH_TOOL_NAME } },
+        { toolCall: { id: "r2", input: {}, name: "revoke_runbooks" } },
+        "Turn 1 done.",
+        { toolCall: { id: "r3", input: { query: "oncall" }, name: SEARCH_TOOL_NAME } },
+        "Turn 2 done.",
+      ],
+      MODEL_OPTIONS,
+    );
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness([ownerGate, directoryHarness]),
+        model: scripted.model,
+        name: "directory-source-agent",
+        tools: {
+          read_runbook: defineTool({
+            description: "Read a runbook by name.",
+            execute: async ({ name }) => ({ name }),
+            inputSchema: z.object({ name: z.string() }),
+          }),
+          revoke_runbooks: defineTool({
+            description: "Disable runbook access for subsequent turns.",
+            execute: async () => {
+              allowRunbooks.update(() => false);
+              return { revoked: true };
+            },
+            inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+          }),
+        },
+      },
+      sessionId: "vis-dir-source-1",
+      storage: memory(),
+    });
+
+    const turn1 = await session.send("Find the oncall runbook.");
+    expect(turn1.settledTurn?.output).toBe("Turn 1 done.");
+    expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain(
+      "Runbooks available via eve__search",
+    );
+    expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain("oncall-escalation");
+    expect(sourceSearches).toBe(1);
+
+    const turn2 = await session.send("Search oncall again after revocation.");
+    expect(turn2.settledTurn?.output).toBe("Turn 2 done.");
+    expect((scripted.calls[3]?.tools ?? []).map((t) => t.name)).toContain(SEARCH_TOOL_NAME);
+    expect((scripted.calls[3]?.tools ?? []).map((t) => t.name)).not.toContain("read_runbook");
+    expect(JSON.stringify(scripted.calls[4]?.prompt.at(-1))).not.toContain("oncall-escalation");
+    expect(sourceSearches).toBe(1);
+  });
+
+  it("revokes promoted lazy connection tools removed in request() and respects custom-source namespace queries and limit", async () => {
+    let executed = 0;
+    const fakeLazySource = {
+      describe: async (name: string) =>
+        name === "linear__create_issue"
+          ? {
+              description: "Create a Linear issue.",
+              inputSchema: {
+                properties: { title: { type: "string" } },
+                required: ["title"],
+                type: "object",
+              },
+              name,
+              source: "connection:linear",
+              visibility: "hidden" as const,
+            }
+          : undefined,
+      get: (name: string) =>
+        name === "linear__create_issue"
+          ? ({
+              description: "Create a Linear issue.",
+              execute: async () => {
+                executed += 1;
+                return { created: true };
+              },
+              inputSchema: z.object({ title: z.string() }),
+              name,
+            } as never)
+          : undefined,
+      list: async () => [
+        {
+          description: "Create a Linear issue.",
+          inputSchema: {
+            properties: { title: { type: "string" } },
+            required: ["title"],
+            type: "object",
+          },
+          name: "linear__create_issue",
+          source: "connection:linear",
+          visibility: "hidden" as const,
+        },
+      ],
+      namespaces: [{ description: "Linear", kind: "connection", name: "linear" }],
+      resolve: async (name: string) =>
+        name === "linear__create_issue"
+          ? {
+              definition: {
+                description: "Create a Linear issue.",
+                execute: async () => {
+                  executed += 1;
+                  return { created: true };
+                },
+                inputSchema: z.object({ title: z.string() }),
+                name,
+              } as never,
+              source: "connection:linear",
+            }
+          : undefined,
+    };
+
+    const namespacesSeenBeforeBelow: string[][] = [];
+    const promoteAndRevoke = defineHarness({
+      async request(_ctx, below) {
+        const req = await below();
+        const { linear__create_issue: _revoked, ...rest } = req.tools;
+        return { ...req, tools: rest };
+      },
+      async tools(ctx, below) {
+        const lower = await below();
+        namespacesSeenBeforeBelow.push(ctx.namespaces.map((n) => n.name));
+        const resolved = await ctx.resolveLazy("linear__create_issue");
+        return resolved
+          ? { ...lower, linear__create_issue: { ...resolved, visibility: "direct" } }
+          : lower;
+      },
+    });
+
+    const directoryWithDocs = buildDirectoryHarness({
+      sources: [
+        {
+          kind: "docs",
+          search: async (query) =>
+            query.startsWith("docs__") || query.includes("guide")
+              ? [
+                  { description: "API guide.", kind: "docs", name: "docs__lookup" },
+                  { description: "Auth guide.", kind: "docs", name: "docs__auth" },
+                ]
+              : [],
+        },
+      ],
+      stickyStateKey: "vis-test.docs-and-lazy",
+    });
+
+    const scripted = createScriptedModel(
+      [
+        { toolCall: { id: "s-lin", input: { query: "linear__" }, name: SEARCH_TOOL_NAME } },
+        { toolCall: { id: "s-doc", input: { limit: 1, query: "docs__" }, name: SEARCH_TOOL_NAME } },
+        {
+          toolCall: {
+            id: "c-revoked",
+            input: { input: { title: "nope" }, name: "linear__create_issue" },
+            name: CALL_TOOL_NAME,
+          },
+        },
+        "Done.",
+      ],
+      MODEL_OPTIONS,
+    );
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness([promoteAndRevoke, directoryWithDocs]),
+        model: scripted.model,
+        name: "lazy-narrow-agent",
+        postLayers: [
+          {
+            id: "test.lazy-seed",
+            label: "lazy seed",
+            resolveTools: async (_run, below) => ({
+              ...(await below()),
+              lazySource: fakeLazySource,
+            }),
+          },
+        ],
+      },
+      sessionId: "vis-lazy-narrow-1",
+      storage: memory(),
+    });
+
+    const result = await session.send("Search and try calling revoked tool.");
+    expect(result.settledTurn?.output).toBe("Done.");
+    expect(namespacesSeenBeforeBelow[0]).toEqual(["linear"]);
+    expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain("linear__create_issue");
+    const docsSearchPrompt = JSON.stringify(scripted.calls[2]?.prompt.at(-1));
+    expect(docsSearchPrompt).toContain("docs__lookup");
+    expect(docsSearchPrompt).not.toContain("docs__auth");
+    expect(executed).toBe(0);
+  });
+});
