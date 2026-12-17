@@ -445,6 +445,9 @@ export async function decideHistory(
 
   let messages: HarnessModelMessage[];
   try {
+    if (input.requested === true || overflow === true) {
+      await change.open();
+    }
     const kept = await decide(
       { call, overflow: overflow === true, requested: input.requested === true },
       before,

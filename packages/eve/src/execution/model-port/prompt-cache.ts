@@ -256,6 +256,14 @@ export function applyLastToolCacheBreakpoint(tools: ToolSet, cache: AnthropicCac
   ) as ToolSet;
 }
 
+export function supportsMultiSystemCacheBreakpoints(
+  profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
+): boolean {
+  return (
+    profile.anthropicCache !== undefined || (profile.gateway && profile.provider === "anthropic")
+  );
+}
+
 export function applySystemCacheBreakpoint(
   instructions: readonly SystemModelMessage[],
   cache: AnthropicCache,
