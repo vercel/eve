@@ -29,6 +29,10 @@ import {
   getInvalidToolCallInputError,
   isInvalidToolCall,
 } from "#execution/tool-port/tool-call-input-errors.js";
+import {
+  finalizeToolResultMessages,
+  toolOutputScope,
+} from "#execution/tool-port/project-tool-output.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import { OUTPUT_SCHEMA_NOT_FULFILLED } from "#execution/core/structured-output-harness.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
@@ -79,9 +83,10 @@ export async function handleStepResult(
           providerExecutedOutcomeIds: new Set(providerExecutedOutcomes.keys()),
         })
       : { messages: rawResponseMessages, outcomeEndsResponse: false };
-  const responseMessages = await runtime.hostPorts.host.attachments.stageToolResultMedia(
+  const responseMessages = await finalizeToolResultMessages(
     normalizedProviderHistory.messages,
-    runtime.ctx,
+    toolOutputScope(runtime, store),
+    input.catalog,
   );
 
   store.setSession({

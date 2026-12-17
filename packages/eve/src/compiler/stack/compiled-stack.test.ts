@@ -50,6 +50,7 @@ describe("buildAgentStack", () => {
       "harness:eve.capabilities:0",
       "eve.tools.runtime",
       "eve.builtins",
+      "eve.attachments",
       "eve.approvals",
       "eve.workspace",
       "eve.skills",
@@ -168,6 +169,7 @@ describe("buildAgentStack", () => {
     );
     const layerIds = standaloneStack.layers.map(({ id }) => id);
     expect(layerIds).not.toContain("eve.catalog");
+    expect(layerIds).not.toContain("eve.attachments");
     expect(layerIds).toContain("eve.tools.runtime");
     expect(layerIds).toContain("eve.approvals");
 

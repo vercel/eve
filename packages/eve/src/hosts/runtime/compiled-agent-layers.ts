@@ -15,6 +15,7 @@ import {
   type CoreSubagentDefinition,
 } from "#embed/core-agent.js";
 import { adaptCompactionStrategy } from "#execution/compaction/strategy.js";
+import { sandboxAttachmentsLayer } from "#execution/attachments/harness.js";
 import { createNodeHarnessTools } from "#execution/node-step.js";
 import type { KernelConfig } from "#harness/types.js";
 import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
@@ -154,6 +155,7 @@ async function lowerCompiledNode(
         ]
       : []),
     contents.layers?.builtins ?? builtinsLayerFor(),
+    ...(contents.harness?.naked === true ? [] : [sandboxAttachmentsLayer]),
     ...(contents.layers?.workspace !== undefined ? [contents.layers.workspace] : []),
     ...(contents.layers?.skills !== undefined ? [contents.layers.skills] : []),
     ...[...contents.skills].reverse(),

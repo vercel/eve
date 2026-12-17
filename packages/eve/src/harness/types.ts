@@ -282,11 +282,19 @@ export interface BackgroundTaskDispatchInput {
   readonly turnId: string;
 }
 
+export type BackgroundTaskOutputProjector = (input: {
+  readonly authoredProjection: boolean;
+  readonly callId: string;
+  readonly output: import("#tools/model-output.js").ToolModelOutput;
+  readonly toolName: string;
+}) => Promise<import("#tools/model-output.js").ToolModelOutput>;
+
 export interface BackgroundTasksPort {
   readonly appendContext: (input: {
     readonly messages: readonly HarnessModelMessage[];
     readonly observeOutput?: BackgroundTaskOutputObserver;
     readonly outputContext: BackgroundTaskOutputContextFactory;
+    readonly projectOutput?: BackgroundTaskOutputProjector;
     readonly session: HarnessSession;
     readonly tools: HarnessToolLookup | (() => Promise<HarnessToolLookup>);
   }) => Promise<{

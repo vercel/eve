@@ -6,7 +6,9 @@ import { SandboxKey, SessionIdKey } from "#context/keys.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { BlobRef, PlatformBlobStore } from "#hosts/storage/blobs.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
+import { inlinesSandboxRefAsBytes } from "#shared/attachments/sandbox-refs.js";
 import { base64ToBytes } from "#shared/bytes.js";
+import type { RenderAttachment } from "#shared/harness-definition.js";
 import {
   MAX_MESSAGE_PARTS,
   type MessageContent,
@@ -624,21 +626,54 @@ function hasBlobParts(content: unknown): boolean {
   );
 }
 
+const HYDRATED_BLOB_PART = Symbol.for("eve:hydrated-blob-part");
+
+function markHydratedBlobPart<T extends object>(part: T): T {
+  Object.defineProperty(part, HYDRATED_BLOB_PART, { value: true });
+  return part;
+}
+
 async function rehydrateBlobParts(
   content: Exclude<UserContent, string>,
   blobs: RuntimeBlobBackend,
   activeSessionId: string | undefined,
+  render?: RenderAttachment,
 ): Promise<Exclude<UserContent, string>> {
   const out = await Promise.all(
-    content.map(async (part) => {
-      if (part.type !== "file") return part;
+    content.map(async (part): Promise<Exclude<UserContent, string>[number][]> => {
+      if (part.type !== "file") return [part];
       const decoded = decodeEveBlobUri(part.data);
-      if (decoded === undefined) return part;
+      if (decoded === undefined) return [part];
       if (activeSessionId === undefined || decoded.sessionId !== activeSessionId) {
-        return {
-          text: `Attachment ${part.filename ?? decoded.ref.id} is not accessible in this session.`,
-          type: "text" as const,
-        };
+        return [
+          {
+            text: `Attachment ${part.filename ?? decoded.ref.id} is not accessible in this session.`,
+            type: "text" as const,
+          },
+        ];
+      }
+      let label: string | undefined;
+      let fallback: string | undefined;
+      if (render !== undefined) {
+        const mediaType = part.mediaType || "application/octet-stream";
+        const canInline = inlinesSandboxRefAsBytes({
+          mediaType,
+          path: "",
+          size: decoded.ref.bytes,
+        });
+        const decision = render({
+          canInline,
+          ...(part.filename !== undefined && { filename: part.filename }),
+          mediaType,
+          size: decoded.ref.bytes,
+          source: "user",
+          storage: "blob",
+        });
+        if (decision.kind === "note") {
+          return [{ text: decision.text, type: "text" as const }];
+        }
+        label = decision.label;
+        fallback = decision.fallback;
       }
       const loaded = await blobs.get({
         blobId: decoded.ref.id,
@@ -646,19 +681,26 @@ async function rehydrateBlobParts(
         sessionId: decoded.sessionId,
       });
       if (loaded === undefined) {
-        return {
-          text: `Attachment ${part.filename ?? decoded.ref.id} could not be loaded from storage.`,
-          type: "text" as const,
-        };
+        return [
+          {
+            text:
+              fallback ??
+              `Attachment ${part.filename ?? decoded.ref.id} could not be loaded from storage.`,
+            type: "text" as const,
+          },
+        ];
       }
-      return {
+      const hydratedPart = markHydratedBlobPart({
         ...part,
         data: loaded.bytes,
         mediaType: part.mediaType || loaded.record.mediaType,
-      };
+      });
+      return label !== undefined
+        ? [{ text: label, type: "text" as const }, hydratedPart]
+        : [hydratedPart];
     }),
   );
-  return out;
+  return out.flat();
 }
 
 async function spillLargeInlineParts(
@@ -736,6 +778,7 @@ export function createRuntimeAttachmentStager(
     async hydrateSandboxAttachments(
       messages: readonly ModelMessage[],
       ctx: ContextAccessor,
+      render?: RenderAttachment,
     ): Promise<ModelMessage[]> {
       const blobs = getBlobs();
       let preHydrated: readonly ModelMessage[] = messages;
@@ -747,13 +790,18 @@ export function createRuntimeAttachmentStager(
             if (message.role !== "user" || !Array.isArray(message.content)) return message;
             if (!hasBlobParts(message.content)) return message;
             changed = true;
-            const content = await rehydrateBlobParts(message.content, blobs, activeSessionId);
+            const content = await rehydrateBlobParts(
+              message.content,
+              blobs,
+              activeSessionId,
+              render,
+            );
             return { ...message, content };
           }),
         );
         if (changed) preHydrated = next;
       }
-      return await base.hydrateSandboxAttachments(preHydrated, ctx);
+      return await base.hydrateSandboxAttachments(preHydrated, ctx, render);
     },
     stageAttachmentsToSandbox: stageUserContent,
     async stageHistoryAttachments(
@@ -768,6 +816,7 @@ export function createRuntimeAttachmentStager(
         ),
       );
     },
-    stageToolResultMedia: (messages, ctx) => base.stageToolResultMedia(messages, ctx),
+    stageToolResultMedia: (messages, ctx, options) =>
+      base.stageToolResultMedia(messages, ctx, options),
   };
 }

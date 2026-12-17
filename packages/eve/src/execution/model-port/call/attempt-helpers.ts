@@ -38,6 +38,8 @@ import type {
   HarnessRequest,
   HarnessTool,
   InstructionBlock,
+  RenderAttachment,
+  RequestAttachments,
 } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
@@ -138,13 +140,39 @@ export function modelAttempts<TResult, TTarget = unknown>(
   };
 }
 
+export function captureAttachmentRenderer() {
+  let active: RenderAttachment | undefined;
+  return {
+    attachments: {
+      renderWith(render: RenderAttachment) {
+        if (typeof render !== "function") throw new TypeError("renderWith() expects a function.");
+        active = render;
+      },
+    } satisfies RequestAttachments,
+    get: () => active,
+  };
+}
+
+const FLOOR_ATTACHMENT_RENDERER: RenderAttachment = (file) =>
+  file.storage === "sandbox"
+    ? { kind: "note", text: `Attached file ${file.path} (${file.mediaType})` }
+    : {
+        fallback: `Attached file ${file.filename ?? "file"} (${file.mediaType})`,
+        kind: "inline",
+      };
+
 export async function materializeAttempt(
   messages: readonly ModelMessage[],
   profile: ModelProfile,
   ctx: ContextAccessor,
   attachments: AttachmentStager,
+  renderAttachment?: RenderAttachment,
 ): Promise<ModelMessage[]> {
-  const hydrated = await attachments.hydrateSandboxAttachments(messages, ctx);
+  const hydrated = await attachments.hydrateSandboxAttachments(
+    messages,
+    ctx,
+    renderAttachment ?? FLOOR_ATTACHMENT_RENDERER,
+  );
   return withTrailingUserNote(hydrated, undefined, profile);
 }
 
@@ -177,6 +205,7 @@ export async function prepareAndMaterializeShapedAttempt(
     readonly promptCache?: HarnessPromptCacheIntent;
     readonly providerOptions: Record<string, JsonObject> | undefined;
   },
+  renderAttachment?: RenderAttachment,
 ): Promise<{
   readonly disablePromptCaching: boolean;
   readonly instructions: ReturnType<typeof modelInstructions>;
@@ -208,6 +237,7 @@ export async function prepareAndMaterializeShapedAttempt(
       compiled.profile,
       runtime.ctx,
       runtime.hostPorts.host.attachments,
+      renderAttachment,
     ),
     profile: compiled.profile,
     providerOptions: native.providerOptions,

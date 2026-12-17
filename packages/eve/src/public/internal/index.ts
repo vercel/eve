@@ -39,6 +39,18 @@ export {
   type SubscriptionsHarnessOptions,
   type SubscriptionsSearchSourceOptions,
 } from "#execution/subscriptions/harness.js";
+export {
+  defineInternalHarness,
+  type AttachmentRenderDecision,
+  type AttachmentView,
+  type HarnessProjectToolOutputContext,
+  type InternalHarnessDefinition,
+  type InternalHarnessRequestContext,
+  type RenderAttachment,
+  type RequestAttachments,
+  type ToolOutputFileStorageControl,
+} from "#shared/harness-definition.js";
+export { sandboxAttachmentsHarness } from "#execution/attachments/harness.js";
 export type {
   Route,
   RouteContext,
