@@ -3,7 +3,10 @@ import { describe, expect, it } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
 import { toolCatalogHarness } from "./catalog.js";
-import { buildAgentStack, settingsOf, type AgentLayers } from "./compiled-stack.js";
+import { buildAgentStack, parentModelLayer, settingsOf, type AgentPlan } from "./compiled-stack.js";
+import { instructionsLayer } from "./instructions.js";
+import { skillsLayer } from "./skills.js";
+import { staticToolsLayer } from "./tools.js";
 import { harnessContext, toPublicTools } from "#definitions/harness/context.js";
 import {
   harnessStepDraft,
@@ -12,11 +15,11 @@ import {
   stepCatalogFromTable,
   type HarnessLayer,
 } from "#definitions/harness/stack.js";
-import { defaultEveHarness } from "#execution/core/default-harness.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import {
   defineHarness,
+  type Harness,
   type HarnessAnnouncementInput,
   type HarnessRequest,
 } from "#shared/harness-definition.js";
@@ -25,34 +28,29 @@ import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
 
 const layer = (id: string, label = id): HarnessLayer => ({ id, label });
 
-const ids = (contents: AgentLayers) => buildAgentStack(contents).layers.map(({ id }) => id);
+const ids = (plan: AgentPlan) => buildAgentStack(plan).layers.map(({ id }) => id);
 
 describe("buildAgentStack", () => {
   it("places each kind of file among eve's runtime layers in outermost-first order", () => {
-    expect(
-      ids({
-        connections: [layer("connection::github")],
-        files: {
-          dynamicSubagents: [layer("subagent:subagents/research")],
-          hooks: [layer("hook:audit")],
-          memory: [layer("memory:notes:recall")],
-          scheduleTools: [layer("tool::schedule__digest")],
-        },
-        instructions: [layer("instructions:agent")],
-        model: [layer("eve.model"), layer("model:agent")],
-        skills: [layer("skill::triage")],
-        tools: [layer("tool::deploy")],
-      }),
-    ).toEqual([
-      "eve.model.parent",
-      "harness:eve.directory:0",
-      "harness:eve.capabilities:1",
-      "harness:eve.capabilities:0",
+    const ordered = ids({
+      connections: { dynamic: [layer("connection::github")], hasAny: true },
+      hooks: [layer("hook:audit")],
+      instructions: { dynamic: [layer("instructions:agent")], staticLayer: instructionsLayer },
+      memory: [layer("memory:notes:recall")],
+      model: { layers: [layer("eve.model"), layer("model:agent")], parent: parentModelLayer },
+      schedules: [layer("tool::schedule__digest")],
+      skills: { dynamic: [layer("skill::triage")], staticLayer: skillsLayer },
+      subagents: [layer("subagent:subagents/research")],
+      tools: { dynamic: [layer("tool::deploy")], staticLayer: staticToolsLayer },
+    });
+    expect(ordered[0]).toBe("eve.model.parent");
+    expect(ordered[1]).toBe("harness:eve.directory:14");
+    const floorStart = ordered.indexOf("eve.tools.runtime");
+    expect(floorStart).toBeGreaterThan(2);
+    expect(ordered.slice(2, floorStart).every((id) => id?.startsWith("harness:eve:"))).toBe(true);
+    expect(ordered.slice(floorStart)).toEqual([
       "eve.tools.runtime",
-      "eve.builtins",
-      "eve.attachments",
       "eve.approvals",
-      "eve.workspace",
       "eve.skills",
       "skill::triage",
       "eve.connections",
@@ -119,15 +117,18 @@ describe("buildAgentStack", () => {
         return { ...table, entries };
       },
     };
-    const buildFor = (harness: ReturnType<typeof stackOf>) =>
+    const buildFor = (harness?: Harness) =>
       buildAgentStack({
-        connections: [],
-        files: { dynamicSubagents: [], hooks: [], memory: [], scheduleTools: [] },
-        harness,
-        instructions: [],
-        model: [],
-        skills: [],
-        tools: [deferredTool],
+        connections: { dynamic: [] },
+        ...(harness !== undefined && { harness }),
+        hooks: [],
+        instructions: { dynamic: [] },
+        memory: [],
+        model: { layers: [] },
+        schedules: [],
+        skills: { dynamic: [] },
+        subagents: [],
+        tools: { dynamic: [deferredTool] },
       });
     const evaluate = async (
       stack: ReturnType<typeof buildAgentStack>,
@@ -154,22 +155,18 @@ describe("buildAgentStack", () => {
       }));
     };
 
-    const defaultStack = buildFor(stackOf([{ harness: defaultEveHarness, label: "eve" }]));
+    const defaultStack = buildFor();
     const defaultEval = await evaluate(defaultStack);
     expect(defaultEval.catalog.advertised.has("deploy")).toBe(false);
     expect(defaultEval.catalog.deferred.has("deploy")).toBe(true);
     expect(defaultEval.catalog.advertised.has(SEARCH_TOOL_NAME)).toBe(true);
     expect(defaultEval.catalog.advertised.has(CALL_TOOL_NAME)).toBe(true);
 
-    const standaloneStack = buildFor(
-      stackOf([
-        { harness: defineHarness({ extends: false }), label: "user" },
-        { harness: defaultEveHarness, implicit: true, label: "eve" },
-      ]),
-    );
+    const standaloneStack = buildFor(defineHarness({ extends: false }));
     const layerIds = standaloneStack.layers.map(({ id }) => id);
     expect(layerIds).not.toContain("eve.catalog");
     expect(layerIds).not.toContain("eve.attachments");
+    expect(layerIds).not.toContain("eve.builtins");
     expect(layerIds).toContain("eve.tools.runtime");
     expect(layerIds).toContain("eve.approvals");
 

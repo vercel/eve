@@ -1,6 +1,6 @@
 import type { LanguageModel } from "ai";
 
-import type { ApprovalPolicy } from "#approval/definition.js";
+import type { Approval } from "#approval/definition.js";
 import type { StepLifecyclePort } from "#context/core-host.js";
 import { DynamicSubagentAgentConfigKey, type AgentIdentity } from "#context/keys.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
@@ -78,7 +78,7 @@ export interface CoreAgentInput {
   readonly id?: string;
   readonly name?: string;
   readonly nodeId?: string;
-  readonly approval?: ApprovalPolicy;
+  readonly approval?: Approval;
   readonly model?: string | LanguageModel;
   readonly modelContextWindowTokens?: number;
   readonly defaultTools?: boolean;
@@ -124,7 +124,7 @@ export interface CoreAgent {
 }
 
 export interface CoreAgentAssemblyDefaults {
-  readonly approvalLayer?: (approval: ApprovalPolicy) => HarnessLayer;
+  readonly approvalLayer?: (approval: Approval) => HarnessLayer;
   readonly extraBaseLayers?: readonly HarnessLayer[];
   readonly implicitHarness?: Harness;
 }

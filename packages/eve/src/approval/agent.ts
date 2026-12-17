@@ -36,12 +36,24 @@ function flattenApprovalPolicies(policies: readonly ApprovalPolicy[]): readonly 
 }
 
 export function combineApproval(
-  inherited: ApprovalPolicy | undefined,
-  own: ApprovalPolicy | undefined,
-): ApprovalPolicy | undefined {
+  inherited: Approval | undefined,
+  own: Approval | undefined,
+): Approval | undefined {
   if (inherited === undefined) return own;
   if (own === undefined || own === inherited) return inherited;
-  return strictestApproval([inherited, own]);
+  const request = strictestApproval([resolveApprovalPolicy(inherited), resolveApprovalPolicy(own)]);
+  const prompt =
+    (typeof own === "object" ? own.prompt : undefined) ??
+    (typeof inherited === "object" ? inherited.prompt : undefined);
+  const response =
+    (typeof own === "object" ? own.response : undefined) ??
+    (typeof inherited === "object" ? inherited.response : undefined);
+  if (prompt === undefined && response === undefined) return request;
+  return {
+    ...(prompt !== undefined && { prompt }),
+    request,
+    ...(response !== undefined && { response }),
+  };
 }
 
 export function strictestApproval(policies: readonly ApprovalPolicy[]): ApprovalPolicy {
@@ -76,17 +88,29 @@ function withSteeredResponseGuard<TInput>(
 }
 
 export function withAgentApproval(
-  agent: ApprovalPolicy | undefined,
+  agent: Approval | undefined,
   own: Approval | undefined,
 ): Approval | undefined {
   if (agent === undefined) return own;
   if (own === undefined) return agent;
+  const agentRequest = resolveApprovalPolicy(agent);
   const ownRequest = resolveApprovalPolicy(own);
-  const request = strictestApproval([agent, ownRequest]);
-  if (typeof own === "function") return request;
-  const steeredGuard = isSteeredApprovalPolicy(agent) || isSteeredApprovalPolicy(ownRequest);
-  if (own.response === undefined || !steeredGuard) return { ...own, request };
-  return { ...own, request, response: withSteeredResponseGuard(own.response) };
+  const request = strictestApproval([agentRequest, ownRequest]);
+  const prompt =
+    (typeof own === "object" ? own.prompt : undefined) ??
+    (typeof agent === "object" ? agent.prompt : undefined);
+  const rawResponse =
+    (typeof own === "object" ? own.response : undefined) ??
+    (typeof agent === "object" ? agent.response : undefined);
+  const steeredGuard = isSteeredApprovalPolicy(agentRequest) || isSteeredApprovalPolicy(ownRequest);
+  const response =
+    rawResponse !== undefined && steeredGuard ? withSteeredResponseGuard(rawResponse) : rawResponse;
+  if (prompt === undefined && response === undefined) return request;
+  return {
+    ...(prompt !== undefined && { prompt }),
+    request,
+    ...(response !== undefined && { response }),
+  };
 }
 
 export function withAgentApprovalOnEntries<
@@ -96,7 +120,7 @@ export function withAgentApprovalOnEntries<
     readonly frameworkAction?: unknown;
     readonly interactionOnly?: boolean;
   },
->(entries: ReadonlyMap<string, T>, agent: ApprovalPolicy | undefined): Map<string, T> {
+>(entries: ReadonlyMap<string, T>, agent: Approval | undefined): Map<string, T> {
   if (agent === undefined) return new Map(entries);
   return new Map(
     [...entries].map(([name, entry]) => [

@@ -29,25 +29,22 @@ function structuredOutputNext(
   return async (ctx, below) => {
     const action = await below();
     if (ctx.reason !== "model" || (perTurn && ctx.turn?.outputSchema === undefined)) return action;
-    const replyCalls = (ctx.lastStep?.toolCalls ?? []).filter((call) => call.tool === toolName);
     const replyCallIds = new Set(
-      replyCalls.flatMap((call) => (call.callId !== undefined ? [call.callId] : [])),
+      (ctx.lastStep?.toolCalls ?? []).flatMap((call) =>
+        call.tool === toolName && call.callId !== undefined ? [call.callId] : [],
+      ),
     );
-    const delivered =
-      replyCallIds.size > 0
-        ? [...ctx.calls]
-            .reverse()
-            .find(
-              (call) =>
-                call.tool === toolName &&
-                call.status === "completed" &&
-                replyCallIds.has(call.callId),
-            )
-        : undefined;
+    const delivered = replyCallIds.size
+      ? ctx.calls.findLast(
+          (call) =>
+            call.tool === toolName && call.status === "completed" && replyCallIds.has(call.callId),
+        )
+      : undefined;
     if (delivered !== undefined && !("wait" in action) && !("fail" in action)) {
       return { settle: { value: delivered.output as JsonValue } };
     }
     if (!("settle" in action)) return action;
+    if ((ctx.tasks?.working.length ?? 0) > 0) return { wait: "tasks" };
     if (ctx.lastStep?.finishReason !== "length" && ctx.continuations < maxRetries) {
       return {
         model: {

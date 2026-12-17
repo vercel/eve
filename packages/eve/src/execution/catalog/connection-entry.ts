@@ -97,7 +97,7 @@ export function connectionEntry(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
   toolName: string,
-  agentApproval?: ApprovalPolicy,
+  agentApproval?: Approval,
 ): HarnessToolDefinition {
   const label = `${displayProperName(connection.connectionName)}: ${displayTitle(toolName)}`;
   const approval = withAgentApproval(agentApproval, connection.approval);
@@ -140,7 +140,7 @@ function connectionModelOutput(
 
 export function connectionEventActionApproval(
   connection: ResolvedConnectionDefinition,
-  agentApproval?: ApprovalPolicy,
+  agentApproval?: Approval,
 ): Approval | undefined {
   return connectionApproval(
     connection,
@@ -155,7 +155,7 @@ export async function runConnectionEventAction(
   action: string,
   input: unknown,
   options: ToolExecuteOptions,
-  agentApproval?: ApprovalPolicy,
+  agentApproval?: Approval,
 ): Promise<unknown> {
   releaseApprovalPin(options.toolCallId, connection, options.ctx);
   const session = await completeConnectionSignIn(registry, connection, options.ctx);

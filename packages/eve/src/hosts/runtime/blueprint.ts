@@ -1,7 +1,7 @@
 import type { LanguageModel } from "ai";
 
 import { combineApproval } from "#approval/agent.js";
-import type { ApprovalPolicy } from "#approval/definition.js";
+import type { Approval } from "#approval/definition.js";
 import type { SandboxEnvironment, SandboxSelector } from "#context/sandbox-environment.js";
 import type { DynamicConnectionResult } from "#definitions/authoring/connections/dynamic.js";
 import type { McpClientConnectionDefinition } from "#definitions/authoring/connections/mcp.js";
@@ -18,6 +18,7 @@ import type { MemoryDefinition } from "#runtime/types.js";
 import { isDefinedModel } from "#models/definition.js";
 import { isDefinedAgent, type DefinedAgent } from "#definitions/authoring/agent.js";
 import { isDynamicModelDefinition, type PublicAgentDefinition } from "#shared/agent-definition.js";
+import type { Harness } from "#shared/harness-definition.js";
 import type { NamedSkillDefinition } from "#shared/skill-definition.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import { getLoadedAgentInternals } from "./internal.js";
@@ -71,6 +72,7 @@ export type InlineSubagentDefinition = InternalAgentDefinition & {
 
 export type InlineAgentFields = {
   readonly description?: string;
+  readonly harness?: Harness;
   readonly instructions?: InlineInstructionsDefinition;
   readonly tools?: Readonly<Record<string, ToolDefinition<any, any>>>;
   readonly sandbox?: InlineSandboxDefinition;
@@ -116,7 +118,7 @@ type InheritedSessionUsage = NonNullable<CoreAgentInput["limits"]>["sessionUsage
 function toSubagentInput(
   name: string,
   def: InlineSubagentDefinition,
-  inheritedApproval?: ApprovalPolicy,
+  inheritedApproval?: Approval,
   inheritedSessionUsage?: InheritedSessionUsage,
 ): CoreSubagentDefinition {
   const base = toCoreAgentInput(def, name, inheritedApproval, inheritedSessionUsage);
@@ -156,7 +158,7 @@ function toStaticInstructions(
 export function toCoreAgentInput(
   agent: DefinedAgent<any> | LoadedAgent | PublicAgentDefinition | InternalAgentDefinition,
   name = "agent",
-  inheritedApproval?: ApprovalPolicy,
+  inheritedApproval?: Approval,
   inheritedSessionUsage?: InheritedSessionUsage,
 ): CoreAgentInput {
   const loaded = getLoadedAgentInternals(agent);
@@ -214,6 +216,7 @@ export function toCoreAgentInput(
       compaction: { threshold: def.compaction.threshold },
     }),
     ...(def.defaultTools !== undefined && { defaultTools: def.defaultTools }),
+    ...(def.harness !== undefined && { harness: def.harness }),
     id: name,
     ...(instructions !== undefined && { instructions }),
     ...(hasLimits && {

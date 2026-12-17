@@ -1,4 +1,4 @@
-import type { ApprovalPolicy } from "#approval/definition.js";
+import type { Approval } from "#approval/definition.js";
 import {
   CORE_SUBAGENT_TOOL_NAME,
   CORE_TASK_CANCEL_TOOL_NAME,
@@ -32,7 +32,7 @@ export function assertNoSubagentToolCollision(
 export function subagentToolsHarness(
   subagents: Readonly<Record<string, CoreSubagentDefinition>>,
   builder?: StackContinuationBuilder,
-  parentApproval?: ApprovalPolicy,
+  parentApproval?: Approval,
 ): Harness {
   const targets = Object.keys(subagents);
   if (targets.length === 0) return defineHarness({});

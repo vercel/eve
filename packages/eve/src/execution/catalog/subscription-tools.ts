@@ -143,7 +143,9 @@ export function connectionGate(
         const connection = await connectionOf(context.toolInput);
         const approval = approvalOf(connection);
         if (approval === undefined)
-          return agentApproval === undefined ? undefined : agentApproval(context);
+          return agentApproval === undefined
+            ? undefined
+            : resolveApprovalPolicy(agentApproval)(context);
         return resolveApprovalPolicy(approval)(
           scopeApprovalEvaluation(
             context,
