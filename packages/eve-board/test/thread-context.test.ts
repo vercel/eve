@@ -269,7 +269,7 @@ test("a deleted first post leaves the omission notice alone for a deep trigger, 
   );
 });
 
-test("a session reused for another thread starts that thread's catch-up from nothing and keeps one cursor per thread", async () => {
+test("a session continued for another thread reads and records the incoming thread, and wakes A, B, A each get their own catch-up", async () => {
   const { as } = await startBoard();
   const first = await thread(as, 6);
   const second = await thread(as, 30, (n) => `other ${n}`);
@@ -280,8 +280,7 @@ test("a session reused for another thread starts that thread's catch-up from not
   assert.equal(state.lastDeliveredMessageId, first.ids[5]);
   assert.equal(state.lastDeliveredThreadId, first.root);
 
-  const moved: BoardChannelState = { ...state, threadId: second.root };
-  const result = await wake(moved, second.ids[24]!);
+  const result = await wake(state, second.ids[24]!, { threadId: second.root });
   const shown = [...(result?.context?.join("\n") ?? "").matchAll(/^other (\d+)$/gmu)].map((m) =>
     Number(m[1]),
   );
@@ -290,15 +289,16 @@ test("a session reused for another thread starts that thread's catch-up from not
     Array.from({ length: 20 }, (_, index) => index + 5),
   );
   assert.doesNotMatch(result!.context!.join("\n"), /is gone/u);
-  assert.equal(moved.lastDeliveredMessageId, second.ids[24]);
-  assert.equal(moved.lastDeliveredThreadId, second.root);
+  assert.equal(state.threadId, second.root);
+  assert.equal(state.lastDeliveredMessageId, second.ids[24]);
+  assert.equal(state.lastDeliveredThreadId, second.root);
 
   const seventh = (await as("alice", "/messages", { re: first.root, text: "post 7" })).message.id;
-  const back: BoardChannelState = { ...moved, threadId: first.root };
-  const again = await wake(back, seventh);
+  const again = await wake(state, seventh, { threadId: first.root });
   assert.deepEqual(postsIn(again), [1, 2, 3, 4, 5, 6]);
-  assert.equal(back.lastDeliveredMessageId, seventh);
-  assert.equal(back.lastDeliveredThreadId, first.root);
+  assert.equal(state.threadId, first.root);
+  assert.equal(state.lastDeliveredMessageId, seventh);
+  assert.equal(state.lastDeliveredThreadId, first.root);
 });
 
 test("a resumed task wake with a gap deeper than the scan cap gets the latest replies and the next wake gets only what is new", async () => {

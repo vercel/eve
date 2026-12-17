@@ -153,8 +153,8 @@ export interface BoardChannelState {
   /** The board key or discovered board ID (`brd_…`) for this session, or omitted on a pinned single-board mount. */
   readonly board?: string | null;
   readonly channel: string | null;
-  /** The thread's root message ID, which replies name. */
-  readonly threadId: string | null;
+  /** The root message ID of the thread the latest wake came from, which replies name. */
+  threadId: string | null;
   /** The watch whose match started the session. */
   readonly watch?: string | null;
   /** The team a tenant session belongs to, from the tenant wake route. Every outbound call of the session acts in it. */
@@ -462,6 +462,7 @@ export function createBoardChannel(
         ctx.state.releaseOnIdle = payload.state.releaseOnIdle;
       }
       if (payload.state?.noSync !== undefined) ctx.state.noSync = payload.state.noSync;
+      if (payload.state?.threadId != null) ctx.state.threadId = payload.state.threadId;
       const answering = ctx.state.shownPromptId;
       const cards = postedIn(ctx.state, "cards");
       const known = (interactionId: string) =>
