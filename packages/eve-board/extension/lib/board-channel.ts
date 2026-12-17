@@ -337,17 +337,25 @@ export function createBoardChannel(
       if (payload.state?.task !== undefined) ctx.state.task = payload.state.task;
       if (payload.state?.noSync !== undefined) ctx.state.noSync = payload.state.noSync;
       const answering = ctx.state.shownPromptId;
-      const attempts: [string, boolean][] = Object.entries(payload.state?.answeredNoSync ?? {});
-      if (payload.answerText !== undefined && answering !== undefined) {
-        attempts.unshift([answering, ctx.state.noSync === true]);
+      const cards = postedIn(ctx.state, "cards");
+      const known = (interactionId: string) =>
+        interactionId === answering || cards.get(interactionId) !== undefined;
+      const answered: Record<string, boolean> = {};
+      for (const [interactionId, boardOnly] of Object.entries(ctx.state.answeredNoSync ?? {})) {
+        if (known(interactionId)) answered[interactionId] = boardOnly;
       }
-      if (attempts.length > 0) {
-        const answered = { ...ctx.state.answeredNoSync };
-        for (const [interactionId, boardOnly] of attempts) {
+      if (payload.answerText !== undefined && answering !== undefined) {
+        answered[answering] = answered[answering] === true || ctx.state.noSync === true;
+      }
+      for (const [interactionId, boardOnly] of Object.entries(
+        payload.state?.answeredNoSync ?? {},
+      )) {
+        if (known(interactionId)) {
           answered[interactionId] = answered[interactionId] === true || boardOnly;
         }
-        ctx.state.answeredNoSync = answered;
       }
+      if (Object.keys(answered).length > 0) ctx.state.answeredNoSync = answered;
+      else delete ctx.state.answeredNoSync;
     },
 
     routes,
