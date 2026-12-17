@@ -614,14 +614,6 @@ type Note = 'request from "./not-an-import"';`,
         },
       },
       {
-        name: "@ai-sdk/google",
-        rewrites: {
-          "@ai-sdk/provider": "#compiled/@ai-sdk/provider/index.js",
-          "@ai-sdk/provider-utils": "#compiled/@ai-sdk/provider-utils/index.js",
-          "zod/v4": "#compiled/zod/index.js",
-        },
-      },
-      {
         name: "@ai-sdk/mcp",
         rewrites: {
           "@ai-sdk/provider": "#compiled/@ai-sdk/provider/index.js",

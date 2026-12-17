@@ -49,18 +49,12 @@ export function resolveWebSearchBackend(
 }
 
 function resolveNativeWebSearchBackend(profile: ModelProfile): NativeWebSearchBackend | null {
-  if (!NATIVE_WEB_SEARCH_BACKENDS.has(profile.provider)) return null;
+  if (!Object.hasOwn(builtinProviderTools, profile.provider)) return null;
   if (profile.provider === "google" && profile.googleSearchDropsTools) return null;
   return profile.provider as NativeWebSearchBackend;
 }
 
 type NativeWebSearchBackend = keyof typeof builtinProviderTools;
-
-const NATIVE_WEB_SEARCH_BACKENDS: ReadonlySet<string> = new Set<NativeWebSearchBackend>([
-  "anthropic",
-  "google",
-  "openai",
-]);
 
 export async function resolveWebSearchProviderTool(
   backend: WebSearchBackend,
@@ -94,7 +88,10 @@ export async function resolveWebSearchProviderTool(
     case "openai":
     case "anthropic":
     case "google":
-      return await builtinProviderTools[backend]();
+      return attachWebSearchOutputSchema(
+        { ...builtinProviderTools[backend], args: {}, isProviderExecuted: true, type: "provider" },
+        backend,
+      );
   }
 }
 

@@ -1,6 +1,10 @@
 import "#runtime/register-eve-host.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { anthropic } from "@ai-sdk/anthropic";
+import { google } from "@ai-sdk/google";
+import { openai } from "@ai-sdk/openai";
+import { asSchema } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 
 import { resolveModelProfile } from "#execution/model-port/model-profile.js";
@@ -21,49 +25,9 @@ import {
   resolveWebSearchProviderTool,
 } from "#execution/model-port/provider-tools.js";
 
-const {
-  anthropicWebSearch_20250305,
-  anthropicWebSearch_20260209,
-  gatewayExaSearch,
-  gatewayParallelSearch,
-  googleSearch,
-  openaiWebSearch,
-} = vi.hoisted(() => ({
-  anthropicWebSearch_20250305: vi.fn(() => ({
-    providerTool: "anthropic.webSearch_20250305",
-  })),
-  anthropicWebSearch_20260209: vi.fn(() => ({
-    providerTool: "anthropic.webSearch_20260209",
-  })),
+const { gatewayExaSearch, gatewayParallelSearch } = vi.hoisted(() => ({
   gatewayExaSearch: vi.fn(() => ({ providerTool: "gateway.exaSearch" })),
   gatewayParallelSearch: vi.fn(() => ({ providerTool: "gateway.parallelSearch" })),
-  googleSearch: vi.fn(() => ({ providerTool: "google.googleSearch" })),
-  openaiWebSearch: vi.fn(() => ({ providerTool: "openai.webSearch" })),
-}));
-
-vi.mock("#compiled/@ai-sdk/anthropic/index.js", () => ({
-  anthropic: {
-    tools: {
-      webSearch_20250305: anthropicWebSearch_20250305,
-      webSearch_20260209: anthropicWebSearch_20260209,
-    },
-  },
-}));
-
-vi.mock("#compiled/@ai-sdk/google/index.js", () => ({
-  google: {
-    tools: {
-      googleSearch,
-    },
-  },
-}));
-
-vi.mock("#compiled/@ai-sdk/openai/index.js", () => ({
-  openai: {
-    tools: {
-      webSearch: openaiWebSearch,
-    },
-  },
 }));
 
 vi.mock("ai", async () => {
@@ -85,12 +49,8 @@ function getOutputJsonSchema(tool: unknown): unknown {
 
 describe("resolveWebSearchBackend", () => {
   beforeEach(() => {
-    anthropicWebSearch_20250305.mockClear();
-    anthropicWebSearch_20260209.mockClear();
     gatewayExaSearch.mockClear();
     gatewayParallelSearch.mockClear();
-    googleSearch.mockClear();
-    openaiWebSearch.mockClear();
   });
 
   it.each<[string, WebSearchSelection | undefined, string | null]>([
@@ -122,30 +82,30 @@ describe("resolveWebSearchBackend", () => {
     },
   );
 
-  it("uses Anthropic webSearch_20250305 to avoid the unsupported beta header", async () => {
-    const tool = await resolveWebSearchProviderTool("anthropic");
+  it.each([
+    ["anthropic", anthropic.tools.webSearch_20250305(), WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA],
+    ["openai", openai.tools.webSearch({}), WEB_SEARCH_OPENAI_OUTPUT_SCHEMA],
+    ["google", google.tools.googleSearch({}), WEB_SEARCH_GOOGLE_OUTPUT_SCHEMA],
+  ] as const)(
+    "matches the %s SDK search tool except for eve's output schema",
+    async (backend, sdk, output) => {
+      const tool = await resolveWebSearchProviderTool(backend);
+      const input = asSchema(tool.inputSchema);
+      const expected = asSchema(sdk.inputSchema as typeof tool.inputSchema);
+      expect(tool).toEqual({
+        ...sdk,
+        inputSchema: expect.anything(),
+        outputSchema: expect.anything(),
+      });
+      expect(input.jsonSchema).toEqual(expected.jsonSchema);
+      expect(getOutputJsonSchema(tool)).toEqual(output);
 
-    expect(anthropicWebSearch_20250305).toHaveBeenCalledTimes(1);
-    expect(anthropicWebSearch_20260209).not.toHaveBeenCalled();
-    expect(tool).toMatchObject({ providerTool: "anthropic.webSearch_20250305" });
-    expect(getOutputJsonSchema(tool)).toEqual(WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA);
-  });
-
-  it("uses OpenAI webSearch for the OpenAI backend", async () => {
-    const tool = await resolveWebSearchProviderTool("openai");
-
-    expect(openaiWebSearch).toHaveBeenCalledTimes(1);
-    expect(tool).toMatchObject({ providerTool: "openai.webSearch" });
-    expect(getOutputJsonSchema(tool)).toEqual(WEB_SEARCH_OPENAI_OUTPUT_SCHEMA);
-  });
-
-  it("uses Google googleSearch for the Google backend", async () => {
-    const tool = await resolveWebSearchProviderTool("google");
-
-    expect(googleSearch).toHaveBeenCalledTimes(1);
-    expect(tool).toMatchObject({ providerTool: "google.googleSearch" });
-    expect(getOutputJsonSchema(tool)).toEqual(WEB_SEARCH_GOOGLE_OUTPUT_SCHEMA);
-  });
+      const withExtra = { query: "weather", extra: true };
+      expect(await input.validate?.(withExtra)).toEqual(await expected.validate?.(withExtra));
+      const invalid = backend === "anthropic" ? {} : null;
+      expect(await input.validate?.(invalid)).toMatchObject({ success: false });
+    },
+  );
 
   it("uses gateway exaSearch for the Exa backend", async () => {
     const tool = await resolveWebSearchProviderTool("exa");
