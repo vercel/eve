@@ -266,8 +266,14 @@ function collectRelativeImportsFromAst(node: unknown, imports: RelativeImport[])
 
 async function collectRelativeImports(file: ExtensionSourceFile): Promise<RelativeImport[]> {
   const code = await readFile(file.absolutePath, "utf8");
+  let ast: unknown;
+  try {
+    ast = await parseWithRolldownAst(file.absolutePath, code);
+  } catch {
+    return [];
+  }
   const imports: RelativeImport[] = [];
-  collectRelativeImportsFromAst(await parseWithRolldownAst(file.absolutePath, code), imports);
+  collectRelativeImportsFromAst(ast, imports);
   return imports;
 }
 
