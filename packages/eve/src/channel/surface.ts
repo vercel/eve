@@ -19,7 +19,8 @@ export interface ChannelSurface<TChannel> {
   post(channel: TChannel, text: string): Promise<unknown>;
   readonly restart: string;
   readonly requests: ButtonRequests<TChannel> | TextRequests<TChannel>;
-  readonly autoReply?: boolean | ((channel: TChannel) => boolean);
+  /** Skips posting the agent's final reply when true (or when it returns true for the channel), for channels whose agents reply through tools. Failure notices still post. Defaults to false. */
+  readonly omitReply?: boolean | ((channel: TChannel) => boolean);
   signIns(channel: TChannel): SignInSurface;
 }
 
@@ -96,8 +97,8 @@ export function surfaceEvents<TChannel extends { readonly state: object }>(
       await settleSignIn(view, event.data, surface.signIns(channel));
     },
     async "content.completed"({ data }, { channel }) {
-      const { autoReply = true } = surface;
-      if (typeof autoReply === "function" ? autoReply(channel) : autoReply) {
+      const { omitReply = false } = surface;
+      if (!(typeof omitReply === "function" ? omitReply(channel) : omitReply)) {
         await post(channel, replyTextOf(data));
       }
     },

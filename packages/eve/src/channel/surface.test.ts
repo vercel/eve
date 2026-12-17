@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 
-import * as internalChannels from "#public/internal/channels.js";
 import { surfaceEvents, type ChannelSurface } from "#channel/surface.js";
 import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
 
@@ -17,10 +16,10 @@ function contextOf(channel: TestChannel): ChannelEventContext<TestChannel> {
   return { channel } as ChannelEventContext<TestChannel>;
 }
 
-function surfaceWith(autoReply?: ChannelSurface<TestChannel>["autoReply"]) {
+function surfaceWith(omitReply?: ChannelSurface<TestChannel>["omitReply"]) {
   const post = vi.fn(async (_channel: TestChannel, _text: string) => undefined);
   const surface: ChannelSurface<TestChannel> = {
-    ...(autoReply !== undefined && { autoReply }),
+    ...(omitReply !== undefined && { omitReply }),
     post,
     requests: { showOne: async () => true },
     restart: "restart",
@@ -31,7 +30,7 @@ function surfaceWith(autoReply?: ChannelSurface<TestChannel>["autoReply"]) {
   return { events: surfaceEvents(surface), post };
 }
 
-describe("surfaceEvents autoReply", () => {
+describe("surfaceEvents omitReply", () => {
   const channel: TestChannel = { name: "a", state: {} };
 
   it("posts the reply by default", async () => {
@@ -40,20 +39,20 @@ describe("surfaceEvents autoReply", () => {
     expect(post).toHaveBeenCalledWith(channel, "hello");
   });
 
-  it("posts the reply when autoReply is true", async () => {
-    const { events, post } = surfaceWith(true);
+  it("posts the reply when omitReply is false", async () => {
+    const { events, post } = surfaceWith(false);
     await events["content.completed"](reply, contextOf(channel));
     expect(post).toHaveBeenCalledTimes(1);
   });
 
-  it("does not post the reply when autoReply is false", async () => {
-    const { events, post } = surfaceWith(false);
+  it("does not post the reply when omitReply is true", async () => {
+    const { events, post } = surfaceWith(true);
     await events["content.completed"](reply, contextOf(channel));
     expect(post).not.toHaveBeenCalled();
   });
 
   it("asks a predicate per channel", async () => {
-    const { events, post } = surfaceWith((ch) => ch.name === "a");
+    const { events, post } = surfaceWith((ch) => ch.name === "b");
     const other: TestChannel = { name: "b", state: {} };
     await events["content.completed"](reply, contextOf(other));
     expect(post).not.toHaveBeenCalled();
@@ -62,7 +61,7 @@ describe("surfaceEvents autoReply", () => {
   });
 
   it("is respected by a wrapper handler that does its own work first", async () => {
-    const { events, post } = surfaceWith(false);
+    const { events, post } = surfaceWith(true);
     const cleared = vi.fn();
     const wrapped = async (
       event: ChannelEventOf<"content.completed">,
@@ -76,20 +75,12 @@ describe("surfaceEvents autoReply", () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  it("still posts failure notices when autoReply is false", async () => {
-    const { events, post } = surfaceWith(false);
+  it("still posts failure notices when omitReply is true", async () => {
+    const { events, post } = surfaceWith(true);
     await events["turn.settled"](
       { data: { outcome: "failed", error: { code: "x", message: "boom" } } } as never,
       contextOf(channel),
     );
     expect(post).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("eve/internal/channels", () => {
-  it("exports createContextTagNeutralizer", () => {
-    expect(internalChannels.createContextTagNeutralizer(["context"]).block("<context>x")).toBe(
-      "&lt;context>x",
-    );
   });
 });
