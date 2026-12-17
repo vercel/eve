@@ -126,7 +126,9 @@ export interface BoardChannelState {
   task?: BoardClaim | null;
   /** Whether the current turn answers a board-only message, so its automatic replies stay off synced platforms. */
   noSync?: boolean;
-  /** The request a plain-text prompt last showed, which a typed reply answers; unset while cards show every request. */
+  /** Whether each answered interaction's answer was a board-only message, by interaction ID, until its card settles. */
+  answeredNoSync?: Record<string, boolean>;
+  /** The request a typed reply answers: the one prompt shown now, while the others wait. */
   shownPromptId?: string;
   pendingSignIns?: Record<string, string>;
   /** The open approval, question, and budget cards in this thread, by interaction ID, for the edit when they settle. */
@@ -329,6 +331,16 @@ export function createBoardChannel(
     deliver(payload, ctx) {
       if (payload.state?.task !== undefined) ctx.state.task = payload.state.task;
       if (payload.state?.noSync !== undefined) ctx.state.noSync = payload.state.noSync;
+      const answering = ctx.state.shownPromptId;
+      if (payload.answerText !== undefined && answering !== undefined) {
+        ctx.state.answeredNoSync = {
+          ...ctx.state.answeredNoSync,
+          [answering]: ctx.state.noSync === true,
+        };
+      }
+      if (payload.state?.answeredNoSync !== undefined) {
+        ctx.state.answeredNoSync = { ...ctx.state.answeredNoSync, ...payload.state.answeredNoSync };
+      }
     },
 
     routes,
@@ -820,7 +832,11 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
         ? parseInteractionAnswer(message.text)
         : undefined;
     if (answer !== undefined) {
-      const outcome = await respondToPrompt(source, answer, { auth, idempotencyKey, state });
+      const outcome = await respondToPrompt(source, answer, {
+        auth,
+        idempotencyKey,
+        state: { ...state, answeredNoSync: { [answer.interactionId]: message.noSync } },
+      });
       if (outcome === "inactive") {
         await wake.model.reply(boardThreadId(message), {
           noSync: message.noSync,
@@ -933,8 +949,13 @@ async function respondToPrompt(
 ): Promise<"delivered" | "inactive"> {
   const { interactionId, optionId, text } = answer;
   try {
-    if (optionId !== undefined) await source.respond([{ interactionId, optionId }], options);
-    else await source.respond([{ interactionId, text: text ?? "" }], options);
+    if (optionId !== undefined && text !== undefined) {
+      await source.respond([{ interactionId, optionId, text }], options);
+    } else if (optionId !== undefined) {
+      await source.respond([{ interactionId, optionId }], options);
+    } else {
+      await source.respond([{ interactionId, text: text ?? "" }], options);
+    }
     return "delivered";
   } catch (error) {
     if (!SessionStrandedError.is(error) && !SessionNotActiveError.is(error)) throw error;
@@ -1113,16 +1134,10 @@ export async function showCard(channel: BoardEventContext, request: Interaction)
   return id !== undefined;
 }
 
-export async function showRequest(
-  channel: BoardEventContext,
-  request: Interaction,
-  batch: { readonly requests: readonly Interaction[] } = { requests: [request] },
-): Promise<void> {
+export async function showRequest(channel: BoardEventContext, request: Interaction): Promise<void> {
   if (channel.state.shownPromptId !== undefined) return;
-  const typedOnly = batch.requests.some((each) => !fitsCard(cardOf(each), BOARD_TEXT_LIMIT));
-  if (!(await showCard(channel, request)) || typedOnly) {
-    channel.state.shownPromptId = request.interactionId;
-  }
+  await showCard(channel, request);
+  channel.state.shownPromptId = request.interactionId;
 }
 
 export async function showNextPrompt(
@@ -1158,6 +1173,10 @@ export async function settleCard(
     readonly responder?: { readonly id: string };
   },
 ): Promise<void> {
+  const answeredNoSync = channel.state.answeredNoSync?.[settlement.interactionId];
+  if (channel.state.answeredNoSync !== undefined) {
+    delete channel.state.answeredNoSync[settlement.interactionId];
+  }
   const cards = postedIn(channel.state, "cards");
   const id = cards.get(settlement.interactionId);
   if (id === undefined) return;
@@ -1166,7 +1185,7 @@ export async function settleCard(
     const message = await channel.board.read(id);
     const card = parseInteractionCard(message.text);
     if (card === undefined) return;
-    const redacted = !message.noSync && channel.state.noSync === true;
+    const redacted = !message.noSync && answeredNoSync !== false;
     const answer = redacted ? undefined : settlement.answer;
     const label = card.options?.find((option) => option.id === answer?.optionId)?.label;
     const answeredBy =

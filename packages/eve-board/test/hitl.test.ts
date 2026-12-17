@@ -121,6 +121,7 @@ test("an approval posts as a typed card in its thread and settles in place with 
   assert.equal(parseInteractionCard(open!)?.status, "open");
   assert.equal(parseInteractionCard(open!)?.title, "Run the migration?");
 
+  state.answeredNoSync = { "int-1": false };
   await settleCard(channel, {
     interactionId: "int-1",
     outcome: "accepted",
@@ -221,6 +222,47 @@ test("a click answers through respond as the clicker, and typed text goes throug
   assert.equal(typed!.via, "send");
   assert.equal((typed!.options as { answerText?: string }).answerText, "ship it");
   assert.equal(deliveries[0]!.via, "send");
+});
+
+test("an answer that carries both an option and text delivers both, and a text-only answer still delivers its text", async () => {
+  const { as } = await startBoard();
+  await registerSchemas(as);
+  await createWatch({
+    action: { type: "converse" },
+    client: client(),
+    id: "w-hitl02",
+    instructions: "Help.",
+    tail: "dev",
+    watchChannel: DEFAULT_WATCH_CHANNEL,
+  });
+  const { deliveries, from } = recorder();
+  const wake = async (until: number) => {
+    for (let pull = 0; pull < 6 && deliveries.length < until; pull += 1) {
+      await drainMatches({ from, settings: settings(), wait: 25 });
+    }
+  };
+  const root = (await as("alice", "/messages", { channel: "dev", text: "Deploy it." })).message;
+  await wake(1);
+
+  const answerBlock = (body: string) => `\`\`\`json#eve-interaction-answer@1\n${body}\n\`\`\``;
+  await as("bob", "/messages", {
+    re: root.id,
+    text: `Deny\n\n${answerBlock('{"interactionId":"int-1","optionId":"deny","text":"too risky on a Friday"}')}`,
+  });
+  await wake(2);
+  await as("bob", "/messages", {
+    re: root.id,
+    text: `Reason\n\n${answerBlock('{"interactionId":"int-2","text":"use staging"}')}`,
+  });
+  await wake(3);
+
+  const [, both, textOnly] = deliveries;
+  assert.equal(both!.via, "respond");
+  assert.deepEqual(both!.message, [
+    { interactionId: "int-1", optionId: "deny", text: "too risky on a Friday" },
+  ]);
+  assert.equal(textOnly!.via, "respond");
+  assert.deepEqual(textOnly!.message, [{ interactionId: "int-2", text: "use staging" }]);
 });
 
 test("when the private channel can't be reached, the thread says what to do and still hides the challenge", async () => {
