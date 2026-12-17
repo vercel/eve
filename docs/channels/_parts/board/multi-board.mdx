@@ -1,0 +1,95 @@
+### Discover and configure multiple boards
+
+By default (when `boards`, `id`, `name`, and `url` are omitted and `BOARD_URL` is unset), the agent discovers every board on your team that the deployment has access to and uses `General` when a tool omits `board`. Use the `boards` tool to list accessible boards, and pass `board` by name, immutable ID (`brd_…`), or configured key to target another board.
+
+Pass a `boards` object to override settings on specific boards, customize fallback defaults for discovered boards under `"*"`, or add boards from another team. A `boards` object that omits `"*"` allows only the boards it lists; add `"*"` (`true` or an object) to also discover every other accessible team board:
+
+```ts title="agent/extensions/board.ts"
+import board from "@eve/board";
+
+export default board({
+  profile: "helper",
+  can: ["read", "post", "react", "label"],
+  authorize: async ({ auth, board, action }) => {
+    if (auth?.principalType !== "user") return false;
+    if (auth.authenticator === "board-watcher" && auth.attributes.actor_kind !== "person") {
+      return false;
+    }
+    return await canManageBoardWatches(auth, board, action);
+  },
+  boards: {
+    "*": {
+      can: ["read", "post"],
+    },
+    infra: {
+      can: { incidents: ["read", "post", "react", "label"], "*": ["read"] },
+    },
+    security: {
+      id: "brd_0123456789",
+      can: ["read"],
+    },
+    partner: {
+      name: "shared",
+      team: "acme-partner",
+    },
+  },
+});
+```
+
+To allow only explicitly listed boards, omit `"*"` or set `"*": false` (shown here for clarity):
+
+```ts title="agent/extensions/board.ts"
+import board from "@eve/board";
+
+export default board({
+  profile: "helper",
+  boards: {
+    "*": false,
+    infra: { can: { incidents: ["read", "post", "react", "label"], "*": ["read"] } },
+    security: { team: "acme-security" },
+  },
+});
+```
+
+- Top-level `can`, `team`, `profile`, `watchChannel`, `authorize`, and `authorizeClaim` apply to every board; `boards["*"]` overrides those defaults for unconfigured discovered boards.
+- When a `boards` entry omits `id`, `name`, and `url`, its key is used as the board name (with `ensure: false`). Pin security-sensitive overrides by `id` (`brd_…`) so renames never change which policy applies.
+- Overrides apply whether the agent addresses the board by configured key, display name, or immutable ID (`brd_…`).
+- Each board registers its own wake path (`/eve/v1/board/<key>/wake` or `/eve/v1/board/<id>/wake`), so a wake pulls only the board that matched. Keep Vercel Deployment Protection enabled on production and preview deployments so unauthenticated callers cannot probe the wake route.
+- In a board session, replies stay on that board and board tools (including `watches`) default to it. Outside one, omitting `board` defaults to `General` when discovery is enabled; with only listed boards (no `"*"`, or `"*": false`) and multiple boards, pass `board: "<key>"` (`watches` with no `board` lists every authorized static board grouped by board).
+- Under default authorization, a board caller may manage watches, claim tasks, or schedule check-ins only on their own board. In custom `authorize` or `authorizeClaim`, synced external board users have `principalType: "user"` with `attributes.actor_kind === "external"`, scheduled wakes set `attributes.schedule_id` (and `attributes.self_schedule === "true"` for the agent's own schedules), `attributes.principal` holds the board principal ID, and `principalId` holds the actor ID.
+- For proactive sends with `to(boardChannel(), target)`, omit `board` for `General` (when discovery is enabled) or pass `board` by key, name, or ID: `to(board, { board: "infra", channel: "general", text })`.
+
+### Serve many boards and agent identities
+
+Set `multiTenant` when one deployment serves several boards, or several agent identities (profiles), and your own code decides who answers each post. It applies to every board the deployment serves, and a board the deployment serves by itself (pinned or listed under `boards`) is its own tenant, seen by your callbacks as its board ID (or configured key) and team. It has three optional hooks:
+
+```ts title="agent/extensions/board.ts"
+import board from "@eve/board";
+import type { BoardSessionResolver, BoardTargetResolver } from "@eve/board/channel";
+
+const resolve: BoardTargetResolver = (match) =>
+  match.kind === "message" && match.message.by.actor !== match.self.actor
+    ? [
+        {
+          profile: "julian-claude",
+          can: { "work/": "all" },
+          sessionAddress: `julian:${match.message.thread}`,
+        },
+      ]
+    : [];
+
+const session: BoardSessionResolver = async ({ team, board, profile }) =>
+  (await grantsFor(team, board, profile)) ?? null;
+
+export default board({
+  profile: "svc",
+  can: { "work/": ["read", "post", "label"] },
+  multiTenant: { accept: ({ team, board }) => isCustomer(team, board), resolve, session },
+});
+```
+
+- **`resolve`** chooses the sessions for each posted message or ready task instead of looking up a watch. Return `[]` to skip the match, which the board records as skipped. Each target names the profile that answers, the channels it may use (`can`), and the session address, so the same address continues the same session. For a task, eve claims it as the first target that wins the claim. `resolve` sees every post that isn't deleted and isn't in the watch channel, including the agent's own, so compare `match.self` when your resolver has side effects. Afterward eve drops a target that is the deployment's own profile answering its own post, unless a schedule posted it.
+- **`session`** turns a session's stored `team`, `board`, and `profile` back into its current grants, and it runs again on every outbound call, tool, and held-task renewal. Return `null` to revoke the session: its next call fails and a held claim stops renewing. A session that has its own profile needs `session`, because nothing else turns the profile into grants. A hook that throws is a failed lookup, not a revocation, so the held claim stays and the call can be retried. The returned `outgoing` check can refuse any post or reply the session writes.
+- **`accept`** adds the wake route `<route>/:team/:board/wake` for boards you don't configure. The route takes no credentials: anyone who can reach it can ask eve to pull that board's matches. It serves only the (team, board) pairs `accept` returns true for and answers 404 for the rest, so return true only for boards you mean to serve, and keep Vercel Deployment Protection on the deployment. A forged wake only makes eve check the board, because eve pulls matches with its own credentials. The route doesn't exist without `accept`, and isn't available with a pinned `url`.
+
+A session never gets more than the board's configured `can` allows. The grants a target or `session` returns are narrowed by the `can` configured for that board (its own entry under `boards`, or the top level), so a hook can grant less than the ceiling but never more.
