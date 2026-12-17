@@ -320,9 +320,9 @@ function normalizeAgentModelOptions(
   }
 
   if (record.experimentalCacheAwareWaits !== undefined) {
-    options.experimentalCacheAwareWaits = expectBoolean(
+    options.experimentalCacheAwareWaits = normalizeExperimentalCacheAwareWaits(
       record.experimentalCacheAwareWaits,
-      `${message} "modelOptions.experimentalCacheAwareWaits" must be a boolean.`,
+      message,
     );
   }
 
@@ -335,10 +335,15 @@ function normalizeAgentModelOptions(
 
 import {
   normalizeAgentPromptCache,
+  normalizeExperimentalCacheAwareWaits,
   normalizeInstructionsDefinition,
 } from "#internal/authored-guards.js";
 
-export { normalizeAgentPromptCache, normalizeInstructionsDefinition };
+export {
+  normalizeAgentPromptCache,
+  normalizeExperimentalCacheAwareWaits,
+  normalizeInstructionsDefinition,
+};
 
 function normalizeAgentCompactionDefinition(
   value: unknown,

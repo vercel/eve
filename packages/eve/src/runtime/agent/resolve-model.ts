@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { localGatewayModel } from "#models/auth/transport.js";
 import type { LanguageModel } from "ai";
-import { normalizeAgentPromptCache } from "#internal/authored-definition/core.js";
+import {
+  normalizeAgentPromptCache,
+  normalizeExperimentalCacheAwareWaits,
+} from "#internal/authored-definition/core.js";
 import {
   formatLanguageModelGatewayId,
   isRuntimeLanguageModel,
@@ -249,6 +252,7 @@ export async function resolveRuntimeModelSelection(input: {
   let selection: PublicAgentModelSelectionDefinition<PublicAgentTurnModelDefinition>;
   let providerOptions: Record<string, JsonObject> | undefined;
   let promptCache: ReturnType<typeof normalizeAgentPromptCache> | undefined;
+  let experimentalCacheAwareWaits: boolean | undefined;
   try {
     selection = normalizeDynamicModelSelection(input.selection);
     validateDynamicModelSelection(selection);
@@ -263,13 +267,20 @@ export async function resolveRuntimeModelSelection(input: {
             selection.modelOptions.promptCache,
             "Dynamic model resolver returned an invalid selection.",
           );
+    experimentalCacheAwareWaits =
+      selection.modelOptions?.experimentalCacheAwareWaits === undefined
+        ? undefined
+        : normalizeExperimentalCacheAwareWaits(
+            selection.modelOptions.experimentalCacheAwareWaits,
+            "Dynamic model resolver returned an invalid selection.",
+          );
   } catch (error) {
     throw invalidSelectionError(error);
   }
 
   const options = {
     promptCache,
-    experimentalCacheAwareWaits: selection.modelOptions?.experimentalCacheAwareWaits,
+    experimentalCacheAwareWaits,
     providerOptions,
     gatewayAgentTag: selection.modelOptions?.gatewayAgentTag,
     reasoning: selection.reasoning ?? input.defaults?.reasoning,
