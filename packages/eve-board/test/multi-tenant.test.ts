@@ -1984,7 +1984,7 @@ test("an agent's task for another profile reaches that profile once its prerequi
   await wakeOnce(route, { board: "brd_a1", team: "team_x" }, one.from, one.deliveries);
   assert.deepEqual(
     one.deliveries.map((delivery) => delivery.address),
-    [`julian-claude:${first.id}`],
+    [`team_x/brd_a1/julian-claude:${first.id}`],
   );
   const claim = one.deliveries[0]!.options.state!.task!;
   await julian.held(claim).complete("Fixed.");
@@ -1993,7 +1993,7 @@ test("an agent's task for another profile reaches that profile once its prerequi
   await wakeOnce(route, { board: "brd_a1", team: "team_x" }, two.from, two.deliveries);
   assert.deepEqual(
     two.deliveries.map((delivery) => delivery.address),
-    [`malte-claude:${second.id}`],
+    [`team_x/brd_a1/malte-claude:${second.id}`],
   );
   assert.equal(two.deliveries[0]!.options.state?.profile, "malte-claude");
   assert.equal(two.deliveries[0]!.options.state?.releaseOnIdle, true);
