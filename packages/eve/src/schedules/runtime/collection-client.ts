@@ -159,6 +159,8 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
     if (creator === null)
       throw new Error("Writing a schedule payload requires an authenticated principal.");
     const validated = await validateSchedulePayload<TPayload>(definition.inputSchema, value);
+    const editableInput =
+      definition.preparePayload === undefined ? undefined : snapshotEditableInput(validated);
     const preparedPayload = (
       definition.preparePayload === undefined
         ? validated
@@ -173,7 +175,7 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
       application: callContext.application,
       collection: callContext.collection,
       envelope: { version: 3, payload: preparedPayload, scope, principal: creator },
-      ...(definition.preparePayload !== undefined && { input: validated }),
+      ...(editableInput !== undefined && { input: editableInput }),
     });
     return {
       envelope: stored.envelope,
@@ -307,10 +309,9 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
     async get(name) {
       const normalized = validateScheduleName(name);
       const { scope, provider } = await resolveNamespace("get", normalized);
-      const getPayload = definition.provider.getPayload;
       const [record, stored] = await Promise.all([
         definition.provider.get(provider, normalized),
-        getPayload === undefined ? Promise.resolve(null) : getPayload(provider, normalized),
+        definition.provider.getPayload?.(provider, normalized) ?? Promise.resolve(null),
       ]);
       if (record === null) return null;
       const metadata = projectScheduleRecord(record);
@@ -338,6 +339,16 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
       return { ...page, data: page.data.map(projectScheduleRecord) };
     },
   };
+}
+
+function snapshotEditableInput(value: unknown): unknown {
+  try {
+    const json = JSON.stringify(value);
+    if (json === undefined) return undefined;
+    return JSON.parse(json);
+  } catch {
+    throw new Error("Invalid scheduled collection payload; recreate the schedule.");
+  }
 }
 
 function snapshotPreparedWrite<T extends PreparedScheduleWrite>(prepared: T): T {
