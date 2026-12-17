@@ -62,7 +62,9 @@ function stubbedWebSearchTool(tool: HarnessToolDefinition): HarnessToolDefinitio
     ...tool,
     inputSchema: WEB_SEARCH_STUB_INPUT,
     execute: () => {
-      throw new Error(`No tool stub served this "${tool.name}" call.`);
+      throw new Error(
+        `Tool stubs for "${tool.name}" must be unconditional: the model provider runs it, so a rule with match can't answer this call. Remove match or set it to {}.`,
+      );
     },
   };
 }
