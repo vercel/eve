@@ -2,12 +2,7 @@ import type { SandboxSession } from "eve/sandbox";
 import type { ToolContext } from "eve/tools";
 import { z } from "zod";
 
-import {
-  matchesBoard,
-  selectBoardAsync,
-  selectSessionBoard,
-  type ResolvedBoardConfig,
-} from "../boards.ts";
+import { matchesBoard, selectBoardAsync, type ResolvedBoardConfig } from "../boards.ts";
 import type { BoardChannelMetadata } from "../board-channel.ts";
 import { readSessionClaim } from "../claims.ts";
 import {
@@ -79,13 +74,7 @@ export async function targetBoard(
   ctx: Pick<ToolContext, "channel">,
   options?: { readonly needsMetadata?: boolean },
 ): Promise<ResolvedBoardConfig> {
-  const meta = boardMetadata(ctx);
-  return await selectSessionBoard(
-    settings(),
-    board,
-    { board: sessionBoard(ctx), profile: meta.boardProfile, team: meta.boardTeam },
-    options,
-  );
+  return await selectBoardAsync(settings(), board, sessionBoard(ctx), options);
 }
 
 export async function clientFor(
@@ -152,7 +141,7 @@ export async function replyTarget(
   }
   const held = activeSessionClaim();
   if (held !== null) {
-    const resolved = await selectSessionBoard(settings(), boardKey, held);
+    const resolved = await selectBoardAsync(settings(), boardKey, held.board);
     if (boardKey !== undefined && !matchesBoard(resolved, held.board)) {
       throw new Error(
         `Pass the thread's \`id\`: this session holds task #${held.claim.taskId} on board "${held.board}", not "${resolved.key}".`,

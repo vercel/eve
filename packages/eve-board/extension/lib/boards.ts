@@ -4,9 +4,7 @@ import {
   getCached,
   isVercelBoardName,
   listTeamBoards,
-  narrowBoardCan,
   normalizeBoardName,
-  sameBoardProfile,
   setCached,
   type BoardCan,
   type BoardSettings,
@@ -14,12 +12,6 @@ import {
   type ListedBoardsResult,
 } from "./client.ts";
 import { normalizeBoardRouteBase } from "./route.ts";
-import {
-  BoardSessionLookupError,
-  type BoardOutgoing,
-  type BoardSessionRef,
-  type BoardTenant,
-} from "./tenancy.ts";
 
 export const DEFAULT_BOARD_KEY = "default";
 export const DEFAULT_WATCH_CHANNEL = "eve-config/watches";
@@ -31,7 +23,6 @@ const MAX_DIRECTORY_TEAMS = 32;
 
 export interface ResolvedBoardConfig {
   readonly key: string;
-  readonly tenant?: BoardTenant;
   readonly shorthand: boolean;
   readonly id?: string;
   readonly name?: string;
@@ -40,7 +31,6 @@ export interface ResolvedBoardConfig {
   readonly url?: string;
   readonly profile?: string;
   readonly can?: BoardCan;
-  readonly outgoing?: BoardOutgoing;
   readonly watchChannel: string;
   readonly authorize?: BoardAuthorize;
   readonly authorizeClaim?: BoardClaimAuthorize;
@@ -85,10 +75,6 @@ const directoryCache = new Map<string, DirectoryEntry>();
 
 function hasBoardUrlEnv(): boolean {
   return Boolean(process.env.BOARD_URL?.trim());
-}
-
-export function isPinnedToBoardUrl(settings: BoardSettings): boolean {
-  return settings.url !== undefined || hasBoardUrlEnv();
 }
 
 function normalizedNameKey(name: string): string {
@@ -494,11 +480,7 @@ export async function resolveWakeBoard(
 
   if (set.shorthand) return undefined;
   const staticHit = set.byKey.get(boardParam);
-  if (staticHit !== undefined) {
-    return fallback === undefined || staticHit.id !== undefined
-      ? staticHit
-      : await enrichMetadata(fallback, staticHit, true);
-  }
+  if (staticHit !== undefined) return staticHit;
   if (fallback === undefined || !BOARD_ID_PATTERN.test(boardParam)) return undefined;
   return await resolveFromDirectory(
     set,
@@ -508,34 +490,10 @@ export async function resolveWakeBoard(
   );
 }
 
-export function isTenantSession(session: {
-  readonly profile?: string | null;
-  readonly team?: string | null;
-}): boolean {
-  return (session.profile != null && session.profile !== "") || session.team != null;
-}
-
-export async function listAccessibleBoards(
-  settings: BoardSettings,
-  session: BoardSessionRef = {},
-): Promise<{
+export async function listAccessibleBoards(settings: BoardSettings): Promise<{
   readonly boards: readonly AccessibleBoardSummary[];
   readonly defaultBoardId: string | null;
 }> {
-  if (isTenantSession(session)) {
-    const own = await selectSessionBoard(settings, undefined, session);
-    return {
-      boards: [
-        {
-          board: own.key,
-          default: true,
-          id: own.id,
-          ...(own.team !== undefined && { team: own.team }),
-        },
-      ],
-      defaultBoardId: own.id ?? null,
-    };
-  }
   const set = resolveBoards(settings);
   if (set.shorthand) {
     const entry = set.byKey.values().next().value!;
@@ -607,107 +565,4 @@ export function formatConfiguredBoards(settings: BoardSettings): string | null {
     "",
     "In a session a board started, replies stay on that board and board tools default to that board. Outside a board session, omitting `board` uses the team's default board (`General`); pass `board` with a board's name, ID (`brd_…`), or configured key to target another board.",
   ].join("\n");
-}
-
-const TENANT_TEAM_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
-const TENANT_BOARD_PATTERN = /^brd_[A-Za-z0-9_-]{1,120}$/u;
-
-export function parseTenant(
-  team: string | undefined,
-  board: string | undefined,
-): { readonly team: string; readonly board: string } | null {
-  if (team === undefined || board === undefined) return null;
-  return TENANT_TEAM_PATTERN.test(team) && TENANT_BOARD_PATTERN.test(board)
-    ? { board, team }
-    : null;
-}
-
-export function tenantBoardConfig(
-  settings: BoardSettings,
-  tenant: { readonly team: string; readonly board: string },
-): ResolvedBoardConfig {
-  const routeBase = normalizeBoardRouteBase(settings.route);
-  const raw = settings.boards ?? {};
-  const configured = Object.entries(raw).flatMap(([key, entry]) =>
-    typeof entry === "object" &&
-    entry !== null &&
-    entry.id !== undefined &&
-    (entry.id === tenant.board || key === tenant.board)
-      ? [{ entry, id: entry.id, key }]
-      : [],
-  )[0];
-  const wildcard = raw["*"];
-  const own =
-    configured?.entry ?? (typeof wildcard === "object" && wildcard !== null ? wildcard : undefined);
-  const id = configured?.id ?? tenant.board;
-  return {
-    authorize: own?.authorize ?? settings.authorize,
-    authorizeClaim: own?.authorizeClaim ?? settings.authorizeClaim,
-    can: own?.can ?? settings.can,
-    id,
-    key: configured?.key ?? tenant.board,
-    profile: own?.profile ?? settings.profile,
-    registrationRouteBase: `${routeBase}/${tenant.team}/${id}`,
-    routeBase,
-    shorthand: false,
-    team: tenant.team,
-    tenant: { board: id, team: tenant.team },
-    watchChannel: own?.watchChannel ?? settings.watchChannel ?? DEFAULT_WATCH_CHANNEL,
-  };
-}
-
-export function boardTenant(board: ResolvedBoardConfig): BoardTenant {
-  return board.tenant ?? { board: board.id ?? board.key, team: board.team ?? null };
-}
-
-export async function selectSessionBoard(
-  settings: BoardSettings,
-  requestedKey: string | undefined,
-  session: BoardSessionRef,
-  options: { readonly needsMetadata?: boolean; readonly verify?: boolean } = {},
-): Promise<ResolvedBoardConfig> {
-  const profile = session.profile == null || session.profile === "" ? undefined : session.profile;
-  if (!isTenantSession(session)) {
-    return await selectBoardAsync(settings, requestedKey, session.board, options);
-  }
-  const resolve = settings.multiTenant?.session;
-  if (resolve === undefined || profile === undefined) {
-    throw new Error(
-      "A scoped session can't act on this board: it needs a profile and `multiTenant.session` to turn it into grants.",
-    );
-  }
-  let own =
-    session.team != null && session.board != null
-      ? tenantBoardConfig(settings, { board: session.board, team: session.team })
-      : await selectBoardAsync(settings, undefined, session.board, options);
-  if (own.tenant === undefined && own.id === undefined) {
-    own = await selectBoardAsync(settings, undefined, session.board, {
-      ...options,
-      needsMetadata: true,
-    });
-  }
-  const tenant = boardTenant(own);
-  let granted;
-  try {
-    granted = await resolve({ board: tenant.board, profile, team: tenant.team });
-  } catch (error) {
-    throw new BoardSessionLookupError(error);
-  }
-  if (granted == null) throw new Error("This session may no longer act on this board.");
-  if (
-    !sameBoardProfile(granted.profile, profile) ||
-    (granted.team != null && granted.team !== tenant.team) ||
-    (granted.board != null && granted.board !== tenant.board)
-  ) {
-    throw new Error("The session's grants belong to a different profile or board.");
-  }
-  if (requestedKey !== undefined && !matchesBoard(own, requestedKey)) {
-    throw new Error(`This session may reach only board "${own.key}", not "${requestedKey}".`);
-  }
-  return {
-    ...own,
-    can: narrowBoardCan(own.can, granted.can),
-    profile: granted.profile,
-    ...(granted.outgoing !== undefined && { outgoing: granted.outgoing }),
-  };
 }

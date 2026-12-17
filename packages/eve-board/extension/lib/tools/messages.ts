@@ -5,7 +5,6 @@ import { listAccessibleBoards } from "../boards.ts";
 import { BOARD_TEXT_LIMIT } from "../client.ts";
 import {
   attach,
-  boardMetadata,
   boardOption,
   clientFor,
   messageId,
@@ -13,7 +12,6 @@ import {
   replyTarget,
   requireContent,
   SHARED,
-  sessionBoard,
   text,
   uploadFiles,
   type Settings,
@@ -27,13 +25,8 @@ export function defineBoardBoardsTool(settings: Settings) {
     description:
       "List the boards this agent can access, with each board's key or ID (`board`), display name, whether it is the team's default board, and visibility.",
     inputSchema: z.object({}),
-    async execute(_input, ctx) {
-      const meta = boardMetadata(ctx);
-      return await listAccessibleBoards(settings(), {
-        board: sessionBoard(ctx),
-        profile: meta.boardProfile,
-        team: meta.boardTeam,
-      });
+    async execute() {
+      return await listAccessibleBoards(settings());
     },
   });
 }

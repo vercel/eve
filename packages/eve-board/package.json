@@ -34,10 +34,6 @@
       "types": "./dist/tools/index.d.ts",
       "default": "./dist/tools/index.mjs"
     },
-    "./hitl": {
-      "types": "./dist/extension/lib/hitl.d.ts",
-      "default": "./dist/extension/lib/hitl.mjs"
-    },
     "./channel": {
       "types": "./dist/extension/lib/channel.d.ts",
       "default": "./dist/extension/lib/channel.mjs"
@@ -54,7 +50,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@vercel/board": "^0.83.1",
+    "@vercel/board": "0.59.0",
     "zod": "catalog:"
   },
   "devDependencies": {
@@ -63,7 +59,7 @@
     "typescript": "catalog:"
   },
   "peerDependencies": {
-    "eve": ">=1.18.1"
+    "eve": ">=1.5.0"
   },
   "engines": {
     "node": ">=24"

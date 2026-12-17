@@ -26,7 +26,6 @@ import {
   LEGACY_BOARD_WAKE_ROUTE,
   normalizeBoardRouteBase,
 } from "./route.ts";
-import type { BoardOutgoing } from "./tenancy.ts";
 
 export {
   BOARD_WAKE_ROUTE,
@@ -144,13 +143,13 @@ function modelCan(can: BoardCan | undefined, watchChannel: string): BoardCan {
 export type BoardClientConfig = Pick<
   BoardSettings,
   "can" | "id" | "name" | "profile" | "team" | "url" | "watchChannel"
-> & { readonly ensure?: boolean; readonly outgoing?: BoardOutgoing };
+> & { readonly ensure?: boolean };
 
 export function boardClients(settings: BoardClientConfig) {
   const watchChannel = settings.watchChannel ?? DEFAULT_WATCH_CHANNEL;
   return {
     deployment: createBoardClient(settings),
-    model: createBoardClient(settings, modelCan(settings.can, watchChannel), settings.outgoing),
+    model: createBoardClient(settings, modelCan(settings.can, watchChannel)),
     watchChannel,
   };
 }
@@ -227,26 +226,22 @@ function parseRecord(id: string, text: string) {
   return { action: action!, instructions: text.slice(0, header!.index).trim() };
 }
 
-function watchRecordId(id: string): string {
-  return `eve-watch-${id}`;
-}
-
-async function ownPost(client: BoardClient, postId: string): Promise<BoardMessage | undefined> {
-  try {
-    return await client.posted(postId);
-  } catch (error) {
-    if (boardErrorCode(error) !== "post_not_found") throw error;
-    return undefined;
-  }
-}
-
-async function ownRecord(
+async function labeledRoots(
   client: BoardClient,
-  id: string,
   watchChannel: string,
-): Promise<BoardMessage | undefined> {
-  const message = await ownPost(client, watchRecordId(id));
-  return message?.deleted || message?.channel !== watchChannel ? undefined : message;
+  label: string,
+  limit: number,
+): Promise<BoardMessage[]> {
+  const found = await client.threads({ channel: watchChannel, label: [label], limit });
+  return found.map((summary) => summary.message).filter((message) => !message.deleted);
+}
+
+function recordMessages(
+  client: BoardClient,
+  watchChannel: string,
+  id: string,
+): Promise<BoardMessage[]> {
+  return labeledRoots(client, watchChannel, `${WATCH_LABEL}=${id}`, 2);
 }
 
 export async function findWatchRecord(input: {
@@ -255,13 +250,19 @@ export async function findWatchRecord(input: {
   readonly id: string;
   readonly self: { readonly actor: string };
 }): Promise<BoardWatchRecord> {
-  const message = await ownRecord(input.client, input.id, input.watchChannel);
-  const { id } = input;
-  if (message === undefined) {
+  const { client, id } = input;
+  const messages = await recordMessages(client, input.watchChannel, id);
+  if (messages.length === 0) {
     throw new BoardWatchConfigError(
       `Board watch ${id} has no instructions in "${input.watchChannel}".`,
     );
   }
+  if (messages.length > 1) {
+    throw new BoardWatchConfigError(
+      `Board watch ${id} has more than one instruction record in "${input.watchChannel}".`,
+    );
+  }
+  const message = messages[0]!;
   if (message.by.actor !== input.self.actor) {
     throw new BoardWatchConfigError(
       `Board watch ${id}'s instructions were written by ${message.by.actor}, not by this agent.`,
@@ -343,7 +344,7 @@ async function withRegistrationLock<T>(
 const REUSED_CLIENT_ID = new Set(["client_id_taken", "duplicate_id"]);
 
 async function lockTask(client: BoardClient, watchChannel: string): Promise<string> {
-  const lock = (await ownPost(client, LOCK_CLIENT_ID)) ?? (await createLock(client, watchChannel));
+  const lock = (await existingLock(client)) ?? (await createLock(client, watchChannel));
   const state = lock.task?.state;
   if (state !== "ready" && state !== "claimed") {
     throw new Error(
@@ -351,6 +352,15 @@ async function lockTask(client: BoardClient, watchChannel: string): Promise<stri
     );
   }
   return lock.id;
+}
+
+async function existingLock(client: BoardClient): Promise<BoardMessage | undefined> {
+  try {
+    return await client.posted(LOCK_CLIENT_ID);
+  } catch (error) {
+    if (boardErrorCode(error) !== "post_not_found") throw error;
+    return undefined;
+  }
 }
 
 async function createLock(client: BoardClient, watchChannel: string): Promise<BoardMessage> {
@@ -497,7 +507,7 @@ export async function createWatch(input: BoardWatchWriteInput): Promise<BoardWat
     throw tooManyWatches();
   }
   const record = await client.post(input.watchChannel, {
-    id: watchRecordId(id),
+    id: `eve-watch-${id}`,
     labels: { [WATCH_LABEL]: id },
     noSync: true,
     text,
@@ -650,9 +660,9 @@ export async function removeWatch(input: {
     },
   });
   const self = await client.me();
-  const record = await ownRecord(client, id, input.watchChannel);
-  if (record?.by.actor === self.actor) {
-    await client.label(record.id, { set: { [STATE_LABEL]: "retired" } });
+  for (const message of await recordMessages(client, input.watchChannel, id)) {
+    if (message.by.actor !== self.actor) continue;
+    await client.label(message.id, { set: { [STATE_LABEL]: "retired" } });
   }
   return { id, removed };
 }

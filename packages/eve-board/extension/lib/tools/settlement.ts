@@ -1,16 +1,16 @@
 import type { ToolContext } from "eve/tools";
 
+import { selectBoardAsync, type ResolvedBoardConfig } from "../boards.ts";
 import {
   clearSessionClaim,
-  heldTaskClient,
-  keepsClaim,
   readSessionClaim,
   settleClaim,
   stopClaimRenewal,
   tagBoardSettlement,
   type WatchSettlementKind,
 } from "../claims.ts";
-import type { BoardClient } from "../client.ts";
+import { boardErrorCode } from "../client.ts";
+import { boardClients } from "../watches.ts";
 import { boardMetadata, type Settings } from "./shared.ts";
 
 export function holdsTask(ctx: Pick<ToolContext, "channel">): boolean {
@@ -50,13 +50,14 @@ export async function settleSessionTask(
     );
   }
   stopClaimRenewal(held.claim.token);
-  let client: BoardClient;
+  let resolved: ResolvedBoardConfig;
   try {
-    client = await heldTaskClient(settings(), held);
+    resolved = await selectBoardAsync(settings(), undefined, held.board);
   } catch (error) {
-    if (!keepsClaim(error)) clearSessionClaim();
+    if (boardErrorCode(error) === undefined) clearSessionClaim();
     throw error;
   }
+  const client = boardClients(resolved).deployment;
   const { claimLost, errorId, problem } = await settleClaim(client, held.claim, {
     settled,
     task: held.claim.taskId,
@@ -89,13 +90,5 @@ export async function settle(
 ) {
   const result = await settleSessionTask(settings, settled, details);
   if (result !== undefined) return result;
-  const task = heldClaim(ctx);
-  const { board, boardProfile, boardTask, boardTeam } = boardMetadata(ctx);
-  await heldTaskClient(settings(), {
-    board,
-    channel: boardTask?.channel ?? null,
-    profile: boardProfile,
-    team: boardTeam,
-  });
-  return tagBoardSettlement({ settled, task, ...details });
+  return tagBoardSettlement({ settled, task: heldClaim(ctx), ...details });
 }
