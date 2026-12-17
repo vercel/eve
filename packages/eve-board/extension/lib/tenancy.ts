@@ -58,7 +58,10 @@ export interface BoardTarget {
   readonly profile: string;
   /** The channels that profile may read and write. A match outside its read grant is skipped. */
   readonly can: BoardCan;
-  /** Names the Eve session. The same address continues the same session. */
+  /**
+   * Names the Eve session within the tenant the resolver is called for. The same address continues the same session;
+   * eve scopes it to the tenant's team and board, so two tenants can use the same address without sharing a session.
+   */
   readonly sessionAddress: string;
   /** Added to the turn's auth attributes. The turn's principal stays the message's author, and the attributes the channel sets from the message (such as `actor_kind`) are kept. */
   readonly authAttributes?: Readonly<Record<string, string>>;

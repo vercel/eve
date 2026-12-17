@@ -261,8 +261,8 @@ test("a resolver skips a match with [], starts one session per target, and keeps
     Delivery,
     Delivery,
   ];
-  assert.match(julian.address, /^julian:/u);
-  assert.match(malte.address, /^malte:/u);
+  assert.match(julian.address, /^team_x\/brd_a1\/julian:/u);
+  assert.match(malte.address, /^team_x\/brd_a1\/malte:/u);
   assert.equal(julian.message, "do this");
   assert.equal(malte.message, "Only reply if asked.");
   assert.equal(julian.options.state?.profile, "julian-claude");
@@ -373,7 +373,7 @@ test("a post by the deployment's own profile still reaches the resolver, which k
   await wakeOnce(route, { board: "brd_a1", team: "team_x" }, second.from, second.deliveries);
   assert.deepEqual(
     second.deliveries.map((delivery) => delivery.address.split(":")[0]),
-    ["julian"],
+    ["team_x/brd_a1/julian"],
   );
   assert.equal(second.deliveries[0]!.options.auth?.attributes.self_schedule, undefined);
 });
@@ -418,8 +418,8 @@ test("a schedule is the receiving agent's own only for the agent that wrote it, 
   }
 
   const selfFlag = (text: string, who: string) =>
-    ticks().find((d) => d.message === text && d.address.startsWith(`${who}:`))?.options.auth
-      ?.attributes.self_schedule;
+    ticks().find((d) => d.message === text && d.address.startsWith(`team_x/brd_a1/${who}:`))
+      ?.options.auth?.attributes.self_schedule;
   assert.equal(ticks().length, 4);
   assert.equal(selfFlag("svc tick", "svc"), "true");
   assert.equal(selfFlag("svc tick", "julian"), undefined);
@@ -459,7 +459,7 @@ test("a reply from one resolved agent still wakes the other resolved agent but n
   await wakeOnce(route, { board: "brd_a1", team: "team_x" }, second.from, second.deliveries);
   assert.deepEqual(
     second.deliveries.map((delivery) => delivery.address.split(":")[0]),
-    ["malte"],
+    ["team_x/brd_a1/malte"],
   );
 });
 
@@ -1193,6 +1193,37 @@ test("multiTenant combines with configured boards, but not with a pinned url whe
   assert.equal(parses({ multiTenant: { accept: () => true }, url: "http://board.test" }), false);
 });
 
+test("two tenants whose resolvers return the same session address start separate sessions", async () => {
+  const teams = await startTeamBoards([
+    { id: "brd_a1", name: "A", team: "team_x" },
+    { id: "brd_b1", name: "B", team: "team_y" },
+  ]);
+  await watchWork("team_x", "brd_a1");
+  await watchWork("team_y", "brd_b1");
+  const route = tenantRoute({
+    multiTenant: {
+      accept: () => true,
+      resolve: onMessages(() => [{ ...AGENT, sessionAddress: "julian" }]),
+      session: (ref) => ({ ...AGENT, board: ref.board ?? undefined, team: ref.team ?? undefined }),
+    },
+    profile: "svc",
+  });
+  const a = teams.byId.get("brd_a1")!;
+  const b = teams.byId.get("brd_b1")!;
+  await a.as("alice", "/messages", { channel: "work", text: "for A" });
+  await b.as("bob", "/messages", { channel: "work", text: "for B" });
+
+  const first = recorder();
+  await wakeOnce(route, { board: "brd_a1", team: "team_x" }, first.from, first.deliveries);
+  const second = recorder();
+  await wakeOnce(route, { board: "brd_b1", team: "team_y" }, second.from, second.deliveries);
+
+  assert.equal(first.deliveries.length, 1);
+  assert.equal(second.deliveries.length, 1);
+  assert.equal(first.deliveries[0]!.address, "team_x/brd_a1/julian");
+  assert.equal(second.deliveries[0]!.address, "team_y/brd_b1/julian");
+});
+
 test("a pinned single board is the deployment's own tenant: its wake resolves sessions with the same resolver and grants as a tenant board", async () => {
   const { as } = await startBoard();
   await createBoardClient({ profile: "svc" }).register({
@@ -1224,7 +1255,7 @@ test("a pinned single board is the deployment's own tenant: its wake resolves se
 
   assert.equal(deliveries.length, 1);
   const [delivery] = deliveries;
-  assert.equal(delivery!.address, `julian:${root.thread}`);
+  assert.equal(delivery!.address, `default/julian:${root.thread}`);
   assert.equal(delivery!.message, "hello");
   assert.equal(delivery!.options.state?.profile, "julian-claude");
   assert.equal(delivery!.options.state?.team, undefined);
@@ -1681,7 +1712,7 @@ test("a resolver sees a ready task as kind task, the claim goes to the first tar
 
   assert.ok(seen.includes("task"));
   assert.equal(first.deliveries.length, 1);
-  assert.equal(first.deliveries[0]!.address, `julian:${task.id}`);
+  assert.equal(first.deliveries[0]!.address, `team_x/brd_a1/julian:${task.id}`);
   const state = first.deliveries[0]!.options.state;
   assert.equal(state?.team, "team_x");
   assert.equal(state?.profile, "julian-claude");
@@ -1770,7 +1801,7 @@ test("a send that fails after the claim releases it so another profile can claim
 
   await wakeOnce(route, { board: "brd_a1", team: "team_x" }, failing, attempts);
 
-  assert.deepEqual(attempts, [`julian:${task.id}`]);
+  assert.deepEqual(attempts, [`team_x/brd_a1/julian:${task.id}`]);
   const malte = createBoardClient({ id: "brd_a1", profile: "malte-claude", team: "team_x" });
   assert.equal((await malte.thread(task.id)).message.task?.state, "ready");
   const claimed = await malte.claim(task.id, 600);
@@ -1802,7 +1833,7 @@ test("a candidate without read or label on the task's channel never claims it", 
 
   assert.deepEqual(
     run.deliveries.map((delivery) => delivery.address),
-    [`julian:${task.id}`],
+    [`team_x/brd_a1/julian:${task.id}`],
   );
   assert.equal(a.calls.filter((call) => /\/claim/u.test(call)).length, 1);
   const { message } = await createBoardClient({
@@ -1848,7 +1879,7 @@ test("a reply in a held task's thread routes to the profile that holds the claim
 
   assert.equal(run.deliveries.length, 1);
   const [delivery] = run.deliveries as [Delivery];
-  assert.equal(delivery.address, `malte-claude:${task.id}`);
+  assert.equal(delivery.address, `team_x/brd_a1/malte-claude:${task.id}`);
   assert.equal(delivery.options.state?.profile, "malte-claude");
   assert.equal(delivery.options.auth?.principalId, "vercel:user:bob");
   assert.equal(delivery.options.auth?.attributes.principalId, "vercel:user:mallory");
@@ -1953,7 +1984,7 @@ test("an agent's task for another profile reaches that profile once its prerequi
   await wakeOnce(route, { board: "brd_a1", team: "team_x" }, one.from, one.deliveries);
   assert.deepEqual(
     one.deliveries.map((delivery) => delivery.address),
-    [`julian-claude:${first.id}`],
+    [`team_x/brd_a1/julian-claude:${first.id}`],
   );
   const claim = one.deliveries[0]!.options.state!.task!;
   await julian.held(claim).complete("Fixed.");
@@ -1962,7 +1993,7 @@ test("an agent's task for another profile reaches that profile once its prerequi
   await wakeOnce(route, { board: "brd_a1", team: "team_x" }, two.from, two.deliveries);
   assert.deepEqual(
     two.deliveries.map((delivery) => delivery.address),
-    [`malte-claude:${second.id}`],
+    [`team_x/brd_a1/malte-claude:${second.id}`],
   );
   assert.equal(two.deliveries[0]!.options.state?.profile, "malte-claude");
   assert.equal(two.deliveries[0]!.options.state?.releaseOnIdle, true);
