@@ -125,11 +125,16 @@ globalThis.fetch = async (url, init = {}) => {
         id: "R_fake_repo_id",
         defaultBranchRef: exists("refs/heads/main") ? { name: "main" } : null,
       };
+      const verifiedDefault = process.env.FAKE_EXISTING_VERIFIED !== "false";
       for (const [key, value] of Object.entries(body.variables)) {
-        if (!key.startsWith("r")) continue;
-        const index = key.slice(1);
-        const oid = exists(value);
-        repository["b" + index] = oid ? { target: { oid } } : null;
+        if (key.startsWith("r")) {
+          const index = key.slice(1);
+          const oid = exists(value);
+          repository["b" + index] = oid ? { target: { oid } } : null;
+        } else if (key.startsWith("o")) {
+          const oid = exists(value + "^{commit}");
+          repository[key] = oid ? { oid, signature: { isValid: verifiedDefault } } : null;
+        }
       }
       return Response.json({ data: { repository } });
     }

@@ -123,13 +123,27 @@ async function main() {
     "X-GitHub-Api-Version": "2022-11-28",
   };
 
+  const localOids = refspecs.map((spec) => {
+    const localOid = git.try("rev-parse", "--verify", `${spec.src}^{commit}`);
+    if (!localOid) fail(`src refspec ${spec.src} does not match any commit`);
+    return localOid;
+  });
+  const preInspectOids = collectPreInspectOids(localOids, remoteName, isNamedRemote, git);
   const remoteState = await resolveRepoAndRefs(
     githubRepo.owner,
     githubRepo.name,
     refspecs,
+    preInspectOids,
     headers,
   );
-  const plans = buildPushPlans(refspecs, remoteState.remoteOids, parsed, remoteName, git);
+  const plans = buildPushPlans(
+    refspecs,
+    localOids,
+    remoteState.remoteOids,
+    parsed,
+    remoteName,
+    git,
+  );
 
   const published = new Map();
   const knownRemoteOids = new Set();
@@ -150,6 +164,7 @@ async function main() {
   const { commitsToReplay, preparedCommits } = await planReplayCommits({
     activePlans,
     knownRemoteOids,
+    preInspectedObjects: remoteState.preInspectedObjects,
     published,
     remoteName,
     isNamedRemote,
@@ -174,7 +189,7 @@ async function main() {
   };
 
   const singleStep = commitsToReplay.length === 1 ? preparedCommits.get(commitsToReplay[0]) : null;
-  const singleDirectFastPath =
+  const canDirectSingleExisting =
     activePlans.length === 1 &&
     activePlans[0].remoteOid !== null &&
     !activePlans[0].forced &&
@@ -182,17 +197,46 @@ async function main() {
     singleStep.kind === "single" &&
     singleStep.parent === activePlans[0].remoteOid &&
     singleStep.oid === activePlans[0].localOid;
+  const canDirectSingleNew =
+    activePlans.length === 1 &&
+    activePlans[0].remoteOid === null &&
+    singleStep !== null &&
+    singleStep.kind === "single" &&
+    singleStep.oid === activePlans[0].localOid &&
+    published.has(singleStep.parent);
 
-  if (singleDirectFastPath) {
+  if (canDirectSingleExisting || canDirectSingleNew) {
     const plan = activePlans[0];
-    const created = await createCommitOnBranch(
-      githubRepo.full,
-      plan.dstBranch,
-      plan.remoteOid,
-      singleStep.message,
-      singleStep.changes,
-      headers,
-    );
+    const expectedHeadOid = canDirectSingleExisting
+      ? plan.remoteOid
+      : published.get(singleStep.parent);
+    if (canDirectSingleNew) {
+      await requestJson(
+        "POST",
+        `/repos/${githubRepo.owner}/${githubRepo.name}/git/refs`,
+        { ref: `refs/heads/${plan.dstBranch}`, sha: expectedHeadOid },
+        headers,
+      );
+    }
+    let created;
+    try {
+      created = await createCommitOnBranch(
+        githubRepo.full,
+        plan.dstBranch,
+        expectedHeadOid,
+        singleStep.message,
+        singleStep.changes,
+        headers,
+      );
+    } catch (error) {
+      if (canDirectSingleNew) {
+        await fetch(
+          `${API}/repos/${githubRepo.owner}/${githubRepo.name}/git/refs/${refPath(plan.dstBranch)}`,
+          { method: "DELETE", headers },
+        ).catch(() => {});
+      }
+      throw error;
+    }
     warnSignOffIfMismatched(created.oid, created.author, singleStep.message);
     published.set(singleStep.oid, created.oid);
     fetchAndVerifySingleDirect(fetchTarget, plan.dstBranch, created.oid, singleStep.treeOid, git);
@@ -251,12 +295,11 @@ function createGit(baseArgs) {
   return { baseArgs, run, try: tryRun, isAncestor };
 }
 
-function buildPushPlans(refspecs, remoteOids, parsed, remoteName, git) {
+function buildPushPlans(refspecs, localOids, remoteOids, parsed, remoteName, git) {
   const plans = [];
   for (let i = 0; i < refspecs.length; i += 1) {
     const spec = refspecs[i];
-    const localOid = git.try("rev-parse", "--verify", `${spec.src}^{commit}`);
-    if (!localOid) fail(`src refspec ${spec.src} does not match any commit`);
+    const localOid = localOids[i];
     const remoteOid = remoteOids[i];
     const lease = matchLease(spec.dstBranch, parsed);
     const label = `${spec.src} -> ${spec.dstBranch}`;
@@ -315,9 +358,57 @@ function buildPushPlans(refspecs, remoteOids, parsed, remoteName, git) {
   return plans;
 }
 
+function remoteTrackingExcludes(remoteName, isNamedRemote, git) {
+  if (
+    isNamedRemote &&
+    git.try("for-each-ref", "--count=1", `refs/remotes/${remoteName}`) !== null
+  ) {
+    return [`--remotes=${remoteName}`];
+  }
+  return git.try("for-each-ref", "--count=1", "refs/remotes") !== null ? ["--remotes"] : [];
+}
+
+function collectPreInspectOids(localOids, remoteName, isNamedRemote, git) {
+  const excludes = remoteTrackingExcludes(remoteName, isNamedRemote, git);
+  const candidateSet = new Set();
+  const candidates = [];
+  const external = new Set();
+
+  for (const localOid of localOids) {
+    const revArgs = ["rev-list", `--max-count=${MAX_COMMITS + 1}`, "--parents", localOid];
+    if (excludes.length > 0) revArgs.push("--not", ...excludes);
+    const output = git.try(...revArgs);
+    if (!output) {
+      external.add(localOid);
+      continue;
+    }
+    const lines = output.split(/\r?\n/).filter(Boolean);
+    if (lines.length > MAX_COMMITS) return [];
+    const branchCandidates = [];
+    for (const line of lines) {
+      const [oid, ...parents] = line.split(" ");
+      if (!oid) continue;
+      if (!candidateSet.has(oid)) {
+        candidateSet.add(oid);
+        candidates.push(oid);
+      }
+      branchCandidates.push({ oid, parents });
+    }
+    for (const { parents } of branchCandidates) {
+      for (const parent of parents) {
+        if (!candidateSet.has(parent)) external.add(parent);
+      }
+    }
+  }
+  if (candidates.length > MAX_COMMITS) return [];
+  const signed = findSignedCommitOids(candidates, git);
+  return [...new Set([...external, ...signed])].slice(0, 50);
+}
+
 async function planReplayCommits({
   activePlans,
   knownRemoteOids,
+  preInspectedObjects,
   published,
   remoteName,
   isNamedRemote,
@@ -328,12 +419,7 @@ async function planReplayCommits({
   const knownLocalExcludes = [...knownRemoteOids].filter(
     (oid) => git.try("rev-parse", "--verify", `${oid}^{commit}`) !== null,
   );
-  const remoteRefExcludes =
-    isNamedRemote && git.try("for-each-ref", "--count=1", `refs/remotes/${remoteName}`) !== null
-      ? [`--remotes=${remoteName}`]
-      : git.try("for-each-ref", "--count=1", "refs/remotes") !== null
-        ? ["--remotes"]
-        : [];
+  const remoteRefExcludes = remoteTrackingExcludes(remoteName, isNamedRemote, git);
   const nonFfExcludes = [...remoteRefExcludes, ...knownLocalExcludes];
 
   const commitParents = new Map();
@@ -404,10 +490,17 @@ async function planReplayCommits({
     if (knownRemoteOids.has(oid) && !published.has(oid)) published.set(oid, oid);
   }
   const checkOids = [...new Set([...externalToCheck, ...signedCandidateOids])];
-  const remoteObjects =
-    checkOids.length > 0
-      ? await inspectRemoteCommits(githubRepo.owner, githubRepo.name, checkOids, headers)
-      : new Map();
+  const remoteObjects = new Map(preInspectedObjects);
+  const missingCheckOids = checkOids.filter((oid) => !remoteObjects.has(oid));
+  if (missingCheckOids.length > 0) {
+    const fetched = await inspectRemoteCommits(
+      githubRepo.owner,
+      githubRepo.name,
+      missingCheckOids,
+      headers,
+    );
+    for (const [oid, info] of fetched) remoteObjects.set(oid, info);
+  }
 
   for (const oid of externalToCheck) {
     const info = remoteObjects.get(oid);
@@ -1149,22 +1242,36 @@ function resolveRefspecs(rawRefspecs, remoteName, isNamedRemote, git) {
   });
 }
 
-async function resolveRepoAndRefs(owner, name, refspecs, headers) {
+async function resolveRepoAndRefs(owner, name, refspecs, preInspectOids, headers) {
   const varDecls = ["$owner: String!", "$name: String!"];
-  const refFields = [];
+  const fields = [];
   const variables = { owner, name };
   for (let i = 0; i < refspecs.length; i += 1) {
     varDecls.push(`$r${i}: String!`);
-    refFields.push(`b${i}: ref(qualifiedName: $r${i}) { target { oid } }`);
+    fields.push(`b${i}: ref(qualifiedName: $r${i}) { target { oid } }`);
     variables[`r${i}`] = `refs/heads/${refspecs[i].dstBranch}`;
   }
-  const query = `query ResolvePushRefs(${varDecls.join(", ")}) { repository(owner: $owner, name: $name) { id ${refFields.join(" ")} } }`;
+  for (let i = 0; i < preInspectOids.length; i += 1) {
+    varDecls.push(`$o${i}: GitObjectID!`);
+    fields.push(`o${i}: object(oid: $o${i}) { ... on Commit { oid signature { isValid } } }`);
+    variables[`o${i}`] = preInspectOids[i];
+  }
+  const query = `query ResolvePushRefs(${varDecls.join(", ")}) { repository(owner: $owner, name: $name) { id ${fields.join(" ")} } }`;
   const payload = await graphql(query, variables, headers, "GitHub ref lookup failed");
   const repository = payload.data?.repository;
   if (!repository?.id) throw new Error(`GitHub repository not found: ${owner}/${name}`);
+  const preInspectedObjects = new Map();
+  for (let i = 0; i < preInspectOids.length; i += 1) {
+    const obj = repository[`o${i}`];
+    preInspectedObjects.set(preInspectOids[i], {
+      exists: Boolean(obj?.oid),
+      verified: obj?.signature?.isValid === true,
+    });
+  }
   return {
     repositoryId: repository.id,
     remoteOids: refspecs.map((_, i) => repository[`b${i}`]?.target?.oid ?? null),
+    preInspectedObjects,
   };
 }
 

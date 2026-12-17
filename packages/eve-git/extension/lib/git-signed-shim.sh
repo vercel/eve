@@ -28,15 +28,24 @@ find_real_git() {
 }
 
 subcommand=""
-skip_next=0
+prev_opt=""
+has_push_opt=0
 for arg in "$@"; do
-  if [ "$skip_next" = 1 ]; then
-    skip_next=0
+  if [ -n "$prev_opt" ]; then
+    if [ "$prev_opt" = "-c" ]; then
+      case "$arg" in
+        [Pp][Uu][Ss][Hh].[Pp][Uu][Ss][Hh][Oo][Pp][Tt][Ii][Oo][Nn]=*) has_push_opt=1 ;;
+      esac
+    fi
+    prev_opt=""
     continue
   fi
   case "$arg" in
     -C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env|--attr-source)
-      skip_next=1
+      prev_opt=$arg
+      ;;
+    -c[Pp][Uu][Ss][Hh].[Pp][Uu][Ss][Hh][Oo][Pp][Tt][Ii][Oo][Nn]=*)
+      has_push_opt=1
       ;;
     --)
       break
@@ -51,6 +60,10 @@ for arg in "$@"; do
 done
 
 if [ "$subcommand" = "push" ] && [ "${EVE_GIT_SIGNED_PUSH:-}" = "1" ] && [ -n "${GH_TOKEN:-}" ]; then
+  if [ "$has_push_opt" = 1 ]; then
+    printf '%s\n' "gh-signed-push: signed push does not support push options" >&2
+    exit 1
+  fi
   self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
   exec "$self_dir/../gh-signed-push" "$@"
 fi

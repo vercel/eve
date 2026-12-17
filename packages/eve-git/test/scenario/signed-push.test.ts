@@ -132,8 +132,19 @@ test("fast-forwards an existing branch in 2 API calls without a temp branch and 
   await git(work, "add", "a.txt");
   await git(work, "commit", "-m", "add a");
 
+  await clearLog();
   const first = await runPush(["push", "-u", "origin", "feat"]);
   assert.equal(first.exitCode, 0, first.stderr);
+  const firstReqs = await requests();
+  assert.equal(firstReqs.length, 3);
+  assert.equal(
+    firstReqs.filter(
+      (entry) =>
+        entry.pathname === "/graphql" &&
+        String((entry.body as { query?: string })?.query).includes("InspectCommits"),
+    ).length,
+    0,
+  );
   assert.equal(
     await git(work, "rev-parse", "feat"),
     await git(remote, "rev-parse", "refs/heads/feat"),
@@ -315,6 +326,12 @@ test("supports gh stack push fallback on push options and atomically publishes a
       entry.pathname === "/graphql" &&
       String((entry.body as { query?: string })?.query).includes("UpdateRefs"),
   );
+  const inspectCommits = log.filter(
+    (entry) =>
+      entry.pathname === "/graphql" &&
+      String((entry.body as { query?: string })?.query).includes("InspectCommits"),
+  );
+  assert.equal(inspectCommits.length, 0);
   assert.equal(createCommits.length, 3);
   assert.equal(updateRefs.length, 1);
 });
