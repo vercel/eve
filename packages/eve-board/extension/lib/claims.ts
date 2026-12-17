@@ -6,6 +6,7 @@ import { selectSessionBoard } from "./boards.ts";
 import {
   boardAllows,
   boardErrorCode,
+  boardProfileName,
   type BoardClaim,
   type BoardClient,
   type BoardSettings,
@@ -17,6 +18,8 @@ const log = createLogger("board.claims");
 
 export const CLAIM_LEASE_SECONDS = 300;
 export const CLAIM_WATCH_LABEL = "eve-claim-watch";
+export const releasedByLabel = (profile: string): string =>
+  `eve-released-by-${boardProfileName(profile)}`;
 export const BOARD_TASK_SETTLEMENT_TAG = "eve.board.task_settlement" as const;
 export const BOARD_TASK_SETTLEMENT_TOOL_META = Symbol.for("eve.board.task-settlement-tool");
 const RENEW_EVERY_MS = 30_000;
