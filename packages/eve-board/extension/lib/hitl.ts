@@ -195,7 +195,12 @@ function fenced(schema: string, data: object): string {
   return `\`\`\`json#${schema}\n${json}\n\`\`\``;
 }
 
-/** The numbered prose a reader without the schemas sees: the title, the description, the options. */
+const unfenced = (prose: string) => prose.replaceAll(/^```json#/gmu, "```json #");
+
+/**
+ * The numbered prose a reader without the schemas sees: the title, the description, the options.
+ * A line a person or agent wrote that opens a typed block is broken so it can't stand in for the card.
+ */
 export function renderInteractionProse(card: InteractionCard): string {
   const lines = [`**${card.title}**`];
   if (card.description !== undefined && card.description.length > 0) {
@@ -203,7 +208,7 @@ export function renderInteractionProse(card: InteractionCard): string {
   }
   if (card.status === "settled") {
     lines.push(settlementLine(card));
-    return lines.join("\n");
+    return unfenced(lines.join("\n"));
   }
   const signIn = card.signIn;
   if (signIn?.url !== undefined) lines.push(signIn.url);
@@ -217,7 +222,10 @@ export function renderInteractionProse(card: InteractionCard): string {
     const description = option.description ? ` - ${option.description}` : "";
     lines.push(`${index + 1}. ${option.label}${description}`);
   });
-  return lines.join("\n");
+  if (card.allowFreeform === true && options.length > 0) {
+    lines.push("", "You can also reply with a custom answer.");
+  }
+  return unfenced(lines.join("\n"));
 }
 
 function settlementLine(card: InteractionCard): string {
@@ -247,27 +255,29 @@ export function renderInteractionMessage(card: InteractionCard): string {
 }
 
 /**
- * Whether a card can show its request in full: the title and description fit a card's fields and
- * the whole message fits `messageLimit`. A card that doesn't fit must not be posted, because a
+ * Whether a card can show its request in full: it matches the card schema, the title and
+ * description fit a card's fields, and the whole message fits `messageLimit`. A card that doesn't fit must not be posted, because a
  * person approving from a cut-off prompt consents to targets they never saw. It goes as the
  * prompt's plain text instead, which a reader can scroll in full.
  */
 export function fitsCard(card: InteractionCard, messageLimit: number): boolean {
   return (
+    isInteractionCard(card) &&
     card.title.length <= TITLE_LIMIT &&
     (card.description?.length ?? 0) <= DESCRIPTION_LIMIT &&
     renderInteractionMessage(card).length <= messageLimit
   );
 }
 
-/** The card with its answer recorded. Its text replaces the open card's, in place. */
+/** The card with its answer recorded, in place of the open card. A sign-in card drops its description, which only said how to finish signing in. */
 export function settleInteractionCard(
   card: InteractionCard,
   settlement: InteractionCardSettlement,
 ): InteractionCard {
-  const { signIn, ...rest } = card;
+  const { description, signIn, ...rest } = card;
   return {
     ...rest,
+    ...(card.kind !== "sign-in" && description !== undefined && { description }),
     status: "settled",
     ...(signIn !== undefined && { signIn: { provider: signIn.provider } }),
     settlement,
@@ -309,14 +319,67 @@ export function parseInteractionAnswer(message: string): InteractionAnswer | und
   return undefined;
 }
 
+const oneOf = (values: readonly string[]) => (value: unknown) =>
+  typeof value === "string" && values.includes(value);
+const isString = (value: unknown) => typeof value === "string";
+const isName = (value: unknown) => typeof value === "string" && value !== "";
+const isNumber = (value: unknown) => typeof value === "number";
+const optional = (value: unknown, valid: (value: unknown) => boolean) =>
+  value === undefined || valid(value);
+const fieldsAre = (value: unknown, fields: Record<string, (value: unknown) => boolean>) =>
+  isRecord(value) && Object.entries(fields).every(([key, valid]) => valid(value[key]));
+
+const isOption = (value: unknown) =>
+  fieldsAre(value, {
+    id: isName,
+    label: isName,
+    description: (field) => optional(field, isString),
+    style: (field) => optional(field, oneOf(["primary", "danger", "default"])),
+  });
+
 function isInteractionCard(block: unknown): block is InteractionCard {
-  return (
-    isRecord(block) &&
-    typeof block.interactionId === "string" &&
-    typeof block.title === "string" &&
-    typeof block.kind === "string" &&
-    (block.status === "open" || block.status === "settled")
-  );
+  return fieldsAre(block, {
+    interactionId: isName,
+    kind: oneOf(["sign-in", "approval", "question", "budget"]),
+    status: oneOf(["open", "settled"]),
+    title: isName,
+    description: (field) => optional(field, isString),
+    agent: (field) => optional(field, isString),
+    forPrincipal: (field) => optional(field, isString),
+    allowFreeform: (field) => optional(field, (flag) => typeof flag === "boolean"),
+    options: (field) =>
+      optional(field, (list) => Array.isArray(list) && list.every((entry) => isOption(entry))),
+    signIn: (field) =>
+      optional(field, (signIn) =>
+        fieldsAre(signIn, {
+          provider: isName,
+          url: (entry) => optional(entry, isString),
+          userCode: (entry) => optional(entry, isString),
+          expiresAt: (entry) => optional(entry, isString),
+          privateChannel: (entry) => optional(entry, isString),
+        }),
+      ),
+    budget: (field) =>
+      optional(field, (budget) =>
+        fieldsAre(budget, {
+          metric: (entry) => optional(entry, isString),
+          used: (entry) => optional(entry, isNumber),
+          limit: (entry) => optional(entry, isNumber),
+          unit: (entry) => optional(entry, isString),
+        }),
+      ),
+    settlement: (field) =>
+      optional(field, (settlement) =>
+        fieldsAre(settlement, {
+          outcome: oneOf(["answered", "approved", "denied", "completed", "cancelled", "expired"]),
+          optionId: (entry) => optional(entry, isString),
+          label: (entry) => optional(entry, isString),
+          text: (entry) => optional(entry, isString),
+          answeredBy: (entry) => optional(entry, isString),
+          settledAt: (entry) => optional(entry, isString),
+        }),
+      ),
+  });
 }
 
 /** The `eve-interaction@1` card in a message, or `undefined` when it has none. */
