@@ -21,7 +21,7 @@ import {
 import { createBoardClient } from "../extension/lib/client.ts";
 import { defineBoardClaimTaskTool, defineBoardCompleteTaskTool } from "../extension/lib/tools.ts";
 import { createWatch, DEFAULT_WATCH_CHANNEL } from "../extension/lib/watches.ts";
-import { recorder, runTool, startBoard } from "./helpers.ts";
+import { inEveContext, recorder, runTool, startBoard } from "./helpers.ts";
 
 const settings = () => ({ profile: "helper" });
 const client = () => createBoardClient(settings());
@@ -617,25 +617,32 @@ test("autoReply: false suppresses content.completed posting and updates inbound 
   assert.equal(typeof defaultAdapter["content.completed"], "function");
   assert.equal(typeof explicitAdapter["content.completed"], "function");
 
+  let lazyAutoReply: boolean | undefined;
+  const lazyChannel = createBoardChannel(() => ({ profile: "helper", autoReply: lazyAutoReply }));
+  const lazyAdapter = (lazyChannel as unknown as { adapter: Record<string, unknown> }).adapter;
+  lazyAutoReply = false;
+
   let posted = 0;
   const onCompleted = explicitAdapter["content.completed"] as (
     event: { data: { kind: string; value: string } },
     ctx: { channel: { state: Record<string, unknown>; board: { reply: () => Promise<void>; typing: () => Promise<void> } } },
   ) => Promise<void>;
-  await onCompleted(
-    { data: { kind: "text", value: "final text" } },
-    {
-      channel: {
-        state: { channel: "general", threadId: "msg_1" },
-        board: {
-          reply: async () => {
-            posted += 1;
-          },
-          typing: async () => {},
-        },
+  const onLazyCompleted = lazyAdapter["content.completed"] as typeof onCompleted;
+  const ctx = {
+    state: { channel: "general", threadId: "msg_1" },
+    board: {
+      reply: async () => {
+        posted += 1;
       },
+      typing: async () => {},
     },
-  );
+    continuation: undefined,
+    view: emptySessionView(),
+  };
+  await inEveContext("s_auto_reply", async () => {
+    await onCompleted({ data: { kind: "text", value: "final text" } }, ctx);
+    await onLazyCompleted({ data: { kind: "text", value: "final text" } }, ctx);
+  });
   assert.equal(posted, 0);
 
   const sample = {
@@ -661,48 +668,34 @@ test("autoReply: false suppresses content.completed posting and updates inbound 
   assert.doesNotMatch(explicitTask, /Your final message is posted/);
   assert.match(explicitTask, /not posted automatically; use a board tool to reply/);
 
-  const delivered: Array<{ context?: readonly string[] }> = [];
-  await drainMatches({
-    autoReply: false,
-    board: {
-      key: "general",
-      name: "General",
-      boardId: "brd_1",
-      client: {
-        watchers: async () => [
-          {
-            id: "w_1",
-            name: "mentions",
-            poll: async () => [
-              {
-                id: "m_1",
-                message: sample,
-                ack: async () => {},
-              },
-            ],
-          },
-        ],
-        typing: async () => {},
-      } as never,
-      model: {
-        typing: async () => {},
-      } as never,
-    } as never,
-    from: (() => ({
-      send: async (input: { context?: readonly string[] }) => {
-        delivered.push(input);
-      },
-    })) as never,
-    resolve: async () => [
-      {
-        can: { general: "all" },
-        profile: "ada-builder",
-        sessionAddress: "addr_1",
-      },
-    ],
+  const { as } = await startBoard();
+  const board = client();
+  await createWatch({
+    action: { type: "converse" },
+    client: board,
+    id: "w-autoreply",
+    instructions: "Reply explicitly.",
+    tail: "general",
+    watchChannel: DEFAULT_WATCH_CHANNEL,
   });
-  assert.equal(delivered.length, 1);
-  const ctxText = delivered[0]?.context?.[0] ?? "";
+  await as("alice", "/messages", { channel: "general", text: "hello" });
+
+  const { deliveries, from } = recorder();
+  const pending: Promise<unknown>[] = [];
+  const wakeRoute = compiledOf(lazyChannel).routes.find((r) => r.path === "/eve/v1/board/wake")!;
+  const wakeArgs = { from, waitUntil: (promise: Promise<unknown>) => void pending.push(promise) };
+  for (let attempt = 0; attempt < 10 && deliveries.length === 0; attempt += 1) {
+    pending.length = 0;
+    await wakeRoute.handler(
+      new Request("https://example.test/eve/v1/board/wake", { method: "POST" }),
+      wakeArgs,
+    );
+    await Promise.all(pending);
+    if (deliveries.length === 0) await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  assert.equal(deliveries.length, 1);
+  const ctxText = deliveries[0]?.options?.context?.join("\n") ?? "";
   assert.doesNotMatch(ctxText, /Your final message is posted/);
   assert.match(ctxText, /not posted automatically; use a board tool to reply/);
 });

@@ -257,7 +257,7 @@ export function createBoardChannel(
   settings: () => BoardSettings,
   options: BoardChannelConfig = {},
 ): BoardChannel {
-  const autoReply = options.autoReply ?? settings().autoReply ?? true;
+  const isAutoReply = () => options.autoReply ?? settings().autoReply ?? true;
   const limits = threadContextLimits(options.threadContext);
   const deploymentFor = async (state: BoardChannelState) =>
     boardClients(await selectSessionBoard(settings(), undefined, state)).deployment;
@@ -305,7 +305,7 @@ export function createBoardChannel(
       board.tenant === undefined ? board.key : `${board.tenant.team}/${board.key}`,
       () =>
         drainMatches({
-          autoReply,
+          autoReply: isAutoReply(),
           board,
           from,
           resolve: settings().multiTenant?.resolve,
@@ -537,11 +537,7 @@ export function createBoardChannel(
     uploadPolicy: options.uploadPolicy,
 
     events: {
-      ...(autoReply
-        ? surface
-        : Object.fromEntries(
-            Object.entries(surface).filter(([event]) => event !== "content.completed"),
-          )),
+      ...surface,
       committed: showNextPrompt,
       async "turn.started"(event, ctx) {
         await keepClaim(ctx.channel.state);
@@ -552,7 +548,7 @@ export function createBoardChannel(
       },
       async "content.completed"(event, ctx) {
         await liveTyping.completed(ctx, event.data);
-        if (autoReply) await surface["content.completed"]?.(event, ctx);
+        if (isAutoReply()) await surface["content.completed"]?.(event, ctx);
       },
       async "call.requested"(event, ctx) {
         await keepClaim(ctx.channel.state);
