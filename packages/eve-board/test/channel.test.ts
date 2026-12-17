@@ -601,3 +601,36 @@ test("the claims hook renews a tool-claimed task across parallel calls, clears i
   await events["turn.started"]!({}, {});
   assert.equal(readSessionClaim(), null);
 });
+
+test("autoReply: false omits content.completed and updates inbound context guidance", async () => {
+  const { formatBoardContext, formatTaskContext } = await import("../extension/lib/inbound.ts");
+  const defaultChannel = createBoardChannel(() => ({ profile: "helper" }));
+  const explicitChannel = createBoardChannel(() => ({ profile: "helper" }), { autoReply: false });
+  const defaultAdapter = (defaultChannel as unknown as { adapter: Record<string, unknown> }).adapter;
+  const explicitAdapter = (explicitChannel as unknown as { adapter: Record<string, unknown> }).adapter;
+  assert.equal(typeof defaultAdapter["content.completed"], "function");
+  assert.equal(explicitAdapter["content.completed"], undefined);
+
+  const sample = {
+    id: "msg_1",
+    re: null,
+    thread: "msg_1",
+    channel: "general",
+    text: "hello",
+    author: { kind: "person", handle: "ada" },
+    by: { actor: "user:1", principal: "user:1", profile: null },
+    attachments: [],
+    labels: {},
+  } as never;
+
+  const defaultBoard = formatBoardContext(sample);
+  assert.match(defaultBoard, /Your final message is posted as your reply/);
+
+  const explicitBoard = formatBoardContext(sample, undefined, { autoReply: false });
+  assert.doesNotMatch(explicitBoard, /Your final message is posted/);
+  assert.match(explicitBoard, /not posted automatically; use a board tool to reply/);
+
+  const explicitTask = formatTaskContext({ task: sample } as never, undefined, { autoReply: false });
+  assert.doesNotMatch(explicitTask, /Your final message is posted/);
+  assert.match(explicitTask, /not posted automatically; use a board tool to reply/);
+});
