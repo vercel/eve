@@ -400,6 +400,7 @@ test("a call that emits nothing sends nothing by itself, and the next event rene
   t.mock.timers.tick(60_000);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(thread.sent.length, 1, "nothing is scheduled while the call is silent");
+  t.mock.timers.reset();
   await thread.callSettled("c-1");
 
   assert.deepEqual(thread.sent, [
