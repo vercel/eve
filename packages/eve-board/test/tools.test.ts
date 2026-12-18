@@ -1289,4 +1289,45 @@ test("authorizeTool thread scope confines thread tools, blocks escapes, and fail
     run(scopedMultiRead, { board: "brd_other", id: rootOnB.id }, "m3"),
     /scoped to board "alpha", not "brd_other"/u,
   );
+
+  const secretRoot = await run(
+    defineBoardPostTool(settings),
+    { channel: "restricted", text: "Restricted thread" },
+    "sec1",
+  );
+  const seenChannels: (string | undefined)[] = [];
+  const restrictedSchedule = defineBoardScheduleTool(() => ({
+    authorizeClaim: ({ claimChannel }) => {
+      seenChannels.push(claimChannel);
+      return claimChannel === "dev";
+    },
+    profile: "helper",
+  }));
+  await assert.rejects(
+    runTool(
+      restrictedSchedule,
+      { id: secretRoot.id, in: "5m", text: "Escape" },
+      { callId: "sec2", metadata: { boardChannel: "dev", boardThread: rootOnB.id } },
+    ),
+    /not authorized to schedule/u,
+  );
+  const scopedRestrictedSchedule = defineBoardScheduleTool(
+    () => ({
+      authorizeClaim: ({ claimChannel }) => {
+        seenChannels.push(claimChannel);
+        return claimChannel === "dev";
+      },
+      profile: "helper",
+    }),
+    { thread: secretRoot.id },
+  );
+  await assert.rejects(
+    runTool(
+      scopedRestrictedSchedule,
+      { in: "5m", text: "Escape" },
+      { callId: "sec3", metadata: { boardChannel: "dev", boardThread: rootOnB.id } },
+    ),
+    /not authorized to schedule/u,
+  );
+  assert.deepEqual(seenChannels, ["restricted", "restricted"]);
 });

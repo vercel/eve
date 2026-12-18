@@ -49,8 +49,7 @@ export function defineBoardScheduleTool(settings: Settings, scope?: BoardToolSco
       if (id === undefined && scope === undefined) {
         claimChannel = boardMetadata(ctx).boardChannel ?? undefined;
       } else if (resolved.authorizeClaim !== undefined) {
-        claimChannel =
-          boardMetadata(ctx).boardChannel ?? (await board.thread(re, { limit: 1 })).message.channel;
+        claimChannel = (await board.thread(re, { limit: 1 })).message.channel;
       }
       const denial = await authorizationDenial(resolved, ctx, {
         ...(claimChannel !== undefined && { details: { claimChannel } }),
