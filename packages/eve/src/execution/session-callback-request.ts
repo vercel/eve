@@ -1,11 +1,5 @@
 import { NonRetryableError } from "#shared/run-errors.js";
-import {
-  assertPublicHostname,
-  findUnsafeDestinationError,
-  readBoundedResponse,
-  requestPublicDestination,
-  UnsafeDestinationError,
-} from "#execution/public-destination.js";
+import { requestPublicDestination, UnsafeDestinationError } from "#execution/public-destination.js";
 import { isLocalDevelopmentServer } from "#internal/application/dev-environment.js";
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import { createLogger } from "#context/logging.js";
@@ -39,16 +33,15 @@ export async function postSessionCallbackRequest(input: {
       signal,
     });
   } catch (error) {
-    const blocked = findUnsafeDestinationError(error);
-    if (blocked !== undefined) {
+    if (error instanceof UnsafeDestinationError) {
       if (input.logFailures !== false) {
         log.error("callback delivery failed", {
           ...callbackLogFields(input),
           failure: "blocked-destination",
-          error: new Error(blocked.message),
+          error: new Error(error.message),
         });
       }
-      throw new NonRetryableError(`Callback delivery refused: ${blocked.message}`);
+      throw new NonRetryableError(`Callback delivery refused: ${error.message}`);
     }
     if (input.logFailures !== false) {
       log.error("callback delivery failed", {
@@ -84,13 +77,12 @@ async function requestCallback(
     throw new UnsafeDestinationError("Callback URL must use http or https.");
   }
   const policy = { allowLoopback: isLocalDevelopmentServer() };
-  assertPublicHostname(url.hostname, policy);
-  const response = await requestPublicDestination(url, policy, {
+  return await requestPublicDestination(url, policy, {
     ...init,
+    maxResponseSize: MAX_CALLBACK_RESPONSE_BYTES,
     method: "POST",
     redirect: "error",
   });
-  return await readBoundedResponse(response, MAX_CALLBACK_RESPONSE_BYTES);
 }
 
 function callbackLogFields(input: { readonly body: unknown; readonly url: string }) {

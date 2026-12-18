@@ -18,6 +18,7 @@ import { SUBAGENT_ADAPTER } from "#hosts/workflow/subagents/adapter.js";
 import { SUBAGENT_ADAPTER_KIND } from "#subagents/adapter-state.js";
 import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 import { resumeHook } from "#hosts/workflow/runtime/runtime.js";
+import { requestPublicDestination } from "#execution/public-destination.js";
 
 vi.mock("../../../runtime/sessions/compiled-agent-cache.js", () => ({
   getCompiledRuntimeAgentBundle: vi.fn(),
@@ -27,16 +28,15 @@ vi.mock("#compiled/@workflow/core/runtime.js", () => ({
   resumeHook: vi.fn(),
 }));
 
-const requestPublicDestinationMock = vi.hoisted(() => vi.fn());
-
 vi.mock("#execution/public-destination.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#execution/public-destination.js")>()),
-  requestPublicDestination: requestPublicDestinationMock,
+  requestPublicDestination: vi.fn(),
 }));
 
 installWorkflowHost();
 
 const resumeHookMock = vi.mocked(resumeHook);
+const requestPublicDestinationMock = vi.mocked(requestPublicDestination);
 
 const USAGE = { cacheReadTokens: 10, cacheWriteTokens: 5, inputTokens: 100, outputTokens: 50 };
 const ZERO_USAGE = { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 0, outputTokens: 0 };

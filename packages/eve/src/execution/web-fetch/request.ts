@@ -1,11 +1,5 @@
-import {
-  assertPublicHostname,
-  cancelResponseBody,
-  readBoundedResponse,
-  requestPublicDestination,
-} from "#execution/public-destination.js";
+import { REDIRECT_STATUSES, requestPublicDestination } from "#execution/public-destination.js";
 
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 10;
 const WEB_FETCH_DESTINATION_POLICY = { allowLoopback: false } as const;
 
@@ -22,26 +16,22 @@ export async function requestPublicUrl(
   let url = parseHttpsUrl(urlText);
 
   for (let redirectCount = 0; ; redirectCount++) {
-    assertPublicHostname(url.hostname, WEB_FETCH_DESTINATION_POLICY);
+    const canFollowRedirect = redirectCount < MAX_REDIRECTS;
     const response = await requestPublicDestination(url, WEB_FETCH_DESTINATION_POLICY, {
       headers: options.headers,
-      redirect: "manual",
+      maxResponseSize: options.maxResponseSize,
+      ...(canFollowRedirect && { redirect: "manual" }),
       signal: options.signal,
     });
 
     const location = response.headers.get("location");
 
-    if (
-      location !== null &&
-      REDIRECT_STATUSES.has(response.status) &&
-      redirectCount < MAX_REDIRECTS
-    ) {
-      await cancelResponseBody(response);
+    if (location !== null && REDIRECT_STATUSES.has(response.status) && canFollowRedirect) {
       url = parseHttpsUrl(new URL(location, url).toString());
       continue;
     }
 
-    return await readBoundedResponse(response, options.maxResponseSize);
+    return response;
   }
 }
 

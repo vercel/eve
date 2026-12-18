@@ -1,25 +1,24 @@
+import http from "node:http";
+import https from "node:https";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type {
-  PublicDestinationPolicy,
-  PublicDestinationRequestInit,
-} from "#execution/public-destination.js";
+import { requestPublicDestination } from "#execution/public-destination.js";
 import { postSessionCallbackRequest } from "#execution/session-callback-request.js";
 
-const requestPublicDestinationMock = vi.hoisted(() =>
-  vi.fn<
-    (
-      url: string | URL,
-      policy: PublicDestinationPolicy,
-      init?: PublicDestinationRequestInit,
-    ) => Promise<Response>
-  >(),
-);
-
-vi.mock("#execution/public-destination.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#execution/public-destination.js")>()),
-  requestPublicDestination: requestPublicDestinationMock,
+const actualPublicDestination = vi.hoisted(() => ({
+  requestPublicDestination: undefined as typeof requestPublicDestination | undefined,
 }));
+
+vi.mock("#execution/public-destination.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("#execution/public-destination.js")>();
+  actualPublicDestination.requestPublicDestination = actual.requestPublicDestination;
+  return {
+    ...actual,
+    requestPublicDestination: vi.fn(),
+  };
+});
+
+const requestPublicDestinationMock = vi.mocked(requestPublicDestination);
 
 const callbackUrl = "https://agent.example.com/eve/v1/activity/opaque-token";
 const requestContextSymbol = Symbol.for("@vercel/request-context");
@@ -251,14 +250,19 @@ describe("postSessionCallbackRequest", () => {
   ])("rejects %s before connecting without retries", async (_name, env, url) => {
     stubProductionServer();
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
-    const requestMock = stubPublicRequest();
+    const httpSpy = vi.spyOn(http, "request");
+    const httpsSpy = vi.spyOn(https, "request");
+    requestPublicDestinationMock.mockImplementation((...args) =>
+      actualPublicDestination.requestPublicDestination!(...args),
+    );
 
     await expect(postSessionCallbackRequest({ body: { ok: true }, url })).rejects.toMatchObject({
       message: expect.stringMatching(/must not target localhost, private|must use http or https/),
       name: "FatalError",
     });
 
-    expect(requestMock).not.toHaveBeenCalled();
+    expect(httpSpy).not.toHaveBeenCalled();
+    expect(httpsSpy).not.toHaveBeenCalled();
     expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
       "[eve:execution.session-callback] callback delivery failed",
       expect.objectContaining({ failure: "blocked-destination" }),

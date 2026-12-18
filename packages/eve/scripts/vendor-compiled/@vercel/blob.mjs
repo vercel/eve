@@ -19,7 +19,15 @@ function createVercelBlobUndiciShimPlugin() {
   };
 }
 
-function buildUndiciWebGlobalsStub() {
+const SUPPORTED_UNDICI_GLOBAL_TYPES = new Set(["File", "Headers"]);
+
+function buildUndiciWebGlobalsStub(names) {
+  const unsupported = [...names].filter((name) => !SUPPORTED_UNDICI_GLOBAL_TYPES.has(name));
+  if (unsupported.length > 0) {
+    throw new Error(
+      `Vendor: @vercel/blob declarations import unsupported undici types: ${unsupported.join(", ")}.`,
+    );
+  }
   return [
     "type GlobalFile = File;",
     "type GlobalHeaders = Headers;",

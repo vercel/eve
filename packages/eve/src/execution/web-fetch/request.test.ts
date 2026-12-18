@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { requestPublicUrl } from "#execution/web-fetch/request.js";
 
 const networkMocks = vi.hoisted(() => ({
+  httpRequest: vi.fn(),
   httpsRequest: vi.fn(),
   lookup: vi.fn(),
   requestOptions: [] as RequestOptions[],
@@ -20,7 +21,13 @@ vi.mock("node:dns", () => ({
   lookup: networkMocks.lookup,
 }));
 
+vi.mock("node:http", () => ({
+  default: { request: networkMocks.httpRequest },
+  request: networkMocks.httpRequest,
+}));
+
 vi.mock("node:https", () => ({
+  default: { request: networkMocks.httpsRequest },
   request: networkMocks.httpsRequest,
 }));
 
@@ -37,6 +44,7 @@ interface MockResponse {
 }
 
 beforeEach(() => {
+  networkMocks.httpRequest.mockReset();
   networkMocks.httpsRequest.mockReset();
   networkMocks.requestOptions.length = 0;
   networkMocks.requestUrls.length = 0;
@@ -60,6 +68,7 @@ describe("requestPublicUrl", () => {
     }
 
     expect(networkMocks.lookup).not.toHaveBeenCalled();
+    expect(networkMocks.httpRequest).not.toHaveBeenCalled();
     expect(networkMocks.httpsRequest).not.toHaveBeenCalled();
   });
 
@@ -81,6 +90,7 @@ describe("requestPublicUrl", () => {
     }
 
     expect(networkMocks.lookup).not.toHaveBeenCalled();
+    expect(networkMocks.httpRequest).not.toHaveBeenCalled();
     expect(networkMocks.httpsRequest).not.toHaveBeenCalled();
   });
 
@@ -231,6 +241,7 @@ function queueResponse(response: MockResponse): void {
               }
               const body = response.body ?? "";
               const res = Object.assign(Readable.from(body.length > 0 ? [Buffer.from(body)] : []), {
+                complete: true,
                 rawHeaders,
                 statusCode: response.status ?? 200,
                 statusMessage: "",
