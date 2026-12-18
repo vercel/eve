@@ -11,6 +11,7 @@ import {
   resolvePackageRoot,
   resolveWorkflowModulePath,
 } from "#internal/application/package.js";
+import { matchesExtensionSpecifier } from "#internal/bundler/extension-mount-plugin.js";
 import { prefixRegex } from "#internal/bundler/filters.js";
 import { hasEsmModuleSyntaxWithRolldown } from "#internal/bundler/rolldown.js";
 import { matchesHostTracedDependency } from "#internal/host-traced-dependencies.js";
@@ -94,18 +95,6 @@ function resolveCommonJsExternalProxyEdge(
     return { external: true, id: source };
   }
   return undefined;
-}
-
-function matchesExtensionSpecifier(
-  specifiers: ReadonlySet<string> | undefined,
-  source: string,
-): boolean {
-  if (specifiers === undefined || specifiers.size === 0) return false;
-  if (specifiers.has(source)) return true;
-  for (const specifier of specifiers) {
-    if (source.startsWith(`${specifier}/`)) return true;
-  }
-  return false;
 }
 
 export function createGenerationPackageBoundaryPlugin(input: {

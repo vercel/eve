@@ -16,6 +16,7 @@ import {
   createGenerationPackageBoundaryPlugin,
   createRuntimeLoaderPackageBoundaryPlugin,
 } from "#internal/authored-package-boundary.js";
+import { collectExtensionBundleSpecifiers } from "#internal/bundler/extension-mount-plugin.js";
 
 async function resolveThrough(
   plugin: Plugin,
@@ -338,5 +339,62 @@ describe("createRuntimeLoaderPackageBoundaryPlugin", () => {
         resolveThrough(plugin, resolve, specifier, "/workspace/db/src/index.ts"),
       ).resolves.toBeUndefined();
     }
+  });
+
+  it("keeps mounted extension package subpaths in the bundle without matching sibling packages", async () => {
+    const plugin = createRuntimeLoaderPackageBoundaryPlugin({
+      externalDependencies: ["@acme/review", "@acme/review-other"],
+      extensionSpecifiers: new Set(["@acme/review"]),
+      packageRoot: PACKAGE_ROOT,
+    });
+    const resolve: PluginContext["resolve"] = async (source) =>
+      ({ id: join(PACKAGE_ROOT, "node_modules", source, "index.mjs") }) as ResolvedId;
+
+    await expect(
+      resolveThrough(plugin, resolve, "@acme/review", join(PACKAGE_ROOT, "agent/channels/gh.ts")),
+    ).resolves.toBeUndefined();
+    await expect(
+      resolveThrough(
+        plugin,
+        resolve,
+        "@acme/review/handlers",
+        join(PACKAGE_ROOT, "agent/channels/gh.ts"),
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      resolveThrough(
+        plugin,
+        resolve,
+        "@acme/review-other",
+        join(PACKAGE_ROOT, "agent/channels/gh.ts"),
+      ),
+    ).resolves.toEqual({
+      external: true,
+      id: normalizeEsmImportSpecifier(
+        join(PACKAGE_ROOT, "node_modules/@acme/review-other/index.mjs"),
+      ),
+    });
+  });
+});
+
+describe("collectExtensionBundleSpecifiers", () => {
+  it("collects package specifiers, relative mount package names, and programmatic specifiers without widening built-in eve mounts", () => {
+    expect([
+      ...collectExtensionBundleSpecifiers([
+        { packageName: "@acme/review", specifier: "@acme/review" },
+        { packageName: "@acme/local", specifier: "../packages/local" },
+        { packageName: "eve", specifier: "eve/extensions/code" },
+        {
+          packageName: "eve",
+          programmaticImport: { specifier: "eve/extensions/self-modification/local" },
+          specifier: "eve/extensions/self-modification/local",
+        },
+      ]),
+    ]).toEqual([
+      "@acme/review",
+      "@acme/local",
+      "eve/extensions/code",
+      "eve/extensions/self-modification/local",
+    ]);
   });
 });
