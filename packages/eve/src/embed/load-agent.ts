@@ -4,7 +4,11 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { collectRuntimeModuleBindingsForNode } from "#compiler/agent-entry.js";
+import {
+  collectRuntimeModuleBindingsForNode,
+  createAgentEntryData,
+  type AgentEntryData,
+} from "#compiler/agent-entry.js";
 import { createPrewarmedAgentGraph } from "#compiler/build-agent-graph.js";
 import {
   requiresExtensionIsolation,
@@ -129,11 +133,14 @@ async function loadExtensionIsolatedGraph(
   const { code } = await bundleAuthoredAgentEntryForGeneration({
     agentEntryPath: join(compileDir, "authored-agent-entry.mjs"),
     appRoot: authoredAppRoot,
+    data: "factory",
     graph,
     hostMetadata,
     resolveExternalPaths: true,
   });
-  let mod: { readonly agentEntry?: BundledAgentEntry; readonly default?: BundledAgentEntry };
+  let mod: {
+    readonly createAgentEntry?: (data: AgentEntryData) => BundledAgentEntry;
+  };
   if (supportsInMemoryEsm()) {
     mod = (await importInMemoryEsm({
       code,
@@ -145,10 +152,9 @@ async function loadExtensionIsolatedGraph(
     await writeFile(out, code);
     mod = (await import(pathToFileURL(out).href)) as typeof mod;
   }
-  const entry = mod.agentEntry ?? mod.default;
-  if (entry === undefined)
-    throw new Error("Bundled extension agent entry did not export an agentEntry.");
-  return await entry.buildGraph();
+  if (mod.createAgentEntry === undefined)
+    throw new Error("Bundled extension agent entry did not export createAgentEntry.");
+  return await mod.createAgentEntry(createAgentEntryData({ graph, hostMetadata })).buildGraph();
 }
 
 function computeExtensionFingerprint(

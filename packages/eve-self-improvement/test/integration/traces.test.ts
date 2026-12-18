@@ -100,6 +100,7 @@ test("trace aggregation keeps statuses, codes, steps and usage but no content", 
   const text = JSON.stringify(insights);
   assert.ok(!text.includes("PRIVATE"), text);
   assert.equal(insights.coverage.read, 2);
+  assert.deepEqual(insights.runs.byModel, { "anthropic/claude-opus-5.5": 2 });
   assert.deepEqual(insights.runs.byCommit, [{ commit: "abcdef123456", runs: 2, failed: 1 }]);
   assert.deepEqual(insights.turns.errorCodes, [{ key: "MODEL_CALL_FAILED", count: 2 }]);
   assert.equal(insights.turns.finishReasons.length, 2);
@@ -126,6 +127,32 @@ test("trace aggregation keeps statuses, codes, steps and usage but no content", 
     "model-output-limit:failure:2",
     "session-limit:failure:2",
   ]);
+});
+
+test("trace aggregation fills missing versions and rejects non-identifier metadata", () => {
+  const accumulator = new TraceAccumulator();
+  accumulator.addRun(
+    run("one"),
+    trace([{ errorCode: "invalid/code" }], {
+      model: "local-model",
+      frameworkVersion: "1.2.0-rc.1+build",
+    }),
+  );
+  accumulator.addRun(
+    run("two", { model: "fixture/default", frameworkVersion: "1.1.0" }),
+    trace([{}], { model: "not/a/model/path", frameworkVersion: "1.0.0" }),
+  );
+  accumulator.addRun(
+    run("three"),
+    trace([{}], { model: "PRIVATE text", frameworkVersion: "PRIVATE text" }),
+  );
+  const insights = accumulator.insights(
+    { from: 1, to: 2 },
+    { runs: 3, requested: 3, unavailable: 0, failed: 0, truncated: false, reasons: [] },
+  );
+  assert.deepEqual(insights.runs.byFrameworkVersion, { "1.2.0-rc.1+build": 1, "1.1.0": 1 });
+  assert.deepEqual(insights.runs.byModel, { "local-model": 1, "fixture/default": 1, unknown: 1 });
+  assert.deepEqual(insights.turns.errorCodes, []);
 });
 
 test("readTraces reads the newest runs with bounded concurrency and reports failures", async () => {

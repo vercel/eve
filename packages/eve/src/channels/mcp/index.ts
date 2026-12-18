@@ -314,6 +314,7 @@ async function handleMcpRequest(
   const execution = new WorkflowAgentInvocationExecution({
     createSession,
     from: args.from,
+    request,
   });
   const agentTools = publish.agent
     ? createInvocationTools(

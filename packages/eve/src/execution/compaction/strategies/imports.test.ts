@@ -9,6 +9,7 @@ const directory = dirname(fileURLToPath(import.meta.url));
 const INTERNAL_ALLOWED: Readonly<Record<string, readonly string[]>> = {
   "checkpoint-prompt.ts": ["#shared/attachments/sandbox-refs.js"],
   "default.ts": ["#context/logging.js"],
+  "reference.ts": ["#context/logging.js"],
   "text.ts": ["#context/logging.js"],
 };
 

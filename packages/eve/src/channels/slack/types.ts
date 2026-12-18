@@ -12,10 +12,11 @@ import type { SessionSendOptions } from "#channel/session.js";
 import type { ChannelResolveSession, ChannelSource } from "#channel/channel-operations.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { Delivery } from "#shared/delivery.js";
+import type { TypedReceiveDelivery } from "#shared/channel-context.js";
 import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import type { SlackHitlRoute } from "#channels/slack/hitl.js";
-import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type { Answer, StrictAnswers, ValidatedAnswer } from "#shared/input.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 import type {
@@ -23,6 +24,7 @@ import type {
   SlackHandle,
   SlackPostInput,
   SlackThread,
+  SlackUnfurlOptions,
   SlackWorkspaceHandle,
 } from "#channels/slack/api.js";
 import type { SlackTransportOptions } from "#channels/slack/transport.js";
@@ -34,6 +36,7 @@ import type {
   SlackMessage,
   SlackMessageEdit,
 } from "#channels/slack/inbound.js";
+import type { SlackAgentSessionStatus } from "#channels/slack/session-status.js";
 import type { SlackThreadStatus } from "#channels/slack/thread-status.js";
 import type { SlackUsersOption } from "#channels/slack/user-info.js";
 import type { LoadThreadContextMessagesOptions } from "#channels/slack/thread.js";
@@ -210,6 +213,12 @@ export interface SlackChannelState extends UndeliveredReplyState {
    */
   threadStatus?: SlackThreadStatus | null;
   /**
+   * The Slack Agent Session lifecycle status (`processing`, `suspended`,
+   * `unsupported`, or `failed`) eve last recorded for the current turn.
+   * @internal
+   */
+  agentSessionStatus?: SlackAgentSessionStatus | null;
+  /**
    * Stamped on the delivery of an edit or a message whose hook returned
    * `status: "deferred"`, so `deliver` can tell it from one that shows status.
    * @internal
@@ -273,13 +282,10 @@ export interface SlackChannelState extends UndeliveredReplyState {
    * sign-in `interaction.opened` and approval events.
    */
   slackUsersByPrincipal?: Record<string, string>;
-  /**
-   * Whether eve has posted in this thread. Once it has, deleting the root
-   * leaves a tombstone that keeps the thread, so the final reply skips the
-   * deleted-root check.
-   * @internal
-   */
+  /** @internal Once a reply exists, deleting the root leaves a tombstone that keeps the thread. */
   postedInThread?: boolean;
+  /** @internal A root Slack confirmed was missing before the first reply. */
+  deletedThreadTs?: string;
 }
 
 /**
@@ -397,7 +403,19 @@ export interface SlackEventRespondOptions {
 export type SlackEventSendFn = (
   message: MessageContent,
   options: SlackEventSendOptions,
-) => Promise<Delivery>;
+) => Promise<SlackDelivery>;
+
+/**
+ * What a send to the Slack channel returns: the accepted {@link Delivery} and
+ * the Slack channel its session lives in.
+ */
+export interface SlackDelivery extends Delivery {
+  /**
+   * Slack channel id of the session's conversation: the target's `channelId`,
+   * or the new code channel's id for a `codeChannel` target.
+   */
+  readonly channelId: string;
+}
 
 /** Answers pending input requests on one Slack thread. */
 export type SlackEventRespondFn = <const TResponses extends readonly Answer[]>(
@@ -593,6 +611,47 @@ export interface SlackAnswerContext extends SlackContext {
   /** Auth derived from the Slack user who submitted the signed interaction. */
   readonly defaultAuth: SessionAuthContext;
 }
+
+/**
+ * Decoded Slack `agent_session_stopped` event delivered when a person clicks
+ * Slack's native Stop button on a processing agent session.
+ */
+export interface SlackStopEvent {
+  /** Slack channel id of the stopped session. */
+  readonly channelId: string;
+  /**
+   * Slack thread root `ts` of the stopped session. Empty in a code channel,
+   * whose one session spans all of its threads.
+   */
+  readonly threadTs: string;
+  /** Slack user id of the person who clicked Stop, when Slack included one. */
+  readonly userId: string | undefined;
+  /** Slack workspace id carried on the Events API envelope, when present. */
+  readonly teamId: string | undefined;
+  /** Workspace whose app installation received the event, when present. */
+  readonly installationTeamId?: string;
+  /** Slack event timestamp (`event_ts`), when present. */
+  readonly eventTs: string | undefined;
+  /**
+   * Timestamps of in-progress streaming messages Slack stopped in response to
+   * the click. Empty when no stream was active.
+   */
+  readonly streamingMessageTs: readonly string[];
+  /** Raw inner `agent_session_stopped` payload from Slack. */
+  readonly raw: Record<string, unknown>;
+}
+
+/** Context handed to `slackChannel({ onStop })` before eve cancels the active turn. */
+export interface SlackStopContext extends SlackContext {
+  /**
+   * Auth derived from the Slack user who clicked Stop, or `null` when Slack
+   * did not include a user id.
+   */
+  readonly defaultAuth: SessionAuthContext | null;
+}
+
+/** Result of a Slack stop admission hook (`onStop`). Return `null` to ignore the stop. */
+export type SlackStopResult = { readonly auth: SessionAuthContext | null } | null;
 
 /**
  * One action from a Slack interactive payload, such as a button click or select choice, passed to
@@ -800,6 +859,9 @@ export interface SlackChannelConfig {
   readonly credentials?: SlackChannelCredentials;
   readonly botName?: string;
 
+  /** Defaults for link and media previews in session thread posts, including agent replies. Both default to false. */
+  readonly unfurls?: SlackUnfurlOptions;
+
   /**
    * Chooses where each input request is delivered. Direct-message and ephemeral requests
    * go only to the Slack user who triggered the active turn; the session thread names that
@@ -811,6 +873,17 @@ export interface SlackChannelConfig {
   readonly route?: string;
   /** Policy for accepted messages that arrive while a turn is active. */
   readonly turnPolicy?: TurnPolicy;
+
+  /**
+   * `SessionAuthContext.attributes` keys to carry forward from the active turn's
+   * auth when a same-principal steering message or coalesced delivery omits them.
+   * Defaults to `["action_token"]` so Slack's Real-time Search token survives
+   * unmentioned thread replies and message edits. Pass a custom list when your
+   * hooks store ephemeral per-event metadata under another attribute key, or `[]`
+   * to replace auth wholesale on every delivery. Never list authorization claims
+   * such as roles, groups, or tenants.
+   */
+  readonly preserveAuthAttributes?: readonly string[];
 
   /**
    * Serves each Slack code channel as one session and answers every message in
@@ -880,12 +953,12 @@ export interface SlackChannelConfig {
   ): SlackMentionResult | Promise<SlackMentionResult>;
 
   /**
-   * Invoked when a Slack `app_mention` event arrives (only `app_mention`;
-   * other event types are ignored). Decides whether to dispatch and with
-   * what auth. It renders nothing: the renderer chain's `received`
-   * acknowledges the mention while this hook runs. Without
-   * `onMessageEdited`, it also decides edits to messages that mention the bot
-   * before or after the edit.
+   * Invoked when a message mentions the bot, from its `app_mention` or
+   * `message` event. Both can run it for one message (only the first starts
+   * a turn), so make side effects in it safe to repeat. Decides whether to
+   * dispatch and with what auth, and renders nothing: the renderer chain's
+   * `received` acknowledges the mention. Without `onMessageEdited`, it also
+   * decides edits to messages that mention the bot before or after the edit.
    *
    * Return `{ auth }` to dispatch with that session auth context, or `null`
    * to drop the mention. May be sync or async; the result is awaited before
@@ -952,11 +1025,11 @@ export interface SlackChannelConfig {
 
   /**
    * Fallback handler for signed Slack Events API callbacks. An authored
-   * `onAppMention`, `onDirectMessage`, or `onMessageEdited` takes precedence
-   * for events accepted by that specialized handler; otherwise the raw event
-   * arrives here. When neither a specialized handler nor `onEvent` is
-   * authored, mentions, DMs, and message edits retain their built-in defaults
-   * and other event types are ignored.
+   * `onAppMention`, `onDirectMessage`, `onMessageEdited`, or `onStop` takes
+   * precedence for events accepted by that specialized handler; otherwise the
+   * raw event arrives here. When neither a specialized handler nor `onEvent`
+   * is authored, mentions, DMs, message edits, and native Stop clicks retain
+   * their built-in defaults and other event types are ignored.
    *
    * The handler owns control flow. Call `ctx.send(...)` zero, one, or many
    * times to start turns on Slack, and use `ctx.waitUntil(...)` for detached
@@ -1047,6 +1120,21 @@ export interface SlackChannelConfig {
   ): SlackAnswerResult | Promise<SlackAnswerResult>;
 
   /**
+   * Authorizes a Slack native Stop click (`agent_session_stopped`) before eve
+   * cancels the session's active turn. Return `{ auth }` to cancel the turn
+   * (attributing the cancellation to `auth`, or clearing stale Slack status
+   * when no turn is running), or `null` to ignore the click and leave the turn
+   * running. Thrown errors are logged and treated as rejection.
+   *
+   * When this hook is omitted, an authored `onEvent` receives
+   * `agent_session_stopped` before the built-in default. Otherwise, eve cancels
+   * only when the clicking user matches the active turn's owner (or any
+   * authenticated Slack user on unguarded channels when the turn has no owner),
+   * and ignores clicks without a user id.
+   */
+  onStop?(ctx: SlackStopContext, event: SlackStopEvent): SlackStopResult | Promise<SlackStopResult>;
+
+  /**
    * Renderers that wrap eve's default Slack rendering, outermost first. Omit
    * it and eve renders with its default alone. Each renderer can acknowledge
    * messages (`received`), render session events (`events`), and shape the
@@ -1061,8 +1149,7 @@ export interface SlackChannelConfig {
  * default-export a `slackChannel(...)` call under `declaration: true`
  * without TypeScript emitting an internal path for `Channel`.
  */
-export interface SlackChannel extends Channel<
-  SlackChannelState,
-  SlackReceiveTarget,
-  SlackInstrumentationMetadata
-> {}
+export interface SlackChannel
+  extends
+    Channel<SlackChannelState, SlackReceiveTarget, SlackInstrumentationMetadata>,
+    TypedReceiveDelivery<SlackDelivery> {}

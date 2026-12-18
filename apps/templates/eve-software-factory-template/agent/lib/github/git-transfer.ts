@@ -34,7 +34,7 @@ async function withRemote<T>(
 ): Promise<T> {
   const remote = await Sandbox.create({
     networkPolicy: "deny-all",
-    runtime: "node24",
+    runtime: "node26",
     timeout: 120_000,
   });
   try {

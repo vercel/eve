@@ -1,3 +1,4 @@
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 import { RuntimeRegistry, RuntimeRegistryError } from "#internal/runtime-registry.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import type {
@@ -9,7 +10,11 @@ import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
 import type { ResolvedRuntimeDelegationNode } from "#runtime/types.js";
 import type { JsonObject } from "#shared/json.js";
 import { serializeInputSchema } from "#tools/schema.js";
-import { SUBAGENT_TOOL_INPUT_SCHEMA } from "#tools/framework/agent-contract.js";
+import {
+  AGENT_TOOL_DESCRIPTION,
+  AGENT_TOOL_NAME,
+  SUBAGENT_TOOL_INPUT_SCHEMA,
+} from "#tools/framework/agent-contract.js";
 
 export type {
   ResolvedDynamicSubagentResolver,
@@ -17,6 +22,22 @@ export type {
 } from "#runtime/graph-types.js";
 
 const SUBAGENT_TOOL_INPUT_JSON_SCHEMA = serializeInputSchema(SUBAGENT_TOOL_INPUT_SCHEMA);
+
+export function findStaticAgentTarget(
+  registry: RuntimeSubagentRegistry,
+  name: string,
+  isRoot: boolean,
+) {
+  if (isRoot && name === AGENT_TOOL_NAME) {
+    return {
+      description: AGENT_TOOL_DESCRIPTION,
+      kind: "subagent" as const,
+      name,
+      nodeId: ROOT_RUNTIME_AGENT_NODE_ID,
+    };
+  }
+  return registry.subagentsByName.get(name)?.definition;
+}
 
 export function createRuntimeSubagentRegistry(input: {
   readonly disabledToolNames?: readonly string[];

@@ -22,5 +22,8 @@
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "typescript": "6.0.3"
+  },
+  "engines": {
+    "node": "26.x"
   }
 }

@@ -3,7 +3,10 @@ import type { SessionHandoverPayload } from "#execution/session-inbox/inbox.js";
 import { findSessionHookHolder } from "#hosts/workflow/session-inbox/owner.js";
 import { mapConcurrent } from "#shared/map-concurrent.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
-import { deserializeContext, IncompatibleStateLayoutError } from "#context/serialize.js";
+import {
+  deserializeContext,
+  IncompatibleStateLayoutError,
+} from "#runtime/sessions/serialize-context.js";
 import type { SessionCheckpointMigration } from "#backcompat/checkpoints/checkpoint-migrations.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { isSessionStateIdleForHandoff } from "#hosts/workflow/session/handoff-state.js";

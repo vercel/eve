@@ -34,6 +34,15 @@ export const McpToolCatalogKey = new ContextKey<Readonly<Record<string, SessionC
   "eve.mcpToolCatalog",
 );
 
+export interface McpToolCatalogAgentScope {
+  readonly agentId: string;
+  readonly nodeId: string;
+}
+
+export const McpToolCatalogAgentScopeKey = new ContextKey<McpToolCatalogAgentScope>(
+  "eve.mcpToolCatalogAgentScope",
+);
+
 export class McpToolCatalogCache {
   readonly #records = new Map<string, CatalogRecord>();
   readonly #explicitTtlMs: number | undefined;
@@ -226,27 +235,31 @@ async function resolveCatalogKey(
 
 function resolveAgentScope(ctx: AlsContext): unknown {
   const agent = ctx.get(SessionAgentKey);
-  if (agent === undefined) return undefined;
-  const nodeId = runtimeNodeId(agent);
-  const compiled = agent.compiled;
-  if (compiled !== undefined) {
-    const source = compiled.compiledArtifactsSource;
-    const bundleKey =
-      source === undefined
-        ? null
-        : [getRuntimeCompiledArtifactsCacheKey(source), source.sandboxScope ?? null];
-    return ["bundle", bundleKey, compiled.turnAgent?.id ?? null, nodeId];
+  if (agent !== undefined) {
+    const nodeId = runtimeNodeId(agent);
+    const compiled = agent.compiled;
+    if (compiled !== undefined) {
+      const source = compiled.compiledArtifactsSource;
+      const bundleKey =
+        source === undefined
+          ? null
+          : [getRuntimeCompiledArtifactsCacheKey(source), source.sandboxScope ?? null];
+      return ["bundle", bundleKey, compiled.turnAgent?.id ?? null, nodeId];
+    }
+    const ref = agent.reference;
+    if (ref === undefined) return undefined;
+    if (ref.kind === "bundle") {
+      const bundleKey = [
+        getRuntimeCompiledArtifactsCacheKey(ref.source),
+        ref.source.sandboxScope ?? null,
+      ];
+      return ["bundle", bundleKey, agent.id, ref.nodeId ?? nodeId];
+    }
+    return ["runtime", ref.id, agent.id, nodeId];
   }
-  const ref = agent.reference;
-  if (ref === undefined) return undefined;
-  if (ref.kind === "bundle") {
-    const bundleKey = [
-      getRuntimeCompiledArtifactsCacheKey(ref.source),
-      ref.source.sandboxScope ?? null,
-    ];
-    return ["bundle", bundleKey, agent.id, ref.nodeId ?? nodeId];
-  }
-  return ["runtime", ref.id, agent.id, nodeId];
+  const inlineScope = ctx.get(McpToolCatalogAgentScopeKey);
+  if (inlineScope === undefined) return undefined;
+  return ["runtime", `core:${inlineScope.agentId}`, inlineScope.agentId, inlineScope.nodeId];
 }
 
 function resolveCallerScope(input: {

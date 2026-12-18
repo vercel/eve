@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { createWorkflowWorldPluginSource } from "#internal/nitro/host/compiled-artifacts.js";
+import { WORLD_POSTGRES_PACKAGE } from "#shared/postgres-chart.js";
 
 describe("createWorkflowWorldPluginSource", () => {
   it("imports a configured world package and delegates its construction to Workflow", () => {
@@ -24,6 +25,29 @@ describe("createWorkflowWorldPluginSource", () => {
     expect(source.indexOf('installWorkflowDeploymentId("')).toBeLessThan(
       source.indexOf("await createWorldFromModule("),
     );
+  });
+
+  it("checks WORKFLOW_ROLE before it creates the Postgres world, so a prune pod never connects", () => {
+    const source = createWorkflowWorldPluginSource({
+      compiledArtifactsBootstrapPath: "/app/.eve/compile/bootstrap.mjs",
+      configuredWorld: WORLD_POSTGRES_PACKAGE,
+      defaultWorld: "vercel",
+    });
+
+    expect(source.indexOf("resolveWorkflowRole();")).toBeGreaterThan(-1);
+    expect(source.indexOf("resolveWorkflowRole();")).toBeLessThan(
+      source.indexOf("await createWorldFromModule("),
+    );
+  });
+
+  it("leaves WORKFLOW_ROLE alone for other worlds", () => {
+    const source = createWorkflowWorldPluginSource({
+      compiledArtifactsBootstrapPath: "/app/.eve/compile/bootstrap.mjs",
+      configuredWorld: "@acme/eve-world",
+      defaultWorld: "vercel",
+    });
+
+    expect(source).not.toContain("resolveWorkflowRole");
   });
 
   it("configures the vendored local World with eve's app-local data resolver", () => {

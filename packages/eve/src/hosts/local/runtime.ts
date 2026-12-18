@@ -6,6 +6,7 @@ import type {
   SessionCommand,
   SessionCommandResult,
 } from "#channel/types.js";
+import { withoutActiveContextScope } from "#context/container.js";
 import { readRemoteChildBinding } from "#execution/child-binding.js";
 import { dispatchCoordinationOn } from "#hosts/workflow/runtime/coordination-dispatch-step.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
@@ -50,7 +51,11 @@ import { applyRunMessagesOn } from "#hosts/workflow/tools/apply-run-messages.js"
 import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
 import type { WorkflowToolRunMessageBatch } from "#execution/tools/workflow/messages.js";
 import { buildInvocationAttributes } from "#execution/invocation/metadata.js";
-import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
+import {
+  SESSION_MEMBERS_ATTRIBUTE,
+  sessionAddressAttributes,
+  sessionMembersAttribute,
+} from "#execution/session-members.js";
 import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import { mcpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
@@ -324,7 +329,10 @@ export function createLocalRuntime(
     }
     actor.startSession(
       sessionId,
-      async () => void (await runPreparedSession(boot.session, boot.inbox, sessionHost)),
+      () =>
+        withoutActiveContextScope(async () => {
+          await runPreparedSession(boot.session, boot.inbox, sessionHost);
+        }),
       () => {
         completed = true;
         if (entry.retention === 0) expireSoon(sessionId);
@@ -346,6 +354,7 @@ export function createLocalRuntime(
         const prepared = await prepareInitialEntry(cfg, input);
         const started = await bootEntry(prepared.entry, input.continuationToken, {
           [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
+          ...(input.parent === undefined ? sessionAddressAttributes(input.continuationToken) : {}),
           ...(input.externalInvocation ? buildInvocationAttributes(input.externalInvocation) : {}),
         });
         const delivery = prepared.input.delivery;

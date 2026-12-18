@@ -20,6 +20,7 @@ import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
 import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
 import { startSessionOwner, waitForHookOwner } from "#testing/workflow-test-helpers.js";
+import { currentTestWorld } from "#testing/workflow-test-world.js";
 import { echoServeWorkflow } from "#testing/workflow-tool-fixtures.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 
@@ -137,7 +138,9 @@ async function runHandoffSession(
       });
     } finally {
       stream.dispose();
+      await currentTestWorld().idle();
       await anchor.cancel().catch(() => {});
+      await currentTestWorld().idle();
     }
   });
   expect(output.unexpected(workflowSdkNotice.unpinnedDelivery)).toEqual([]);
@@ -237,11 +240,14 @@ it("retires idle agent and serve tasks on a cross-deployment delivery handoff", 
         });
       }
 
-      await vi.waitFor(async () => {
-        for (const runId of [...taskRuns, childSessionId]) {
-          expect((await world.runs.get(runId)).status).not.toBe("running");
-        }
-      });
+      await vi.waitFor(
+        async () => {
+          for (const runId of [...taskRuns, childSessionId]) {
+            expect((await world.runs.get(runId)).status).not.toBe("running");
+          }
+        },
+        { timeout: 15_000 },
+      );
     },
   );
 });
@@ -288,11 +294,14 @@ it("retires idle resumable tasks on a cross-deployment prewarm handoff", async (
         taskId,
       });
 
-      await vi.waitFor(async () => {
-        for (const runId of [...taskRuns, childSessionId]) {
-          expect((await world.runs.get(runId)).status).not.toBe("running");
-        }
-      });
+      await vi.waitFor(
+        async () => {
+          for (const runId of [...taskRuns, childSessionId]) {
+            expect((await world.runs.get(runId)).status).not.toBe("running");
+          }
+        },
+        { timeout: 15_000 },
+      );
     },
   );
 });
@@ -357,9 +366,12 @@ it("keeps idle resumable tasks alive across a same-deployment compaction handoff
         sessionId: anchorRunId,
       });
       const compactionEvents = await stream.nextUntil((event) => event.type === "context.settled");
-      await vi.waitFor(async () => {
-        expect((await waitForHookOwner(inboxToken)).runId).not.toBe(anchorRunId);
-      });
+      await vi.waitFor(
+        async () => {
+          expect((await waitForHookOwner(inboxToken)).runId).not.toBe(anchorRunId);
+        },
+        { timeout: 15_000 },
+      );
       expect(compactionEvents.filter((event) => event.type === "task.ended")).toEqual([]);
 
       await workflowRuntime.dispatchSession({

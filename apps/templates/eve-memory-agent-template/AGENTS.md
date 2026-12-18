@@ -1,6 +1,6 @@
 # eve Memory Agent
 
-This repository is a reusable Slack-based assistant built on eve that saves the preferences people share with it. User preferences and channel conventions are stored in separate memory slots and recalled before the agent responds to each message. Use Node.js 24 and pnpm.
+This repository is a reusable Slack-based assistant built on eve that saves the preferences people share with it. User preferences and channel conventions are stored in separate memory slots and recalled before the agent responds to each message. Use Node.js 26 and pnpm.
 
 These instructions are for agents maintaining the repository. The assistant's behavior is defined in [agent/instructions.md](agent/instructions.md) and the dynamic instructions under `agent/instructions/`.
 

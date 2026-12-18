@@ -12,7 +12,13 @@ import {
 import { mcpLifecycle, type McpLifecycle } from "./mcp.js";
 import { memoryToolLifecycle, type MemoryToolLifecycle } from "./memory.js";
 import { intersectCapture } from "./activation.js";
-import { snapshotRecord, traceSnapshot, validSnapshot, boundedSerializer } from "./snapshot.js";
+import {
+  snapshotOwnRecord,
+  snapshotRecord,
+  traceSnapshot,
+  validSnapshot,
+  boundedSerializer,
+} from "./snapshot.js";
 import { withAgentHandoff } from "./delegation.js";
 import { withoutDeclinedContent } from "./content-policy.js";
 import { runTraceContext } from "./context.js";
@@ -59,9 +65,10 @@ export interface LiveOperation extends Operation {
   release(result: ScopeTerminal): Promise<void>;
   readonly settled: boolean;
   readonly callId?: string;
+  readonly data: ScopeData;
   readonly mcp: McpLifecycle;
   readonly memory?: MemoryToolLifecycle;
-  record(): ScopeRecord;
+  record(ceiling?: CaptureDecision): ScopeRecord;
 }
 
 const DEFERRED_WHEN_DURABLE: ReadonlySet<ScopeData["type"]> = new Set([
@@ -86,6 +93,18 @@ function semanticKey(data: ScopeData): string | undefined {
     default:
       return undefined;
   }
+}
+
+function copyAttributeArrays(attributes: Attributes): Attributes {
+  let copy: Record<string, Attributes[string]> | undefined;
+  for (const key of Object.keys(attributes)) {
+    const value = attributes[key];
+    if (Array.isArray(value)) {
+      copy ??= { ...attributes };
+      copy[key] = value.slice();
+    }
+  }
+  return copy ?? attributes;
 }
 
 function terminalOf(result: ScopeTerminal & { errorType?: string; result?: unknown }) {
@@ -228,7 +247,10 @@ export function createScopes(input: {
       },
       serializer,
     );
-    prepared = { ...prepared, attributes: { ...prepared.attributes, ...binding.attributes } };
+    prepared = {
+      ...prepared,
+      attributes: copyAttributeArrays({ ...prepared.attributes, ...binding.attributes }),
+    };
     actualData = snapshotRecord(
       {
         key,
@@ -283,6 +305,13 @@ export function createScopes(input: {
     const usageKeys = new Set(binding.usageKeys ?? []);
     const enrichment: Record<string, Attributes[string]> = {};
     const callId = actualData.type === "tool" ? actualData.options.callId : undefined;
+    let cachedSelf: ScopeRecord | undefined;
+    let recordGeneration = 0;
+
+    function invalidateRecord(): void {
+      cachedSelf = undefined;
+      recordGeneration++;
+    }
 
     function changed(): void {
       void onChange();
@@ -292,9 +321,15 @@ export function createScopes(input: {
       return intersectCapture(actualCapture, telemetry.active()?.capture);
     }
 
-    function enrich(attributes: Attributes): void {
+    function retainedAttributes(attributes: Attributes = {}): Attributes {
       const permitted = (withoutDeclinedContent(attributes, current()) ?? attributes) as Attributes;
+      return copyAttributeArrays(permitted);
+    }
+
+    function enrich(attributes: Attributes): void {
+      const permitted = retainedAttributes(attributes);
       Object.assign(enrichment, permitted);
+      invalidateRecord();
       if (operation !== undefined) applyAttributes(operation, permitted);
     }
 
@@ -370,6 +405,7 @@ export function createScopes(input: {
         };
       finished = true;
       terminalResult = result;
+      invalidateRecord();
       await closeChildren(result, result.failed === true || !input.durable);
       operation ??= engine.start(prepared, actualCapture, host, retainedReference);
       const terminal =
@@ -423,13 +459,13 @@ export function createScopes(input: {
       },
       update(update) {
         if (finished) return;
-        const attributes = (withoutDeclinedContent(update.attributes ?? {}, current()) ??
-          update.attributes) as Attributes;
+        const attributes = retainedAttributes(update.attributes);
         prepared = {
           ...prepared,
           attributes: { ...prepared.attributes, ...attributes },
           links: update.links ?? prepared.links,
         };
+        invalidateRecord();
         if (operation !== undefined) applyAttributes(operation, attributes);
         changed();
       },
@@ -479,6 +515,7 @@ export function createScopes(input: {
           startTimeMs,
           attributes: { ...prepared.attributes, ...defined },
         };
+        invalidateRecord();
         changed();
       },
       narrow(next) {
@@ -502,6 +539,7 @@ export function createScopes(input: {
         for (const key of Object.keys(enrichment)) if (!(key in permitted)) delete enrichment[key];
         if (!actualCapture.recordOutputs && terminalResult?.error !== undefined)
           terminalResult = { ...terminalResult, error: undefined };
+        invalidateRecord();
         operation?.narrow(actualCapture);
         for (const child of children.values()) child.narrow(actualCapture);
         changed();
@@ -510,31 +548,48 @@ export function createScopes(input: {
         if (finished) await closeChildren(result, result.failed === true || !input.durable);
         else await finish(terminalOf(result));
       },
-      record() {
-        return snapshotRecord(
-          {
-            version: 1,
-            finished,
-            terminal: terminalResult,
-            usage: totalUsage,
-            usageKeys: [...usageKeys],
-            attributes: { ...prepared.attributes, ...enrichment },
-            childSequence,
-            children: [...children.values()]
-              .filter((child) => !child.settled)
-              .map((child) => child.record()),
-            key,
-            identity,
-            data: actualData,
-            capture: actualCapture,
-            reference: retainedReference,
-            parent: parentReference,
-            startTimeMs,
-            attempt,
-            links: prepared.links,
-          },
-          serializer,
-        );
+      record(ceiling) {
+        const effectiveCapture =
+          ceiling === undefined ? actualCapture : intersectCapture(actualCapture, ceiling);
+        let self = cachedSelf;
+        if (
+          self === undefined ||
+          self.capture.emit !== effectiveCapture.emit ||
+          self.capture.recordInputs !== effectiveCapture.recordInputs ||
+          self.capture.recordOutputs !== effectiveCapture.recordOutputs
+        ) {
+          const generation = recordGeneration;
+          self = snapshotOwnRecord(
+            {
+              version: 1,
+              finished,
+              terminal: terminalResult,
+              usage: totalUsage,
+              usageKeys: [...usageKeys],
+              attributes: { ...prepared.attributes, ...enrichment },
+              childSequence,
+              key,
+              identity,
+              data: actualData,
+              capture: effectiveCapture,
+              reference: retainedReference,
+              parent: parentReference,
+              startTimeMs,
+              attempt,
+              links: prepared.links,
+            },
+            serializer,
+          );
+          if (generation === recordGeneration) cachedSelf = self;
+        }
+        const childRecords: ScopeRecord[] = [];
+        for (const child of children.values()) {
+          if (!child.settled) childRecords.push(child.record(effectiveCapture));
+        }
+        return { ...self, children: childRecords };
+      },
+      get data() {
+        return actualData;
       },
       get parent() {
         return parentReference;
@@ -545,10 +600,18 @@ export function createScopes(input: {
       child(data, childKey, options) {
         if (!parentKinds(data).includes(actualData.type))
           throw new Error("The operation is not permitted in this trace scope.");
-        const name =
-          childKey === undefined
-            ? ((input.durable ? semanticKey(data) : undefined) ?? `${data.type}:${childSequence++}`)
-            : `${data.type}:${segment(childKey)}`;
+        let name: string;
+        if (childKey === undefined) {
+          const semantic = input.durable ? semanticKey(data) : undefined;
+          if (semantic !== undefined) {
+            name = semantic;
+          } else {
+            name = `${data.type}:${childSequence++}`;
+            invalidateRecord();
+          }
+        } else {
+          name = `${data.type}:${segment(childKey)}`;
+        }
         return child(data, `${key}/${name}`, options);
       },
       find(data) {
@@ -642,6 +705,7 @@ export function createScopes(input: {
               ? totalUsage?.costUsd
               : (totalUsage?.costUsd ?? 0) + usage.costUsd,
         };
+        invalidateRecord();
         await parent?.usage(usage, callKey);
       },
       turnContent(content) {
@@ -668,6 +732,7 @@ export function createScopes(input: {
           errorCode: errorType ?? (error instanceof Error ? error.name : undefined),
         };
         if (operation !== undefined) operation.fail(terminalResult.error, terminalResult.errorCode);
+        invalidateRecord();
         changed();
       },
     };

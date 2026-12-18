@@ -9,7 +9,12 @@ import type { RouteHandlerArgs } from "#channel/routes.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { registerInProcessRun } from "#execution/hosts.js";
-import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
+import { SESSION_AGENT_ATTRIBUTE, bindRequestToAgent } from "#execution/request-agent.js";
+import {
+  SESSION_MEMBERS_ATTRIBUTE,
+  sessionAddressAttributes,
+  sessionMembersAttribute,
+} from "#execution/session-members.js";
 import { eveChannel } from "#eve-channel/index.js";
 import type { EveChannelConfig } from "#eve-channel/types.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
@@ -131,10 +136,22 @@ function user(name: string): SessionAuthContext {
   };
 }
 
-function createdBy(input: Parameters<typeof sessionMembersAttribute>[0]) {
+function createdBy(
+  input: Parameters<typeof sessionMembersAttribute>[0],
+  agent?: string,
+  continuationToken?: string,
+) {
   world.get.mockResolvedValue({
-    attributes: { [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input) },
+    attributes: {
+      [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
+      ...sessionAddressAttributes(continuationToken),
+      ...(agent !== undefined && { [SESSION_AGENT_ATTRIBUTE]: agent }),
+    },
   });
+}
+
+function servedBy(agent: string | undefined) {
+  return (request: Request) => bindRequestToAgent(request, agent);
 }
 
 beforeEach(() => {
@@ -351,6 +368,139 @@ describe("session access", () => {
   });
 });
 
+describe("sessions of agents served by one deployment", () => {
+  it.each(ROUTES.filter((route) => route.name !== "stubs"))(
+    "answers $name for another served agent's session the way it answers an unknown session",
+    async ({ method, path, body, unavailable }) => {
+      createdBy({ auth: alice, audienceAuth: alice }, "ref:private");
+      const sessionAccess = vi.fn(() => true);
+      const { response, attached, dispatched } = await request(
+        { auth: () => alice, sessionAccess },
+        method,
+        path,
+        body,
+        servedBy("ref:shared"),
+      );
+      expect(response.status).toBe(unavailable.status);
+      expect(await response.json()).toMatchObject(unavailable.body);
+      expect(attached).toEqual([]);
+      expect(dispatched).toEqual([]);
+      expect(sessionAccess).not.toHaveBeenCalled();
+    },
+  );
+
+  it("lets a served agent use its own sessions", async () => {
+    createdBy({ auth: alice }, "ref:shared");
+    const { attached } = await request(
+      { auth: () => alice },
+      "GET",
+      STREAM,
+      undefined,
+      servedBy("ref:shared"),
+    );
+    expect(attached).toEqual(["session"]);
+  });
+
+  it("keeps a served agent out of sessions recorded before agents were tracked", async () => {
+    createdBy({ auth: alice });
+    const { response } = await request(
+      { auth: () => alice },
+      "GET",
+      STREAM,
+      undefined,
+      servedBy("ref:shared"),
+    );
+    expect(response.status).toBe(404);
+  });
+
+  it("lets the deployment's own agent use sessions recorded before agents were tracked", async () => {
+    createdBy({ auth: alice });
+    const { attached } = await request(
+      { auth: () => alice },
+      "GET",
+      STREAM,
+      undefined,
+      servedBy(undefined),
+    );
+    expect(attached).toEqual(["session"]);
+  });
+
+  it("keeps the deployment's own agent out of a served agent's sessions", async () => {
+    createdBy({ auth: alice }, "ref:private");
+    const { response } = await request(
+      { auth: () => alice },
+      "GET",
+      STREAM,
+      undefined,
+      servedBy(undefined),
+    );
+    expect(response.status).toBe(404);
+  });
+});
+
+describe("operators across sessions of agents served by one deployment", () => {
+  it.each(ROUTES.filter((route) => route.name !== "stubs"))(
+    "keeps the deployment's runtime principal out of another served agent's session on $name",
+    async ({ method, path, body, unavailable }) => {
+      createdBy({ auth: alice, audienceAuth: alice }, "ref:private");
+      const { response, attached, dispatched } = await request(
+        { auth: () => deployment },
+        method,
+        path,
+        body,
+        servedBy("ref:shared"),
+      );
+      expect(response.status).toBe(unavailable.status);
+      expect(await response.json()).toMatchObject(unavailable.body);
+      expect(attached).toEqual([]);
+      expect(dispatched).toEqual([]);
+    },
+  );
+
+  it("keeps local development out of another served agent's session", async () => {
+    vi.stubEnv("EVE_DEV", "1");
+    try {
+      createdBy({ auth: alice }, "ref:private");
+      const { response, attached } = await request(
+        { auth: localDev() },
+        "GET",
+        STREAM,
+        undefined,
+        servedBy("ref:shared"),
+      );
+      expect(response.status).toBe(404);
+      expect(attached).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("lets the runtime principal use any session of the agent it reaches", async () => {
+    createdBy({ auth: alice, audienceAuth: alice }, "ref:shared");
+    const { attached } = await request(
+      { auth: () => deployment },
+      "GET",
+      STREAM,
+      undefined,
+      servedBy("ref:shared"),
+    );
+    expect(attached).toEqual(["session"]);
+  });
+
+  it("keeps the runtime principal out of a session whose agent is unknown or unreadable", async () => {
+    createdBy({ auth: alice });
+    expect(
+      (await request({ auth: () => deployment }, "GET", STREAM, undefined, servedBy("ref:shared")))
+        .response.status,
+    ).toBe(404);
+    world.get.mockRejectedValue(new WorkflowRunNotFoundError("session"));
+    expect(
+      (await request({ auth: () => deployment }, "GET", STREAM, undefined, servedBy("ref:shared")))
+        .response.status,
+    ).toBe(404);
+  });
+});
+
 describe("sessionAccess", () => {
   it("admits a non-member the policy allows, per request", async () => {
     createdBy({ auth: alice, audienceAuth: alice });
@@ -382,6 +532,94 @@ describe("sessionAccess", () => {
     const { response, attached } = await read(bob, STREAM, { sessionAccess });
     expect(response.status).toBe(500);
     expect(attached).toEqual([]);
+  });
+});
+
+describe("sessionAccess channel address", () => {
+  const BOARD_ADDRESS = "board-1:agent-1:thread:thread-1";
+
+  it("passes the address a channel started the session under", async () => {
+    createdBy({ auth: alice }, undefined, `board:${BOARD_ADDRESS}`);
+    const sessionAccess = vi.fn<NonNullable<EveChannelConfig["sessionAccess"]>>(() => true);
+    expect((await read(bob, STREAM, { sessionAccess })).attached).toEqual(["session"]);
+    expect(sessionAccess).toHaveBeenCalledWith(bob, {
+      channelAddress: { address: BOARD_ADDRESS, channel: "board" },
+      request: expect.any(Request),
+      sessionId: "session",
+    });
+  });
+
+  it("lets a rule admit the session whose address the caller owns and refuse another", async () => {
+    const readable = new Set(["board-1:agent-1:thread:thread-1"]);
+    const sessionAccess: NonNullable<EveChannelConfig["sessionAccess"]> = (_caller, context) =>
+      context.channelAddress?.channel === "board" && readable.has(context.channelAddress.address);
+
+    createdBy({ auth: alice }, undefined, `board:${BOARD_ADDRESS}`);
+    expect((await read(bob, STREAM, { sessionAccess })).attached).toEqual(["session"]);
+
+    createdBy({ auth: alice }, undefined, "board:board-1:agent-1:thread:thread-2");
+    const other = await read(bob, STREAM, { sessionAccess });
+    expect(other.response.status).toBe(404);
+    expect(other.attached).toEqual([]);
+    expect((await send(bob, { sessionAccess })).dispatched).toEqual([]);
+  });
+
+  it("passes no address for a session started without one", async () => {
+    createdBy({ auth: alice });
+    const sessionAccess = vi.fn<NonNullable<EveChannelConfig["sessionAccess"]>>(() => true);
+    await read(bob, STREAM, { sessionAccess });
+    expect(sessionAccess).toHaveBeenCalledWith(bob, {
+      request: expect.any(Request),
+      sessionId: "session",
+    });
+  });
+
+  it.each([
+    ["slack", "a token with no separator"],
+    ["slack:", "an empty address"],
+    [":x", "an empty channel"],
+  ])("passes no address for the recorded token %j (%s)", async (token) => {
+    createdBy({ auth: alice }, undefined, token);
+    const sessionAccess = vi.fn<NonNullable<EveChannelConfig["sessionAccess"]>>(() => false);
+    const { response } = await read(bob, STREAM, { sessionAccess });
+    expect(response.status).toBe(404);
+    expect(sessionAccess).toHaveBeenCalledTimes(1);
+    expect(sessionAccess.mock.calls[0]?.[1]).not.toHaveProperty("channelAddress");
+  });
+
+  it("splits a recorded token at its first separator", async () => {
+    createdBy({ auth: alice }, undefined, "board:b1:a1:thread:t1");
+    const sessionAccess = vi.fn<NonNullable<EveChannelConfig["sessionAccess"]>>(() => true);
+    await read(bob, STREAM, { sessionAccess });
+    expect(sessionAccess.mock.calls[0]?.[1]).toMatchObject({
+      channelAddress: { address: "b1:a1:thread:t1", channel: "board" },
+    });
+  });
+
+  it("passes a scheduled send's placeholder as the session's address", async () => {
+    const hash = "a".repeat(64);
+    createdBy({ auth: alice }, undefined, `slack:eve-scheduled-send:${hash}`);
+    const sessionAccess = vi.fn<NonNullable<EveChannelConfig["sessionAccess"]>>(() => true);
+    await read(bob, STREAM, { sessionAccess });
+    expect(sessionAccess.mock.calls[0]?.[1]).toMatchObject({
+      channelAddress: { address: `eve-scheduled-send:${hash}`, channel: "slack" },
+    });
+  });
+
+  it("does not consult the rule for a member of an addressed session", async () => {
+    createdBy({ auth: alice }, undefined, `board:${BOARD_ADDRESS}`);
+    const sessionAccess = vi.fn<NonNullable<EveChannelConfig["sessionAccess"]>>(() => false);
+    expect((await read(alice, STREAM, { sessionAccess })).attached).toEqual(["session"]);
+    expect(sessionAccess).not.toHaveBeenCalled();
+  });
+
+  it("refuses a non-member without consulting the rule when the address was too long to record", async () => {
+    createdBy({ auth: alice }, undefined, `board:${"x".repeat(300)}`);
+    const sessionAccess = vi.fn<NonNullable<EveChannelConfig["sessionAccess"]>>(() => true);
+    const { response, attached } = await read(bob, STREAM, { sessionAccess });
+    expect(response.status).toBe(404);
+    expect(attached).toEqual([]);
+    expect(sessionAccess).not.toHaveBeenCalled();
   });
 });
 
@@ -437,6 +675,7 @@ async function request(
   method: "GET" | "POST",
   path: string,
   body?: Record<string, unknown>,
+  prepare?: (request: Request) => void,
 ): Promise<{
   readonly attached: string[];
   readonly dispatched: string[];
@@ -492,6 +731,8 @@ async function request(
     body === undefined
       ? { method }
       : { body: JSON.stringify(body), headers: { "content-type": "application/json" }, method };
-  const response = (await route.handler(new Request(url, init), args)) as Response;
+  const incoming = new Request(url, init);
+  prepare?.(incoming);
+  const response = (await route.handler(incoming, args)) as Response;
   return { attached, dispatched, response };
 }

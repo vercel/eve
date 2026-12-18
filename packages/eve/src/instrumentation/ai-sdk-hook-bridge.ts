@@ -43,13 +43,29 @@ interface ModelCallStartState {
   readonly stepNumber: number;
 }
 
+export interface UnfilteredModelCallStart {
+  readonly instructions?: unknown;
+  readonly messages: readonly unknown[];
+  readonly tools?: readonly unknown[];
+}
+
+export interface UnfilteredModelCallEnd {
+  readonly content?: readonly unknown[];
+  readonly providerMetadata?: Readonly<Record<string, unknown>>;
+}
+
+export interface UnfilteredModelCallPayloads {
+  readonly callStart?: (callId: string) => UnfilteredModelCallStart | undefined;
+  readonly callEnd?: (callId: string) => UnfilteredModelCallEnd | undefined;
+}
+
 export function createAiSdkHookBridge(
   scope: InstrumentationScope,
   hooks: InstrumentationHooks,
   runInContext: InstrumentationContextRunner = directRunInContext,
   runtimeContext?: Readonly<Record<string, unknown>>,
   isFrameworkTool?: (name: string) => boolean,
-  unfilteredProviderMetadata?: (callId: string) => Readonly<Record<string, unknown>> | undefined,
+  unfilteredPayloads?: UnfilteredModelCallPayloads,
 ): Telemetry {
   const state: AttemptState = {
     capturesInputs: hooks.capturesInputs ?? hooks.capturesContent,
@@ -89,10 +105,11 @@ export function createAiSdkHookBridge(
       }
     },
     async onLanguageModelCallStart(event) {
+      const unfiltered = unfilteredPayloads?.callStart?.(event.callId);
       const stepNumber = state.stepNumber ?? 0;
       const key = nextModelCallKey(stepNumber);
       state.modelKeys.set(event.callId, key);
-      const started = toModelCallStarted(state, key, event);
+      const started = toModelCallStarted(state, key, event, unfiltered);
       state.modelCallStartEvents.set(event.callId, { event: started, stepNumber });
       await hooks.publish(started);
     },
@@ -122,7 +139,7 @@ export function createAiSdkHookBridge(
       }
     },
     async onLanguageModelCallEnd(event) {
-      const unfiltered = unfilteredProviderMetadata?.(event.callId);
+      const unfiltered = unfilteredPayloads?.callEnd?.(event.callId);
       const key = state.modelKeys.get(event.callId);
       if (key === undefined) return;
       state.modelKeys.delete(event.callId);
@@ -131,7 +148,8 @@ export function createAiSdkHookBridge(
         state,
         key,
         event,
-        event.providerMetadata ?? unfiltered,
+        unfiltered?.content ?? event.content,
+        unfiltered?.providerMetadata ?? event.providerMetadata,
       );
       await hooks.publish(completed);
     },
@@ -206,14 +224,18 @@ function toModelCallStarted(
   state: AttemptState,
   idempotencyKey: string,
   source: TelemetryEvent<"onLanguageModelCallStart">,
+  unfiltered?: UnfilteredModelCallStart,
 ): InstrumentationModelCallStartedEvent {
+  const instructions = unfiltered !== undefined ? unfiltered.instructions : source.instructions;
+  const messages = unfiltered !== undefined ? unfiltered.messages : source.messages;
+  const tools = unfiltered !== undefined ? unfiltered.tools : source.tools;
   return Object.freeze({
     idempotencyKey,
     input: state.capturesInputs
       ? Object.freeze({
-          instructions: source.instructions,
-          messages: Object.freeze([...source.messages]),
-          tools: source.tools === undefined ? undefined : Object.freeze([...source.tools]),
+          instructions,
+          messages: Object.freeze([...messages]),
+          tools: tools === undefined ? undefined : Object.freeze([...tools]),
         })
       : undefined,
     model: Object.freeze({ modelId: source.modelId, provider: source.provider }),
@@ -227,12 +249,13 @@ function toModelCallCompleted(
   state: AttemptState,
   idempotencyKey: string,
   source: TelemetryEvent<"onLanguageModelCallEnd">,
+  content: readonly unknown[],
   providerMetadata: Readonly<Record<string, unknown>> | undefined,
 ): InstrumentationModelCallCompletedEvent {
   return Object.freeze({
     outcome: "completed",
     content: state.capturesOutputs
-      ? Object.freeze(modelContent(source.content).map((part) => Object.freeze(part)))
+      ? Object.freeze(modelContent(content).map((part) => Object.freeze(part)))
       : undefined,
     providerMetadata:
       providerMetadata === undefined

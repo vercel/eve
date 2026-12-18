@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { defineState } from "#definitions/authoring/state.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { deserializeContext, serializeContext } from "#context/serialize.js";
+import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
 
 function runInContext<T>(fn: () => T): T {
   return contextStorage.run(new ContextContainer(), fn);

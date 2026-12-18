@@ -33,7 +33,7 @@ export function catalogLayerFor(options?: { readonly trackDynamicTools?: boolean
       const existing = await below();
       const step = run.where.step;
       if (!trackDynamicTools || step === undefined) return existing;
-      const table = await run.tools();
+      const table = run.tools;
       const { callable, offered } = await reached(run, step, table);
       if (offered.tools || offered.searchableSkills || offered.subscriptions) return existing;
       return { ...existing, ...dynamicTools(run, callable, table) };
@@ -74,6 +74,24 @@ export function catalogLayerFor(options?: { readonly trackDynamicTools?: boolean
 }
 
 export const catalogLayer: HarnessLayer = catalogLayerFor();
+
+export const standaloneCatalogLayer: HarnessLayer = {
+  id: "eve.tools.runtime",
+  label: "eve's tool runtime",
+  resolveTools: async (run, below) => {
+    const table = await below();
+    const step = run.where.step;
+    if (step === undefined) return table;
+    const built = buildStepCatalog({
+      ctx: run.container,
+      defer: false,
+      endsTurn: step.endsTurn,
+      session: step.session,
+      table,
+    });
+    return { ...table, catalog: built };
+  },
+};
 
 async function reached(run: InternalLayerRun, step: StepInfo, table: ToolTable) {
   const callable = callableOf({

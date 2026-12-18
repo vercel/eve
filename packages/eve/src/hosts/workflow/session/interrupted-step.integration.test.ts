@@ -11,7 +11,6 @@ import {
 import { createTask, readTaskTable, workingTasks, writeTaskTable } from "#execution/tasks/table.js";
 import { askApprovals } from "#harness/hitl/approvals.js";
 import { typedResponseId } from "#harness/hitl/index.js";
-import { TOOL_RESULT_BOUNDARY } from "#harness/messages.js";
 import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { storedProjection } from "#harness/session-machine/view.js";
@@ -79,7 +78,7 @@ it("fails the turn with a fixed failure, never what a step's last attempt threw"
     admission: commitOf([]),
     attempt: readInterruptedAttempt(0, []),
     ctx,
-    failed: { error: new TypeError("bad row: Alice's account number is 4242") },
+    failed: { error: new TypeError("bad row: Alice's account number is ACCT-9988-SECRET") },
     publish: async (events, current) => {
       published.push(...[events].flat());
       return current;
@@ -93,12 +92,12 @@ it("fails the turn with a fixed failure, never what a step's last attempt threw"
     error: { code: "TURN_FAILED", id: expect.any(String), message },
     outcome: "failed",
   });
-  expect(JSON.stringify(published)).not.toContain("4242");
+  expect(JSON.stringify(published)).not.toContain("ACCT-9988-SECRET");
   expect(result).toMatchObject({ result: { settled: { isError: true, output: message } } });
   const errorId = (settled!.data as { readonly error: { readonly id: string } }).error.id;
   expect(JSON.stringify(logged.mock.calls)).toContain(errorId);
   expect(JSON.stringify(logged.mock.calls)).toContain("TypeError");
-  expect(JSON.stringify(logged.mock.calls)).not.toContain("4242");
+  expect(JSON.stringify(logged.mock.calls)).not.toContain("ACCT-9988-SECRET");
 });
 
 it("leaves a turn stopped while its step kept failing open for its cancel", async () => {
@@ -159,8 +158,8 @@ it.each([
   },
   {
     assistantParts: [{ name: "launch_date", output: "Friday", type: "tool" as const }],
-    expectedBetween: { content: TOOL_RESULT_BOUNDARY, role: "assistant" },
-    label: "tool-only history needing a boundary",
+    expectedBetween: undefined,
+    label: "tool-only history without synthetic boundary",
     message: "Any update?",
     replyText: "Still Friday.",
   },
@@ -217,7 +216,7 @@ it.each([
         ],
         role: "tool",
       },
-      expectedBetween,
+      ...(expectedBetween !== undefined ? [expectedBetween] : []),
       expect.objectContaining({ content: message, role: "user" }),
       { content: replyText, role: "assistant" },
     ]);

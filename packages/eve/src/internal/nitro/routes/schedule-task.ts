@@ -6,7 +6,7 @@ import {
   resolveNitroCompiledArtifactsSource,
   type NitroArtifactsConfig,
 } from "#internal/nitro/routes/runtime-artifacts.js";
-import { areSchedulesDisabled, EVE_SCHEDULES_DISABLED_ENV } from "#schedules/internal/disabled.js";
+import { schedulesDisabledReason } from "#schedules/internal/disabled.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { loadResolvedCompiledScheduleByTaskName } from "#schedules/runtime/resolve-schedule.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
@@ -21,11 +21,12 @@ export async function dispatchScheduleTask(
   | { scheduleId: string; sessionIds: readonly string[] }
   | { skipped: "schedules-disabled"; taskName: string }
 > {
-  if (areSchedulesDisabled()) {
+  const disabledReason = schedulesDisabledReason();
+  if (disabledReason !== undefined) {
     if (!loggedSchedulesDisabled) {
       loggedSchedulesDisabled = true;
       log.info(
-        `Schedules are disabled in this process (${EVE_SCHEDULES_DISABLED_ENV}); skipping "${taskName}"`,
+        `Schedules are disabled in this process (${disabledReason}); skipping "${taskName}"`,
       );
     }
     return { skipped: "schedules-disabled", taskName };

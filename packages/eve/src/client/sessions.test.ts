@@ -208,7 +208,7 @@ describe("Client.sessions", () => {
 
   it("attaches without I/O and sends every operation through ID-only routes", async () => {
     const requests: Array<{ readonly body?: string; readonly url: string }> = [];
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (request, init) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (request, init) => {
       const url = String(request);
       requests.push({ body: init?.body as string | undefined, url });
       return Response.json(
@@ -216,7 +216,7 @@ describe("Client.sessions", () => {
         { status: 202 },
       );
     });
-    const client = new Client({ baseUrl: "https://eve.test" });
+    const client = new Client({ baseUrl: "https://eve.test", credentials: "include" });
 
     const session = client.sessions.attach("wrun_A");
     expect(requests).toHaveLength(0);
@@ -236,6 +236,9 @@ describe("Client.sessions", () => {
     ]);
     expect(JSON.parse(requests[0]!.body!)).toEqual({ message: "follow-up" });
     expect(JSON.parse(requests[5]!.body!)).toEqual({ reason: "fresh start" });
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(init?.credentials).toBe("include");
+    }
     expect(session.state).toEqual({ sessionId: "wrun_A", streamIndex: 0 });
   });
 
@@ -243,15 +246,17 @@ describe("Client.sessions", () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValue(Response.json({ ok: true, status: "accepted" }, { status: 202 }));
-    const session = new Client({ baseUrl: "https://eve.test" }).sessions.attach("session/1", {
-      streamIndex: 4,
-    });
+    const session = new Client({
+      baseUrl: "https://eve.test",
+      credentials: "include",
+    }).sessions.attach("session/1", { streamIndex: 4 });
 
     await expect(session.prewarm()).resolves.toEqual({ status: "accepted" });
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(fetchMock.mock.calls[0]?.[0]).toBe("https://eve.test/eve/v1/session/session%2F1");
     expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("POST");
     expect(fetchMock.mock.calls[0]?.[1]?.body).toBeUndefined();
+    expect(fetchMock.mock.calls[0]?.[1]?.credentials).toBe("include");
     expect(session.state).toEqual({ sessionId: "session/1", streamIndex: 4 });
   });
 
@@ -302,7 +307,7 @@ describe("Client.sessions", () => {
     });
 
     let deliveries = 0;
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
       if ((init?.method ?? "GET") === "POST") {
         deliveries += 1;
         return Response.json(
@@ -313,7 +318,7 @@ describe("Client.sessions", () => {
       return Response.json({ error: "not ready", ok: false }, { status: 404 });
     });
 
-    const client = new Client({ baseUrl: "https://eve.test" });
+    const client = new Client({ baseUrl: "https://eve.test", credentials: "include" });
     const { session } = await client.sessions.create({ message: "first" });
     await session.send("second");
     await session.respond([{ interactionId: "i_1", text: "Approved." }]);
@@ -321,6 +326,9 @@ describe("Client.sessions", () => {
     await Promise.allSettled(cancelPromises);
 
     expect(deliveries).toBe(4);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(init?.credentials).toBe("include");
+    }
     expect(lockedCancels).toEqual([]);
     expect(cancelRejections).toEqual([]);
   });

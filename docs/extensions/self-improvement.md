@@ -51,14 +51,135 @@ Merge the telemetry policy with existing host instrumentation when present.
 The extension reads Agent Runs metadata and stores pseudonymized outcomes;
 it does not fetch conversation transcripts or raw tool arguments. Pass optional `telemetry.classify(call)` to add short,
 content-free attributes to each tool observation, such as a subcommand or an
-error category, and to mark calls whose result reports a failure. Failed calls
-keep their error class and code, a non-zero `exitCode` counts as a failure,
-and delegated subagent calls are observed too. The analyst receives a
-pseudonymous breakdown of each finding and can close it with a `no-action`
-decision. Set `telemetry.traces` to also read recent Agent Runs traces and keep
-only content-free aggregates such as statuses, error codes, finish reasons,
-step counts and token usage. Pass optional `signals(window)` to merge host findings
-(such as thumbs-down feedback or online eval drops) into ranking.
+error category, and to mark calls whose result reports a failure. The host
+can inspect the error code locally. The extension masks unrecognized codes
+copied from provider results before storing the observation. A non-zero
+`exitCode` counts as a failure, and delegated subagent calls are observed too. Before choosing `no-action`,
+the analyst checks for gaps in evidence collection. A reproducible gap can
+trigger a tested draft PR without a separate request. Set `telemetry.traces`
+to read recent Agent Runs traces and keep only content-free aggregates such as
+statuses, error codes, finish reasons, step counts and token usage. Pass optional
+`signals(window)` to rank host findings such as thumbs-down feedback or eval drops.
+
+## Diagnose unclassified tool failures
+
+`Report.failureCoverage` counts failed or degraded tool executions, including retries, and how many lack a specific category or error code. A generic `CALL_FAILED` or `ACTION_RESULT_FAILED` code alone does not explain a failure. A blocked repeat still appears in the session as a failed call but does not count as another execution.
+
+The extension checks known error names, codes, HTTP status fields, and explicit diagnostics before it falls back to error text. It keeps the host's specific category. If a tool replaces an error before returning it, preserve a safe error name or classify the result in `telemetry.classify`. Don't put private details in identifiers. The extension cannot recover information that the tool discarded.
+
+Use `toolFailureCategory` from `@eve/self-improvement/telemetry` in a tool adapter to label a known failure **before** replacing its message. Pass the tool name and the original `error` or failed `output`. The helper returns a built-in category or `undefined`; it does not decide whether the call failed, run the host classifier, or store anything. For example, a tracing adapter can use the same categories as the observation hook:
+
+```ts
+import { toolFailureCategory } from "@eve/self-improvement/telemetry";
+
+function failureLabel(error: Error) {
+  return toolFailureCategory({ name: "git__gh", error }) ?? "other";
+}
+```
+
+`failureCoverage.comparison` compares the result with the previous message-based rules on the same calls. `compared` excludes older observations without a comparison. `resolved` counts newly identified causes, `changed` counts different labels, `lost` counts withdrawn labels, and `unresolved` counts calls that neither version could explain. Remaining calls kept their classification. These counts measure attribution, not accuracy or task success.
+
+### Investigate a recurring failure
+
+A complete cycle without write gaps groups failures by tool and available operation fields. It distinguishes returned machine codes (`code` or `error.code`) using a keyed fingerprint, not the code text. Without one it groups by signature, error shape, status and exit details. A family needs at least five unexplained calls from at least two root sessions. If at least a quarter of the tool's failures lack a cause, the cycle can rank one such `classification` finding after corrections and friction. Other families remain eligible after the selected family has been investigated on the same base.
+
+A recurring code can suggest a cause when some results include an explicit HTTP status and others omit it. The extension compares the previous complete window (at least three supporting roots) with at least two new supporting roots in the current window. Disagreement prevents a proposal. A hash, a log line or repeated attempts by one session cannot establish a cause. The analyst and maintainer receive a `failureCase` with counts and, for machine codes, synthetic example and control inputs. They must reproduce the distinction from the tool's contract. A candidate never changes the live classification or authorizes a retry. A proposal based on such an association requires human review and cannot auto-merge or deploy through the controller, even in `ship` mode.
+
+`Report.failureCoverage.learning` counts recurring families, candidate associations, same-input retries, repeated failures, recoveries and blocked calls. A recovery requires the next matching execution to succeed without degradation. Both attempts must have a known duration, the same tool, caller, session, turn and input fingerprint, and must not overlap. Back-to-back executions count; tied end times do not. Ignore blocked repeats. A failed retry followed by success counts as one repeated failure and one recovery. An unrelated success earns no credit. Older versions counted any later success of the same tool. Don't compare those rates directly. Missing learning data does not mean zero failures. If `recovery.available` is false, ignore retry and recovery estimates, including signature-level unrecovered counts.
+
+### Prevent repeated invalid input
+
+Use `toolFailure` from `@eve/self-improvement/telemetry` to throw a fixed, model-visible explanation at the source. The failure kind supplies a stage and recovery guidance without copying provider text. For example, `lease_timeout` means execution never started. `outcome_unknown` means an effect might have occurred and the agent should check before trying again. It stays unclassified.
+
+For ordinary tools, call `guardToolInput` **after** authorization. Throw `toolFailure("invalid_input")` only for a deterministic validation error before any side effect. Pass every input that affects validation. This example assumes the tool has already checked access:
+
+```ts
+import type { ToolContext } from "eve/tools";
+import { guardToolInput, toolFailure } from "@eve/self-improvement/telemetry";
+
+function validateRange(ctx: ToolContext, input: { start: number; end: number }) {
+  return guardToolInput(ctx, input, async () => {
+    if (input.start > input.end) throw toolFailure("invalid_input");
+    return input;
+  });
+}
+```
+
+After rejection, a new call with the same JSON input, tool and caller in this turn gets a correction hint instead of running the callback. Matching ignores object key order, not array order. Represent significant order with arrays. The guard remembers at most 32 rejections as keyed fingerprints in session state. Changed inputs, new turns and replay of the original call still run. Anonymous or mixed-caller turns and inputs that cannot be fingerprinted safely skip the guard. It does not stop parallel calls, retry anything, replace authorization or provide idempotency. Do not use it inside a workflow step, convert sign-in or cancellation signals, or use it for mutable state or uncertain writes.
+
+### Test recovery decisions
+
+For inferred associations and later proposals for a tool with a retained checkpoint, supply `verification.recovery` alongside smoke, authentication and `verification.change`. Until the challenge passes, the controller cannot verify the proposal. These proposals always require human review.
+
+The trusted host receives `{ target, baseline, head, previousHeads, previous, preview }` after the normal preview checks pass. `previous`, if present, identifies the last roster by head, digest (`seal`) and size (`count`). Return a `RecoveryPanel` from `@eve/self-improvement/core`:
+
+- `used`: opaque IDs of all development and selection examples.
+- `challenge`: fresh `{ id, before }` baseline grades disjoint from `used` and prior challenges. Optionally include `reference` on every row for a preselected, equal-budget alternative. The candidate has to preserve successes of either comparator. Matching a reference win is not a new rescue.
+- `regressions`: the complete previous roster for this tool, retaining confirmed improvements even from rejected revisions. Use the stronger grade from the original comparison and the best confirmed result since then.
+- `evaluate()`: once the roster digest is saved, grade the exact candidate. Return `{ base, head, results: [{ id, after }] }` with each case exactly once. The host owns durable synthetic fixtures, grades and identities. Never let candidate code choose cases or grade its own work.
+
+Use `solved` for an exact success, `miss` for an unanswered task, `abstain` for a required abstention and `wrong` for an incorrect answer. Require 20 or more fresh cases including an abstention control and five or more fresh `miss` or `wrong` to `solved` gains. Correcting `wrong` to `abstain` also raises the bar for later rounds but earns no rescue credit. Other changes fail. Compare the reported solved and wrong totals too. Passing means improvement, not high accuracy.
+
+The private checkpoint tracks digests, counts and revision IDs across experiments and base changes for the same tool and installation. It expires after `privacy.ledgerDays` without an update. A renamed tool starts a new history. After evaluation starts, the same head cannot draw again. A lost or malformed result earns no wins. Limit development and fresh sets to 10,000 each and all replayed and fresh cases together to 50,000. At capacity the check stops; it never drops old cases to pass. Use synthetic data only and avoid production side effects.
+
+## Find shared chat problems
+
+A reply can be wrong even when every tool succeeds. To count problems across
+people, add `telemetry.friction` to the mount. It's off by default. Supply two
+policies based on verified identity: `include` for participants who opted in
+and `authorize` for people who may read the report. For example, if your
+authenticator sets these attributes:
+
+```ts title="agent/extensions/self-improvement.ts"
+export default selfImprovement({
+  // ...
+  telemetry: {
+    friction: {
+      include: (caller) => caller.attributes.frictionOptIn === "yes",
+      authorize: (caller) => caller.attributes.frictionReviewer === "yes",
+    },
+  },
+});
+```
+
+In a private conversation, ask for the weekly top three chat problems
+(`self-improvement__status` with `friction: true`). You need both normal
+status access and `friction.authorize` approval. The report covers the
+previous Monday through Sunday in UTC. Each account counts once per issue,
+even across sessions. Percentages use all measured accounts that week.
+
+The extension checks short final replies locally, for example when the agent
+asks for a direct message in an existing direct conversation. It also accepts
+fixed categories for explicit corrections. The report separates feedback
+without a matching answer and possible patterns such as repeated requests
+after handoffs. These are leads, not proof of a cause. The report contains
+no chat text, account identifiers, or links to conversations.
+
+The report requires activity on all seven days and at least 20 measured
+accounts. It omits categories with fewer than five people on either side.
+Ordinary cycles don't see the counts unless you explicitly list issue codes
+in `friction.shareWithCycles`. Check who can read cycle results before
+enabling that option. See the [package README](https://github.com/vercel/eve/tree/main/packages/eve-self-improvement#weekly-chat-friction)
+for eligibility, retention, and coverage limits.
+
+## Learn from completed conversations
+
+Set `telemetry.transcripts` on the host to review new exchanges as turns finish. This is independent of `telemetry.traces` and `telemetry.friction`: it works with `privateTelemetry`, never fetches saved chats or changes trace capture, and does not inherit `friction.include` or `friction.shareWithCycles`. It is off by default.
+
+```ts
+telemetry: {
+  transcripts: {
+    model: "typesafe-ai/jev",
+    sampleRate: 0.25,
+  },
+},
+```
+
+Each sampled exchange adds one [decision model](/docs/guides/decide) call at turn settlement. It can add cost and latency. The extension passes a 2.5-second abort signal, disables retries and requests zero data retention and no transcripts from AI Gateway. The host's model routing and instrumentation policies still apply. Sampling is stable per turn and defaults to all eligible exchanges.
+
+The model sees one authenticated user's text request and the final text reply, each at most 6,000 characters. The extension skips mixed senders, multiple deliveries, attachments, schedules, delegated turns and missing replies. It does not include tool calls, reasoning or prior messages. Channel text can contain a wrapper. Use `selectRequest({ channel, caller, text })` to strip it or return `undefined` to skip a channel or sender. The hook ignores inputs over 32,000 characters before selection.
+
+The private observation keeps only the selected label or an unavailable marker, not the exchange. Each cycle reports review coverage and counts a pattern once per session. It takes at least three sessions and two distinct callers to rank a `friction` finding. These are possible problems, not explicit feedback: missed intent, ignored constraints, redundant questions, unfulfilled actions or excessive detail. The analyst must reproduce a problem before proposing a change.
 
 ## Choose who can run it
 

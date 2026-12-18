@@ -1,5 +1,10 @@
 import { type ContextAccessor, type ContextKey, resolveKey } from "#context/key.js";
-import { LocalDevRequestKey, type LocalDevRequestProvenance } from "#context/keys.js";
+import {
+  AuthKey,
+  LocalDevRequestKey,
+  type LocalDevRequestProvenance,
+  type SessionAuthContext,
+} from "#context/keys.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { nodeBuiltin } from "#shared/node-runtime.js";
 
@@ -135,19 +140,27 @@ function abortReasonOf(signal: AbortSignal): unknown {
 }
 
 export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
-  const stack: { active: boolean; readonly id: number; readonly store: T; pending: boolean }[] = [];
+  const stack: {
+    active: boolean;
+    readonly id: number;
+    readonly priority?: "foreground" | "background";
+    readonly store: T;
+    pending: boolean;
+  }[] = [];
   const waiters: {
     readonly priority: "foreground" | "background";
     readonly wake: () => void;
   }[] = [];
   let nextId = 0;
+  let wakeScheduled = false;
   const hasPending = () => stack.some((entry) => entry.pending);
   const wakeNext = () => {
-    if (!hasPending()) {
-      queueMicrotask(() => {
-        if (!hasPending()) waiters.shift()?.wake();
-      });
-    }
+    if (wakeScheduled || waiters.length === 0 || hasPending()) return;
+    wakeScheduled = true;
+    queueMicrotask(() => {
+      wakeScheduled = false;
+      if (!hasPending()) waiters.shift()?.wake();
+    });
   };
   const enqueueWaiter = (
     priority: "foreground" | "background",
@@ -224,7 +237,7 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
           throw abortReasonOf(signal);
         }
       }
-      const guard = { active: true, id: (nextId += 1), pending: true, store: {} as T };
+      const guard = { active: true, id: (nextId += 1), pending: true, priority, store: {} as T };
       stack.push(guard);
       try {
         return await fn();
@@ -233,6 +246,7 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
       }
     },
     suspend(fn, owner) {
+      if (stack.length === 0) return fn();
       if (
         owner !== undefined &&
         !stack.some(
@@ -247,6 +261,8 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
         return fn();
       }
       const saved = stack.splice(0, stack.length);
+      const priority =
+        saved.find((frame) => frame.priority !== undefined)?.priority ?? "foreground";
       const restore = () => {
         for (const frame of saved) {
           if (frame.active) stack.push(frame);
@@ -257,18 +273,18 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
       try {
         const result = fn();
         asyncResult = result instanceof Promise;
-        if (asyncResult) {
-          wakeNext();
-          return (async () => {
-            try {
-              return await (result as Promise<unknown>);
-            } finally {
-              while (hasPending()) await enqueueWaiter("foreground", undefined);
-              restore();
+        if (!asyncResult) return result;
+        wakeNext();
+        return (async () => {
+          try {
+            return await (result as Promise<unknown>);
+          } finally {
+            while (saved.some((frame) => frame.active) && hasPending()) {
+              await enqueueWaiter(priority, undefined);
             }
-          })() as typeof result;
-        }
-        return result;
+            restore();
+          }
+        })() as typeof result;
       } finally {
         if (!asyncResult) restore();
       }
@@ -320,7 +336,15 @@ export function withContextScopeValue<T>(key: symbol, value: unknown, fn: () => 
 }
 
 export function withoutActiveContextScope<T>(fn: () => T, owner?: unknown): T {
-  return storage.suspend !== undefined ? storage.suspend(fn, owner) : fn();
+  if (storage.suspend !== undefined) return storage.suspend(fn, owner);
+  const current = storage.getStore();
+  if (current === undefined) return fn();
+  if (owner !== undefined && current.context !== owner) return fn();
+  return storage.run({ context: undefined }, fn);
+}
+
+export function isActiveContext(ctx: AlsContext): boolean {
+  return storage.getStore()?.context === ctx;
 }
 
 export function runWithIsolatedAsyncContext<T>(
@@ -334,6 +358,14 @@ export function runWithIsolatedAsyncContext<T>(
     return fn();
   }
   return storage.runExclusive(fn, options);
+}
+
+/**
+ * The caller of the session code is running for, or `undefined` outside eve-run code. Unlike `loadContext`, it never throws,
+ * so a library that serves several callers from one process can read who the current one is without being handed the context.
+ */
+export function getCurrentAuth(): SessionAuthContext | null | undefined {
+  return contextStorage.getStore()?.get(AuthKey);
 }
 
 export function loadContext(): AlsContext {

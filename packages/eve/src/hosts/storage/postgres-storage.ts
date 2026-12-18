@@ -1,4 +1,4 @@
-import type { SessionStorage } from "#hosts/fenced/storage.js";
+import type { SessionStorage, StoredEntry } from "#hosts/fenced/storage.js";
 
 export interface PostgresQueryable {
   query(
@@ -50,6 +50,30 @@ export function createPostgresStorage(
     await ready;
     return db.query(text, values);
   };
+  let batch: { keys: string[]; rows: Promise<Map<string, StoredEntry>> } | undefined;
+  const readChunk = (key: string) => {
+    if (!batch) {
+      const keys: string[] = [];
+      const rows = Promise.resolve().then(async () => {
+        if (batch?.keys === keys) batch = undefined;
+        const params = keys.map((_, i) => `$${i + 1}`).join(", ");
+        const result = await run(
+          `SELECT key, value, version FROM ${table} WHERE key IN (${params})`,
+          keys,
+        );
+        return new Map(
+          result.rows.map((row) => [
+            String(row.key),
+            { value: String(row.value), version: String(row.version) },
+          ]),
+        );
+      });
+      batch = { keys, rows };
+    }
+    const current = batch;
+    if (current.keys.push(key) === 32) batch = undefined;
+    return current.rows.then((rows) => rows.get(key));
+  };
   return {
     async cas(key, expectedVersion, value) {
       if (expectedVersion === null) {
@@ -77,6 +101,7 @@ export function createPostgresStorage(
       await run(`DELETE FROM ${table} WHERE starts_with(key, $1)`, [prefix]);
     },
     async get(key) {
+      if (key.startsWith("chunk:")) return readChunk(key);
       const { rows } = await run(`SELECT value, version FROM ${table} WHERE key = $1`, [key]);
       const row = rows[0];
       return row === undefined

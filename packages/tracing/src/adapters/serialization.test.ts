@@ -135,6 +135,7 @@ describe("GenAI message attributes", () => {
     expect(instructions).toBeDefined();
     expect(instructions!.length).toBeLessThanOrEqual(CONTENT_ATTRIBUTE_LIMIT);
     expect(instructions!).toContain("… [truncated]");
+    // @timing-ok: linear-time guard over 1M-character attributes; quadratic truncation takes minutes
     expect(elapsed).toBeLessThan(2_000);
   });
 

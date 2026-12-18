@@ -163,6 +163,7 @@ describe("createNodeEsmCompatBannerPlugin", () => {
     const startedAt = performance.now();
     const result = createNodeEsmCompatBannerPlugin().renderChunk.call({ parse }, code);
 
+    // @timing-ok: linear-time guard on adjacent-comment scanning; quadratic behavior over the comment run explodes
     expect(performance.now() - startedAt).toBeLessThan(1_000);
     expect(parse).not.toHaveBeenCalled();
     expect(result?.code).toContain("const __dirname =");

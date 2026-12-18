@@ -1,3 +1,37 @@
+import { posix, win32 } from "node:path";
+
+function relativePackagePath(
+  path: Pick<typeof posix, "relative" | "isAbsolute">,
+  packageRoot: string,
+  file: string,
+): string {
+  const root = packageRoot.replaceAll("\\", "/");
+  const direct = path.relative(root, file).replaceAll("\\", "/");
+  if (!direct.startsWith("../") && direct !== ".." && !path.isAbsolute(direct)) return direct;
+  const trimmed = root.replace(/\/+$/, "");
+  const lowerRoot = trimmed.toLowerCase();
+  const lowerFile = file.toLowerCase();
+  if (lowerFile === lowerRoot) return ".";
+  if (lowerFile.startsWith(`${lowerRoot}/`)) return file.slice(trimmed.length + 1);
+  return direct;
+}
+
+export function workflowTransformFilename(
+  projectRoot: string,
+  absolutePath: string,
+  packageRoot: string,
+): string {
+  const file = absolutePath.replaceAll("\\", "/");
+  const path = /^(?:[a-z]:\/|\/\/)/i.test(file) ? win32 : posix;
+  const packagePath = relativePackagePath(path, packageRoot, file);
+  const prefix = path === win32 ? /^(?:dist\/)?src\//i : /^(?:dist\/)?src\//;
+  if (prefix.test(packagePath)) return packagePath.replace(prefix, (match) => match.toLowerCase());
+
+  const relative = path.relative(projectRoot.replaceAll("\\", "/"), file).replaceAll("\\", "/");
+  if (path.isAbsolute(relative) || relative.includes(":")) return path.basename(file);
+  return relative.replace(/^(?:\.\.\/)+/, "") || ".";
+}
+
 const LEGACY_WORKFLOW_FILES = new Map([
   ["hosts/workflow/agent-sessions/steps", "execution/agent-sessions/steps"],
   ["hosts/workflow/code-mode/agent-call", "execution/code-mode/agent-call"],

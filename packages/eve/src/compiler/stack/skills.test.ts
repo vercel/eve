@@ -3,8 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   beforeModelCall,
   callSkills,
-  evaluationError,
   definitionSession,
+  evaluateValues,
+  evaluationError,
 } from "#testing/definition-session.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -13,7 +14,6 @@ import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { defineSkill } from "#definitions/authoring/skill.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { evaluateValues } from "#definitions/harness/stack.js";
 import {
   forgetSessionLive,
   installStack as installDefinitions,

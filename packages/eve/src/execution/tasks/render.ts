@@ -1,4 +1,4 @@
-import type { TaskCancelResult, TaskWaitResult } from "#protocol/task-calls.js";
+import type { AwaitingTask, TaskCancelResult, TaskWaitResult } from "#protocol/task-calls.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { formatDuration } from "#shared/format-duration.js";
@@ -25,6 +25,7 @@ const TASK_SYSTEM_BLOCK_OPENING = [
 const TASK_SYSTEM_BLOCK_CLOSING = [
   "- Don't redo work you delegated. Never use sleep or shell commands to wait for a task.",
   `- To correct or continue an agent, or any task that accepts more input, call its tool again with its taskId. A new message never stops your tasks: answer it if it asks you something, decide whether it changes the work, then keep each task, correct an agent by taskId, or stop a task with ${TASK_CANCEL_TOOL_NAME}.`,
+  '- status="waiting_on_person" means the task is paused on a request the person answers in their own card (waitingOn names its kind). Don\'t redo or re-ask it; if the person asks about that work, tell them it is waiting on their answer.',
 ];
 
 export const TASK_SYSTEM_BLOCK = [
@@ -100,19 +101,57 @@ export function renderFinalOutputWhileWorkingError(workingIds: readonly string[]
 export function renderTaskWaitResult(result: TaskWaitResult, waitedMs: number): string {
   switch (result.status) {
     case "settled":
-      return renderSettledWait(result.settled, result.working);
-    case "timeout":
-      return `Stopped waiting after ${formatDuration(waitedMs)}; ${countWorking(result.working)}. ${resultsArriveLater(result.working.length)}`;
-    case "interrupt":
-      return `A new message arrived, so the wait ended after ${formatDuration(waitedMs)}; ${countWorking(result.working)}. Read the message, answer it if it asks you something, and decide whether it changes this work: ${interruptChoices(result.working.length)}`;
+      return renderSettledWait(result.settled, result.working, result.awaiting);
+    case "timeout": {
+      const sentences = [
+        `Stopped waiting after ${formatDuration(waitedMs)}; ${countTasks(result, "is")}.`,
+      ];
+      if (result.working.length > 0) sentences.push(resultsArriveLater(result.working.length));
+      if (result.awaiting.length > 0) {
+        sentences.push(
+          result.awaiting.length === 1
+            ? "The waiting task continues once they answer; don't redo or re-ask it."
+            : "The waiting tasks continue once they answer; don't redo or re-ask them.",
+        );
+      }
+      return sentences.join(" ");
+    }
+    case "interrupt": {
+      const opening = `A new message arrived, so the wait ended after ${formatDuration(waitedMs)}; ${countTasks(result, "was")}.`;
+      if (result.working.length === 0) {
+        return `${opening} Read the message and answer it; the ${TASKS_NOTE_LABEL} note shows whether ${result.awaiting.length === 1 ? "that task still waits" : "those tasks still wait"}.`;
+      }
+      const body = `${opening} Read the message, answer it if it asks you something, and decide whether it changes this work: ${interruptChoices(result.working.length)}`;
+      if (result.awaiting.length === 0) return body;
+      const waitingSubject =
+        result.awaiting.length === 1
+          ? "the waiting task still waits"
+          : "the waiting tasks still wait";
+      return `${body} The ${TASKS_NOTE_LABEL} note shows whether ${waitingSubject}.`;
+    }
   }
+}
+
+function countTasks(
+  result: { readonly awaiting: readonly AwaitingTask[]; readonly working: readonly string[] },
+  tense: "is" | "was",
+): string {
+  return joinList([
+    ...(result.working.length > 0 || result.awaiting.length === 0
+      ? [countWorking(result.working)]
+      : []),
+    ...(result.awaiting.length > 0 ? [countAwaiting(result.awaiting, tense)] : []),
+  ]);
 }
 
 function renderSettledWait(
   settled: Extract<TaskWaitResult, { readonly status: "settled" }>["settled"],
   working: readonly string[],
+  awaiting: readonly AwaitingTask[],
 ): string {
-  if (settled.length === 0 && working.length === 0) return "No tasks are working.";
+  if (settled.length === 0 && working.length === 0 && awaiting.length === 0) {
+    return "No tasks are working.";
+  }
   const sentences: string[] = [];
   if (settled.length > 0) {
     const outcomes = settled.map((task) => `${task.id} ${task.status}`);
@@ -126,6 +165,7 @@ function renderSettledWait(
       `If your reply needs ${pending}, call ${TASK_WAIT_TOOL_NAME} again before replying.`,
     );
   }
+  if (awaiting.length > 0) sentences.push(`${capitalize(countAwaiting(awaiting, "is"))}.`);
   return sentences.join(" ");
 }
 
@@ -133,6 +173,13 @@ function countWorking(working: readonly string[]): string {
   return working.length === 1
     ? "1 task is still working"
     : `${String(working.length)} tasks are still working`;
+}
+
+function countAwaiting(awaiting: readonly AwaitingTask[], tense: "is" | "was"): string {
+  const tasks = awaiting.map((task) => `${task.id} (${joinList(task.waitingOn)})`).join(", ");
+  if (awaiting.length === 1) return `1 task ${tense} waiting on the person's answer: ${tasks}`;
+  const verb = tense === "is" ? "are" : "were";
+  return `${String(awaiting.length)} tasks ${verb} waiting on the person's answers: ${tasks}`;
 }
 
 function resultsArriveLater(workingCount: number): string {
@@ -251,6 +298,7 @@ function isModelOutput(value: unknown): value is {
 export interface ListedTask {
   readonly id: string;
   readonly tool: string;
+  readonly waitingOn?: readonly string[];
 }
 
 export function renderTasksNote(input: {
@@ -259,7 +307,11 @@ export function renderTasksNote(input: {
 }): string {
   const lines = [TASKS_NOTE_LABEL, "<tasks>"];
   for (const task of input.working) {
-    lines.push(`<task ${listedTaskAttributes(task)} status="working"/>`);
+    const status =
+      task.waitingOn === undefined || task.waitingOn.length === 0
+        ? 'status="working"'
+        : `status="waiting_on_person" waitingOn="${escapeAttribute(task.waitingOn.join(" "))}"`;
+    lines.push(`<task ${listedTaskAttributes(task)} ${status}/>`);
   }
   lines.push("</tasks>");
   if (input.idle.length > 0) {

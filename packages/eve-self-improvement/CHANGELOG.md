@@ -1,5 +1,80 @@
 # @eve/self-improvement
 
+## 0.8.0
+
+Released 2026-12-18 · [Compare with 0.7.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.7.0...%40eve%2Fself-improvement%400.8.0)
+
+### Features
+
+- Group recurring tool failures, test possible causes against later sessions and let tools reject repeated invalid input before execution.
+  Use `toolFailure` and `guardToolInput` from `@eve/self-improvement/telemetry` for deterministic input validation. The guard is opt-in. `Report.failureCoverage.learning` separates blocked calls, unsuccessful retries and observed recoveries. A recovery now requires the next non-overlapping attempt with the same tool, caller and input to succeed in the same turn. Do not compare these counts with earlier same-tool success counts.
+  A trusted `verification.recovery` challenge now checks proposals based on inferred associations and later fixes for the same tool. Within ledger retention, each new experiment must preserve earlier wins across base changes and solve fresh cases. The host can supply an independent reference so the proposal must beat both alternatives. These changes still require human review. ([#8009](https://github.com/vercel/eve/pull/8009))
+
+## 0.7.0
+
+Released 2026-12-17 · [Compare with 0.6.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.6.0...%40eve%2Fself-improvement%400.7.0)
+
+### Features
+
+- Classify failed tool calls from structured diagnostics and rank recurring gaps in failure attribution.
+  Use `toolFailureCategory` from `@eve/self-improvement/telemetry` to label failures before a tool adapter replaces the original error. Cycle reports now include `failureCoverage` counts when tools fail. The comparison measures how often the structured and message-based classifiers disagree on the same calls. A `classification` finding can prompt an investigation of a missing diagnostic without treating an unknown cause as a tool defect. ([#7986](https://github.com/vercel/eve/pull/7986))
+
+### Dependencies
+
+- Updated eve to 1.19.0.
+
+## 0.6.0
+
+Released 2026-12-16 · [Compare with 0.5.1](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.5.1...%40eve%2Fself-improvement%400.6.0)
+
+### Features
+
+- Set `telemetry.transcripts` to identify recurring answer quality issues from completed user requests and agent replies.
+  The extension keeps only a fixed label on each reviewed turn. Reports separate inferred `friction` patterns from explicit feedback and show how many exchanges the model could review. ([#7928](https://github.com/vercel/eve/pull/7928))
+- Add an opt-in weekly report of the three most common chat problems by distinct people, with separate access controls and optional sharing of selected signals with self-improvement cycles. ([#7877](https://github.com/vercel/eve/pull/7877))
+
+### Bug Fixes
+
+- Preserve provider-qualified model IDs in trace summaries and recover missing framework versions from trace metadata. ([#7927](https://github.com/vercel/eve/pull/7927))
+
+### Dependencies
+
+- Updated eve to 1.17.0.
+
+## 0.5.1
+
+Released 2026-12-14 · [Compare with 0.5.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.5.0...%40eve%2Fself-improvement%400.5.1)
+
+### Bug Fixes
+
+- Have authorized self-improvement runs open tested draft PRs for reproducible gaps in evidence collection without asking for separate permission.
+  When missing information prevents diagnosis, the analyst can target the gap itself, such as a missing failure category. The same privacy, verification and release policies apply. Sparse traffic alone still does not justify a PR. ([#7783](https://github.com/vercel/eve/pull/7783))
+
+### Dependencies
+
+- Updated eve to 1.13.0.
+
+## 0.5.0
+
+Released 2026-12-13 · [Compare with 0.4.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.4.0...%40eve%2Fself-improvement%400.5.0)
+
+### Features
+
+- Categorize failed tool calls by default, so findings say what kind of failure happened without host classification code.
+  Every failed or degraded call now gets an `errorCategory` inferred from its shell exit code, HTTP status or error text, an `httpStatus` when the text names one, an `errorShape` HMAC that groups unknown errors without storing their text, and a `failure` signature that ties the category to the command, such as `gh run view:not_found` or `weather.forecast:rate_limit`. Values from `telemetry.classify` still win, except an `errorCategory` of `other`, which counts as unset. A cycle adds an evidence reason when a quarter or more of the window's failures have no category, listing the most common unknown shapes. ([#7619](https://github.com/vercel/eve/pull/7619))
+- Give the analyst a per-signature breakdown of a finding's failures, and report a trace finding's principals from the window's observations.
+  Each failure signature now lists its failures, sessions, principals, unrecovered count and prior-window failures, so a finding shows whether one command and error category is spreading or rising. Trace-derived findings no longer report zero principals when observations show who was affected. ([#7635](https://github.com/vercel/eve/pull/7635))
+
+### Bug Fixes
+
+- Keep command signatures consistent with inferred error categories and show which tools account for uncategorized failures.
+  The analyst now sees the most common unknown failure groups across the window, including exit codes, statuses and keyed shapes when available. Calls with no usable error text are counted separately from observations that predate that signal. A standard `:other` placeholder now follows the resolved category in both current and prior windows without replacing custom signatures. ([#7754](https://github.com/vercel/eve/pull/7754))
+- Harden sandbox network policy leases, pre-read size limits, and command timeouts in `@eve/self-improvement` and `@eve/agent-browser`, pin `@eve/video` manifest protocols and catalog-driven capabilities, replace unsafe casts and regex claim settlement in `@eve/board`, and embed built-in computer-use and git scripts as raw asset imports. ([#7695](https://github.com/vercel/eve/pull/7695))
+
+### Dependencies
+
+- Updated eve to 1.12.0.
+
 ## 0.4.0
 
 Released 2026-12-10 · [Compare with 0.3.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.3.0...%40eve%2Fself-improvement%400.4.0)

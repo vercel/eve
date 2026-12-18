@@ -20,10 +20,17 @@ on:
   # .github/scripts/resolve-benchmark-request.mjs: weekly deepswe-lean baselines
   # on every model family, and daily authoring with Claude Code on Haiku. The
   # daily run starts hours after the weekly one so they rarely share Vercel
-  # Sandbox's vCPU allocation limit.
+  # Sandbox's vCPU allocation limit. The Tuesday to Sunday crons run the compaction
+  # datasets once per strategy each day, hours apart for the same reason.
   schedule:
     - cron: "0 6 * * 1"
     - cron: "41 12 * * *"
+    - cron: "23 0 * * 0,2-6"
+    - cron: "23 4 * * 0,2-6"
+    - cron: "23 8 * * 0,2-6"
+    - cron: "23 15 * * 0,2-6"
+    - cron: "23 17 * * 0,2-6"
+    - cron: "23 19 * * 0,2-6"
   issue_comment:
     types: [created]
   workflow_dispatch:
@@ -35,21 +42,44 @@ on:
       dataset:
         description: eve-bench dataset to run
         type: choice
-        options: [swe-lean, deepswe-lean, authoring]
+        options: [swe-lean, deepswe-lean, authoring, loca-compaction, mem2act-unichat]
         default: swe-lean
       model:
         description: Model family to benchmark
         type: choice
         options: [all, anthropic, openai, google]
         default: all
+      compaction:
+        description: Compaction strategy for eve (default, text, text-bottom, reference, or native); empty keeps the agent's own
+        type: string
+        default: ""
+      context-window:
+        description: Context window in tokens the compaction budgets against (needs compaction)
+        type: string
+        default: ""
+      compaction-threshold:
+        description: Fraction of the window that triggers compaction, above 0 and at most 1 (needs compaction)
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 jobs:
+  approve-bot-pr:
+    name: approve bot PR
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.user.login == 'roboeve[bot]' || github.actor == 'roboeve[bot]' || github.triggering_actor == 'roboeve[bot]')
+    uses: ./.github/workflows/check-bot-pr.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
   request:
     name: Resolve benchmark request
+    needs: [approve-bot-pr]
     if: >-
+      !cancelled() &&
+      (needs.approve-bot-pr.result == 'success' || needs.approve-bot-pr.result == 'skipped') &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (github.event_name != 'issue_comment' || (github.event.issue.pull_request && startsWith(github.event.comment.body, '/benchmark')))
     runs-on: ubuntu-latest
@@ -64,17 +94,20 @@ jobs:
       dataset: ${{ steps.request.outputs.dataset }}
       reasoning: ${{ steps.request.outputs.reasoning }}
       attempts: ${{ steps.request.outputs.attempts }}
+      compaction: ${{ steps.request.outputs.compaction }}
+      context-window: ${{ steps.request.outputs.contextWindow }}
+      compaction-threshold: ${{ steps.request.outputs.compactionThreshold }}
       models: ${{ steps.request.outputs.models }}
       agent-source: ${{ steps.request.outputs.agentSource }}
       eve: ${{ steps.canary.outputs.eve || steps.request.outputs.eve }}
       sha: ${{ steps.request.outputs.sha }}
       pr: ${{ steps.request.outputs.pr }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - id: request
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        uses: actions/github-script@v9
         env:
           # Sonnet keeps Anthropic's prompt-cache behavior (tools first, cache writes)
           # visible at half Opus's price. GPT and Gemini check that results hold across
@@ -138,7 +171,7 @@ jobs:
   benchmark:
     name: Benchmark harness (${{ matrix.family }})
     needs: request
-    if: needs.request.outputs.run == 'true'
+    if: ${{ !cancelled() && needs.request.result == 'success' && needs.request.outputs.run == 'true' }}
     concurrency:
       group: eve-bench-${{ needs.request.outputs.pr || github.ref }}-${{ needs.request.outputs.dataset }}-${{ needs.request.outputs.slug }}-${{ matrix.family }}
       # A newer PR head or comment supersedes a PR run. Runs on main publish
@@ -170,12 +203,12 @@ jobs:
       # Same-repo PRs test the branch's apps/eve-bench; issue_comment/main runs execute the
       # trusted base commit's runner.
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && needs.request.outputs.sha || github.sha }}
           persist-credentials: false
       - name: Run selected harnesses
-        uses: ./apps/eve-bench
+        uses: $/apps/eve-bench
         with:
           harness: ${{ needs.request.outputs.harness }}
           # Every run passes the repository and commit so eve-bench can publish
@@ -192,6 +225,9 @@ jobs:
           # .github/scripts/resolve-benchmark-request.mjs.
           reasoning: ${{ needs.request.outputs.reasoning }}
           attempts: ${{ needs.request.outputs.attempts }}
+          compaction: ${{ needs.request.outputs.compaction }}
+          context-window: ${{ needs.request.outputs.context-window }}
+          compaction-threshold: ${{ needs.request.outputs.compaction-threshold }}
           # The action's maximum; each contender's tasks x attempts run in waves.
           concurrency: "16"
           native-build: "false"
@@ -211,12 +247,14 @@ jobs:
     name: Refresh docs benchmark results
     needs: [request, benchmark]
     # Refresh the docs snapshot after any weekly or manually dispatched deepswe-lean
-    # run on main, merging every model family that produced a report artifact.
+    # run on main, merging every model family that produced a report artifact. A run with
+    # a compaction override measures an experiment, never the public default.
     if: >-
       !cancelled() &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
-      needs.request.outputs.dataset == 'deepswe-lean'
+      needs.request.outputs.dataset == 'deepswe-lean' &&
+      needs.request.outputs.compaction == ''
     concurrency:
       group: eve-docs-snapshot
       cancel-in-progress: false
@@ -229,10 +267,10 @@ jobs:
       pull-requests: write
       actions: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
       # The branch restarts from the newest main on every refresh, so the PR

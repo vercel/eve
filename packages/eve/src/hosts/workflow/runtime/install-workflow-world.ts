@@ -8,16 +8,24 @@ import {
   validateWorkflowWorld,
   type ValidateWorkflowWorldInput,
 } from "#hosts/workflow/runtime/validate-world.js";
+import { registerWorkflowWorldCloser } from "#hosts/workflow/world-lifecycle.js";
+import {
+  extendByWorkflowShutdownGrace,
+  resolveWorkflowRole,
+  WORLD_POSTGRES_PACKAGE,
+} from "#shared/postgres-chart.js";
 
 export async function installWorkflowWorld(input: ValidateWorkflowWorldInput): Promise<void> {
+  if (input.packageName === WORLD_POSTGRES_PACKAGE) resolveWorkflowRole();
   validateWorkflowWorld(input);
   const world = detachLoopbackQueueTraceContext(
     reconnectAbortStreams(guardStrandedSessionReplay(input.world)),
   );
   setWorld(world);
   await getWorld();
-  installedWorld = world;
   await world.start?.();
+  installedWorld = world;
+  registerWorkflowWorldCloser(closeWorkflowWorld);
 }
 
 let installedWorld: World | undefined;
@@ -34,7 +42,7 @@ export async function closeWorkflowWorld(): Promise<void> {
     timer = setTimeout(() => {
       console.error("[eve] Workflow world close timed out; continuing shutdown.");
       resolve();
-    }, WORKFLOW_WORLD_CLOSE_TIMEOUT_MS);
+    }, extendByWorkflowShutdownGrace(WORKFLOW_WORLD_CLOSE_TIMEOUT_MS));
     timer.unref?.();
   });
   try {

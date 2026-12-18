@@ -2,10 +2,12 @@ import type { ToolResultPart } from "ai";
 
 import { withoutActiveContextScope } from "#context/container.js";
 import {
+  bindCoreAgentStepLifecycle,
   composeModelResolver,
   CORE_SUBAGENT_TOOL_NAME,
   CORE_TASK_CANCEL_TOOL_NAME,
   CORE_TASK_WAIT_TOOL_NAME,
+  coreAgentStepLifecycleOf,
   createCoreAgent,
   type CoreAgentInput,
   type CoreModelResolver,
@@ -28,10 +30,6 @@ import {
   standingAnswer,
   withdrawAsks,
 } from "#hosts/fenced/asks.js";
-import {
-  createBuiltinDurableDriver,
-  extractBuiltinDurableBodies,
-} from "#hosts/fenced/durable-tools.js";
 import {
   createFencedActorRuntime,
   type ActorDeliverResult,
@@ -546,16 +544,13 @@ export function withSubagentTasks<R extends FencedActorRuntime>(
 export function createCoreActorRuntime(
   agent: CoreAgentInput,
   options: CoreSubagentDriverOptions & {
+    readonly channelHost?: FencedActorConfig["channelHost"];
     readonly continuations?: readonly ContinuationDriver[];
     readonly subagentRuntime?: true;
   },
 ): CoreActorRuntime {
   const core = createCoreAgent(agent);
   const continuations = [...(options.continuations ?? [])];
-  const durable = extractBuiltinDurableBodies(core.tools);
-  if (Object.keys(durable).length > 0) {
-    continuations.push(createBuiltinDurableDriver(durable, { now: options.now }));
-  }
   const subagentOpts = driverOptionsOf(options);
   const baseRoute = childRouteOf.get(options) ?? [];
   childRouteOf.set(subagentOpts, baseRoute);
@@ -564,16 +559,25 @@ export function createCoreActorRuntime(
       ? createCoreSubagentDriver(agent.subagents, subagentOpts)
       : undefined;
   if (subagents) continuations.push(subagents);
+  const boundStepLifecycle = coreAgentStepLifecycleOf(agent);
+  const hostPorts =
+    boundStepLifecycle === undefined
+      ? options.hostPorts
+      : { ...options.hostPorts, stepLifecycle: boundStepLifecycle };
   const fenced = createFencedActorRuntime({
     ...options,
-    agent: core.agent,
+    ...(core.actorName !== undefined && { actorName: core.actorName }),
+    cacheScope: core.cacheScope,
     continuations,
+    ...(core.defaultSettings !== undefined && { defaultSettings: core.defaultSettings }),
     ...(subagents !== undefined && {
       externalUsage: (sid) => unchargedTaskUsage(options.storage, sid),
     }),
+    harness: core.harness,
+    ...(hostPorts !== undefined && { hostPorts }),
     resolveModel: composeModelResolver(core.resolveModel, options.resolveModel),
     rootSessionIdOf,
-    tools: core.tools,
+    ...(core.sessionUsageLimit !== undefined && { sessionUsageLimit: core.sessionUsageLimit }),
   });
   const resolveByRoute = (route: readonly string[]): CoreActorRuntime | undefined => {
     let cur: CoreActorRuntime | undefined = self;
@@ -659,10 +663,14 @@ export function createSubagentDriver(
     let child = runtimes.get(target);
     if (!child) {
       const def = subagents[target]!;
-      child = host.child(target, { ...def, id: def.id ?? target, name: def.name ?? target }, [
-        ...baseRoute,
+      child = host.child(
         target,
-      ]);
+        bindCoreAgentStepLifecycle(
+          { ...def, id: def.id ?? target, name: def.name ?? target },
+          coreAgentStepLifecycleOf(def),
+        ),
+        [...baseRoute, target],
+      );
       runtimes.set(target, child);
     }
     return child;
@@ -856,7 +864,7 @@ export function createSubagentDriver(
         await ensureChildOpened();
         await host.writeTask(parentId, taskId, storedTask);
         if (await isParentStopped()) {
-          await stopChild(child, childSessionId);
+          await stopChild(child, childSessionId, runtime.ctx);
           return await done(err(CANCELLED));
         }
         if (!running.has(childSessionId)) {
@@ -876,7 +884,8 @@ export function createSubagentDriver(
               });
             }
           };
-          const work = withoutActiveContextScope(() => child.deliver(childSessionId, promptInput()))
+          const work = child
+            .deliver(childSessionId, promptInput())
             .catch(recordFailure)
             .finally(() => running.delete(childSessionId));
           running.set(childSessionId, work);
@@ -913,30 +922,35 @@ export function createSubagentDriver(
       });
       const recordedResponders = runtime.ctx.get(AnswerRespondersKey) ?? {};
       const deliveryId = `relay:${answered[0]?.answer.responseId}`;
-      let delivered = await withoutActiveContextScope(() =>
-        child.deliver(
-          childSessionId,
-          answered.length === 0
-            ? promptInput()
-            : {
-                answers: answered.map(({ answer, interactionId }) => ({
-                  deliveryId,
-                  interactionId,
-                  responder:
-                    answer.responseId in recordedResponders
-                      ? (recordedResponders[answer.responseId] ?? null)
-                      : null,
-                  responseId: answer.responseId,
-                  ...answerOf(answer),
-                })),
-                deliveries: [{ deliveryId, parts: [] }],
-              },
-          opts,
-        ),
+      let delivered = await withoutActiveContextScope(
+        () =>
+          child.deliver(
+            childSessionId,
+            answered.length === 0
+              ? promptInput()
+              : {
+                  answers: answered.map(({ answer, interactionId }) => ({
+                    deliveryId,
+                    interactionId,
+                    responder:
+                      answer.responseId in recordedResponders
+                        ? (recordedResponders[answer.responseId] ?? null)
+                        : null,
+                    responseId: answer.responseId,
+                    ...answerOf(answer),
+                  })),
+                  deliveries: [{ deliveryId, parts: [] }],
+                },
+            opts,
+          ),
+        runtime.ctx,
       );
       throwIfTurnAborted(abortSignal);
       if (delivered.duplicate && delivered.status !== "idle") {
-        const woken = await withoutActiveContextScope(() => child.wake(childSessionId, opts));
+        const woken = await withoutActiveContextScope(
+          () => child.wake(childSessionId, opts),
+          runtime.ctx,
+        );
         throwIfTurnAborted(abortSignal);
         if (woken) delivered = woken;
       }

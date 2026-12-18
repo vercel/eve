@@ -5,7 +5,7 @@ import { copySerializedTurnAuthority } from "#context/turn-authority-host.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import { DefinitionsStateKey } from "#definitions/cached-slot.js";
 import { withContextScope } from "#execution/session/step-scope/run-step.js";
-import { serializeContext } from "#context/serialize.js";
+import { serializeContext } from "#runtime/sessions/serialize-context.js";
 import { preserveCancelledTurnMessage } from "#execution/cancelled-turn-message.js";
 import { createDurableSessionValues } from "#execution/durable-session-store.js";
 import type { DurableStepResult } from "#execution/session/turn-step-types.js";
@@ -17,6 +17,34 @@ import { preserveSerializedAgentTraceState } from "#instrumentation/tracing/eve/
 import { markSandboxRunning } from "#sandbox/state.js";
 
 const log = createLogger("execution.cancelled-turn");
+const STATE_LAYOUT_KEY = "eve.stateLayout";
+
+function preserveSerializedUserState(
+  base: Record<string, unknown>,
+  interrupted: Record<string, unknown>,
+): Record<string, unknown> {
+  let next: Record<string, unknown> | undefined;
+  let copiedMountedState = false;
+  for (const [key, value] of Object.entries(interrupted)) {
+    if (key.startsWith("eve.")) continue;
+    next ??= { ...base };
+    if (value === undefined) {
+      delete next[key];
+    } else {
+      next[key] = value;
+      if (key.startsWith("eve:mount.")) copiedMountedState = true;
+    }
+  }
+  if (next === undefined) return base;
+  if (
+    copiedMountedState &&
+    next[STATE_LAYOUT_KEY] === undefined &&
+    interrupted[STATE_LAYOUT_KEY] !== undefined
+  ) {
+    next[STATE_LAYOUT_KEY] = interrupted[STATE_LAYOUT_KEY];
+  }
+  return next;
+}
 
 export interface CompletedModelCallCheckpoint {
   readonly result: StepResult;
@@ -103,8 +131,11 @@ export async function createCancelledModelCallBatchResult(input: {
 
   return {
     action: "cancelled",
-    serializedContext: preserveSerializedInstrumentationState(
-      preserveSerializedAgentTraceState(checkpointContext, interruptedContext),
+    serializedContext: preserveSerializedUserState(
+      preserveSerializedInstrumentationState(
+        preserveSerializedAgentTraceState(checkpointContext, interruptedContext),
+        interruptedContext,
+      ),
       interruptedContext,
     ),
     ...createDurableSessionValues(
