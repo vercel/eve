@@ -88,6 +88,33 @@ export const BOARD_TOOL_NAMES = [
 /** A tool name passed to {@link BoardToolAuthorize}. */
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 
+/** Board tools that can be confined to a single thread by a {@link BoardToolScope} decision. */
+export const BOARD_THREAD_SCOPED_TOOL_NAMES = [
+  "label",
+  "note",
+  "react",
+  "read",
+  "reply",
+  "schedule",
+  "schedules",
+] as const;
+
+/** A board tool name that supports thread-level scoping. */
+export type BoardThreadScopedToolName = (typeof BOARD_THREAD_SCOPED_TOOL_NAMES)[number];
+
+/** Thread-level execution scope returned by {@link BoardToolAuthorize} to confine a tool to one thread. */
+export interface BoardToolScope {
+  /** The exact board thread (root message ID) the tool may target. */
+  readonly thread: string;
+  /** Optional board key, name, or ID (`brd_…`) the tool is restricted to. */
+  readonly board?: string;
+  /** Set to `false` to disallow sandbox file attachments (`attach`) on `reply`. Defaults to `true`. */
+  readonly attachments?: boolean;
+}
+
+/** Decision returned by {@link BoardToolAuthorize}: `true` allows normally, a {@link BoardToolScope} confines thread-targeted tools, and any other value denies. */
+export type BoardToolDecision = boolean | BoardToolScope;
+
 /** Context passed to `authorizeTool` before offering a board tool on a turn. */
 export interface BoardToolAuthorizeRequest {
   /** Which `@eve/board` tool is being resolved. */
@@ -102,7 +129,9 @@ export interface BoardToolAuthorizeRequest {
 }
 
 /**
- * Decides whether a board tool is offered on the current turn. Return `true` to offer the tool;
- * any other value or a thrown error omits it.
+ * Decides whether a board tool is offered on the current turn. Return `true` to offer the tool,
+ * a {@link BoardToolScope} to confine thread-targeted tools to one thread, or anything else to omit it.
  */
-export type BoardToolAuthorize = (request: BoardToolAuthorizeRequest) => boolean | Promise<boolean>;
+export type BoardToolAuthorize = (
+  request: BoardToolAuthorizeRequest,
+) => BoardToolDecision | Promise<BoardToolDecision>;

@@ -5,5 +5,5 @@ import { defineBoardSchedulesTool, gateBoardTool } from "../lib/tools.ts";
 export default gateBoardTool(
   "schedules",
   () => extension.config,
-  () => defineBoardSchedulesTool(() => extension.config),
+  (_ctx, scope) => defineBoardSchedulesTool(() => extension.config, scope),
 );

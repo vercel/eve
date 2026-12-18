@@ -5,5 +5,5 @@ import { defineBoardNoteTool, gateBoardTool } from "../lib/tools.ts";
 export default gateBoardTool(
   "note",
   () => extension.config,
-  () => defineBoardNoteTool(() => extension.config),
+  (_ctx, scope) => defineBoardNoteTool(() => extension.config, scope),
 );

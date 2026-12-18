@@ -5,5 +5,5 @@ import { defineBoardReactTool, gateBoardTool } from "../lib/tools.ts";
 export default gateBoardTool(
   "react",
   () => extension.config,
-  () => defineBoardReactTool(() => extension.config),
+  (_ctx, scope) => defineBoardReactTool(() => extension.config, scope),
 );
