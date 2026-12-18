@@ -34,6 +34,7 @@ const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 50;
 
 export interface SearchReach {
+  readonly callToolName?: string;
   readonly connections: boolean;
   readonly skills: boolean;
   readonly subscriptions: boolean;
@@ -41,6 +42,7 @@ export interface SearchReach {
 }
 
 export function searchDescription({
+  callToolName = CALL_TOOL_NAME,
   connections,
   skills,
   subscriptions,
@@ -49,7 +51,7 @@ export function searchDescription({
   return [
     "Search your own catalog for tools, agents, skills, and connected services that aren't in your tool list. Use it when nothing in your tool list fits the request; it doesn't search the web.",
     tools
-      ? `A result with \`tool\` has the exact name, description, and TypeScript signature: call it with ${CALL_TOOL_NAME}({ name, input }).`
+      ? `A result with \`tool\` has the exact name, description, and TypeScript signature: call it with ${callToolName}({ name, input }).`
       : undefined,
     skills
       ? `A result with \`skill\` has the name and description: load it with ${SKILL_TOOL_NAME}({ name }).`
@@ -60,7 +62,7 @@ export function searchDescription({
     "`searched` counts the entries the query covered, and `remaining` counts the matches past `limit`: when `remaining` is 0, nothing else the query covered matched. Connections under `unavailable` weren't searched.",
     'When you already know a name or connection, from the catalog listing, an earlier result, or an error, search it directly: the exact name, or "<connection>__", which is faster and returns only that connection\'s tools.',
     connections
-      ? `A connection that needs sign-in appears as a tool named after the connection: calling it with ${CALL_TOOL_NAME}({ name }) asks the user to sign in. \`searched\` counts its tools only after sign-in.`
+      ? `A connection that needs sign-in appears as a tool named after the connection: calling it with ${callToolName}({ name }) asks the user to sign in. \`searched\` counts its tools only after sign-in.`
       : undefined,
   ]
     .filter((sentence) => sentence !== undefined)
@@ -161,12 +163,14 @@ export async function searchDirectoryCatalog(input: {
   readonly directory: ToolDirectory;
   readonly extraCollectors?: readonly SearchCandidateCollector[];
   readonly input: SearchInput;
+  readonly searchToolName?: string;
 }): Promise<SearchOutput> {
   const { ctx, directory, extraCollectors } = input;
+  const searchToolName = input.searchToolName ?? SEARCH_TOOL_NAME;
   const query = input.input.query ?? "";
   if (isEmptyQuery(query)) {
     throw new Error(
-      `${SEARCH_TOOL_NAME} needs at least one word in query, such as a capability ("list open issues") or a name or connection prefix ("linear__").`,
+      `${searchToolName} needs at least one word in query, such as a capability ("list open issues") or a name or connection prefix ("linear__").`,
     );
   }
   const namespace = parseNamespace(query);
@@ -247,6 +251,7 @@ export async function searchDirectoryCatalog(input: {
             }))
           : connectionNamespaces,
         batches,
+        searchToolName,
       ),
     );
   }
@@ -286,6 +291,7 @@ function unknownNamespaceMessage(
   namespace: string,
   connections: readonly { readonly description: string; readonly name: string }[],
   batches: readonly SearchCandidateBatch[],
+  searchToolName: string,
 ): string {
   if (connections.some(({ name }) => name === namespace)) {
     return `Connection "${namespace}" has no tools.`;
@@ -306,7 +312,7 @@ function unknownNamespaceMessage(
   const hint =
     closest.length > 0
       ? closest.join(" ")
-      : `Find names in the catalog listing or your tool list, or call ${SEARCH_TOOL_NAME} with plain words.`;
+      : `Find names in the catalog listing or your tool list, or call ${searchToolName} with plain words.`;
   return `No entries are named "${namespace}__…". ${hint}`;
 }
 
