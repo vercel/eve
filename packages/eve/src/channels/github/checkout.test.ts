@@ -265,9 +265,17 @@ describe("GitHub checkout", () => {
     const fetchCall = runCalls.find((call) => call.command.includes("git fetch"));
     const expectedAuth = `Basic ${Buffer.from("x-access-token:ghs_ghes_secret").toString("base64")}`;
     expect(fetchCall?.env).toEqual({
-      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_COUNT: "5",
       GIT_CONFIG_KEY_0: "http.https://github.acme.internal/.extraheader",
       GIT_CONFIG_VALUE_0: `Authorization: ${expectedAuth}`,
+      GIT_CONFIG_KEY_1: "core.hooksPath",
+      GIT_CONFIG_VALUE_1: "/dev/null",
+      GIT_CONFIG_KEY_2: "core.fsmonitor",
+      GIT_CONFIG_VALUE_2: "false",
+      GIT_CONFIG_KEY_3: "protocol.allow",
+      GIT_CONFIG_VALUE_3: "never",
+      GIT_CONFIG_KEY_4: "protocol.https.allow",
+      GIT_CONFIG_VALUE_4: "always",
       GIT_TERMINAL_PROMPT: "0",
     });
     const nonFetchWithEnv = runCalls.filter(

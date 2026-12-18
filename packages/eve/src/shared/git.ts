@@ -35,8 +35,8 @@ export function normalizeGitHubWebBaseUrl(webBaseUrl?: string): string {
   } catch {
     throw new Error(`Invalid GitHub webBaseUrl: ${JSON.stringify(webBaseUrl)}.`);
   }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error(`GitHub webBaseUrl must use http or https: ${JSON.stringify(webBaseUrl)}.`);
+  if (parsed.protocol !== "https:") {
+    throw new Error(`GitHub webBaseUrl must use https: ${JSON.stringify(webBaseUrl)}.`);
   }
   if (parsed.username || parsed.password || parsed.search || parsed.hash) {
     throw new Error(

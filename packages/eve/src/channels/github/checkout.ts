@@ -91,15 +91,24 @@ export async function checkoutGitHubRepository(
     webBaseUrl,
   });
   const fetchedRef = isFullGitSha(checkoutRef) ? checkoutRef : "FETCH_HEAD";
-  const authorization = `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
-  const redact = [token, authorization];
+  const encodedAuthorization = Buffer.from(`x-access-token:${token}`).toString("base64");
+  const authorization = `Basic ${encodedAuthorization}`;
+  const redact = [token, authorization, encodedAuthorization];
   let fetchEnv: Readonly<Record<string, string>> | undefined;
 
   if (delivery === "command") {
     fetchEnv = {
-      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_COUNT: "5",
       GIT_CONFIG_KEY_0: `http.${webBaseUrl}/.extraheader`,
       GIT_CONFIG_VALUE_0: `Authorization: ${authorization}`,
+      GIT_CONFIG_KEY_1: "core.hooksPath",
+      GIT_CONFIG_VALUE_1: "/dev/null",
+      GIT_CONFIG_KEY_2: "core.fsmonitor",
+      GIT_CONFIG_VALUE_2: "false",
+      GIT_CONFIG_KEY_3: "protocol.allow",
+      GIT_CONFIG_VALUE_3: "never",
+      GIT_CONFIG_KEY_4: "protocol.https.allow",
+      GIT_CONFIG_VALUE_4: "always",
       GIT_TERMINAL_PROMPT: "0",
     };
   } else {

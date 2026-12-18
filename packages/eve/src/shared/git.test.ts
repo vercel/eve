@@ -61,7 +61,9 @@ describe("Git helpers", () => {
       },
     });
 
-    expect(() => normalizeGitHubWebBaseUrl("ssh://github.acme.internal")).toThrow(/http or https/u);
+    expect(() => normalizeGitHubWebBaseUrl("http://github.acme.internal")).toThrow(
+      /must use https/u,
+    );
     expect(() => normalizeGitHubWebBaseUrl("https://user:pass@github.acme.internal")).toThrow(
       /credentials/u,
     );
