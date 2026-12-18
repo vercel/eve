@@ -1,1 +1,78 @@
-* @vercel/eve
+# These paths still require a human code owner during the RoboEve pilot.
+# Other paths keep the normal PR approval requirement. See REVIEW.md.
+
+# Review policy, ownership and CI
+CODEOWNERS @vercel/eve
+REVIEW.md @vercel/eve
+AGENTS.md @vercel/eve
+CLAUDE.md @vercel/eve
+.vercel.approvers @vercel/eve
+/.github/ @vercel/eve
+/.githooks/ @vercel/eve
+turbo.json @vercel/eve
+turbo.jsonc @vercel/eve
+/scripts/install-ci-tools.mjs @vercel/eve
+/scripts/guard-* @vercel/eve
+/scripts/comment-policy.mjs @vercel/eve
+/apps/package-artifacts/lib/package.mjs @vercel/eve
+/scripts/check-docs-budget.mjs @vercel/eve
+/scripts/safety-mutations* @vercel/eve
+
+# Dependencies and releases
+package.json @vercel/eve
+pnpm-workspace.yaml @vercel/eve
+pnpm-lock.yaml @vercel/eve
+package-lock.json @vercel/eve
+npm-shrinkwrap.json @vercel/eve
+yarn.lock @vercel/eve
+bun.lock* @vercel/eve
+.npmrc @vercel/eve
+/.nvmrc @vercel/eve
+/patches/ @vercel/eve
+/.changeset/config.json @vercel/eve
+/.changeset/*.mjs @vercel/eve
+/scripts/changeset-*.mjs @vercel/eve
+/scripts/*release* @vercel/eve
+/scripts/*publish* @vercel/eve
+/scripts/version-packages.mjs @vercel/eve
+/scripts/stage-package.mjs @vercel/eve
+/scripts/package-catalog.mjs @vercel/eve
+/scripts/public-exports.mjs @vercel/eve
+/scripts/sandbox-image-tag.mjs @vercel/eve
+/packages/eve/Dockerfile* @vercel/eve
+/packages/eve/src/sandbox/runtime/bindings/eve-image.ts @vercel/eve
+/packages/eve/scripts/ @vercel/eve
+
+# Public API snapshots and package entrypoints
+/packages/*/public-api/ @vercel/eve
+/packages/*/bin/ @vercel/eve
+/packages/*/src/public/ @vercel/eve
+/packages/*/src/index.ts @vercel/eve
+/packages/eve/src/client/index.ts @vercel/eve
+/packages/eve/src/client/errors.ts @vercel/eve
+/packages/eve/src/evals/**/index.ts @vercel/eve
+/packages/eve/src/internal/portable/index.ts @vercel/eve
+/packages/eve/src/runtime/compiled-artifacts-override.ts @vercel/eve
+/packages/eve/src/backcompat/v26/legacy-events.ts @vercel/eve
+/packages/eve/src/extensions/*/sandbox.ts @vercel/eve
+/packages/eve/src/extensions/*/tools.ts @vercel/eve
+/packages/eve/src/computer-use/tools.ts @vercel/eve
+/packages/eve/src/self-modification/sandbox.ts @vercel/eve
+/packages/eve/src/self-modification/remote/extension.ts @vercel/eve
+/packages/tracing/src/ai-sdk.ts @vercel/eve
+/packages/tracing/src/delegation.ts @vercel/eve
+/packages/tracing/src/otel.ts @vercel/eve
+
+# Extension entrypoints and exported tools
+/packages/**/extension/extension.ts @vercel/eve
+/packages/**/extension/tools/ @vercel/eve
+/packages/*/extension/lib/public/ @vercel/eve
+/packages/*/extension/lib/sandbox.ts @vercel/eve
+/packages/eve-board/extension/lib/channel.ts @vercel/eve
+/packages/eve-board/extension/lib/hitl.ts @vercel/eve
+/packages/eve-self-improvement/extension/lib/core.ts @vercel/eve
+/packages/eve-self-improvement/extension/lib/telemetry.ts @vercel/eve
+/packages/eve-video/extension/lib/storage/index.ts @vercel/eve
+/packages/eve-video/extension/lib/storage/vercel-blob.ts @vercel/eve
+/packages/eve-video/extension/lib/slack.ts @vercel/eve
+/packages/eve-video/extension/lib/types.ts @vercel/eve
