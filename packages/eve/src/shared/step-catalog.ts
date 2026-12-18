@@ -54,7 +54,7 @@ export interface Callable {
   readonly skills: ReadonlyMap<string, CatalogSkill>;
   readonly registry: ConnectionRegistry | undefined;
   readonly subagent: boolean;
-  get(name: string): HarnessToolDefinition | undefined;
+  get(name: string, excluded?: ReadonlySet<string>): HarnessToolDefinition | undefined;
   describe(definition: HarnessToolDefinition): string;
 }
 

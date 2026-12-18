@@ -47,6 +47,7 @@ export async function programSearch(
   callable: CoreCallable,
   input: unknown,
   ctx?: AlsContext,
+  excludedTools?: readonly string[],
 ): Promise<SearchOutput> {
   const skills = [...callable.skills.values()].filter((skill) => skill.deferred);
   const tool = createSearchTool({
@@ -63,7 +64,12 @@ export async function programSearch(
     skills,
     subscriptions: { channels: [], connections: [] },
   });
-  return (await tool.execute!(input ?? {}, { ctx, messages: [], toolCallId: "" })) as SearchOutput;
+  return (await tool.execute!(input ?? {}, {
+    ctx,
+    excludedTools,
+    messages: [],
+    toolCallId: "",
+  })) as SearchOutput;
 }
 
 export function catalogReach(callable: Callable): OfferedCatalogTools {

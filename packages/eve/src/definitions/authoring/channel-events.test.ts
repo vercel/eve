@@ -251,3 +251,26 @@ describe("defineChannel subscriptions", () => {
     ).toThrow("experimental.subscriptions requires `catalog`");
   });
 });
+
+describe("defineChannel preserveAuthAttributes", () => {
+  it("deduplicates keys on the adapter and omits empty lists", () => {
+    const channel = defineChannel({
+      preserveAuthAttributes: ["action_token", "action_token", "trace_id"],
+      routes: [],
+    });
+    expect(adapterOf(channel).kind).toBe("defineChannel");
+    expect(adapterOf(channel).preserveAuthAttributes).toEqual(["action_token", "trace_id"]);
+
+    const empty = defineChannel({ preserveAuthAttributes: [], routes: [] });
+    expect(adapterOf(empty).preserveAuthAttributes).toBeUndefined();
+  });
+
+  it.each([
+    ["empty string", [""], /nonempty strings/],
+    ["whitespace string", [" "], /nonempty strings/],
+    ["__proto__", ["__proto__"], /cannot include "__proto__"/],
+    ["eve:forwarded-by", ["eve:forwarded-by"], /cannot include "eve:forwarded-by"/],
+  ])("rejects %s", (_label, preserveAuthAttributes, pattern) => {
+    expect(() => defineChannel({ preserveAuthAttributes, routes: [] })).toThrow(pattern);
+  });
+});

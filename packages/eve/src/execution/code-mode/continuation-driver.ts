@@ -27,6 +27,7 @@ export const codeModeContinuationDriver: ContinuationDriver = {
   kind: CODE_MODE_CONTINUATION_KIND,
   start({ callId, definition, event, excludedTools, input, toolName }) {
     if (!isProgramTool(definition)) return undefined;
+    const exclude = definition?.workflowProgram?.exclude;
     return programAsContinuation(
       newProgram(
         callId,
@@ -34,7 +35,9 @@ export const codeModeContinuationDriver: ContinuationDriver = {
         input,
         event,
         definition?.workflowProgram?.maxSubagents ?? DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS,
-        excludedTools,
+        exclude === undefined
+          ? excludedTools
+          : [...new Set([...(excludedTools ?? []), ...exclude])],
       ),
     );
   },

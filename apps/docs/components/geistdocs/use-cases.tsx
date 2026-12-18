@@ -121,9 +121,21 @@ export function UseCaseSummary({
   );
 }
 
-export function TemplateCards({ children }: { children: ReactNode }): JSX.Element {
+const templateCardGridClasses: Record<1 | 2 | 3, string> = {
+  1: "grid-cols-1",
+  2: "sm:grid-cols-2",
+  3: "sm:grid-cols-2 lg:grid-cols-3",
+};
+
+export function TemplateCards({
+  columns = 3,
+  children,
+}: {
+  columns?: 1 | 2 | 3;
+  children: ReactNode;
+}): JSX.Element {
   return (
-    <div className="not-prose my-6 grid min-w-0 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+    <div className={`not-prose my-6 grid min-w-0 gap-4 ${templateCardGridClasses[columns]}`}>
       {children}
     </div>
   );

@@ -36,7 +36,7 @@ Configure each replica the same way, with two differences:
 
 `eve start` runs every authored schedule. On a custom HTTP-only host or preset, run Nitro scheduled tasks or invoke the same work from your scheduler.
 
-When you run several replicas, start one normally and start the others with `eve start --no-schedules`, or set `EVE_SCHEDULES_DISABLED=1` in their environment. See [`eve start`](../../reference/cli#eve-start).
+When you run several replicas, start one normally and start the others with `eve start --no-schedules`, or set `EVE_SCHEDULES_DISABLED=1` in their environment. See [`eve start`](../../reference/cli#eve-start). With the [Helm chart](./postgres-multi-deployment#deploy-with-the-helm-chart), `worker` pods skip schedules on their own; run one `service` replica.
 
 ## Run workspace members
 

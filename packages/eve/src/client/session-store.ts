@@ -26,10 +26,11 @@ import {
   assertAnswerable,
   assertExclusiveTurnInput,
   isAbortError,
+  recordedFailure,
 } from "#client/session-store-helpers.js";
 import { activeTurn } from "#protocol/session-projection/selectors.js";
 import { idle } from "#protocol/session-projection/ui-selectors.js";
-import { recordedFailure, SessionFailedError } from "#client/recorded-failure-error.js";
+import { SessionFailedError } from "#client/recorded-failure-error.js";
 import type { DeliveryReceipt } from "#protocol/delivery.js";
 import { toError } from "#shared/errors.js";
 import { waitWithSignal } from "#shared/wait-with-signal.js";

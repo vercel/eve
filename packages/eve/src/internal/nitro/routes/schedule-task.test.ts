@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 
+import { WORKFLOW_ROLE_ENV, WORKFLOW_WORKER_ROLE } from "#shared/postgres-chart.js";
 import { captureLogRecords } from "#testing/log-records.js";
 
 const mocks = vi.hoisted(() => ({
@@ -44,5 +45,22 @@ it("skips disabled schedules before resolving artifacts and logs only the first 
         'Schedules are disabled in this process (EVE_SCHEDULES_DISABLED); skipping "heartbeat"',
       namespace: "schedule.dispatch",
     },
+  ]);
+});
+
+it("skips schedules on a worker pod of the Postgres world chart and names the role", async () => {
+  vi.resetModules();
+  vi.stubEnv(WORKFLOW_ROLE_ENV, WORKFLOW_WORKER_ROLE);
+  const { captureLogRecords: captureFreshLogRecords } = await import("#testing/log-records.js");
+  const { records } = captureFreshLogRecords();
+  const { dispatchScheduleTask: dispatch } = await import("./schedule-task.js");
+
+  await expect(
+    dispatch("heartbeat", { kind: "production", sandboxScope: "test" }),
+  ).resolves.toEqual({ skipped: "schedules-disabled", taskName: "heartbeat" });
+
+  expect(mocks.loadResolvedCompiledScheduleByTaskName).not.toHaveBeenCalled();
+  expect(records.map((record) => record.message)).toEqual([
+    `Schedules are disabled in this process (${WORKFLOW_ROLE_ENV}=${WORKFLOW_WORKER_ROLE}); skipping "heartbeat"`,
   ]);
 });

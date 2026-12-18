@@ -569,6 +569,116 @@ test("thrown errors keep their class and code but never their message", async ()
   assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
 });
 
+test("declared failures reach the model and classifier without provider content; uncertainty is not a diagnosis", async () => {
+  const { toolFailure, blockedInput } = await import("../../extension/lib/failure.js");
+  const { toolFailureCategory } = await import("../../extension/lib/classify.js");
+  samples.length = 0;
+  const err = toolFailure("lease_timeout");
+  assert.match(err.message, /did not start/);
+  assert.equal(toolFailureCategory({ name: "read", error: err }), "lease_timeout");
+  assert.throws(() => toolFailure("PRIVATE" as never), /Unknown tool failure/);
+  for (const { name, message } of [
+    err,
+    toolFailure("outcome_unknown"),
+    toolFailure("invalid_input"),
+    blockedInput(),
+    { name: err.name, message: "PRIVATE" },
+  ]) {
+    await settle(
+      viewWith(
+        { outcome: "failed", error: { name, message, code: "ACTION_RESULT_FAILED" } },
+        "read",
+      ),
+      "failed",
+    );
+  }
+  assert.deepEqual(
+    samples.map((s) => [s.attributes?.failure, s.attributes?.stage, s.attributes?.recovery]),
+    [
+      ["read:lease_timeout", "acquire", "wait"],
+      ["read:other", "execution", "verify_outcome"],
+      ["read:invalid_input", "input", "change_input"],
+      ["read:repeat_blocked", "input", "change_input"],
+      ["read:other", undefined, undefined],
+    ],
+  );
+  assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+});
+
+test("provider codes mirrored by settlement are keyed, not treated as explanations", async () => {
+  samples.length = 0;
+  for (const code of ["PRIVATE_CODE", "PRIVATE_DIFFERENT", "PRIVATE_CODE", "ACCESS_DENIED"]) {
+    const output = { code, message: "PRIVATE" };
+    await settle(
+      viewWith({ outcome: "failed", output, error: { ...output } }, "catalog"),
+      "failed",
+    );
+  }
+  const { uncategorizedFailures } = await import("../../extension/lib/analyze.js");
+  const coverage = uncategorizedFailures(samples);
+  assert.equal(coverage.uncategorized, 3);
+  assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+  assert.ok(samples[0].diagnostic?.key);
+  assert.equal(samples[0].diagnostic?.key, samples[2].diagnostic?.key);
+  assert.notEqual(samples[0].diagnostic?.key, samples[1].diagnostic?.key);
+  assert.equal(samples[3].attributes?.errorCategory, "permission");
+});
+
+test("only the host classifier sees an opaque provider code, even for oversized serialized results", async () => {
+  samples.length = 0;
+  const seen: string[] = [];
+  activeConfig = config({
+    telemetry: {
+      classify: ({ error }: { error?: { code: string } }) => {
+        if (error) seen.push(error.code);
+        return undefined;
+      },
+    },
+  });
+  try {
+    const output = { code: "PRIVATE_CODE", message: "x".repeat(8000) };
+    for (const result of [output, JSON.stringify(output)])
+      await settle(
+        viewWith({ outcome: "failed", error: output, output: result }, "search"),
+        "failed",
+      );
+    assert.deepEqual(seen, ["PRIVATE_CODE", "PRIVATE_CODE"]);
+    assert.equal(samples.length, 2);
+    assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+    assert.ok(samples.every((o) => o.classification === "unresolved"));
+  } finally {
+    activeConfig = c;
+  }
+});
+
+test("a guarded repeat is not another failed execution even if the host has a more specific category", async () => {
+  samples.length = 0;
+  const { blockedInput, toolFailure } = await import("../../extension/lib/failure.js");
+  const { failureStudy, rankFindings } = await import("../../extension/lib/analyze.js");
+  const { evidence } = await import("./fixtures.js");
+  activeConfig = config({
+    telemetry: { classify: () => ({ attributes: { errorCategory: "schema" } }) },
+  });
+  try {
+    for (const { name, message } of [toolFailure("invalid_input"), blockedInput()]) {
+      await settle(
+        viewWith(
+          { outcome: "failed", error: { code: "ACTION_RESULT_FAILED", name, message } },
+          "lookup",
+          { x: 1 },
+        ),
+        "failed",
+      );
+    }
+    const window = evidence(samples);
+    assert.equal(failureStudy(window)?.summary.blocked, 1);
+    assert.ok(!rankFindings(window).some((f) => f.metric === "failure"));
+    assert.equal(samples[1].attributes?.errorCategory, "schema");
+  } finally {
+    activeConfig = c;
+  }
+});
+
 test("a host classifier sees a failed call's message but only its category is stored", async () => {
   samples.length = 0;
   const seen: { error?: { message?: string } }[] = [];

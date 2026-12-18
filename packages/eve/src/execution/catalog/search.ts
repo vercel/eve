@@ -140,7 +140,8 @@ export function createSearchTool(input: {
 }): HarnessToolDefinition {
   return {
     description: searchDescription(input.reach),
-    execute: (rawInput: unknown, options) => search(input, rawInput as SearchInput, options?.ctx),
+    execute: (rawInput: unknown, options) =>
+      search(input, rawInput as SearchInput, options?.ctx, options?.excludedTools),
     frameworkTool: true,
     inputSchema: SEARCH_INPUT_SCHEMA,
     label: SEARCH_LABEL,
@@ -152,6 +153,7 @@ async function search(
   catalog: Parameters<typeof createSearchTool>[0],
   input: SearchInput,
   ctx?: ContextReader,
+  excludedTools?: readonly string[],
 ): Promise<SearchOutput> {
   const query = input.query ?? "";
   if (isEmptyQuery(query)) {
@@ -161,6 +163,11 @@ async function search(
   }
   const namespace = parseNamespace(query);
   const inScope = (name: string) => namespace === undefined || inNamespace(name, namespace);
+  const excluded = excludedTools === undefined ? undefined : new Set(excludedTools);
+  const deferred =
+    excluded === undefined
+      ? catalog.deferred
+      : catalog.deferred.filter(({ name }) => !excluded.has(name));
 
   const channels = await Promise.all(
     catalog.subscriptions.channels
@@ -171,7 +178,7 @@ async function search(
       .map(searchChannelEvents),
   );
   const candidates: SearchCandidate[] = [
-    ...catalog.deferred.map((definition) => entryCandidate(definition, catalog.describe)),
+    ...deferred.map((definition) => entryCandidate(definition, catalog.describe)),
     ...catalog.skills.map(skillCandidate),
     ...channels.flatMap((channel) => ("candidates" in channel ? channel.candidates : [])),
   ].filter((candidate) => inScope(candidate.fullName));
@@ -203,7 +210,9 @@ async function search(
       if ("unavailable" in connection) reportUnavailable(connection.unavailable);
       else
         candidates.push(
-          ...connection.candidates.filter((candidate) => inScope(candidate.fullName)),
+          ...connection.candidates.filter(
+            ({ fullName }) => inScope(fullName) && !excluded?.has(fullName),
+          ),
         );
     }
   }
@@ -225,7 +234,9 @@ async function search(
           ...connection.candidates.filter(
             (candidate) =>
               !known.has(candidate.fullName) &&
-              (connection.signIn === candidate || inScope(candidate.fullName)),
+              (connection.signIn === candidate
+                ? !excluded?.has(candidate.fullName)
+                : inScope(candidate.fullName)),
           ),
         );
       }
@@ -233,7 +244,10 @@ async function search(
   }
 
   if (namespace !== undefined && candidates.length === 0 && unavailable.length === 0) {
-    throw new Error(unknownNamespaceMessage(namespace, visibleConnections, catalog.subscriptions));
+    const suggestions = visibleConnections.filter(
+      ({ connectionName }) => !excluded?.has(connectionName),
+    );
+    throw new Error(unknownNamespaceMessage(namespace, suggestions, catalog.subscriptions));
   }
 
   const limit = clampInteger(input.limit, 1, MAX_LIMIT, DEFAULT_LIMIT);

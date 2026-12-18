@@ -1,15 +1,16 @@
 export { SessionStore } from "#client/session-store.js";
 export { Client } from "#client/client.js";
-export { AgentInfoResponseError } from "#client/agent-info-error.js";
-export { HealthResponseError } from "#client/health-response-error.js";
-export { EveError } from "#shared/eve-error.js";
 export {
+  AgentInfoResponseError,
   ClientError,
   ClientSessionStrandedError,
+  EveError,
+  HealthResponseError,
+  SessionFailedError,
+  SessionNotActiveError,
+  TurnFailedError,
   type ClientErrorCode,
-} from "#client/client-error.js";
-export { SessionFailedError, TurnFailedError } from "#client/recorded-failure-error.js";
-export { SessionNotActiveError } from "#shared/session-not-active-error.js";
+} from "#client/errors.js";
 export { conversationOf } from "#client/conversation.js";
 export { agentCallActivity } from "#client/conversation-state.js";
 export {

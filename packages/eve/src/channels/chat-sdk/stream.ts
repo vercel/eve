@@ -1,4 +1,4 @@
-import type { AdapterPostableMessage } from "#compiled/chat/index.js";
+import type { Adapter, AdapterPostableMessage } from "#compiled/chat/index.js";
 import { isNotImplemented } from "#channels/chat-sdk/notImplemented.js";
 
 export interface ChatSdkStreamState {
@@ -28,9 +28,12 @@ export interface ChatSdkStreamThread {
       messageId: string,
       message: AdapterPostableMessage,
     ): Promise<unknown>;
+    readonly stream?: Adapter["stream"];
   };
   readonly id: string;
-  post(message: { readonly markdown: string }): Promise<{ readonly id: string }>;
+  post(
+    message: { readonly markdown: string } | AsyncIterable<string>,
+  ): Promise<{ readonly id: string }>;
 }
 
 export interface ChatSdkStreamChannel {
@@ -38,6 +41,90 @@ export interface ChatSdkStreamChannel {
   readonly streaming: boolean;
   readonly streamingEditIntervalMs: number;
   readonly thread: ChatSdkStreamThread | null;
+}
+
+interface ActiveTextStream {
+  readonly close: () => void;
+  readonly done: Promise<{ readonly error: unknown } | undefined>;
+  readonly partId: string;
+  readonly push: (chunk: string) => void;
+  text: string;
+}
+
+const activeTextStreams = new WeakMap<ChatSdkStreamState, ActiveTextStream>();
+
+function createTextStreamQueue(initialChunk: string) {
+  const chunks: string[] = [initialChunk];
+  let closed = false;
+  let waiting: ((result: IteratorResult<string>) => void) | null = null;
+
+  const push = (chunk: string): void => {
+    if (closed || !chunk) return;
+    if (waiting !== null) {
+      const resolve = waiting;
+      waiting = null;
+      resolve({ done: false, value: chunk });
+      return;
+    }
+    chunks.push(chunk);
+  };
+
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    if (waiting !== null) {
+      const resolve = waiting;
+      waiting = null;
+      resolve({ done: true, value: undefined });
+    }
+  };
+
+  const iterable: AsyncIterable<string> = {
+    [Symbol.asyncIterator](): AsyncIterator<string> {
+      return {
+        next(): Promise<IteratorResult<string>> {
+          const chunk = chunks.shift();
+          if (chunk !== undefined) return Promise.resolve({ done: false, value: chunk });
+          if (closed) return Promise.resolve({ done: true, value: undefined });
+          return new Promise((resolve) => {
+            waiting = resolve;
+          });
+        },
+        return(): Promise<IteratorResult<string>> {
+          close();
+          return Promise.resolve({ done: true, value: undefined });
+        },
+      };
+    },
+  };
+
+  return { close, iterable, push };
+}
+
+function startThreadStream(
+  thread: ChatSdkStreamThread,
+  partId: string,
+  initialChunk: string,
+): ActiveTextStream {
+  const queue = createTextStreamQueue(initialChunk);
+  const done = (async () => {
+    try {
+      await thread.post(queue.iterable);
+    } catch (error) {
+      queue.close();
+      return { error };
+    }
+  })();
+  return { close: queue.close, done, partId, push: queue.push, text: initialChunk };
+}
+
+export async function closeActiveTextStream(state: ChatSdkStreamState): Promise<boolean> {
+  const active = activeTextStreams.get(state);
+  if (active === undefined) return false;
+  activeTextStreams.delete(state);
+  active.close();
+  await active.done;
+  return true;
 }
 
 export function canStreamEdits(streaming: boolean, state: ChatSdkStreamState): boolean {
@@ -93,6 +180,22 @@ export async function applyStreamDelta(
   if (!channel.thread || !canStreamEdits(channel.streaming, channel.state)) return;
   const streaming = channel.state.streamPartId === data.partId;
   if (data.kind === undefined ? !streaming : data.kind !== "text") return;
+  if (typeof channel.thread.adapter.stream === "function") {
+    channel.state.streamPartId = data.partId;
+    if (!data.delta) return;
+    const active = activeTextStreams.get(channel.state);
+    if (active?.partId === data.partId) {
+      active.text += data.delta;
+      active.push(data.delta);
+      return;
+    }
+    if (active !== undefined) await closeActiveTextStream(channel.state);
+    activeTextStreams.set(
+      channel.state,
+      startThreadStream(channel.thread, data.partId, data.delta),
+    );
+    return;
+  }
   const currentText = streaming ? channel.state.streamText : null;
   const message = (currentText ?? "") + data.delta;
   if (!message) return;
@@ -122,9 +225,24 @@ export async function applyStreamDelta(
 
 export async function finalizeStream(
   channel: ChatSdkStreamChannel,
+  partId: string,
   message: string,
   postWhenNoAnchor: boolean,
 ): Promise<void> {
+  const active = activeTextStreams.get(channel.state);
+  if (active?.partId === partId) {
+    resetStream(channel.state);
+    if (message.startsWith(active.text)) active.push(message.slice(active.text.length));
+    activeTextStreams.delete(channel.state);
+    active.close();
+    const result = await active.done;
+    if (result !== undefined) {
+      if (isNotImplemented(result.error)) channel.state.editSupported = false;
+      throw result.error;
+    }
+    return;
+  }
+  if (active !== undefined) await closeActiveTextStream(channel.state);
   const { anchorMessageId: anchor, shownText } = channel.state;
   resetStream(channel.state);
   const thread = channel.thread;

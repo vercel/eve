@@ -13,6 +13,7 @@ export function boardChannel(config: BoardChannelConfig = {}): BoardChannel {
   return createBoardChannel(() => extension.config, config);
 }
 
+export { BOARD_THREAD_SCOPED_TOOL_NAMES, BOARD_TOOL_NAMES } from "./authorize.ts";
 export type {
   BoardAuthorize,
   BoardAuthorizeAction,
@@ -20,6 +21,12 @@ export type {
   BoardClaimAuthorize,
   BoardClaimAuthorizeAction,
   BoardClaimAuthorizeRequest,
+  BoardThreadScopedToolName,
+  BoardToolAuthorize,
+  BoardToolAuthorizeRequest,
+  BoardToolDecision,
+  BoardToolName,
+  BoardToolScope,
 } from "./authorize.ts";
 export type {
   BoardOutgoing,

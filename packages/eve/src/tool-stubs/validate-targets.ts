@@ -18,37 +18,56 @@ export function validateToolStubTargets(
   graph: ResolvedAgentGraphBundle,
 ): void {
   for (const rule of rules) {
-    if (!hasToolPath(graph, rule.tool.split("/"))) {
+    const target = stubTargetKind(graph, rule.tool.split("/"));
+    if (target === undefined) {
       throw new InvalidToolStubTargetError(
         `Tool stub "${rule.id}" names an unknown or unsupported tool path "${rule.tool}".`,
+      );
+    }
+    if (target === "provider-tool" && Object.keys(rule.match ?? {}).length > 0) {
+      throw new InvalidToolStubTargetError(
+        `Tool stub "${rule.id}" must be unconditional: the model provider runs "${rule.tool}", so this stub must answer every call. Remove match or set it to {}.`,
       );
     }
   }
 }
 
-function hasToolPath(graph: ResolvedAgentGraphBundle, path: readonly string[]): boolean {
-  if (path.some((part) => part.length === 0)) return false;
+type StubTargetKind = "tool" | "provider-tool";
+
+function stubTargetKind(
+  graph: ResolvedAgentGraphBundle,
+  path: readonly string[],
+): StubTargetKind | undefined {
+  if (path.some((part) => part.length === 0)) return undefined;
   let node = graph.root;
   for (const [index, name] of path.entries()) {
-    if (index === path.length - 1) return hasStubTool(node, name, index > 0);
+    if (index === path.length - 1) return stubTargetKindOf(node, name, index > 0);
     const registry = node.subagentRegistry;
     const target =
       findStaticAgentTarget(registry, name, index === 0) ??
       registry.dynamicResolvers.find((resolver) => resolver.name === name);
-    if (target?.kind !== "subagent") return false;
+    if (target?.kind !== "subagent") return undefined;
     const nextNode = graph.nodesByNodeId.get(target.nodeId);
-    if (nextNode === undefined) return false;
+    if (nextNode === undefined) return undefined;
     node = nextNode;
   }
-  return false;
+  return undefined;
 }
 
-function hasStubTool(node: ResolvedRuntimeAgentNode, name: string, inSubagent: boolean): boolean {
+function stubTargetKindOf(
+  node: ResolvedRuntimeAgentNode,
+  name: string,
+  inSubagent: boolean,
+): StubTargetKind | undefined {
   const tool = node.turnAgent.tools.find((tool) => tool.name === name);
   if (tool !== undefined) {
-    if (inSubagent && isRootOnlyTool(tool)) return false;
-    return tool.behavior?.handling?.kind !== "provider-tool";
+    if (inSubagent && isRootOnlyTool(tool)) return undefined;
+    return tool.behavior?.handling?.kind === "provider-tool" ? "provider-tool" : "tool";
   }
+  return hasStubTool(node, name) ? "tool" : undefined;
+}
+
+function hasStubTool(node: ResolvedRuntimeAgentNode, name: string): boolean {
   const subagent = node.subagentRegistry.dynamicResolvers.find(
     (resolver) => resolver.name === name,
   );

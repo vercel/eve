@@ -2,18 +2,22 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { createBacklogEndpoints } from "@workflow/world-postgres/kubernetes";
 import { getRouterParams, H3, type H3Event } from "nitro/h3";
+import pg from "pg";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ChannelRouteDescriptor, ChannelRoutePlan } from "#shared/host-metadata.js";
 import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
 import { markBuiltInHealthHandler } from "#eve-channel/support.js";
+import { WORKFLOW_BACKLOG_PATH } from "#shared/postgres-chart.js";
 import { workflowEntryReference } from "#hosts/workflow/references.js";
 import { installCompiledArtifactsOverride } from "#runtime/compiled-artifacts-override.js";
 import { EVE_DEV_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
 import { createHostRouteTable, renderHostRoutes } from "#internal/nitro/host/host-routes.js";
+import type { WorkflowBacklogModules } from "#internal/nitro/routes/workflow-backlog.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-build/flow-route.js";
 
@@ -28,6 +32,9 @@ const routeModules = vi.hoisted(() => ({
   dispatchChannelWebSocketRequest: vi.fn(async (_event: unknown) => ({})),
   dispatchScheduleTask: vi.fn(async (name: string) => `ran ${name}`),
   handleConnectionEventRequest: vi.fn(async () => new Response("connection")),
+  handleWorkflowBacklogRequest: vi.fn(
+    async (_modules: WorkflowBacklogModules, _request: Request) => new Response("backlog"),
+  ),
 }));
 
 vi.mock("#internal/nitro/routes/channel-dispatch.js", () => ({
@@ -37,6 +44,9 @@ vi.mock("#internal/nitro/routes/channel-dispatch.js", () => ({
 }));
 vi.mock("#internal/nitro/routes/connection-events.js", () => ({
   handleConnectionEventRequest: routeModules.handleConnectionEventRequest,
+}));
+vi.mock("#internal/nitro/routes/workflow-backlog.js", () => ({
+  handleWorkflowBacklogRequest: routeModules.handleWorkflowBacklogRequest,
 }));
 vi.mock("#internal/nitro/routes/schedule-task.js", () => ({
   dispatchScheduleTask: routeModules.dispatchScheduleTask,
@@ -134,6 +144,7 @@ async function serve(input: {
       vercel: false,
     }),
     {
+      appRoot: process.cwd(),
       artifactsConfig,
       artifactsConfigPath: join(directory, "route-config.json"),
       workflowArtifacts: {
@@ -329,6 +340,30 @@ describe("rendered host routes", () => {
       expect(registerHandler.mock.calls.map(([prefix]) => prefix)).toEqual(
         registered ? ["__eve70726f62652d6167656e74_wkf_workflow_"] : [],
       );
+    },
+  );
+
+  it.each([
+    { mode: "production", world: "@workflow/world-postgres", served: true },
+    { mode: "production", world: undefined, served: false },
+  ] as const)(
+    "serves the Postgres world's backlog endpoints with its own package and pg in $mode with world $world: $served",
+    async ({ mode, served, world }) => {
+      const host = await serve({ mode, world });
+      const path = `${WORKFLOW_BACKLOG_PATH}/backlog/abc123`;
+
+      const response = await host.fetch(path);
+
+      if (!served) {
+        expect(response.status).toBe(404);
+        expect(routeModules.handleWorkflowBacklogRequest).not.toHaveBeenCalled();
+        return;
+      }
+      expect(await response.text()).toBe("backlog");
+      const [modules, request] = routeModules.handleWorkflowBacklogRequest.mock.calls[0]!;
+      expect(new URL(request.url).pathname).toBe(path);
+      expect(modules.createBacklogEndpoints).toBe(createBacklogEndpoints);
+      expect(modules.Pool).toBe(pg.Pool);
     },
   );
 

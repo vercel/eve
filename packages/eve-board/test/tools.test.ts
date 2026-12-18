@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { readdir } from "node:fs/promises";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
+import { BOARD_THREAD_SCOPED_TOOL_NAMES, BOARD_TOOL_NAMES } from "../extension/lib/authorize.ts";
+import extension from "../extension/extension.ts";
 import {
   defineBoardBoardsTool,
   defineBoardChannelsTool,
@@ -25,6 +29,7 @@ import {
   defineBoardUnwatchTool,
   defineBoardWatchesTool,
   defineBoardWatchTool,
+  gateBoardTool,
   holdsSessionTask,
   holdsTask,
 } from "../extension/lib/tools.ts";
@@ -778,7 +783,7 @@ test("schedules lists the session's check-ins, and actors finds handles to menti
   );
 });
 
-test("rare tools are deferred, and task tools are offered only while the session holds a task", () => {
+test("rare tools are deferred, and task tools are offered only while the session holds a task", async () => {
   const deferred = (tool: unknown) => (tool as { deferred?: boolean }).deferred === true;
   for (const define of [
     defineBoardNoteTool,
@@ -810,6 +815,7 @@ test("rare tools are deferred, and task tools are offered only while the session
   ]) {
     assert.equal(deferred(define(settings)), false, define.name);
   }
+  assert.equal(Symbol.for("eve.dynamic") in noReplyTool, false);
   assert.equal(deferred(noReplyTool), false);
   assert.equal((noReplyTool as { endsTurn?: unknown }).endsTurn, true);
 
@@ -897,6 +903,180 @@ test("the task tools accept only results, reasons, and hold kinds the board stor
   );
 });
 
+test("authorizeTool gates every board tool fail-closed and memoizes per turn", async () => {
+  const createMemo = () => {
+    const cache = new Map<string, unknown>();
+    return async <T>(key: unknown, fn: () => T | Promise<T>): Promise<T> => {
+      const k = JSON.stringify(key);
+      if (cache.has(k)) return cache.get(k) as T;
+      const value = await fn();
+      cache.set(k, value);
+      return value;
+    };
+  };
+  const resolve = async (
+    sentinel: unknown,
+    auth: unknown,
+    channel: { readonly kind: string; readonly metadata: Record<string, unknown> } = {
+      kind: "github",
+      metadata: {},
+    },
+    options: { readonly memo?: ReturnType<typeof createMemo>; readonly turnId?: string } = {},
+  ) =>
+    await (sentinel as Record<symbol, (ctx: unknown) => Promise<unknown>>)[
+      Symbol.for("eve.dynamic")
+    ]!({
+      channel,
+      memo: options.memo ?? createMemo(),
+      session: { auth: { current: auth } },
+      turn: options.turnId === undefined ? null : { id: options.turnId },
+    });
+
+  const dummy = defineBoardReadTool(settings);
+  const unrestricted = gateBoardTool(
+    "read",
+    () => ({}),
+    () => dummy,
+  );
+  assert.equal(await resolve(unrestricted, null), dummy);
+
+  const seen: { tool: string; kind: string; principalId: string | null }[] = [];
+  const gated = gateBoardTool(
+    "read",
+    () => ({
+      authorizeTool: async ({ tool, auth, channel }) => {
+        seen.push({
+          kind: channel.kind,
+          principalId: auth?.principalId ?? null,
+          tool,
+        });
+        return channel.kind === "board" && auth?.principalType === "user";
+      },
+    }),
+    () => dummy,
+  );
+  const memo = createMemo();
+  assert.equal(
+    await resolve(
+      gated,
+      { principalId: "u1", principalType: "user" },
+      { kind: "github", metadata: {} },
+      { memo, turnId: "turn-1" },
+    ),
+    null,
+  );
+  assert.equal(
+    await resolve(
+      gated,
+      { principalId: "u1", principalType: "user" },
+      { kind: "github", metadata: {} },
+      { memo, turnId: "turn-1" },
+    ),
+    null,
+  );
+  assert.equal(seen.length, 1);
+
+  assert.equal(
+    await resolve(
+      gated,
+      { principalId: "u1", principalType: "user" },
+      { kind: "board", metadata: { boardChannel: "fixes" } },
+      { memo, turnId: "turn-2" },
+    ),
+    dummy,
+  );
+  assert.deepEqual(seen, [
+    { kind: "github", principalId: "u1", tool: "read" },
+    { kind: "board", principalId: "u1", tool: "read" },
+  ]);
+
+  const calls: string[] = [];
+  const byName = (tool: "read" | "post") =>
+    gateBoardTool(
+      tool,
+      () => ({
+        authorizeTool: ({ tool: name }) => {
+          calls.push(name);
+          return name === "read";
+        },
+      }),
+      () => dummy,
+    );
+  const sharedMemo = createMemo();
+  const user = { principalId: "u1", principalType: "user" };
+  assert.equal(
+    await resolve(byName("read"), user, undefined, { memo: sharedMemo, turnId: "t" }),
+    dummy,
+  );
+  assert.equal(
+    await resolve(byName("post"), user, undefined, { memo: sharedMemo, turnId: "t" }),
+    null,
+  );
+  assert.equal(
+    await resolve(byName("read"), user, undefined, { memo: sharedMemo, turnId: "t" }),
+    dummy,
+  );
+  assert.deepEqual(calls, ["read", "post"]);
+  await resolve(byName("post"), user, undefined, { memo: sharedMemo });
+  await resolve(byName("post"), user, undefined, { memo: sharedMemo });
+  assert.deepEqual(calls, ["read", "post", "post", "post"]);
+
+  const throwing = gateBoardTool(
+    "post",
+    () => ({
+      authorizeTool: () => {
+        throw new Error("secret db failure");
+      },
+    }),
+    () => dummy,
+  );
+  assert.equal(await resolve(throwing, { principalId: "u1", principalType: "user" }), null);
+
+  const toolFiles = (await readdir(fileURLToPath(new URL("../extension/tools", import.meta.url))))
+    .filter((file) => file.endsWith(".ts"))
+    .map((file) => file.slice(0, -3))
+    .filter((name) => name !== "no_reply")
+    .sort();
+  assert.deepEqual(toolFiles, [...BOARD_TOOL_NAMES].sort());
+
+  extension({
+    authorizeTool: ({ tool, channel }) => channel.kind === "board" && tool !== "watch",
+  });
+  try {
+    const toolExports = await Promise.all(
+      BOARD_TOOL_NAMES.map(async (name) => [
+        name,
+        (await import(`../extension/tools/${name}.ts`)).default,
+      ]),
+    );
+    const heldMeta = {
+      boardTask: { id: "1", until: new Date(Date.now() + 60_000).toISOString() },
+    };
+    for (const [name, tool] of toolExports) {
+      assert.equal(
+        await resolve(tool, null, { kind: "github", metadata: heldMeta }),
+        null,
+        `${name} must be hidden on github turns`,
+      );
+      if (name === "watch" || name === "release_task") {
+        assert.equal(
+          await resolve(tool, null, { kind: "board", metadata: heldMeta }),
+          null,
+          `${name} must be hidden when denied or precondition fails`,
+        );
+      } else {
+        assert.notEqual(
+          await resolve(tool, null, { kind: "board", metadata: heldMeta }),
+          null,
+          `${name} must be offered on authorized board turns`,
+        );
+      }
+    }
+  } finally {
+    extension({});
+  }
+});
+
 test("create_task takes a for actor and assign_task moves it within the principal and refuses another principal's task", async () => {
   const { as } = await startBoard();
   const created = await run(
@@ -917,4 +1097,254 @@ test("create_task takes a for actor and assign_task moves it within the principa
     run(assign, { actor: `${EVE_PRINCIPAL}+merger`, id: String(alices.id) }, "a4"),
     /owner|own/iu,
   );
+});
+
+test("profile: null writes as the deployment principal with no profile", async () => {
+  await startBoard();
+  const root = await run(
+    defineBoardPostTool(() => ({ profile: null })),
+    { channel: "dev", text: "From deployment" },
+    "p1",
+  );
+  assert.equal(root.author, "eve");
+  const raw = await createBoardClient({ profile: null }).thread(root.id);
+  assert.equal(raw.message.by.profile, null);
+  assert.equal(raw.message.by.principal, EVE_PRINCIPAL);
+
+  extension({ profile: null });
+  try {
+    assert.equal(extension.config.profile, null);
+  } finally {
+    extension({});
+  }
+
+  assert.throws(
+    () =>
+      extension({
+        multiTenant: { session: () => null },
+        profile: null,
+      }),
+    /Cannot combine `profile: null` with `multiTenant\.session`/u,
+  );
+  assert.throws(
+    () =>
+      extension({
+        boards: { ops: { name: "ops", profile: null } },
+        multiTenant: { session: () => null },
+      }),
+    /Cannot combine `profile: null` with `multiTenant\.session`/u,
+  );
+});
+
+test("authorizeTool thread scope confines thread tools, blocks escapes, and fails closed for non-thread tools", async () => {
+  const resolveDynamic = async (sentinel: unknown, auth: unknown = null) =>
+    await (sentinel as Record<symbol, (ctx: unknown) => Promise<unknown>>)[
+      Symbol.for("eve.dynamic")
+    ]!({
+      channel: { kind: "eve", metadata: {} },
+      memo: async <T>(_key: unknown, fn: () => T | Promise<T>) => await fn(),
+      session: { auth: { current: auth } },
+      turn: { id: "turn-scope" },
+    });
+
+  await startBoard();
+  const rootA = await run(
+    defineBoardPostTool(settings),
+    { channel: "dev", text: "Thread A" },
+    "s1",
+  );
+  const rootB = await run(
+    defineBoardPostTool(settings),
+    { channel: "dev", text: "Thread B" },
+    "s2",
+  );
+  const replyA = await run(
+    defineBoardReplyTool(settings),
+    { id: rootA.id, text: "First reply" },
+    "s3",
+  );
+
+  extension({
+    authorizeTool: ({ tool }) =>
+      tool === "reply" ? { attachments: false, thread: rootA.id } : { thread: rootA.id },
+    profile: "helper",
+  });
+  try {
+    const threadScoped = new Set<string>(BOARD_THREAD_SCOPED_TOOL_NAMES);
+    const resolvedTools = new Map<string, unknown>();
+    for (const name of BOARD_TOOL_NAMES) {
+      const mod = (await import(`../extension/tools/${name}.ts`)).default;
+      const tool = await resolveDynamic(mod);
+      if (threadScoped.has(name)) {
+        assert.notEqual(tool, null, `${name} should be offered when thread-scoped`);
+        resolvedTools.set(name, tool);
+      } else {
+        assert.equal(tool, null, `${name} must fail closed under thread scope`);
+      }
+    }
+
+    const readTool = resolvedTools.get("read")!;
+    const readDefault = await run(readTool, {}, "r1");
+    assert.equal(readDefault.message.id, rootA.id);
+    const readExplicit = await run(readTool, { after: replyA.id, id: rootA.id }, "r2");
+    assert.equal(readExplicit.message.id, rootA.id);
+    await assert.rejects(run(readTool, { id: rootB.id }, "r3"), /restricted to board thread/u);
+    await assert.rejects(run(readTool, { channel: "dev" }, "r4"), /Channel reads are not allowed/u);
+    await assert.rejects(
+      run(readTool, { id: rootA.id, text: "Thread" }, "r5"),
+      /Channel reads are not allowed/u,
+    );
+    await assert.rejects(
+      run(readTool, { link: "https://slack.com/archives/C1/p1" }, "r6"),
+      /Link reads are not allowed/u,
+    );
+    await assert.rejects(run(readTool, { board: "other", id: rootA.id }, "r7"), /scoped to board/u);
+
+    const replyTool = resolvedTools.get("reply")!;
+    const sentDefault = await run(replyTool, { text: "Progress" }, "rp1");
+    assert.equal(sentDefault.re, rootA.id);
+    const sentExplicit = await run(replyTool, { id: rootA.id, text: "Done" }, "rp2");
+    assert.equal(sentExplicit.re, rootA.id);
+    await assert.rejects(
+      run(replyTool, { id: rootB.id, text: "Escape" }, "rp3"),
+      /restricted to board thread/u,
+    );
+    await assert.rejects(
+      run(replyTool, { attach: ["/workspace/after.png"], id: rootA.id, text: "Shot" }, "rp4"),
+      /File attachments are not allowed/u,
+    );
+    await assert.rejects(
+      run(replyTool, { board: "brd_other", id: rootA.id, text: "Escape" }, "rp5"),
+      /scoped to board/u,
+    );
+
+    const reactTool = resolvedTools.get("react")!;
+    await run(reactTool, { emoji: "eyes", id: rootA.id }, "rc1");
+    await assert.rejects(
+      run(reactTool, { emoji: "eyes", id: rootB.id }, "rc2"),
+      /restricted to board thread/u,
+    );
+    await assert.rejects(
+      run(reactTool, { board: "other", emoji: "eyes", id: rootA.id }, "rc3"),
+      /scoped to board/u,
+    );
+
+    const noteTool = resolvedTools.get("note")!;
+    const noted = await run(noteTool, { text: "Internal note" }, "n1");
+    assert.equal(noted.re, rootA.id);
+    await assert.rejects(
+      run(noteTool, { id: rootB.id, text: "Escape" }, "n2"),
+      /restricted to board thread/u,
+    );
+
+    const labelTool = resolvedTools.get("label")!;
+    await run(labelTool, { id: rootA.id, set: { checked: "yes" } }, "l1");
+    await assert.rejects(
+      run(labelTool, { id: rootB.id, set: { checked: "yes" } }, "l2"),
+      /restricted to board thread/u,
+    );
+
+    const scheduleTool = resolvedTools.get("schedule")!;
+    const sched = await run(scheduleTool, { in: "5m", text: "Check again" }, "sc1");
+    assert.equal(sched.re, rootA.id);
+    await assert.rejects(
+      run(scheduleTool, { id: rootB.id, in: "5m", text: "Escape" }, "sc2"),
+      /restricted to board thread/u,
+    );
+
+    const schedulesTool = resolvedTools.get("schedules")!;
+    const listed = await run(schedulesTool, {}, "scl1");
+    assert.equal(listed.schedules.length, 1);
+    await assert.rejects(
+      run(schedulesTool, { channel: "dev" }, "scl2"),
+      /Channel schedule queries are not allowed/u,
+    );
+    await assert.rejects(
+      run(schedulesTool, { id: rootB.id }, "scl3"),
+      /restricted to board thread/u,
+    );
+  } finally {
+    extension({});
+  }
+
+  for (const invalid of [
+    { thread: "" },
+    { thread: " 1 " },
+    { thread: "1 2" },
+    { board: "", thread: rootA.id },
+    { attachments: "no", thread: rootA.id },
+  ]) {
+    const gated = gateBoardTool(
+      "reply",
+      () => ({ authorizeTool: () => invalid as never }),
+      (_ctx, scope) => defineBoardReplyTool(settings, scope),
+    );
+    assert.equal(await resolveDynamic(gated), null);
+  }
+
+  await startBoard();
+  const rootOnB = await run(
+    defineBoardPostTool(settings),
+    { channel: "dev", text: "On board B" },
+    "mb1",
+  );
+  const multi = () => ({
+    boards: {
+      alpha: { url: process.env.BOARD_URL! },
+      beta: { url: "http://127.0.0.1:1" },
+    },
+    profile: "helper",
+  });
+  const scopedMultiRead = defineBoardReadTool(multi, { board: "alpha", thread: rootOnB.id });
+  const alphaRead = await run(scopedMultiRead, { board: "alpha" }, "m1");
+  assert.equal(alphaRead.message.id, rootOnB.id);
+  await assert.rejects(
+    run(scopedMultiRead, { board: "beta", id: rootOnB.id }, "m2"),
+    /scoped to board "alpha", not "beta"/u,
+  );
+  await assert.rejects(
+    run(scopedMultiRead, { board: "brd_other", id: rootOnB.id }, "m3"),
+    /scoped to board "alpha", not "brd_other"/u,
+  );
+
+  const secretRoot = await run(
+    defineBoardPostTool(settings),
+    { channel: "restricted", text: "Restricted thread" },
+    "sec1",
+  );
+  const seenChannels: (string | undefined)[] = [];
+  const restrictedSchedule = defineBoardScheduleTool(() => ({
+    authorizeClaim: ({ claimChannel }) => {
+      seenChannels.push(claimChannel);
+      return claimChannel === "dev";
+    },
+    profile: "helper",
+  }));
+  await assert.rejects(
+    runTool(
+      restrictedSchedule,
+      { id: secretRoot.id, in: "5m", text: "Escape" },
+      { callId: "sec2", metadata: { boardChannel: "dev", boardThread: rootOnB.id } },
+    ),
+    /not authorized to schedule/u,
+  );
+  const scopedRestrictedSchedule = defineBoardScheduleTool(
+    () => ({
+      authorizeClaim: ({ claimChannel }) => {
+        seenChannels.push(claimChannel);
+        return claimChannel === "dev";
+      },
+      profile: "helper",
+    }),
+    { thread: secretRoot.id },
+  );
+  await assert.rejects(
+    runTool(
+      scopedRestrictedSchedule,
+      { in: "5m", text: "Escape" },
+      { callId: "sec3", metadata: { boardChannel: "dev", boardThread: rootOnB.id } },
+    ),
+    /not authorized to schedule/u,
+  );
+  assert.deepEqual(seenChannels, ["restricted", "restricted"]);
 });

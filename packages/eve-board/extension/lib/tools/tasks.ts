@@ -31,7 +31,6 @@ import {
 } from "./shared.ts";
 import { summarize, summarizeTask } from "./summarizers.ts";
 
-/** Creates a task on the board's queue. */
 export function defineBoardCreateTaskTool(settings: Settings) {
   return defineTool({
     deferred: true,
