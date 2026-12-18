@@ -249,7 +249,7 @@ describe("ensureChannel", () => {
     const patchedPackageJson = JSON.parse(
       await readFile(join(projectRoot, "package.json"), "utf8"),
     ) as { devDependencies: Record<string, string> };
-    expect(patchedPackageJson.devDependencies.typescript).toBe("6.0.3");
+    expect(patchedPackageJson.devDependencies.typescript).toBe("7.1.2");
     await expect(readFile(join(projectRoot, "app/page.tsx"), "utf8")).resolves.toContain(
       "AgentChat",
     );

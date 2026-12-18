@@ -33,7 +33,7 @@ export type { WebAuthentication, WebPackageVersions } from "./web-options.js";
 export const SLACK_CHANNEL_DEFAULT_ROUTE = "/eve/v1/slack";
 export const DEFAULT_SLACK_CONNECTOR_SLUG = "my-agent";
 
-const NEXT_TYPESCRIPT_PACKAGE_VERSION = "6.0.3";
+const DEFAULT_TYPESCRIPT_PACKAGE_VERSION = "__TYPESCRIPT_VERSION__";
 const CONNECT_PACKAGE_NAME = "@vercel/connect";
 const NEXT_PACKAGE_NAME = "next";
 const PACKAGE_DEPENDENCY_FIELDS = ["dependencies", "devDependencies"] as const;
@@ -245,7 +245,7 @@ async function patchWebPackageJson(
       "typesReactDomPackageVersion",
       options.typesReactDomPackageVersion,
     ),
-    typescript: NEXT_TYPESCRIPT_PACKAGE_VERSION,
+    typescript: resolveVersionToken("typescriptPackageVersion", DEFAULT_TYPESCRIPT_PACKAGE_VERSION),
   } satisfies Record<string, string>;
   const scripts = WEB_APP_TEMPLATE_PACKAGE_JSON.scripts;
 
