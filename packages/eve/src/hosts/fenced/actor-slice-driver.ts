@@ -1,4 +1,5 @@
 import { runCoreStep, type CoreSnapshot, type CoreStepResult } from "#execution/core/core-step.js";
+import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { createActorPublisher } from "./actor-publisher.js";
 import {
@@ -42,6 +43,16 @@ export function createActorSliceDriver(
       local.slice = slice;
       local.steering = new AbortController();
       try {
+        const raw = fromPendingDelivery(drive.taken);
+        const preserve = config.channelHost?.preserveTurnAuth;
+        const auth =
+          raw?.auth !== undefined &&
+          drive.record.channel !== undefined &&
+          preserve !== undefined &&
+          !isBetweenTurns(storedProjection(session.state))
+            ? (preserve(drive.record.channel, raw.auth, drive.record.auth?.current) ?? raw.auth)
+            : raw?.auth;
+        const stepInput = raw === undefined || auth === raw.auth ? raw : { ...raw, auth };
         return await runCoreStep({
           abortSignal: collectSliceAbortSignal(drive, plan, leaseLost, claimSignal),
           ...(config.cacheScope !== undefined && { cacheScope: config.cacheScope }),
@@ -66,7 +77,7 @@ export function createActorSliceDriver(
           externalUsage: config.externalUsage,
           harness: config.harness,
           hostPorts: config.hostPorts,
-          input: fromPendingDelivery(drive.taken),
+          input: stepInput,
           maxSteps: config.maxStepsPerSlice ?? DEFAULT_MAX_STEPS_PER_SLICE,
           now,
           onEvent: (publication, messages) => {

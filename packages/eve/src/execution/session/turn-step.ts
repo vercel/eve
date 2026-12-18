@@ -356,7 +356,7 @@ async function runSessionStepBody(
   });
   const preTurnAuth =
     !startedBetweenTurns && adapter.preserveTurnAuth !== undefined
-      ? adapter.preserveTurnAuth(prePrincipal.turnAuth, adapter.state ?? {})
+      ? adapter.preserveTurnAuth(prePrincipal.turnAuth, adapter.state ?? {}, previousAuth)
       : prePrincipal.turnAuth;
   if (preTurnAuth !== previousAuth && preTurnAuth !== undefined) {
     ctx.set(AuthKey, preTurnAuth);
@@ -526,7 +526,7 @@ async function runSessionStepBody(
     if (postPrincipal.clearInitiator) ctx.delete(InitiatorAuthKey);
     const postTurnAuth =
       !ignoredActiveDelivery && adapter.preserveTurnAuth !== undefined
-        ? adapter.preserveTurnAuth(postPrincipal.turnAuth, adapterCtx.state)
+        ? adapter.preserveTurnAuth(postPrincipal.turnAuth, adapterCtx.state, previousAuth)
         : postPrincipal.turnAuth;
     if (postTurnAuth === undefined) ctx.delete(AuthKey);
     else ctx.set(AuthKey, postTurnAuth);

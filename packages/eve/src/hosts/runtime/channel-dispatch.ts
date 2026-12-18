@@ -525,5 +525,10 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
         return baseBinding;
       }
     },
+    preserveTurnAuth(binding, auth, previousAuth) {
+      return registry
+        .require(binding.channelKey)
+        .adapter.preserveTurnAuth?.(auth, binding.state, previousAuth);
+    },
   };
 }

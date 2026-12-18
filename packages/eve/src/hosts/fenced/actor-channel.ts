@@ -3,6 +3,7 @@ import { storedProjection } from "#harness/session-machine/view.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import type { Progress } from "#protocol/session-events/facts.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { ChannelBindingRecord, SessionRecord } from "./session-record.js";
 
 export interface ActorChannelProgressInput {
@@ -35,6 +36,11 @@ export interface ActorChannelHost {
   ): Promise<ChannelBindingRecord>;
   dispatchProgress(input: ActorChannelProgressInput): Promise<void>;
   dispatchCommitted(input: ActorChannelDispatchInput): Promise<ChannelBindingRecord>;
+  preserveTurnAuth?(
+    binding: ChannelBindingRecord,
+    auth: SessionAuthContext | null,
+    previousAuth: SessionAuthContext | null | undefined,
+  ): SessionAuthContext | null | undefined;
 }
 
 export type ChannelBatchItem =

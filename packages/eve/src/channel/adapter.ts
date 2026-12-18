@@ -83,6 +83,7 @@ export type ChannelAdapter<TCtx extends ChannelAdapterContext<any> = ChannelAdap
   preserveTurnAuth?(
     auth: SessionAuthContext | null | undefined,
     state: StateOf<TCtx>,
+    previousAuth?: SessionAuthContext | null,
   ): SessionAuthContext | null | undefined;
 
   close?(state: StateOf<TCtx>): void;

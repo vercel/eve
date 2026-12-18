@@ -268,8 +268,8 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     manifest: manifest.build(channelName),
   }));
   if (isCompiledChannel(channel)) {
-    channel.adapter.preserveTurnAuth = (auth, state) =>
-      preserveSlackActionToken(auth, state as SlackChannelState);
+    channel.adapter.preserveTurnAuth = (auth, state, previousAuth) =>
+      preserveSlackActionToken(auth, state as SlackChannelState, previousAuth);
     channel.adapter.close = (state) => {
       stopStatusKeepalive(state as SlackChannelState, { close: true });
     };
@@ -323,15 +323,33 @@ function followActionToken(
 function preserveSlackActionToken(
   auth: SessionAuthContext | null | undefined,
   state: SlackChannelState,
+  previousAuth?: SessionAuthContext | null,
 ): SessionAuthContext | null | undefined {
+  if (auth == null) return auth;
+  const principal = principalOf(auth);
+  if (principal === ANONYMOUS_PRINCIPAL) return auth;
   const saved = state.turnActionToken;
-  if (saved == null || auth == null) return auth;
-  if (principalOf(auth) !== saved.principal) return auth;
-  if (Object.hasOwn(auth.attributes, saved.attribute)) return auth;
-  return {
-    ...auth,
-    attributes: { ...auth.attributes, [saved.attribute]: saved.token },
-  };
+  if (saved != null && principal === saved.principal) {
+    if (Object.hasOwn(auth.attributes, saved.attribute)) return auth;
+    const current = previousAuth?.attributes[saved.attribute];
+    const token = typeof current === "string" && current.length > 0 ? current : saved.token;
+    return {
+      ...auth,
+      attributes: { ...auth.attributes, [saved.attribute]: token },
+    };
+  }
+  if (previousAuth == null || principalOf(previousAuth) !== principal) return auth;
+  for (const [key, value] of Object.entries(previousAuth.attributes)) {
+    if (
+      typeof value === "string" &&
+      value.length > 0 &&
+      (key === "action_token" || /action[-_]?token/iu.test(key)) &&
+      !Object.hasOwn(auth.attributes, key)
+    ) {
+      return { ...auth, attributes: { ...auth.attributes, [key]: value } };
+    }
+  }
+  return auth;
 }
 
 function recordSlackPrincipal(
