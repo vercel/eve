@@ -121,6 +121,10 @@
           "type": "array",
           "items": { "$ref": "#/$defs/SessionAuthContextV1" }
         },
+        "preserveAuthAttributes": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
         "principalPolicy": { "enum": ["match", "retain"] },
         "turnPolicy": { "enum": ["steer", "queue"] },
         "uploadPolicy": { "$ref": "#/$defs/UploadPolicyV1" },

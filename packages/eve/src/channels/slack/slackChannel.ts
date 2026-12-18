@@ -158,6 +158,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     SlackInstrumentationMetadata
   >({
     turnPolicy: config.turnPolicy,
+    preserveAuthAttributes: ["action_token"],
     uploadPolicy: config.uploadPolicy,
     state: {
       channelId: null as string | null,

@@ -18,7 +18,8 @@ import {
   slackSessionToken,
   type SlackThreadCache,
 } from "#channels/slack/api.js";
-import { buildSlackAuthContext, slackUserIdFromAuthContext } from "#channels/slack/auth.js";
+import { slackUserIdFromAuthContext } from "#channels/slack/auth.js";
+import { defaultSlackAuth } from "#channels/slack/defaults.js";
 import {
   createSlackCodeChannel,
   isSlackCodeChannel,
@@ -199,21 +200,7 @@ export async function dispatchSlackMessage(input: {
     ...(codeChannel && { codeChannel: true, replyThreadTs }),
     ...(edit !== undefined && { quiet: true }),
   };
-  const sessionDefaultAuth =
-    author === undefined
-      ? null
-      : buildSlackAuthContext({
-          actionToken: input.message.actionToken,
-          channelId: input.message.channelId,
-          email: author.email,
-          fullName: author.fullName,
-          installationTeamId: input.installationTeamId,
-          isBot: author.isBot,
-          teamId: input.message.teamId,
-          threadTs,
-          userId: author.userId,
-          userName: author.userName,
-        });
+  const sessionDefaultAuth = defaultSlackAuth(message, { slack, thread });
   const sessionOperations = bindSlackSessionOperations({
     address: continuationToken,
     defaultAuth: sessionDefaultAuth,

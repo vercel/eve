@@ -1,5 +1,5 @@
 ---
-"eve": patch
+"eve": minor
 ---
 
-Preserve existing `SessionAuthContext` attributes when a same-principal steering message or coalesced delivery omits them (such as Slack's `action_token` on unmentioned replies and message edits).
+Add `preserveAuthAttributes` to `defineChannel()` so channels can opt specific ephemeral `SessionAuthContext.attributes` keys into carrying forward across same-principal steering and coalesced deliveries, and opt `slackChannel()` into preserving `action_token` (plus populate `action_token` on Slack's inbound default auth).

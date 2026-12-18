@@ -587,9 +587,18 @@ describe("slackChannel ephemeral request press", () => {
 });
 
 describe("slackChannel action token", () => {
-  it("adds Slack's action token to the default auth without a hook", async () => {
+  it.each<[string, SlackChannelConfig["onAppMention"]]>([
+    ["without a hook", undefined],
+    [
+      "when a hook calls ctx.send() without explicit auth",
+      async (ctx) => {
+        await ctx.send("direct");
+        return null;
+      },
+    ],
+  ])("adds Slack's action token to the default auth %s", async (_label, onAppMention) => {
     fetchMock.mockImplementation(async () => Response.json({ ok: true, ts: "1700000001.000001" }));
-    const channel = slackChannel({ credentials: { botToken: "xoxb-test" } });
+    const channel = slackChannel({ credentials: { botToken: "xoxb-test" }, onAppMention });
     const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
     const event = {
       assistant_thread: { action_token: "action-token" },
@@ -608,6 +617,9 @@ describe("slackChannel action token", () => {
 
     const [, input] = send.mock.calls[0]! as [string, ObservedChannelDelivery<SlackChannelState>];
     expect(input.auth?.attributes).toMatchObject({ action_token: "action-token" });
+    expect(isCompiledChannel(channel) ? channel.adapter.preserveAuthAttributes : undefined).toEqual(
+      ["action_token"],
+    );
   });
 });
 

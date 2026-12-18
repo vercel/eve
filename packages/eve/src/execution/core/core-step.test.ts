@@ -625,6 +625,7 @@ describe("stripResponderSteerInput", () => {
       history: [{ role: "user", text: "stale" }] as never,
       message: "responder note",
       outputSchema: { type: "object" },
+      preserveAuthAttributes: ["action_token"],
       runtimeActionResults: [{ callId: "ra", result: { ok: true } }] as never,
       steeredBy,
       turnPolicy: "steer",
@@ -637,6 +638,7 @@ describe("stripResponderSteerInput", () => {
     expect(stripped.context).toBeUndefined();
     expect(stripped.history).toBeUndefined();
     expect(stripped.outputSchema).toBeUndefined();
+    expect(stripped.preserveAuthAttributes).toBeUndefined();
     expect(stripped.turnPolicy).toBeUndefined();
     expect(stripped.uploadPolicy).toBeUndefined();
     expect(stripped).toEqual({
