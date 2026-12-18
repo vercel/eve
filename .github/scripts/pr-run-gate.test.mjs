@@ -402,6 +402,45 @@ test("evaluatePrRunGate skips API calls on non-PR events, labeled action, and ma
   assert.equal(calls.length, 0);
 });
 
+test("a push cancels only older review suites on a superseded head of the same PR", async () => {
+  const review = { event: "pull_request_review", includeRunNameTag: false };
+  const { fetchImpl, calls } = createMockFetch([
+    {
+      status: 200,
+      body: {
+        workflow_runs: [
+          makeRun({ ...review, id: 299, headSha: HEAD_A, livePrHeadSha: HEAD_B }),
+          makeRun({ ...review, id: 298, headSha: HEAD_B }),
+          makeRun({ ...review, id: 297, prNumber: 42 }),
+          makeRun({ ...review, id: 296, status: "completed", conclusion: "success" }),
+          makeRun({ ...review, id: 301 }),
+          makeRun({ id: 295, event: "workflow_dispatch" }),
+        ],
+      },
+    },
+    { status: 202 },
+  ]);
+  const result = await evaluatePrRunGate({
+    repo: "vercel/eve",
+    workflowFile: "e2e-local.yml",
+    runId: 300,
+    eventName: "pull_request",
+    eventAction: "synchronize",
+    prNumber: 7587,
+    headSha: HEAD_B,
+    baseSha: BASE_1,
+    headBranch: "bot/fix",
+    token: "tok",
+    fetchImpl,
+    log: silentLog,
+  });
+  assert.equal(result.duplicate, false);
+  assert.equal(new URL(calls[0].url).searchParams.has("event"), false);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].method, "POST");
+  assert.match(calls[1].url, /\/actions\/runs\/299\/cancel$/u);
+});
+
 test("evaluatePrRunGate cancels superseded runs, handles HTTP 409/403 gracefully, paginates, and fails open on errors", async () => {
   const { fetchImpl, calls } = createMockFetch([
     {
