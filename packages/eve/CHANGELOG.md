@@ -1,5 +1,13 @@
 # eve
 
+## 1.20.0
+
+Released 2026-12-18 · [Compare with 1.19.0](https://github.com/vercel/eve/compare/eve%401.19.0...eve%401.20.0)
+
+### Features
+
+- Add `preserveAuthAttributes` to `defineChannel()` and `slackChannel()` so channels can opt specific ephemeral `SessionAuthContext.attributes` keys into carrying forward across same-principal steering and coalesced deliveries, defaulting `slackChannel()` to `["action_token"]` and populating `action_token` on Slack's inbound default auth. ([#8018](https://github.com/vercel/eve/pull/8018))
+
 ## 1.19.0
 
 Released 2026-12-17 · [Compare with 1.18.0](https://github.com/vercel/eve/compare/eve%401.18.0...eve%401.19.0)
