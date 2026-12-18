@@ -325,6 +325,7 @@ const MAX_ACTOR_PAGES = 10;
 export const BOARD_TEXT_LIMIT = 10_000;
 export const BOARD_TAIL_LIMIT = 1_000;
 export const BOARD_UPLOAD_LIMIT = 4 * 1024 * 1024;
+export const BOARD_DOWNLOAD_LIMIT = 25 * 1024 * 1024;
 export const BOARD_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9-]{0,31}$/u;
 export const BOARD_ID_PATTERN = /^brd_[^\s/]+$/u;
 const VERCEL_BOARD_NAME_PATTERN = /^[^/]{1,64}$/u;

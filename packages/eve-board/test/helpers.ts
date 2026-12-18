@@ -439,6 +439,9 @@ export function runTool(
     },
     getSandbox: async () => ({
       readBinaryFile: async ({ path }: { path: string }) => options.files?.get(path) ?? null,
+      writeBinaryFile: async ({ content, path }: { content: Uint8Array; path: string }) => {
+        if (options.files instanceof Map) options.files.set(path, content);
+      },
     }),
     session: {
       auth: { current: options.auth === undefined ? PERSON_AUTH : options.auth, initiator: null },

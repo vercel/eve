@@ -1,9 +1,12 @@
+import { basename } from "node:path";
+
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
 import type { BoardToolScope } from "../authorize.ts";
 import { listAccessibleBoards } from "../boards.ts";
-import { BOARD_TEXT_LIMIT } from "../client.ts";
+import { BOARD_DOWNLOAD_LIMIT, BOARD_TEXT_LIMIT, type BoardAttachment } from "../client.ts";
+import { readLimited } from "../inbound.ts";
 import {
   assertScopedThread,
   attach,
@@ -17,6 +20,7 @@ import {
   SHARED,
   sessionBoard,
   text,
+  threadOrCurrent,
   uploadFiles,
   type Settings,
 } from "./shared.ts";
@@ -289,6 +293,77 @@ export function defineBoardActorsTool(settings: Settings) {
           actor.name.toLowerCase().includes(needle),
       );
       return { actors: actors.slice(0, limit ?? 50), total: actors.length };
+    },
+  });
+}
+
+export function defineBoardDownloadTool(settings: Settings, scope?: BoardToolScope) {
+  return defineTool({
+    deferred: true,
+    description:
+      "Download an attachment from a board thread (shown in `read`'s `attachments` list) into the sandbox so you can inspect it with file tools. Defaults to this session's thread and `files/<filename>` without overwriting an existing file.",
+    inputSchema: z.object({
+      board: boardOption,
+      id: messageId.optional(),
+      filename: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "Attachment filename as shown in `read`. Required when the thread has multiple attachments.",
+        ),
+      path: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "Destination path in the sandbox (absolute, or relative to the workspace root). Defaults to `files/<filename>` without overwriting an existing file.",
+        ),
+    }),
+    async execute({ board: boardKey, filename, id, path }, ctx) {
+      if (scope?.attachments === false) {
+        throw new Error("File attachments are not allowed on this turn.");
+      }
+      const { board: resolved, client } = await clientFor(settings, boardKey, ctx, scope);
+      const targetId =
+        scope !== undefined ? assertScopedThread(id, scope) : threadOrCurrent(id, ctx, resolved);
+      const view = await client.thread(targetId);
+      const all: BoardAttachment[] = [view.message, ...view.replies].flatMap((message) => [
+        ...message.attachments,
+      ]);
+      if (all.length === 0) {
+        throw new Error(`No attachments found in board thread #${targetId}.`);
+      }
+      let picked: BoardAttachment | undefined;
+      if (filename !== undefined) {
+        picked = [...all].reverse().find((attachment) => attachment.name === filename);
+        if (picked === undefined) {
+          const names = [...new Set(all.map((attachment) => attachment.name))].join(", ");
+          throw new Error(
+            `No attachment named "${filename}" in board thread #${targetId}. Available: ${names}`,
+          );
+        }
+      } else if (all.length === 1) {
+        picked = all[0];
+      } else {
+        const names = [...new Set(all.map((attachment) => attachment.name))].join(", ");
+        throw new Error(
+          `Multiple attachments in board thread #${targetId}; pass \`filename\`. Available: ${names}`,
+        );
+      }
+      const content = await readLimited(await client.download(picked!.id), BOARD_DOWNLOAD_LIMIT);
+      const rawName = basename(picked!.name).replace(/[^\w.-]/gu, "_");
+      const safeName =
+        rawName === "" || rawName === "." || rawName === ".." ? "attachment" : rawName;
+      const destination = path ?? `files/${safeName}`;
+      const sandbox = await ctx.getSandbox();
+      if (path === undefined && (await sandbox.readBinaryFile({ path: destination })) !== null) {
+        throw new Error(
+          `${destination} already exists in the sandbox. Pass \`path\` explicitly to overwrite it.`,
+        );
+      }
+      await sandbox.writeBinaryFile({ content, path: destination });
+      return { bytes: content.byteLength, name: picked!.name, path: destination };
     },
   });
 }
