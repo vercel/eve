@@ -342,17 +342,19 @@ export function createBuiltinDurableDriver(
     const p = def
       ? await toolCallModelOutput(runtime.ctx, def, output, callId)
       : { type: "json" as const, value: output };
-    const settledOutput = isError
+    const rawOutput = isError
       ? p.type === "text"
         ? errorText(p.value)
         : ({ type: "error-json", value: output } as const)
-      : toolName === undefined || !runtime.config?.harness || !runtime.hostPorts
-        ? p
+      : p;
+    const settledOutput =
+      toolName === undefined || !runtime.config?.harness || !runtime.hostPorts
+        ? rawOutput
         : await projectAndFinalizeToolOutput(toolOutputScope(runtime, store), {
             authoredProjection: def?.toModelOutput !== undefined,
             callId,
             definition: def,
-            output: p,
+            output: rawOutput,
             toolName,
           });
     await settleContinuationCall(

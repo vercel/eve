@@ -36,7 +36,6 @@ import type { SandboxAccess, SandboxSessionEndReason } from "#shared/sandbox-ses
 import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
-import type { SkillLoadProvenance } from "#shared/step-catalog.js";
 
 export type {
   SessionAuthContext,
@@ -194,9 +193,6 @@ export const DynamicSkillSandboxKey = /*#__PURE__*/ new ContextKey<
 export const PendingDataPublicationsKey = /*#__PURE__*/ new ContextKey<
   { readonly data: DataEmittedData; readonly scope?: Scope }[]
 >("eve.pendingDataPublications");
-export const PendingSkillLoadKey = /*#__PURE__*/ new ContextKey<Map<string, SkillLoadProvenance>>(
-  "eve.skillLoad",
-);
 
 export const ConnectionRegistryKey = /*#__PURE__*/ new ContextKey<ConnectionRegistry>(
   "eve.connectionRegistry",

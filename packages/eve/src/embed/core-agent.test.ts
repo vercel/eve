@@ -4,8 +4,8 @@ import { z } from "#compiled/zod/index.js";
 import { buildDirectoryHarness } from "#compiler/stack/catalog.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
-import { hasStage } from "#definitions/harness/stack.js";
-import { createBareCoreAgent } from "#embed/bare-core-agent.js";
+import { hasStage, stackOf } from "#definitions/harness/stack.js";
+import { assembleCoreAgent, createBareCoreAgent } from "#embed/bare-core-agent.js";
 import { createCoreAgent, defineTool as defineCoreTool } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { defaultToolsHarness } from "#embed/default-tools.js";
@@ -820,5 +820,33 @@ describe("agent-level Approval configuration", () => {
     expect(def?.registration?.kind).toBe("durable");
     const { ...spread } = def!;
     expect(registrationOf(spread)?.kind).toBe("durable");
+  });
+
+  it("folds defaults.extraBaseLayers definitions into activeStages", () => {
+    const extra = defineHarness({
+      on: { "turn.settled": () => {} },
+      provideTools: {
+        extra_ping: defineTool({
+          description: "Ping.",
+          execute: () => "pong",
+          inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+        }),
+      },
+      request: (_ctx, below) => below(),
+    });
+    const core = createCoreAgent({
+      defaultTools: true,
+      harness: defineHarness({ extends: false }),
+      model: "openai/gpt-5.4",
+    });
+    expect(hasStage(core.harness, "provideTools")).toBe(true);
+
+    const custom = assembleCoreAgent(
+      { model: "openai/gpt-5.4" },
+      { extraBaseLayers: stackOf([{ harness: extra, label: "extra" }]).layers },
+    );
+    expect(hasStage(custom.harness, "provideTools")).toBe(true);
+    expect(hasStage(custom.harness, "request")).toBe(true);
+    expect(hasStage(custom.harness, "on")).toBe(true);
   });
 });

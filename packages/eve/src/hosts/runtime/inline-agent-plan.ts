@@ -354,9 +354,18 @@ function lowerInlineNode(
   const compactionHarness = def.experimental?.compaction
     ? defineHarness({ compact: adaptCompactionStrategy(def.experimental.compaction) })
     : undefined;
+  if (
+    def.harness &&
+    compactionHarness &&
+    stackOf([{ harness: def.harness, label: "inline" }]).naked
+  ) {
+    throw new Error(
+      `defineAgent(${JSON.stringify(name)}): cannot combine "experimental.compaction" with a harness that sets \`extends: false\`. Configure compaction directly in the harness \`compact\` stage instead.`,
+    );
+  }
   const userHarness = !def.harness
     ? compactionHarness
-    : !compactionHarness || stackOf([{ harness: def.harness, label: "inline" }]).naked
+    : !compactionHarness
       ? def.harness
       : defineHarness({ use: [def.harness, compactionHarness] });
 

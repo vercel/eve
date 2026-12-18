@@ -32,7 +32,8 @@ import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { BackgroundTasksPort, HarnessSession } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
-import type { RuntimeModelReference } from "#shared/agent-definition.js";
+import { isDefinedModel } from "#models/definition.js";
+import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
 import type { Approval } from "#approval/definition.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
@@ -243,7 +244,7 @@ export type Effect = {
 };
 export type ModelRequestWhere = {
   readonly purpose: "turn" | "compaction";
-  readonly turnLiveModel?: LanguageModel;
+  readonly turnLiveModel?: RuntimeModel;
   readonly turnModel?: RuntimeModelReference;
 };
 export type StepWhere = {
@@ -1600,23 +1601,49 @@ function modelResultOf(choice: ModelChoice | undefined): PublicAgentDynamicModel
       });
 }
 
+function mergeProviderOptionsRecord(
+  base: RuntimeModelReference["providerOptions"],
+  override: RuntimeModelReference["providerOptions"],
+): RuntimeModelReference["providerOptions"] {
+  if (!base) return override;
+  if (!override) return base;
+  const merged: Record<string, JsonObject> = { ...base };
+  for (const [provider, opts] of Object.entries(override)) {
+    merged[provider] = { ...merged[provider], ...opts };
+  }
+  return merged;
+}
+
 function mergeModelOptions(
   under: ModelChoice,
   chosen: PublicAgentModelSelectionDefinition<PublicAgentTurnModelDefinition>,
 ): ModelChoice {
+  const options = definedModelOptions(chosen.modelOptions ?? {});
+  const providerOptions = mergeProviderOptionsRecord(
+    under.reference.providerOptions,
+    options.providerOptions,
+  );
   const reference = {
     ...under.reference,
     ...definedFields({
       contextWindowTokens: chosen.modelContextWindowTokens,
       reasoning: chosen.reasoning,
     }),
-    ...definedModelOptions(chosen.modelOptions ?? {}),
+    ...options,
+    ...(providerOptions !== undefined && { providerOptions }),
   };
   return under.model === undefined ? { reference } : { model: under.model, reference };
 }
 
 function resolveCoreModel(result: PublicAgentDynamicModelResult): ResolvedModelChoice {
   if (typeof result === "string") return { choice: { reference: { id: result } } };
+  if (isDefinedModel(result)) {
+    const choice: ModelChoice = {
+      model: result,
+      reference: { credentialed: true, id: result.id },
+    };
+    return { choice, live: choice };
+  }
   if (typeof result === "object" && result !== null && "modelId" in result) {
     const choice: ModelChoice = {
       model: result as LanguageModel,

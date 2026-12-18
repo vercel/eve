@@ -401,12 +401,13 @@ export async function resolveModelSwitchTarget(
   );
   const snapshot = snapshotOf(active);
   let { catalog, instructions, tools } = base;
-  if (active.model !== base.active.model) {
+  if (active.model !== base.active.model || active.reference.id !== base.active.reference.id) {
     const destStep = stepSourceOf(runtime, store);
     const destDraft = await stepDraft(destStep, undefined, snapshot);
     const destTable = await destDraft.tools();
-    tools = toPublicTools(destTable);
-    catalog = stepCatalogFromTable(destTable, destStep.session.rootSessionId !== undefined);
+    const subagent = destStep.session.rootSessionId !== undefined;
+    tools = toPublicTools(destTable, subagent);
+    catalog = stepCatalogFromTable(destTable, subagent);
     instructions = partsOf(await destDraft.system());
   }
   if (explicit.has("tools")) {

@@ -244,7 +244,7 @@ export function assembleCoreAgent(
   ];
 
   let activeStages = userHarness.activeStages;
-  for (const layer of [...preLayers, ...postLayers]) {
+  for (const layer of [...preLayers, ...(defaults?.extraBaseLayers ?? []), ...postLayers]) {
     if (layer.definition) activeStages |= stagesOf(layer.definition);
   }
   const stack: HarnessStack = {

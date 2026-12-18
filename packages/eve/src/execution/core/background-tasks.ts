@@ -520,11 +520,7 @@ async function projectOutput(
   } else {
     base = defaultToolModelOutput(result.output);
   }
-  if (
-    projectHarnessOutput !== undefined &&
-    base.type !== "error-text" &&
-    !isAuthorizationPendingModelOutput(result.output)
-  ) {
+  if (projectHarnessOutput !== undefined && !isAuthorizationPendingModelOutput(result.output)) {
     base = await projectHarnessOutput({
       authoredProjection,
       callId,

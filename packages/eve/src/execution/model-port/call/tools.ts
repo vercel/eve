@@ -2,7 +2,6 @@ import type { ToolCallRepairFunction, ToolSet } from "ai";
 
 import type { WebSearchProviderPort } from "#context/core-host.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
-import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { isNoSuchToolError } from "#execution/tool-port/tool-call-input-errors.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import {
@@ -12,6 +11,7 @@ import {
 import { buildToolSetWithProviderTools } from "#harness/tools.js";
 import type { HarnessTool } from "#shared/harness-definition.js";
 import { isObject } from "#shared/guards.js";
+import type { JsonObject } from "#shared/json.js";
 import { toModelSchema } from "#tools/schema.js";
 
 export async function prepareModelTools(input: {
@@ -63,7 +63,7 @@ export function repairDeferredToolCall(catalog: StepCatalog): ToolCallRepairFunc
     if (
       !isNoSuchToolError(error) ||
       providerExecuted === true ||
-      !Object.hasOwn(tools, CALL_TOOL_NAME) ||
+      !catalog.routes?.size ||
       Object.hasOwn(tools, toolName) ||
       !catalog.deferred.has(toolName)
     ) {
@@ -76,11 +76,22 @@ export function repairDeferredToolCall(catalog: StepCatalog): ToolCallRepairFunc
       return null;
     }
     if (!isObject(input)) return null;
-    return {
-      ...toolCall,
-      toolName: CALL_TOOL_NAME,
-      input: JSON.stringify({ name: toolName, input }),
-    };
+    for (const [routeName, route] of catalog.routes) {
+      if (!Object.hasOwn(tools, routeName)) continue;
+      const candidate = route.repair
+        ? route.repair(toolName, input as JsonObject)
+        : { input, name: toolName };
+      if (candidate === undefined) continue;
+      const resolved = catalog.resolve({ input: candidate, toolName: routeName });
+      if (resolved?.call.toolName === toolName) {
+        return {
+          ...toolCall,
+          input: JSON.stringify(candidate),
+          toolName: routeName,
+        };
+      }
+    }
+    return null;
   };
 }
 

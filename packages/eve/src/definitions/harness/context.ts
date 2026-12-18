@@ -445,6 +445,7 @@ export function coreToolDefinition(
     "endsTurn",
     "frameworkAction",
     "label",
+    "skillLoad",
     "toModelOutput",
   ] as const) {
     const v = (def as Record<string, unknown>)[k];

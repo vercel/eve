@@ -22,6 +22,7 @@ export interface DefaultRuntimeHarnessOptions {
   readonly readSubscriptions?: (
     overrides?: SubscriptionAccessOverrides,
   ) => SubscriptionAccessSnapshot;
+  readonly resolveHostCwd?: () => Promise<string | undefined>;
   readonly sandboxProvider?: string;
   readonly trackDynamicTools?: boolean;
   readonly workspaceSpec?: CompiledBundle["turnAgent"]["workspaceSpec"];
@@ -53,7 +54,12 @@ export function createRuntimeDirectoryHarness(
 export function createRuntimeCapabilityHarness(
   options?: Pick<
     DefaultRuntimeHarnessOptions,
-    "hasDynamicSubagents" | "readSkills" | "readSubscriptions" | "sandboxProvider" | "workspaceSpec"
+    | "hasDynamicSubagents"
+    | "readSkills"
+    | "readSubscriptions"
+    | "resolveHostCwd"
+    | "sandboxProvider"
+    | "workspaceSpec"
   >,
 ): Harness {
   return defineHarness({
@@ -73,6 +79,7 @@ export function createRuntimeCapabilityHarness(
       }),
       sandboxAttachmentsHarness,
       createWorkspaceHarness({
+        ...(options?.resolveHostCwd !== undefined && { resolveHostCwd: options.resolveHostCwd }),
         ...(options?.sandboxProvider !== undefined && { sandboxProvider: options.sandboxProvider }),
         ...(options?.workspaceSpec !== undefined && { workspaceSpec: options.workspaceSpec }),
       }),

@@ -196,6 +196,12 @@ export interface HarnessNativeCompaction {
   ): Promise<readonly EveModelMessage[] | undefined>;
 }
 
+export interface HarnessCompactionTuning {
+  readonly estimateRatio: number;
+  readonly recompacting: boolean;
+  readonly summaryRatio: number;
+}
+
 export interface HarnessCompactContext extends HarnessContext {
   readonly model: HarnessModelSnapshot;
   readonly native?: HarnessNativeCompaction;
@@ -203,6 +209,8 @@ export interface HarnessCompactContext extends HarnessContext {
   readonly overflow: boolean;
   readonly tokens: number;
   readonly fixedTokens: number;
+  readonly threshold?: number;
+  readonly tuning?: HarnessCompactionTuning;
   estimate(messages: readonly EveModelMessage[]): number;
   call(request: HarnessCompactionCallRequest): Promise<HarnessCompactionCallResult>;
   readonly abortSignal: AbortSignal;
@@ -337,10 +345,13 @@ export interface ToolOutputFileStorageControl {
   setInlineFileStorage(mode: "sandbox" | "inline"): void;
 }
 
+export type HarnessToolOutputOutcome = "ok" | "error" | "denied";
+
 export interface HarnessProjectToolOutputContext extends HarnessObserverContext {
   readonly callId: string;
   readonly toolName: string;
   readonly authoredProjection: boolean;
+  readonly outcome: HarnessToolOutputOutcome;
   readonly storage?: ToolOutputFileStorageControl;
 }
 

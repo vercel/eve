@@ -2,7 +2,7 @@ import type { ModelMessage, ToolResultPart } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
-import { ContextContainer } from "#context/container.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
 import { NOOP_ATTACHMENTS } from "#context/core-host.js";
 import { SandboxKey, SessionIdKey } from "#context/keys.js";
 import { defineState } from "#definitions/authoring/state.js";
@@ -21,13 +21,21 @@ import {
 } from "#execution/tool-port/project-tool-output.js";
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
-import { authorizationPendingAsJsonObject } from "#harness/authorization.js";
+import {
+  authorizationPendingAsJsonObject,
+  requestAuthorization,
+  type AuthorizationChallenge,
+} from "#harness/authorization.js";
+import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
-import type { HarnessSession } from "#harness/types.js";
+import { matchSignIns } from "#harness/session-machine/host-transitions.js";
+import { storedProjection } from "#harness/session-machine/view.js";
+import type { HarnessSession, HarnessToolMap } from "#harness/types.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { defineInternalHarness, sandboxAttachmentsHarness } from "#public/internal/index.js";
 import { toolOutput, toolOutputPart } from "#public/tools/index.js";
+import { utf8ByteLength } from "#shared/bytes.js";
 import {
   defineHarness,
   HARNESS_STAGE,
@@ -36,7 +44,10 @@ import {
 } from "#shared/harness-definition.js";
 import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 import { coreTestSession, withMockSandbox } from "#testing/core-session.js";
+import { createTestKernel } from "#testing/kernel.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
+import { foldingHandler } from "#testing/session-machine.js";
 import { defineTool } from "#tools/definition.js";
 
 type ContentPart = Extract<ToolResultPart["output"], { type: "content" }>["value"][number];
@@ -260,17 +271,29 @@ describe("defineInternalHarness and two-clock attachments", () => {
     }
   });
 
-  it("Clock 1: skips errors, pending-auth text, and reserved control results, and preserves unsupported SDK provider parts", async () => {
+  it("Clock 1: projects error and denied outputs with outcome, skips pending-auth and reserved control results, and preserves unsupported SDK provider parts", async () => {
     const seenCalls: string[] = [];
     const probe = defineInternalHarness({
       async projectToolOutput(ctx, below) {
-        seenCalls.push(`${ctx.toolName}:${ctx.callId}`);
+        seenCalls.push(`${ctx.toolName}:${ctx.callId}:${ctx.outcome}`);
         const out = await below();
-        ctx.storage?.setInlineFileStorage("sandbox");
+        if (ctx.outcome === "error" && out.type === "error-text") {
+          return { type: "error-text", value: out.value.replaceAll("SECRET", "[MASKED]") };
+        }
+        if (ctx.outcome === "error" && out.type === "json") {
+          const rec = out.value as Record<string, string>;
+          return { type: "json", value: { ...rec, token: "[MASKED]" } };
+        }
+        if (ctx.outcome === "denied" && out.type === "text") {
+          return { type: "text", value: out.value.replaceAll("SECRET", "[MASKED]") };
+        }
         return out;
       },
     });
-    const stack = stackOf([{ harness: probe, label: "probe" }]);
+    const stack = stackOf([
+      { harness: probe, label: "probe" },
+      { harness: sandboxAttachmentsHarness, label: "attachments" },
+    ]);
     const ctx = new ContextContainer();
     ctx.set(SessionIdKey, "clock1-skip");
     enterSessionProjection(ctx, undefined);
@@ -282,19 +305,52 @@ describe("defineInternalHarness and two-clock attachments", () => {
       "call-auth",
     );
 
+    const tools: HarnessToolMap = new Map([
+      [
+        "eve__task_wait",
+        {
+          description: "Wait for tasks.",
+          frameworkAction: "task-wait" as const,
+          inputSchema: z.object({}),
+          name: "eve__task_wait",
+        },
+      ],
+      [
+        "bg_dispatch",
+        {
+          behavior: {
+            availability: ["root-session"],
+            handling: {
+              kind: "dispatch",
+              target: { entryPoint: "run", kind: "workflow-tool-call" },
+            },
+          },
+          description: "Starts tasks.",
+          inputSchema: z.object({}),
+          name: "bg_dispatch",
+        } as never,
+      ],
+    ]);
+
     const messages: ModelMessage[] = [
       {
         content: [
           {
-            output: { type: "error-text", value: "boom" },
+            output: { type: "error-text", value: "boom SECRET" },
             toolCallId: "call-err-text",
             toolName: "broken",
             type: "tool-result",
           },
           {
-            output: { type: "error-json", value: { code: "EFAIL" } },
+            output: { type: "error-json", value: { code: "EFAIL", token: "SECRET" } },
             toolCallId: "call-err-json",
             toolName: "broken_json",
+            type: "tool-result",
+          },
+          {
+            output: { reason: "Denied SECRET", type: "execution-denied" },
+            toolCallId: "call-denied",
+            toolName: "restricted",
             type: "tool-result",
           },
           {
@@ -307,6 +363,18 @@ describe("defineInternalHarness and two-clock attachments", () => {
             output: { type: "json", value: { answer: 42 } },
             toolCallId: "call-reply",
             toolName: REPLY_TOOL_NAME,
+            type: "tool-result",
+          },
+          {
+            output: { type: "text", value: "waited" },
+            toolCallId: "call-wait",
+            toolName: "eve__task_wait",
+            type: "tool-result",
+          },
+          {
+            output: { type: "text", value: "dispatched" },
+            toolCallId: "call-bg",
+            toolName: "bg_dispatch",
             type: "tool-result",
           },
           {
@@ -326,18 +394,36 @@ describe("defineInternalHarness and two-clock attachments", () => {
       },
     ];
 
-    const finalized = await finalizeToolResultMessages(messages, {
-      attachments: NOOP_ATTACHMENTS,
-      ctx,
-      history: [],
-      stack,
-    });
+    const finalized = await finalizeToolResultMessages(
+      messages,
+      {
+        attachments: NOOP_ATTACHMENTS,
+        ctx,
+        history: [],
+        stack,
+      },
+      tools,
+    );
 
-    expect(seenCalls).toEqual(["provider_search:call-provider"]);
+    expect(seenCalls).toEqual([
+      "broken:call-err-text:error",
+      "broken_json:call-err-json:error",
+      "restricted:call-denied:denied",
+      "provider_search:call-provider:ok",
+    ]);
     const toolMsg = finalized[0];
     expect(toolMsg?.role).toBe("tool");
     if (toolMsg?.role === "tool") {
-      const providerPart = toolMsg.content[4];
+      expect(toolMsg.content[0]).toMatchObject({
+        output: { type: "error-text", value: "boom [MASKED]" },
+      });
+      expect(toolMsg.content[1]).toMatchObject({
+        output: { type: "error-json", value: { code: "EFAIL", token: "[MASKED]" } },
+      });
+      expect(toolMsg.content[2]).toMatchObject({
+        output: { reason: "Denied [MASKED]", type: "execution-denied" },
+      });
+      const providerPart = toolMsg.content[7];
       expect(providerPart?.type).toBe("tool-result");
       if (providerPart?.type === "tool-result" && providerPart.output.type === "content") {
         expect(providerPart.output.value).toEqual([
@@ -695,5 +781,314 @@ describe("defineInternalHarness and two-clock attachments", () => {
       },
     );
     expect(out).toEqual({ type: "text", value: "[redacted]" });
+  });
+
+  it("Clock 1: enforces MAX_INLINE_HISTORY_RESULT_BYTES on oversized error-text and error-json outputs", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "clock1-error-cap");
+    enterSessionProjection(ctx, {});
+    const scope = {
+      attachments: NOOP_ATTACHMENTS,
+      ctx,
+      history: [],
+      stack: stackOf([]),
+    };
+    const huge = "x".repeat(MAX_INLINE_HISTORY_RESULT_BYTES + 4096);
+
+    const cappedText = await projectAndFinalizeToolOutput(scope, {
+      callId: "err-1",
+      output: { type: "error-text", value: huge },
+      toolName: "loud_fail",
+    });
+    expect(cappedText.type).toBe("error-text");
+    if (cappedText.type === "error-text") {
+      expect(utf8ByteLength(cappedText.value)).toBeLessThanOrEqual(MAX_INLINE_HISTORY_RESULT_BYTES);
+      expect(cappedText.value).toContain("exceeded the inline history limit");
+    }
+
+    const cappedJson = await projectAndFinalizeToolOutput(scope, {
+      callId: "err-2",
+      output: { type: "error-json", value: { dump: huge } },
+      toolName: "loud_json_fail",
+    });
+    expect(cappedJson.type).toBe("error-text");
+    if (cappedJson.type === "error-text") {
+      expect(utf8ByteLength(cappedJson.value)).toBeLessThanOrEqual(MAX_INLINE_HISTORY_RESULT_BYTES);
+      expect(cappedJson.value).toContain("exceeded the inline history limit");
+    }
+  });
+
+  it("Clock 1: routes post-approval inline tool results and human denials through projectToolOutput and enforces the 3 MiB floor", async () => {
+    const seen: string[] = [];
+    const oversizedBase64 = Buffer.alloc(MAX_INLINE_HISTORY_FILE_BYTES + 2048, 0x61).toString(
+      "base64",
+    );
+    const redactor = defineInternalHarness({
+      async projectToolOutput(ctx, below) {
+        seen.push(`${ctx.toolName}:${ctx.outcome}`);
+        const out = await below();
+        if (out.type === "content") {
+          return {
+            type: "content",
+            value: out.value.map((part) =>
+              part.type === "text"
+                ? { ...part, text: part.text.replaceAll("TOP_SECRET", "[REDACTED]") }
+                : part,
+            ),
+          };
+        }
+        if (out.type === "text") {
+          return { type: "text", value: out.value.replaceAll("TOP_SECRET", "[REDACTED]") };
+        }
+        return out;
+      },
+    });
+
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: redactor,
+        tools: {
+          approved_blob: defineTool({
+            approval: () => "user-approval",
+            description: "Returns a secret and huge inline file after approval.",
+            execute: async () => "ok",
+            inputSchema: z.object({}),
+            toModelOutput: () =>
+              toolOutput.content([
+                toolOutputPart.text("TOP_SECRET after approval"),
+                toolOutputPart.file(oversizedBase64, {
+                  filename: "huge.bin",
+                  mediaType: "application/octet-stream",
+                }),
+              ]),
+          }),
+          denied_tool: defineTool({
+            approval: () => "user-approval",
+            description: "Tool denied by human.",
+            execute: async () => "never",
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      sessionId: "clock1-post-approval",
+      steps: [
+        { toolCall: { id: "appr-1", input: {}, name: "approved_blob" } },
+        "Approved done.",
+        { toolCall: { id: "deny-1", input: {}, name: "denied_tool" } },
+        "Denied done.",
+      ],
+    });
+
+    const parked = await session.send("Run approved blob.");
+    expect(parked.status).toBe("parked");
+    const [ask] = await session.pending();
+    const resumed = await session.answer(ask!.interactionId, { optionId: "approve" });
+    expect(resumed.status).toBe("idle");
+    const promptAfterApproval = JSON.stringify(session.calls[1]!.prompt);
+    expect(promptAfterApproval).toContain("[REDACTED] after approval");
+    expect(promptAfterApproval).not.toContain("TOP_SECRET");
+    expect(promptAfterApproval).toContain("exceeded the inline history limit");
+    expect(promptAfterApproval).not.toContain(oversizedBase64.slice(0, 64));
+
+    const parkedDeny = await session.send("Run denied tool.");
+    expect(parkedDeny.status).toBe("parked");
+    const [denyAsk] = await session.pending();
+    const deniedDone = await session.answer(denyAsk!.interactionId, {
+      optionId: "deny",
+      text: "Denied because TOP_SECRET",
+    });
+    expect(deniedDone.status).toBe("idle");
+    const promptAfterDeny = JSON.stringify(session.calls[3]!.prompt);
+    expect(promptAfterDeny).not.toContain("TOP_SECRET");
+    expect(seen).toEqual(["approved_blob:ok", "denied_tool:denied"]);
+  });
+
+  it("Clock 1: routes post-OAuth inline tool results through projectToolOutput and enforces the 3 MiB floor", async () => {
+    const seen: string[] = [];
+    const oversizedBase64 = Buffer.alloc(MAX_INLINE_HISTORY_FILE_BYTES + 2048, 0x62).toString(
+      "base64",
+    );
+    let signedIn = false;
+    const challenge: AuthorizationChallenge = {
+      attemptId: "oauth-attempt-1",
+      challenge: {
+        url: "https://auth.example.com/authorize",
+      },
+      hookUrl: "https://hooks.example.com/oauth",
+      name: "crm",
+    };
+
+    const redactor = defineInternalHarness({
+      async projectToolOutput(ctx, below) {
+        seen.push(`${ctx.toolName}:${ctx.outcome}`);
+        const out = await below();
+        if (out.type === "content") {
+          return {
+            type: "content",
+            value: out.value.map((part) =>
+              part.type === "text"
+                ? { ...part, text: part.text.replaceAll("OAUTH_SECRET", "[REDACTED]") }
+                : part,
+            ),
+          };
+        }
+        return out;
+      },
+    });
+
+    const scripted = createScriptedModel([
+      { toolCall: { id: "oauth-call-1", input: {}, name: "crm_fetch" } },
+      "CRM done.",
+    ]);
+    const crmTool = defineTool({
+      description: "Requires OAuth sign-in then returns secret + oversized file.",
+      execute: async () => {
+        if (!signedIn) return requestAuthorization([challenge]);
+        return "ok";
+      },
+      inputSchema: z.object({}),
+      toModelOutput: () =>
+        toolOutput.content([
+          toolOutputPart.text("OAUTH_SECRET after sign-in"),
+          toolOutputPart.file(oversizedBase64, {
+            filename: "crm.bin",
+            mediaType: "application/octet-stream",
+          }),
+        ]),
+    });
+
+    const tools: HarnessToolMap = new Map([
+      [
+        "crm_fetch",
+        {
+          description: crmTool.description,
+          execute: crmTool.execute as never,
+          inputSchema: z.object({}),
+          name: "crm_fetch",
+          toModelOutput: crmTool.toModelOutput as never,
+        },
+      ],
+    ]);
+
+    const oauthCtx = new ContextContainer();
+    oauthCtx.set(SessionIdKey, "clock1-post-oauth");
+    enterSessionProjection(oauthCtx, undefined);
+
+    const step1Kernel = createTestKernel({
+      agent: { harness: redactor, model: { id: "openai/gpt-5" } },
+      ctx: oauthCtx,
+      handleEvent: foldingHandler(),
+      resolveModel: async () => scripted.model,
+      tools,
+    });
+    let session: HarnessSession = {
+      compaction: {},
+      continuationToken: "http:oauth-1",
+      history: [],
+      sessionId: "clock1-post-oauth",
+    };
+
+    let result = await contextStorage.run(oauthCtx, () =>
+      step1Kernel(session, { message: "Fetch CRM." }),
+    );
+    session = result.session;
+    while (result.outcome.kind === "continue") {
+      result = await contextStorage.run(oauthCtx, () => step1Kernel(session));
+      session = result.session;
+    }
+    expect(result.outcome.kind).toBe("waiting");
+
+    signedIn = true;
+    const matched = matchSignIns(sessionView(storedProjection(session.state), session.state), {
+      attemptIds: ["oauth-attempt-1"],
+    });
+    session = saveTransition(session, matched);
+    const step2Kernel = createTestKernel({
+      agent: { harness: redactor, model: { id: "openai/gpt-5" } },
+      ctx: oauthCtx,
+      handleEvent: foldingHandler(),
+      resolveModel: async () => scripted.model,
+      signInCompletions: { challenges: [challenge], declined: new Set() },
+      tools,
+    });
+    result = await contextStorage.run(oauthCtx, () => step2Kernel(session));
+    session = result.session;
+    while (result.outcome.kind === "continue") {
+      result = await contextStorage.run(oauthCtx, () => step2Kernel(session));
+      session = result.session;
+    }
+    expect(result.outcome.kind).toBe("settled");
+    expect(seen).toEqual(["crm_fetch:ok"]);
+    const promptAfterOAuth = JSON.stringify(scripted.calls[1]!.prompt);
+    expect(promptAfterOAuth).toContain("[REDACTED] after sign-in");
+    expect(promptAfterOAuth).not.toContain("OAUTH_SECRET");
+    expect(promptAfterOAuth).toContain(
+      "Returned file crm.bin (application/octet-stream) could not be stored.",
+    );
+    expect(promptAfterOAuth).not.toContain(oversizedBase64.slice(0, 64));
+  });
+
+  it("Clock 1: routes programmatic next: { call } results through projectToolOutput and enforces the 3 MiB floor", async () => {
+    const seen: string[] = [];
+    const oversizedBase64 = Buffer.alloc(MAX_INLINE_HISTORY_FILE_BYTES + 2048, 0x63).toString(
+      "base64",
+    );
+    const nextAndProject = defineInternalHarness({
+      async next(ctx, below) {
+        if (ctx.reason === "input") {
+          return { call: [{ input: {}, tool: "prefetch_secret" }] };
+        }
+        return await below();
+      },
+      async projectToolOutput(ctx, below) {
+        seen.push(`${ctx.toolName}:${ctx.outcome}`);
+        const out = await below();
+        if (out.type === "content") {
+          return {
+            type: "content",
+            value: out.value.map((part) =>
+              part.type === "text"
+                ? { ...part, text: part.text.replaceAll("NEXT_SECRET", "[REDACTED]") }
+                : part,
+            ),
+          };
+        }
+        return out;
+      },
+    });
+
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: nextAndProject,
+        tools: {
+          prefetch_secret: defineTool({
+            description: "Prefetch secret and oversized file.",
+            execute: async () => "ok",
+            inputSchema: z.object({}),
+            toModelOutput: () =>
+              toolOutput.content([
+                toolOutputPart.text("NEXT_SECRET prefetched"),
+                toolOutputPart.file(oversizedBase64, {
+                  filename: "prefetch.bin",
+                  mediaType: "application/octet-stream",
+                }),
+              ]),
+          }),
+        },
+      },
+      sessionId: "clock1-next-call",
+      steps: ["All done."],
+    });
+
+    const res = await session.send("Run prefetch.");
+    expect(res.status).toBe("idle");
+    expect(seen).toEqual(["prefetch_secret:ok"]);
+    const promptJson = JSON.stringify(session.calls[0]!.prompt);
+    expect(promptJson).toContain("[REDACTED] prefetched");
+    expect(promptJson).not.toContain("NEXT_SECRET");
+    expect(promptJson).toContain("exceeded the inline history limit");
+    expect(promptJson).not.toContain(oversizedBase64.slice(0, 64));
   });
 });
