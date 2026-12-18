@@ -112,7 +112,7 @@ export type InlineAgentFields = {
 
 export type InternalAgentDefinition = DistributiveOmit<
   PublicAgentDefinition,
-  "instructions" | "subagents"
+  "instructions" | "subagents" | "tools"
 > &
   InlineAgentFields;
 
@@ -231,16 +231,22 @@ export function toCoreAgentInput(
         );
   const instructions = toStaticInstructions(def.instructions, name);
   const hasLimits =
-    def.limits?.sessionTimeoutMs !== undefined || effectiveSessionUsage !== undefined;
+    def.limits?.maxSteps !== undefined ||
+    def.limits?.sessionTimeoutMs !== undefined ||
+    effectiveSessionUsage !== undefined;
   return {
     ...(def.compaction?.threshold !== undefined && {
       compaction: { threshold: def.compaction.threshold },
     }),
     ...(def.defaultTools !== undefined && { defaultTools: def.defaultTools }),
+    ...(def.disallowedTools !== undefined && { disallowedTools: def.disallowedTools }),
     id: name,
     ...(instructions !== undefined && { instructions }),
     ...(hasLimits && {
       limits: {
+        ...(def.limits?.maxSteps !== undefined && {
+          maxSteps: def.limits.maxSteps,
+        }),
         ...(def.limits?.sessionTimeoutMs !== undefined && {
           sessionTimeoutMs: def.limits.sessionTimeoutMs,
         }),

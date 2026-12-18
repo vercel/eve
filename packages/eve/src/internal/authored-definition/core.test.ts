@@ -272,7 +272,68 @@ describe("normalizeAgentDefinition", () => {
     ).toThrow(FAILURE_MESSAGE);
   });
 
+  it("accepts limits.maxSteps as a positive integer", () => {
+    const definition = normalizeAgentDefinition(
+      {
+        model: "openai/gpt-5.5",
+        limits: { maxSteps: 10 },
+      },
+      FAILURE_MESSAGE,
+    );
+
+    expect(definition.limits).toEqual({ maxSteps: 10 });
+  });
+
+  it("accepts tools allowlist and disallowedTools denylist as string arrays", () => {
+    const definition = normalizeAgentDefinition(
+      {
+        model: "openai/gpt-5.5",
+        tools: ["read_file", "grep"],
+        disallowedTools: ["write_file", "edit_file"],
+      },
+      FAILURE_MESSAGE,
+    );
+
+    expect(definition.tools).toEqual(["read_file", "grep"]);
+    expect(definition.disallowedTools).toEqual(["write_file", "edit_file"]);
+  });
+
+  it("still rejects inline tools object in filesystem agent.ts", () => {
+    expect(() =>
+      normalizeAgentDefinition(
+        {
+          model: "openai/gpt-5.5",
+          tools: { myTool: {} },
+        },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow(/Filesystem agent\.ts cannot declare inline "tools"/);
+  });
+
   it.each([
+    ["tools", [123]],
+    ["tools", [""]],
+    ["disallowedTools", "write_file"],
+    ["disallowedTools", [123]],
+    ["disallowedTools", [""]],
+  ])("rejects invalid %s=%j", (key, value) => {
+    expect(() =>
+      normalizeAgentDefinition(
+        {
+          model: "openai/gpt-5.5",
+          [key]: value,
+        },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow(FAILURE_MESSAGE);
+  });
+
+  it.each([
+    ["maxSteps", 0],
+    ["maxSteps", 1.5],
+    ["maxSteps", -1],
+    ["maxSteps", "10"],
+    ["maxSteps", false],
     ["sessionTimeoutMs", 0],
     ["sessionTimeoutMs", 1.5],
     ["sessionTimeoutMs", -1],

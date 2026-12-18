@@ -97,6 +97,8 @@ export interface AgentNodeSpec {
   readonly approval?: ApprovalPolicy;
   readonly build?: AgentBuildDefinition;
   readonly defaultTools?: boolean;
+  readonly allowedTools?: readonly string[];
+  readonly disallowedTools?: readonly string[];
   readonly tool?: AgentToolExposure;
   readonly instructions?: AgentInstructionsSpec;
   readonly tools?: Readonly<Record<string, AgentToolSpec>>;

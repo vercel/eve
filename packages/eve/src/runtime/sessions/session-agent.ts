@@ -26,6 +26,7 @@ export interface SessionAgentSettings {
   readonly eagerToolExecution?: boolean;
   readonly reasoning?: AgentReasoningDefinition;
   readonly limits?: {
+    readonly maxSteps?: number;
     readonly sessionTimeoutMs?: number | false;
     readonly sessionUsage?: SessionUsageLimit;
   };

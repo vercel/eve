@@ -177,8 +177,12 @@ export async function createTestRuntime(descriptor: TestAppDescriptor = {}): Pro
     limits: descriptor.agent?.limits,
     model: descriptor.agent?.model ?? TEST_DEFAULT_MODEL_ID,
   };
+  const { tools: allowedTools, ...restConfig } = config as typeof config & {
+    readonly tools?: readonly string[];
+  };
   const root: AgentNodeSpec = {
-    ...config,
+    ...restConfig,
+    ...(allowedTools !== undefined && { allowedTools }),
     model: config.model as AgentNodeSpec["model"],
     name: descriptor.agent?.name ?? DEFAULT_AGENT_NAME,
     ...(descriptor.channels !== undefined && { channels: descriptor.channels }),

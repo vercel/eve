@@ -1418,7 +1418,9 @@ export function toServerCoreAgentInput(
       ? (def.model as string | LanguageModel)
       : undefined;
   const hasLimits =
-    def.limits?.sessionTimeoutMs !== undefined || effectiveSessionUsage !== undefined;
+    def.limits?.maxSteps !== undefined ||
+    def.limits?.sessionTimeoutMs !== undefined ||
+    effectiveSessionUsage !== undefined;
 
   const stepLifecycle =
     lifecycle !== undefined && (connectionInfo.hasConnections || sandboxInfo !== undefined)
@@ -1450,10 +1452,14 @@ export function toServerCoreAgentInput(
         compaction: { threshold: def.compaction.threshold },
       }),
       ...(def.defaultTools !== undefined && { defaultTools: def.defaultTools }),
+      ...(def.disallowedTools !== undefined && { disallowedTools: def.disallowedTools }),
       id: agentId,
       ...(staticSystem.length > 0 && { instructions: staticSystem }),
       ...(hasLimits && {
         limits: {
+          ...(def.limits?.maxSteps !== undefined && {
+            maxSteps: def.limits.maxSteps,
+          }),
           ...(def.limits?.sessionTimeoutMs !== undefined && {
             sessionTimeoutMs: def.limits.sessionTimeoutMs,
           }),

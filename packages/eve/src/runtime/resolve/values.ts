@@ -139,7 +139,11 @@ export type StaticAgentConfigFacts = Omit<
     readonly eagerToolExecution?: boolean;
     readonly workflow?: AgentWorkflowDefinition;
   };
-  readonly limits?: { readonly sessionTimeoutMs?: number | false; readonly sessionUsage?: false };
+  readonly limits?: {
+    readonly maxSteps?: number;
+    readonly sessionTimeoutMs?: number | false;
+    readonly sessionUsage?: false;
+  };
   readonly model?: InternalAgentModelDefinition;
   readonly source: ModuleSourceRef;
 };
@@ -945,6 +949,7 @@ export function resolveAgentConfig(
     },
     ...(facts.defaultTools !== undefined && { defaultTools: facts.defaultTools }),
     ...(facts.description !== undefined && { description: facts.description }),
+    ...(facts.disallowedTools !== undefined && { disallowedTools: facts.disallowedTools }),
     ...(experimental !== undefined && { experimental }),
     ...(limits !== undefined && { limits }),
     ...(facts.modelRouting !== undefined && { modelRouting: facts.modelRouting }),
@@ -952,6 +957,7 @@ export function resolveAgentConfig(
     ...(facts.reasoning !== undefined && { reasoning: facts.reasoning }),
     source: sourceRefOf(facts.source),
     ...(facts.tool !== undefined && { tool: facts.tool }),
+    ...(facts.tools !== undefined && { tools: facts.tools }),
   };
   return facts.dynamicModel !== undefined
     ? {

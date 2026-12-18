@@ -28,6 +28,9 @@ export async function compiledAgentActorBindings(
         },
       },
     } satisfies HostPorts,
+    ...(settings.limits?.maxSteps !== undefined && {
+      maxStepsPerTurn: settings.limits.maxSteps,
+    }),
     sessionUsageLimit: settings.limits?.sessionUsage,
   };
 }

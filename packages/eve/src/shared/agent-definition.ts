@@ -201,6 +201,12 @@ export interface PublicAgentCompactionDefinition {
  */
 export interface AgentLimitsDefinition {
   /**
+   * Maximum number of model/tool steps allowed in a single turn before eve fails the turn.
+   *
+   * @default 500
+   */
+  readonly maxSteps?: number;
+  /**
    * How long a session may sit idle before eve completes it, in milliseconds.
    *
    * The idle window starts at creation and restarts each time a turn settles.
@@ -391,15 +397,18 @@ export type InternalAgentDefinition = {
   build?: AgentBuildDefinition;
   compaction?: InternalAgentCompactionDefinition;
   defaultTools?: boolean;
+  disallowedTools?: readonly string[];
   experimental?: InternalAgentExperimentalDefinition;
   model: InternalAgentModelDefinition;
   reasoning?: AgentReasoningDefinition;
   source?: ModuleSourceRef;
   tool?: AgentToolExposure;
+  tools?: readonly string[];
   limits?: CompiledAgentLimitsDefinition;
 };
 
 export interface CompiledAgentLimitsDefinition {
+  readonly maxSteps?: number;
   readonly sessionTimeoutMs?: number | false;
   readonly sessionUsage?: boolean;
 }
@@ -446,6 +455,16 @@ type PublicAgentDefinitionBase = {
    * available when this is `false`.
    */
   readonly defaultTools?: boolean;
+  /**
+   * Tool names to hide from the model and block from execution. Applied after
+   * {@link tools} if both are specified, so denylisted tools are never available.
+   */
+  readonly disallowedTools?: readonly string[];
+  /**
+   * Optional allowlist of tool names the model may see and call. When omitted,
+   * all resolved tools (except any in {@link disallowedTools}) are available.
+   */
+  readonly tools?: readonly string[];
   /**
    * Experimental, opt-in capabilities. Unstable, see
    * {@link AgentExperimentalDefinition}.

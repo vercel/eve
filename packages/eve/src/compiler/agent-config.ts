@@ -136,6 +136,7 @@ export async function compileAgentConfig(
     },
     ...(def.defaultTools !== undefined && { defaultTools: def.defaultTools }),
     ...(def.description !== undefined && { description: def.description }),
+    ...(def.disallowedTools !== undefined && { disallowedTools: [...def.disallowedTools] }),
     ...(isDynamic && { dynamicModel: configSource }),
     ...((def.experimental?.eagerToolExecution !== undefined ||
       def.experimental?.workflow !== undefined) && {
@@ -150,6 +151,9 @@ export async function compileAgentConfig(
     }),
     ...(def.limits !== undefined && {
       limits: {
+        ...(def.limits.maxSteps !== undefined && {
+          maxSteps: def.limits.maxSteps,
+        }),
         ...(def.limits.sessionTimeoutMs !== undefined && {
           sessionTimeoutMs: def.limits.sessionTimeoutMs,
         }),
@@ -161,6 +165,7 @@ export async function compileAgentConfig(
     ...(def.reasoning !== undefined && { reasoning: def.reasoning }),
     source: configSource,
     ...(def.tool !== undefined && { tool: def.tool }),
+    ...(def.tools !== undefined && { tools: [...def.tools] }),
   };
   return { config: resolveAgentConfig(facts, options.definition), facts };
 }

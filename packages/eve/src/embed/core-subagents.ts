@@ -134,6 +134,7 @@ export interface CoreSubagentDriverOptions {
   readonly leaseMs?: number;
   readonly lines?: FencedActorConfig["lines"];
   readonly maxDurationMs?: number;
+  readonly maxStepsPerTurn?: number;
   readonly now?: () => number;
   readonly onEvent?: FencedActorConfig["onEvent"];
   readonly onHandover?: FencedActorConfig["onHandover"];
@@ -575,6 +576,9 @@ export function createCoreActorRuntime(
     }),
     harness: core.harness,
     ...(hostPorts !== undefined && { hostPorts }),
+    ...(core.maxStepsPerTurn !== undefined && {
+      maxStepsPerTurn: options.maxStepsPerTurn ?? core.maxStepsPerTurn,
+    }),
     resolveModel: composeModelResolver(core.resolveModel, options.resolveModel),
     rootSessionIdOf,
     ...(core.sessionUsageLimit !== undefined && { sessionUsageLimit: core.sessionUsageLimit }),

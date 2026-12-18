@@ -11,10 +11,12 @@ export interface DynamicSubagentAgentConfig {
     readonly thresholdPercent?: number;
   };
   readonly description: string;
-  readonly limits?: Pick<AgentLimitsDefinition, "sessionTimeoutMs">;
+  readonly disallowedTools?: readonly string[];
+  readonly limits?: Pick<AgentLimitsDefinition, "maxSteps" | "sessionTimeoutMs">;
   readonly model: DynamicSubagentModelReference;
   readonly reasoning?: AgentReasoningDefinition;
   readonly tool?: AgentToolExposure;
+  readonly tools?: readonly string[];
 }
 
 export type DynamicSubagentModelReference = RuntimeModelReference;
