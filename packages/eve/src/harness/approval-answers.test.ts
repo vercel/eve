@@ -13,7 +13,7 @@ import { attachClientContext } from "#shared/client-context.js";
 import { createApprovalContext } from "#testing/core-session.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
 import { filterEventsByType } from "#testing/events.js";
-import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
+import { createBareStepRunner, type BareStepRunnerConfig } from "#testing/bare-core-session.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { eachEvent, parkedSteps } from "#testing/session-machine.js";
 import { createProjectionRecorder } from "#testing/session-projection-recorder.js";
@@ -57,7 +57,7 @@ function setup(
     provider: "eve-integration-mock",
   });
   const recorder = createProjectionRecorder();
-  const config: TestKernelConfig = {
+  const config: BareStepRunnerConfig = {
     agent: { model: { id: "approval-model" } },
     capabilities: { requestInput: true },
     handleEvent: eachEvent(async (event) => {
@@ -77,7 +77,7 @@ function setup(
   const sandbox = mockSandbox();
   ctx.set(SandboxKey, sandbox.access);
   const step = (current: HarnessSession, input?: HarnessStepInput) =>
-    contextStorage.run(ctx, () => createTestKernel(config)(current, recorder.admit(input)));
+    contextStorage.run(ctx, () => createBareStepRunner(config)(current, recorder.admit(input)));
   const drain = async (current: HarnessSession, input?: HarnessStepInput): Promise<StepResult> => {
     let result = await step(current, input);
     while (result.outcome.kind === "continue") result = await step(result.session);

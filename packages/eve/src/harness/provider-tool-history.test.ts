@@ -1,9 +1,10 @@
+import "#runtime/register-eve-host.js";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { jsonSchema } from "ai";
 import { describe, expect, it } from "vitest";
 
 import type { HarnessSession, StepFn, StepResult } from "#harness/types.js";
-import { createTestKernel } from "#testing/kernel.js";
+import { createBareStepRunner } from "#testing/bare-core-session.js";
 
 const sseResponse = (events: readonly Readonly<Record<string, unknown>>[]) =>
   new Response(
@@ -136,7 +137,7 @@ describe("Anthropic mixed provider and local tool replay", () => {
       },
     })("claude-sonnet-5-5");
 
-    const runStep = createTestKernel({
+    const runStep = createBareStepRunner({
       agent: { model: { id: "anthropic/claude-sonnet-5-5" } },
       resolveModel: async () => model,
       tools: new Map([

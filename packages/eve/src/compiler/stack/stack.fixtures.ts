@@ -15,7 +15,6 @@ import {
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { DynamicDefinitionKind, ResolvedConnectionDefinition } from "#runtime/types.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
-import { createModelMetadata } from "#internal/model-catalog.js";
 import { authoredEvaluate, dynamicSlotLayer } from "#definitions/cached-slot.js";
 import { sessionHarness } from "#definitions/agent.js";
 import { harnessContext, toPublicTools } from "#definitions/harness/context.js";
@@ -82,20 +81,18 @@ export const evaluateValues = async (
 
 type Evaluate = (ctx: DynamicContext) => unknown;
 
-const MODEL_METADATA = createModelMetadata({
-  catalog: {
-    models: [
-      {
-        slug: "openai/gpt-5.4",
-        providers: [
-          { contextWindowTokens: 400_000, provider: "openai", providerModelId: "gpt-5.4" },
-        ],
-      },
-    ],
-    providerAliases: {},
-  },
+const MODEL_METADATA = {
   fetchedAt: "2026-01-01T00:00:00.000Z",
-});
+  kind: "eve-model-metadata" as const,
+  models: [
+    {
+      providers: [{ contextWindowTokens: 400_000, provider: "openai", providerModelId: "gpt-5.4" }],
+      slug: "openai/gpt-5.4",
+    },
+  ],
+  providerAliases: {},
+  version: 1 as const,
+};
 
 const loadModelMetadata = async () => MODEL_METADATA;
 

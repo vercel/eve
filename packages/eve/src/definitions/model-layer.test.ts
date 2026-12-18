@@ -522,7 +522,7 @@ describe("chooseModel with purpose: compaction", () => {
     const { dynamicInstructionsLayer } = await import("#compiler/stack/instructions.js");
     const { toolsLayer } = await import("#compiler/stack/tools.js");
     const { defineInstructions } = await import("#definitions/authoring/instructions.js");
-    const { createTestKernel } = await import("#testing/kernel.js");
+    const { createBareStepRunner } = await import("#testing/bare-core-session.js");
     const { createScriptedModel } = await import("#testing/scripted-model.js");
     const { defineTool } = await import("#tools/definition.js");
     const { UNSPECIFIED_INPUT_SCHEMA } = await import("#tools/schema.js");
@@ -612,7 +612,7 @@ describe("chooseModel with purpose: compaction", () => {
       naked: false,
     };
 
-    const kernel = createTestKernel({
+    const kernel = createBareStepRunner({
       harness,
       resolveModel: async (ref) => (ref.id === "fallback/model" ? fallback.model : primary.model),
     });

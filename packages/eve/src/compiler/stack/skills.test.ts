@@ -8,7 +8,7 @@ import {
   evaluateValues,
   evaluationError,
   type DynamicSource,
-} from "#testing/definition-session.js";
+} from "./stack.fixtures.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionIdKey } from "#context/keys.js";
