@@ -187,13 +187,13 @@ importers:
     dependencies:
       '@vercel/connect':
         specifier: 2.9.3
-        version: 2.9.3(ai@7.0.173(zod@4.5.4))(eve@1.11.0(ai@7.0.173(zod@4.5.4)))
+        version: 2.9.3(ai@7.1.9(zod@4.5.4))(eve@1.18.0(ai@7.1.9(zod@4.5.4)))
       ai:
-        specifier: ^7.0.172
-        version: 7.0.173(zod@4.5.4)
+        specifier: ^7.1.4
+        version: 7.1.9(zod@4.5.4)
       eve:
-        specifier: 1.11.0
-        version: 1.11.0(ai@7.0.173(zod@4.5.4))
+        specifier: 1.18.0
+        version: 1.18.0(ai@7.1.9(zod@4.5.4))
       mem0ai:
         specifier: ^3.1.6
         version: 3.3.1(@cloudflare/workers-types@4.20260702.1)(better-sqlite3@12.11.1)(compromise@14.20.0)(debug@4.4.3)
@@ -210,20 +210,20 @@ importers:
 
 packages:
 
-  '@ai-sdk/gateway@4.0.146':
-    resolution: {integrity: sha512-rJ5NQSyjnpo6HSBEYc9Ff6k1EROUuB7KeAfHYVbVDsk68ynY0Eb8JeWflZKXlT6NhYgqyCiBDxE5blXWACXMKQ==}
+  '@ai-sdk/gateway@4.0.171':
+    resolution: {integrity: sha512-3GF5P/pwz1LCgCPDcJwVGD21AhjPHlgdLQHk5AJe1eQf287vNq4mPB/3S9rYQJXBfQoPFyuzgUXteENLmTWhDg==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/provider-utils@5.0.81':
-    resolution: {integrity: sha512-pfvvdQ3d1WxdBuug/mnGEP6E48cPokwD8dMBnsFeeAUp0/rb/H2aj0f3mwOiY62gu/Cu5GO44e+SE5nDHyBWMA==}
+  '@ai-sdk/provider-utils@5.0.94':
+    resolution: {integrity: sha512-ssahqh7KLM2iph6modE1FEYnkL2gV9L4vk9Gp9CEU3RwQCxWpvVjM5EnPRkcTNMwT4I2xjQvVnEF0UJpRMRXIQ==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/provider@4.0.38':
-    resolution: {integrity: sha512-GElz70UUCuDFFyD6m6aQJFgRY0HEABQzB5otzgkrisYaF5mnss7o0upAmbBTSD6KWiM9h7lZm1ls2c7xzHR8CA==}
+  '@ai-sdk/provider@4.0.42':
+    resolution: {integrity: sha512-hfYfaDo18341zYMhsVHZdM6B0RpLxts4Cc45855/PI+LGRVIbebPvpqpsbGtHpMOsL3hMHw8EKDG+wXPinl0vw==}
     engines: {node: '>=22'}
 
   '@cloudflare/workers-types@4.20260702.1':
@@ -543,8 +543,8 @@ packages:
     resolution: {integrity: sha512-kja8j7PjmncONqaTsB8fQ+wE2mSU2DJ9D4XKoJ5PFWIdRMa6SLSN1ff4mOr4jCbfRSsxR4keIiySJU0N9T5hIQ==}
     engines: {node: '>= 8.0.0'}
 
-  ai@7.0.173:
-    resolution: {integrity: sha512-dLea37zT1h7cjkUsBprU4Rq35HJqhtHHaq1jTAXjHQoyfpeswpgCrhjZJWdWc10gjEAxmz114py7iLGQ3xIMxw==}
+  ai@7.1.9:
+    resolution: {integrity: sha512-7ZsRV2Xpc8Z+rKYYRDC9vDfzZ3yD+rs8ZRmx69IoImtB+3Mr8gC0KiRP0y7FNdhLhMoJlpHIua1LH44HTTCeYQ==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
@@ -655,8 +655,8 @@ packages:
     resolution: {integrity: sha512-j6vWzfrGVfyXxge+O0x5sh6cvxAog0a/4Rdd2K36zCMV5eJ+/+tOAngRO8cODMNWbVRdVlmGZQL2YS3yR8bIUA==}
     engines: {node: '>= 0.4'}
 
-  eve@1.11.0:
-    resolution: {integrity: sha512-VCFts88nu+mev4BKAD/pwG2wrrrZedDjBLd3UVK8RCMwYhegh5RngPTcC9r1k/n63zR0CeB/ookWywvHTkeiBw==}
+  eve@1.18.0:
+    resolution: {integrity: sha512-cqkOuUbSw+QbCXm1YzMsXRohxcxRE9N3xgWO16fq8Ca8ux0pZRpqkRUJXrHJ2GnlWH/DYPYfZ7xqT3IOhSMuYQ==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -664,7 +664,8 @@ packages:
       '@nuxt/kit': ^4.0.0
       '@nuxt/schema': ^4.0.0
       '@opentelemetry/api': ^1.0.0
-      ai: ^7.0.172
+      '@workflow/world-postgres': '>=5.5.0 <5.9.0'
+      ai: ^7.1.4
       braintrust: ^3.0.0
       chat: ^4.42.0
       dd-trace: ^6.20.1
@@ -683,6 +684,8 @@ packages:
       '@nuxt/schema':
         optional: true
       '@opentelemetry/api':
+        optional: true
+      '@workflow/world-postgres':
         optional: true
       braintrust:
         optional: true
@@ -1192,22 +1195,22 @@ packages:
 
 snapshots:
 
-  '@ai-sdk/gateway@4.0.146(zod@4.5.4)':
+  '@ai-sdk/gateway@4.0.171(zod@4.5.4)':
     dependencies:
-      '@ai-sdk/provider': 4.0.38
-      '@ai-sdk/provider-utils': 5.0.81(zod@4.5.4)
+      '@ai-sdk/provider': 4.0.42
+      '@ai-sdk/provider-utils': 5.0.94(zod@4.5.4)
       '@vercel/oidc': 3.2.0
       zod: 4.5.4
 
-  '@ai-sdk/provider-utils@5.0.81(zod@4.5.4)':
+  '@ai-sdk/provider-utils@5.0.94(zod@4.5.4)':
     dependencies:
-      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider': 4.0.42
       '@standard-schema/spec': 1.1.0
       '@workflow/serde': 4.1.0
       eventsource-parser: 3.1.1
       zod: 4.5.4
 
-  '@ai-sdk/provider@4.0.38':
+  '@ai-sdk/provider@4.0.42':
     dependencies:
       json-schema: 0.4.0
 
@@ -1381,12 +1384,12 @@ snapshots:
     dependencies:
       execa: 5.1.1
 
-  '@vercel/connect@2.9.3(ai@7.0.173(zod@4.5.4))(eve@1.11.0(ai@7.0.173(zod@4.5.4)))':
+  '@vercel/connect@2.9.3(ai@7.1.9(zod@4.5.4))(eve@1.18.0(ai@7.1.9(zod@4.5.4)))':
     dependencies:
       '@vercel/oidc': 4.0.9
     optionalDependencies:
-      ai: 7.0.173(zod@4.5.4)
-      eve: 1.11.0(ai@7.0.173(zod@4.5.4))
+      ai: 7.1.9(zod@4.5.4)
+      eve: 1.18.0(ai@7.1.9(zod@4.5.4))
 
   '@vercel/oidc@3.2.0': {}
 
@@ -1412,11 +1415,11 @@ snapshots:
     dependencies:
       humanize-ms: 1.2.1
 
-  ai@7.0.173(zod@4.5.4):
+  ai@7.1.9(zod@4.5.4):
     dependencies:
-      '@ai-sdk/gateway': 4.0.146(zod@4.5.4)
-      '@ai-sdk/provider': 4.0.38
-      '@ai-sdk/provider-utils': 5.0.81(zod@4.5.4)
+      '@ai-sdk/gateway': 4.0.171(zod@4.5.4)
+      '@ai-sdk/provider': 4.0.42
+      '@ai-sdk/provider-utils': 5.0.94(zod@4.5.4)
       zod: 4.5.4
 
   asynckit@0.4.0: {}
@@ -1525,9 +1528,9 @@ snapshots:
       has-tostringtag: 1.0.2
       hasown: 2.0.4
 
-  eve@1.11.0(ai@7.0.173(zod@4.5.4)):
+  eve@1.18.0(ai@7.1.9(zod@4.5.4)):
     dependencies:
-      ai: 7.0.173(zod@4.5.4)
+      ai: 7.1.9(zod@4.5.4)
       nitro: 3.0.261103-rc
       rolldown: 1.3.2
       undici: 8.12.4
