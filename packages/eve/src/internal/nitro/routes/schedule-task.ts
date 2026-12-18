@@ -10,6 +10,10 @@ import { schedulesDisabledReason } from "#schedules/internal/disabled.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { loadResolvedCompiledScheduleByTaskName } from "#schedules/runtime/resolve-schedule.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import {
+  claimScheduleTick,
+  type ScheduleTickClaim,
+} from "#internal/nitro/routes/schedule-tick-claim.js";
 
 const log = createLogger("schedule.dispatch");
 let loggedSchedulesDisabled = false;
@@ -17,9 +21,11 @@ let loggedSchedulesDisabled = false;
 export async function dispatchScheduleTask(
   taskName: string,
   config: NitroArtifactsConfig,
+  tickClaim?: ScheduleTickClaim,
 ): Promise<
   | { scheduleId: string; sessionIds: readonly string[] }
   | { skipped: "schedules-disabled"; taskName: string }
+  | { skipped: "tick-claimed-elsewhere"; taskName: string; tick: string }
 > {
   const disabledReason = schedulesDisabledReason();
   if (disabledReason !== undefined) {
@@ -30,6 +36,16 @@ export async function dispatchScheduleTask(
       );
     }
     return { skipped: "schedules-disabled", taskName };
+  }
+
+  if (tickClaim !== undefined) {
+    const { claimed, tick } = await claimScheduleTick(tickClaim);
+    if (!claimed) {
+      log.debug(
+        `Another process claimed the ${tick.toISOString()} tick of "${tickClaim.schedule}"`,
+      );
+      return { skipped: "tick-claimed-elsewhere", taskName, tick: tick.toISOString() };
+    }
   }
 
   return await dispatchScheduleTaskFromArtifacts(

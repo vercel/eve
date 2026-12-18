@@ -390,6 +390,43 @@ describe("rendered host routes", () => {
     expect(routeModules.dispatchScheduleTask).toHaveBeenCalledWith("pacific", artifactsConfig);
   });
 
+  it.each([
+    { world: "@workflow/world-postgres", claims: true },
+    { world: undefined, claims: false },
+  ])(
+    "passes the schedule's cron, timezone, and pg to the tick claim with world $world: $claims",
+    async ({ claims, world }) => {
+      const host = await serve({
+        mode: "production",
+        scheduleRegistrations: [
+          { ...schedule("pacific", "0 9 * * *"), timezone: "America/Los_Angeles" },
+        ],
+        world,
+      });
+      const task = (await host.load(host.routes.tasks["eve.pacific"]!.handler)) as {
+        run(event: { name: string }): Promise<unknown>;
+      };
+
+      await task.run({ name: "eve.pacific" });
+
+      expect(routeModules.dispatchScheduleTask).toHaveBeenCalledWith(
+        "pacific",
+        artifactsConfig,
+        ...(claims
+          ? [
+              {
+                agent: "probe-agent",
+                cron: "0 9 * * *",
+                Pool: pg.Pool,
+                schedule: "pacific",
+                timezone: "America/Los_Angeles",
+              },
+            ]
+          : []),
+      );
+    },
+  );
+
   it("answers built-in health routes directly unless an artifacts override is active", async () => {
     const builtIn = markBuiltInHealthHandler(async () => new Response("ok"));
     const host = await serve({

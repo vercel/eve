@@ -72,7 +72,7 @@ Each upgrade to a new tag replaces the release's pods and leaves the previous ta
 
 ### Plan for these
 
-- **Schedules:** every `service` replica runs each authored schedule, and eve doesn't deduplicate a schedule's runs across processes. If your agent has [schedules](../../schedules), keep `replicas: 1`; the per-tag workers scale its queued work. A tick during a rollout can still run on both the old and the new pod.
+- **Schedules:** each tick of a [schedule](../../schedules) runs on one `service` replica, so you can raise `replicas`. A pod on eve 1.18 or earlier doesn't claim ticks, so during a rollout from one, a tick can run on both the old and the new pod.
 - **Ingress routes:** the backlog endpoints report run counts without authentication, and `/.well-known/workflow/v1/flow` accepts deliveries without authentication on this world. Route only `/eve/` through your Ingress, plus `/.well-known/workflow/v1/webhook/` if your agent calls `createWebhook()`. Never route `/internal/` or the flow route.
 - **Open sessions:** a tag's workers stay until its last run finishes, and an open session's first run stays open until the session ends, by default after 30 idle days under [`sessionTimeoutMs`](../../agent-config#runtime-limits). Workers scale to zero in between.
 - **Shutdown:** `WORKFLOW_POSTGRES_SHUTDOWN_GRACE_MS` extends only eve's outer process and World-close waits; it does not configure the HTTP server's drain timeout or Graphile Worker's delivery-abort timeout. With `@workflow/world-postgres` 5.7.0 and earlier, deliveries can still be interrupted after five seconds during shutdown even when this variable and `terminationGracePeriodSeconds` are larger. Keep steps safe to retry; these settings alone do not guarantee that a long-running delivery finishes before shutdown.
@@ -105,7 +105,7 @@ If the database already contains unpinned runs, finish or end them before enabli
 ## Release a new build
 
 1. Build and start the new deployment with a new `WORKFLOW_POSTGRES_DEPLOYMENT_ID`. Keep it out of the public proxy and start it with `eve start --no-schedules`.
-2. Cut over all customer API traffic and channel webhooks to the new deployment. Disable authored schedules on the previous deployment and enable them on [one replica](./self-hosted-operations#run-schedules) of the new deployment. Avoid serving public requests from both builds: a session can move to whichever build accepted the message, including the older one.
+2. Cut over all customer API traffic and channel webhooks to the new deployment. Disable authored schedules on the previous deployment and [enable them](./self-hosted-operations#run-schedules) on the new deployment. Avoid serving public requests from both builds: a session can move to whichever build accepted the message, including the older one.
 3. Keep workers on the previous deployment running with their original build and environment. Use `eve start --no-schedules` to run them without authored schedules. They don't need public traffic: eve runs queued Postgres work inside the worker process.
 4. [Retire the previous deployment](#retire-a-deployment) only after it has no active runs. Keep a copy of its build and runtime configuration until then.
 
