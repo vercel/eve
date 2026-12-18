@@ -1,3 +1,4 @@
+// @linux-only: runs the binding's bash argv on the host bash; Vercel Sandbox is Linux
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
