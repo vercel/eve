@@ -112,7 +112,7 @@ export async function runProgramStep(
   const catalog =
     excludedTools !== undefined ? narrowStepCatalog(baseCatalog, excludedTools) : baseCatalog;
   runtime.setFrameworkTools(frameworkToolNames(catalog));
-  await startProgram(runtime, store, program, catalog);
+  await startProgram(runtime, store, program, baseCatalog);
 
   let current = program;
   const parked = new Map<number, ParkedCall>();
@@ -159,6 +159,13 @@ export async function runProgramStep(
     if (stopped()) throw new ProgramCallError(PROGRAM_STEERED_MESSAGE);
     if (request.index > PROGRAM_MAX_CALLS) throw new ProgramCallError(callLimitMessage(name));
 
+    if (
+      excludedTools?.has(name) &&
+      baseCatalog.get(program.toolName)?.workflowProgram?.exclude?.includes(name) &&
+      baseCatalog.callable.get(name) !== undefined
+    ) {
+      throw new ProgramCallError(`"${name}" is unavailable in this program; call it directly.`);
+    }
     const resolved = programEntry(catalog.callable, name);
     if ("issue" in resolved) throw new ProgramCallError(resolved.issue);
     const { entry } = resolved;
@@ -229,6 +236,7 @@ export async function runProgramStep(
           },
           ctx: runtime.ctx,
           definition: withoutModelOutput(entry),
+          excludedTools: program.excludedTools,
           messages: store.session().history,
           publish: store.publish,
           telemetry,
@@ -306,6 +314,7 @@ export async function runProgramStep(
             },
             ctx: runtime.ctx,
             definition: withoutModelOutput(searchEntry),
+            excludedTools: program.excludedTools,
             messages: store.session().history,
             publish: store.publish,
             telemetry,
@@ -336,7 +345,9 @@ export async function runProgramStep(
     }
 
     try {
-      return toJsonValue(await programSearch(catalog.callable, input, runtime.ctx));
+      return toJsonValue(
+        await programSearch(catalog.callable, input, runtime.ctx, program.excludedTools),
+      );
     } catch (error) {
       throw new ProgramCallError(toErrorMessage(error));
     }
@@ -382,9 +393,9 @@ export async function runProgramStep(
   throwIfTurnAborted(runtime.config.abortSignal);
 
   if (outcome.status !== "interrupted")
-    return finishProgram(runtime, store, catalog, current, outcome);
+    return finishProgram(runtime, store, baseCatalog, current, outcome);
   if (stopped())
-    return finishProgram(runtime, store, catalog, current, { error: PROGRAM_STEERED_MESSAGE });
+    return finishProgram(runtime, store, baseCatalog, current, { error: PROGRAM_STEERED_MESSAGE });
   return parkProgram(runtime, store, catalog, current, outcome, parked);
 }
 
@@ -500,6 +511,7 @@ async function parkProgram(
   );
   const batch = {
     event: program.event,
+    excludedTools: program.excludedTools,
     messages: batchMessages(calls.map(({ call }) => call)),
     program: { callId: program.callId },
     tasks: signIn === undefined ? collectProgramWorkflowCalls(dispatchCalls, catalog) : [],

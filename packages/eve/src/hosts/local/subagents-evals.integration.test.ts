@@ -239,6 +239,15 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
             toolCalls: [{ input: { message: `NOTEBOOK_STORE:${fact}` }, name: "notebook-keeper" }],
           };
         }
+        if (message.includes("LOCAL_KEEPER_BATCH")) {
+          const batch = request.toolResults.find((result) => result.name === "batch");
+          if (batch !== undefined) return JSON.stringify(batch.output);
+          const js = `
+            const [note] = await Promise.allSettled([ctx.agent("notebook-keeper", { message: "NOTEBOOK_RECALL" })]);
+            return note.status;
+          `;
+          return { toolCalls: [{ input: { js }, name: "batch" }] };
+        }
         if (message.includes("LOCAL_KEEPER_RECALL")) {
           const taskId = startedTaskId(request, "notebook-keeper");
           const recalled = request.messages.find(
@@ -554,6 +563,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
       },
       tools: {
         ask_question: askQuestion,
+        batch: workflow({ mode: "execute", tools: true, exclude: ["notebook-keeper"] }),
         direct_approval_gate: defineTool({
           approval: always(),
           description: "Direct approval gate.",
@@ -641,11 +651,14 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
         {
           evaluation: defineEval({
             description:
-              "Parked local child re-messaged in a later parent turn recalls first-turn fact.",
+              "A specialist excluded from a program still recalls a fact on direct taskId follow-up.",
             async test(t) {
               const session = await t.session();
               const first = (await session.send("LOCAL_KEEPER_SAVE:MAPLE-91")).expectOk();
               first.messageIncludes("STORED:MAPLE-91");
+              const batch = (await session.send("LOCAL_KEEPER_BATCH")).expectOk();
+              batch.calledTool("batch", { output: { result: "rejected", calls: {} } });
+              batch.notEvent("child.opened");
               const second = (await session.send("LOCAL_KEEPER_RECALL")).expectOk();
               second.messageIncludes("RECALLED:MAPLE-91");
             },

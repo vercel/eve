@@ -98,6 +98,7 @@ export function connectionEntry(
   connection: ResolvedConnectionDefinition,
   toolName: string,
   agentApproval?: ApprovalPolicy,
+  excluded?: ReadonlySet<string>,
 ): HarnessToolDefinition {
   const label = `${displayProperName(connection.connectionName)}: ${displayTitle(toolName)}`;
   const approval = withAgentApproval(agentApproval, connection.approval);
@@ -109,7 +110,9 @@ export function connectionEntry(
     description: "",
     execute: (input: unknown, options: ToolExecuteOptions) =>
       callConnectionTool(registry, connection, toolName, input, options, approval !== undefined),
-    inputSchema: refineJsonSchema({}, (input) => checkInput(registry, connection, toolName, input)),
+    inputSchema: refineJsonSchema({}, (input) =>
+      checkInput(registry, connection, toolName, input, excluded),
+    ),
     label: { start: () => label },
     name: connectionToolName(connection.connectionName, toolName),
     prewarm: (options) => prewarmConnection(registry, connection, options.ctx),
@@ -259,7 +262,13 @@ async function runConnectionTool(
     if ("authorization" in listing) {
       return await auth.handleError(listing.error, listing.authorization);
     }
-    const candidate = await checkCall(connection, listing.tools, toolName, modelInput);
+    const candidate = await checkCall(
+      connection,
+      listing.tools,
+      toolName,
+      modelInput,
+      options.excludedTools,
+    );
     if (!("issues" in candidate)) {
       checked = candidate;
       break;
@@ -320,6 +329,7 @@ async function checkInput(
   connection: ResolvedConnectionDefinition,
   toolName: string,
   input: unknown,
+  excluded?: ReadonlySet<string>,
 ): Promise<StandardSchemaV1.Result<unknown>> {
   const client = registry.getClient(connection.connectionName);
   const modelInput = withoutProvidedArguments(connection, input);
@@ -334,7 +344,7 @@ async function checkInput(
       return { issues: [{ message: listingFailureMessage(connection.connectionName, error) }] };
     }
     const fromCache = client.toolMetadataFromCache === true;
-    const checked = await checkCall(connection, tools, toolName, modelInput);
+    const checked = await checkCall(connection, tools, toolName, modelInput, excluded);
     if (!("issues" in checked)) return { value: modelInput };
     if (attempt > 0 || !fromCache) return { issues: checked.issues };
   }
@@ -359,10 +369,13 @@ async function checkCall(
   tools: readonly ConnectionToolMetadata[],
   toolName: string,
   input: Record<string, unknown>,
+  excludedTools?: Iterable<string>,
 ): Promise<CallCheck> {
   const tool = tools.find((entry) => entry.name === toolName);
   if (tool === undefined) {
-    return { issues: [{ message: unknownToolMessage(connection, toolName, tools) }] };
+    return {
+      issues: [{ message: unknownToolMessage(connection, toolName, tools, excludedTools) }],
+    };
   }
   const result = await defineJsonSchema(tool.inputSchema as JsonObject)["~standard"].validate(
     input,
@@ -391,9 +404,15 @@ function unknownToolMessage(
   connection: ResolvedConnectionDefinition,
   toolName: string,
   tools: readonly ConnectionToolMetadata[],
+  excludedTools?: Iterable<string>,
 ): string {
   const { connectionName } = connection;
-  const suggestions = closestNames(toolName, tools).map((name) =>
+  const excluded = excludedTools === undefined ? undefined : new Set(excludedTools);
+  const visible =
+    excluded === undefined
+      ? tools
+      : tools.filter(({ name }) => !excluded.has(connectionToolName(connectionName, name)));
+  const suggestions = closestNames(toolName, visible).map((name) =>
     connectionToolName(connectionName, name),
   );
   const hint =

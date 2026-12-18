@@ -38,6 +38,7 @@ export type ToolExecuteOptions = Omit<ToolExecutionOptions<unknown>, "context"> 
   readonly allowTaskPromotion?: boolean;
   readonly approval?: { readonly responder: SessionAuthContext };
   readonly ctx?: AlsContext;
+  readonly excludedTools?: readonly string[];
 };
 
 export type ToolExecuteFn<TInput = unknown, TOutput = unknown> = (

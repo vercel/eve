@@ -28,18 +28,26 @@ const requested = (events: readonly SessionStreamEvent[]) =>
   events.flatMap((event) => (event.type === "call.requested" ? [event.data.callId] : []));
 
 describe("program step crash recovery", () => {
-  it("replays settled calls from a lost step without running them twice", async () => {
+  it("replays settled calls from a lost step without repeating them or dropping exclusions", async () => {
     const { prompts, ran } = await withInterruptedSession(
       "program-replay",
       {
         loseTurnStep: (completion) => completion === 2,
         respond: (_prompt, call) =>
           call === 1
-            ? runProgram(
-                "const a = await tools.first({}); const b = await tools.second({}); return [a.done, b.done];",
-              )
+            ? runProgram(`
+                const a = await tools.first({});
+                const b = await tools.second({});
+                const [last] = await Promise.allSettled([tools.third({})]);
+                return [a.done, b.done, last.status];
+              `)
             : textStreamResult("Both ran."),
-        tools: [{ name: "workflow", program: true }, { name: "first" }, { name: "second" }],
+        tools: [
+          { name: "workflow", program: { exclude: ["third"] } },
+          { name: "first" },
+          { name: "second" },
+          { name: "third" },
+        ],
       },
       async (session) => {
         const turn = await session.next("the program's turn");
@@ -53,7 +61,7 @@ describe("program step crash recovery", () => {
     expect(ran).toEqual(["first", "second"]);
     expect(programResult(prompts)).toEqual({
       calls: { completed: 2 },
-      result: ["first", "second"],
+      result: ["first", "second", "rejected"],
     });
   }, 120_000);
 
@@ -71,7 +79,7 @@ describe("program step crash recovery", () => {
               `)
             : textStreamResult("Recovered."),
         tools: [
-          { name: "workflow", program: true },
+          { name: "workflow", program: {} },
           { name: "first" },
           { name: "second" },
           { approval: true, name: "gated" },
