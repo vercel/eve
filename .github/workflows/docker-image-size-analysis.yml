@@ -1,6 +1,8 @@
 name: Docker Image Size Analysis
 
 on:
+  pull_request_review:
+    types: [submitted]
   pull_request:
     branches: [main]
     types:
@@ -15,25 +17,25 @@ on:
       - scripts/docker-image-size-budget.mjs
       - scripts/docker-image-size-report.mjs
 
-concurrency:
-  group: docker-image-size-analysis-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
 
 jobs:
-  approve-bot-pr:
-    name: approve bot PR
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && (github.event.pull_request.user.login == 'roboeve[bot]' || github.actor == 'roboeve[bot]' || github.triggering_actor == 'roboeve[bot]')
+  route:
     uses: ./.github/workflows/check-bot-pr.yml
+    with:
+      workflow-file: docker-image-size-analysis.yml
     permissions:
       contents: read
       pull-requests: read
+      actions: read
 
   analyze:
-    needs: [approve-bot-pr]
-    if: ${{ !cancelled() && (needs.approve-bot-pr.result == 'success' || needs.approve-bot-pr.result == 'skipped') && github.event.pull_request.head.repo.fork == false }}
+    needs: [route]
+    concurrency:
+      group: docker-image-size-analysis-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    if: ${{ !cancelled() && needs.route.outputs.run == 'true' && github.event.pull_request.head.repo.fork == false }}
     permissions:
       contents: read
       issues: write

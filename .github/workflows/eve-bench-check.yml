@@ -1,5 +1,7 @@
 name: eve-bench Runner Checks
 on:
+  pull_request_review:
+    types: [submitted]
   push:
     branches: [main]
     paths:
@@ -15,19 +17,20 @@ permissions:
   actions: read
 
 jobs:
-  approve-bot-pr:
-    name: approve bot PR
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.user.login == 'roboeve[bot]' || github.actor == 'roboeve[bot]' || github.triggering_actor == 'roboeve[bot]')
+  route:
     uses: ./.github/workflows/check-bot-pr.yml
+    with:
+      workflow-file: eve-bench-check.yml
     permissions:
       contents: read
       pull-requests: read
+      actions: read
 
   runner:
-    needs: [approve-bot-pr]
+    needs: [route]
     if: >-
       !cancelled() &&
-      (needs.approve-bot-pr.result == 'success' || needs.approve-bot-pr.result == 'skipped') &&
+      needs.route.outputs.run == 'true' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on:
       group: vercel-sandbox-public
@@ -85,6 +88,7 @@ jobs:
           if-no-files-found: warn
 
   dataset-fixtures:
+    if: github.event_name != 'pull_request_review'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

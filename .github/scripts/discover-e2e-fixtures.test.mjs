@@ -631,6 +631,14 @@ test("e2e.paths gates fixtures on pull_request and includes them on schedule or 
     ["always-on"],
   );
 
+  const reviewed = discoverE2eFixtures({
+    registry,
+    fixtures: baseFixtures,
+    eventName: "pull_request_review",
+    changedFiles: ["packages/eve/src/kernel/decide.ts", "apps/docs/registry.json.bak"],
+  });
+  assert.deepEqual(reviewed.modelMatrix, nonMatchingPr.modelMatrix);
+
   const matchingDirPr = discoverE2eFixtures({
     registry,
     fixtures: baseFixtures,
