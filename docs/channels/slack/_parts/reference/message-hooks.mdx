@@ -195,3 +195,53 @@ Deploy **api** to production
 Slack doesn't always include the text before an edit. Then, and for a message too long to compare, `<edit>` has a `diff:` line that says why there is no `<diff>`.
 
 Slack sends edits only through the `message.channels`, `message.groups`, `message.im`, and `message.mpim` events, which need the `channels:history`, `groups:history`, `im:history`, and `mpim:history` scopes. The generated app manifest includes them. Vercel Connect's defaults include all of them except `message.mpim` and `mpim:history`; add those to the connector to receive edits in group DMs.
+
+#### Reproduce the model input
+
+`slackModelInput()` from `eve/channels/slack` returns the input the Slack channel gives the model for one inbound message, built from plain data without calling Slack. The Slack channel builds every inbound message with it. Use it in an [eval](/docs/evals) or test to send an agent the same input over another channel:
+
+```ts title="evals/slack-reply.eval.ts"
+import { slackModelInput } from "eve/channels/slack";
+import { defineEval } from "eve/evals";
+
+export default defineEval({
+  async test(t) {
+    const { message, history } = slackModelInput({
+      botUserId: "U07654321",
+      isMentioned: false,
+      guidance: "This reply doesn't mention you. Answer only if it's meant for you.",
+      message: {
+        author: { userId: "U01234567", displayName: "alice" },
+        channelId: "C01234567",
+        teamId: "T01234567",
+        text: "Can someone roll back *web*?",
+        threadTs: "1700000000.000001",
+        ts: "1700000000.000004",
+      },
+      thread: {
+        messages: [
+          {
+            isMe: false,
+            text: "Is the deploy green?",
+            threadTs: "1700000000.000001",
+            ts: "1700000000.000001",
+            user: "U01234567",
+          },
+          {
+            isMe: true,
+            text: "Yes, all checks passed.",
+            threadTs: "1700000000.000001",
+            ts: "1700000000.000002",
+            user: "U07654321",
+          },
+        ],
+        startsSession: true,
+      },
+    });
+    const session = await t.session({ history });
+    await session.send(message);
+  },
+});
+```
+
+Pass the `guidance` and `history` your hook returns, and `thread` with the messages the channel's `threadContext` option loads. With `startsSession: true`, the earlier messages become the new session's `history`, which [`t.session()` takes](/docs/evals/cases#starting-from-fixed-history); otherwise they go into a `<slack_thread_context>` block before the message. For an edit, pass `edit` with `editedTs` and `previousText`, and `message` with the edited text. The result leaves out attached files and the hook's `context`.
