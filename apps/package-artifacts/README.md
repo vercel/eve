@@ -51,7 +51,7 @@ The build also reads an optional `GITHUB_TOKEN`, a read-only token for `vercel/e
 
 ## Project setup
 
-Set `EVE_PREVIEW_DEPLOY_TOKEN` in the GitHub `eve-ci` environment. The workflow needs to create and read preview deployments for `eve-pkg` and `eve-docs` on the `vercel` team. Use a dedicated credential scoped to those projects, not a production Blob token.
+The `vercel` team's `eve-approved-previews` Vercel CLI OIDC policy grants `deploy` for `eve-pkg` and `eve-docs`. No static deployment secret is needed. The policy requires the `vercel/eve` repository, the `eve-ci` environment, and `job_workflow_ref` equal to `vercel/eve/.github/workflows/deploy-approved-previews.yml@refs/heads/main`. Keep the review gate inside that reusable workflow so PR changes can't bypass it. Merge the reusable workflow to `main` before enabling the caller.
 
 The `eve-pkg` Vercel project must:
 
