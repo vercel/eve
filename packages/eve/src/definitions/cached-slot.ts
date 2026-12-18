@@ -481,7 +481,7 @@ export function prepareSlot<TRaw>(
               throw new Error(
                 `"${spec.label}" read ctx.model while choosing the model. The model field's function runs before the model is chosen.`,
               );
-            const id = effectiveModelId(ctx) ?? run.where.model?.turnModel?.id;
+            const id = run.where.model?.turnModel?.id ?? effectiveModelId(ctx);
             if (id === undefined)
               throw new Error(`"${spec.label}" read ctx.model before the session chose one.`);
             return { id };

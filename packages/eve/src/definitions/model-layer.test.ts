@@ -571,6 +571,17 @@ describe("chooseModel with purpose: compaction", () => {
     expect(readCompaction).toBeUndefined();
     expect(dynamicSeen).toEqual([]);
 
+    const readDelegated = await chooseModel(stack, readCtx, {
+      container: readCtx,
+      mode: "read",
+      where: {
+        history: [],
+        model: { purpose: "compaction", turnModel: turnChoice!.reference },
+      },
+    });
+    expect(readDelegated).toBeUndefined();
+    expect(dynamicSeen).toEqual([]);
+
     const overridden = await chooseModel(stack, ctx, {
       container: ctx,
       mode: "evaluate",
@@ -588,22 +599,23 @@ describe("chooseModel with purpose: compaction", () => {
       mode: "evaluate",
       where: {
         history: [],
-        model: { purpose: "compaction", turnModel: turnChoice!.reference },
+        model: { purpose: "compaction", turnModel: { id: "openai/gpt-5.4" } },
       },
     });
     expect(fellBack?.reference).toMatchObject({
-      id: "anthropic/claude-sonnet-4.6",
+      id: "openai/gpt-5.4",
       sourceField: "compaction.model",
     });
     expect(currentModel(ctx)?.id).toBe("anthropic/claude-sonnet-4.6");
-    expect(dynamicSeen).toEqual(["anthropic/claude-sonnet-4.6", "anthropic/claude-sonnet-4.6"]);
+    expect(dynamicSeen).toEqual(["anthropic/claude-sonnet-4.6", "openai/gpt-5.4"]);
     expect(harnessSeen).toEqual([
       { below: "anthropic/claude-sonnet-4.6", purpose: "turn" },
+      { below: "anthropic/claude-sonnet-4.6", purpose: "compaction" },
       {
         below: { model: "anthropic/claude-haiku-4.5", modelContextWindowTokens: 200_000 },
         purpose: "compaction",
       },
-      { below: "anthropic/claude-sonnet-4.6", purpose: "compaction" },
+      { below: "openai/gpt-5.4", purpose: "compaction" },
     ]);
   });
 });

@@ -218,7 +218,7 @@ export async function decideHistory(
       },
     });
   const compactionChoice = once(() => pickChoice("evaluate"));
-  const readChoice = hasStage(stack, "model") ? compactionChoice : once(() => pickChoice("read"));
+  const readChoice = once(() => pickChoice("read"));
   const cachedPrefixes = new Map<LanguageModel, Promise<RequestPrefix>>();
   const requestOf = (model: LanguageModel): Promise<RequestPrefix> => {
     if (input.request !== undefined) return Promise.resolve(input.request);
