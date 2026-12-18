@@ -29,6 +29,7 @@ import { guardSchema, refineJsonSchema } from "#tools/schema-combinators.js";
 
 import { programEntry } from "./program-entry.js";
 import { connectionEntry, connectionSignInEntry } from "./connection-entry.js";
+import { compareCodeUnits } from "./rank.js";
 import { programOutputNote } from "./signatures.js";
 import { createSkillLoader } from "./skills.js";
 
@@ -86,7 +87,10 @@ export function callableOf(input: CatalogInput): Callable {
   }
   const registry = input.ctx.get(ConnectionRegistryKey);
   const versions = dynamicConnectionVersions(input.ctx);
-  const hasProgramTool = [...entries.values()].some((definition) => isProgramTool(definition));
+  const programTool = [...entries.entries()]
+    .filter(([, definition]) => isProgramTool(definition))
+    .map(([name]) => name)
+    .sort(compareCodeUnits)[0];
   const callable: Callable = {
     agentApproval,
     channels: bundle?.resolvedAgent.channels ?? [],
@@ -96,7 +100,12 @@ export function callableOf(input: CatalogInput): Callable {
         ? new Map()
         : new Map([...entries].filter(([, definition]) => definition.deferred === true)),
     describe: (definition) =>
-      describeEntry(definition, input.endsTurn, hasProgramTool ? callable : undefined),
+      describeEntry(
+        definition,
+        input.endsTurn,
+        programTool !== undefined ? callable : undefined,
+        programTool,
+      ),
     entries,
     get: (name) => {
       const entry =
@@ -289,14 +298,16 @@ function describeEntry(
   definition: HarnessToolDefinition,
   endsTurn: boolean,
   programs: Callable | undefined,
+  programTool: string | undefined,
 ): string {
   const note =
     endsTurn && definition.endsTurn === true
       ? ENDS_TURN_TOOL_NOTE
       : programs !== undefined &&
+          programTool !== undefined &&
           definition.deferred !== true &&
           "entry" in programEntry(programs, definition.name)
-        ? programOutputNote(definition)
+        ? programOutputNote(definition, programTool)
         : undefined;
   return note === undefined
     ? definition.description

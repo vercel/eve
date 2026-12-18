@@ -1,6 +1,6 @@
 ---
 title: "Built-in Tools"
-description: "The default and opt-in tools eve provides, including bash, file tools, glob, grep, and sleep."
+description: "The default and opt-in tools eve provides, including bash, file tools, glob, grep, sleep, and codemode."
 related:
   - /docs/tools
   - /docs/guides/dynamic-capabilities
@@ -426,9 +426,23 @@ export default disableTool();
 
 [Discovery, Task, Subscription, and Opt-in Framework Tools](./_parts/built-in-tools/discovery-tasks-and-opt-in.md "eve:include")
 
+### `codemode`
+
+`codemode` enables [code mode](/docs/tools/code-mode): the model writes one isolated JavaScript program to call your tools, connections, and subagents in parallel with zero-compute pauses and crash recovery. It is a preset for `workflow({ mode: "execute", tools: true })`. Add it:
+
+```sh
+eve add tool/codemode
+```
+
+```ts title="agent/tools/codemode.ts"
+export { default } from "eve/tools/codemode";
+```
+
+Pass `{ maxSubagents }` to `codemode()` from `eve/tools/codemode` to adjust the per-program child-agent budget (1–128, default 100).
+
 ### `workflow`
 
-`workflow` lets the model write an isolated JavaScript program at runtime. Export `workflow({ mode: "execute", tools: true })` from `eve/tools/workflow` to enable [code mode](/docs/tools/code-mode), where programs call your tools, connections, and subagents in parallel with zero-compute pauses and crash recovery. Omit `tools: true` to orchestrate child agents, questions, timers, and progress updates in the background; see [Workflows as tools](/docs/tools/workflows#add-a-runtime-generated-workflow-tool).
+`workflow` lets the model write an isolated JavaScript program at runtime. Export `workflow({ mode: "execute", tools: true })` from `eve/tools/workflow` to enable [code mode](/docs/tools/code-mode) under the `workflow` tool name, or omit `tools: true` to orchestrate child agents, questions, timers, and progress updates in the background; see [Workflows as tools](/docs/tools/workflows#add-a-runtime-generated-workflow-tool).
 
 ```ts title="agent/tools/workflow.ts"
 import { workflow } from "eve/tools/workflow";

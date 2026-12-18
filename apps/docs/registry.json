@@ -711,6 +711,19 @@
       ]
     },
     {
+      "name": "tool/codemode",
+      "type": "registry:item",
+      "title": "Code Mode",
+      "description": "Compose tools, connections, and subagents in isolated JavaScript programs.",
+      "files": [
+        {
+          "path": "registry/tools/codemode.ts",
+          "type": "registry:file",
+          "target": "agent/tools/codemode.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/browser-use",
       "type": "registry:item",
       "title": "Browser Use",

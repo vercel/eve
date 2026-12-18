@@ -932,7 +932,22 @@ describe("buildStepCatalog", () => {
       expect(
         withProgram.catalog.describe(withProgram.catalog.advertised.get("lookup_order")!),
       ).toBe(
-        "Look up one order.\n\nIn workflow programs, tools.lookup_order(input) resolves to: { status: string }",
+        "Look up one order.\n\nIn code mode (workflow), tools.lookup_order(input) resolves to: { status: string }",
+      );
+
+      const withCodemode = await catalogContext({
+        tools: [
+          lookup,
+          {
+            ...workflowTool("codemode", "execute"),
+            workflowProgram: { maxSubagents: 10, tools: true },
+          },
+        ],
+      });
+      expect(
+        withCodemode.catalog.describe(withCodemode.catalog.advertised.get("lookup_order")!),
+      ).toBe(
+        "Look up one order.\n\nIn code mode (codemode), tools.lookup_order(input) resolves to: { status: string }",
       );
       expect(withProgram.catalog.advertised.get("lookup_order")?.approval).toBeDefined();
       const workflowApproval = withProgram.catalog.advertised.get("workflow")?.approval;

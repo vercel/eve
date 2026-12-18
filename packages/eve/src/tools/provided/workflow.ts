@@ -99,7 +99,7 @@ export function workflow(options: WorkflowToolOptions = {}): WorkflowTool | Work
   const normalized = normalizeWorkflowToolOptions(options);
   if (normalized.tools) {
     const description = [
-      "Run an async JavaScript function body in the foreground that calls your tools, connections, and agents, and returns one JSON-serializable value.",
+      "Code mode: run an async JavaScript function body in the foreground that calls your tools, connections, and agents, and returns one JSON-serializable value.",
       "Runs in the foreground: the current turn waits until the program finishes and receives its result directly.",
       'Call any callable tool, connection tool, or agent by its flat catalog name as `await tools.<name>(input)` (use `tools["name"](input)` when the name is not an identifier).',
       "Call `await search({ query })` to find tools that are not in your tool list.",
