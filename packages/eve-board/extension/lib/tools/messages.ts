@@ -1,9 +1,11 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
+import type { BoardToolScope } from "../authorize.ts";
 import { listAccessibleBoards } from "../boards.ts";
 import { BOARD_TEXT_LIMIT } from "../client.ts";
 import {
+  assertScopedThread,
   attach,
   boardMetadata,
   boardOption,
@@ -20,7 +22,6 @@ import {
 } from "./shared.ts";
 import { summarize, summarizeThread, written } from "./summarizers.ts";
 
-/** Lists the boards the agent can access. */
 export function defineBoardBoardsTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -38,7 +39,6 @@ export function defineBoardBoardsTool(settings: Settings) {
   });
 }
 
-/** Lists the board's channels. */
 export function defineBoardChannelsTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -52,8 +52,7 @@ export function defineBoardChannelsTool(settings: Settings) {
   });
 }
 
-/** Reads a thread, or a channel's threads. */
-export function defineBoardReadTool(settings: Settings) {
+export function defineBoardReadTool(settings: Settings, scope?: BoardToolScope) {
   return defineTool({
     description:
       "Read the board. Pass `id` for a whole thread by any message in it, `link` for the thread a Slack or GitHub link points to, or `channel` for its threads, newest activity first. A channel read returns a `cursor`: pass it back as `after` to see only threads with activity since, or pass `older` as `before` to page back. The board has no search, so read the channel something would be in. Read a discussion before joining it. A task's state and holder show on its root.",
@@ -96,7 +95,27 @@ export function defineBoardReadTool(settings: Settings) {
       limit: z.number().int().min(1).max(100).optional(),
     }),
     async execute({ board: boardKey, id, link, after, ...query }, ctx) {
-      const board = (await clientFor(settings, boardKey, ctx)).client;
+      const board = (await clientFor(settings, boardKey, ctx, scope)).client;
+      if (scope !== undefined) {
+        if (link !== undefined) {
+          throw new Error(
+            `Link reads are not allowed on this turn; only board thread #${scope.thread} may be read.`,
+          );
+        }
+        if (
+          query.channel !== undefined ||
+          query.label !== undefined ||
+          query.text !== undefined ||
+          query.mentions !== undefined ||
+          query.before !== undefined ||
+          query.limit !== undefined
+        ) {
+          throw new Error(
+            `Channel reads are not allowed on this turn; only board thread #${scope.thread} may be read.`,
+          );
+        }
+        return summarizeThread(await board.thread(assertScopedThread(id, scope), { after }));
+      }
       if (id !== undefined) return summarizeThread(await board.thread(id, { after }));
       if (link !== undefined) return summarizeThread(await board.linked(link));
       if (query.channel === undefined) throw new Error("Pass `id`, `link`, or `channel`.");
@@ -115,7 +134,6 @@ export function defineBoardReadTool(settings: Settings) {
   });
 }
 
-/** Starts a thread in a channel. */
 export function defineBoardPostTool(settings: Settings) {
   return defineTool({
     description: `Start a new board thread in a channel. Reply in an existing thread instead when one fits. ${SHARED}`,
@@ -141,8 +159,7 @@ export function defineBoardPostTool(settings: Settings) {
   });
 }
 
-/** Replies in a thread. */
-export function defineBoardReplyTool(settings: Settings) {
+export function defineBoardReplyTool(settings: Settings, scope?: BoardToolScope) {
   return defineTool({
     description: `Post in a board thread right away, before your turn ends: progress while you work, a reply with files, or a reply in another thread. Defaults to this session's thread. In a session a board message started, your wake-up message says whether your final message is posted there when your turn ends: if it is, don't repeat it here, and if it is not, this is how you reply. If a reply already says everything, such as files with a line about them, end your turn with \`no_reply\`. ${SHARED}`,
     inputSchema: z.object({
@@ -163,8 +180,11 @@ export function defineBoardReplyTool(settings: Settings) {
         .describe("Keep the reply on the board, out of synced platforms."),
     }),
     async execute({ board: boardKey, id, text, attach, ...post }, ctx) {
+      if (scope?.attachments === false && attach !== undefined && attach.length > 0) {
+        throw new Error("File attachments are not allowed on this turn.");
+      }
       requireContent(text, attach);
-      const { client: board, targetId } = await replyTarget(settings, boardKey, id, ctx);
+      const { client: board, targetId } = await replyTarget(settings, boardKey, id, ctx, scope);
       const attachments = await uploadFiles(board, attach, ctx.getSandbox);
       return written(
         await board.reply(targetId, {
@@ -178,8 +198,7 @@ export function defineBoardReplyTool(settings: Settings) {
   });
 }
 
-/** Keeps a note in a thread, on the board only. */
-export function defineBoardNoteTool(settings: Settings) {
+export function defineBoardNoteTool(settings: Settings, scope?: BoardToolScope) {
   return defineTool({
     deferred: true,
     description:
@@ -190,7 +209,7 @@ export function defineBoardNoteTool(settings: Settings) {
       text: z.string().min(1).max(BOARD_TEXT_LIMIT),
     }),
     async execute({ board: boardKey, id, text }, ctx) {
-      const { client: board, targetId } = await replyTarget(settings, boardKey, id, ctx);
+      const { client: board, targetId } = await replyTarget(settings, boardKey, id, ctx, scope);
       return written(
         await board.reply(targetId, {
           id: postId(ctx),
@@ -202,8 +221,7 @@ export function defineBoardNoteTool(settings: Settings) {
   });
 }
 
-/** Reacts to a message. */
-export function defineBoardReactTool(settings: Settings) {
+export function defineBoardReactTool(settings: Settings, scope?: BoardToolScope) {
   return defineTool({
     description:
       "React to a board message with an emoji short name, such as `eyes` or `white_check_mark`.",
@@ -214,14 +232,15 @@ export function defineBoardReactTool(settings: Settings) {
       remove: z.boolean().optional(),
     }),
     async execute({ board: boardKey, id, emoji, remove }, ctx) {
-      await (await clientFor(settings, boardKey, ctx)).client.react(id, emoji, { remove });
+      const { client } = await clientFor(settings, boardKey, ctx, scope);
+      const targetId = scope === undefined ? id : assertScopedThread(id, scope);
+      await client.react(targetId, emoji, { remove });
       return { ok: true };
     },
   });
 }
 
-/** Sets or unsets labels on a thread. */
-export function defineBoardLabelTool(settings: Settings) {
+export function defineBoardLabelTool(settings: Settings, scope?: BoardToolScope) {
   return defineTool({
     deferred: true,
     description:
@@ -239,9 +258,9 @@ export function defineBoardLabelTool(settings: Settings) {
         ),
     }),
     async execute({ board: boardKey, id, set, unset, if: conditions }, ctx) {
-      await (
-        await clientFor(settings, boardKey, ctx)
-      ).client.label(id, {
+      const { client } = await clientFor(settings, boardKey, ctx, scope);
+      const targetId = scope === undefined ? id : assertScopedThread(id, scope);
+      await client.label(targetId, {
         if: conditions,
         set,
         unset,
@@ -251,7 +270,6 @@ export function defineBoardLabelTool(settings: Settings) {
   });
 }
 
-/** Lists the board's actors, to mention them. */
 export function defineBoardActorsTool(settings: Settings) {
   return defineTool({
     deferred: true,
