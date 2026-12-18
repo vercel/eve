@@ -2,6 +2,8 @@ name: Bundle Analysis
 run-name: "${{ github.event_name == 'pull_request' && (github.event.action == 'labeled' && format('PR #{0} [labeled] {1}', github.event.pull_request.number, github.event.pull_request.title) || format('PR #{0} [base:{1}] {2}', github.event.pull_request.number, github.event.pull_request.base.sha, github.event.pull_request.title)) || format('{0} ({1})', github.workflow, github.ref_name) }}"
 
 on:
+  pull_request_review:
+    types: [submitted]
   workflow_dispatch:
   push:
     branches: [main]
@@ -83,9 +85,42 @@ jobs:
     with:
       workflow-file: bundle-analysis.yml
 
+  route:
+    uses: ./.github/workflows/check-bot-pr.yml
+    with:
+      workflow-file: bundle-analysis.yml
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+
+  # The push may defer analysis until review. Clear the previous head's
+  # acknowledgement now, without checking out any PR code.
+  clear-acknowledgement:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'acknowledge-bundle-warning')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            try {
+              await github.rest.issues.removeLabel({
+                ...context.repo,
+                issue_number: context.issue.number,
+                name: 'acknowledge-bundle-warning',
+              });
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+
   head-bundle:
-    needs: [gate]
-    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled')) }}
+    needs: [gate, route]
+    if: ${{ !cancelled() && needs.route.outputs.run == 'true' && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && (github.event.pull_request == null || (github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled')) }}
     runs-on: ubuntu-latest
     env:
       VERCEL_USE_EXPERIMENTAL_FRAMEWORKS: "1"
@@ -138,8 +173,8 @@ jobs:
           retention-days: 1
 
   head-profile:
-    needs: [gate]
-    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled')) }}
+    needs: [gate, route]
+    if: ${{ !cancelled() && needs.route.outputs.run == 'true' && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && (github.event.pull_request == null || (github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled')) }}
     runs-on: ubuntu-latest
     environment:
       name: eve-ci
@@ -231,8 +266,8 @@ jobs:
           retention-days: 1
 
   base-bundle:
-    needs: [gate]
-    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled' }}
+    needs: [gate, route]
+    if: ${{ !cancelled() && needs.route.outputs.run == 'true' && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && github.event.pull_request != null && github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled' }}
     runs-on: ubuntu-latest
     env:
       VERCEL_USE_EXPERIMENTAL_FRAMEWORKS: "1"
@@ -335,8 +370,8 @@ jobs:
           retention-days: 1
 
   base-profile:
-    needs: [gate]
-    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled' }}
+    needs: [gate, route]
+    if: ${{ !cancelled() && needs.route.outputs.run == 'true' && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && github.event.pull_request != null && github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled' }}
     runs-on: ubuntu-latest
     environment:
       name: eve-ci
@@ -468,61 +503,37 @@ jobs:
           retention-days: 1
 
   analyze:
-    needs: [gate, head-bundle, head-profile, base-bundle, base-profile]
-    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && (github.event.action != 'labeled' || github.event.label.name == 'acknowledge-bundle-warning'))) }}
+    needs: [gate, route, head-bundle, head-profile, base-bundle, base-profile]
+    if: >-
+      !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') &&
+      needs.gate.outputs.duplicate != 'true' &&
+      (github.event.pull_request == null || github.event.pull_request.head.repo.fork == false) &&
+      ((github.event.action != 'labeled' && needs.route.outputs.run == 'true') ||
+       (github.event.action == 'labeled' && github.event.label.name == 'acknowledge-bundle-warning' && github.event.sender.type == 'User'))
     permissions:
       contents: read
       issues: write
       pull-requests: write
     runs-on: ubuntu-latest
-    env:
-      BUNDLE_WARNING_ACK_LABEL: acknowledge-bundle-warning
-
     steps:
       - name: Resolve workflow mode
         id: mode
         env:
           EVENT_ACTION: ${{ github.event.action }}
-          EVENT_LABEL_NAME: ${{ github.event.label.name }}
-          PR_HAS_ACK_LABEL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'acknowledge-bundle-warning') }}
+          PR_HAS_ACK_LABEL: ${{ github.event.pull_request != null && contains(github.event.pull_request.labels.*.name, 'acknowledge-bundle-warning') }}
         run: |
-          if [ "$EVENT_ACTION" = "labeled" ] && [ "$EVENT_LABEL_NAME" = "$BUNDLE_WARNING_ACK_LABEL" ]; then
+          if [ "$EVENT_ACTION" = "labeled" ]; then
             echo "acknowledge_only=true" >> "$GITHUB_OUTPUT"
             echo "acknowledged=true" >> "$GITHUB_OUTPUT"
             echo "Bundle warning acknowledged by label; skipping regeneration." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "acknowledge_only=false" >> "$GITHUB_OUTPUT"
-            if [ "$EVENT_ACTION" != "synchronize" ] && [ "$PR_HAS_ACK_LABEL" = "true" ]; then
+            if [ "$EVENT_ACTION" != "synchronize" ] && [ "$EVENT_ACTION" != "submitted" ] && [ "$PR_HAS_ACK_LABEL" = "true" ]; then
               echo "acknowledged=true" >> "$GITHUB_OUTPUT"
             else
               echo "acknowledged=false" >> "$GITHUB_OUTPUT"
             fi
           fi
-
-      - name: Clear stale bundle warning acknowledgement
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'acknowledge-bundle-warning') }}
-        uses: actions/github-script@v9
-        with:
-          script: |
-            try {
-              await github.rest.issues.removeLabel({
-                issue_number: context.issue.number,
-                name: process.env.BUNDLE_WARNING_ACK_LABEL,
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-              });
-            } catch (error) {
-              if (error.status === 404) {
-                return;
-              }
-              throw error;
-            }
-
-            await core.summary
-              .addRaw(
-                `Removed \`${process.env.BUNDLE_WARNING_ACK_LABEL}\` so this commit must be acknowledged separately.`,
-              )
-              .write();
 
       - name: Verify head producers succeeded
         if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}
@@ -562,7 +573,7 @@ jobs:
           path: ${{ github.workspace }}/e2e/fixtures/agent-tools-sandbox/.eve
 
       - name: Resolve baseline label
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event.pull_request != null }}
         id: baseline
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
@@ -572,7 +583,7 @@ jobs:
           echo "label=${BASE_REF} (${BASE_SHA:0:7})" >> "$GITHUB_OUTPUT"
 
       - name: Restore pull request base analysis cache
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event.pull_request != null }}
         id: baseline_cache
         uses: actions/cache/restore@v6
         with:
@@ -580,26 +591,26 @@ jobs:
           key: bundle-analysis-base-${{ runner.os }}-${{ github.event.pull_request.base.sha }}
 
       - name: Download pull request base bundle report
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_cache.outputs.cache-hit != 'true' && needs.base-bundle.result == 'success' && needs.base-bundle.outputs.generated == 'true' }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event.pull_request != null && steps.baseline_cache.outputs.cache-hit != 'true' && needs.base-bundle.result == 'success' && needs.base-bundle.outputs.generated == 'true' }}
         uses: actions/download-artifact@v8
         with:
           name: bundle-analysis-base-bundle
           path: ${{ runner.temp }}/bundle-analysis-base
 
       - name: Note skipped pull request base size analysis
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_cache.outputs.cache-hit != 'true' && (needs.base-bundle.result != 'success' || needs.base-bundle.outputs.generated != 'true') }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event.pull_request != null && steps.baseline_cache.outputs.cache-hit != 'true' && (needs.base-bundle.result != 'success' || needs.base-bundle.outputs.generated != 'true') }}
         run: |
           echo "Pull request base build failed; bundle analysis will run without a baseline comparison." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Download pull request base build profile
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_cache.outputs.cache-hit != 'true' && needs.base-profile.result == 'success' && needs.base-profile.outputs.generated == 'true' }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event.pull_request != null && steps.baseline_cache.outputs.cache-hit != 'true' && needs.base-profile.result == 'success' && needs.base-profile.outputs.generated == 'true' }}
         uses: actions/download-artifact@v8
         with:
           name: bundle-analysis-base-profile
           path: ${{ runner.temp }}/bundle-analysis-base
 
       - name: Note skipped sandbox benchmark base
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_cache.outputs.cache-hit != 'true' && (needs.base-profile.result != 'success' || needs.base-profile.outputs.generated != 'true') }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event.pull_request != null && steps.baseline_cache.outputs.cache-hit != 'true' && (needs.base-profile.result != 'success' || needs.base-profile.outputs.generated != 'true') }}
         env:
           BASE_PROFILE_PREDATES: ${{ needs.base-profile.outputs.predates_profile }}
           BASE_PROFILE_RESULT: ${{ needs.base-profile.result }}
@@ -611,7 +622,7 @@ jobs:
           fi
 
       - name: Save pull request base analysis cache
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_cache.outputs.cache-hit != 'true' && needs.base-bundle.result == 'success' && needs.base-bundle.outputs.generated == 'true' && needs.base-profile.result == 'success' && needs.base-profile.outputs.outcome == 'success' }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event.pull_request != null && steps.baseline_cache.outputs.cache-hit != 'true' && needs.base-bundle.result == 'success' && needs.base-bundle.outputs.generated == 'true' && needs.base-profile.result == 'success' && needs.base-profile.outputs.outcome == 'success' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/bundle-analysis-base
@@ -719,7 +730,7 @@ jobs:
             ${{ runner.temp }}/weather-agent-analysis-report.md
 
       - name: Update pull request comment
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event.pull_request != null }}
         uses: actions/github-script@v9
         env:
           ANALYSIS_REPORT_MARKDOWN: ${{ runner.temp }}/weather-agent-analysis-report.md
@@ -760,7 +771,7 @@ jobs:
             });
 
       - name: Enforce bundle size budget
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event.pull_request != null }}
         env:
           BUNDLE_REPORT_JSON: ${{ runner.temp }}/weather-agent-bundle-report.json
           BUNDLE_WARNING_ACKNOWLEDGED: ${{ steps.mode.outputs.acknowledged }}

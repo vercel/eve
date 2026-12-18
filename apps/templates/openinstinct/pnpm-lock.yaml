@@ -238,7 +238,7 @@ importers:
         version: 8.0.0
       '@linqapp/chat-sdk-adapter':
         specifier: 0.5.1
-        version: 0.5.1(patch_hash=78b56cdd08c4250ad2680c094858b28d6d6935538d8e59e6dd578f106c77b9e7)(chat@4.43.0(ai@7.0.173(zod@4.6.7))(zod@4.6.7))
+        version: 0.5.1(patch_hash=78b56cdd08c4250ad2680c094858b28d6d6935538d8e59e6dd578f106c77b9e7)(chat@4.43.0(ai@7.1.9(zod@4.6.7))(zod@4.6.7))
       '@linqapp/sdk':
         specifier: 0.47.1
         version: 0.47.1
@@ -292,13 +292,13 @@ importers:
         version: 2.8.0
       '@vercel/connect':
         specifier: ^2.7.0
-        version: 2.7.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(ai@7.0.173(zod@4.6.7))(better-auth@1.7.22(@opentelemetry/api@1.9.1)(drizzle-kit@0.31.10)(drizzle-orm@0.45.2(@electric-sql/pglite@0.5.8)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(kysely@0.29.5)(pg@8.23.0))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(pg@8.23.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vitest@4.1.12(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0))))(eve@1.11.0(@linqapp/sdk@0.47.1)(@opentelemetry/api@1.9.1)(ai@7.0.173(zod@4.6.7))(chat@4.43.0(ai@7.0.173(zod@4.6.7))(zod@4.6.7))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0)))
+        version: 2.7.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(ai@7.1.9(zod@4.6.7))(better-auth@1.7.22(@opentelemetry/api@1.9.1)(drizzle-kit@0.31.10)(drizzle-orm@0.45.2(@electric-sql/pglite@0.5.8)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(kysely@0.29.5)(pg@8.23.0))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(pg@8.23.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vitest@4.1.12(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0))))(eve@1.18.0(@linqapp/sdk@0.47.1)(@opentelemetry/api@1.9.1)(ai@7.1.9(zod@4.6.7))(chat@4.43.0(ai@7.1.9(zod@4.6.7))(zod@4.6.7))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0)))
       '@vercel/oidc':
         specifier: 3.8.5
         version: 3.8.5
       ai:
-        specifier: ^7.0.173
-        version: 7.0.173(zod@4.6.7)
+        specifier: ^7.1.4
+        version: 7.1.9(zod@4.6.7)
       better-auth:
         specifier: 1.7.22
         version: 1.7.22(@opentelemetry/api@1.9.1)(drizzle-kit@0.31.10)(drizzle-orm@0.45.2(@electric-sql/pglite@0.5.8)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(kysely@0.29.5)(pg@8.23.0))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(pg@8.23.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vitest@4.1.12(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0)))
@@ -318,11 +318,11 @@ importers:
         specifier: ^0.45.2
         version: 0.45.2(@electric-sql/pglite@0.5.8)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(kysely@0.29.5)(pg@8.23.0)
       eve:
-        specifier: 1.11.0
-        version: 1.11.0(@linqapp/sdk@0.47.1)(@opentelemetry/api@1.9.1)(ai@7.0.173(zod@4.6.7))(chat@4.43.0(ai@7.0.173(zod@4.6.7))(zod@4.6.7))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0))
+        specifier: 1.18.0
+        version: 1.18.0(@linqapp/sdk@0.47.1)(@opentelemetry/api@1.9.1)(ai@7.1.9(zod@4.6.7))(chat@4.43.0(ai@7.1.9(zod@4.6.7))(zod@4.6.7))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0))
       evlog:
         specifier: 2.28.1
-        version: 2.28.1(ai@7.0.173(zod@4.6.7))(eve@1.11.0(@linqapp/sdk@0.47.1)(@opentelemetry/api@1.9.1)(ai@7.0.173(zod@4.6.7))(chat@4.43.0(ai@7.0.173(zod@4.6.7))(zod@4.6.7))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0)))(express@5.2.1)(hono@4.13.18)(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(ofetch@1.5.1)(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0))
+        version: 2.28.1(ai@7.1.9(zod@4.6.7))(eve@1.18.0(@linqapp/sdk@0.47.1)(@opentelemetry/api@1.9.1)(ai@7.1.9(zod@4.6.7))(chat@4.43.0(ai@7.1.9(zod@4.6.7))(zod@4.6.7))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0)))(express@5.2.1)(hono@4.13.18)(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(ofetch@1.5.1)(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0))
       lucide-react:
         specifier: 1.34.0
         version: 1.34.0(react@19.2.8)
@@ -383,7 +383,7 @@ importers:
         version: 19.2.5(@types/react@19.2.18)
       chat:
         specifier: 4.43.0
-        version: 4.43.0(ai@7.0.173(zod@4.6.7))(zod@4.6.7)
+        version: 4.43.0(ai@7.1.9(zod@4.6.7))(zod@4.6.7)
       drizzle-kit:
         specifier: ^0.31.10
         version: 0.31.10
@@ -435,20 +435,20 @@ importers:
 
 packages:
 
-  '@ai-sdk/gateway@4.0.146':
-    resolution: {integrity: sha512-rJ5NQSyjnpo6HSBEYc9Ff6k1EROUuB7KeAfHYVbVDsk68ynY0Eb8JeWflZKXlT6NhYgqyCiBDxE5blXWACXMKQ==}
+  '@ai-sdk/gateway@4.0.171':
+    resolution: {integrity: sha512-3GF5P/pwz1LCgCPDcJwVGD21AhjPHlgdLQHk5AJe1eQf287vNq4mPB/3S9rYQJXBfQoPFyuzgUXteENLmTWhDg==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: 4.6.7
 
-  '@ai-sdk/provider-utils@5.0.81':
-    resolution: {integrity: sha512-pfvvdQ3d1WxdBuug/mnGEP6E48cPokwD8dMBnsFeeAUp0/rb/H2aj0f3mwOiY62gu/Cu5GO44e+SE5nDHyBWMA==}
+  '@ai-sdk/provider-utils@5.0.94':
+    resolution: {integrity: sha512-ssahqh7KLM2iph6modE1FEYnkL2gV9L4vk9Gp9CEU3RwQCxWpvVjM5EnPRkcTNMwT4I2xjQvVnEF0UJpRMRXIQ==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: 4.6.7
 
-  '@ai-sdk/provider@4.0.38':
-    resolution: {integrity: sha512-GElz70UUCuDFFyD6m6aQJFgRY0HEABQzB5otzgkrisYaF5mnss7o0upAmbBTSD6KWiM9h7lZm1ls2c7xzHR8CA==}
+  '@ai-sdk/provider@4.0.42':
+    resolution: {integrity: sha512-hfYfaDo18341zYMhsVHZdM6B0RpLxts4Cc45855/PI+LGRVIbebPvpqpsbGtHpMOsL3hMHw8EKDG+wXPinl0vw==}
     engines: {node: '>=22'}
 
   '@alloc/quick-lru@5.2.0':
@@ -4268,8 +4268,8 @@ packages:
     resolution: {integrity: sha512-MnA+YT8fwfJPgBx3m60MNqakm30XOkyIoH1y6huTQvC0PwZG7ki8NacLBcrPbNoo8vEZy7Jpuk7+jMO+CUovTQ==}
     engines: {node: '>= 14'}
 
-  ai@7.0.173:
-    resolution: {integrity: sha512-dLea37zT1h7cjkUsBprU4Rq35HJqhtHHaq1jTAXjHQoyfpeswpgCrhjZJWdWc10gjEAxmz114py7iLGQ3xIMxw==}
+  ai@7.1.9:
+    resolution: {integrity: sha512-7ZsRV2Xpc8Z+rKYYRDC9vDfzZ3yD+rs8ZRmx69IoImtB+3Mr8gC0KiRP0y7FNdhLhMoJlpHIua1LH44HTTCeYQ==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: 4.6.7
@@ -5263,8 +5263,8 @@ packages:
     resolution: {integrity: sha512-aIL5Fx7mawVa300al2BnEE4iNvo1qETxLrPI/o05L7z6go7fCw1J6EQmbK4FmJ2AS7kgVF/KEZWufBfdClMcPg==}
     engines: {node: '>= 0.6'}
 
-  eve@1.11.0:
-    resolution: {integrity: sha512-VCFts88nu+mev4BKAD/pwG2wrrrZedDjBLd3UVK8RCMwYhegh5RngPTcC9r1k/n63zR0CeB/ookWywvHTkeiBw==}
+  eve@1.18.0:
+    resolution: {integrity: sha512-cqkOuUbSw+QbCXm1YzMsXRohxcxRE9N3xgWO16fq8Ca8ux0pZRpqkRUJXrHJ2GnlWH/DYPYfZ7xqT3IOhSMuYQ==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -5272,7 +5272,8 @@ packages:
       '@nuxt/kit': ^4.0.0
       '@nuxt/schema': ^4.0.0
       '@opentelemetry/api': ^1.0.0
-      ai: ^7.0.172
+      '@workflow/world-postgres': '>=5.5.0 <5.9.0'
+      ai: ^7.1.4
       braintrust: ^3.0.0
       chat: ^4.42.0
       dd-trace: ^6.20.1
@@ -5291,6 +5292,8 @@ packages:
       '@nuxt/schema':
         optional: true
       '@opentelemetry/api':
+        optional: true
+      '@workflow/world-postgres':
         optional: true
       braintrust:
         optional: true
@@ -8058,22 +8061,22 @@ packages:
 
 snapshots:
 
-  '@ai-sdk/gateway@4.0.146(zod@4.6.7)':
+  '@ai-sdk/gateway@4.0.171(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.38
-      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.42
+      '@ai-sdk/provider-utils': 5.0.94(zod@4.6.7)
       '@vercel/oidc': 3.2.0
       zod: 4.6.7
 
-  '@ai-sdk/provider-utils@5.0.81(zod@4.6.7)':
+  '@ai-sdk/provider-utils@5.0.94(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.38
+      '@ai-sdk/provider': 4.0.42
       '@standard-schema/spec': 1.1.0
       '@workflow/serde': 4.1.0
       eventsource-parser: 3.1.1
       zod: 4.6.7
 
-  '@ai-sdk/provider@4.0.38':
+  '@ai-sdk/provider@4.0.42':
     dependencies:
       json-schema: 0.4.0
 
@@ -9278,10 +9281,10 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.5.5
 
-  '@linqapp/chat-sdk-adapter@0.5.1(patch_hash=78b56cdd08c4250ad2680c094858b28d6d6935538d8e59e6dd578f106c77b9e7)(chat@4.43.0(ai@7.0.173(zod@4.6.7))(zod@4.6.7))':
+  '@linqapp/chat-sdk-adapter@0.5.1(patch_hash=78b56cdd08c4250ad2680c094858b28d6d6935538d8e59e6dd578f106c77b9e7)(chat@4.43.0(ai@7.1.9(zod@4.6.7))(zod@4.6.7))':
     dependencies:
       '@linqapp/sdk': 0.47.1
-      chat: 4.43.0(ai@7.0.173(zod@4.6.7))(zod@4.6.7)
+      chat: 4.43.0(ai@7.1.9(zod@4.6.7))(zod@4.6.7)
       standardwebhooks: 1.1.1
 
   '@linqapp/sdk@0.47.1':
@@ -10927,14 +10930,14 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@vercel/connect@2.7.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(ai@7.0.173(zod@4.6.7))(better-auth@1.7.22(@opentelemetry/api@1.9.1)(drizzle-kit@0.31.10)(drizzle-orm@0.45.2(@electric-sql/pglite@0.5.8)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(kysely@0.29.5)(pg@8.23.0))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(pg@8.23.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vitest@4.1.12(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0))))(eve@1.11.0(@linqapp/sdk@0.47.1)(@opentelemetry/api@1.9.1)(ai@7.0.173(zod@4.6.7))(chat@4.43.0(ai@7.0.173(zod@4.6.7))(zod@4.6.7))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0)))':
+  '@vercel/connect@2.7.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(ai@7.1.9(zod@4.6.7))(better-auth@1.7.22(@opentelemetry/api@1.9.1)(drizzle-kit@0.31.10)(drizzle-orm@0.45.2(@electric-sql/pglite@0.5.8)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(kysely@0.29.5)(pg@8.23.0))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(pg@8.23.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vitest@4.1.12(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0))))(eve@1.18.0(@linqapp/sdk@0.47.1)(@opentelemetry/api@1.9.1)(ai@7.1.9(zod@4.6.7))(chat@4.43.0(ai@7.1.9(zod@4.6.7))(zod@4.6.7))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0)))':
     dependencies:
       '@vercel/oidc': 4.0.5
     optionalDependencies:
       '@modelcontextprotocol/sdk': 1.32.2(zod@4.6.7)
-      ai: 7.0.173(zod@4.6.7)
+      ai: 7.1.9(zod@4.6.7)
       better-auth: 1.7.22(@opentelemetry/api@1.9.1)(drizzle-kit@0.31.10)(drizzle-orm@0.45.2(@electric-sql/pglite@0.5.8)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(kysely@0.29.5)(pg@8.23.0))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(pg@8.23.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vitest@4.1.12(@edge-runtime/vm@3.2.0)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0)))
-      eve: 1.11.0(@linqapp/sdk@0.47.1)(@opentelemetry/api@1.9.1)(ai@7.0.173(zod@4.6.7))(chat@4.43.0(ai@7.0.173(zod@4.6.7))(zod@4.6.7))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0))
+      eve: 1.18.0(@linqapp/sdk@0.47.1)(@opentelemetry/api@1.9.1)(ai@7.1.9(zod@4.6.7))(chat@4.43.0(ai@7.1.9(zod@4.6.7))(zod@4.6.7))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0))
 
   '@vercel/container@25.0.3(@vercel/build-utils@15.3.0)':
     dependencies:
@@ -11354,11 +11357,11 @@ snapshots:
 
   agent-base@7.1.4: {}
 
-  ai@7.0.173(zod@4.6.7):
+  ai@7.1.9(zod@4.6.7):
     dependencies:
-      '@ai-sdk/gateway': 4.0.146(zod@4.6.7)
-      '@ai-sdk/provider': 4.0.38
-      '@ai-sdk/provider-utils': 5.0.81(zod@4.6.7)
+      '@ai-sdk/gateway': 4.0.171(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.42
+      '@ai-sdk/provider-utils': 5.0.94(zod@4.6.7)
       zod: 4.6.7
 
   ajv-formats@2.1.1:
@@ -11567,7 +11570,7 @@ snapshots:
 
   character-reference-invalid@2.0.1: {}
 
-  chat@4.43.0(ai@7.0.173(zod@4.6.7))(zod@4.6.7):
+  chat@4.43.0(ai@7.1.9(zod@4.6.7))(zod@4.6.7):
     dependencies:
       '@chat-adapter/catalog': 4.43.0
       '@workflow/serde': 4.1.0-beta.2
@@ -11578,7 +11581,7 @@ snapshots:
       remend: 1.3.1
       unified: 11.0.5
     optionalDependencies:
-      ai: 7.0.173(zod@4.6.7)
+      ai: 7.1.9(zod@4.6.7)
       zod: 4.6.7
     transitivePeerDependencies:
       - supports-color
@@ -12243,16 +12246,16 @@ snapshots:
 
   etag@1.8.1: {}
 
-  eve@1.11.0(@linqapp/sdk@0.47.1)(@opentelemetry/api@1.9.1)(ai@7.0.173(zod@4.6.7))(chat@4.43.0(ai@7.0.173(zod@4.6.7))(zod@4.6.7))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0)):
+  eve@1.18.0(@linqapp/sdk@0.47.1)(@opentelemetry/api@1.9.1)(ai@7.1.9(zod@4.6.7))(chat@4.43.0(ai@7.1.9(zod@4.6.7))(zod@4.6.7))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0)):
     dependencies:
-      ai: 7.0.173(zod@4.6.7)
+      ai: 7.1.9(zod@4.6.7)
       nitro: 3.0.261103-rc
       rolldown: 1.3.2
       undici: 8.12.4
     optionalDependencies:
       '@linqapp/sdk': 0.47.1
       '@opentelemetry/api': 1.9.1
-      chat: 4.43.0(ai@7.0.173(zod@4.6.7))(zod@4.6.7)
+      chat: 4.43.0(ai@7.1.9(zod@4.6.7))(zod@4.6.7)
       next: 16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       react: 19.2.8
       vite: 8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0)
@@ -12271,10 +12274,10 @@ snapshots:
     dependencies:
       eventsource-parser: 3.1.1
 
-  evlog@2.28.1(ai@7.0.173(zod@4.6.7))(eve@1.11.0(@linqapp/sdk@0.47.1)(@opentelemetry/api@1.9.1)(ai@7.0.173(zod@4.6.7))(chat@4.43.0(ai@7.0.173(zod@4.6.7))(zod@4.6.7))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0)))(express@5.2.1)(hono@4.13.18)(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(ofetch@1.5.1)(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0)):
+  evlog@2.28.1(ai@7.1.9(zod@4.6.7))(eve@1.18.0(@linqapp/sdk@0.47.1)(@opentelemetry/api@1.9.1)(ai@7.1.9(zod@4.6.7))(chat@4.43.0(ai@7.1.9(zod@4.6.7))(zod@4.6.7))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0)))(express@5.2.1)(hono@4.13.18)(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(ofetch@1.5.1)(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0)):
     optionalDependencies:
-      ai: 7.0.173(zod@4.6.7)
-      eve: 1.11.0(@linqapp/sdk@0.47.1)(@opentelemetry/api@1.9.1)(ai@7.0.173(zod@4.6.7))(chat@4.43.0(ai@7.0.173(zod@4.6.7))(zod@4.6.7))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0))
+      ai: 7.1.9(zod@4.6.7)
+      eve: 1.18.0(@linqapp/sdk@0.47.1)(@opentelemetry/api@1.9.1)(ai@7.1.9(zod@4.6.7))(chat@4.43.0(ai@7.1.9(zod@4.6.7))(zod@4.6.7))(next@16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)(vite@8.3.8(@types/node@26.6.12)(esbuild@0.27.0)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0))
       express: 5.2.1
       hono: 4.13.18
       next: 16.5.1(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)

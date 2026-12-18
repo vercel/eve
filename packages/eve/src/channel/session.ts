@@ -91,6 +91,7 @@ export function createSession(
   id: string,
   runtime: Runtime,
   metadata: Partial<ChannelDeliverySource> & {
+    readonly preserveAuthAttributes?: readonly string[];
     readonly turnPolicy?: TurnPolicy;
   } = {},
 ): InternalSession {
@@ -112,6 +113,10 @@ export function createSession(
     onEvent: observeEvent,
     ...(canSkipPrefix && observedStreamIndex > 0 && { startIndex: observedStreamIndex }),
   });
+
+  const preserveAuth = metadata.preserveAuthAttributes?.length
+    ? { preserveAuthAttributes: metadata.preserveAuthAttributes }
+    : undefined;
 
   return {
     id,
@@ -139,6 +144,7 @@ export function createSession(
         delivery,
         kind: "send" as const,
         payload,
+        ...preserveAuth,
         requestId: metadata.requestId,
         ...storedTurnPolicy(options.turnPolicy ?? metadata.turnPolicy ?? DEFAULT_TURN_POLICY),
         title: options.title,
@@ -197,6 +203,7 @@ export function createSession(
         delivery,
         kind: "send" as const,
         payload,
+        ...preserveAuth,
         requestId: metadata.requestId,
       };
       const result = await runtime.dispatchSession({
@@ -283,6 +290,7 @@ export function createSession(
 export function createAttachSessionFn(
   runtime: Runtime,
   metadata: Partial<ChannelDeliverySource> & {
+    readonly preserveAuthAttributes?: readonly string[];
     readonly turnPolicy?: TurnPolicy;
   } = {},
 ): (sessionId: string) => Session {

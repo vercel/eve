@@ -1,6 +1,6 @@
 {
   "name": "eve",
-  "version": "1.18.0",
+  "version": "1.20.0",
   "private": false,
   "description": "Filesystem-first framework for durable backend AI agents. Run `eve init <name> --non-interactive` first to create a new project (scaffolds config, AGENTS.md, and bundled docs).",
   "keywords": [
@@ -82,6 +82,11 @@
       "types": "./dist/src/client/index.d.ts",
       "import": "./dist/src/client/index.js",
       "default": "./dist/src/client/index.js"
+    },
+    "./client/errors": {
+      "types": "./dist/src/client/errors.d.ts",
+      "import": "./dist/src/client/errors.js",
+      "default": "./dist/src/client/errors.js"
     },
     "./sessions": {
       "types": "./dist/src/public/sessions/index.d.ts",

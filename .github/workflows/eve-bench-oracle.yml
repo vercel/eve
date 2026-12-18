@@ -2,6 +2,8 @@ name: eve-bench Dataset Oracle
 # Before any paid run of a new or changed dataset, every task's reference solution must resolve
 # under the unchanged grader. One job per task keeps each task image on its own runner and disk.
 on:
+  pull_request_review:
+    types: [submitted]
   pull_request:
     paths:
       - "apps/eve-bench/datasets/**"
@@ -17,10 +19,21 @@ permissions:
   contents: read
 
 jobs:
+  route:
+    uses: ./.github/workflows/check-bot-pr.yml
+    with:
+      workflow-file: eve-bench-oracle.yml
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+
   plan:
+    needs: [route]
     if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      !cancelled() &&
+      needs.route.outputs.run == 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -42,7 +55,7 @@ jobs:
 
   oracle:
     needs: plan
-    if: needs.plan.outputs.trials != '[]'
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.trials != '[]' }}
     name: ${{ matrix.dataset }} / ${{ matrix.task }}
     runs-on:
       group: vercel-sandbox-public

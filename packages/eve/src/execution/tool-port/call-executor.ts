@@ -143,6 +143,7 @@ interface RunnableToolCallInput {
   readonly beforeToolStart?: () => Promise<void>;
   readonly ctx: AlsContext;
   readonly definition: RunnableTool;
+  readonly excludedTools?: readonly string[];
   readonly messages: readonly ModelMessage[];
   readonly publish: HandleEventFn;
   readonly telemetry?: TelemetryOptions;
@@ -334,6 +335,7 @@ export async function runClearedToolCall(
     let executionMs = 0;
     const executeOptions = {
       ...(input.responder !== undefined && { approval: { responder: input.responder } }),
+      ...(input.excludedTools !== undefined && { excludedTools: input.excludedTools }),
       abortSignal: input.abortSignal,
       allowTaskPromotion: input.allowTaskPromotion === true,
       ctx: input.ctx,

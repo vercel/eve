@@ -112,6 +112,7 @@ const RESPONDER_STEER_DISALLOWED_FIELDS: ReadonlySet<string> = new Set([
   "context",
   "history",
   "outputSchema",
+  "preserveAuthAttributes",
   "turnPolicy",
   "uploadPolicy",
   "frameworkMessageKind",
@@ -377,6 +378,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         hasDelivery:
           effectiveInput !== undefined &&
           (hasMsg || hasMatchingAnswers || (effectiveInput.deliveries?.length ?? 0) > 0),
+        preserveAuthAttributes: effectiveInput?.preserveAuthAttributes,
         principalPolicy: effectiveInput?.principalPolicy ?? ("match" as const),
         previousAuth: prevAuth,
         previousSteeredBy: prevSteered,

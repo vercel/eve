@@ -144,6 +144,7 @@ describe("SessionRecord v1 schema & context split", () => {
           auth: alice,
           deliveries: [{ deliveryId: "del-1", parts: [{ kind: "text" as const, text: "hi" }] }],
           message: "hi",
+          preserveAuthAttributes: ["action_token"],
           principalPolicy: "match" as const,
           turnPolicy: "steer" as const,
           uploadPolicy: { allowedMediaTypes: ["image/png"], maxBytes: 1024 },
@@ -161,6 +162,7 @@ describe("SessionRecord v1 schema & context split", () => {
       deliveryId: "del-1",
       inputText: "approve",
       message: "hi",
+      preserveAuthAttributes: ["action_token"],
       principalPolicy: "match",
       turnPolicy: "steer",
       uploadPolicy: { allowedMediaTypes: ["image/png"], maxBytes: 1024 },
@@ -172,6 +174,7 @@ describe("SessionRecord v1 schema & context split", () => {
     const restored = fromPendingDelivery(pending)!;
     expect(readInputText(restored)).toBe("approve");
     expect(readClientContext(restored)).toEqual(["ephemeral-ctx"]);
+    expect(restored.preserveAuthAttributes).toEqual(["action_token"]);
     expect(restored.uploadPolicy).toEqual({ allowedMediaTypes: ["image/png"], maxBytes: 1024 });
   });
 

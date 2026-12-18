@@ -114,8 +114,14 @@ export default selfImprovement({
   );
   await writeFile(
     path.join(directory, "public-api.ts"),
-    `import type { FrictionOptions, FrictionReport, Report, SelfImprovementOptions } from "@eve/self-improvement/core";
-import { toolFailureCategory } from "@eve/self-improvement/telemetry";
+    `import type { FrictionOptions, FrictionReport, RecoveryPanel, Report, SelfImprovementOptions } from "@eve/self-improvement/core";
+import { guardToolInput, toolFailure, toolFailureCategory } from "@eve/self-improvement/telemetry";
+import type { ToolContext } from "eve/tools";
+export const checked = (ctx: ToolContext, input: number): Promise<number> => guardToolInput(ctx, input, async()=>{
+  if (input < 0) throw toolFailure("invalid_input");
+  return input;
+});
+export const learning = (report: Report) => report.failureCoverage?.learning?.repeatedFailures;
 export const category = (error: Error): string | undefined => toolFailureCategory({ name: "git__gh", error });
 export const coverage = (report: Report) => report.failureCoverage?.comparison?.compared;
 export const friction: FrictionOptions = {
@@ -125,6 +131,7 @@ export const friction: FrictionOptions = {
 };
 export const frictionTop = (report: FrictionReport) => report.status === "ready" ? report.top : [];
 export const reportStatus = (report: Report) => report.status;
+export const replay = async (panel: RecoveryPanel) => (await panel.evaluate()).results.map(row => row.after);
 export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verification"]>["publisher"]> = async ({ sha, deployment }) => ({ name: "publisher identity", status: sha === deployment.sha ? "passed" : "failed", reason: "Compared the actual published source" });
 `,
   );
@@ -153,7 +160,8 @@ export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verifica
       `import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { toolFailureCategory } from "@eve/self-improvement/telemetry";
+import { toolFailure, toolFailureCategory } from "@eve/self-improvement/telemetry";
+assert.equal(toolFailureCategory({ name: "lookup", error: toolFailure("invalid_input") }), "invalid_input");
 const failure = Object.assign(new Error("PRIVATE"), { name: "SandboxLeaseTimeoutError" });
 assert.equal(toolFailureCategory({ name: "git__gh", error: failure }), "lease_timeout");
 assert.equal(toolFailureCategory({ name: "git__gh", error: new Error("PRIVATE") }), undefined);

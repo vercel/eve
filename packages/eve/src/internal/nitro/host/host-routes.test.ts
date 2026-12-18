@@ -8,6 +8,7 @@ import {
 } from "#protocol/routes.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
+import { WORKFLOW_BACKLOG_PATH } from "#shared/postgres-chart.js";
 import { markBuiltInHealthHandler } from "#eve-channel/support.js";
 import { EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH } from "#schedules/internal/consumer-route.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-build/flow-route.js";
@@ -274,6 +275,21 @@ describe("createHostRouteTable", () => {
         vercelFunction: "workflow-queue",
         ...(direct && { directQueuePrefix: "__eve70726f62652d6167656e74_wkf_workflow_" }),
       });
+    },
+  );
+
+  it.each([
+    { mode: "development", vercel: false, world: "@workflow/world-postgres", served: false },
+    { mode: "production", vercel: false, world: "@workflow/world-local", served: false },
+    { mode: "production", vercel: false, world: "@workflow/world-postgres", served: true },
+    { mode: "production", vercel: true, world: "@workflow/world-postgres", served: false },
+  ] as const)(
+    "routes the Postgres world's backlog endpoints for $mode with world $world (vercel: $vercel): $served",
+    ({ mode, served, vercel, world }) => {
+      const routes = summarize(table({ ...makeTarget({ world }), mode, vercel }).routes);
+
+      expect(routes.includes(`workflow-backlog GET ${WORKFLOW_BACKLOG_PATH}/**`)).toBe(served);
+      expect(routes.at(-1)).toMatch(/^workflow /);
     },
   );
 

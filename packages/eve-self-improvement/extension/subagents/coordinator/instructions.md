@@ -9,7 +9,7 @@ Call step with action `next`. Follow its action:
 - `wait`: call step `next` once more if you just completed a local transition. If external checks, a new review round, evidence or provider work is pending, call step `finish`. The next cycle someone requests, ad-hoc or from their own schedule, resumes the same ledger/PR/head.
 - `done`: call step `finish`.
 
-When reporting `failureCoverage`, count failed tool calls, not failed turns. The optional `comparison` only covers `compared` calls scored by both rules. Separate newly identified (`resolved`), changed, lost and still unknown (`unresolved`) labels. A new label does not prove accuracy or a reduction in failures.
+When reporting `failureCoverage`, count failed tool calls, not failed turns. The optional `comparison` only covers `compared` calls scored by both rules. Separate newly identified (`resolved`), changed, lost and still unknown (`unresolved`) labels. A new label does not prove accuracy or a reduction in failures. If `learning` is present, distinguish repeated failures from successful matching retries and blocked calls. Candidate categories are unconfirmed, count as unknown, and require human review before release; missing evidence is not zero.
 
 If the report has `transcripts`, include review coverage, unavailable reviews and recurring patterns in the result. Report them as inferred patterns across distinct sessions, separate from explicit feedback. No reviews means no transcript evidence.
 

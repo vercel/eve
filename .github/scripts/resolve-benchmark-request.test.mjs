@@ -69,7 +69,7 @@ function fixture({
             issue: { number: 42, pull_request: {} },
             comment: { body, user: { login: "alice", type: "User" } },
           }
-        : eventName === "pull_request"
+        : eventName === "pull_request" || eventName === "pull_request_review"
           ? { pull_request: pull }
           : eventName === "schedule"
             ? { schedule: "0 6 * * 1" }
@@ -102,6 +102,13 @@ test("automatic PR runs compare eve with opencode, pi, and fx at the exact curre
   const input = fixture({ eventName: "pull_request" });
   assert.deepEqual(await resolve(input), { ...defaults, sha, pr: "42" });
   assert.deepEqual(input.calls, [["pull", { owner: "vercel", repo: "eve", pull_number: 42 }]]);
+});
+
+test("a review runs the PR benchmark only on the reviewed revision", async () => {
+  const input = fixture({ eventName: "pull_request_review" });
+  assert.deepEqual(await resolve(input), { ...defaults, sha, pr: "42" });
+  input.context.payload.pull_request = { ...pull, head: { ...pull.head, sha: "c".repeat(40) } };
+  assert.equal(await resolve(input), null);
 });
 
 test("bare comment command reruns the default harnesses at the PR head, not default-branch github.sha", async () => {
@@ -574,7 +581,7 @@ test("workflow names and concurrency preserve independent authorized harness run
   assert.match(workflow, /issue_comment:\n\s+types: \[created\]/u);
   assert.match(
     workflow,
-    /needs: request\n\s+if: needs\.request\.outputs\.run == 'true'\n\s+concurrency:/u,
+    /needs: request\n\s+if: \$\{\{ !cancelled\(\) && needs\.request\.result == 'success' && needs\.request\.outputs\.run == 'true' \}\}\n\s+concurrency:/u,
   );
   assert.match(workflow, /push:\n\s+branches: \[main\]/u);
   // Each dataset's attempts run in waves of the action's maximum of 16 sandboxes.

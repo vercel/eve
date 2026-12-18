@@ -28,3 +28,4 @@ export type {
   FrictionPattern,
   FrictionReport,
 } from "./friction-types.js";
+export type { RecoveryCase, RecoveryOutcome, RecoveryPanel } from "./recovery.js";

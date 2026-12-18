@@ -1,4 +1,6 @@
-import { hasCause, refineFailureSignature } from "./classify.js";
+import { retryOutcomes, isFailure, blocked } from "./retries.js";
+import { studyFailures, unexplained } from "./failure-cases.js";
+import { refineFailureSignature } from "./classify.js";
 import { digest } from "./config.js";
 import { metricPriority } from "./gates.js";
 import type {
@@ -15,7 +17,6 @@ const isNegativeFeedback = (o: Observation): boolean =>
   o.kind === "feedback" &&
   (o.feedback === "correction" || o.feedback === "failure") &&
   (o.confidence ?? 0) >= 0.8;
-const isFailure = (o: Observation): boolean => o.outcome === "failed" || o.degraded === true;
 const isCall = (o: Observation): boolean => o.kind === "tool" || o.kind === "turn";
 export function withoutRoots(
   observations: readonly Observation[],
@@ -25,30 +26,39 @@ export function withoutRoots(
     (o) => !excludedRoots.has(o.session) && !(o.delegated && excludedRoots.has(o.delegated.root)),
   );
 }
-export function significantGap(unclassified: number, failures: number): boolean {
-  return unclassified >= 5 && unclassified * 4 >= failures;
+export function failureStudy(
+  evidence: Evidence,
+  baseline?: Evidence,
+  excludedRoots: ReadonlySet<string> = new Set(),
+) {
+  const eligible = (window: Evidence) => {
+    if (!window.complete || !window.observationsComplete) return;
+    const observations = withoutRoots(window.observations, excludedRoots);
+    return observations.some((o) => o.kind === "gap") ? undefined : observations;
+  };
+  const observations = eligible(evidence);
+  if (!observations) return;
+  const prior =
+    baseline && baseline.window.to <= evidence.window.from ? eligible(baseline) : undefined;
+  return studyFailures(observations, prior);
 }
-function unexplained(o: Observation): boolean {
-  return !hasCause(o.attributes?.errorCategory, o.error?.code);
-}
+
 export function rankFindings(
   evidence: Evidence,
   baseline?: Evidence,
   extraFindings: readonly Finding[] = [],
   excludedRoots: ReadonlySet<string> = new Set(),
   attempted: ReadonlySet<string> = new Set(),
+  study = failureStudy(evidence, baseline, excludedRoots),
 ): Finding[] {
   if (!evidence.complete) return [];
-  const findings: Finding[] = [];
+  const findings: Finding[] = [...(study?.findings ?? [])];
   const observations = withoutRoots(evidence.observations, excludedRoots);
-  const measureCoverage = telemetryGaps(observations) === 0;
   const targets = new Set(
     observations.filter((o) => o.kind === "tool" || o.kind === "turn").map((o) => o.target),
   );
   for (const target of targets) {
-    const calls = observations.filter(
-      (o) => o.target === target && (o.kind === "tool" || o.kind === "turn"),
-    );
+    const calls = observations.filter((o) => o.target === target && isCall(o) && !blocked(o));
     const turnKey = (o: Observation) => `${o.session}:${o.turn}`;
     const turns = new Set(calls.map(turnKey));
     const feedback = observations.filter(
@@ -98,28 +108,9 @@ export function rankFindings(
 
     if (!evidence.observationsComplete) continue;
 
-    if (measureCoverage) {
-      const toolFailures = failed.filter((o) => o.kind === "tool");
-      const unknown = toolFailures.filter(unexplained);
-      if (significantGap(unknown.length, toolFailures.length)) {
-        const sessions = new Set(unknown.map((o) => o.delegated?.root ?? o.session)).size;
-        if (sessions >= 2)
-          findings.push({
-            ...finding(
-              "classification",
-              unknown.length,
-              `${unknown.length}/${toolFailures.length} tool failures lack a cause across ${sessions} root sessions`,
-              new Set(unknown.map((o) => o.principal)).size,
-            ),
-            samples: toolFailures.length,
-          });
-      }
-    }
     if (corrected.size) {
       const priorCalls =
-        baseline?.observations.filter(
-          (o) => o.target === target && (o.kind === "tool" || o.kind === "turn"),
-        ) ?? [];
+        baseline?.observations.filter((o) => o.target === target && isCall(o) && !blocked(o)) ?? [];
       const priorTurns = new Set(priorCalls.map(turnKey));
       const priorCorrections = new Set(
         baseline?.observations
@@ -237,9 +228,13 @@ export function describeFinding(
   finding: Finding,
   baseline?: Evidence,
   excludedRoots: ReadonlySet<string> = new Set(),
+  study = finding.metric === "classification"
+    ? failureStudy(evidence, baseline, excludedRoots)
+    : undefined,
 ): FindingEvidence {
   const observations = withoutRoots(evidence.observations, excludedRoots);
-  const calls = callsFor(observations, finding.target).sort((a, b) => a.at - b.at);
+  const attempts = callsFor(observations, finding.target);
+  const calls = attempts.filter((o) => !blocked(o));
   const failed = calls.filter(isFailure);
   const turnOutcomes = new Map<string, string>();
   for (const o of observations)
@@ -274,17 +269,12 @@ export function describeFinding(
     const outcome = turnOutcomes.get(key) ?? "unknown";
     turnImpact[outcome] = (turnImpact[outcome] ?? 0) + 1;
   }
-  let recoveredInTurn = 0,
-    retriedSameInput = 0;
-  const recovered = new Set<Observation>();
-  for (const o of failed) {
-    const later = calls.filter((c) => c.at >= o.at && c !== o && turnKey(c) === turnKey(o));
-    if (later.some((c) => c.outcome === "completed" && c.degraded !== true)) {
-      recoveredInTurn++;
-      recovered.add(o);
-    }
-    if (o.fingerprint && later.some((c) => c.fingerprint === o.fingerprint)) retriedSameInput++;
-  }
+  const available =
+    evidence.complete &&
+    evidence.observationsComplete &&
+    !observations.some((o) => o.kind === "gap");
+  const retries = retryOutcomes(available ? attempts : []);
+  const { recovered } = retries;
   const revisions = new Map<string, { calls: number; failures: number }>();
   for (const o of calls) {
     const key = o.revision ? o.revision.slice(0, 12) : "unknown";
@@ -312,8 +302,12 @@ export function describeFinding(
       else if (o.feedback === "success") feedback.successes++;
     }
   const prior = baseline
-    ? callsFor(withoutRoots(baseline.observations, excludedRoots), finding.target)
+    ? callsFor(withoutRoots(baseline.observations, excludedRoots), finding.target).filter(
+        (o) => !blocked(o),
+      )
     : [];
+  const failureCase =
+    finding.metric === "classification" ? study?.cases.get(finding.id) : undefined;
   const delegatedCalls = calls.filter((o) => o.delegated);
   const signatureOf = (o: Observation) =>
     typeof o.attributes?.failure === "string" ? o.attributes.failure : undefined;
@@ -325,7 +319,11 @@ export function describeFinding(
   const bySignature = new Map<string, Observation[]>();
   for (const o of failed) {
     const signature = signatureOf(o);
-    if (signature) bySignature.set(signature, [...(bySignature.get(signature) ?? []), o]);
+    if (signature) {
+      const group = bySignature.get(signature) ?? [];
+      group.push(o);
+      bySignature.set(signature, group);
+    }
   }
   const signatures = top(bySignature, MAX_ATTRIBUTE_VALUES, (group) => group.length).map(
     ([signature, group]) => ({
@@ -356,10 +354,14 @@ export function describeFinding(
       topPrincipalShare: share(failed.map((o) => o.principal)),
     },
     turnImpact,
+    ...(failureCase && { failureCase }),
     recovery: {
-      recoveredInTurn,
-      retriedSameInput,
-      unrecovered: failed.length - recoveredInTurn,
+      available,
+      recoveredInTurn: recovered.size,
+      retriedSameInput: retries.retried.size,
+      repeatedFailures: retries.repeatedFailures.size,
+      blockedRepeats: attempts.length - calls.length,
+      unrecovered: failed.length - recovered.size,
     },
     revisions: top(revisions, 5, (v) => v.calls).map(([revision, counts]) => ({
       revision,
@@ -455,7 +457,7 @@ export function overview(
   const feedback: Record<string, number> = {};
   let rejectedCalls = 0;
   for (const o of observations) {
-    if (o.kind === "tool") {
+    if (o.kind === "tool" && !blocked(o)) {
       const entry = tools.get(o.target) ?? { calls: 0, failures: 0, delegated: 0 };
       entry.calls++;
       if (isFailure(o)) entry.failures++;

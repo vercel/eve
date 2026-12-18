@@ -136,7 +136,7 @@ Set the policy on `chatSdkChannel({ turnPolicy })` or per `send(...)`. `turnPoli
 
 The default handlers post the agent's reply to the thread as markdown (`{ markdown: … }`), so adapters render rich text and email HTML.
 
-By default the channel streams. It posts a message and edits it as text arrives (`content.delta`), at most once per `streamingEditIntervalMs`. A last edit adds the full text if needed, and the channel never posts the streamed reply again. If the final edit fails, the channel logs the error and posts a short notice with the error id. On the next message, it tells the model that the user hasn't seen its reply.
+By default the channel streams text deltas (`content.delta`). Adapters with native streaming receive the stream through `thread.post(stream)`; others post a message and edit it at most once per `streamingEditIntervalMs`, with a final edit when needed. If delivery fails, the channel logs the error and posts a short notice with the error id, and on the next message tells the model that the user hasn't seen its reply.
 
 Set `streaming: false` for surfaces that send one message per turn or can't edit messages, such as email and WhatsApp. The reply then posts once, when the turn completes.
 
@@ -270,7 +270,7 @@ Workspace-visible threads are `public`, DMs and private or external threads are 
 | `route`                   | `/eve/v1`    | Base path for generated adapter webhooks (`{route}/{adapter}`).                                                                                                    |
 | `routes`                  | —            | Per-adapter path overrides for fixed or migrated webhook URLs.                                                                                                     |
 | `turnPolicy`              | `"steer"`    | `"steer"`, `"queue"`, or `{ mode: "steer", principal }`. `send(...)` can override it per message. See [Overlapping messages](/docs/channels#overlapping-messages). |
-| `streaming`               | `true`       | Post-then-edit streaming. Set `false` for one-message-per-turn surfaces.                                                                                           |
+| `streaming`               | `true`       | Native adapter streaming when available, else post-then-edit. Set `false` for one-message-per-turn surfaces.                                                       |
 | `streamingEditIntervalMs` | `1000`       | Minimum interval between streaming edits.                                                                                                                          |
 | `events`                  | built-in     | Per-event handlers. A supplied handler replaces that built-in default.                                                                                             |
 | `inputActionPrefix`       | `eve_input:` | Prefix for default HITL button action ids.                                                                                                                         |

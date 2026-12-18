@@ -1,24 +1,25 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
+import type { BoardToolScope } from "../authorize.ts";
 import { matchesBoard } from "../boards.ts";
 import { BOARD_TEXT_LIMIT } from "../client.ts";
 import { boardClients } from "../watches.ts";
 import { authorizationDenial } from "./policy.ts";
 import {
+  assertScopedThread,
   boardMetadata,
   boardOption,
   clientFor,
   currentThread,
   messageId,
+  scopedTargetBoard,
   sessionBoard,
-  targetBoard,
   threadOrCurrent,
   type Settings,
 } from "./shared.ts";
 
-/** Schedules a message that wakes the agent later. */
-export function defineBoardScheduleTool(settings: Settings) {
+export function defineBoardScheduleTool(settings: Settings, scope?: BoardToolScope) {
   return defineTool({
     deferred: true,
     description:
@@ -38,14 +39,17 @@ export function defineBoardScheduleTool(settings: Settings) {
         .describe("Also post it to the thread's synced platforms, such as Slack."),
     }),
     async execute({ board: boardKey, id, sync, ...timing }, ctx) {
-      const resolved = await targetBoard(settings, boardKey, ctx, { needsMetadata: true });
-      const re = threadOrCurrent(id, ctx, resolved);
+      const resolved = await scopedTargetBoard(settings, boardKey, ctx, scope, {
+        needsMetadata: true,
+      });
+      const re =
+        scope !== undefined ? assertScopedThread(id, scope) : threadOrCurrent(id, ctx, resolved);
       const board = boardClients(resolved).model;
       let claimChannel: string | undefined;
-      if (id === undefined) {
+      if (id === undefined && scope === undefined) {
         claimChannel = boardMetadata(ctx).boardChannel ?? undefined;
       } else if (resolved.authorizeClaim !== undefined) {
-        claimChannel = (await board.thread(id, { limit: 1 })).message.channel;
+        claimChannel = (await board.thread(re, { limit: 1 })).message.channel;
       }
       const denial = await authorizationDenial(resolved, ctx, {
         ...(claimChannel !== undefined && { details: { claimChannel } }),
@@ -58,7 +62,6 @@ export function defineBoardScheduleTool(settings: Settings) {
   });
 }
 
-/** Cancels a scheduled message. */
 export function defineBoardCancelScheduleTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -74,8 +77,7 @@ export function defineBoardCancelScheduleTool(settings: Settings) {
   });
 }
 
-/** Lists pending scheduled messages. */
-export function defineBoardSchedulesTool(settings: Settings) {
+export function defineBoardSchedulesTool(settings: Settings, scope?: BoardToolScope) {
   return defineTool({
     deferred: true,
     description:
@@ -86,7 +88,15 @@ export function defineBoardSchedulesTool(settings: Settings) {
       channel: z.string().min(1).optional(),
     }),
     async execute({ board: boardKey, id, channel }, ctx) {
-      const { board: resolved, client: board } = await clientFor(settings, boardKey, ctx);
+      const { board: resolved, client: board } = await clientFor(settings, boardKey, ctx, scope);
+      if (scope !== undefined) {
+        if (channel !== undefined) {
+          throw new Error(
+            `Channel schedule queries are not allowed on this turn; only board thread #${scope.thread} may be queried.`,
+          );
+        }
+        return { schedules: await board.schedules({ re: assertScopedThread(id, scope) }) };
+      }
       const sessionKey = sessionBoard(ctx);
       const sameBoard =
         sessionKey === undefined ? boardKey === undefined : matchesBoard(resolved, sessionKey);

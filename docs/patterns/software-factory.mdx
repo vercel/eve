@@ -13,6 +13,17 @@ related:
 
 In this pattern, an eve agent takes a ticket, tests a proposed fix in a sandbox, and opens a draft pull request. Start with one agent, then add a shared work queue and automated code and security review as volume grows.
 
+## Start from a template
+
+Start from the Board Factory template on GitHub or [deploy it directly to Vercel](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fvercel%2Feve%2Ftree%2Fmain%2Fapps%2Ftemplates%2Feve-board-factory-template&project-name=factory&repository-name=factory).
+
+<TemplateCards columns={1}>
+  <TemplateCard title="Board factory" template="eve-board-factory-template">
+    One Next.js app with Vercel Board and an eve agent that syncs GitHub issues, pull requests, and
+    Slack threads into a shared board, reproduces bugs in a sandbox, and opens pull requests.
+  </TemplateCard>
+</TemplateCards>
+
 ## How it works
 
 This topology uses Vercel Workflow for durable sessions, [Vercel Board](../channels/board) for the work queue, Vercel AI Gateway via project OIDC, and [Vercel Sandbox](../sandbox/vercel) for builds and tests. Select a component to inspect its role.

@@ -875,6 +875,17 @@ export interface SlackChannelConfig {
   readonly turnPolicy?: TurnPolicy;
 
   /**
+   * `SessionAuthContext.attributes` keys to carry forward from the active turn's
+   * auth when a same-principal steering message or coalesced delivery omits them.
+   * Defaults to `["action_token"]` so Slack's Real-time Search token survives
+   * unmentioned thread replies and message edits. Pass a custom list when your
+   * hooks store ephemeral per-event metadata under another attribute key, or `[]`
+   * to replace auth wholesale on every delivery. Never list authorization claims
+   * such as roles, groups, or tenants.
+   */
+  readonly preserveAuthAttributes?: readonly string[];
+
+  /**
    * Serves each Slack code channel as one session and answers every message in
    * it, not just mentions. Un-mentioned messages go to `onMessage`, else
    * `onAppMention` (where `ctx.isBotMentioned()` returns `false`), else the

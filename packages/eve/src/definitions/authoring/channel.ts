@@ -17,6 +17,7 @@ import type { ChannelDelivery } from "#shared/channel-delivery.js";
 export type { ChannelDelivery } from "#shared/channel-delivery.js";
 import { defaultDeliverResult } from "#channel/adapter.js";
 import { createBackgroundWork } from "#channel/background-work.js";
+import { FORWARDED_BY_ATTRIBUTE } from "#channel/forwarded-principal.js";
 import { mergeUploadPolicy } from "#channel/upload-policy.js";
 import {
   CHANNEL_SENTINEL,
@@ -318,10 +319,28 @@ export function defineChannel<
 
 const eventTypes = [...authoringEventTypes, "committed"] as const;
 
+function normalizePreserveAuthAttributes(
+  keys: readonly string[] | undefined,
+): readonly string[] | undefined {
+  if (!keys?.length) return undefined;
+  const seen = new Set<string>();
+  for (const key of keys) {
+    if (typeof key !== "string" || key.trim().length === 0) {
+      throw new Error("defineChannel(): preserveAuthAttributes entries must be nonempty strings.");
+    }
+    if (key === "__proto__" || key === FORWARDED_BY_ATTRIBUTE) {
+      throw new Error(`defineChannel(): preserveAuthAttributes cannot include "${key}".`);
+    }
+    seen.add(key);
+  }
+  return [...seen];
+}
+
 function buildAdapter<TState, TCtx, TReceiveTarget, TMetadata extends Record<string, unknown>>(
   definition: ChannelDefinition<TState, TCtx, TReceiveTarget, TMetadata>,
 ): ChannelAdapter<any> {
   const { audience, context, deliver, events, fetchFile, metadata, space, state } = definition;
+  const preserveAuthAttributes = normalizePreserveAuthAttributes(definition.preserveAuthAttributes);
   const uploadPolicy =
     definition.uploadPolicy === undefined ? undefined : mergeUploadPolicy(definition.uploadPolicy);
 
@@ -385,6 +404,7 @@ function buildAdapter<TState, TCtx, TReceiveTarget, TMetadata extends Record<str
     state == null &&
     context == null &&
     metadata === undefined &&
+    preserveAuthAttributes === undefined &&
     uploadPolicy === undefined &&
     deliver === undefined &&
     fetchFile === undefined &&
@@ -400,6 +420,7 @@ function buildAdapter<TState, TCtx, TReceiveTarget, TMetadata extends Record<str
     kind: "defineChannel",
     state: state != null ? { ...(state as Record<string, unknown>) } : {},
     fetchFile,
+    ...(preserveAuthAttributes !== undefined && { preserveAuthAttributes }),
     uploadPolicy,
     instrumentation:
       metadata === undefined && !hasProjectors
