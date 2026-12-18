@@ -436,6 +436,7 @@ export function createChannelHandler(
               channelMeta,
               deliveryId: effectiveDeliveryId,
               outputSchema: stepInput.outputSchema,
+              preserveAuthAttributes: adapter.preserveAuthAttributes,
               waitUntil,
             })
           : await backend.deliverStepInput(sessionId, {
@@ -450,6 +451,7 @@ export function createChannelHandler(
               inputText: readInputText(stepInput) ?? readInputText(payload),
               message: sanitizedMessage,
               outputSchema: stepInput.outputSchema,
+              preserveAuthAttributes: adapter.preserveAuthAttributes,
               principalPolicy: opts.principalPolicy,
               turnPolicy: opts.turnPolicy,
               uploadPolicy: adapter.uploadPolicy,

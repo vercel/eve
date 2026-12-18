@@ -235,6 +235,9 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
             auth: input.auth ?? null,
             deliveries: [{ deliveryId, parts: [] }],
             ...(input.outputSchema !== undefined && { outputSchema: input.outputSchema }),
+            ...(input.preserveAuthAttributes !== undefined && {
+              preserveAuthAttributes: input.preserveAuthAttributes,
+            }),
           },
           {
             ...(targetSessionId === sessionId &&
@@ -276,6 +279,9 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
       ...(input.history !== undefined && input.history.length > 0 && { history: input.history }),
       ...(input.message !== undefined && { message: input.message }),
       ...(input.outputSchema !== undefined && { outputSchema: input.outputSchema }),
+      ...(input.preserveAuthAttributes !== undefined && {
+        preserveAuthAttributes: input.preserveAuthAttributes,
+      }),
       ...(input.principalPolicy !== undefined && { principalPolicy: input.principalPolicy }),
       ...(input.turnPolicy !== undefined && { turnPolicy: input.turnPolicy }),
       ...(input.uploadPolicy !== undefined && { uploadPolicy: input.uploadPolicy }),

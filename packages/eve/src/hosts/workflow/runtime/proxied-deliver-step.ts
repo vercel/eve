@@ -262,6 +262,7 @@ export async function routeProxiedDeliver(
     serializedContext: joinAnswerToTurn(serializedContext, {
       auth: typedAnswer ? sourceDelivery.auth : undefined,
       deliveryIds: answerDeliveryIds,
+      preserveAuthAttributes: sourceDelivery.preserveAuthAttributes,
     }),
     sessionState: input.sessionState,
   };
@@ -466,13 +467,19 @@ export async function answersIdempotencyKey(
 
 function joinAnswerToTurn(
   serializedContext: Record<string, unknown>,
-  answer: { readonly auth: DeliverHookPayload["auth"]; readonly deliveryIds: readonly string[] },
+  answer: {
+    readonly auth: DeliverHookPayload["auth"];
+    readonly deliveryIds: readonly string[];
+    readonly preserveAuthAttributes?: readonly string[];
+  },
 ): Record<string, unknown> {
   const joined = { ...serializedContext };
   if (answer.auth !== undefined) {
     joined[AuthKey.name] = continueTurnAuth(
       serializedContext[AuthKey.name] as DeliverHookPayload["auth"],
       answer.auth,
+      undefined,
+      answer.preserveAuthAttributes,
     );
   }
   if (answer.deliveryIds.length > 0) {

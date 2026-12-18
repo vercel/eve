@@ -51,7 +51,11 @@ export function createChannelRouteArgs(ports: ChannelRoutePorts): RouteHandlerAr
       attachRouteChannelName(
         attachAgentInfoRouteResponse(
           {
-            attachSession: createAttachSessionFn(runtime, { ...deliverySource, turnPolicy }),
+            attachSession: createAttachSessionFn(runtime, {
+              ...deliverySource,
+              preserveAuthAttributes: adapter.preserveAuthAttributes,
+              turnPolicy,
+            }),
             ...createChannelOperations({
               adapter,
               channelName,
