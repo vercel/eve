@@ -84,7 +84,7 @@ async function installDualBuildOpentelemetryApi(appDir: string): Promise<string>
 }
 
 function containsSourceMapComment(source: string): boolean {
-  return /(?:^|\n)\s*\/\/# sourceMappingURL=/u.test(source);
+  return /(?:^|\n)\/\/# sourceMappingURL=[^\n]*\s*$/u.test(source);
 }
 
 function resolveDistImport(importer: string, specifier: string): string | undefined {
