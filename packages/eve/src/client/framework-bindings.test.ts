@@ -7,6 +7,7 @@ import { createEffect, createRoot, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { effectScope } from "vue";
 
+import { Client } from "#client/client.js";
 import type { ConversationState } from "#client/conversation-state.js";
 import { testTurnFacts } from "#testing/events.js";
 import {
@@ -648,13 +649,43 @@ describe("the Solid binding", () => {
     for (const cleanup of mounts.splice(0)) cleanup();
 
     const { binding: solidBinding, dispose: disposeSolid } = createRoot((dispose) => ({
-      binding: useSolidAgent({ baseUrl: "https://eve.test" }),
+      binding: useSolidAgent({
+        baseUrl: "https://eve.test",
+        initialSession: { sessionId: "session_initial", streamIndex: 0 },
+        resume: true,
+      }),
       dispose,
     }));
-    flush();
     await solidBinding.replaceSession(snapshot);
+    flush();
     expect(solidBinding.session()?.sessionId).toBe("session_switched");
+    expect(solidBinding.status()).toBe("idle");
     expect(solidBinding.messages()).toHaveLength(2);
     disposeSolid();
+
+    const externalServer = agent();
+    externalServer.append(testTurnFacts(0, "External resumed reply.", ["d_ext"]));
+    const client = new Client({ baseUrl: "https://eve.test" });
+    const externalSession = client.sessions.attach("session_ext");
+    let externalBinding!: UseEveAgentReturn;
+    function ExternalHarness() {
+      externalBinding = useReactAgent({
+        session: externalSession,
+        resume: true,
+      });
+      return null;
+    }
+    let externalRenderer!: ReturnType<typeof createRenderer>;
+    act(() => {
+      externalRenderer = createRenderer(createElement(ExternalHarness));
+    });
+    expect(externalBinding.status).toBe("resuming");
+    await expect(externalBinding.replaceSession(snapshot)).rejects.toThrow(
+      "replaceSession() requires a store backed by an eve Client.",
+    );
+    expect(externalBinding.status).toBe("resuming");
+    await vi.waitFor(() => expect(externalBinding.messages).toHaveLength(2));
+    expect(externalBinding.session?.sessionId).toBe("session_ext");
+    act(() => externalRenderer.unmount());
   });
 });

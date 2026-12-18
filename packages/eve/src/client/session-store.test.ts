@@ -1897,7 +1897,7 @@ describe("SessionStore with a follow predicate", () => {
 
   it("replaces a bound session atomically in place without publishing an empty intermediate frame", async () => {
     const server = agent();
-    const current = store();
+    const current = store({ followAgents: true });
     attachSessionStore(current);
 
     await current.send({ message: "First session question" });

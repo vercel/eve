@@ -189,6 +189,7 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
   followWhileRef.current = options.followWhile;
   const mountedRef = useRef(false);
   const resumeOnMountRef = useRef(options.resume ?? false);
+  const hasExternalSessionRef = useRef(options.session !== undefined);
   const mountResumeCancelledRef = useRef(false);
   const [autoResumePending, setAutoResumePending] = useState(resumeOnMountRef.current);
   const [prewarmResetGeneration, setPrewarmResetGeneration] = useState(0);
@@ -283,8 +284,10 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
   }, [store]);
   const replaceSession = useCallback(
     (nextSnapshot: SessionSnapshot, replaceOptions?: ReplaceSessionOptions) => {
-      mountResumeCancelledRef.current = true;
-      setAutoResumePending(false);
+      if (!hasExternalSessionRef.current) {
+        mountResumeCancelledRef.current = true;
+        setAutoResumePending(false);
+      }
       return store.replaceSession(nextSnapshot, replaceOptions);
     },
     [store],

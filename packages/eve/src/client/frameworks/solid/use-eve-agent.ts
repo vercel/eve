@@ -225,13 +225,15 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
   const [snapshot, setSnapshot] = createSignal(store.snapshot, { ownedWrite: true });
   const unsubscribe = store.subscribe(() => setSnapshot(store.snapshot));
 
+  const hasExternalSession = options.session !== undefined;
+  let mountResumeCancelled = false;
   onCleanup(() => {
     unsubscribe();
     detachSessionStore(store);
   });
   onSettled(() => {
     attachSessionStore(store);
-    if (options.resume) void store.resume().catch(() => {});
+    if (options.resume && !mountResumeCancelled) void store.resume().catch(() => {});
   });
 
   return {
@@ -244,9 +246,14 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
     events: createMemo(() => snapshot().events),
     prewarm: () => store.prewarm(),
     end: () => store.end(),
-    newSession: () => store.newSession(),
-    replaceSession: (nextSnapshot, replaceOptions) =>
-      store.replaceSession(nextSnapshot, replaceOptions),
+    newSession: () => {
+      mountResumeCancelled = true;
+      store.newSession();
+    },
+    replaceSession: (nextSnapshot, replaceOptions) => {
+      if (!hasExternalSession) mountResumeCancelled = true;
+      return store.replaceSession(nextSnapshot, replaceOptions);
+    },
     clear: () => store.clear(),
     compact: () => store.compact(),
     respond: <TOutput = unknown>(

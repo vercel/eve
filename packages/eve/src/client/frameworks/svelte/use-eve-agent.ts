@@ -181,10 +181,18 @@ export interface UseEveAgentOptions<
 class SvelteEveAgent<TData extends AppDataMap = AppDataMap> implements UseEveAgentReturn<TData> {
   #snapshot: SessionStoreSnapshot<TData>;
   readonly #store: SessionStore<TData>;
+  readonly #onCancelMountResume: () => void;
+  readonly #hasExternalSession: boolean;
   readonly #subscribe: () => void;
 
-  constructor(store: SessionStore<TData>) {
+  constructor(
+    store: SessionStore<TData>,
+    hasExternalSession: boolean,
+    onCancelMountResume: () => void,
+  ) {
     this.#store = store;
+    this.#hasExternalSession = hasExternalSession;
+    this.#onCancelMountResume = onCancelMountResume;
     this.#snapshot = store.snapshot;
     this.#subscribe = createSubscriber((update) => {
       if (!("window" in globalThis)) return;
@@ -243,10 +251,13 @@ class SvelteEveAgent<TData extends AppDataMap = AppDataMap> implements UseEveAge
   };
 
   newSession = (): void => {
+    this.#onCancelMountResume();
     this.#store.newSession();
   };
-  replaceSession = (snapshot: SessionSnapshot, options?: ReplaceSessionOptions): Promise<void> =>
-    this.#store.replaceSession(snapshot, options);
+  replaceSession = (snapshot: SessionSnapshot, options?: ReplaceSessionOptions): Promise<void> => {
+    if (!this.#hasExternalSession) this.#onCancelMountResume();
+    return this.#store.replaceSession(snapshot, options);
+  };
   end = (): Promise<Delivery> => this.#store.end();
   clear = (): Promise<Delivery> => this.#store.clear();
   compact = (): Promise<Delivery> => this.#store.compact();
@@ -310,12 +321,16 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
     onSessionChange: options.onSessionChange,
     prepareSend: options.prepareSend,
   });
+  const hasExternalSession = options.session !== undefined;
+  let mountResumeCancelled = false;
   if ("window" in globalThis)
     onMount(() => {
       attachSessionStore(store);
-      if (options.resume) void store.resume().catch(() => {});
+      if (options.resume && !mountResumeCancelled) void store.resume().catch(() => {});
       return () => detachSessionStore(store);
     });
 
-  return new SvelteEveAgent<TData>(store);
+  return new SvelteEveAgent<TData>(store, hasExternalSession, () => {
+    mountResumeCancelled = true;
+  });
 }

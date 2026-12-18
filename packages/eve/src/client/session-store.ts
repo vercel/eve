@@ -67,6 +67,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
   #attached = false;
   #mounted = false;
   #observers = 0;
+  #replacing = false;
   #streamingWhenDetached = false;
   #callbacks: SessionStoreCallbacks<TData> = {};
   #controller = new AbortController();
@@ -428,23 +429,28 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
         new Error("replaceSession() requires a store backed by an eve Client."),
       );
     }
-    this.#streamingWhenDetached = false;
-    this.#stop();
-    this.#clearSessionState(true);
-    this.#events = snapshot.events.filter((event) => this.#conversationClient.hydrate(event));
-    const attached = this.#client.sessions.attach(snapshot.session.sessionId, {
-      streamIndex: snapshot.session.streamIndex,
-      inbox: snapshot.session.inbox,
-    });
-    this.#session = createHttpSessionTransport(attached);
-    this.#error = this.#recordedFailure();
+    this.#replacing = true;
+    try {
+      this.#streamingWhenDetached = false;
+      this.#stop();
+      this.#clearSessionState(true);
+      this.#events = snapshot.events.filter((event) => this.#conversationClient.hydrate(event));
+      const attached = this.#client.sessions.attach(snapshot.session.sessionId, {
+        streamIndex: snapshot.session.streamIndex,
+        inbox: snapshot.session.inbox,
+      });
+      this.#session = createHttpSessionTransport(attached);
+      this.#error = this.#recordedFailure();
+      if (this.#attached && !options?.resume) this.#followAgents();
+    } finally {
+      this.#replacing = false;
+    }
     const lifetime = this.#controller;
     if (options?.resume) {
       this.#callbacks.onSessionChange?.(this.#sessionState);
       if (lifetime !== this.#controller) return Promise.resolve();
       return this.resume();
     }
-    if (this.#attached) this.#followAgents();
     this.#callbacks.onSessionChange?.(this.#sessionState);
     if (lifetime !== this.#controller) return Promise.resolve();
     this.#publish();
@@ -762,6 +768,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
   }
 
   #publish(force = false): void {
+    if (this.#replacing) return;
     if (this.#resumePromise !== undefined && !force) return;
     if (this.#inLine) {
       if (this.#error === undefined && !this.#hasLocalObligation) return;
