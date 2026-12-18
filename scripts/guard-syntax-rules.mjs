@@ -1,7 +1,8 @@
 import { createRequire } from "node:module";
 import { join, posix as posixPath, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { lineOf, ts, unwrapParens } from "./guard-ast.mjs";
+import * as ts from "typescript/ast";
+import { isTypeOnlyImportClause, lineOf, unwrapParens } from "./guard-ast.mjs";
 
 const require = createRequire(import.meta.url);
 const REPO_ROOT = resolve(fileURLToPath(import.meta.url), "../..");
@@ -19,7 +20,7 @@ function aliasOfSpecifier(file, specifier) {
 function walkAst(root, fn) {
   const visit = (node) => {
     fn(node);
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(root);
 }
@@ -72,7 +73,7 @@ function isIdentifierRef(node, names, { skipPropertyAccess = false } = {}) {
   if (skipPropertyAccess && ts.isPropertyAccessExpression(p) && p.name === node) return false;
   return !(
     (ts.isPropertyAssignment(p) && p.name === node) ||
-    (ts.isPropertySignature(p) && p.name === node)
+    (ts.isPropertySignatureDeclaration(p) && p.name === node)
   );
 }
 
@@ -256,7 +257,7 @@ function checkRule27(file, violations) {
   if (file.posix !== HOOK_DEFINITIONS_PATH) return;
   const ast = file.getAst();
   walkAst(ast, (node) => {
-    if (ts.isPropertySignature(node) && staticPropertyName(node.name) === "state") {
+    if (ts.isPropertySignatureDeclaration(node) && staticPropertyName(node.name) === "state") {
       push(
         violations,
         27,
@@ -313,7 +314,7 @@ function isWorkflowQueueNamespaceEnvTarget(lhs) {
   if (ts.isElementAccessExpression(target) && isProcessEnv(target.expression)) {
     const arg = unwrapParens(target.argumentExpression);
     return (
-      (ts.isStringLiteralLike(arg) && arg.text === "WORKFLOW_QUEUE_NAMESPACE") ||
+      (ts.isStringLiteralLikeNode(arg) && arg.text === "WORKFLOW_QUEUE_NAMESPACE") ||
       (ts.isIdentifier(arg) && arg.text === "WORKFLOW_QUEUE_NAMESPACE_ENV")
     );
   }
@@ -386,7 +387,7 @@ function hasOnlyAllowedNamedImports(node, allowed) {
     return false;
   return clause.namedBindings.elements.every((el) => {
     const imported = el.propertyName?.text ?? el.name.text;
-    const actualKind = clause.isTypeOnly || el.isTypeOnly ? "type" : "value";
+    const actualKind = isTypeOnlyImportClause(clause) || el.isTypeOnly ? "type" : "value";
     return allowed.get(imported) === actualKind;
   });
 }
@@ -844,12 +845,12 @@ export function checkRule51(file, inlineFactTypes, state) {
         ts.isIdentifier(node.expression) &&
         node.expression.text === "fact" &&
         node.arguments[0] !== undefined &&
-        ts.isStringLiteralLike(node.arguments[0])) ||
+        ts.isStringLiteralLikeNode(node.arguments[0])) ||
       isIdentifierRef(node, COMMIT_OF_IDENT) ||
       isAsTypeName(node, "Commit") ||
       (ts.isPropertyAssignment(node) &&
         staticPropertyName(node.name) === "type" &&
-        ts.isStringLiteralLike(node.initializer) &&
+        ts.isStringLiteralLikeNode(node.initializer) &&
         inlineFactTypes.has(node.initializer.text))
     )
       count++;
@@ -1249,9 +1250,7 @@ export function checkRule71(file, violations) {
     )
       push(violations, 71, file, ast, node, msg);
     else if (ts.canHaveModifiers(node)) {
-      const asyncMod = ts
-        .getModifiers(node)
-        ?.find((mod) => mod.kind === ts.SyntaxKind.AsyncKeyword);
+      const asyncMod = node.getModifiers()?.find((mod) => mod.kind === ts.SyntaxKind.AsyncKeyword);
       if (asyncMod) push(violations, 71, file, ast, asyncMod, msg);
     }
     if (isIdentifierRef(node, KERNEL_ASYNC_TYPES, { skipPropertyAccess: true }))
