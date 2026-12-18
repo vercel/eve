@@ -51,7 +51,7 @@ The build also reads an optional `GITHUB_TOKEN`, a read-only token for `vercel/e
 
 ## Project setup
 
-The `vercel` team's `eve-approved-previews` Vercel CLI OIDC policy grants `deploy` for `eve-pkg` and `eve-docs`. No static deployment secret is needed. The policy requires the `vercel/eve` repository, the `eve-ci` environment, and `job_workflow_ref` equal to `vercel/eve/.github/workflows/deploy-approved-previews.yml@refs/heads/main`. Keep the review gate inside that reusable workflow so PR changes can't bypass it. Merge the reusable workflow to `main` before enabling the caller.
+The `vercel` team's `eve-approved-previews` Vercel CLI OIDC policy grants `deploy` for `eve-pkg` and `eve-docs`. No static deployment secret is needed. The policy must require the `vercel/eve` repository, the `eve-ci` environment, and `job_workflow_ref` equal to the full `uses` value in `preview-deployments.yml`, including the 40-character commit SHA. Keep the review gate inside the reusable workflow so PR changes can't bypass it. To update the workflow, review the new revision, then update both the caller's pin and the policy claim to the same SHA.
 
 The `eve-pkg` Vercel project must:
 

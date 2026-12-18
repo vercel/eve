@@ -12,5 +12,5 @@ jobs:
       pull-requests: read
       actions: read
       id-token: write
-    # The Vercel policy trusts only the reusable workflow on main.
-    uses: vercel/eve/.github/workflows/deploy-approved-previews.yml@main
+    # Keep this pin in sync with the eve-approved-previews OIDC policy.
+    uses: vercel/eve/.github/workflows/deploy-approved-previews.yml@c80370edba2266f5dc5ec867b8636449f1e6dc35
