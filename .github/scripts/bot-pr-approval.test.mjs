@@ -7,11 +7,18 @@ const review = {
   commit_id: "head",
   user: { type: "User", login: "ada", id: 42 },
 };
-const pr = { number: 7, head: { sha: "head" }, state: "open", user: { id: 99 } };
+const pr = {
+  number: 7,
+  base: { ref: "main" },
+  head: { sha: "head" },
+  state: "open",
+  user: { id: 99, login: "roboeve[bot]" },
+};
 const blocked = { name: "approve bot PR / Check reviewed revision", conclusion: "failure" };
 const run = {
   id: 123,
   workflow_id: 1,
+  run_attempt: 1,
   pull_requests: [pr],
   status: "completed",
   conclusion: "failure",
@@ -25,7 +32,10 @@ function fixture({
   runs = [run],
 } = {}) {
   const retried = [];
-  const context = { repo: { owner: "vercel", repo: "eve" }, payload: { pull_request: pr, review } };
+  const context = {
+    repo: { owner: "vercel", repo: "eve" },
+    payload: { pull_request: pr, review, repository: { default_branch: "main" } },
+  };
   const github = {
     rest: {
       pulls: { get: async () => ({ data: current }) },
@@ -63,6 +73,7 @@ test("only a current human maintainer approval for the triggering head authorize
     { reviews: [] },
     { current: { ...pr, head: { sha: "new" } } },
     { current: { ...pr, state: "closed" } },
+    { current: { ...pr, base: { ref: "other" } } },
     { reviews: [{ ...review, commit_id: "old" }] },
     { reviews: [{ ...review, user: { ...review.user, type: "Bot" } }] },
     { reviews: [review, { ...review, state: "DISMISSED" }] },
@@ -83,6 +94,45 @@ test("one approval retries blocked runs, not failed tests, superseded attempts o
   });
   await retryBlocked(deps, async () => {});
   assert.deepEqual(deps.retried, [123, 789]);
+});
+
+test("retargeting a non-default base to main cannot authorize the original run", async () => {
+  const deps = fixture();
+  deps.context.payload.pull_request = { ...pr, base: { ref: "other" } };
+  assert.equal(await approved(deps), false);
+});
+
+test("an early review retries a gate that reports failure after the review", async () => {
+  const deps = fixture({ runs: [{ ...run, status: "in_progress", conclusion: null }] });
+  let reads = 0;
+  deps.github.rest.actions.listJobsForWorkflowRun = async () => ({
+    data: { jobs: reads++ ? [blocked] : [] },
+  });
+  await retryBlocked(deps, async () => {});
+  assert.deepEqual(deps.retried, [123]);
+});
+
+test("a concurrent retry does not prevent another workflow from restarting", async () => {
+  const deps = fixture({ runs: [run, { ...run, id: 789, workflow_id: 2 }] });
+  const request = deps.github.request;
+  deps.github.request = async (route, target) => {
+    if (target.run_id === 123) throw Object.assign(new Error("conflict"), { status: 409 });
+    await request(route, target);
+  };
+  deps.github.rest.actions.getWorkflowRun = async () => ({ data: { ...run, run_attempt: 2 } });
+  await retryBlocked(deps);
+  assert.deepEqual(deps.retried, [789]);
+});
+
+test("a permission failure is reported after the other retries", async () => {
+  const deps = fixture({ runs: [run, { ...run, id: 789, workflow_id: 2 }] });
+  const request = deps.github.request;
+  deps.github.request = async (route, target) => {
+    if (target.run_id === 123) throw Object.assign(new Error("forbidden"), { status: 403 });
+    await request(route, target);
+  };
+  await assert.rejects(retryBlocked(deps), AggregateError);
+  assert.deepEqual(deps.retried, [789]);
 });
 
 test("an unprivileged review cannot trigger retries", async () => {

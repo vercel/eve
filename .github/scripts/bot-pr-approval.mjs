@@ -1,10 +1,16 @@
 // A review starts retries, but never grants access by itself. Each PR run checks
 // GitHub again, including manual reruns, against its own immutable event SHA.
 export async function approved({ github, context }) {
-  const { pull_request: pr } = context.payload;
+  const { pull_request: pr, repository } = context.payload;
+  if (!repository?.default_branch || pr.base.ref !== repository.default_branch) return false;
   const target = { ...context.repo, pull_number: pr.number };
   const { data: current } = await github.rest.pulls.get(target);
-  if (current.state !== "open" || current.head.sha !== pr.head.sha) return false;
+  if (
+    current.base.ref !== repository.default_branch ||
+    current.state !== "open" ||
+    current.head.sha !== pr.head.sha
+  )
+    return false;
 
   const reviews = await github.paginate(github.rest.pulls.listReviews, {
     ...target,
@@ -38,8 +44,7 @@ export async function retryBlocked(
 ) {
   const { pull_request: pr, review } = context.payload;
   if (review.commit_id !== pr.head.sha || !(await approved({ github, context }))) return;
-  // Allow a gate that read reviews just before this event to report its result.
-  await wait();
+
   const actions = github.rest.actions;
   const { data } = await actions.listWorkflowRunsForRepo({
     ...context.repo,
@@ -47,29 +52,52 @@ export async function retryBlocked(
     head_sha: pr.head.sha,
     per_page: 100,
   });
-  const seen = new Set();
+  const retries = new Map();
   for (const run of data.workflow_runs) {
     if (!run.pull_requests.some((p) => p.number === pr.number)) continue;
-    if (seen.has(run.workflow_id) || /^PR #\d+ \[labeled\]/u.test(run.display_title)) continue;
-    seen.add(run.workflow_id);
-    if (run.conclusion && run.conclusion !== "failure") continue;
-    const target = { ...context.repo, run_id: run.id };
+    if (retries.has(run.workflow_id) || /^PR #\d+ \[labeled\]/u.test(run.display_title)) continue;
+    if (![pr.user, run.actor, run.triggering_actor].some((user) => user?.login === "roboeve[bot]"))
+      continue;
+    retries.set(run.workflow_id, retryRun(github, context.repo, run, wait));
+  }
+  const results = await Promise.allSettled(retries.values());
+  const errors = results
+    .filter((result) => result.status === "rejected")
+    .map((result) => result.reason);
+  if (errors.length) throw new AggregateError(errors, "Could not retry all blocked checks");
+}
+
+async function retryRun(github, repo, run, wait) {
+  const actions = github.rest.actions;
+  const target = { ...repo, run_id: run.id };
+  // A review can arrive before the approval job appears, or while the required
+  // aggregate is still finishing. Only completed runs can be retried.
+  for (let attempt = 0; attempt <= 12; attempt++) {
+    if (run.conclusion && run.conclusion !== "failure") return;
     const {
       data: { jobs },
     } = await actions.listJobsForWorkflowRun({ ...target, per_page: 100 });
     const gate = jobs.find((job) => job.name === "approve bot PR / Check reviewed revision");
-    if (gate?.conclusion !== "failure") continue;
-    // The aggregate check can still be finishing when the review arrives.
-    let status = run;
-    for (let i = 0; i < 12 && status.status !== "completed"; i++) {
-      await wait();
-      status = (await actions.getWorkflowRun(target)).data;
+    if (gate?.conclusion && gate.conclusion !== "failure") return;
+    if (run.status === "completed") {
+      if (run.conclusion !== "failure" || gate?.conclusion !== "failure") return;
+      try {
+        await github.request(
+          "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs",
+          target,
+        );
+      } catch (error) {
+        if (![403, 409].includes(error.status)) throw error;
+        const { data } = await actions.getWorkflowRun(target);
+        if (!(data.run_attempt > run.run_attempt)) throw error;
+      }
+      return;
     }
-    if (status.conclusion === "failure") {
-      await github.request(
-        "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs",
-        target,
-      );
+    if (attempt === 12) {
+      if (gate) throw new Error(`Timed out waiting for approval check on run ${run.id}`);
+      return;
     }
+    await wait();
+    run = (await actions.getWorkflowRun(target)).data;
   }
 }
