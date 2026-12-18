@@ -591,14 +591,14 @@ test("runFromEnv handles decide outputs and GATE_MODE=wait", async () => {
   }
 });
 
-test("isVerifiedCanonicalSuccess ignores approve bot PR as a standalone work job", () => {
+test("isVerifiedCanonicalSuccess ignores routing as a standalone work job", () => {
   const approvalOnly = [
     {
       name: "gate / decide",
       conclusion: "success",
       steps: [{ name: "Mark canonical run", conclusion: "success" }],
     },
-    { name: "approve bot PR / Check reviewed revision", conclusion: "success", steps: [] },
+    { name: "route / Check reviewed revision", conclusion: "success", steps: [] },
   ];
   assert.equal(isVerifiedCanonicalSuccess(approvalOnly), false);
 });
