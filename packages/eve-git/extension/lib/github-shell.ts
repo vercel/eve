@@ -418,8 +418,8 @@ export async function executeGitHubShell(
         argv[0] === "gh-signed-commit" &&
         (endpoints.isEnterprise || config.apiBaseUrl !== undefined)
       ) {
-        env.GITHUB_API_URL = endpoints.apiBaseUrl;
-        env.GITHUB_GRAPHQL_URL = endpoints.graphqlUrl;
+        env.EVE_GITHUB_API_URL = endpoints.apiBaseUrl;
+        env.EVE_GITHUB_GRAPHQL_URL = endpoints.graphqlUrl;
       }
       const gitConfig: [string, string][] = [
         [`http.${endpoints.webOrigin}/.extraheader`, `Authorization: ${effectiveAuthorization}`],

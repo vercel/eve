@@ -61,8 +61,8 @@ test("rejects malformed GitHub hosts and apiBaseUrl values", () => {
     assert.throws(() => normalizeGitHubHost(host), /Invalid GitHub host/u, host);
   }
   assert.throws(
-    () => resolveGitHubEndpoints({ apiBaseUrl: "ftp://github.acme.internal" }),
-    /http or https/u,
+    () => resolveGitHubEndpoints({ apiBaseUrl: "http://github.acme.internal" }),
+    /must use https/u,
   );
   assert.throws(
     () => resolveGitHubEndpoints({ apiBaseUrl: "https://user:pass@github.acme.internal" }),

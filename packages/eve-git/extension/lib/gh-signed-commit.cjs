@@ -26,9 +26,13 @@ if (!token)
   );
 
 const [owner, repo] = options.repo.split("/");
-const api = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/u, "");
+const explicitApi = process.env.EVE_GITHUB_API_URL || process.env.GITHUB_API_URL;
+const api = (explicitApi || "https://api.github.com").replace(/\/+$/u, "");
+const explicitGraphql =
+  process.env.EVE_GITHUB_GRAPHQL_URL ||
+  (!process.env.EVE_GITHUB_API_URL ? process.env.GITHUB_GRAPHQL_URL : undefined);
 const graphql = (
-  process.env.GITHUB_GRAPHQL_URL ||
+  explicitGraphql ||
   (api.endsWith("/api/v3") ? api.slice(0, -"/api/v3".length) + "/api/graphql" : api + "/graphql")
 ).replace(/\/+$/u, "");
 const headers = {

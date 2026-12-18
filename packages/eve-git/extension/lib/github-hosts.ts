@@ -42,8 +42,8 @@ export function normalizeGitHubApiBaseUrl(apiBaseUrl: string): string {
   } catch {
     throw new Error(`Invalid GitHub apiBaseUrl ${JSON.stringify(apiBaseUrl)}.`);
   }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error(`GitHub apiBaseUrl must use http or https: ${JSON.stringify(apiBaseUrl)}.`);
+  if (parsed.protocol !== "https:") {
+    throw new Error(`GitHub apiBaseUrl must use https: ${JSON.stringify(apiBaseUrl)}.`);
   }
   if (parsed.username || parsed.password || parsed.search || parsed.hash) {
     throw new Error(

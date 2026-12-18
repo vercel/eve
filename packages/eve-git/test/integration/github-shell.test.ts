@@ -3002,8 +3002,8 @@ test("supports self-hosted command delivery with custom app getToken and enterpr
   assert.equal(env.GH_HOST, "github.acme.internal");
   assert.equal(env.GH_TOKEN, "secret-ghes-token");
   assert.equal(env.GH_ENTERPRISE_TOKEN, "secret-ghes-token");
-  assert.equal(env.GITHUB_API_URL, "https://github.acme.internal/api/v3");
-  assert.equal(env.GITHUB_GRAPHQL_URL, "https://github.acme.internal/api/graphql");
+  assert.equal(env.EVE_GITHUB_API_URL, "https://github.acme.internal/api/v3");
+  assert.equal(env.EVE_GITHUB_GRAPHQL_URL, "https://github.acme.internal/api/graphql");
   assert.equal(env.GIT_CONFIG_KEY_0, "http.https://github.acme.internal/.extraheader");
   assert.match(env.GIT_CONFIG_VALUE_0 ?? "", /^Authorization: Basic /u);
   assert.equal(removedPaths.length, 1);
