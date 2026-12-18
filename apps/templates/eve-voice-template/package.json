@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@ai-sdk/openai": "4.0.118",
-    "@ai-sdk/react": "4.0.177",
+    "@ai-sdk/react": "4.0.200",
     "@neondatabase/serverless": "1.1.0",
     "@shadcn/react": "0.3.1",
     "@streamdown/cjk": "1.0.3",
