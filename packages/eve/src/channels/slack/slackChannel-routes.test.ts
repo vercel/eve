@@ -621,6 +621,17 @@ describe("slackChannel action token", () => {
       ["action_token"],
     );
   });
+
+  it("lets slackChannel() override or disable preserveAuthAttributes", () => {
+    const custom = slackChannel({ preserveAuthAttributes: ["custom_token"] });
+    const disabled = slackChannel({ preserveAuthAttributes: [] });
+    expect(isCompiledChannel(custom) ? custom.adapter.preserveAuthAttributes : undefined).toEqual([
+      "custom_token",
+    ]);
+    expect(
+      isCompiledChannel(disabled) ? disabled.adapter.preserveAuthAttributes : undefined,
+    ).toBeUndefined();
+  });
 });
 
 describe("slackChannel messageContext.users", () => {
