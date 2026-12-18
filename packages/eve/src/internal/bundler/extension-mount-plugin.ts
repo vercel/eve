@@ -392,7 +392,7 @@ export function createExtensionMountPlugin(
         if (owner !== undefined)
           return await tagTarget(owner, false, fromMountBind || isMountDeclaration);
         return fromMountBind || isMountDeclaration
-          ? { id: resolved.id, moduleSideEffects: "no-treeshake" as const }
+          ? { id: path, moduleSideEffects: "no-treeshake" as const }
           : resolved;
       }
       const applicationOwners = owners.filter(

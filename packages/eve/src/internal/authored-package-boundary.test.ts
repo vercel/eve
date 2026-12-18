@@ -177,6 +177,36 @@ describe("createGenerationPackageBoundaryPlugin", () => {
       ).resolves.toBeUndefined();
     }
   });
+
+  it("keeps mounted extension package subpaths in the bundle without matching sibling packages", async () => {
+    const plugin = createGenerationPackageBoundaryPlugin({
+      externalDependencies: ["@acme/review", "@acme/review-other"],
+      extensionSpecifiers: new Set(["@acme/review"]),
+      packageRoot: PACKAGE_ROOT,
+    });
+    const resolve: PluginContext["resolve"] = async (source) =>
+      ({ id: join(PACKAGE_ROOT, "node_modules", source, "index.mjs") }) as ResolvedId;
+
+    await expect(
+      resolveThrough(plugin, resolve, "@acme/review", join(PACKAGE_ROOT, "agent/channels/gh.ts")),
+    ).resolves.toBeUndefined();
+    await expect(
+      resolveThrough(
+        plugin,
+        resolve,
+        "@acme/review/handlers",
+        join(PACKAGE_ROOT, "agent/channels/gh.ts"),
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      resolveThrough(
+        plugin,
+        resolve,
+        "@acme/review-other",
+        join(PACKAGE_ROOT, "agent/channels/gh.ts"),
+      ),
+    ).resolves.toEqual({ external: true, id: "@acme/review-other" });
+  });
 });
 
 describe("createRuntimeLoaderPackageBoundaryPlugin", () => {

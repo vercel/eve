@@ -96,6 +96,18 @@ function resolveCommonJsExternalProxyEdge(
   return undefined;
 }
 
+function matchesExtensionSpecifier(
+  specifiers: ReadonlySet<string> | undefined,
+  source: string,
+): boolean {
+  if (specifiers === undefined || specifiers.size === 0) return false;
+  if (specifiers.has(source)) return true;
+  for (const specifier of specifiers) {
+    if (source.startsWith(`${specifier}/`)) return true;
+  }
+  return false;
+}
+
 export function createGenerationPackageBoundaryPlugin(input: {
   readonly externalDependencies: readonly string[];
   readonly packageRoot: string;
@@ -121,7 +133,7 @@ export function createGenerationPackageBoundaryPlugin(input: {
         return undefined;
       }
 
-      if (input.extensionSpecifiers?.has(source)) return undefined;
+      if (matchesExtensionSpecifier(input.extensionSpecifiers, source)) return undefined;
       if (isFrameworkRuntimeImport(source, importer)) {
         return {
           external: true,
@@ -236,7 +248,7 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
         return undefined;
       }
 
-      if (input.extensionSpecifiers?.has(source) === true) return undefined;
+      if (matchesExtensionSpecifier(input.extensionSpecifiers, source)) return undefined;
       if (isFrameworkRuntimeImport(source, importer)) {
         return {
           external: true,

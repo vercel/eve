@@ -366,7 +366,9 @@ function createGenerationEntryBuildOptions(input: GenerationEntryBuildInput) {
         extensionMounts,
         recorder: workflowSources,
       }),
-      createExtensionMountPlugin(extensionMounts, extensionOverridePaths(input.hostMetadata)),
+      createExtensionMountPlugin(extensionMounts, extensionOverridePaths(input.hostMetadata), {
+        bindHandles: true,
+      }),
       createExtensionScopePlugin(
         extensionMounts.map((mount) => ({
           mountId: mount.mountId,
