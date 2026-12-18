@@ -1,0 +1,26 @@
+name: Check bot PR approval
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  check:
+    name: Check reviewed revision
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts/bot-pr-approval.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const { approved } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/bot-pr-approval.mjs`);
+            if (!(await approved({ github, context }))) {
+              core.setFailed('Approve the latest commit as a maintainer to start privileged CI.');
+            }

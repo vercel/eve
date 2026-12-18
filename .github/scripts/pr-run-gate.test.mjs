@@ -591,19 +591,6 @@ test("runFromEnv handles decide outputs and GATE_MODE=wait", async () => {
   }
 });
 
-test("classifyPrRuns supersedes same-target waiting runs instead of delegating to unapproved predecessors", () => {
-  const result = classifyPrRuns({
-    runs: [makeRun({ id: 100, status: "waiting" }), makeRun({ id: 101, status: "in_progress" })],
-    currentRunId: 200,
-    prNumber: 7587,
-    headSha: HEAD_A,
-    baseSha: BASE_1,
-  });
-
-  assert.deepEqual(result.candidates, [{ id: 101, active: true }]);
-  assert.deepEqual(result.supersededRunIds, [100]);
-});
-
 test("isVerifiedCanonicalSuccess ignores approve bot PR as a standalone work job", () => {
   const approvalOnly = [
     {
@@ -611,7 +598,7 @@ test("isVerifiedCanonicalSuccess ignores approve bot PR as a standalone work job
       conclusion: "success",
       steps: [{ name: "Mark canonical run", conclusion: "success" }],
     },
-    { name: "approve bot PR", conclusion: "success", steps: [] },
+    { name: "approve bot PR / Check reviewed revision", conclusion: "success", steps: [] },
   ];
   assert.equal(isVerifiedCanonicalSuccess(approvalOnly), false);
 });

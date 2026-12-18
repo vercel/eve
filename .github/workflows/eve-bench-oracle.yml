@@ -20,12 +20,10 @@ jobs:
   approve-bot-pr:
     name: approve bot PR
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.user.login == 'roboeve[bot]' || github.actor == 'roboeve[bot]' || github.triggering_actor == 'roboeve[bot]')
-    runs-on: ubuntu-latest
-    environment:
-      name: bot-pr-approval
-      deployment: false
-    steps:
-      - run: echo "Maintainer approved privileged CI for bot PR."
+    uses: ./.github/workflows/check-bot-pr.yml
+    permissions:
+      contents: read
+      pull-requests: read
 
   plan:
     needs: [approve-bot-pr]

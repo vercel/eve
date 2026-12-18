@@ -77,12 +77,6 @@ export function classifyPrRuns({ runs, currentRunId, prNumber, headSha, baseSha 
     const isSuccess = run.status === "completed" && run.conclusion === "success";
 
     if (isSameTarget(match, normalizedHead, normalizedBase)) {
-      if (run.status === "waiting") {
-        // Unapproved runs paused on an environment gate have not started work;
-        // supersede them instead of delegating a newer run to wait on approval.
-        supersededRunIds.push(run.id);
-        continue;
-      }
       if (isActive || isSuccess) {
         candidates.push({ id: run.id, active: isActive });
       }
@@ -128,7 +122,7 @@ export function isVerifiedCanonicalSuccess(jobs) {
     }
     const isGateJob =
       job.name === "gate" ||
-      job.name === "approve bot PR" ||
+      job.name.startsWith("approve bot PR / ") ||
       job.name.endsWith(" / decide") ||
       job.name.endsWith(" / wait");
     if (!isGateJob && job.conclusion === "success") {
