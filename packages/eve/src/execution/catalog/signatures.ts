@@ -31,12 +31,15 @@ export function connectionToolSignature(
   });
 }
 
-export function programOutputNote(definition: HarnessToolDefinition): string | undefined {
+export function programOutputNote(
+  definition: HarnessToolDefinition,
+  programTool: string,
+): string | undefined {
   const type = renderOutputType(
     serializeOutputSchema(definition.outputSchema as ToolSchemaSource | undefined),
   );
   if (type === undefined) return undefined;
   const { name } = definition;
   const tool = isIdentifier(name) ? `tools.${name}` : `tools[${JSON.stringify(name)}]`;
-  return `In workflow programs, ${tool}(input) resolves to: ${type}`;
+  return `In code mode (${programTool}), ${tool}(input) resolves to: ${type}`;
 }

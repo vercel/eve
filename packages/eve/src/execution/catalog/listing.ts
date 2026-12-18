@@ -174,7 +174,7 @@ function renderListing(
     kinds.length === 0 ? "Your connections have more tools" : `You have more ${joinWords(kinds)}`;
   const several =
     programTool !== undefined
-      ? `, or call several from ${programTool} as \`tools.<name>(input)\``
+      ? `, or call several in code mode with ${programTool} as \`tools.<name>(input)\``
       : "";
   const call = !kinds.includes("skills")
     ? `Call them with ${CALL_TOOL_NAME}({ name, input })${several}.`

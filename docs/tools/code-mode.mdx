@@ -4,12 +4,13 @@ description: "Let the model write one JavaScript program to compose tools, MCP c
 url: /tools/code-mode
 keywords:
   - code mode
+  - codemode
   - programmatic tool calling
   - workflow tool
   - mcp code mode
 ---
 
-Code mode lets the model write one JavaScript program that finds tools, calls them in parallel, filters data in memory, and returns compact JSON. Enable it by exporting `workflow({ mode: "execute", tools: true })` from `agent/tools/workflow.ts`.
+Code mode lets the model write one JavaScript program that finds tools, calls them in parallel, filters data in memory, and returns compact JSON. Enable it with `eve/tools/codemode` in `agent/tools/codemode.ts` (or `workflow({ mode: "execute", tools: true })` from `eve/tools/workflow`).
 
 In a standard tool-calling loop, each tool result re-enters model context and adds another model call. Code mode moves loops, conditionals, and data filtering into JavaScript. When a program waits for approval, sign-in, or a subagent, eve saves its state and releases compute, so the wait survives restarts and redeploys.
 
@@ -17,32 +18,35 @@ In a standard tool-calling loop, each tool result re-enters model context and ad
 
 ## Enable code mode
 
-Add one file under `agent/tools/` exporting `workflow({ mode: "execute", tools: true })` from `eve/tools/workflow`. The filename becomes the tool name the model sees.
+Add the opt-in `codemode` preset under `agent/tools/`. The filename becomes the tool name the model sees:
 
-```text
-agent/
-├── agent.ts
-└── tools/
-    └── workflow.ts   # exposes the `workflow` tool in code mode
+```sh
+eve add tool/codemode
 ```
 
-```ts title="agent/tools/workflow.ts"
-import { workflow } from "eve/tools/workflow";
+```ts title="agent/tools/codemode.ts"
+export { default } from "eve/tools/codemode";
+```
 
-export default workflow({
-  mode: "execute", // required when tools is true
-  tools: true, // exposes tools.<name>, search(), and ctx.agent()
+To customize the child-agent limit, call `codemode({ maxSubagents })`:
+
+```ts title="agent/tools/codemode.ts"
+import { codemode } from "eve/tools/codemode";
+
+export default codemode({
   maxSubagents: 20, // integer 1–128; omit for 100
 });
 ```
 
-- `workflow()` is opt-in and is excluded from the default tool set. Agents without a `workflow()` tool pay no bundle or runtime cost for the JavaScript engine.
-- Setting `tools: true` requires `mode: "execute"`. Omitting `mode` or passing `mode: "task"` fails TypeScript checks and throws a `TypeError` at runtime.
+`codemode()` is a preset for `workflow({ mode: "execute", tools: true })` from `eve/tools/workflow`. You can also export `workflow({ mode: "execute", tools: true })` directly under `agent/tools/workflow.ts` (or any other slug) for the same runtime behavior.
+
+- Code mode is opt-in and excluded from the default tool set. Agents without it pay no bundle or runtime cost for the JavaScript engine.
+- If using `workflow()` directly, setting `tools: true` requires `mode: "execute"`. Omitting `mode` or passing `mode: "task"` fails TypeScript checks and throws a `TypeError` at runtime.
 - Programs run inside a bundled QuickJS-WASM runtime with no external sandbox, container, or worker binding to provision.
 
 ## Inside a code-mode program
 
-When the model calls `workflow({ js })`, eve runs `js` as the body of an `async` function. Supply statements and a `return` value directly without a surrounding function declaration.
+When the model calls `codemode({ js })` (or `workflow({ js })`), eve runs `js` as the body of an `async` function. Supply statements and a `return` value directly without a surrounding function declaration.
 
 | Global                                                            | Behavior                                                                                                                                  |
 | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
@@ -104,7 +108,7 @@ export default defineTool({
 });
 ```
 
-- Non-deferred tools with an `outputSchema` append `In workflow programs, tools.<name>(input) resolves to: <type>` to their tool description. Deferred tools return their full TypeScript signature from `search()`.
+- Non-deferred tools with an `outputSchema` append `In code mode (<tool>), tools.<name>(input) resolves to: <type>` to their tool description. Deferred tools return their full TypeScript signature from `search()`.
 - Inside a program, eve bypasses `toModelOutput` projections so JavaScript receives raw structured JSON.
 - eve validates completed outputs against declared `outputSchema` definitions for direct tools, MCP tools (except non-text content block lists), and `2xx` OpenAPI responses (excluding `204` and `205`). A mismatch throws a catchable `ToolError` prefixed with `InvalidToolOutput:`.
 
@@ -184,7 +188,7 @@ eve runs code mode inside its durable session workflow on Vercel or self-hosted 
 
 ### Factory options
 
-Pass options to `workflow()` from `eve/tools/workflow`:
+`codemode({ maxSubagents? })` from `eve/tools/codemode` sets `mode: "execute"` and `tools: true` automatically. When using `workflow()` from `eve/tools/workflow` directly:
 
 | Option         | Type                  | Default  | Behavior                                                                                                      |
 | -------------- | --------------------- | -------- | ------------------------------------------------------------------------------------------------------------- |

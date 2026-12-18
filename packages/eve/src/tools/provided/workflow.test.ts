@@ -106,6 +106,7 @@ describe("workflow", () => {
 
     expect(isWorkflowToolDefinition(definition)).toBe(true);
     expect(definition.execute).toBe(runWorkflowProgramExecute);
+    expect(definition.description).toContain("Code mode:");
     expect(definition.description).toContain("tools.<name>(input)");
     expect(definition.description).toContain("search({ query })");
     expect(definition.description).toContain("ctx.agent(name, { message, outputSchema? })");

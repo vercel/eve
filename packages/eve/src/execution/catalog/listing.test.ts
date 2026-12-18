@@ -315,9 +315,13 @@ describe("catalogAnnouncements", () => {
     });
   });
 
-  it("mentions batching from a tools-enabled workflow tool when tools or connections are deferred", async () => {
+  it("mentions batching in code mode from a tools-enabled workflow or codemode tool when tools or connections are deferred", async () => {
     const programTool: HarnessToolDefinition = {
       ...workflowTool("workflow", "execute"),
+      workflowProgram: { maxSubagents: 10, tools: true },
+    };
+    const codemodeTool: HarnessToolDefinition = {
+      ...workflowTool("codemode", "execute"),
       workflowProgram: { maxSubagents: 10, tools: true },
     };
     const agentsOnlyWorkflow: HarnessToolDefinition = {
@@ -332,14 +336,14 @@ describe("catalogAnnouncements", () => {
         tools: [deferred("sre__list_alerts"), programTool],
       }),
     ).toContain(
-      "Call tools with eve__tool({ name, input }), or call several from workflow as `tools.<name>(input)`, and load skills with eve__skill({ name }).",
+      "Call tools with eve__tool({ name, input }), or call several in code mode with workflow as `tools.<name>(input)`, and load skills with eve__skill({ name }).",
     );
     expect(
       await baseline({
-        tools: [deferred("sre__list_alerts"), programTool],
+        tools: [deferred("sre__list_alerts"), codemodeTool],
       }),
     ).toContain(
-      "Call them with eve__tool({ name, input }), or call several from workflow as `tools.<name>(input)`.",
+      "Call them with eve__tool({ name, input }), or call several in code mode with codemode as `tools.<name>(input)`.",
     );
     expect(
       await baseline({

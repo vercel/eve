@@ -91,7 +91,7 @@ The AI SDK is a required peer and has its own Zod peer requirement. To type the 
 Tool-wide helpers and types such as `defineTool`, `defineWorkflowTool`, `defineDynamic`, `disableTool`, and `ToolLabelDefinition` come from `eve/tools`. Built-in tool definitions use their own subpaths; see [Built-in tools](../concepts/built-in-tools):
 
 - Reusable definitions such as `bash` and `glob` from `eve/tools/<name>`.
-- `webSearch` from `eve/tools/web_search`, `agentRouter` from `eve/tools/agent_router`, `sleep` from `eve/tools/sleep`, and `noReply` from `eve/tools/no_reply`.
+- `webSearch` from `eve/tools/web_search`, `agentRouter` from `eve/tools/agent_router`, `codemode` from `eve/tools/codemode`, `workflow` from `eve/tools/workflow`, `sleep` from `eve/tools/sleep`, and `noReply` from `eve/tools/no_reply`.
 - Approval policies and types from `eve/tools/approval`.
 
 `compilePortableBundle`, `BUNDLE_FORMAT_VERSION`, and `IncompatibleBundleFormatError` come from `eve/bundle`; see [Portable bundles](../guides/portable-bundles).

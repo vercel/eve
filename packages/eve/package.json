@@ -239,6 +239,11 @@
       "import": "./dist/src/public/tools/grep.js",
       "default": "./dist/src/public/tools/grep.js"
     },
+    "./tools/codemode": {
+      "types": "./dist/src/public/tools/codemode.d.ts",
+      "import": "./dist/src/public/tools/codemode.js",
+      "default": "./dist/src/public/tools/codemode.js"
+    },
     "./tools/workflow": {
       "types": "./dist/src/public/tools/workflow.d.ts",
       "import": "./dist/src/public/tools/workflow.js",
