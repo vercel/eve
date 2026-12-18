@@ -54,7 +54,7 @@ export function discoverE2eFixtures({ registry, fixtures, eventName, changedFile
   }
 
   const activeChangedFiles =
-    eventName === "pull_request" && Array.isArray(changedFiles) ? changedFiles : undefined;
+    isPullRequest(eventName) && Array.isArray(changedFiles) ? changedFiles : undefined;
   const fixturesByName = new Map(normalizedFixtures.map((fixture) => [fixture.name, fixture]));
   const modelMatrix = normalizedFixtures
     .filter((fixture) => fixture.ci && matchesChangedPaths(fixture.paths, activeChangedFiles))
@@ -475,8 +475,12 @@ function validatePaths(entries, key) {
   return entries;
 }
 
+function isPullRequest(eventName) {
+  return eventName === "pull_request" || eventName === "pull_request_review";
+}
+
 function resolveChangedFiles(eventName) {
-  if (eventName !== "pull_request") return undefined;
+  if (!isPullRequest(eventName)) return undefined;
   if (process.env.CHANGED_FILES !== undefined) {
     const parsed = process.env.CHANGED_FILES.split(/\r?\n/u)
       .map((line) => line.trim())

@@ -591,7 +591,7 @@ test("runFromEnv handles decide outputs and GATE_MODE=wait", async () => {
   }
 });
 
-test("isVerifiedCanonicalSuccess ignores routing as a standalone work job", () => {
+test("isVerifiedCanonicalSuccess does not count routing or label cleanup as test work", () => {
   const approvalOnly = [
     {
       name: "gate / decide",
@@ -599,6 +599,7 @@ test("isVerifiedCanonicalSuccess ignores routing as a standalone work job", () =
       steps: [{ name: "Mark canonical run", conclusion: "success" }],
     },
     { name: "route / Check reviewed revision", conclusion: "success", steps: [] },
+    { name: "clear-acknowledgement", conclusion: "success", steps: [] },
   ];
   assert.equal(isVerifiedCanonicalSuccess(approvalOnly), false);
 });

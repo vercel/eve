@@ -43,24 +43,37 @@ export async function approvedReview({ github, context, workflow }) {
   )
     return false;
 
-  // A rerun must still be backed by the triggering review, not a dismissed
-  // approval or one superseded by a later request for changes.
+  // GitHub lists reviews chronologically. Pick the same first valid approval
+  // across concurrent events, even if a reviewer approves the same head twice.
   const reviews = await github.paginate(github.rest.pulls.listReviews, {
     ...target,
     per_page: 100,
   });
-  const latest = reviews.findLast(
-    (item) =>
-      item.user?.id === review.user.id &&
-      ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(item.state),
-  );
-  if (latest?.id !== review.id || latest.state !== "APPROVED" || latest.commit_id !== pr.head.sha)
-    return false;
-  const { data: access } = await github.rest.repos.getCollaboratorPermissionLevel({
-    ...context.repo,
-    username: review.user.login,
-  });
-  return (
-    access.user?.id === review.user.id && ["write", "maintain", "admin"].includes(access.permission)
-  );
+  const approvals = new Map();
+  for (const item of reviews) {
+    const user = item.user;
+    if (user?.type !== "User" || user.id === pr.user.id) continue;
+    if (item.state === "CHANGES_REQUESTED" || item.state === "DISMISSED") {
+      approvals.delete(user.id);
+    } else if (
+      item.state === "APPROVED" &&
+      item.commit_id === pr.head.sha &&
+      !approvals.has(user.id)
+    ) {
+      approvals.set(user.id, item);
+    }
+  }
+  for (const item of approvals.values()) {
+    const { data: access } = await github.rest.repos.getCollaboratorPermissionLevel({
+      ...context.repo,
+      username: item.user.login,
+    });
+    if (
+      access.user?.id === item.user.id &&
+      ["write", "maintain", "admin"].includes(access.permission)
+    ) {
+      return item.id === review.id && item.user.id === review.user.id;
+    }
+  }
+  return false;
 }

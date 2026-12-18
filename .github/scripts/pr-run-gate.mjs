@@ -122,6 +122,7 @@ export function isVerifiedCanonicalSuccess(jobs) {
     }
     const isGateJob =
       job.name === "gate" ||
+      job.name === "clear-acknowledgement" ||
       job.name.startsWith("route / ") ||
       job.name.endsWith(" / decide") ||
       job.name.endsWith(" / wait");

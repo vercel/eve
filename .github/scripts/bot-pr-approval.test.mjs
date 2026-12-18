@@ -75,6 +75,34 @@ test("only a current human maintainer approval for the triggering head authorize
     assert.equal(await approvedReview(fixture(options)), false);
 });
 
+test("only the first eligible approval runs CI when maintainers approve the same head", async () => {
+  const second = { ...review, id: 9, user: { type: "User", login: "ben", id: 43 } };
+  const repeated = { ...review, id: 10 };
+  const reviews = [review, second, repeated];
+  const results = await Promise.all(
+    reviews.map((submitted) => {
+      const deps = fixture({ submitted, reviews });
+      deps.github.rest.repos.getCollaboratorPermissionLevel = async ({ username }) => ({
+        data: { permission: "write", user: { id: username === "ada" ? 42 : 43 } },
+      });
+      return approvedReview(deps);
+    }),
+  );
+  assert.deepEqual(results, [true, false, false]);
+});
+
+test("an earlier approval without write permission does not claim the run", async () => {
+  const outsider = { ...review, id: 6, user: { type: "User", login: "guest", id: 1 } };
+  const deps = fixture({ reviews: [outsider, review] });
+  deps.github.rest.repos.getCollaboratorPermissionLevel = async ({ username }) => ({
+    data:
+      username === "guest"
+        ? { permission: "read", user: { id: 1 } }
+        : { permission: "write", user: { id: 42 } },
+  });
+  assert.equal(await approvedReview(deps), true);
+});
+
 test("a review does not start workflows excluded by the PR path filter or selected for a different PR", async () => {
   for (const runs of [
     [],
