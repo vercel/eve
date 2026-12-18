@@ -86,5 +86,11 @@ export function capLineLength(line: string): string {
   if (line.length <= MAX_LINE_LENGTH) {
     return line;
   }
-  return line.slice(0, MAX_LINE_LENGTH) + LINE_TRUNCATION_SUFFIX;
+  let end = MAX_LINE_LENGTH;
+  // Don't cut between the two halves of a surrogate pair.
+  const last = line.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    end -= 1;
+  }
+  return line.slice(0, end) + LINE_TRUNCATION_SUFFIX;
 }

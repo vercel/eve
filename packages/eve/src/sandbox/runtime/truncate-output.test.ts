@@ -97,3 +97,16 @@ describe("truncateHead", () => {
     expect(lines[0]).toContain("[truncated]");
   });
 });
+
+describe("line truncation at a surrogate pair boundary", () => {
+  it.each([
+    ["truncateHead", truncateHead],
+    ["truncateTail", truncateTail],
+  ] as const)("%s does not split an emoji into a lone surrogate", (_name, truncate) => {
+    const text = "x".repeat(MAX_LINE_LENGTH - 1) + "😀end";
+    const { output, lineTruncated } = truncate(text);
+    expect(lineTruncated).toBe(true);
+    expect(output.isWellFormed()).toBe(true);
+    expect(output).toBe("x".repeat(MAX_LINE_LENGTH - 1) + " [truncated]");
+  });
+});
