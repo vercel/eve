@@ -12,5 +12,5 @@ jobs:
       pull-requests: read
       actions: read
       id-token: write
-    # Keep this pin in sync with the eve-approved-previews OIDC policy.
-    uses: vercel/eve/.github/workflows/deploy-approved-previews.yml@d26b8ba46639890395606b82c5dd6abb54da8fb2
+    # Pin a commit already on main in both this caller and the eve-approved-previews OIDC policy.
+    uses: vercel/eve/.github/workflows/deploy-approved-previews.yml@103bb00124a6767ef1404c72a8bfe7c11428e632
