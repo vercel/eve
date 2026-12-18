@@ -657,6 +657,10 @@ function isVercelSandboxReusable(sandbox: VercelSandbox): boolean {
   return startedAt + session.timeout > Date.now() + VERCEL_SANDBOX_REUSE_MARGIN_MS;
 }
 
+function loginShellArgs(command: string): string[] {
+  return ["-lc", 'exec bash --noprofile --norc -c "$1"', "bash", command];
+}
+
 function createVercelConnection(
   sandbox: VercelSandbox,
   health: { ok: boolean } = { ok: true },
@@ -735,7 +739,7 @@ function createVercelConnection(
       const release = await (await activeTimeout()).acquire(options.signal);
       try {
         const command = await sandbox.runCommand({
-          args: ["-lc", options.command],
+          args: loginShellArgs(options.command),
           cmd: "bash",
           cwd: options.workingDirectory,
           detached: true,
@@ -827,7 +831,7 @@ function createVercelConnection(
   withConnectionFastPaths(connection, {
     runFast: (options) =>
       runSingleRequest(["--noprofile", "--norc", "-c", options.command], options),
-    runLogin: (options) => runSingleRequest(["-lc", options.command], options),
+    runLogin: (options) => runSingleRequest(loginShellArgs(options.command), options),
     async spawnBounded(options) {
       const release = await (await activeTimeout()).acquire(options.signal);
       try {
@@ -837,7 +841,7 @@ function createVercelConnection(
           start: async ({ onStart, stderr, stdout }) => {
             try {
               return await sandbox.runCommand({
-                args: ["-lc", options.command],
+                args: loginShellArgs(options.command),
                 cmd: "bash",
                 cwd: options.workingDirectory,
                 detached: false,

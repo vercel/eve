@@ -122,7 +122,7 @@ describe("Vercel sandbox login shell", () => {
     rmSync(home, { force: true, recursive: true });
   });
 
-  it.fails("returns the command's own exit code when ~/.bash_logout fails", async () => {
+  it("returns the command's own exit code when ~/.bash_logout fails", async () => {
     const handle = await openHostBashSession(home);
 
     await expect(handle.sandbox.run({ command: "set -e; exit 3" })).resolves.toMatchObject({

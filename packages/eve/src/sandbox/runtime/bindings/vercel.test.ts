@@ -2100,7 +2100,10 @@ describe("createVercelSandbox", () => {
 
     expect(sessionSandbox.stop).toHaveBeenCalledTimes(1);
     expect(sessionSandbox.runCommand).toHaveBeenCalledWith(
-      expect.objectContaining({ args: ["-lc", "printf resumed"], cmd: "bash" }),
+      expect.objectContaining({
+        args: ["-lc", 'exec bash --noprofile --norc -c "$1"', "bash", "printf resumed"],
+        cmd: "bash",
+      }),
     );
   });
 
@@ -2490,7 +2493,7 @@ describe("createVercelSandbox", () => {
     expect(sessionSandbox.runCommand).toHaveBeenCalledTimes(1);
     expect(sessionSandbox.runCommand).toHaveBeenCalledWith(
       expect.objectContaining({
-        args: ["-lc", "printenv DEPLOY_ENV"],
+        args: ["-lc", 'exec bash --noprofile --norc -c "$1"', "bash", "printenv DEPLOY_ENV"],
         cmd: "bash",
         detached: true,
         env: { DEPLOY_ENV: "staging" },
@@ -2508,7 +2511,7 @@ describe("createVercelSandbox", () => {
     await expect(bounded.wait()).resolves.toEqual({ exitCode: 0 });
     expect(sessionSandbox.runCommand).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        args: ["-lc", "echo bounded"],
+        args: ["-lc", 'exec bash --noprofile --norc -c "$1"', "bash", "echo bounded"],
         cmd: "bash",
         detached: false,
         env: { DEPLOY_ENV: "staging" },
