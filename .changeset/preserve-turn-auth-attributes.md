@@ -2,4 +2,4 @@
 "eve": patch
 ---
 
-Preserve existing `SessionAuthContext` attributes when a same-principal steering message or coalesced delivery omits them (such as Slack's `action_token` on unmentioned replies and message edits).
+Preserve Slack's verified `action_token` across same-principal steering messages, edits, and coalesced deliveries within an active turn without retaining removed authorization claims.

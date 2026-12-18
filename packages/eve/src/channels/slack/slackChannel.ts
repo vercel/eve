@@ -24,6 +24,7 @@ import { createSlackConversationKindReader } from "#channels/slack/privacy.js";
 import { createSlackUserResolver } from "#channels/slack/user-info.js";
 import { receiveOnSlack } from "#channels/slack/dispatch.js";
 import { slackUserIdFromAuthContext } from "#channels/slack/auth.js";
+import { ANONYMOUS_PRINCIPAL, principalOf } from "#kernel/principal.js";
 import { defineSlackAppManifest } from "#channels/slack/app-manifest.js";
 import { handleInteractionPost } from "#channels/slack/interactions.js";
 import { mergeUploadPolicy } from "#channel/upload-policy.js";
@@ -143,6 +144,8 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
       async "turn.settled"(event, ctx) {
         ctx.channel.state.quietStatus = null;
         ctx.channel.state.pendingQuietTurn = null;
+        ctx.channel.state.actionToken = null;
+        ctx.channel.state.turnActionToken = null;
         await renderTurnSettled?.(event, ctx);
       },
     },
@@ -194,11 +197,9 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
       payload,
       channel: SlackChannelContext & { readonly session: ChannelContext["session"] },
     ) {
-      recordSlackPrincipal(
-        channel.state,
-        payload.auth !== undefined ? payload.auth : channel.session.auth.current,
-        payload,
-      );
+      const caller = payload.auth !== undefined ? payload.auth : channel.session.auth.current;
+      recordSlackPrincipal(channel.state, caller, payload);
+      followActionToken(channel.state, channel.session.auth.current, caller, payload);
       followReplyThread(channel.state, payload);
       followTriggeringMessage(channel.state, payload);
       followQuietTurn(channel.state, payload);
@@ -267,6 +268,8 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     manifest: manifest.build(channelName),
   }));
   if (isCompiledChannel(channel)) {
+    channel.adapter.preserveTurnAuth = (auth, state) =>
+      preserveSlackActionToken(auth, state as SlackChannelState);
     channel.adapter.close = (state) => {
       stopStatusKeepalive(state as SlackChannelState, { close: true });
     };
@@ -298,6 +301,37 @@ function followTriggeringMessage(
   if (payload.message === undefined) return;
   const stamped = (payload.state as Partial<SlackChannelState> | undefined)?.triggeringMessageTs;
   if (typeof stamped === "string") state.triggeringMessageTs = stamped;
+}
+
+function followActionToken(
+  state: SlackChannelState,
+  turnOwner: SessionAuthContext | null,
+  caller: SessionAuthContext | null,
+  payload: ChannelDelivery<SlackChannelState>,
+): void {
+  if (payload.message === undefined) return;
+  const stamped = (payload.state as Partial<SlackChannelState> | undefined)?.actionToken;
+  state.actionToken = null;
+  if (stamped == null || caller == null) return;
+  const principal = principalOf(caller);
+  if (principal === ANONYMOUS_PRINCIPAL) return;
+  const ownerPrincipal = principalOf(turnOwner);
+  if (ownerPrincipal !== ANONYMOUS_PRINCIPAL && ownerPrincipal !== principal) return;
+  state.turnActionToken = { ...stamped, principal };
+}
+
+function preserveSlackActionToken(
+  auth: SessionAuthContext | null | undefined,
+  state: SlackChannelState,
+): SessionAuthContext | null | undefined {
+  const saved = state.turnActionToken;
+  if (saved == null || auth == null) return auth;
+  if (principalOf(auth) !== saved.principal) return auth;
+  if (Object.hasOwn(auth.attributes, saved.attribute)) return auth;
+  return {
+    ...auth,
+    attributes: { ...auth.attributes, [saved.attribute]: saved.token },
+  };
 }
 
 function recordSlackPrincipal(

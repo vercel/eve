@@ -150,26 +150,6 @@ describe("coalesceDeliveries", () => {
       { ...metadata("delivery-2"), payloadIndex: 1 },
     ]);
   });
-
-  it("preserves prior auth attributes absent from a later same-principal delivery", () => {
-    const firstAuth = {
-      attributes: { action_token: "tok-1", message_ts: "1.1" },
-      authenticator: "slack-webhook",
-      issuer: "slack:T1",
-      principalId: "slack:T1:U1",
-      principalType: "user",
-    };
-    const result = coalesceDeliveries([
-      { auth: firstAuth, kind: "deliver" as const, payloads: [{ message: "mention" }] },
-      {
-        auth: { ...firstAuth, attributes: { message_ts: "1.2" } },
-        kind: "deliver" as const,
-        payloads: [{ message: "edit" }],
-      },
-    ]);
-
-    expect(result.auth?.attributes).toEqual({ action_token: "tok-1", message_ts: "1.2" });
-  });
 });
 
 describe("coalesceTurnInputs", () => {

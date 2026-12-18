@@ -78,6 +78,19 @@ import { createLogger, logError } from "#context/logging.js";
 
 const log = createLogger("slack.dispatch");
 const PRIVATE_SLACK_RUN_TITLE = "Private message";
+const ACTION_TOKEN_ATTRIBUTE_PATTERN = /action[-_]?token/iu;
+
+function findActionTokenAttribute(
+  auth: SessionAuthContext | null | undefined,
+  actionToken: string | undefined,
+): string | undefined {
+  if (actionToken === undefined || auth == null) return undefined;
+  if (auth.attributes.action_token === actionToken) return "action_token";
+  for (const [key, value] of Object.entries(auth.attributes)) {
+    if (value === actionToken && ACTION_TOKEN_ATTRIBUTE_PATTERN.test(key)) return key;
+  }
+  return undefined;
+}
 
 export type SlackMessageKind = "app_mention" | "channel_message" | "direct_message";
 
@@ -287,6 +300,14 @@ export async function dispatchSlackMessage(input: {
     return;
   }
   if (edit === undefined && result.status === "deferred") channelState.quiet = true;
+  const resolvedAuth = result.auth === undefined ? sessionDefaultAuth : result.auth;
+  const actionTokenAttribute = findActionTokenAttribute(resolvedAuth, input.message.actionToken);
+  if (input.message.actionToken !== undefined && actionTokenAttribute !== undefined) {
+    channelState.actionToken = {
+      attribute: actionTokenAttribute,
+      token: input.message.actionToken,
+    };
+  }
   const acknowledgedBeforeSend =
     acknowledged === undefined && channelState.quiet !== true
       ? acknowledgeMessage(input.received, input.message, { slack, thread })

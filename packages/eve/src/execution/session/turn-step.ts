@@ -354,8 +354,12 @@ async function runSessionStepBody(
     sessionStarted: initialEmissionState.sessionStarted,
     startedBetweenTurns,
   });
-  if (prePrincipal.turnAuth !== previousAuth && prePrincipal.turnAuth !== undefined) {
-    ctx.set(AuthKey, prePrincipal.turnAuth);
+  const preTurnAuth =
+    !startedBetweenTurns && adapter.preserveTurnAuth !== undefined
+      ? adapter.preserveTurnAuth(prePrincipal.turnAuth, adapter.state ?? {})
+      : prePrincipal.turnAuth;
+  if (preTurnAuth !== previousAuth && preTurnAuth !== undefined) {
+    ctx.set(AuthKey, preTurnAuth);
   }
   if (prePrincipal.setInitiator !== undefined) {
     setTurnInitiatorIfUnset(ctx, prePrincipal.setInitiator);
@@ -520,8 +524,12 @@ async function runSessionStepBody(
       startedBetweenTurns,
     });
     if (postPrincipal.clearInitiator) ctx.delete(InitiatorAuthKey);
-    if (postPrincipal.turnAuth === undefined) ctx.delete(AuthKey);
-    else ctx.set(AuthKey, postPrincipal.turnAuth);
+    const postTurnAuth =
+      !ignoredActiveDelivery && adapter.preserveTurnAuth !== undefined
+        ? adapter.preserveTurnAuth(postPrincipal.turnAuth, adapterCtx.state)
+        : postPrincipal.turnAuth;
+    if (postTurnAuth === undefined) ctx.delete(AuthKey);
+    else ctx.set(AuthKey, postTurnAuth);
     if (postPrincipal.steeredBy !== undefined) setSteeredBy(ctx, postPrincipal.steeredBy);
     const shouldDeferCallerClear = postPrincipal.shouldDeferCallerClear;
     if (ignoredActiveDelivery) {

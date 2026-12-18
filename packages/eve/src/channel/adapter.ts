@@ -8,7 +8,7 @@ import { createLogger, logError } from "#context/logging.js";
 import type { FactPosition, Scope } from "#protocol/session-events/envelope.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import type { DeliverPayload } from "#channel/types.js";
+import type { DeliverPayload, SessionAuthContext } from "#channel/types.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 import type { UploadPolicy } from "#channel/upload-policy.js";
 import { createBackgroundWork } from "#channel/background-work.js";
@@ -79,6 +79,11 @@ export type ChannelAdapter<TCtx extends ChannelAdapterContext<any> = ChannelAdap
 
   /** @internal */
   createAdapterContext?(base: ChannelAdapterContext<StateOf<TCtx>>): TCtx;
+
+  preserveTurnAuth?(
+    auth: SessionAuthContext | null | undefined,
+    state: StateOf<TCtx>,
+  ): SessionAuthContext | null | undefined;
 
   close?(state: StateOf<TCtx>): void;
 

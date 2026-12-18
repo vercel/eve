@@ -609,6 +609,110 @@ describe("slackChannel action token", () => {
     const [, input] = send.mock.calls[0]! as [string, ObservedChannelDelivery<SlackChannelState>];
     expect(input.auth?.attributes).toMatchObject({ action_token: "action-token" });
   });
+
+  it("preserves a verified action token across same-principal steering without retaining removed claims", async () => {
+    fetchMock.mockImplementation(async () => Response.json({ ok: true, ts: "1700000001.000001" }));
+    let isAdmin = true;
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onAppMention(ctx, message) {
+        const base = defaultSlackAuth(message, ctx)!;
+        const token = base.attributes.action_token;
+        return {
+          auth: {
+            attributes: {
+              ...(isAdmin && { role: "admin" }),
+              ...(token !== undefined && { "ink:slack-action-token": token }),
+            },
+            authenticator: "ink",
+            issuer: "https://ink.example",
+            principalId: "user-1",
+            principalType: "user",
+          },
+        };
+      },
+      onMessage() {
+        return {
+          auth: {
+            attributes: { ...(isAdmin && { role: "admin" }) },
+            authenticator: "ink",
+            issuer: "https://ink.example",
+            principalId: "user-1",
+            principalType: "user",
+          },
+        };
+      },
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    await firePost(
+      channel,
+      signed(
+        JSON.stringify({
+          event: {
+            assistant_thread: { action_token: "tok-1" },
+            channel: "C01",
+            text: "<@U_BOT> search",
+            ts: "1700000000.000001",
+            type: "app_mention",
+            user: "U01",
+          },
+          event_id: "EvMention",
+          team_id: "T01",
+          type: "event_callback",
+        }),
+      ),
+      send,
+    );
+    isAdmin = false;
+    await firePost(
+      channel,
+      signed(
+        JSON.stringify({
+          event: {
+            channel: "C01",
+            text: "follow up",
+            thread_ts: "1700000000.000001",
+            ts: "1700000000.000002",
+            type: "message",
+            user: "U01",
+          },
+          event_id: "EvFollowUp",
+          team_id: "T01",
+          type: "event_callback",
+        }),
+      ),
+      send,
+    );
+
+    const [mentionCall, followUpCall] = send.mock.calls as [
+      [string, ObservedChannelDelivery<SlackChannelState>],
+      [string, ObservedChannelDelivery<SlackChannelState>],
+    ];
+    expect(isCompiledChannel(channel)).toBe(true);
+    if (!isCompiledChannel(channel)) return;
+    const state: SlackChannelState = {
+      channelId: "C01",
+      installationTeamId: null,
+      teamId: "T01",
+      threadTs: "1700000000.000001",
+    };
+    const ctx = {
+      session: { auth: { current: mentionCall[1].auth, initiator: mentionCall[1].auth } },
+      state,
+    };
+    await channel.adapter.deliver?.(
+      { auth: mentionCall[1].auth, message: "m1", state: mentionCall[1].state },
+      ctx as never,
+    );
+    await channel.adapter.deliver?.(
+      { auth: followUpCall[1].auth, message: "m2", state: followUpCall[1].state },
+      ctx as never,
+    );
+
+    const preserved = channel.adapter.preserveTurnAuth?.(followUpCall[1].auth, state);
+    expect(preserved?.attributes).toEqual({ "ink:slack-action-token": "tok-1" });
+    expect(preserved?.attributes).not.toHaveProperty("role");
+  });
 });
 
 describe("slackChannel messageContext.users", () => {

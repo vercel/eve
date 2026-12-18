@@ -218,6 +218,12 @@ export interface SlackChannelState extends UndeliveredReplyState {
    * @internal
    */
   agentSessionStatus?: SlackAgentSessionStatus | null;
+  actionToken?: { readonly attribute: string; readonly token: string } | null;
+  turnActionToken?: {
+    readonly attribute: string;
+    readonly principal: string;
+    readonly token: string;
+  } | null;
   /**
    * Stamped on the delivery of an edit or a message whose hook returned
    * `status: "deferred"`, so `deliver` can tell it from one that shows status.

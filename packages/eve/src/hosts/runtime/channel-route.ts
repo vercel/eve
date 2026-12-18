@@ -428,6 +428,10 @@ export function createChannelHandler(
             )
           : stepInput.message;
       const sanitizedMessage = sanitizeMessageByUploadPolicy(fetchedMessage, adapter.uploadPolicy);
+      const deliveredAuth =
+        adapterCtxPair !== undefined && adapter.preserveTurnAuth !== undefined
+          ? adapter.preserveTurnAuth(opts.auth, adapterCtxPair.ctx.state)
+          : opts.auth;
       const delivery =
         stepInput.answers !== undefined && stepInput.answers.length > 0
           ? await backend.deliverStepInput(sessionId, {
@@ -439,7 +443,7 @@ export function createChannelHandler(
               waitUntil,
             })
           : await backend.deliverStepInput(sessionId, {
-              auth: opts.auth,
+              auth: deliveredAuth,
               channelMeta,
               context: stepInput.context,
               deliveryId: effectiveDeliveryId,
