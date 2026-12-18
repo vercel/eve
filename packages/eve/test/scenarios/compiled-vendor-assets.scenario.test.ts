@@ -528,10 +528,11 @@ type Note = 'request from "./not-an-import"';`,
     const upstreamDeclarations = (await readdir(VERCEL_BLOB_DIST_ROOT, { recursive: true }))
       .filter((entry) => entry.endsWith(".d.ts"))
       .sort();
+    const generatedStubNames = new Set(["_undici.d.ts"]);
     const vendoredDeclarations = (
       await readdir(join(COMPILED_VENDOR_ROOT, "@vercel/blob"), { recursive: true })
     )
-      .filter((entry) => entry.endsWith(".d.ts"))
+      .filter((entry) => entry.endsWith(".d.ts") && !generatedStubNames.has(entry))
       .sort();
 
     expect(vendoredDeclarations).toEqual(upstreamDeclarations);
@@ -541,7 +542,9 @@ type Note = 'request from "./not-an-import"';`,
           readFile(join(VERCEL_BLOB_DIST_ROOT, declaration), "utf8"),
           readFile(join(COMPILED_VENDOR_ROOT, "@vercel/blob", declaration), "utf8"),
         ]);
-        expect(vendoredSource).toBe(upstreamSource);
+        expect(vendoredSource).toBe(
+          rewriteDeclarationImports(upstreamSource, { undici: "./_undici.js" }),
+        );
       }),
     );
   });

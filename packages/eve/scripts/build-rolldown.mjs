@@ -121,7 +121,6 @@ const EXTERNAL_PACKAGES = new Set([
   "rolldown",
   "solid-js",
   "svelte",
-  "undici",
   "vite",
   "vue",
 ]);

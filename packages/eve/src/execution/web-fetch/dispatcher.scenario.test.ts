@@ -5,11 +5,11 @@ import {
   getCACertificates,
   setDefaultCACertificates,
 } from "node:tls";
+import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from "node:zlib";
 
-import { Agent, Dispatcher1Wrapper } from "undici";
 import { describe, expect, it } from "vitest";
 
-import { createPublicDispatcher, fetchWithDispatcher } from "#execution/public-destination.js";
+import { readBoundedResponse, requestPublicDestination } from "#execution/public-destination.js";
 
 const LOCALHOST = {
   cert: `-----BEGIN CERTIFICATE-----
@@ -49,10 +49,38 @@ riz75EXgbj3XGdFK/EXSSfp5rWS6bs64ghQ7f5lO+qcEa9d4/UmADuQM
 -----END PRIVATE KEY-----`,
 };
 
-describe("undici dispatcher compatibility", () => {
-  it("bridges an undici 8 agent to Node fetch", async () => {
-    const server = createServer((_request, response) => {
-      response.end("wrapped response");
+describe("public destination HTTP/HTTPS transport", () => {
+  it("decompresses gzip, brotli, deflate, raw deflate, and empty compressed responses", async () => {
+    const server = createServer((request, response) => {
+      switch (request.url) {
+        case "/gzip":
+          response.writeHead(200, { "content-encoding": "gzip", "content-type": "text/plain" });
+          response.end(gzipSync(Buffer.from("gzipped body")));
+          return;
+        case "/br":
+          response.writeHead(200, { "content-encoding": "br", "content-type": "text/plain" });
+          response.end(brotliCompressSync(Buffer.from("brotli body")));
+          return;
+        case "/deflate":
+          response.writeHead(200, { "content-encoding": "deflate", "content-type": "text/plain" });
+          response.end(deflateSync(Buffer.from("deflate body")));
+          return;
+        case "/deflate-raw":
+          response.writeHead(200, { "content-encoding": "deflate", "content-type": "text/plain" });
+          response.end(deflateRawSync(Buffer.from("raw deflate body")));
+          return;
+        case "/empty-gzip":
+          response.writeHead(200, { "content-encoding": "gzip", "content-type": "text/plain" });
+          response.end();
+          return;
+        case "/redirect":
+          response.writeHead(302, { location: "/gzip" });
+          response.end();
+          return;
+        default:
+          response.writeHead(204);
+          response.end();
+      }
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 
@@ -60,18 +88,34 @@ describe("undici dispatcher compatibility", () => {
     if (address === null || typeof address === "string") {
       throw new Error("Expected an ephemeral TCP listener.");
     }
-
-    const dispatcher = new Dispatcher1Wrapper(new Agent());
+    const baseUrl = `http://127.0.0.1:${address.port}`;
 
     try {
-      const response = await fetch(`http://127.0.0.1:${address.port}`, {
-        dispatcher,
-      } as RequestInit & { dispatcher: Dispatcher1Wrapper });
+      for (const [path, expected] of [
+        ["/gzip", "gzipped body"],
+        ["/br", "brotli body"],
+        ["/deflate", "deflate body"],
+        ["/deflate-raw", "raw deflate body"],
+        ["/empty-gzip", ""],
+      ] as const) {
+        const raw = await requestPublicDestination(`${baseUrl}${path}`, { allowLoopback: true });
+        const bounded = await readBoundedResponse(raw, 1024);
+        expect(bounded.status).toBe(200);
+        await expect(bounded.text()).resolves.toBe(expected);
+      }
 
-      expect(response.status).toBe(200);
-      await expect(response.text()).resolves.toBe("wrapped response");
+      const noContent = await requestPublicDestination(`${baseUrl}/empty`, { allowLoopback: true });
+      expect(noContent.status).toBe(204);
+      expect(noContent.body).toBeNull();
+
+      await expect(
+        requestPublicDestination(
+          `${baseUrl}/redirect`,
+          { allowLoopback: true },
+          { redirect: "error" },
+        ),
+      ).rejects.toThrow("Unexpected redirect response.");
     } finally {
-      await dispatcher.close();
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error === undefined ? resolve() : reject(error)));
       });
@@ -106,17 +150,14 @@ describe("undici dispatcher compatibility", () => {
       throw new Error("Expected an ephemeral TCP listener.");
     }
 
-    const dispatcher = await createPublicDispatcher({ allowLoopback: true });
-
     try {
-      const error = await fetchWithDispatcher(`https://localhost:${address.port}`, {
-        dispatcher,
+      const error = await requestPublicDestination(`https://localhost:${address.port}`, {
+        allowLoopback: true,
       }).catch((error: unknown) => error);
 
       expect(uncaught).toEqual([]);
-      expect(error).toMatchObject({ cause: { code: "ERR_TLS_CERT_ALTNAME_INVALID" } });
+      expect(error).toMatchObject({ code: "ERR_TLS_CERT_ALTNAME_INVALID" });
     } finally {
-      await dispatcher.destroy();
       server.close();
       process.setUncaughtExceptionCaptureCallback(null);
       setDefaultCACertificates(defaultCertificates);

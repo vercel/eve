@@ -1,10 +1,9 @@
 import { NonRetryableError } from "#shared/run-errors.js";
 import {
   assertPublicHostname,
-  createPublicDispatcher,
-  fetchWithDispatcher,
   findUnsafeDestinationError,
   readBoundedResponse,
+  requestPublicDestination,
   UnsafeDestinationError,
 } from "#execution/public-destination.js";
 import { isLocalDevelopmentServer } from "#internal/application/dev-environment.js";
@@ -86,18 +85,12 @@ async function requestCallback(
   }
   const policy = { allowLoopback: isLocalDevelopmentServer() };
   assertPublicHostname(url.hostname, policy);
-  const dispatcher = await createPublicDispatcher(policy);
-  try {
-    const response = await fetchWithDispatcher(urlText, {
-      ...init,
-      dispatcher,
-      method: "POST",
-      redirect: "error",
-    });
-    return await readBoundedResponse(response, MAX_CALLBACK_RESPONSE_BYTES);
-  } finally {
-    await dispatcher.close();
-  }
+  const response = await requestPublicDestination(url, policy, {
+    ...init,
+    method: "POST",
+    redirect: "error",
+  });
+  return await readBoundedResponse(response, MAX_CALLBACK_RESPONSE_BYTES);
 }
 
 function callbackLogFields(input: { readonly body: unknown; readonly url: string }) {

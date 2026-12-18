@@ -1,18 +1,18 @@
 import type { LookupAddress } from "node:dns";
+import { EventEmitter } from "node:events";
+import type { IncomingMessage, RequestOptions } from "node:http";
 import { isIP, type LookupFunction } from "node:net";
+import { Readable } from "node:stream";
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { requestPublicUrl } from "#execution/web-fetch/request.js";
 
 const networkMocks = vi.hoisted(() => ({
-  agentClose: vi.fn(),
-  agentInstances: [] as unknown[],
-  agentOptions: [] as unknown[],
-  dispatcherInstances: [] as unknown[],
-  dispatcherTargets: [] as unknown[],
-  fetch: vi.fn(),
+  httpsRequest: vi.fn(),
   lookup: vi.fn(),
+  requestOptions: [] as RequestOptions[],
+  requestUrls: [] as URL[],
   socketAddresses: [] as unknown[],
 }));
 
@@ -20,33 +20,8 @@ vi.mock("node:dns", () => ({
   lookup: networkMocks.lookup,
 }));
 
-vi.mock("undici", () => ({
-  Agent: class MockAgent {
-    readonly options: unknown;
-
-    constructor(options: unknown) {
-      this.options = options;
-      networkMocks.agentInstances.push(this);
-      networkMocks.agentOptions.push(options);
-    }
-
-    close(): Promise<void> {
-      return networkMocks.agentClose();
-    }
-  },
-  Dispatcher1Wrapper: class MockDispatcher1Wrapper {
-    readonly dispatcher: { readonly options: unknown; close(): Promise<void> };
-
-    constructor(dispatcher: { readonly options: unknown; close(): Promise<void> }) {
-      this.dispatcher = dispatcher;
-      networkMocks.dispatcherInstances.push(this);
-      networkMocks.dispatcherTargets.push(dispatcher);
-    }
-
-    close(): Promise<void> {
-      return this.dispatcher.close();
-    }
-  },
+vi.mock("node:https", () => ({
+  request: networkMocks.httpsRequest,
 }));
 
 const REQUEST_OPTIONS = {
@@ -62,14 +37,9 @@ interface MockResponse {
 }
 
 beforeEach(() => {
-  networkMocks.agentClose.mockReset();
-  networkMocks.agentClose.mockResolvedValue(undefined);
-  networkMocks.agentInstances.length = 0;
-  networkMocks.agentOptions.length = 0;
-  networkMocks.dispatcherInstances.length = 0;
-  networkMocks.dispatcherTargets.length = 0;
-  networkMocks.fetch.mockReset();
-  vi.stubGlobal("fetch", networkMocks.fetch);
+  networkMocks.httpsRequest.mockReset();
+  networkMocks.requestOptions.length = 0;
+  networkMocks.requestUrls.length = 0;
   networkMocks.lookup.mockReset();
   networkMocks.lookup.mockImplementation(
     (
@@ -81,10 +51,6 @@ beforeEach(() => {
   networkMocks.socketAddresses.length = 0;
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
-
 describe("requestPublicUrl", () => {
   it("rejects HTTP and non-network URLs", async () => {
     for (const url of ["http://example.com", "file:///etc/passwd"]) {
@@ -94,7 +60,7 @@ describe("requestPublicUrl", () => {
     }
 
     expect(networkMocks.lookup).not.toHaveBeenCalled();
-    expect(networkMocks.fetch).not.toHaveBeenCalled();
+    expect(networkMocks.httpsRequest).not.toHaveBeenCalled();
   });
 
   it("rejects direct loopback, private, link-local, and address-translation targets", async () => {
@@ -115,7 +81,7 @@ describe("requestPublicUrl", () => {
     }
 
     expect(networkMocks.lookup).not.toHaveBeenCalled();
-    expect(networkMocks.fetch).not.toHaveBeenCalled();
+    expect(networkMocks.httpsRequest).not.toHaveBeenCalled();
   });
 
   it("rejects localhost names before DNS resolution", async () => {
@@ -144,8 +110,7 @@ describe("requestPublicUrl", () => {
       "URL must not target localhost, private, link-local, or reserved IP addresses",
     );
 
-    expect(networkMocks.fetch).toHaveBeenCalledTimes(1);
-    expect(networkMocks.agentClose).toHaveBeenCalledTimes(1);
+    expect(networkMocks.httpsRequest).toHaveBeenCalledTimes(1);
   });
 
   it("resolves and validates addresses inside the socket lookup", async () => {
@@ -161,11 +126,11 @@ describe("requestPublicUrl", () => {
     const response = await requestPublicUrl("https://example.com/page", REQUEST_OPTIONS);
 
     expect(await response.text()).toBe("public content");
-    expect(networkMocks.fetch).toHaveBeenCalledTimes(1);
-    expect(networkMocks.agentClose).toHaveBeenCalledTimes(1);
+    expect(networkMocks.httpsRequest).toHaveBeenCalledTimes(1);
 
-    const agentOptions = readAgentOptions(0);
-    expect(agentOptions.connect.lookup).toBeTypeOf("function");
+    const requestOptions = networkMocks.requestOptions[0]!;
+    expect(requestOptions.agent).toBe(false);
+    expect(requestOptions.lookup).toBeTypeOf("function");
     expect(networkMocks.socketAddresses).toEqual([
       [
         { address: "2606:2800:220:1:248:1893:25c8:1946", family: 6 },
@@ -180,28 +145,6 @@ describe("requestPublicUrl", () => {
       },
       expect.any(Function),
     );
-
-    const [, fetchOptions] = networkMocks.fetch.mock.calls[0]!;
-    expect(fetchOptions).toMatchObject({
-      dispatcher: expect.anything(),
-      redirect: "manual",
-    });
-  });
-
-  it("wraps the agent for Node fetch's legacy dispatcher API", async () => {
-    queueResponse({ body: "public content" });
-
-    await requestPublicUrl("https://example.com/page", REQUEST_OPTIONS);
-
-    const [, fetchOptions] = networkMocks.fetch.mock.calls[0]!;
-    const fetchDispatcher = (
-      fetchOptions as RequestInit & {
-        dispatcher: unknown;
-      }
-    ).dispatcher;
-
-    expect(networkMocks.dispatcherTargets).toEqual(networkMocks.agentInstances);
-    expect(fetchDispatcher).toBe(networkMocks.dispatcherInstances[0]);
   });
 
   it("rejects private redirect targets without requesting them", async () => {
@@ -214,8 +157,7 @@ describe("requestPublicUrl", () => {
       "URL must not target localhost, private, link-local, or reserved IP addresses",
     );
 
-    expect(networkMocks.fetch).toHaveBeenCalledTimes(1);
-    expect(networkMocks.agentClose).toHaveBeenCalledTimes(1);
+    expect(networkMocks.httpsRequest).toHaveBeenCalledTimes(1);
     expect(networkMocks.lookup).toHaveBeenCalledTimes(1);
   });
 
@@ -229,8 +171,7 @@ describe("requestPublicUrl", () => {
       "URL must start with https://",
     );
 
-    expect(networkMocks.fetch).toHaveBeenCalledTimes(1);
-    expect(networkMocks.agentClose).toHaveBeenCalledTimes(1);
+    expect(networkMocks.httpsRequest).toHaveBeenCalledTimes(1);
     expect(networkMocks.lookup).toHaveBeenCalledTimes(1);
   });
 
@@ -245,12 +186,9 @@ describe("requestPublicUrl", () => {
     const response = await requestPublicUrl("https://example.com/start", REQUEST_OPTIONS);
 
     expect(response.status).toBe(301);
-    expect(networkMocks.fetch).toHaveBeenCalledTimes(11);
-    expect(networkMocks.agentClose).toHaveBeenCalledTimes(11);
+    expect(networkMocks.httpsRequest).toHaveBeenCalledTimes(11);
     expect(networkMocks.lookup).toHaveBeenCalledTimes(11);
-    expect(networkMocks.fetch.mock.calls[10]![0]).toEqual(
-      new URL("https://example.com/redirect-10"),
-    );
+    expect(networkMocks.requestUrls[10]).toEqual(new URL("https://example.com/redirect-10"));
   });
 
   it("rejects declared and streamed bodies over the response limit", async () => {
@@ -269,19 +207,46 @@ describe("requestPublicUrl", () => {
     await expect(requestPublicUrl("https://example.com/streamed", REQUEST_OPTIONS)).rejects.toThrow(
       "Response too large",
     );
-
-    expect(networkMocks.agentClose).toHaveBeenCalledTimes(2);
   });
 });
 
 function queueResponse(response: MockResponse): void {
-  networkMocks.fetch.mockImplementationOnce(async (input: URL, options: RequestInit) => {
-    await connectThroughDispatcher(input, options);
-    return new Response(response.body ?? "", {
-      headers: response.headers,
-      status: response.status ?? 200,
-    });
-  });
+  networkMocks.httpsRequest.mockImplementationOnce(
+    (url: URL, options: RequestOptions, onResponse: (res: IncomingMessage) => void) => {
+      networkMocks.requestUrls.push(url);
+      networkMocks.requestOptions.push(options);
+
+      const req = Object.assign(new EventEmitter(), {
+        destroyed: false,
+        destroy() {
+          this.destroyed = true;
+          return this;
+        },
+        end() {
+          void connectThroughLookup(url, options.lookup as LookupFunction | undefined).then(
+            () => {
+              const rawHeaders: string[] = [];
+              for (const [key, value] of Object.entries(response.headers ?? {})) {
+                rawHeaders.push(key, value);
+              }
+              const body = response.body ?? "";
+              const res = Object.assign(Readable.from(body.length > 0 ? [Buffer.from(body)] : []), {
+                rawHeaders,
+                statusCode: response.status ?? 200,
+                statusMessage: "",
+              });
+              onResponse(res as IncomingMessage);
+            },
+            (error: Error) => {
+              req.emit("error", error);
+            },
+          );
+          return this;
+        },
+      });
+      return req;
+    },
+  );
 }
 
 function queueLookup(addresses: LookupAddress[]): void {
@@ -292,10 +257,6 @@ function queueLookup(addresses: LookupAddress[]): void {
       callback: (error: Error | null, addresses: LookupAddress[]) => void,
     ) => callback(null, addresses),
   );
-}
-
-function readAgentOptions(index: number): { connect: { lookup?: LookupFunction } } {
-  return networkMocks.agentOptions[index] as { connect: { lookup?: LookupFunction } };
 }
 
 function runLookup(publicLookup: LookupFunction | undefined, hostname: string): Promise<unknown> {
@@ -313,18 +274,15 @@ function runLookup(publicLookup: LookupFunction | undefined, hostname: string): 
   });
 }
 
-async function connectThroughDispatcher(input: URL, options: RequestInit): Promise<void> {
+async function connectThroughLookup(
+  input: URL,
+  publicLookup: LookupFunction | undefined,
+): Promise<void> {
   const hostname = input.hostname.replace(/^\[(.*)\]$/u, "$1");
   if (isIP(hostname) !== 0) {
     return;
   }
 
-  const dispatcher = (
-    options as RequestInit & {
-      dispatcher: { dispatcher: { options: unknown } };
-    }
-  ).dispatcher;
-  const agentOptions = dispatcher.dispatcher.options as { connect: { lookup?: LookupFunction } };
-  const addresses = await runLookup(agentOptions.connect.lookup, hostname);
+  const addresses = await runLookup(publicLookup, hostname);
   networkMocks.socketAddresses.push(addresses);
 }

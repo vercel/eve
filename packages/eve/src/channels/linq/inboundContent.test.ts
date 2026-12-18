@@ -1,24 +1,43 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Message } from "#compiled/chat/index.js";
 import { linqQuotedMessage, rehydrateLinqAttachment } from "#channels/linq/inboundContent.js";
+import type {
+  PublicDestinationPolicy,
+  PublicDestinationRequestInit,
+} from "#execution/public-destination.js";
 
+const requestPublicDestinationMock = vi.hoisted(() =>
+  vi.fn<
+    (
+      url: string | URL,
+      policy: PublicDestinationPolicy,
+      init?: PublicDestinationRequestInit,
+    ) => Promise<Response>
+  >(),
+);
+
+vi.mock("#execution/public-destination.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/public-destination.js")>()),
+  requestPublicDestination: requestPublicDestinationMock,
+}));
+
+beforeEach(() => requestPublicDestinationMock.mockReset());
 afterEach(() => vi.restoreAllMocks());
 
 describe("Linq attachment downloads", () => {
   it.each(["http://files.example/photo.png", "https://localhost/photo.png"])(
     "refuses a non-public-HTTPS destination without fetching: %s",
     async (url) => {
-      const fetchMock = vi.spyOn(globalThis, "fetch");
       const attachment = rehydrateLinqAttachment({ type: "image", url });
 
       await expect(attachment.fetchData!()).rejects.toThrow();
-      expect(fetchMock).not.toHaveBeenCalled();
+      expect(requestPublicDestinationMock).not.toHaveBeenCalled();
     },
   );
 
   it("preserves the upload-limit explanation for oversized downloads", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    requestPublicDestinationMock.mockResolvedValue(
       new Response(null, {
         headers: { "content-length": String(25 * 1024 * 1024 + 1) },
       }),
@@ -35,14 +54,16 @@ describe("Linq attachment downloads", () => {
   });
 
   it("downloads public HTTPS attachments as bytes without credentials", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("photo"));
+    requestPublicDestinationMock.mockResolvedValue(new Response("photo"));
     const attachment = rehydrateLinqAttachment({
       type: "image",
       url: "https://files.example/photo.png",
     });
 
     await expect(attachment.fetchData!()).resolves.toEqual(Buffer.from("photo"));
-    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).has("authorization")).toBe(false);
+    expect(
+      new Headers(requestPublicDestinationMock.mock.calls[0]?.[2]?.headers).has("authorization"),
+    ).toBe(false);
   });
 });
 

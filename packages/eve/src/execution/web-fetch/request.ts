@@ -1,11 +1,8 @@
-import type { Dispatcher1Wrapper } from "undici";
-
 import {
   assertPublicHostname,
   cancelResponseBody,
-  createPublicDispatcher,
-  fetchWithDispatcher,
   readBoundedResponse,
+  requestPublicDestination,
 } from "#execution/public-destination.js";
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -25,25 +22,26 @@ export async function requestPublicUrl(
   let url = parseHttpsUrl(urlText);
 
   for (let redirectCount = 0; ; redirectCount++) {
-    const { dispatcher, response } = await requestOnce(url, options);
+    assertPublicHostname(url.hostname, WEB_FETCH_DESTINATION_POLICY);
+    const response = await requestPublicDestination(url, WEB_FETCH_DESTINATION_POLICY, {
+      headers: options.headers,
+      redirect: "manual",
+      signal: options.signal,
+    });
 
-    try {
-      const location = response.headers.get("location");
+    const location = response.headers.get("location");
 
-      if (
-        location !== null &&
-        REDIRECT_STATUSES.has(response.status) &&
-        redirectCount < MAX_REDIRECTS
-      ) {
-        await cancelResponseBody(response);
-        url = parseHttpsUrl(new URL(location, url).toString());
-        continue;
-      }
-
-      return await readBoundedResponse(response, options.maxResponseSize);
-    } finally {
-      await dispatcher.close();
+    if (
+      location !== null &&
+      REDIRECT_STATUSES.has(response.status) &&
+      redirectCount < MAX_REDIRECTS
+    ) {
+      await cancelResponseBody(response);
+      url = parseHttpsUrl(new URL(location, url).toString());
+      continue;
     }
+
+    return await readBoundedResponse(response, options.maxResponseSize);
   }
 }
 
@@ -61,25 +59,4 @@ function parseHttpsUrl(urlText: string): URL {
   }
 
   return url;
-}
-
-async function requestOnce(
-  url: URL,
-  options: PublicUrlRequestOptions,
-): Promise<{ readonly dispatcher: Dispatcher1Wrapper; readonly response: Response }> {
-  assertPublicHostname(url.hostname, WEB_FETCH_DESTINATION_POLICY);
-  const dispatcher = await createPublicDispatcher(WEB_FETCH_DESTINATION_POLICY);
-
-  try {
-    const response = await fetchWithDispatcher(url, {
-      dispatcher,
-      headers: options.headers,
-      redirect: "manual",
-      signal: options.signal,
-    });
-    return { dispatcher, response };
-  } catch (error) {
-    await dispatcher.close();
-    throw error;
-  }
 }
