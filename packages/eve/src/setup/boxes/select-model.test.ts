@@ -48,10 +48,10 @@ const CATALOG: GatewayCatalogModel[] = [
     toggleReasoning: false,
   },
   {
-    id: "openai/gpt-6-luna-fast",
-    name: "GPT-6 Luna Fast",
+    id: "google/gemini-helium",
+    name: "Gemini Helium",
     type: "language",
-    owned_by: "openai",
+    owned_by: "google",
     released: 100,
     tags: ["reasoning"],
     reasoningEfforts: [],
@@ -81,24 +81,24 @@ describe("modelOptionsFromCatalog", () => {
     const options = modelOptionsFromCatalog(CATALOG);
 
     expect(options.map((option) => option.value)).toEqual([
-      "openai/gpt-6-luna-fast",
+      "google/gemini-helium",
       "zai/glm-4.6",
       "openai/gpt-5-mini",
     ]);
     expect(options.filter((option) => option.featured).map((o) => o.value)).toEqual([
-      "openai/gpt-6-luna-fast",
+      "google/gemini-helium",
     ]);
-    expect(options[0]?.hint).toBe("OpenAI");
+    expect(options[0]?.hint).toBe("Google");
   });
 
   it("falls back to the static shortlist without a catalog or matches", () => {
     for (const catalog of [undefined, [] as GatewayCatalogModel[]]) {
       const options = modelOptionsFromCatalog(catalog);
       expect(options[0]).toEqual({
-        id: "openai/gpt-6-luna-fast",
-        value: "openai/gpt-6-luna-fast",
-        label: "GPT-6 Luna Fast",
-        hint: "OpenAI",
+        id: "google/gemini-helium",
+        value: "google/gemini-helium",
+        label: "Gemini Helium",
+        hint: "Google",
         featured: true,
       });
       expect(options.map((option) => option.value)).toContain("google/gemini-3.5");
@@ -121,13 +121,13 @@ describe("modelOptionsFromCatalog", () => {
     ]);
 
     expect(options.map((option) => option.value)).toEqual([
-      "openai/gpt-6-luna-fast",
+      "google/gemini-helium",
       "anthropic/claude-opus-4.8",
       "zai/glm-4.6",
       "openai/gpt-5-mini",
     ]);
     expect(options.filter((option) => option.featured).map((o) => o.value)).toEqual([
-      "openai/gpt-6-luna-fast",
+      "google/gemini-helium",
       "anthropic/claude-opus-4.8",
     ]);
   });

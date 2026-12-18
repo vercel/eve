@@ -55,13 +55,13 @@ In an interactive terminal, eve opens the TUI after scaffolding. Pass `-n` or `-
 
 New projects use the parent workspace's package manager, or the one that launched `eve init` when there is no workspace.
 
-| Flag                    | Type   | Default                                              | Description                                                                                                                   |
-| ----------------------- | ------ | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `--model <model>`       | string | `openai/gpt-6-luna-fast`                             | Set the root agent's AI Gateway model ID.                                                                                     |
-| `--reasoning <effort>`  | enum   | `high` without `--model`; otherwise provider default | Set reasoning to `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. `provider-default` leaves the field unauthored.      |
-| `--agents <names>`      | string | unset                                                | Create a new workspace with comma-separated agent names, such as `support,research`, or add members to an existing workspace. |
-| `-y, --yes`             | flag   | off                                                  | Has no effect and prints a warning.                                                                                           |
-| `-n, --non-interactive` | flag   | off                                                  | Scaffold and install dependencies without starting development.                                                               |
+| Flag                    | Type   | Default                                                | Description                                                                                                                   |
+| ----------------------- | ------ | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `--model <model>`       | string | `google/gemini-helium`                                 | Set the root agent's AI Gateway model ID.                                                                                     |
+| `--reasoning <effort>`  | enum   | `medium` without `--model`; otherwise provider default | Set reasoning to `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. `provider-default` leaves the field unauthored.      |
+| `--agents <names>`      | string | unset                                                  | Create a new workspace with comma-separated agent names, such as `support,research`, or add members to an existing workspace. |
+| `-y, --yes`             | flag   | off                                                    | Has no effect and prints a warning.                                                                                           |
+| `-n, --non-interactive` | flag   | off                                                    | Scaffold and install dependencies without starting development.                                                               |
 
 ## `eve extension`
 

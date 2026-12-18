@@ -47,7 +47,7 @@ const ROOT_TYPE_DEFINITIONS = fileURLToPath(
 const TSC_BIN_PATH = fileURLToPath(
   new URL("../../../../node_modules/typescript/bin/tsc", import.meta.url),
 );
-const DEFAULT_AGENT_MODEL_ID = "openai/gpt-6-luna-fast";
+const DEFAULT_AGENT_MODEL_ID = "google/gemini-helium";
 
 function applicationOwnedEntries<TEntry extends { readonly sourceId: string }>(
   hostMetadata: HostBuildMetadata,
@@ -133,7 +133,7 @@ describe("compiler artifacts", () => {
         id: DEFAULT_AGENT_MODEL_ID,
       },
       name: "test-agent",
-      reasoning: "high",
+      reasoning: "medium",
     });
     expect(withoutConfig.graph.root.agent.config?.source).toMatchObject({
       logicalPath: "agent.ts",
@@ -148,10 +148,10 @@ describe("compiler artifacts", () => {
 
     await writeFile(
       join(agentRoot, "agent.mjs"),
-      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-6-luna-fast" });\n',
+      'import { defineAgent } from "eve";\nexport default defineAgent({ model: "google/gemini-helium" });\n',
     );
     const authoredConfig = await compileAgent({ startPath: appRoot });
-    expect(authoredConfig.graph.root.agent.config?.model?.id).toBe("openai/gpt-6-luna-fast");
+    expect(authoredConfig.graph.root.agent.config?.model?.id).toBe("google/gemini-helium");
     expect(authoredConfig.graph.root.agent.config?.reasoning).toBeUndefined();
 
     await writeFile(
