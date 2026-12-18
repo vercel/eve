@@ -32,6 +32,7 @@ const HARNESS: unique symbol = Symbol.for("eve:harness");
 export { isBrandedToolEntry as isBrandedTool } from "#shared/dynamic-sentinel.js";
 
 export const HARNESS_STAGE = {
+  admitLengthCalls: 1 << 12,
   call: 1 << 0,
   compact: 1 << 1,
   instructions: 1 << 3,
@@ -41,6 +42,7 @@ export const HARNESS_STAGE = {
   projectToolOutput: 1 << 10,
   provideTools: 1 << 7,
   request: 1 << 8,
+  scheduleToolCalls: 1 << 11,
   tools: 1 << 9,
   turnContext: 1 << 2,
 } as const;
@@ -359,6 +361,33 @@ export interface InternalHarnessRequestContext extends HarnessRequestContext {
   readonly attachments?: RequestAttachments;
 }
 
+export interface ScheduledToolCallInput {
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly input: unknown;
+}
+
+export interface ToolCallScheduleDirective {
+  readonly lock?: string;
+  readonly eager?: boolean;
+}
+
+export type ToolCallScheduleResult =
+  | readonly (ToolCallScheduleDirective | undefined)[]
+  | Readonly<Record<string, ToolCallScheduleDirective | undefined>>;
+
+export type LengthCallAdmissionResult = boolean | readonly string[];
+
+export interface HarnessToolScheduleContext {
+  readonly step: number;
+  readonly model: HarnessModelSnapshot | undefined;
+  readonly session: {
+    readonly id: string;
+    readonly turnId?: string;
+  };
+  readonly state: Readonly<Record<string, unknown>>;
+}
+
 export interface HarnessCallOverrides extends HarnessModelOptions {
   readonly model?: PublicAgentStaticModelDefinition;
   readonly instructions?: InstructionsInput;
@@ -434,6 +463,14 @@ export interface InternalHarnessDefinition extends Omit<HarnessDefinition, "requ
     ctx: HarnessProjectToolOutputContext,
     below: Below<ToolModelOutput>,
   ) => Maybe<ToolModelOutput>;
+  readonly scheduleToolCalls?: (
+    ctx: HarnessToolScheduleContext,
+    calls: readonly ScheduledToolCallInput[],
+  ) => Maybe<ToolCallScheduleResult>;
+  readonly admitLengthCalls?: (
+    ctx: HarnessToolScheduleContext,
+    completeCalls: readonly ScheduledToolCallInput[],
+  ) => Maybe<LengthCallAdmissionResult>;
 }
 
 export interface Harness {
@@ -443,6 +480,11 @@ export interface Harness {
 }
 
 const STAGES: ReadonlySet<string> = /*#__PURE__*/ new Set(Object.keys(HARNESS_STAGE));
+const INTERNAL_STAGES: ReadonlySet<string> = /*#__PURE__*/ new Set([
+  "admitLengthCalls",
+  "projectToolOutput",
+  "scheduleToolCalls",
+]);
 const STAGE_TYPES: Readonly<Record<string, readonly string[]>> = {
   instructions: ["function", "string"],
   on: ["object"],
@@ -548,9 +590,9 @@ function check(
   }
   for (const [key, value] of Object.entries(definition)) {
     if (key === "use" || key === "extends" || value === undefined) continue;
-    if (!STAGES.has(key) || (!allowInternal && key === "projectToolOutput")) {
+    if (!STAGES.has(key) || (!allowInternal && INTERNAL_STAGES.has(key))) {
       const list = [...STAGES]
-        .filter((stage) => allowInternal || stage !== "projectToolOutput")
+        .filter((stage) => allowInternal || !INTERNAL_STAGES.has(stage))
         .join(", ");
       throw new Error(
         `A harness layer has no "${key}" stage. Stages: ${list}; layer options: use, extends.`,
