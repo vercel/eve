@@ -1,5 +1,9 @@
 import extension from "../extension.ts";
-import { defineBoardSchedulesTool } from "../lib/tools.ts";
+import { defineBoardSchedulesTool, gateBoardTool } from "../lib/tools.ts";
 
 /** Lists pending scheduled board messages. */
-export default defineBoardSchedulesTool(() => extension.config);
+export default gateBoardTool(
+  "schedules",
+  () => extension.config,
+  () => defineBoardSchedulesTool(() => extension.config),
+);

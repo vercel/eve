@@ -1,5 +1,9 @@
 import extension from "../extension.ts";
-import { defineBoardNoteTool } from "../lib/tools.ts";
+import { defineBoardNoteTool, gateBoardTool } from "../lib/tools.ts";
 
 /** Keeps a reply on the board only, without syncing it to Slack, GitHub, or Linear. */
-export default defineBoardNoteTool(() => extension.config);
+export default gateBoardTool(
+  "note",
+  () => extension.config,
+  () => defineBoardNoteTool(() => extension.config),
+);

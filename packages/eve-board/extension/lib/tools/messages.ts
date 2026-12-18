@@ -20,7 +20,6 @@ import {
 } from "./shared.ts";
 import { summarize, summarizeThread, written } from "./summarizers.ts";
 
-/** Lists the boards the agent can access. */
 export function defineBoardBoardsTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -38,7 +37,6 @@ export function defineBoardBoardsTool(settings: Settings) {
   });
 }
 
-/** Lists the board's channels. */
 export function defineBoardChannelsTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -52,7 +50,6 @@ export function defineBoardChannelsTool(settings: Settings) {
   });
 }
 
-/** Reads a thread, or a channel's threads. */
 export function defineBoardReadTool(settings: Settings) {
   return defineTool({
     description:
@@ -115,7 +112,6 @@ export function defineBoardReadTool(settings: Settings) {
   });
 }
 
-/** Starts a thread in a channel. */
 export function defineBoardPostTool(settings: Settings) {
   return defineTool({
     description: `Start a new board thread in a channel. Reply in an existing thread instead when one fits. ${SHARED}`,
@@ -141,7 +137,6 @@ export function defineBoardPostTool(settings: Settings) {
   });
 }
 
-/** Replies in a thread. */
 export function defineBoardReplyTool(settings: Settings) {
   return defineTool({
     description: `Post in a board thread right away, before your turn ends: progress while you work, a reply with files, or a reply in another thread. Defaults to this session's thread. In a session a board message started, your wake-up message says whether your final message is posted there when your turn ends: if it is, don't repeat it here, and if it is not, this is how you reply. If a reply already says everything, such as files with a line about them, end your turn with \`no_reply\`. ${SHARED}`,
@@ -178,7 +173,6 @@ export function defineBoardReplyTool(settings: Settings) {
   });
 }
 
-/** Keeps a note in a thread, on the board only. */
 export function defineBoardNoteTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -202,7 +196,6 @@ export function defineBoardNoteTool(settings: Settings) {
   });
 }
 
-/** Reacts to a message. */
 export function defineBoardReactTool(settings: Settings) {
   return defineTool({
     description:
@@ -220,7 +213,6 @@ export function defineBoardReactTool(settings: Settings) {
   });
 }
 
-/** Sets or unsets labels on a thread. */
 export function defineBoardLabelTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -251,7 +243,6 @@ export function defineBoardLabelTool(settings: Settings) {
   });
 }
 
-/** Lists the board's actors, to mention them. */
 export function defineBoardActorsTool(settings: Settings) {
   return defineTool({
     deferred: true,

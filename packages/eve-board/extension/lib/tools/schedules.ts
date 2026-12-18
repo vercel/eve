@@ -17,7 +17,6 @@ import {
   type Settings,
 } from "./shared.ts";
 
-/** Schedules a message that wakes the agent later. */
 export function defineBoardScheduleTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -58,7 +57,6 @@ export function defineBoardScheduleTool(settings: Settings) {
   });
 }
 
-/** Cancels a scheduled message. */
 export function defineBoardCancelScheduleTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -74,7 +72,6 @@ export function defineBoardCancelScheduleTool(settings: Settings) {
   });
 }
 
-/** Lists pending scheduled messages. */
 export function defineBoardSchedulesTool(settings: Settings) {
   return defineTool({
     deferred: true,
