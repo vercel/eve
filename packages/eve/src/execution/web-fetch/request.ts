@@ -1,11 +1,10 @@
-import type { Dispatcher1Wrapper } from "undici";
-
 import {
   assertPublicHostname,
   cancelResponseBody,
   createPublicDispatcher,
   fetchWithDispatcher,
   readBoundedResponse,
+  type PublicDestinationDispatcher,
 } from "#execution/public-destination.js";
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -66,7 +65,7 @@ function parseHttpsUrl(urlText: string): URL {
 async function requestOnce(
   url: URL,
   options: PublicUrlRequestOptions,
-): Promise<{ readonly dispatcher: Dispatcher1Wrapper; readonly response: Response }> {
+): Promise<{ readonly dispatcher: PublicDestinationDispatcher; readonly response: Response }> {
   assertPublicHostname(url.hostname, WEB_FETCH_DESTINATION_POLICY);
   const dispatcher = await createPublicDispatcher(WEB_FETCH_DESTINATION_POLICY);
 

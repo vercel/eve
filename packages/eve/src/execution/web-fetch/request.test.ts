@@ -1,5 +1,7 @@
 import type { LookupAddress } from "node:dns";
+import { EventEmitter } from "node:events";
 import { isIP, type LookupFunction } from "node:net";
+import { PassThrough } from "node:stream";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -12,12 +14,17 @@ const networkMocks = vi.hoisted(() => ({
   dispatcherInstances: [] as unknown[],
   dispatcherTargets: [] as unknown[],
   fetch: vi.fn(),
+  httpsRequest: vi.fn(),
   lookup: vi.fn(),
   socketAddresses: [] as unknown[],
 }));
 
 vi.mock("node:dns", () => ({
   lookup: networkMocks.lookup,
+}));
+
+vi.mock("node:https", () => ({
+  request: networkMocks.httpsRequest,
 }));
 
 vi.mock("undici", () => ({
@@ -69,6 +76,7 @@ beforeEach(() => {
   networkMocks.dispatcherInstances.length = 0;
   networkMocks.dispatcherTargets.length = 0;
   networkMocks.fetch.mockReset();
+  networkMocks.httpsRequest.mockReset();
   vi.stubGlobal("fetch", networkMocks.fetch);
   networkMocks.lookup.mockReset();
   networkMocks.lookup.mockImplementation(
@@ -272,7 +280,145 @@ describe("requestPublicUrl", () => {
 
     expect(networkMocks.agentClose).toHaveBeenCalledTimes(2);
   });
+
+  describe("under Bun", () => {
+    beforeEach(() => {
+      vi.stubGlobal("Bun", {});
+    });
+
+    it("rejects a hostname resolving to a private address via node:https lookup without calling global fetch", async () => {
+      queueLookup([
+        { address: "93.184.216.34", family: 4 },
+        { address: "10.0.0.1", family: 4 },
+      ]);
+      queueHttpsResponse({ body: "should not reach server" });
+
+      await expect(
+        requestPublicUrl("https://example.com/private", REQUEST_OPTIONS),
+      ).rejects.toThrow(
+        "URL must not target localhost, private, link-local, or reserved IP addresses",
+      );
+
+      expect(networkMocks.httpsRequest).toHaveBeenCalledTimes(1);
+      expect(networkMocks.fetch).not.toHaveBeenCalled();
+      expect(networkMocks.dispatcherInstances).toHaveLength(0);
+    });
+
+    it("resolves public hostnames through node:https lookup and re-checks each redirect hop", async () => {
+      queueLookup([{ address: "93.184.216.34", family: 4 }]);
+      queueHttpsResponse({
+        headers: { location: "https://cdn.example.com/final" },
+        status: 302,
+      });
+      queueLookup([{ address: "93.184.216.35", family: 4 }]);
+      queueHttpsResponse({
+        body: "bun public content",
+        headers: { "content-type": "text/plain" },
+      });
+
+      const response = await requestPublicUrl("https://example.com/start", REQUEST_OPTIONS);
+
+      expect(await response.text()).toBe("bun public content");
+      expect(networkMocks.httpsRequest).toHaveBeenCalledTimes(2);
+      expect(networkMocks.fetch).not.toHaveBeenCalled();
+      expect(networkMocks.dispatcherInstances).toHaveLength(0);
+      expect(networkMocks.socketAddresses).toEqual([
+        [{ address: "93.184.216.34", family: 4 }],
+        [{ address: "93.184.216.35", family: 4 }],
+      ]);
+      expect(networkMocks.httpsRequest.mock.calls[0]![1]).toMatchObject({
+        agent: false,
+        lookup: expect.any(Function),
+        method: "GET",
+      });
+    });
+
+    it("rejects redirect targets that resolve to loopback or private addresses under Bun", async () => {
+      queueLookup([{ address: "93.184.216.34", family: 4 }]);
+      queueHttpsResponse({
+        headers: { location: "https://internal.example.com/secret" },
+        status: 302,
+      });
+      queueLookup([{ address: "::1", family: 6 }]);
+      queueHttpsResponse({ body: "secret" });
+
+      await expect(requestPublicUrl("https://example.com/start", REQUEST_OPTIONS)).rejects.toThrow(
+        "URL must not target localhost, private, link-local, or reserved IP addresses",
+      );
+
+      expect(networkMocks.httpsRequest).toHaveBeenCalledTimes(2);
+      expect(networkMocks.fetch).not.toHaveBeenCalled();
+    });
+  });
 });
+
+function queueHttpsResponse(response: MockResponse): void {
+  networkMocks.httpsRequest.mockImplementationOnce(
+    (
+      url: URL,
+      options: { readonly lookup?: LookupFunction },
+      onResponse: (
+        res: PassThrough & {
+          readonly complete: boolean;
+          readonly headers: Record<string, string>;
+          readonly rawHeaders: string[];
+          readonly statusCode: number;
+          readonly statusMessage: string;
+        },
+      ) => void,
+    ) => {
+      const req = Object.assign(new EventEmitter(), {
+        destroy(error?: Error) {
+          if (error !== undefined) {
+            queueMicrotask(() => req.emit("error", error));
+          }
+          queueMicrotask(() => req.emit("close"));
+          return req;
+        },
+        end() {
+          const hostname = url.hostname.replace(/^\[(.*)\]$/u, "$1");
+          const finish = () => {
+            const rawHeaders: string[] = [];
+            const normalizedHeaders: Record<string, string> = {};
+            for (const [key, value] of Object.entries(response.headers ?? {})) {
+              rawHeaders.push(key, value);
+              normalizedHeaders[key.toLowerCase()] = value;
+            }
+            const stream = new PassThrough();
+            const res = Object.assign(stream, {
+              complete: true,
+              headers: normalizedHeaders,
+              rawHeaders,
+              statusCode: response.status ?? 200,
+              statusMessage: "OK",
+            });
+            onResponse(res);
+            stream.end(response.body ?? "");
+            queueMicrotask(() => req.emit("close"));
+          };
+
+          if (isIP(hostname) !== 0) {
+            queueMicrotask(finish);
+            return req;
+          }
+
+          void runLookup(options.lookup, hostname).then(
+            (addresses) => {
+              networkMocks.socketAddresses.push(addresses);
+              finish();
+            },
+            (error: unknown) => {
+              req.emit("error", error);
+              req.emit("close");
+            },
+          );
+          return req;
+        },
+      });
+      return req;
+    },
+  );
+}
 
 function queueResponse(response: MockResponse): void {
   networkMocks.fetch.mockImplementationOnce(async (input: URL, options: RequestInit) => {
