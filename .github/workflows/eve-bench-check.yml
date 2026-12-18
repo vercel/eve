@@ -15,10 +15,20 @@ permissions:
   actions: read
 
 jobs:
+  approve-bot-pr:
+    name: approve bot PR
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.user.login == 'roboeve[bot]' || github.actor == 'roboeve[bot]' || github.triggering_actor == 'roboeve[bot]')
+    uses: ./.github/workflows/check-bot-pr.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
   runner:
+    needs: [approve-bot-pr]
     if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      !cancelled() &&
+      (needs.approve-bot-pr.result == 'success' || needs.approve-bot-pr.result == 'skipped') &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on:
       group: vercel-sandbox-public
       labels: vercel-sandbox-ubuntu-24.04-x64-16cpu-32gb

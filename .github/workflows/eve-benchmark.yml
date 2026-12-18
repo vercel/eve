@@ -66,9 +66,20 @@ permissions:
   contents: read
 
 jobs:
+  approve-bot-pr:
+    name: approve bot PR
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.user.login == 'roboeve[bot]' || github.actor == 'roboeve[bot]' || github.triggering_actor == 'roboeve[bot]')
+    uses: ./.github/workflows/check-bot-pr.yml
+    permissions:
+      contents: read
+      pull-requests: read
+
   request:
     name: Resolve benchmark request
+    needs: [approve-bot-pr]
     if: >-
+      !cancelled() &&
+      (needs.approve-bot-pr.result == 'success' || needs.approve-bot-pr.result == 'skipped') &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (github.event_name != 'issue_comment' || (github.event.issue.pull_request && startsWith(github.event.comment.body, '/benchmark')))
     runs-on: ubuntu-latest
@@ -160,7 +171,7 @@ jobs:
   benchmark:
     name: Benchmark harness (${{ matrix.family }})
     needs: request
-    if: needs.request.outputs.run == 'true'
+    if: ${{ !cancelled() && needs.request.result == 'success' && needs.request.outputs.run == 'true' }}
     concurrency:
       group: eve-bench-${{ needs.request.outputs.pr || github.ref }}-${{ needs.request.outputs.dataset }}-${{ needs.request.outputs.slug }}-${{ matrix.family }}
       # A newer PR head or comment supersedes a PR run. Runs on main publish

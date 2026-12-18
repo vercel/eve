@@ -574,7 +574,7 @@ test("workflow names and concurrency preserve independent authorized harness run
   assert.match(workflow, /issue_comment:\n\s+types: \[created\]/u);
   assert.match(
     workflow,
-    /needs: request\n\s+if: needs\.request\.outputs\.run == 'true'\n\s+concurrency:/u,
+    /needs: request\n\s+if: \$\{\{ !cancelled\(\) && needs\.request\.result == 'success' && needs\.request\.outputs\.run == 'true' \}\}\n\s+concurrency:/u,
   );
   assert.match(workflow, /push:\n\s+branches: \[main\]/u);
   // Each dataset's attempts run in waves of the action's maximum of 16 sandboxes.

@@ -121,7 +121,10 @@ export function isVerifiedCanonicalSuccess(jobs) {
       hasCanonicalMarker = true;
     }
     const isGateJob =
-      job.name === "gate" || job.name.endsWith(" / decide") || job.name.endsWith(" / wait");
+      job.name === "gate" ||
+      job.name.startsWith("approve bot PR / ") ||
+      job.name.endsWith(" / decide") ||
+      job.name.endsWith(" / wait");
     if (!isGateJob && job.conclusion === "success") {
       hasSucceededWorkJob = true;
     }
