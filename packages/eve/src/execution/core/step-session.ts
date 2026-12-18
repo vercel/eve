@@ -168,6 +168,10 @@ export function waitFactsOf(view: SessionView, state: HarnessSession["state"]): 
   };
 }
 
+export function nowOf(runtime: Pick<StepRuntime, "config">): number {
+  return runtime.config.now?.() ?? Date.now();
+}
+
 export function waitOf(
   runtime: StepRuntime,
   store: SessionStore,
@@ -176,7 +180,7 @@ export function waitOf(
   const view = store.view();
   return sessionWait(
     { ...waitFactsOf(view, store.session().state), ...facts },
-    runtime.config.now?.() ?? Date.now(),
+    nowOf(runtime),
     inspectContinuations(runtime, store, activeTurnIdOf(view.projection)),
   );
 }

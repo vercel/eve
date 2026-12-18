@@ -46,6 +46,7 @@ import {
   addBatch,
   approvalHold,
   batchApprovalAsks,
+  batchPendingTaskToolCalls,
   batchRunningTasks,
   createBatch,
   readyPhase,
@@ -53,6 +54,10 @@ import {
   settledPhase,
 } from "#harness/session-machine/suspended-steps.js";
 import { type SessionView } from "#harness/session-machine/view.js";
+
+function hasRuntimeWork(batch: Batch): boolean {
+  return batchRunningTasks(batch).length > 0 || batchPendingTaskToolCalls(batch).length > 0;
+}
 
 export function askApprovals(
   view: SessionView,
@@ -71,24 +76,21 @@ export function askApprovals(
   const requester = input.requester?.principalType === "anonymous" ? null : input.requester;
   const pendingStart = input.messages.findIndex((message) => message.role !== "tool");
   const committed = pendingStart === -1 ? input.messages : input.messages.slice(0, pendingStart);
-  const turn = addBatch(
-    view.turn,
-    createBatch({
-      endsTurn: input.endsTurn,
-      event: input.event,
-      excludedTools: input.excludedTools,
-      messages: input.messages.slice(committed.length),
-      owner: input.program?.callId,
-      requester,
-      requests: input.requests,
-      responseAuthRequiredRequestIds: input.responseAuthRequiredRequestIds,
-      tasks: input.tasks,
-    }),
-  );
+  const batch = createBatch({
+    endsTurn: input.endsTurn,
+    event: input.event,
+    excludedTools: input.excludedTools,
+    messages: input.messages.slice(committed.length),
+    owner: input.program?.callId,
+    requester,
+    requests: input.requests,
+    responseAuthRequiredRequestIds: input.responseAuthRequiredRequestIds,
+    tasks: input.tasks,
+  });
   return transition({
     history: { append: committed },
-    events: input.tasks.length > 0 ? [] : input.requests.map((ask) => approvalOpened(ask)),
-    turn,
+    events: hasRuntimeWork(batch) ? [] : input.requests.map((ask) => approvalOpened(ask)),
+    turn: addBatch(view.turn, batch),
   });
 }
 
@@ -104,7 +106,7 @@ export function askRecheckedApprovals(
   const batches = view.turn.batches.map((batch) => {
     const asks = input.requests.filter((ask) => Object.hasOwn(batch.work, ask.call.callId));
     if (asks.length === 0) return batch;
-    if (batchRunningTasks(batch).length === 0) events.push(...asks.map(approvalOpened));
+    if (!hasRuntimeWork(batch)) events.push(...asks.map(approvalOpened));
     let next = batch;
     for (const ask of asks) {
       const { callId, ...call } = ask.call;
@@ -142,7 +144,7 @@ export function responsePolicyRequestIds(
 export function openDeferredApprovals(view: SessionView): Transition {
   const tables = view.projection.view;
   const events = view.turn.batches.flatMap((batch) =>
-    batchRunningTasks(batch).length > 0
+    hasRuntimeWork(batch)
       ? []
       : batchApprovalAsks(batch)
           .filter((request) => tables.interactions[request.interactionId] === undefined)

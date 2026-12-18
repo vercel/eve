@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 
 import { approvalOpened, responseAdmitted, responseSubmitted } from "#harness/interaction-facts.js";
+import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { saveTransition, sessionView, type Transition } from "#harness/session-machine/commit.js";
 import { batchCall, batchMessages } from "#execution/code-mode/programs.js";
 import type { ApprovalAsk } from "#harness/session-machine/state.js";
@@ -185,4 +186,62 @@ it("expires only open, unanswered approvals whose deadline passed, as denied cal
     "expired",
   );
   expect(approvalDeadline(viewOf(session))).toBeUndefined();
+});
+
+it("defers opening an expiring approval until a sibling eve__task_wait settles", () => {
+  const refund = { ...ask("refund"), expiresAfterMs: 60_000 };
+  const event = { sequence: 1, stepIndex: 0, turnId: "turn-1" };
+  let session = withPublished(withOpenTurn(BASE, event), [
+    {
+      type: "call.requested",
+      data: {
+        callId: "refund",
+        capability: { kind: "tool", name: "refund" },
+        owner: { runId: "test_turn-1_0" },
+      },
+    },
+    {
+      type: "call.requested",
+      data: {
+        callId: "wait-1",
+        capability: { kind: "control", name: TASK_WAIT_TOOL_NAME },
+        owner: { runId: "test_turn-1_0" },
+      },
+    },
+  ]);
+  const asked = askApprovals(viewOf(session), {
+    event,
+    messages: batchMessages([
+      batchCall("refund", "refund", {}),
+      batchCall("wait-1", TASK_WAIT_TOOL_NAME, {}),
+    ]),
+    requests: [refund],
+    tasks: [],
+  });
+  expect(asked.events).toEqual([]);
+  session = apply(session, asked);
+  expect(approvalDeadline(viewOf(session))).toBeUndefined();
+  expect(openDeferredApprovals(viewOf(session)).events).toEqual([]);
+
+  session = apply(
+    session,
+    settle(viewOf(session), {
+      results: [
+        {
+          part: {
+            output: { type: "text", value: "Task completed." },
+            toolCallId: "wait-1",
+            toolName: TASK_WAIT_TOOL_NAME,
+            type: "tool-result",
+          },
+        },
+      ],
+    }),
+  );
+  const opened = openDeferredApprovals(viewOf(session));
+  expect(opened.events.map((entry) => entry.data)).toMatchObject([
+    { interactionId: refund.interactionId },
+  ]);
+  session = apply(session, opened);
+  expect(approvalDeadline(viewOf(session))).toBe(Date.parse("2026-01-01T00:00:00.000Z") + 60_000);
 });

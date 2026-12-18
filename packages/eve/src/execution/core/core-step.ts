@@ -238,7 +238,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       const queued = pendingData.splice(0);
       if (currentProjection(ctx).view.session.status === "ended") return;
       for (const { data, scope } of queued) {
-        const dataEvent = foldPublication(ctx, commitDataFact(data, scope));
+        const dataEvent = foldPublication(ctx, commitDataFact(data, scope), input.now?.());
         await input.onEvent?.(dataEvent, messages);
       }
     };
@@ -249,7 +249,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
     ) => {
       if (messages !== undefined) currentHistory = messages;
       await flushPendingData(messages);
-      const materialized = foldPublication(ctx, publication);
+      const materialized = foldPublication(ctx, publication, input.now?.());
       await input.onEvent?.(materialized, messages);
       if (stepLifecycle?.onPublish !== undefined) {
         const events = Array.isArray(materialized) ? materialized : [materialized];

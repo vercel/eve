@@ -1962,40 +1962,40 @@ describe("createCoreSession unified session surface", () => {
   });
 
   it("expires an unanswered approval as a denied call at its deadline and continues the turn", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      const askedAt = Date.parse("2026-12-01T09:00:00.000Z");
-      vi.setSystemTime(askedAt);
-      let refunds = 0;
-      const scripted = createScriptedModel([
-        { toolCall: { id: "refund-1", input: { chargeId: "ch_1" }, name: "refund" } },
-        "Nobody approved the refund in time, so I didn't issue it.",
-      ]);
-      const session = createCoreSession({
-        agent: {
-          model: scripted.model,
-          modelContextWindowTokens: 128_000,
-          tools: {
-            refund: defineTool({
-              approval: { expiresAfterMs: 60_000, request: () => "user-approval" },
-              description: "Refund a charge.",
-              execute: async ({ chargeId }) => {
-                refunds += 1;
-                return { refunded: chargeId };
-              },
-              inputSchema: z.object({ chargeId: z.string() }),
-            }),
-          },
+    const askedAt = Date.now() + 86_400_000;
+    let clock = askedAt;
+    let refunds = 0;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "refund-1", input: { chargeId: "ch_1" }, name: "refund" } },
+      "Nobody approved the refund in time, so I didn't issue it.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          refund: defineTool({
+            approval: { expiresAfterMs: 60_000, request: () => "user-approval" },
+            description: "Refund a charge.",
+            execute: async ({ chargeId }) => {
+              refunds += 1;
+              return { refunded: chargeId };
+            },
+            inputSchema: z.object({ chargeId: z.string() }),
+          }),
         },
-        storage: memory(),
-      });
-
+      },
+      now: () => clock,
+      storage: memory(),
+    });
+    try {
       const parked = await session.send("Refund ch_1 once Alice approves");
       expect(parked.status).toBe("parked");
       expect(parked.wakeAt).toBe(askedAt + 60_000);
       const [open] = await session.pending();
 
-      vi.setSystemTime(askedAt + 59_999);
+      clock = askedAt + 59_999;
+      expect(await session.scanDueAlarms()).toEqual([]);
       const early = await session.wake();
       expect(early).toMatchObject({
         openInteractionIds: [open!.interactionId],
@@ -2004,7 +2004,8 @@ describe("createCoreSession unified session surface", () => {
       });
       expect(scripted.callCount()).toBe(1);
 
-      vi.setSystemTime(askedAt + 60_000);
+      clock = askedAt + 60_000;
+      expect(await session.scanDueAlarms()).toEqual([session.sessionId]);
       const woke = await session.wake();
 
       expect(woke?.settledTurn?.output).toBe(
@@ -2036,16 +2037,14 @@ describe("createCoreSession unified session surface", () => {
           ]),
         }),
       );
-      session.close();
     } finally {
-      vi.useRealTimers();
+      session.close();
     }
   });
 
   it("withdraws only the responder sign-ins for expired approvals and resumes after the last expiry", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    const askedAt = Date.parse("2026-12-01T09:00:00.000Z");
-    vi.setSystemTime(askedAt);
+    const askedAt = Date.now() + 86_400_000;
+    let clock = askedAt;
     const execute = vi.fn(() => "done");
     const approvalTool = (expiresAfterMs: number) =>
       defineTool({
@@ -2100,6 +2099,7 @@ describe("createCoreSession unified session surface", () => {
           stepSignInWaiter: () => undefined,
         },
       },
+      now: () => clock,
       storage: memory(),
     });
     try {
@@ -2133,13 +2133,13 @@ describe("createCoreSession unified session surface", () => {
       expect(opened.interactions[first]?.status).toBe("open");
       expect(opened.interactions[second]?.status).toBe("open");
 
-      vi.setSystemTime(askedAt + 30_000);
+      clock = askedAt + 30_000;
       expect(await session.wake()).toMatchObject({ status: "parked", wakeAt: askedAt + 60_000 });
       const midway = await tables();
       expect(midway.interactions[first]?.outcome).toBe("withdrawn");
       expect(midway.interactions[second]?.status).toBe("open");
 
-      vi.setSystemTime(askedAt + 60_000);
+      clock = askedAt + 60_000;
       expect((await session.wake())?.settledTurn?.output).toBe(
         "Neither refund was approved in time.",
       );
@@ -2151,7 +2151,6 @@ describe("createCoreSession unified session surface", () => {
       expect(finished.calls["refund-2"]?.outcome).toBe("rejected");
     } finally {
       session.close();
-      vi.useRealTimers();
     }
   });
 

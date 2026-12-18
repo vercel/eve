@@ -572,31 +572,25 @@ function settledRequestResult(
   const { callId, toolName } = request.call;
   const interaction =
     request.interactionId === undefined ? undefined : tables.interactions[request.interactionId];
-  if (interaction?.outcome === "expired") {
-    return {
-      output: {
-        type: "error-json",
-        value: approvalDenial(interaction.interactionId, "expired", APPROVAL_EXPIRED_MESSAGE),
-      },
-      toolCallId: callId,
-      toolName,
-      type: "tool-result",
-    };
-  }
   const output: ToolResultPart["output"] =
-    interaction?.outcome === "declined" ||
-    interaction?.outcome === "invalid" ||
-    (interaction?.outcome === "withdrawn" && attempt?.outcome !== "failed")
-      ? { reason: resolveApprovalOutcome(interaction.response).reason, type: "execution-denied" }
-      : attempt?.outcome === "rejected"
-        ? {
-            reason: attempt.error ?? TOOL_EXECUTION_DENIED_MESSAGE,
-            type: "execution-denied",
-          }
-        : {
-            type: "error-text",
-            value: attempt?.error ?? interruptedCallResult(attempt),
-          };
+    interaction?.outcome === "expired"
+      ? {
+          type: "error-json",
+          value: approvalDenial(interaction.interactionId, "expired", APPROVAL_EXPIRED_MESSAGE),
+        }
+      : interaction?.outcome === "declined" ||
+          interaction?.outcome === "invalid" ||
+          (interaction?.outcome === "withdrawn" && attempt?.outcome !== "failed")
+        ? { reason: resolveApprovalOutcome(interaction.response).reason, type: "execution-denied" }
+        : attempt?.outcome === "rejected"
+          ? {
+              reason: attempt.error ?? TOOL_EXECUTION_DENIED_MESSAGE,
+              type: "execution-denied",
+            }
+          : {
+              type: "error-text",
+              value: attempt?.error ?? interruptedCallResult(attempt),
+            };
   return { output, toolCallId: callId, toolName, type: "tool-result" };
 }
 
