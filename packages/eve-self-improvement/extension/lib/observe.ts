@@ -1,3 +1,4 @@
+import { canonicalInput } from "./input-identity.js";
 import { createHmac } from "node:crypto";
 import { defineState } from "eve/context";
 import {
@@ -60,8 +61,9 @@ export async function ensurePseudonymKey(c: Config): Promise<void> {
 export function pseudonym(c: Config, value: string): string {
   return createHmac("sha256", hmacSecret(c)).update(value).digest("hex").slice(0, 32);
 }
-export function fingerprint(c: Config, input: unknown): string {
-  return pseudonym(c, JSON.stringify(input) ?? "undefined");
+export function fingerprint(c: Config, input: unknown): string | undefined {
+  const json = canonicalInput(input);
+  return json === undefined ? undefined : pseudonym(c, json);
 }
 export function pseudonymizeObservation(
   c: Config,

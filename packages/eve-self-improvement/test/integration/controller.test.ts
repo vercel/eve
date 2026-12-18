@@ -10,6 +10,7 @@ import {
   HEAD,
   MERGED,
 } from "./fixtures.js";
+import type { RecoveryWrite } from "../../extension/lib/storage.js";
 import type { Active, Experiment, ReviewFeedback } from "../../extension/lib/types.js";
 
 const c = config();
@@ -60,7 +61,8 @@ const db = {
     if (key === "release:last" && failJournal) throw new Error("Journal unavailable");
     records.set(key, structuredClone(value));
   },
-  async save(_lease: unknown, value: Experiment | null) {
+  async save(_lease: unknown, value: Experiment | null, recovery?: RecoveryWrite) {
+    if (recovery) records.set(recovery.key, structuredClone(recovery.value));
     active.experiment = structuredClone(value);
   },
   async release() {
@@ -146,7 +148,23 @@ const verification = await import("../../extension/lib/verify.js");
 mock.module("../../extension/lib/verify.js", {
   exports: {
     ...verification,
-    verifyChange: async () => structuredClone(previewChecks),
+    verifyChange: async (
+      _config: unknown,
+      _candidate: unknown,
+      _platform: unknown,
+      recovery?: Parameters<typeof verification.verifyChange>[3],
+    ) => {
+      const checks = structuredClone(previewChecks);
+      if (recovery && checks.length && checks.every((check) => check.status === "passed"))
+        checks.push(
+          await recovery({
+            ...released().release!.baseline,
+            environment: "preview" as const,
+            sha: HEAD,
+          }),
+        );
+      return checks;
+    },
     verifyRelease: async (_config: unknown, deployment: { id: string }) => {
       verifiedBaselines.push(deployment.id);
       return { checks: [{ name: "baseline", status: "passed", reason: "Healthy fixture" }] };
@@ -1175,7 +1193,11 @@ test("a selected finding carries its pseudonymous breakdown into the ledger and 
   assert.equal(e.evidence?.telemetryGaps, 4);
   assert.deepEqual(e.evidence?.errors[0], { key: "degraded:8", count: 3 });
   assert.equal(e.evidence?.attributes.subcommand?.[0]?.failures, 3);
-  assert.equal(e.evidence?.recovery.recoveredInTurn, 4);
+  assert.equal(
+    e.evidence?.recovery.recoveredInTurn,
+    0,
+    "a different successful request cannot explain four failures",
+  );
   assert.deepEqual(e.evidence?.turnImpact, { completed: 1 });
   const payload = JSON.parse(result.payload!);
   assert.equal(payload.overview.tools[0].target, "git__gh");
@@ -1195,6 +1217,119 @@ test("a selected finding carries its pseudonymous breakdown into the ledger and 
   assert.equal(e.context?.overview.tools[0]?.target, "git__gh");
   const { analysisPayload } = await import("../../extension/lib/controller.js");
   assert.deepEqual(JSON.parse(analysisPayload(e)), payload);
+});
+
+test("recurring code evidence reaches coding and the report only gets aggregate counts", async (t) => {
+  reset(experiment());
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const to = Math.floor(now / 1000) - 120;
+  metadata.window = { from: to - 86400, to };
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const { classifyCall } = await import("../../extension/lib/classify.js");
+  const failure = (i: number, status?: number) => {
+    const { attributes, diagnostic } = classifyCall(c, {
+      name: "search",
+      delegated: false,
+      outcome: "failed",
+      output: { code: "PRIVATE_CODE", statusCode: status },
+    });
+    return observation(i, { outcome: "failed", attributes, diagnostic });
+  };
+  const current = [...[1, 2, 3, 4, 5].map((i) => failure(i)), failure(6, 429), failure(7, 429)];
+  let reads = 0;
+  t.mock.method(db, "observations", async () => ({
+    complete: true,
+    values: reads++ ? [11, 12, 13].map((i) => failure(i, 429)) : current,
+  }));
+  const action = await prepare(ctx);
+  assert.equal(action.action, "analyze");
+  const { experiment: analysis } = JSON.parse(action.payload!);
+  assert.equal(analysis.evidence.failureCase.candidate.category, "rate_limit");
+  assert.equal(analysis.failureCoverage.learning.candidates, 1);
+  assert.equal(analysis.failureCoverage.uncategorized, 5);
+  const next = await acceptAnalysis(
+    active.lease,
+    JSON.stringify({
+      findingId: analysis.finding.id,
+      hypothesis: "Ambiguous responses lack a normalized status.",
+      change: "Preserve a status if available.",
+      regression: "Check the status and the ambiguous control.",
+    }),
+  );
+  assert.equal(next.action, "code");
+  assert.deepEqual(JSON.parse(next.payload!).evidence.failureCase, analysis.evidence.failureCase);
+  const summary = await finish(action.lease);
+  assert.equal(summary.failureCoverage?.learning?.candidates, 1);
+  assert.ok(!JSON.stringify(summary).includes("EXAMPLE_CODE"));
+  for (const payload of [action.payload!, next.payload!, JSON.stringify(summary)]) {
+    assert.ok(!payload.includes("PRIVATE_CODE"));
+    assert.ok(!payload.includes(current[0].diagnostic!.key));
+  }
+});
+
+test("a learned association stays proposal-only even with shipping enabled", async (t) => {
+  const { describeFinding } = await import("../../extension/lib/analyze.js");
+  const e = experiment();
+  e.finding.metric = "classification";
+  e.evidence = {
+    ...describeFinding(evidence(), e.finding),
+    failureCase: {
+      unknowns: 5,
+      roots: 3,
+      repeatedFailures: 1,
+      recovered: 0,
+      candidate: { category: "rate_limit", trainingRoots: 3, validationRoots: 2 },
+    },
+  };
+  reset({
+    ...e,
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: HEAD,
+    previewHead: HEAD,
+    reviewedDigest: "reviewed",
+  });
+  c.policy.mode = "ship";
+  previewChecks = [{ name: "exact preview", status: "passed", reason: "verified" }];
+  inspectionChecks = [{ name: "ci", status: "passed", reason: "ok" }];
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  t.mock.method(Vercel.prototype, "deployment", async () => released().release!.baseline);
+  assert.equal((await advance(active.lease)).action, "done");
+  assert.equal(
+    active.experiment?.status,
+    "review",
+    "an older preview stamp cannot substitute for a challenge",
+  );
+  assert.equal(active.experiment?.previewHead, undefined);
+  assert.deepEqual(writes, []);
+  const challenge = Array.from({ length: 22 }, (_, i) => ({
+    id: `private-case-${i}`,
+    before: i === 0 ? ("abstain" as const) : ("miss" as const),
+  }));
+  t.after(() => {
+    delete c.verification.recovery;
+  });
+  c.verification.recovery = async () => ({
+    used: [],
+    challenge,
+    regressions: [],
+    evaluate: async () => ({
+      base: BASE,
+      head: HEAD,
+      results: challenge.map((r) => ({
+        id: r.id,
+        after: r.before === "miss" ? ("solved" as const) : ("abstain" as const),
+      })),
+    }),
+  });
+  assert.equal((await advance(active.lease)).action, "done");
+  assert.ok(!JSON.stringify(active.experiment?.recoveryRounds).includes("private-case"));
+  assert.equal(active.experiment?.recoveryRounds?.[0]?.check.status, "passed");
+  assert.equal(active.experiment?.status, "ready");
+  assert.match(active.experiment?.reason ?? "", /human review/);
+  assert.deepEqual(writes, []);
 });
 
 test("a classification gap survives a no-action decision as paired counts without error shapes in the report", async (t) => {
@@ -1231,6 +1366,14 @@ test("a classification gap survives a no-action decision as paired counts withou
     failures: 6,
     uncategorized: 5,
     comparison: { compared: 6, resolved: 1, changed: 0, unresolved: 5, lost: 0 },
+    learning: {
+      recurring: 1,
+      candidates: 0,
+      retried: 0,
+      repeatedFailures: 0,
+      recovered: 0,
+      blocked: 0,
+    },
   });
   assert.ok(!JSON.stringify(report).includes("private-shape"));
 });
@@ -1516,4 +1659,123 @@ test("cycles can select an approved weekly problem without disclosing the privat
   } finally {
     c.telemetry.friction = undefined;
   }
+});
+
+test("a new experiment after a base change must defend the prior tool's wins even without a new inferred association", async (t) => {
+  const { describeFinding } = await import("../../extension/lib/analyze.js");
+  const e = experiment();
+  e.finding.metric = "classification";
+  e.evidence = {
+    ...describeFinding(evidence(), e.finding),
+    failureCase: {
+      unknowns: 6,
+      roots: 5,
+      repeatedFailures: 2,
+      recovered: 0,
+      candidate: { category: "permission", trainingRoots: 3, validationRoots: 2 },
+    },
+  };
+  reset({
+    ...e,
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: HEAD,
+    reviewedDigest: "reviewed",
+  });
+  const laterHead = "d".repeat(40);
+  previewChecks = [{ name: "exact preview", status: "passed", reason: "verified" }];
+  inspectionChecks = [{ name: "ci", status: "passed", reason: "verified" }];
+  t.after(() => {
+    delete c.verification.recovery;
+  });
+  const roster = (prefix: string) =>
+    Array.from({ length: 20 }, (_, i) => ({
+      id: `private-${prefix}-${i}`,
+      before: i === 0 ? ("abstain" as const) : ("miss" as const),
+    }));
+  const old = roster("one");
+  const retained = old.map((r) => ({
+    ...r,
+    before: r.before === "miss" ? ("solved" as const) : r.before,
+  }));
+  let include = false,
+    executed = 0;
+  const history: string[][] = [];
+  c.verification.recovery = async ({ baseline, head, previousHeads }) => {
+    history.push([...previousHeads]);
+    const challenge = head === HEAD ? old : roster("two");
+    const regressions = include ? retained : [];
+    return {
+      used: [],
+      challenge,
+      regressions,
+      evaluate: async () => {
+        executed++;
+        return {
+          base: baseline,
+          head,
+          results: [...challenge, ...regressions].map((r) => ({
+            id: r.id,
+            after: r.before === "miss" ? ("solved" as const) : r.before,
+          })),
+        };
+      },
+    };
+  };
+  await advance(active.lease);
+  assert.equal(active.experiment?.status, "ready");
+  const former = active.experiment!;
+  active.experiment = {
+    ...experiment(),
+    id: "other-experiment",
+    base: MERGED,
+    status: "review",
+    finding: { ...e.finding, id: "different-diagnostic", metric: "failure" },
+    candidate: { ...candidate(), base: MERGED, head: laterHead },
+    verifiedHead: laterHead,
+    reviewedDigest: "reviewed",
+  };
+  await advance(active.lease);
+  assert.equal(active.experiment.status, "review");
+  assert.equal(executed, 1, "missing prior regressions must fail before scoring");
+  assert.equal(active.experiment.previewHead, undefined);
+  include = true;
+  await advance(active.lease);
+  assert.equal(executed, 2);
+  assert.equal(active.experiment.previewHead, laterHead);
+  assert.deepEqual(history, [[], [HEAD], [HEAD]]);
+  assert.ok(!JSON.stringify([...records.values()]).includes("private-"));
+  active.experiment = former;
+  await advance(active.lease);
+  assert.equal(
+    active.experiment.previewHead,
+    undefined,
+    "a stale experiment may not replace a newer commitment",
+  );
+  assert.equal(executed, 2);
+  assert.deepEqual(writes, []);
+});
+
+test("a damaged tool checkpoint blocks release without discarding the original record or replaying", async () => {
+  const { digest } = await import("../../extension/lib/config.js");
+  reset({
+    ...experiment(),
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: HEAD,
+    previewHead: HEAD,
+    reviewedDigest: "reviewed",
+  });
+  c.policy.mode = "ship";
+  const key = `recovery:${digest(active.experiment!.finding.target)}`;
+  const damaged = { head: HEAD, seal: "invalid", revision: "private-ledger", count: 0 };
+  records.set(key, damaged);
+  const outcome = await advance(active.lease);
+  assert.equal(outcome.action, "done");
+  assert.equal(active.experiment!.status, "blocked");
+  assert.equal(active.experiment!.previewHead, undefined);
+  assert.match(active.experiment!.reason!, /checkpoint/);
+  assert.doesNotMatch(JSON.stringify(outcome), /private-ledger/);
+  assert.deepEqual(records.get(key), damaged);
+  assert.deepEqual(writes, []);
 });
