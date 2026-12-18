@@ -102,7 +102,7 @@ integration or scenario runs.
 5. **Wrap third-party dependencies.** Never expose third-party APIs as eve
    public APIs. Avoid new runtime `dependencies`—vendor code or generated
    artifacts and list source packages in `devDependencies`. Keep `eve` runtime
-   dependencies to `nitro`, `rolldown`, and `undici`; pass `rolldown` to Nitro
+   dependencies to `nitro` and `rolldown`; pass `rolldown` to Nitro
    via `deps.paths` so Nitro never resolves/installs packages on demand.
 6. **Semantic versioning on stable APIs.** Break stable public APIs only in a
    major release; prefer additive changes or ship a replacement beside a

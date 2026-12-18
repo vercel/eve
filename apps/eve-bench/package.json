@@ -17,7 +17,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@vercel/blob": "2.9.0",
+    "@vercel/blob": "3.0.0",
     "@vercel/sandbox": "catalog:",
     "capable-kit": "0.0.1-alpha.8",
     "log-update": "6.1.0",

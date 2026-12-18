@@ -1,3 +1,8 @@
+import { EventEmitter } from "node:events";
+import http, { type ClientRequest, type IncomingMessage, type RequestOptions } from "node:http";
+import https from "node:https";
+import { Readable } from "node:stream";
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Message } from "#compiled/chat/index.js";
@@ -5,24 +10,65 @@ import { linqQuotedMessage, rehydrateLinqAttachment } from "#channels/linq/inbou
 
 afterEach(() => vi.restoreAllMocks());
 
+function mockHttpsResponse(response: {
+  readonly body?: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly status?: number;
+}) {
+  const capturedHeaders: Array<RequestOptions["headers"]> = [];
+  const spy = vi.spyOn(https, "request").mockImplementation((...args: unknown[]) => {
+    const options = (
+      typeof args[1] === "object" && args[1] !== null ? args[1] : {}
+    ) as RequestOptions;
+    const onResponse = (typeof args[1] === "function" ? args[1] : args[2]) as
+      | ((res: IncomingMessage) => void)
+      | undefined;
+    capturedHeaders.push(options.headers);
+    const req = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      destroy() {
+        this.destroyed = true;
+        return this;
+      },
+      end() {
+        const rawHeaders: string[] = [];
+        for (const [key, value] of Object.entries(response.headers ?? {})) {
+          rawHeaders.push(key, value);
+        }
+        const body = response.body ?? "";
+        const res = Object.assign(Readable.from(body.length > 0 ? [Buffer.from(body)] : []), {
+          complete: true,
+          rawHeaders,
+          statusCode: response.status ?? 200,
+          statusMessage: "",
+        }) as IncomingMessage;
+        onResponse?.(res);
+        return this;
+      },
+    }) as ClientRequest;
+    return req;
+  });
+  return { capturedHeaders, spy };
+}
+
 describe("Linq attachment downloads", () => {
   it.each(["http://files.example/photo.png", "https://localhost/photo.png"])(
     "refuses a non-public-HTTPS destination without fetching: %s",
     async (url) => {
-      const fetchMock = vi.spyOn(globalThis, "fetch");
+      const httpSpy = vi.spyOn(http, "request");
+      const httpsSpy = vi.spyOn(https, "request");
       const attachment = rehydrateLinqAttachment({ type: "image", url });
 
       await expect(attachment.fetchData!()).rejects.toThrow();
-      expect(fetchMock).not.toHaveBeenCalled();
+      expect(httpSpy).not.toHaveBeenCalled();
+      expect(httpsSpy).not.toHaveBeenCalled();
     },
   );
 
   it("preserves the upload-limit explanation for oversized downloads", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(null, {
-        headers: { "content-length": String(25 * 1024 * 1024 + 1) },
-      }),
-    );
+    mockHttpsResponse({
+      headers: { "content-length": String(25 * 1024 * 1024 + 1) },
+    });
     const attachment = rehydrateLinqAttachment({
       type: "image",
       url: "https://files.example/photo.png",
@@ -35,14 +81,16 @@ describe("Linq attachment downloads", () => {
   });
 
   it("downloads public HTTPS attachments as bytes without credentials", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("photo"));
+    const { capturedHeaders } = mockHttpsResponse({ body: "photo" });
     const attachment = rehydrateLinqAttachment({
       type: "image",
       url: "https://files.example/photo.png",
     });
 
     await expect(attachment.fetchData!()).resolves.toEqual(Buffer.from("photo"));
-    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).has("authorization")).toBe(false);
+    expect(
+      new Headers(capturedHeaders[0] as Record<string, string> | undefined).has("authorization"),
+    ).toBe(false);
   });
 });
 
