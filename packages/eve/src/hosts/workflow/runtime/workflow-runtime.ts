@@ -44,7 +44,6 @@ import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createLogger } from "#context/logging.js";
 import { formatCapabilityError } from "#internal/capability-error.js";
 import {
-  getRun,
   getWorld,
   start,
   type Run,
@@ -53,6 +52,7 @@ import {
   type WorkflowMetadata,
 } from "#hosts/workflow/runtime/runtime.js";
 import { assertStartClaims, pinRunId } from "#hosts/workflow/runtime/start-claim.js";
+import { appendSessionLine } from "#hosts/workflow/runtime/session-stream.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
 import { normalizeEveAttributes } from "#shared/normalize-attributes.js";
@@ -558,14 +558,7 @@ async function emitWorkflowDataDirect(
     if (info.done) return inactiveCommandResult(command);
     if (info.tailIndex < 0) return undefined;
 
-    const ops: Promise<void>[] = [];
-    const writer = getRun(sessionId).getWritable<Uint8Array>({ ops }).getWriter();
-    try {
-      await writer.write(buildOutOfBandDataLineBytes(command.data));
-    } finally {
-      writer.releaseLock();
-    }
-    await Promise.all(ops);
+    await appendSessionLine(sessionId, buildOutOfBandDataLineBytes(command.data));
     return activeCommandResult(command, sessionId);
   } catch (error) {
     if (error instanceof StrandedSessionOwnerError) throw error;
