@@ -5,5 +5,5 @@ import { defineBoardReadTool, gateBoardTool } from "../lib/tools.ts";
 export default gateBoardTool(
   "read",
   () => extension.config,
-  () => defineBoardReadTool(() => extension.config),
+  (_ctx, scope) => defineBoardReadTool(() => extension.config, scope),
 );

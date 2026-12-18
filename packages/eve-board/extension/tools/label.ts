@@ -5,5 +5,5 @@ import { defineBoardLabelTool, gateBoardTool } from "../lib/tools.ts";
 export default gateBoardTool(
   "label",
   () => extension.config,
-  () => defineBoardLabelTool(() => extension.config),
+  (_ctx, scope) => defineBoardLabelTool(() => extension.config, scope),
 );

@@ -5,5 +5,5 @@ import { defineBoardReplyTool, gateBoardTool } from "../lib/tools.ts";
 export default gateBoardTool(
   "reply",
   () => extension.config,
-  () => defineBoardReplyTool(() => extension.config),
+  (_ctx, scope) => defineBoardReplyTool(() => extension.config, scope),
 );
