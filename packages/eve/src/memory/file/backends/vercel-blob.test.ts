@@ -1,5 +1,4 @@
 import { BlobPreconditionFailedError, get, put } from "#compiled/@vercel/blob/index.js";
-import { Headers } from "undici";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MemoryDocumentConflictError } from "#memory/file/backend.js";

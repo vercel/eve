@@ -19,6 +19,7 @@ import { writeAuthoredModuleCacheFile } from "#internal/authored-module-cache.js
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import {
   canonicalizePath,
+  collectExtensionBundleSpecifiers,
   createExtensionMountPlugin,
   EXTENSION_CHUNK_DIRECTORY,
   parseExtensionMountId,
@@ -166,7 +167,7 @@ export async function bundleAuthoredModuleCode(
       ownedPackageRoots: mountChain
         .map((entry) => findAuthoredPackageRoot(entry.sourceRoot))
         .filter((root): root is string => root !== undefined),
-      extensionSpecifiers: new Set(mountChain.map((entry) => entry.specifier)),
+      extensionSpecifiers: collectExtensionBundleSpecifiers(mountChain),
     }),
     plugins: [
       ...(mount === undefined
@@ -352,7 +353,7 @@ function createGenerationEntryBuildOptions(input: GenerationEntryBuildInput) {
     packageBoundaryPlugin: createGenerationPackageBoundaryPlugin({
       externalDependencies,
       packageRoot,
-      extensionSpecifiers: new Set(extensionMounts.map((mount) => mount.specifier)),
+      extensionSpecifiers: collectExtensionBundleSpecifiers(extensionMounts),
       portable: input.portable,
       resolveExternalPaths: input.resolveExternalPaths,
       hostBundle: input.hostBundle,
@@ -366,7 +367,9 @@ function createGenerationEntryBuildOptions(input: GenerationEntryBuildInput) {
         extensionMounts,
         recorder: workflowSources,
       }),
-      createExtensionMountPlugin(extensionMounts, extensionOverridePaths(input.hostMetadata)),
+      createExtensionMountPlugin(extensionMounts, extensionOverridePaths(input.hostMetadata), {
+        bindHandles: true,
+      }),
       createExtensionScopePlugin(
         extensionMounts.map((mount) => ({
           mountId: mount.mountId,
