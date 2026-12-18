@@ -29,10 +29,7 @@ const chatUser: SessionAuthContext = {
   principalType: "user",
 };
 
-const contextWith = (
-  model = "openai/gpt-6-luna-fast",
-  current: SessionAuthContext | null = localDeveloper,
-) =>
+const contextWith = (model?: string, current: SessionAuthContext | null = localDeveloper) =>
   ({
     channel: { kind: "unknown", metadata: {} },
     messages: async () => [],
@@ -68,7 +65,7 @@ describe("self-modification local agent", () => {
       await expect(
         Promise.resolve(dynamicEvaluate(agent)(contextWith(undefined, principal))),
       ).resolves.toMatchObject({
-        model: "openai/gpt-6-luna-fast",
+        model: "google/gemini-helium",
       });
     });
   });
@@ -111,14 +108,14 @@ describe("self-modification local agent", () => {
       label: "explicit reasoning",
       options: { reasoning: "low" },
       parent: null,
-      model: "openai/gpt-6-luna-fast",
+      model: "google/gemini-helium",
       reasoning: "low",
     },
     {
       label: "provider-default reasoning",
       options: { reasoning: "provider-default" },
       parent: null,
-      model: "openai/gpt-6-luna-fast",
+      model: "google/gemini-helium",
       reasoning: "provider-default",
     },
   ])(
