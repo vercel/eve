@@ -9,6 +9,7 @@ import {
   attachSessionStore,
   detachSessionStore,
   SessionStore,
+  type ReplaceSessionOptions,
   type SessionStoreCallbacks,
   type SessionStoreInit,
   type SessionStoreSnapshot,
@@ -23,10 +24,11 @@ import type {
   HeadersValue,
   RespondTurnOptions,
   SendTurnOptions,
+  SessionSnapshot,
   ClientSessionState,
 } from "#client/types.js";
 
-export type { PrepareSend };
+export type { PrepareSend, ReplaceSessionOptions, SessionSnapshot };
 
 /**
  * Outstanding work this binding has observed or still owes. Failures are reported separately in
@@ -81,6 +83,14 @@ export interface UseEveAgentReturn<TData extends AppDataMap = AppDataMap> {
   readonly prewarm: () => Promise<void>;
   /** Clear all state and start a new session. */
   readonly newSession: () => void;
+  /**
+   * Atomically replaces the bound session in place without remounting the component.
+   * Stops any local stream, hydrates `snapshot`, and optionally resumes from its cursor.
+   */
+  readonly replaceSession: (
+    snapshot: SessionSnapshot,
+    options?: ReplaceSessionOptions,
+  ) => Promise<void>;
   /** Retires the server-side session; call newSession() to prepare a fresh conversation. */
   readonly end: () => Promise<Delivery>;
   readonly clear: () => Promise<Delivery>;
@@ -235,6 +245,8 @@ class SvelteEveAgent<TData extends AppDataMap = AppDataMap> implements UseEveAge
   newSession = (): void => {
     this.#store.newSession();
   };
+  replaceSession = (snapshot: SessionSnapshot, options?: ReplaceSessionOptions): Promise<void> =>
+    this.#store.replaceSession(snapshot, options);
   end = (): Promise<Delivery> => this.#store.end();
   clear = (): Promise<Delivery> => this.#store.clear();
   compact = (): Promise<Delivery> => this.#store.compact();
