@@ -271,6 +271,7 @@ async function streamReply(template: LoadedTemplate, deltas: readonly string[]) 
   const adapter = template.adapter;
   const postMessage = adapter.postMessage.bind(adapter);
   const editMessage = adapter.editMessage.bind(adapter);
+  const stream = adapter.stream?.bind(adapter);
   const textOf = (message: unknown) => (message as { markdown?: string }).markdown ?? "";
   adapter.postMessage = async (threadId, message) => {
     const result = await reachesPlatform(() => postMessage(threadId, message));
@@ -285,6 +286,51 @@ async function streamReply(template: LoadedTemplate, deltas: readonly string[]) 
     shown.set(messageId, textOf(message));
     return result === "sent" ? { id: messageId, raw: {}, threadId } : result;
   };
+  if (stream !== undefined) {
+    adapter.stream = async (threadId, textStream, options) => {
+      let accumulated = "";
+      const iterator = textStream[Symbol.asyncIterator]();
+      const observed: AsyncIterable<
+        string | (typeof textStream extends AsyncIterable<infer T> ? T : never)
+      > = {
+        [Symbol.asyncIterator]() {
+          return {
+            async next() {
+              const next = await iterator.next();
+              if (!next.done) {
+                accumulated +=
+                  typeof next.value === "string"
+                    ? next.value
+                    : next.value.type === "markdown_text"
+                      ? next.value.text
+                      : "";
+              }
+              return next;
+            },
+          };
+        },
+      };
+      const result = await reachesPlatform(() => stream(threadId, observed, options));
+      if (result === null) return null;
+      if (result === "sent") {
+        while (true) {
+          const next = await iterator.next();
+          if (next.done) break;
+          accumulated +=
+            typeof next.value === "string"
+              ? next.value
+              : next.value.type === "markdown_text"
+                ? next.value.text
+                : "";
+        }
+      }
+      sent += 1;
+      const id =
+        result === "sent" ? (template.platform.sentMessageId?.(sent) ?? `sent-${sent}`) : result.id;
+      shown.set(id, accumulated);
+      return result === "sent" ? { id, raw: {}, threadId } : result;
+    };
+  }
   try {
     const state: ChatSdkChannelState = {
       thread: {
@@ -322,6 +368,7 @@ async function streamReply(template: LoadedTemplate, deltas: readonly string[]) 
   } finally {
     adapter.postMessage = postMessage;
     adapter.editMessage = editMessage;
+    if (stream !== undefined) adapter.stream = stream;
   }
   return [...shown.values()];
 }

@@ -1,6 +1,12 @@
 import type { FrictionReport } from "./friction-types.js";
 import type { Active, Experiment, Lease, Observation } from "./types.js";
 
+export interface RecoveryWrite {
+  key: string;
+  expected: string | null;
+  value: { revision: string; head: string; heads: string[]; seal: string; count: number };
+}
+
 export interface Storage {
   readonly scope: string;
   hasRecord(key: string): Promise<boolean>;
@@ -17,7 +23,7 @@ export interface Storage {
     to: number,
   ): Promise<{ values: Observation[]; complete: boolean; reasons?: string[] }>;
   acquire(owner: string, leaseMs?: number): Promise<Active | null>;
-  save(lease: Lease, experiment: Experiment | null): Promise<void>;
+  save(lease: Lease, experiment: Experiment | null, recovery?: RecoveryWrite): Promise<void>;
   renew(lease: Lease, leaseMs?: number): Promise<void>;
   bindSession(
     lease: Lease,

@@ -86,7 +86,7 @@ export function callableOf(input: CatalogInput): Callable {
   }
   const registry = input.ctx.get(ConnectionRegistryKey);
   const versions = dynamicConnectionVersions(input.ctx);
-  const hasProgramTool = [...entries.values()].some((definition) => isProgramTool(definition));
+  const programs = [...entries.values()].filter(isProgramTool);
   const callable: Callable = {
     agentApproval,
     channels: bundle?.resolvedAgent.channels ?? [],
@@ -96,14 +96,20 @@ export function callableOf(input: CatalogInput): Callable {
         ? new Map()
         : new Map([...entries].filter(([, definition]) => definition.deferred === true)),
     describe: (definition) =>
-      describeEntry(definition, input.endsTurn, hasProgramTool ? callable : undefined),
+      describeEntry(
+        definition,
+        input.endsTurn,
+        programs.some((program) => !program.workflowProgram?.exclude?.includes(definition.name))
+          ? callable
+          : undefined,
+      ),
     entries,
-    get: (name) => {
+    get: (name, excluded) => {
       const entry =
         entries.get(name) ??
         (registry === undefined
           ? undefined
-          : connectionEntryNamed(name, registry, connections, versions, agentApproval));
+          : connectionEntryNamed(name, registry, connections, versions, agentApproval, excluded));
       return entry === undefined ? undefined : wrapIfStubbed(entry);
     },
     registry,
@@ -199,7 +205,7 @@ export function narrowStepCatalog(
     ...catalog.callable,
     deferred,
     entries,
-    get: (name) => (excluded.has(name) ? undefined : catalog.callable.get(name)),
+    get: (name) => (excluded.has(name) ? undefined : catalog.callable.get(name, excluded)),
   };
   const get = (name: string) => (excluded.has(name) ? undefined : catalog.get(name));
   const resolve: CallResolver = (toolCall) => {
@@ -215,7 +221,7 @@ export function narrowStepCatalog(
     deferred,
     entries,
     get,
-    narrow: (more) => narrowStepCatalog(narrowed, more),
+    narrow: (more) => narrowStepCatalog(catalog, new Set([...excluded, ...more])),
     resolve,
   };
   return narrowed;
@@ -316,6 +322,7 @@ function connectionEntryNamed(
   connections: readonly ResolvedConnectionDefinition[],
   versions: ReadonlyMap<string, string>,
   agentApproval: ApprovalPolicy | undefined,
+  excluded?: ReadonlySet<string>,
 ): HarnessToolDefinition | undefined {
   for (const connection of connections) {
     const version = versions.get(connection.connectionName);
@@ -327,7 +334,7 @@ function connectionEntryNamed(
     const prefix = connectionToolName(connection.connectionName, "");
     if (name.length > prefix.length && name.startsWith(prefix)) {
       return versioned(
-        connectionEntry(registry, connection, name.slice(prefix.length), agentApproval),
+        connectionEntry(registry, connection, name.slice(prefix.length), agentApproval, excluded),
       );
     }
   }

@@ -116,6 +116,8 @@ export type SessionCommand =
       readonly requestId?: string;
       readonly turnPolicy?: TurnMode;
       readonly principalPolicy?: PrincipalPolicy;
+      /** @internal */
+      readonly preserveAuthAttributes?: readonly string[];
       readonly reply?: true;
     }
   | ({
@@ -206,6 +208,8 @@ export interface DeliverHookPayload {
   readonly payloads: readonly DeliverPayload[];
   readonly turnPolicy?: TurnMode;
   readonly principalPolicy?: PrincipalPolicy;
+  /** @internal */
+  readonly preserveAuthAttributes?: readonly string[];
   readonly reply?: true;
 }
 

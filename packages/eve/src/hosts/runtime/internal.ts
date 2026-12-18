@@ -41,6 +41,7 @@ export interface RuntimeStepDeliveryInput {
   readonly inputText?: string;
   readonly message?: MessageContent;
   readonly outputSchema?: JsonObject;
+  readonly preserveAuthAttributes?: readonly string[];
   readonly principalPolicy?: PrincipalPolicy;
   readonly signal?: AbortSignal;
   readonly turnPolicy?: TurnMode;

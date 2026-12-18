@@ -802,6 +802,101 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     await retainRt.close();
   });
 
+  it("carries only preserveAuthAttributes mid-turn and drops omitted claims on new turns", async () => {
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const steerAccepted = Promise.withResolvers<void>();
+    const seenAttributes: (Readonly<Record<string, string | readonly string[]>> | undefined)[] = [];
+
+    const channel = defineChannel({
+      preserveAuthAttributes: ["action_token"],
+      routes: [
+        POST("/msg", async (req, { from }) => {
+          const body = (await req.json()) as {
+            readonly attributes: Record<string, string>;
+            readonly signalSteer?: boolean;
+            readonly text: string;
+          };
+          const delivery = await from("t-preserve").send(body.text, {
+            auth: {
+              attributes: body.attributes,
+              authenticator: "channel",
+              principalId: "user_alice",
+              principalType: "user",
+              subject: "user_alice",
+            },
+          });
+          if (body.signalSteer) steerAccepted.resolve();
+          const res = await delivery.result();
+          return Response.json({ reply: res.reply });
+        }),
+      ],
+    });
+
+    const rt = createRuntime({
+      agent: defineAgent({
+        instructions: "Run tools.",
+        model: createScriptedModel([
+          { toolCall: { id: "p-1", input: {}, name: "slow_step" } },
+          { toolCall: { id: "p-2", input: {}, name: "read_auth" } },
+          "Turn 1 done.",
+          { toolCall: { id: "p-3", input: {}, name: "read_auth" } },
+          "Turn 2 done.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          read_auth: defineTool({
+            description: "Read current auth attributes.",
+            execute: async (_in, ctx) => {
+              seenAttributes.push(ctx.session.auth.current?.attributes);
+              return { ok: true };
+            },
+            inputSchema: z.object({}),
+          }),
+          slow_step: defineTool({
+            description: "Wait for steering message.",
+            execute: async () => {
+              entered.resolve();
+              await gate.promise;
+              return { ok: true };
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      }),
+      channels: { "preserve-ch": channel },
+      sessions: memory(),
+    });
+    const route = createChannelHandler(rt, "preserve-ch");
+    const post = (body: Record<string, unknown>) =>
+      route(
+        new Request("https://app.test/msg", {
+          body: JSON.stringify(body),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        }),
+      );
+
+    const turn1 = post({
+      attributes: { action_token: "tok-1", role: "admin", user_id: "U1" },
+      text: "Mention with token",
+    });
+    await entered.promise;
+    const steer = post({
+      attributes: { user_id: "U1" },
+      signalSteer: true,
+      text: "Unmentioned follow-up",
+    });
+    await steerAccepted.promise;
+    gate.resolve();
+    await Promise.all([turn1, steer]);
+
+    await post({ attributes: { user_id: "U1" }, text: "New turn without token" });
+
+    expect(seenAttributes).toEqual([{ action_token: "tok-1", user_id: "U1" }, { user_id: "U1" }]);
+    await rt.close();
+  });
+
   it("enforces channel uploadPolicy (disabled, maxBytes, verified mediaType) on message and history files", async () => {
     const runCase = async (
       uploadPolicy:

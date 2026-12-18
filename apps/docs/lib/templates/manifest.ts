@@ -47,6 +47,12 @@ export const templateManifest: TemplateManifestEntry[] = [
     integrations: ["Slack", "dbt", "MotherDuck"],
   },
   {
+    slug: "eve-board-factory-template",
+    title: "Board Factory",
+    sourceHref: "https://github.com/vercel/eve/tree/main/apps/templates/eve-board-factory-template",
+    integrations: ["Vercel", "GitHub", "Slack"],
+  },
+  {
     slug: "eve-software-factory-template",
     title: "Software Factory",
     sourceHref: "https://github.com/vercel-labs/eve-software-factory-template/tree/main",

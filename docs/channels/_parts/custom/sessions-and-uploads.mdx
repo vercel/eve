@@ -108,6 +108,22 @@ export default defineChannel({
 
 The same override works on fixed `Session.send(...)` and cross-channel `to(...).send(...)`. `respond(...)` never joins a running turn; it sends only the answers it names. Use `cancel()` to stop work without a replacement message.
 
+### Preserving auth attributes mid-turn
+
+By default, each incoming delivery replaces `ctx.session.auth.current` whole, so an omitted claim on a refreshed JWT or OIDC token takes effect immediately. When a platform includes an ephemeral token on a mention or DM and omits it on follow-up replies or edits, list those attribute keys in `preserveAuthAttributes` on `defineChannel(...)`:
+
+```ts
+export default defineChannel({
+  preserveAuthAttributes: ["action_token"],
+  routes: [/* your routes */],
+});
+```
+
+- Listed keys carry forward from the active turn's auth only when a same-principal steering message or coalesced delivery omits them; an incoming value still replaces the earlier one.
+- New turns starting between turns replace `ctx.session.auth.current` whole and do not inherit attributes from earlier turns.
+- List only ephemeral per-event metadata (as `slackChannel` does for `action_token`), never authorization claims such as roles, groups, or tenants.
+- Anonymous callers never inherit attributes, and `defineChannel()` rejects empty strings, `"__proto__"`, and `"eve:forwarded-by"`.
+
 ### Typed answers
 
 When a turn waits on an approval or a question, a message whose text matches an option answers it; see [Human-in-the-loop](/docs/human-in-the-loop#follow-up-messages). If your channel wraps what the person wrote before the model reads it, such as with their name, pass the bare text as `answerText`. The pending request resolves against `answerText`, and the model still reads the wrapped `message`:

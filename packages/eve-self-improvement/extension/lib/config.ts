@@ -117,6 +117,10 @@ export const configSchema = z
             expectedOutput: z.unknown(),
           })
           .optional(),
+        recovery:
+          callback<
+            NonNullable<NonNullable<SelfImprovementOptions["verification"]>["recovery"]>
+          >().optional(),
         change:
           callback<
             NonNullable<NonNullable<SelfImprovementOptions["verification"]>["change"]>

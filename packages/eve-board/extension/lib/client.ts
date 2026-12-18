@@ -257,7 +257,7 @@ export const BOARD_PERMISSIONS = ["read", "post", "react", "label", "sync", "man
 export type BoardPermission = (typeof BOARD_PERMISSIONS)[number];
 
 export interface BoardClient {
-  readonly profile: string;
+  readonly profile: string | null;
   discovery(): Promise<BoardDiscovery>;
   me(): Promise<{ readonly principal: string; readonly actor: string }>;
   watchers(): Promise<readonly BoardRegistration[]>;
@@ -537,13 +537,18 @@ export function boardProfileName(profile: string | null | undefined): string {
   return (profile ?? DEFAULT_BOARD_PROFILE).toLowerCase();
 }
 
+export function resolveBoardProfile(profile: string | null | undefined): string | null {
+  if (profile === null) return null;
+  return (profile ?? DEFAULT_BOARD_PROFILE).toLowerCase();
+}
+
 export function createBoardClient(
   board: BoardRef,
   can?: BoardCan,
   outgoing?: BoardOutgoing,
 ): BoardClient {
-  const profile = boardProfileName(board.profile);
-  if (!BOARD_NAME_PATTERN.test(profile)) {
+  const profile = resolveBoardProfile(board.profile);
+  if (profile !== null && !BOARD_NAME_PATTERN.test(profile)) {
     throw new Error(
       `Board profile "${board.profile}" is invalid: use a letter, then up to 31 letters, numbers, or hyphens.`,
     );
@@ -557,7 +562,7 @@ export function createBoardClient(
   const handle = withHints(
     base.as(profile, can === undefined ? undefined : { can: toBoardCan(can) }),
   );
-  const meKey = `${key}\n${profile}`;
+  const meKey = JSON.stringify([key, profile]);
 
   const vet = async (channel: string, text: string, reply: boolean): Promise<void> => {
     const refusal = await outgoing?.({ channel, mentions: mentionedActors(text), reply, text });

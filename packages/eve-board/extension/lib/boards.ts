@@ -38,7 +38,7 @@ export interface ResolvedBoardConfig {
   readonly ensure?: boolean;
   readonly team?: string;
   readonly url?: string;
-  readonly profile?: string;
+  readonly profile?: string | null;
   readonly can?: BoardCan;
   readonly outgoing?: BoardOutgoing;
   readonly watchChannel: string;
@@ -50,7 +50,7 @@ export interface ResolvedBoardConfig {
 
 export interface ResolvedBoardFallback {
   readonly team?: string;
-  readonly profile?: string;
+  readonly profile?: string | null;
   readonly can?: BoardCan;
   readonly watchChannel: string;
   readonly authorize?: BoardAuthorize;
@@ -357,7 +357,7 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
       ...(entry.id !== undefined && { id: entry.id }),
       key,
       ...(effectiveName !== undefined && { name: effectiveName }),
-      profile: entry.profile ?? settings.profile,
+      profile: entry.profile !== undefined ? entry.profile : settings.profile,
       registrationRouteBase: `${routeBase}/${key}`,
       routeBase,
       shorthand: false,
@@ -372,7 +372,7 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
     authorize: wildcardObj?.authorize ?? settings.authorize,
     authorizeClaim: wildcardObj?.authorizeClaim ?? settings.authorizeClaim,
     can: wildcardObj?.can ?? settings.can,
-    profile: wildcardObj?.profile ?? settings.profile,
+    profile: wildcardObj?.profile !== undefined ? wildcardObj.profile : settings.profile,
     team: wildcardObj?.team ?? settings.team,
     watchChannel: wildcardObj?.watchChannel ?? settings.watchChannel ?? DEFAULT_WATCH_CHANNEL,
   };
@@ -646,7 +646,7 @@ export function tenantBoardConfig(
     can: own?.can ?? settings.can,
     id,
     key: configured?.key ?? tenant.board,
-    profile: own?.profile ?? settings.profile,
+    profile: own?.profile !== undefined ? own.profile : settings.profile,
     registrationRouteBase: `${routeBase}/${tenant.team}/${id}`,
     routeBase,
     shorthand: false,

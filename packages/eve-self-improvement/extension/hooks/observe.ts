@@ -182,7 +182,9 @@ export default defineHook({
               ? fingerprint(extension.config, observed.input)
               : undefined,
           revision: process.env.VERCEL_GIT_COMMIT_SHA,
-          ...(error && { error }),
+          ...(error && { error: errorIdentity(error, observed.output) }),
+          ...(classified.repeatBlocked && { repeatBlocked: true }),
+          ...(classified.diagnostic && { diagnostic: classified.diagnostic }),
           ...(classified.classification && { classification: classified.classification }),
           ...(classified.attributes && { attributes: classified.attributes }),
           ...(classified.degraded && { degraded: true }),

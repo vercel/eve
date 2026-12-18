@@ -1,5 +1,41 @@
 # eve
 
+## 1.20.0
+
+Released 2026-12-18 · [Compare with 1.19.0](https://github.com/vercel/eve/compare/eve%401.19.0...eve%401.20.0)
+
+### Features
+
+- Add `preserveAuthAttributes` to `defineChannel()` and `slackChannel()` so channels can opt specific ephemeral `SessionAuthContext.attributes` keys into carrying forward across same-principal steering and coalesced deliveries, defaulting `slackChannel()` to `["action_token"]` and populating `action_token` on Slack's inbound default auth. ([#8018](https://github.com/vercel/eve/pull/8018))
+
+## 1.19.0
+
+Released 2026-12-17 · [Compare with 1.18.0](https://github.com/vercel/eve/compare/eve%401.18.0...eve%401.19.0)
+
+### Features
+
+- Add an `eve/client/errors` subpath export with the client error classes (`ClientError`, `ClientSessionStrandedError`, `SessionNotActiveError`, `TurnFailedError`, `SessionFailedError`, `AgentInfoResponseError`, `HealthResponseError`, and `EveError`) without pulling in the client runtime or vendored Zod. ([#8008](https://github.com/vercel/eve/pull/8008))
+- The `eve/extensions/git` `gh` tool can end comments, reviews, and review replies with an attribution footer.
+  Return `commentFooter` from `github.attribution` to set it. With a footer set, a command that would post a comment the footer cannot be added to is refused, and the error names the REST form to use. Body flags are now read front to back, so a body that starts with a dash is no longer read as a flag. ([#6572](https://github.com/vercel/eve/pull/6572))
+- Support the `@workflow/world-postgres` Helm chart for self-hosted agents on Kubernetes.
+  The built server serves the chart's backlog endpoints on `WORKFLOW_ROLE=service` pods, skips authored schedules on `WORKFLOW_ROLE=worker` pods, and refuses `WORKFLOW_ROLE=prune` with the bundled pruner command to use instead. `WORKFLOW_POSTGRES_SHUTDOWN_GRACE_MS` extends how long `eve start` waits for the server process and the World to close. It doesn't change the 5-second limits after which the HTTP server closes connections and `@workflow/world-postgres` 5.7.0 and earlier abort running deliveries. ([#7867](https://github.com/vercel/eve/pull/7867))
+- Pass the channel address a session was created with to `sessionAccess` as `channelAddress`.
+  eve records the address a channel creates a session with, once, and never updates it. It does not follow a later `continuation.alias()`, and a scheduled send carries a placeholder address, so a rule must deny any address it does not recognise. Sessions created before this change, sessions created without an address, and sessions whose address is not in the form `<channel>:<address>` have no `channelAddress`. ([#7940](https://github.com/vercel/eve/pull/7940))
+- Evals can now stub the built-in `web_search` tool, so the model provider never runs a live search.
+  A `web_search` rule can't set `match` conditions. ([#8003](https://github.com/vercel/eve/pull/8003))
+- `surfaceEvents` now takes an `omitReply` option, so a channel whose agents reply through tools can stop eve from posting the agent's final reply.
+  Failure notices still post, and the default is `false`. ([#7979](https://github.com/vercel/eve/pull/7979))
+- Start and stop event subscriptions inside `workflow({ mode: "execute", tools: true })` programs with `tools.eve__subscribe` and `tools.eve__subscription_stop`.
+  The root agent must have access to the tools, and the same approval and authorization checks apply as for direct calls. ([#7997](https://github.com/vercel/eve/pull/7997))
+- Export the 3-second status hold (`heldWithin` and `STATUS_HOLD_MS`) that Slack uses from `eve/internal/channels`, so other channels can hold a progress label the same way. ([#7938](https://github.com/vercel/eve/pull/7938))
+
+### Bug Fixes
+
+- Move `modelOptions.promptCache.experimentalCacheAwareWaits` to `modelOptions.experimentalCacheAwareWaits` so it works on every model, including Gemini and OpenAI on AI Gateway.
+  eve rejected the whole `promptCache` object on a non-Anthropic Gateway model, so an agent that enabled the flag failed to compile, or threw from a dynamic model selection, on those models. `promptCache` still applies only to direct and Anthropic Gateway models. The flag is experimental, so the old nested spelling is no longer accepted: change `modelOptions: { promptCache: { experimentalCacheAwareWaits: true } }` to `modelOptions: { experimentalCacheAwareWaits: true }`. ([#7984](https://github.com/vercel/eve/pull/7984))
+- Answer a Slack @mention from its `message` event when Slack never delivers the matching `app_mention`.
+  Slack sends both a `message` and an `app_mention` event for a message that mentions the bot, but not always both. Until now the channel skipped the `message` event and waited for the `app_mention`, so a missing `app_mention` dropped the mention with no reply. Both events now reach the mention hook (`onAppMention`, or `onMessage` with `isBotMentioned()` true), and their deliveries share one idempotency key built from the channel and message `ts`, so only the first starts a turn. An instance that already took one of the two skips the other before the hook runs. Only the message's own text counts as a mention, so sharing or unfurling an older mention doesn't trigger one, and a DM's `message` event never does, so bot DMs stay filtered. When an idle session ignores a delivery, such as a duplicate that arrives after the turn ended, eve now hides the `Thinking...` status that `received` set. ([#7817](https://github.com/vercel/eve/pull/7817))
+
 ## 1.18.0
 
 Released 2026-12-17 · [Compare with 1.17.0](https://github.com/vercel/eve/compare/eve%401.17.0...eve%401.18.0)

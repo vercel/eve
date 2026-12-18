@@ -925,9 +925,18 @@ describe("buildStepCatalog", () => {
         withoutProgram.catalog.describe(withoutProgram.catalog.advertised.get("lookup_order")!),
       ).toBe("Look up one order.");
 
+      const restricted = {
+        ...workflowTool("report"),
+        workflowProgram: { maxSubagents: 10, tools: true as const, exclude: ["lookup_order"] },
+      };
+      const directOnly = await catalogContext({ tools: [lookup, restricted] });
+      expect(directOnly.catalog.describe(directOnly.catalog.advertised.get("lookup_order")!)).toBe(
+        "Look up one order.",
+      );
+
       const withProgram = await catalogContext({
         approval: always(),
-        tools: [lookup, programTool],
+        tools: [lookup, restricted, programTool],
       });
       expect(
         withProgram.catalog.describe(withProgram.catalog.advertised.get("lookup_order")!),

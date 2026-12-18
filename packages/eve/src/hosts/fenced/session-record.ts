@@ -353,55 +353,58 @@ const AUTH_CONTEXT_KEY = "eve.auth";
 const INITIATOR_AUTH_CONTEXT_KEY = "eve.initiatorAuth";
 const STEERED_BY_CONTEXT_KEY = "eve.steeredBy";
 
+const PENDING_DELIVERY_KEYS = [
+  "message",
+  "context",
+  "history",
+  "outputSchema",
+  "answers",
+  "authorizationCallbacks",
+  "runtimeActionResults",
+  "delegatedUsage",
+  "deliveries",
+  "auth",
+  "initiator",
+  "steeredBy",
+  "principalPolicy",
+  "turnPolicy",
+] as const;
+
 export function toPendingDelivery(input: HarnessStepInput | PendingDelivery): PendingDelivery {
+  const out: Record<string, unknown> = {};
   const deliveryId = deliveryIdOf(input);
+  if (deliveryId !== undefined) out.deliveryId = deliveryId;
+  if ("channelMeta" in input && input.channelMeta !== undefined)
+    out.channelMeta = input.channelMeta;
   const inputText =
     readInputText(input) ??
     ("inputText" in input && typeof input.inputText === "string" ? input.inputText : undefined);
+  if (inputText !== undefined) out.inputText = inputText;
   const clientContext =
     readClientContext(input) ??
     ("clientContext" in input && Array.isArray(input.clientContext)
       ? input.clientContext
       : undefined);
-  const uploadPolicy =
-    input.uploadPolicy === "disabled"
-      ? "disabled"
-      : input.uploadPolicy !== undefined
-        ? {
-            allowedMediaTypes:
-              input.uploadPolicy.allowedMediaTypes === "*"
-                ? ("*" as const)
-                : [...input.uploadPolicy.allowedMediaTypes],
-            maxBytes: input.uploadPolicy.maxBytes,
-          }
-        : undefined;
-  const channelMeta =
-    "channelMeta" in input && input.channelMeta !== undefined ? input.channelMeta : undefined;
-  return {
-    ...(deliveryId !== undefined && { deliveryId }),
-    ...(channelMeta !== undefined && { channelMeta }),
-    ...(input.message !== undefined && { message: input.message }),
-    ...(inputText !== undefined && { inputText }),
-    ...(clientContext !== undefined && { clientContext }),
-    ...(input.context !== undefined && { context: input.context }),
-    ...(input.history !== undefined && { history: input.history }),
-    ...(input.outputSchema !== undefined && { outputSchema: input.outputSchema }),
-    ...(input.answers !== undefined && { answers: input.answers }),
-    ...(input.authorizationCallbacks !== undefined && {
-      authorizationCallbacks: input.authorizationCallbacks,
-    }),
-    ...(input.runtimeActionResults !== undefined && {
-      runtimeActionResults: input.runtimeActionResults,
-    }),
-    ...(input.delegatedUsage !== undefined && { delegatedUsage: input.delegatedUsage }),
-    ...(input.deliveries !== undefined && { deliveries: input.deliveries }),
-    ...(input.auth !== undefined && { auth: input.auth }),
-    ...(input.initiator !== undefined && { initiator: input.initiator }),
-    ...(input.steeredBy !== undefined && { steeredBy: input.steeredBy }),
-    ...(input.principalPolicy !== undefined && { principalPolicy: input.principalPolicy }),
-    ...(input.turnPolicy !== undefined && { turnPolicy: input.turnPolicy }),
-    ...(uploadPolicy !== undefined && { uploadPolicy }),
-  };
+  if (clientContext !== undefined) out.clientContext = clientContext;
+  for (const key of PENDING_DELIVERY_KEYS) {
+    const value = input[key];
+    if (value !== undefined) out[key] = value;
+  }
+  if (input.preserveAuthAttributes?.length) {
+    out.preserveAuthAttributes = [...input.preserveAuthAttributes];
+  }
+  if (input.uploadPolicy === "disabled") {
+    out.uploadPolicy = "disabled";
+  } else if (input.uploadPolicy !== undefined) {
+    out.uploadPolicy = {
+      allowedMediaTypes:
+        input.uploadPolicy.allowedMediaTypes === "*"
+          ? ("*" as const)
+          : [...input.uploadPolicy.allowedMediaTypes],
+      maxBytes: input.uploadPolicy.maxBytes,
+    };
+  }
+  return out as PendingDelivery;
 }
 
 export function fromPendingDelivery(

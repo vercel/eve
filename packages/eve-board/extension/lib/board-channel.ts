@@ -542,7 +542,7 @@ export function createBoardChannel(
       }
       const boardKey = resolved.shorthand ? undefined : resolved.key;
       return await sendRecovering(
-        from(boardSessionAddress(board.profile, root, boardKey)),
+        from(boardSessionAddress(board.profile ?? "default", root, boardKey)),
         message,
         {
           ...send,
@@ -1091,7 +1091,10 @@ async function watchDeliveries(
 }
 
 function profileActor(self: { readonly actor: string }, profile: string): string {
-  return `${self.actor.slice(0, self.actor.lastIndexOf("+") + 1)}${boardProfileName(profile)}`;
+  const base = self.actor.includes("+")
+    ? self.actor.slice(0, self.actor.lastIndexOf("+"))
+    : self.actor;
+  return `${base}+${boardProfileName(profile)}`;
 }
 
 async function resolvedDeliveries(

@@ -4,6 +4,7 @@ import type {
   SessionAuthContext,
   TurnCaller,
 } from "#channel/types.js";
+import { continueTurnAuth, principalOf } from "#kernel/principal.js";
 
 interface DeliverLike {
   readonly auth?: SessionAuthContext | null;
@@ -11,6 +12,7 @@ interface DeliverLike {
   readonly deliveryMetadata?: readonly ChannelDeliveryMetadataEntry[];
   readonly kind: "deliver";
   readonly payloads: readonly DeliverPayload[];
+  readonly preserveAuthAttributes?: readonly string[];
   readonly steeredBy?: readonly SessionAuthContext[];
 }
 
@@ -23,6 +25,7 @@ export function coalesceDeliveries<T extends DeliverLike>(items: readonly T[]): 
 
   let auth = first.auth;
   let caller = first.caller;
+  let preserveAuthAttributes = first.preserveAuthAttributes;
   let steeredBy = first.steeredBy;
   const payloads = [...first.payloads];
   const deliveryMetadata = [...(first.deliveryMetadata ?? [])];
@@ -30,7 +33,13 @@ export function coalesceDeliveries<T extends DeliverLike>(items: readonly T[]): 
   for (const item of rest) {
     const payloadOffset = payloads.length;
     if (item.auth !== undefined) {
-      auth = item.auth;
+      const samePrincipal = auth !== undefined && principalOf(auth) === principalOf(item.auth);
+      preserveAuthAttributes = samePrincipal
+        ? intersectAttributeKeys(preserveAuthAttributes, item.preserveAuthAttributes)
+        : item.preserveAuthAttributes;
+      auth = samePrincipal
+        ? continueTurnAuth(auth, item.auth, undefined, item.preserveAuthAttributes)
+        : item.auth;
     }
     if (item.caller !== undefined) {
       if (caller !== undefined && caller.callId !== item.caller.callId) {
@@ -56,9 +65,21 @@ export function coalesceDeliveries<T extends DeliverLike>(items: readonly T[]): 
     payloads,
   };
   const writable = merged as { -readonly [K in keyof DeliverLike]: DeliverLike[K] };
+  if (preserveAuthAttributes === undefined) delete writable.preserveAuthAttributes;
+  else writable.preserveAuthAttributes = preserveAuthAttributes;
   if (steeredBy === undefined) delete writable.steeredBy;
   else writable.steeredBy = steeredBy;
   return merged;
+}
+
+function intersectAttributeKeys(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): readonly string[] | undefined {
+  if (!a?.length || !b?.length) return undefined;
+  const keep = new Set(b);
+  const common = a.filter((key) => keep.has(key));
+  return common.length === 0 ? undefined : common;
 }
 
 export function selectDeliveryPayloads<T extends DeliverLike>(

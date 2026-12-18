@@ -84,6 +84,8 @@ export type ChannelAdapter<TCtx extends ChannelAdapterContext<any> = ChannelAdap
 
   readonly fetchFile?: FetchFileFunction;
 
+  readonly preserveAuthAttributes?: readonly string[];
+
   readonly uploadPolicy?: UploadPolicy;
 
   readonly instrumentation?: {
