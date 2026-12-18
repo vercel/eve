@@ -8,6 +8,7 @@ import {
   createCoreActorRuntime,
   createCoreSubagentDriver,
   subagentsHarness,
+  type ChildUsageAttribution,
 } from "#embed/core-subagents.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
@@ -2333,5 +2334,287 @@ describe("durable core subagents", () => {
       capability: { name: "ship" },
       input: { env: "prod" },
     });
+  });
+
+  it("attributes child subagent usage to the parent in real time as each child step settles without double-counting", async () => {
+    const attributions: ChildUsageAttribution[] = [];
+    let midFlightUsage:
+      | Awaited<ReturnType<ReturnType<typeof createCoreSession>["usage"]>>
+      | undefined;
+    let midFlightAttributionCount = 0;
+
+    let session!: ReturnType<typeof createCoreSession>;
+    const worker = createScriptedModel([
+      {
+        toolCall: { id: "w-tool-1", input: { key: "alpha" }, name: "lookup" },
+        usage: { inputTokens: 40, outputTokens: 10 },
+      },
+      async () => {
+        midFlightAttributionCount = attributions.length;
+        midFlightUsage = await session.usage();
+        return {
+          text: "Worker finished.",
+          usage: { inputTokens: 30, outputTokens: 8 },
+        };
+      },
+    ]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "sub-live-1",
+          input: { prompt: "Inspect alpha", target: "worker" },
+          name: "agent",
+        },
+        usage: { inputTokens: 20, outputTokens: 5 },
+      },
+      {
+        text: "Parent complete.",
+        usage: { inputTokens: 15, outputTokens: 4 },
+      },
+    ]);
+
+    session = createCoreSession({
+      agent: {
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        name: "live-usage-parent",
+        subagents: {
+          worker: {
+            description: "Two-step worker.",
+            model: worker.model,
+            modelContextWindowTokens: 128_000,
+            tools: {
+              lookup: defineTool({
+                description: "Look up key.",
+                execute: async ({ key }) => ({ key, ok: true }),
+                inputSchema: z.object({ key: z.string() }),
+              }),
+            },
+          },
+        },
+      },
+      onChildUsage(attribution) {
+        attributions.push(attribution);
+      },
+      sessionId: "live-usage-parent",
+    });
+
+    try {
+      const settled = await session.send("Inspect alpha.");
+      expect(settled.status).toBe("idle");
+      expect(settled.settledTurn?.output).toBe("Parent complete.");
+
+      expect(midFlightAttributionCount).toBe(1);
+      expect(midFlightUsage).toEqual({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        inputTokens: 60,
+        outputTokens: 15,
+      });
+
+      expect(attributions).toEqual([
+        {
+          childSessionId: "live-usage-parent::sub::sub-live-1",
+          delta: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 40, outputTokens: 10 },
+          parentSessionId: "live-usage-parent",
+          rootSessionId: "live-usage-parent",
+        },
+        {
+          childSessionId: "live-usage-parent::sub::sub-live-1",
+          delta: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 30, outputTokens: 8 },
+          parentSessionId: "live-usage-parent",
+          rootSessionId: "live-usage-parent",
+        },
+      ]);
+
+      const parentRecord = await session.runtime.getRecord("live-usage-parent");
+      expect(storedProjection(parentRecord?.state).view.usage.total).toEqual({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        inputTokens: 105,
+        outputTokens: 27,
+      });
+      expect(await session.usage()).toEqual({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        inputTokens: 105,
+        outputTokens: 27,
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("attributes nested grandchild subagent usage in real time with zero double-counting across limits.sessionUsage and usage()", async () => {
+    const attributions: ChildUsageAttribution[] = [];
+    const observedBudgetTotals: number[] = [];
+
+    const grandchild = createScriptedModel([
+      { text: "Grandchild ok.", usage: { inputTokens: 50, outputTokens: 10 } },
+    ]);
+    const child = createScriptedModel([
+      {
+        toolCall: {
+          id: "gc-1",
+          input: { prompt: "Deep check", target: "grandchild" },
+          name: "agent",
+        },
+        usage: { inputTokens: 20, outputTokens: 4 },
+      },
+      { text: "Child wrapped grandchild.", usage: { inputTokens: 15, outputTokens: 3 } },
+    ]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "ch-1",
+          input: { prompt: "Delegate deep check", target: "child" },
+          name: "agent",
+        },
+        usage: { inputTokens: 10, outputTokens: 2 },
+      },
+      { text: "Root done.", usage: { inputTokens: 5, outputTokens: 1 } },
+    ]);
+
+    const session = createCoreSession({
+      agent: {
+        limits: {
+          sessionUsage: ({ total }) => {
+            observedBudgetTotals.push(total.inputTokens);
+            return total.inputTokens > 500;
+          },
+        },
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        name: "nested-usage-root",
+        subagents: {
+          child: {
+            description: "Delegates to grandchild.",
+            model: child.model,
+            modelContextWindowTokens: 128_000,
+            subagents: {
+              grandchild: {
+                description: "Leaf worker.",
+                model: grandchild.model,
+                modelContextWindowTokens: 128_000,
+              },
+            },
+          },
+        },
+      },
+      onChildUsage(attribution) {
+        attributions.push(attribution);
+      },
+      sessionId: "nested-usage-root",
+    });
+
+    try {
+      const result = await session.send("Run nested tree.");
+      expect(result.status).toBe("idle");
+      expect(result.settledTurn?.output).toBe("Root done.");
+
+      expect(attributions.map((entry) => entry.delta.inputTokens)).toEqual([20, 50, 15]);
+      expect(observedBudgetTotals.at(-1)).toBe(95);
+      expect(await session.usage()).toEqual({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        inputTokens: 100,
+        outputTokens: 20,
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("attributes background subagent step usage live without double-counting before or after task_wait", async () => {
+    const attributions: ChildUsageAttribution[] = [];
+    const childStep1Done = Promise.withResolvers<void>();
+    const releaseChildStep2 = Promise.withResolvers<void>();
+
+    const worker = createScriptedModel([
+      {
+        toolCall: { id: "bg-step-tool", input: {}, name: "ping" },
+        usage: { inputTokens: 25, outputTokens: 5 },
+      },
+      async () => {
+        childStep1Done.resolve();
+        await releaseChildStep2.promise;
+        return { text: "Background finished.", usage: { inputTokens: 35, outputTokens: 7 } };
+      },
+    ]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "bg-live-1",
+          input: { background: true, prompt: "Work in background", target: "worker" },
+          name: "agent",
+        },
+        usage: { inputTokens: 10, outputTokens: 2 },
+      },
+      { text: "Started background task.", usage: { inputTokens: 5, outputTokens: 1 } },
+      {
+        toolCall: {
+          id: "wait-bg-1",
+          input: { taskId: "bg-live-1" },
+          name: "task_wait",
+        },
+        usage: { inputTokens: 6, outputTokens: 1 },
+      },
+      { text: "Collected background task.", usage: { inputTokens: 4, outputTokens: 1 } },
+    ]);
+
+    const session = createCoreSession({
+      agent: {
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        name: "bg-live-parent",
+        subagents: {
+          worker: {
+            description: "Background worker.",
+            model: worker.model,
+            modelContextWindowTokens: 128_000,
+            tools: {
+              ping: defineTool({
+                description: "Ping.",
+                execute: () => ({ ok: true }),
+                inputSchema: z.object({}),
+              }),
+            },
+          },
+        },
+      },
+      onChildUsage(attribution) {
+        attributions.push(attribution);
+      },
+      sessionId: "bg-live-parent",
+    });
+
+    try {
+      const launched = await session.send("Start background work.");
+      expect(launched.settledTurn?.output).toBe("Started background task.");
+
+      await childStep1Done.promise;
+      expect(attributions.map((entry) => entry.delta.inputTokens)).toEqual([25]);
+      expect(await session.usage()).toEqual({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        inputTokens: 40,
+        outputTokens: 8,
+      });
+
+      releaseChildStep2.resolve();
+      const collected = await session.send("Wait for the background work.");
+      expect(collected.settledTurn?.output).toBe("Collected background task.");
+
+      expect(attributions.map((entry) => entry.delta.inputTokens)).toEqual([25, 35]);
+      expect(await session.usage()).toEqual({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        inputTokens: 85,
+        outputTokens: 17,
+      });
+    } finally {
+      releaseChildStep2.resolve();
+      await session.close();
+    }
   });
 });
