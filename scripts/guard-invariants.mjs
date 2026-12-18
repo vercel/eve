@@ -336,7 +336,6 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { load as loadYaml } from "js-yaml";
-import { API } from "typescript/sync";
 import { publishablePackages } from "../apps/package-artifacts/lib/package.mjs";
 import { parseSummary } from "./changeset-format.mjs";
 import { builtInExtensions, syncExtensions } from "../packages/eve/scripts/sync-extensions.mjs";
@@ -1275,8 +1274,7 @@ function diffCounts(current, baseline) {
 // ---------- Entry point ----------
 
 async function main() {
-  using api = new API();
-  const sourceFileCache = createSourceFileCache(api);
+  const sourceFileCache = createSourceFileCache();
   const eveDir = join(REPO_ROOT, "packages/eve");
   const [inlineFactTypes, baselineRaw, workspacePackageDirs] = await Promise.all([
     loadInlineFactTypes(),
@@ -1491,7 +1489,7 @@ async function main() {
   process.stderr.write(
     `\nEach rule above enforces a framework invariant. The header comment in scripts/guard-invariants.mjs explains the rationale for each rule ID. Fix the violation, or — if the failure is for a baselined rule and you have a deliberate reduction — update scripts/guard-invariants-baseline.json (counts and allowlists may shrink, never grow).\n`,
   );
-  process.exitCode = 1;
+  process.exit(1);
 }
 
 function isDirectMainEntry() {

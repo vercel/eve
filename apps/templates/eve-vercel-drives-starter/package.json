@@ -37,7 +37,7 @@
     "oxfmt": "^0.71.0",
     "oxlint": "^1.87.0",
     "oxlint-tsgolint": "^7.0.2004",
-    "typescript": "7.1.2",
+    "typescript": "7.0.2",
     "ultracite": "8.0.0",
     "vitest": "^5.0.3"
   },

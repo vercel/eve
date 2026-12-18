@@ -6,8 +6,6 @@ permissions:
   sharp:
     build: true
 minimumReleaseAgeExclude:
-  - "typescript@7.1.2"
-  - "@typescript/*@7.1.2"
   - eve@1.11.0
 # Patched versions of transitive dependencies that upstream still pins.
 overrides:

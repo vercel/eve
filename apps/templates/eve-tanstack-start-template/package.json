@@ -73,7 +73,7 @@
     "oxlint": "^1.87.0",
     "oxlint-plugin-react-doctor": "^0.9.17",
     "oxlint-tsgolint": "^7.0.2004",
-    "typescript": "^7.1.2",
+    "typescript": "^6.0.3",
     "ultracite": "^8.0.0",
     "vitest": "^5.1.0"
   },

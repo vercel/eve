@@ -36,7 +36,7 @@
     "@biomejs/biome": "^2.5.14",
     "@types/node": "26.x",
     "tsx": "4.21.0",
-    "typescript": "7.1.2",
+    "typescript": "7.0.2",
     "ultracite": "^7.12.1"
   },
   "engines": {
