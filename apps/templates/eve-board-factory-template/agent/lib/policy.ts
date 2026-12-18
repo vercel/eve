@@ -6,7 +6,7 @@ import { serviceRules, services, type Service } from "./services.ts";
 
 /** What the sandbox's requests get on the way out: GitHub, when this thread has a token, the keys of this thread's services, and nothing else. */
 export function policy(
-  tokens: { github: string | null; services?: readonly string[] },
+  tokens: { github: string | null; services?: readonly string[]; hosts?: readonly string[] },
   env: Record<string, string | undefined> = process.env,
   all: Record<string, Service> = services,
 ): NetworkPolicy {
@@ -32,8 +32,8 @@ export function policy(
     allow: {
       ...(serviceRules(tokens.services ?? [], env, all) as Record<string, NetworkPolicyRule[]>),
       // After the services, so none of them can take GitHub's hosts.
+      ...Object.fromEntries((tokens.hosts ?? ["*"]).map((host) => [host, []])),
       ...github,
-      "*": [],
     },
   };
 }

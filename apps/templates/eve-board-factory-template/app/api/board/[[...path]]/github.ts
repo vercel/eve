@@ -1,6 +1,27 @@
 import { getToken } from "@vercel/connect";
 import type { SyncFn } from "@vercel/board/sync";
 import type { GitHubEvent, GitHubRepo } from "@vercel/board/sync-github";
+import { issueRepos, repoChannels } from "./channels.ts";
+
+// Board queues deliveries before repos() runs. Avoid filling the inbox with
+// unrelated traffic from an organization-wide GitHub installation.
+export async function acceptsWebhook(request: Request): Promise<boolean> {
+  const payload = await request
+    .clone()
+    .json()
+    .catch(() => null);
+  const name = payload?.repository?.full_name;
+  if (typeof name !== "string") return false;
+  const repo = Object.keys(repoChannels).find((r) => r.toLowerCase() === name.toLowerCase());
+  if (!repo) return false;
+  if (!issueRepos.some((entry) => entry.repo === repo)) return true;
+  const event = request.headers.get("x-github-event");
+  return (
+    (event === "issues" || event === "issue_comment") &&
+    payload.issue != null &&
+    payload.issue.pull_request === undefined
+  );
+}
 
 type Side = { repo?: { full_name?: string } | null } | undefined;
 type PR = { user?: { login?: string }; head?: Side; base?: Side };
@@ -20,8 +41,24 @@ export function withoutForksOrOwn(
   factory: () => Promise<string | null>,
 ): Record<string, GitHubRepo> {
   return Object.fromEntries(
-    Object.entries(map).map(([repo, channel]) => [repo, intoUnless(channel, factory)]),
+    Object.entries(map).map(([repo, channel]) => [
+      repo,
+      issueRepos.some((entry) => entry.repo === repo)
+        ? { issues: importIssue(channel) }
+        : intoUnless(channel, factory),
+    ]),
   );
+}
+
+export function importIssue(channel: string): SyncFn<GitHubEvent> {
+  return async (sync) => {
+    if (sync.direction !== "in") return;
+    const { event } = sync;
+    if (event.type !== "issue.opened") return void (await sync.import());
+    const body = event.raw.issue.body?.trim();
+    const head = event.url ? `${event.title}\n${event.url}` : event.title;
+    await sync.import(channel, { text: body ? `${head}\n\n${body}` : head });
+  };
 }
 
 /** Like `into()` from `@vercel/board/sync`, which imports everything. */
@@ -44,6 +81,7 @@ export function appLogin(connector: string): () => Promise<string | null> {
       const token = await getToken(connector, { subject: { type: "app" } });
       const response = await fetch("https://api.github.com/graphql", {
         method: "POST",
+        signal: AbortSignal.timeout(10000),
         headers: { authorization: `Bearer ${token}` },
         body: JSON.stringify({ query: "query { viewer { login } }" }),
       });

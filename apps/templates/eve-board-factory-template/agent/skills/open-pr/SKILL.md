@@ -35,15 +35,17 @@ not the request repeated when it doesn't say what changes.
 
 Short enough to read on one screen, in this order:
 
-1. **Where it came from**, as one quoted line with a link someone can open. A Slack thread
-   (`vb sync <thread id>` lists its link): `> From <who>'s [Slack thread](<link>)`. An issue:
-   `> From <owner/repo>#<issue>`, with `Closes #<issue>` under it when the PR fixes it. A thread
-   that's only on the board has no link: `> Asked by <who> on the board, in <channel>`. Never a
-   board ID: it means nothing on GitHub.
+1. **Where it came from**, in words anyone on GitHub can follow: a public GitHub issue
+   (`Fixes #<issue>` when the PR fixes it, `> From <owner/repo>#<issue>` when it only relates),
+   or, for work asked for in Slack or on the board, the neutral technical motivation in a
+   sentence. **Never link a Slack thread or quote internal discussion on a public repo**,
+   and never name a customer or a colleague's request there: Slack and the board
+   are internal, and a PR is public. Never a board ID either: it means nothing on GitHub.
 2. **What changes** for the people who use it, in a sentence or two: what they'll see or can
    now do, and where (the page, the command, the channel).
-3. **That it works:** for a fix, the test that fails without it. For something visible, a
-   screenshot or a video (the ui-demo skill). For a command, what it printed.
+3. **How you verified it.** For a fix, give the command or steps and the observed result
+   before and after the change. Keep it short, omit private details, and say what you couldn't
+   verify. For a visible change, include a screenshot or video (the ui-demo skill).
 4. **What the reviewer has to do or decide**, each a line they can act on, and whether it's
    before or after merging: a channel to create, a setting to change, a choice you made that
    they may not want. Leave this out when there's nothing.

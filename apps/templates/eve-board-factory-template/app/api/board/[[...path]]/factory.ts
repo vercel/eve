@@ -26,14 +26,13 @@ export const hears = `${channel()}/`;
  */
 export const boardName = boardNamed();
 
+export const botLogin = appLogin(connectors.github);
+
 const boardConfig: Parameters<typeof board>[0] = {
   basePath: "/api/board",
   sync: {
     // Nothing goes back to GitHub: the agent comments there itself, with gh.
-    github: github(
-      connectors.github,
-      repos(withoutForksOrOwn(repoChannels, appLogin(connectors.github))),
-    ),
+    github: github(connectors.github, repos(withoutForksOrOwn(repoChannels, botLogin))),
     // join: vb sources slack join <channel> adds the app to a public channel when someone asks.
     slack: slack({ adapter: connectors.slack, join: true }, channels(slackChannels)),
   },

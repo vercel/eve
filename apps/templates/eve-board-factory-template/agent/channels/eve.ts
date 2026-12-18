@@ -12,10 +12,18 @@ export default eveChannel({
   onMessage(ctx) {
     const auth = defaultEveAuth(ctx);
     const thread = threadFrom(ctx.eve.clientContext);
+    const work = (ctx.eve.clientContext as { board?: { work?: unknown } } | null)?.board?.work;
     return {
       auth:
         auth && thread
-          ? { ...auth, attributes: { ...auth.attributes, boardThread: thread } }
+          ? {
+              ...auth,
+              attributes: {
+                ...auth.attributes,
+                boardThread: thread,
+                issueTurn: work ? JSON.stringify(work) : "",
+              },
+            }
           : auth,
       clientContext: [],
       turnPolicy: "queue",
