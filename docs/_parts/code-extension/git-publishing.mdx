@@ -10,7 +10,7 @@ export default git({});
 
 `git({})` adds no tool and assumes the agent's shell already has GitHub credentials. The agent uses the `gh` and `git` CLIs in `bash`, and `git__pr` commits, pushes, and opens a draft with `gh pr create --draft`.
 
-Configure `github` to get GitHub tokens through Vercel Connect instead. The extension then adds the authenticated `git__gh` tool and tells the agent to use it for every authenticated GitHub operation. `git__pr` switches to `gh-signed-commit` for repositories that require verified signatures.
+Configure `github` to contribute the authenticated `git__gh` tool and tell the agent to use it for every authenticated GitHub operation. You can mint tokens through Vercel Connect (`connector`) or your own provider (`getToken` / `gitHubAppTokenProvider()` for apps, `authorization` for users). `git__pr` switches to `gh-signed-commit` for repositories that require verified signatures.
 
 After opening or updating a PR, `git__pr` tells the agent to check for [GitHub pull request artifacts](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts) with the same `gh api` credentials. No eve configuration is needed. An empty list counts as read access. The agent can then publish a Markdown report or self-contained HTML demo for the tested commit. If the PR's base or head changed, or GitHub denies access, the agent skips the artifact and keeps the PR. For reviews, the skill limits evidence to the current head commit.
 
@@ -18,18 +18,37 @@ After opening or updating a PR, `git__pr` tells the agent to check for [GitHub p
 
 `gh-signed-commit` also creates signed merge commits. Pass `--merge <ref>` to merge `<ref>` into `--branch` on GitHub, without a clone or with a shallow one. When the merge conflicts, run `git merge <ref>` locally, resolve and stage the files with `git add`, and run `gh-signed-commit --repo owner/name --branch <branch>`. On a temporary branch, it publishes a commit that restores the conflicting paths to the merge base, GitHub's two-parent merge commit, and a commit with your resolution. It then fast-forwards `<branch>` to the result, so the branch only ever points at your resolution, and leaves it unchanged when any step fails.
 
-| Option                 | Required      | Effect                                                                                               |
-| ---------------------- | ------------- | ---------------------------------------------------------------------------------------------------- |
-| `github.connector`     | With `github` | Connector that mints a GitHub token                                                                  |
-| `github.broker`        | With `github` | `broker(sandbox, rules)` callback that installs, then removes, the GitHub credential rules           |
-| `github.principalType` | With `github` | `"app"` for GitHub App installation tokens, or `"user"` for the caller's own token                   |
-| `github.authorize`     | With `github` | `authorize(request)` returns `true` to let a `gh` call run                                           |
-| `github.attribution`   | No            | `attribution(ctx)` returns the current turn's `{ name, email, commentFooter? }` co-author, or `null` |
-| `github.permissions`   | No            | With `"app"`, the installation permissions each token carries, such as `"contents:write"`            |
+| Option                 | Required             | Effect                                                                                                            |
+| ---------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `github.connector`     | One of token sources | Vercel Connect connector that mints a GitHub token                                                                |
+| `github.getToken`      | With `"app"` (alt)   | Custom app token resolver (such as `gitHubAppTokenProvider()`) used without Vercel Connect                        |
+| `github.authorization` | With `"user"` (alt)  | Custom user-scoped `ToolAuthProvider` (`principalType: "user"`) used without Vercel Connect                       |
+| `github.delivery`      | No                   | `"firewall"` (default, uses `broker`) or `"command"` (passes env per command for Docker/custom sandboxes)         |
+| `github.broker`        | With `"firewall"`    | `broker(sandbox, rules)` callback that installs, then removes, the GitHub credential rules                        |
+| `github.principalType` | With `github`        | `"app"` for GitHub App installation tokens, or `"user"` for the caller's own token                                |
+| `github.authorize`     | With `github`        | `authorize(request)` returns `true` to let a `gh` call run                                                        |
+| `github.host`          | No                   | GitHub host such as `"github.com"` (default), `"acme.ghe.com"`, or `"github.acme.internal"` for Enterprise Server |
+| `github.apiBaseUrl`    | No                   | Optional REST API base URL override                                                                               |
+| `github.attribution`   | No                   | `attribution(ctx)` returns the current turn's `{ name, email, commentFooter? }` co-author, or `null`              |
+| `github.permissions`   | No                   | With `"app"`, the installation permissions each token carries, such as `"contents:write"`                         |
 
-With `"app"`, each token carries every permission the App holds unless `github.permissions` lists the ones it needs. Set it to keep tokens narrower than the App's installation without rewriting the credential rules in your broker.
+With `"app"`, set exactly one of `github.connector` or `github.getToken`. For a self-managed GitHub App without Vercel Connect, pass `getToken: gitHubAppTokenProvider()` (reads `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` by default) or any custom resolver. With `"user"`, set exactly one of `github.connector` or `github.authorization` (`principalType: "user"`). Each app token carries every permission the App holds unless `github.permissions` lists the ones it needs.
 
-Each `gh` call runs one `gh`, `git`, or `gh-signed-commit` command with a placeholder `GH_TOKEN`. While it runs, the sandbox firewall replaces the placeholder with the real token on GitHub requests. `git` uses only `github.com`; `gh-signed-commit` uses `api.github.com` and `github.com`. For these two commands, when `repository` is set, the `github.com` rule matches only Git endpoints for the declared repository or owner. Other processes in the same sandbox can read the placeholder during that time, so run untrusted code in a separate sandbox. Your `github.broker` callback receives the rules, including any `path` match, before the command runs, then `null` after it to remove them; concurrent same-session `gh` API commands with the same credential scope may share one merged rule set and clear together when the batch finishes. The callback must keep your other network rules. GitHub authentication has no `"command"` delivery option.
+By default (`delivery: "firewall"`), each `gh` call runs with a placeholder `GH_TOKEN` that the sandbox firewall swaps on GitHub requests (`broker` is required). For Docker, Host, or custom sandboxes without header-transforming firewalls, pass `delivery: "command"` (and omit `broker`): `git__gh` passes the token only in that single invocation's environment without persisting it to disk, and still enforces `authorize`, `attribution`, and output redaction.
+
+```ts title="agent/extensions/git.ts"
+import git, { gitHubAppTokenProvider } from "eve/extensions/git";
+
+export default git({
+  github: {
+    principalType: "app",
+    delivery: "command",
+    host: "github.acme.internal",
+    getToken: gitHubAppTokenProvider({ host: "github.acme.internal" }),
+    authorize: ({ owner }) => owner.toLowerCase() === "acme",
+  },
+});
+```
 
 ### Install credential leases with `broker`
 

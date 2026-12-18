@@ -103,7 +103,7 @@ globalThis.fetch = async (url, init = {}) => {
     );
   }
 
-  if (pathname === "/graphql") {
+  if (pathname === "/graphql" || pathname === "/api/graphql") {
     if (body.query && body.query.includes("query ResolveBranch")) {
       const { branch, base } = body.variables;
       const branchOid = exists(branch);

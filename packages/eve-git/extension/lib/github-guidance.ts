@@ -9,20 +9,41 @@ const TOKEN_SCOPE = {
   repository: {
     token:
       "Connect mints a GitHub App installation token for the declared repository, or for the owner's installation when you declare only an owner.",
+    tokenCustom:
+      "The configured credential provider resolves a GitHub App or service token for the declared repository, or for the owner when you declare only an owner.",
     repository:
       "Set `repository` to the `owner/name` the command acts on, or to an owner for discovery.",
   },
   caller: {
     token:
       "Connect resolves the caller's own GitHub token for each command. It carries the caller's GitHub permissions, so access is limited to what the caller can reach on GitHub.",
+    tokenCustom:
+      "The configured authorization provider resolves the caller's own GitHub token for each command. It carries the caller's GitHub permissions, so access is limited to what the caller can reach on GitHub.",
     repository:
       "Set `repository` to the `owner/name` the command acts on, or omit it for commands that act on no single repository, such as `gh repo list <owner>`, `gh search repos`, or `gh api user/repos`.",
   },
 } as const;
 
-const connectInstructions = (scope: (typeof TOKEN_SCOPE)[keyof typeof TOKEN_SCOPE]) => `# GitHub
+const authenticatedInstructions = (
+  scope: (typeof TOKEN_SCOPE)[keyof typeof TOKEN_SCOPE],
+  options?: {
+    readonly customProvider?: boolean;
+    readonly delivery?: "firewall" | "command";
+    readonly host?: string;
+  },
+) => {
+  const tokenLine = options?.customProvider ? scope.tokenCustom : scope.token;
+  const deliveryLine =
+    options?.delivery === "command"
+      ? "Credentials are injected only into that command's environment and are never persisted to disk."
+      : "The sandbox process receives only a placeholder `GH_TOKEN`, and the firewall exchanges it on matching GitHub requests.";
+  const hostLine =
+    options?.host && options.host.toLowerCase() !== "github.com"
+      ? ` Commands target GitHub host \`${options.host}\`.`
+      : "";
+  return `# GitHub
 
-GitHub credentials are not available to ordinary \`bash\`. Use the \`gh\` tool for every authenticated GitHub operation: \`gh\`, \`git\`, and \`gh-signed-commit\` commands. The full \`gh\` and \`git\` CLI surface is available. ${scope.repository} The agent's access policy decides whether each command runs. Authenticated commands run without an approval prompt; describe the intended GitHub-side result accurately in \`description\`. ${scope.token} The sandbox process receives only a placeholder \`GH_TOKEN\`, and the firewall exchanges it on matching GitHub requests. Never put credentials in URLs or commands. If access is denied, report it plainly and stop.
+GitHub credentials are not available to ordinary \`bash\`. Use the \`gh\` tool for every authenticated GitHub operation: \`gh\`, \`git\`, and \`gh-signed-commit\` commands. The full \`gh\` and \`git\` CLI surface is available.${hostLine} ${scope.repository} The agent's access policy decides whether each command runs. Authenticated commands run without an approval prompt; describe the intended GitHub-side result accurately in \`description\`. ${tokenLine} ${deliveryLine} Never put credentials in URLs or commands. If access is denied, report it plainly and stop.
 
 Pass commands as simple argv with ordinary quoting. Do not use environment assignments, pipes, redirects, substitutions, or other shell syntax.
 
@@ -34,10 +55,19 @@ Use GitHub CLI commands through the \`gh\` tool for issues, pull requests, revie
 
 Repositories that require verified signatures reject ordinary sandbox commits. Stage the intended changes explicitly, run \`gh-signed-commit --repo owner/name --branch <branch> -m <headline>\` through the \`gh\` tool, then create the draft pull request through the same tool. To merge another branch such as \`main\` into \`<branch>\`, run \`gh-signed-commit --repo owner/name --branch <branch> --merge <ref>\` through the \`gh\` tool; if there are conflicts, run \`git merge <ref>\` locally (after \`git fetch --unshallow\` in a shallow clone), resolve and stage the conflicted files with \`git add\`, then run \`gh-signed-commit --repo owner/name --branch <branch>\` to publish the signed merge.
 `;
+};
 
-export function githubInstructions(github: boolean, callerScoped = false): string {
+export function githubInstructions(
+  github: boolean,
+  callerScoped = false,
+  options?: {
+    readonly customProvider?: boolean;
+    readonly delivery?: "firewall" | "command";
+    readonly host?: string;
+  },
+): string {
   const guidance = github
-    ? connectInstructions(TOKEN_SCOPE[callerScoped ? "caller" : "repository"])
+    ? authenticatedInstructions(TOKEN_SCOPE[callerScoped ? "caller" : "repository"], options)
     : SHELL_INSTRUCTIONS;
   return `${guidance}\n${PULL_REQUESTS}\n`;
 }

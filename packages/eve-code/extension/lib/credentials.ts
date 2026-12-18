@@ -22,37 +22,50 @@ export interface BrokeredCredentialOptions {
   ) => Promise<void>;
 }
 
+/** Options for {@link authenticateGitHub}, extending {@link BrokeredCredentialOptions} with an optional GitHub Enterprise hostname. */
+export interface GitHubCredentialOptions extends BrokeredCredentialOptions {
+  /** GitHub hostname such as `"github.com"` (default), `"acme.ghe.com"`, or `"github.acme.internal"`. */
+  readonly host?: string;
+}
+
 const headersBySandbox = new WeakMap<SandboxSession, Map<string, Record<string, string>>>();
 const policyQueues = new WeakMap<SandboxSession, Promise<void>>();
 const environmentQueues = new WeakMap<SandboxSession, Promise<void>>();
 
 /**
  * Makes a GitHub token available to `git` and `gh` in a sandbox.
- * Firewall delivery, the default, injects it as an authorization header for `github.com` and `api.github.com`; `command` delivery writes it into git config and `GH_TOKEN`.
+ * Firewall delivery, the default, injects it as an authorization header for the GitHub web and API hosts; `command` delivery writes it into git config and the CLI environment.
  */
 export async function authenticateGitHub(
   sandbox: SandboxSession,
-  options: BrokeredCredentialOptions,
+  options: GitHubCredentialOptions,
 ): Promise<void> {
+  const host = normalizeGitHubCredentialHost(options.host);
+  const isEnterprise = host !== "github.com";
   const authorization = `Basic ${Buffer.from(`x-access-token:${options.token}`).toString("base64")}`;
   if (options.delivery === "command") {
     const configured = await sandbox.run({
-      command: `git config --global http.https://github.com/.extraheader ${shellQuote(`Authorization: ${authorization}`)}`,
+      command: `git config --global http.https://${host}/.extraheader ${shellQuote(`Authorization: ${authorization}`)}`,
     });
     if (configured.exitCode !== 0) {
       throw new Error(`Failed to configure GitHub authentication for git: ${configured.stderr}`);
     }
     await writeToolEnvironment(sandbox, "GH_TOKEN", options.token);
+    if (isEnterprise) {
+      await writeToolEnvironment(sandbox, "GH_HOST", host);
+      await writeToolEnvironment(sandbox, "GH_ENTERPRISE_TOKEN", options.token);
+    }
     return;
   }
-  await brokerRules(
-    sandbox,
-    {
-      "github.com": { authorization },
-      "api.github.com": { authorization },
-    },
-    options.broker,
-  );
+  const rules: Record<string, Record<string, string>> = !isEnterprise || host.endsWith(".ghe.com")
+    ? {
+        [host]: { authorization },
+        [`api.${host}`]: { authorization },
+      }
+    : {
+        [host]: { authorization },
+      };
+  await brokerRules(sandbox, rules, options.broker);
 }
 
 /**
@@ -111,7 +124,7 @@ async function brokerRules(
 
 async function writeToolEnvironment(
   sandbox: SandboxSession,
-  name: "GH_TOKEN" | "VERCEL_TOKEN",
+  name: "GH_TOKEN" | "GH_HOST" | "GH_ENTERPRISE_TOKEN" | "VERCEL_TOKEN",
   value: string,
 ): Promise<void> {
   const previous = environmentQueues.get(sandbox) ?? Promise.resolve();
@@ -138,6 +151,24 @@ async function writeToolEnvironment(
 
 function hasMutableNetworkPolicy(sandbox: SandboxSession): sandbox is NetworkPolicySandboxSession {
   return "setNetworkPolicy" in sandbox;
+}
+
+function normalizeGitHubCredentialHost(host?: string): string {
+  const raw = host?.trim();
+  if (!raw) return "github.com";
+  if (/[\s/?#@*]/u.test(raw) || raw.includes("://")) {
+    throw new Error(`Invalid GitHub host ${JSON.stringify(host)}.`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(`https://${raw}`);
+  } catch {
+    throw new Error(`Invalid GitHub host ${JSON.stringify(host)}.`);
+  }
+  if (!parsed.hostname || parsed.pathname !== "/" || parsed.username || parsed.password) {
+    throw new Error(`Invalid GitHub host ${JSON.stringify(host)}.`);
+  }
+  return parsed.host.toLowerCase();
 }
 
 function shellQuote(value: string): string {

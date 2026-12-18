@@ -22,7 +22,7 @@ interface LeaseEntry {
 
 interface SessionLeaseGroup {
   attemptAbort?: AbortController;
-  readonly broker: GitHubConfig["broker"];
+  readonly broker: NonNullable<GitHubConfig["broker"]>;
   readonly cleanupPaths: string[];
   readonly done: Promise<void>;
   driver: LeaseEntry;
@@ -134,7 +134,7 @@ function createGroup(
   sandboxName: string | undefined,
   scopeKey: string | undefined,
   owner: string,
-  broker: GitHubConfig["broker"],
+  broker: NonNullable<GitHubConfig["broker"]>,
   initialEntry: LeaseEntry,
 ): SessionLeaseGroup {
   let resolveDone!: () => void;
@@ -310,7 +310,7 @@ async function leaveGroup(
 
 export async function withSessionGitHubLease<T>(input: {
   readonly abortSignal?: AbortSignal;
-  readonly broker: GitHubConfig["broker"];
+  readonly broker: NonNullable<GitHubConfig["broker"]>;
   readonly cleanupPaths: readonly string[];
   readonly owner: string;
   readonly rules: LeaseRules;

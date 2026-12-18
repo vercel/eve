@@ -1,11 +1,16 @@
 [
   "GitHubAppAuthorizeRequest",
+  "GitHubAppTokenProviderOptions",
+  "GitHubAppTokenRequest",
+  "GitHubAppTokenResolver",
   "GitHubAttribution",
   "GitHubAuthorize",
   "GitHubAuthorizeRequest",
   "GitHubCoAuthor",
+  "GitHubDeliveryMode",
   "GitHubLeaseBroker",
   "GitHubLeaseRule",
   "GitHubUserAuthorizeRequest",
-  "default"
+  "default",
+  "gitHubAppTokenProvider"
 ]

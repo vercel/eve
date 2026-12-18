@@ -1,13 +1,20 @@
 [
   "DEFAULT_EVE_GIT_SANDBOX_IMAGE",
+  "GitHubAppConfig",
+  "GitHubAppTokenProviderOptions",
+  "GitHubAppTokenRequest",
+  "GitHubAppTokenResolver",
   "GitHubCoAuthor",
   "GitHubCommandInputError",
   "GitHubConfig",
+  "GitHubDeliveryMode",
   "GitHubLeaseRule",
   "GitHubShellInput",
   "GitHubShellOutput",
+  "GitHubUserConfig",
   "VERCEL_EVE_GIT_SANDBOX_IMAGE",
   "executeGitHubShell",
+  "gitHubAppTokenProvider",
   "githubShellApproval",
   "isGitHubCommandInputError"
 ]

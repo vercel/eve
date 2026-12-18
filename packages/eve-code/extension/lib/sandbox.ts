@@ -91,4 +91,5 @@ export {
   authenticateGitHub,
   authenticateVercel,
   type BrokeredCredentialOptions,
+  type GitHubCredentialOptions,
 } from "./credentials.ts";

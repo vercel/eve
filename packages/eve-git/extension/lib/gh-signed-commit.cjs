@@ -18,16 +18,22 @@ if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(options.repo || ""))
   fail("--repo owner/name is required");
 if (!options.branch) fail("--branch is required");
 if (options.merge !== undefined && !options.merge) fail("--merge ref is required");
-if (!process.env.GH_TOKEN)
+const token =
+  (process.env.GH_HOST ? process.env.GH_ENTERPRISE_TOKEN : undefined) || process.env.GH_TOKEN;
+if (!token)
   fail(
     'GH_TOKEN is not set; invoke the configured authenticated gh tool with command "gh-signed-commit --repo owner/name --branch branch -m headline", repository "owner/name", a description of the intended commit, and workingDirectory set to the repository. Use the same repository for --repo and repository; the tool supplies the credential lease.',
   );
 
 const [owner, repo] = options.repo.split("/");
-const api = "https://api.github.com";
+const api = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/u, "");
+const graphql = (
+  process.env.GITHUB_GRAPHQL_URL ||
+  (api.endsWith("/api/v3") ? api.slice(0, -"/api/v3".length) + "/api/graphql" : api + "/graphql")
+).replace(/\/+$/u, "");
 const headers = {
   Accept: "application/vnd.github+json",
-  Authorization: "Bearer " + process.env.GH_TOKEN,
+  Authorization: "Bearer " + token,
   "Content-Type": "application/json",
   "X-GitHub-Api-Version": "2022-11-28",
 };
@@ -72,7 +78,7 @@ async function main() {
 async function createCommitOnBranch(branchName, expectedHeadOid, message, changes) {
   const query =
     "mutation CreateCommitOnBranch($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid url } } }";
-  const response = await fetch(api + "/graphql", {
+  const response = await fetch(graphql, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -598,7 +604,7 @@ async function resolveBranchAndBase(branchName, baseName) {
   const variables = baseName
     ? { owner, repo, branch: "refs/heads/" + branchName, base: "refs/heads/" + baseName }
     : { owner, repo, branch: "refs/heads/" + branchName };
-  const response = await fetch(api + "/graphql", {
+  const response = await fetch(graphql, {
     method: "POST",
     headers,
     body: JSON.stringify({ query, variables }),

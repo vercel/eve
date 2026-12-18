@@ -261,7 +261,7 @@ function assertSignedCommitSourceOrder() {
   const firstRemoteRead = GH_SIGNED_COMMIT_SOURCE.indexOf(
     "await resolveBranchAndBase(options.branch, options.base)",
   );
-  const graphql = GH_SIGNED_COMMIT_SOURCE.indexOf('fetch(api + "/graphql"');
+  const graphql = GH_SIGNED_COMMIT_SOURCE.indexOf("fetch(graphql,");
   const fetch = GH_SIGNED_COMMIT_SOURCE.indexOf(
     'git("fetch", "--no-tags", "origin", options.branch)',
   );

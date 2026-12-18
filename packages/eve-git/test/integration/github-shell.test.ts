@@ -2906,3 +2906,174 @@ test("gives each coalesced waiter its own lock wait budget and does not charge t
   t.mock.timers.tick(250);
   assert.equal((await callB).exitCode, 0);
 });
+
+test("supports self-hosted command delivery with custom app getToken and enterprise host without Connect or broker", async () => {
+  const tokenRequests: unknown[] = [];
+  const runs: Parameters<SandboxSession["run"]>[0][] = [];
+  const removedPaths: string[] = [];
+  const sandbox: SandboxSession = {
+    resolvePath(path) {
+      return path.startsWith("/") ? path : `/workspace/${path}`.replace(/\/\.?$/u, "");
+    },
+    async run(options) {
+      runs.push(options);
+      return {
+        exitCode: 0,
+        stdout: "ok secret-ghes-token",
+        stderr: `header ${Buffer.from("x-access-token:secret-ghes-token").toString("base64")}`,
+      };
+    },
+    async removePath(options) {
+      removedPaths.push(options.path);
+    },
+    spawn() {
+      throw new Error("unused");
+    },
+    readFile() {
+      throw new Error("unused");
+    },
+    readBinaryFile() {
+      throw new Error("unused");
+    },
+    readTextFile() {
+      throw new Error("unused");
+    },
+    writeFile() {
+      throw new Error("unused");
+    },
+    writeBinaryFile() {
+      throw new Error("unused");
+    },
+    writeTextFile() {
+      throw new Error("unused");
+    },
+    writeFiles() {
+      throw new Error("unused");
+    },
+  };
+
+  const output = await executeGitHubShell(
+    {
+      command: 'gh-signed-commit --repo acme/core --branch feat -m "ship"',
+      description: "Create a signed commit on GHES",
+      repository: "acme/core",
+    },
+    {
+      authorize: ({ owner, repository, token }) =>
+        owner === "acme" && repository === "acme/core" && token === "secret-ghes-token",
+      delivery: "command",
+      getToken: async (request) => {
+        tokenRequests.push(request);
+        return "secret-ghes-token";
+      },
+      host: "github.acme.internal",
+      permissions: ["contents:write"],
+      principalType: "app",
+    },
+    {
+      sessionId: "session-self-hosted-cmd",
+      async getConnectToken() {
+        throw new Error("Connect must not be called when getToken is provided");
+      },
+      async getSandbox() {
+        return {
+          ...sandbox,
+          async run(options) {
+            if (options.command.includes("rev-parse --show-toplevel")) {
+              return { exitCode: 0, stdout: "/workspace\0/workspace\0/workspace\n", stderr: "" };
+            }
+            return sandbox.run(options);
+          },
+        };
+      },
+    },
+  );
+
+  assert.deepEqual(tokenRequests, [
+    {
+      name: "core",
+      owner: "acme",
+      permissions: ["contents:write"],
+      repository: "acme/core",
+    },
+  ]);
+  assert.equal(runs.length, 1);
+  const env = runs[0]!.env ?? {};
+  assert.equal(env.GH_HOST, "github.acme.internal");
+  assert.equal(env.GH_TOKEN, "secret-ghes-token");
+  assert.equal(env.GH_ENTERPRISE_TOKEN, "secret-ghes-token");
+  assert.equal(env.GITHUB_API_URL, "https://github.acme.internal/api/v3");
+  assert.equal(env.GITHUB_GRAPHQL_URL, "https://github.acme.internal/api/graphql");
+  assert.equal(env.GIT_CONFIG_KEY_0, "http.https://github.acme.internal/.extraheader");
+  assert.match(env.GIT_CONFIG_VALUE_0 ?? "", /^Authorization: Basic /u);
+  assert.equal(removedPaths.length, 1);
+  assert.match(removedPaths[0]!, /^\/tmp\/eve-code-gh-/u);
+  assert.equal(output.stdout, "ok [redacted]");
+  assert.doesNotMatch(output.stderr, /secret-ghes-token/u);
+  assert.doesNotMatch(
+    output.stderr,
+    new RegExp(Buffer.from("x-access-token:secret-ghes-token").toString("base64")),
+  );
+});
+
+test("merges API and Git firewall lease rules on the same GHES host and re-authorizes custom user authorization against enterprise API", async (t) => {
+  const fetchMock = t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response(null, { status: 401 }),
+  );
+  const brokerCalls: Array<Readonly<Record<string, readonly GitHubLeaseRule[]>> | null> = [];
+  const requireAuthCalls: unknown[] = [];
+  const authorization = {
+    principalType: "user" as const,
+    getToken: async () => ({ token: "ghes-user-tok" }),
+  };
+  const runs: Parameters<SandboxSession["run"]>[0][] = [];
+
+  await assert.rejects(
+    executeGitHubShell(
+      {
+        command: "gh pr view 9 --repo acme/core",
+        description: "View enterprise PR",
+        repository: "acme/core",
+      },
+      {
+        authorization,
+        authorize: () => true,
+        broker: async (_sandbox, rules) => {
+          brokerCalls.push(rules);
+        },
+        host: "github.acme.internal",
+        principalType: "user",
+      },
+      {
+        getToken: async () => ({ token: "ghes-user-tok" }),
+        requireAuth: (provider) => {
+          requireAuthCalls.push(provider);
+          throw new Error("reauth triggered");
+        },
+        sessionId: "session-ghes-firewall",
+        async getConnectToken() {
+          throw new Error("Connect must not be called for custom user authorization");
+        },
+        async getSandbox() {
+          return fakeSandbox(runs, () => ({
+            exitCode: 1,
+            stdout: "",
+            stderr: "HTTP 401: Bad credentials",
+          }));
+        },
+      },
+    ),
+    /reauth triggered/u,
+  );
+
+  assert.equal(brokerCalls.length, 2);
+  const installed = brokerCalls[0];
+  assert.ok(installed);
+  assert.deepEqual(Object.keys(installed), ["github.acme.internal"]);
+  assert.equal(installed["github.acme.internal"]?.length, 2);
+  assert.equal(brokerCalls[1], null);
+  assert.equal(fetchMock.mock.calls[0]?.arguments[0], "https://github.acme.internal/api/v3/user");
+  assert.deepEqual(requireAuthCalls, [authorization]);
+});

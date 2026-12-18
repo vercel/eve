@@ -1,1 +1,7 @@
-["BrokeredCredentialOptions", "authenticateGitHub", "authenticateVercel", "installCodeTooling"]
+[
+  "BrokeredCredentialOptions",
+  "GitHubCredentialOptions",
+  "authenticateGitHub",
+  "authenticateVercel",
+  "installCodeTooling"
+]
