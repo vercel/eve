@@ -109,6 +109,22 @@ export interface MockModelUsage {
   readonly outputTokens?: number;
 }
 
+/**
+ * Simulated provider timing for one mock response. Without it, a response
+ * streams all at once, as before.
+ */
+export interface MockModelDelay {
+  /** Milliseconds before the first chunk, like a provider's time to first token. */
+  readonly firstChunkMs?: number;
+  /**
+   * Milliseconds between the response's parts: the text, and each tool call.
+   * With a delay, each tool call streams its input (`tool-input-start`,
+   * `tool-input-delta`, `tool-input-end`) before the `tool-call` part, as
+   * providers do.
+   */
+  readonly betweenPartsMs?: number;
+}
+
 /** Advanced response shape for text, tool calls, and explicit token usage. */
 export interface MockModelResponse {
   /** Assistant text. May be combined with tool calls. */
@@ -117,6 +133,8 @@ export interface MockModelResponse {
   readonly toolCalls?: readonly MockModelToolCall[];
   /** Token counts to report instead of eve's deterministic estimates. */
   readonly usage?: MockModelUsage;
+  /** Simulated provider timing. Omit to answer at once. */
+  readonly delay?: MockModelDelay;
 }
 
 /** Produces the next deterministic mock-model response. */
@@ -158,12 +176,23 @@ export function mockModel(
     new MockLanguageModelV4({
       modelId,
       provider: options.provider ?? DEFAULT_PROVIDER,
-      doGenerate: async (callOptions) =>
-        createGenerateResult(await respond(createRequest(callOptions)), callOptions, modelId),
-      doStream: async (callOptions) =>
-        createStreamResult(
-          createGenerateResult(await respond(createRequest(callOptions)), callOptions, modelId),
-        ),
+      doGenerate: async (callOptions) => {
+        const response = await respond(createRequest(callOptions));
+        const result = createGenerateResult(response, callOptions, modelId);
+        const delay = responseDelay(response);
+        if (delay !== undefined) {
+          await sleep(totalDelayMs(delay, result.content.length), callOptions.abortSignal);
+        }
+        return result;
+      },
+      doStream: async (callOptions) => {
+        const response = await respond(createRequest(callOptions));
+        return createStreamResult(
+          createGenerateResult(response, callOptions, modelId),
+          responseDelay(response),
+          callOptions.abortSignal,
+        );
+      },
     }),
   );
 }
@@ -357,48 +386,114 @@ function createGenerateResult(
   return result;
 }
 
-function createStreamResult(result: GenerateResult): StreamResult {
-  const chunks: StreamPart[] = [{ type: "stream-start", warnings: result.warnings }];
+function createStreamResult(
+  result: GenerateResult,
+  delay?: MockModelDelay,
+  abortSignal?: AbortSignal,
+): StreamResult {
+  const head: StreamPart[] = [{ type: "stream-start", warnings: result.warnings }];
 
   if (result.response !== undefined) {
-    chunks.push({ ...result.response, type: "response-metadata" });
+    head.push({ ...result.response, type: "response-metadata" });
   }
 
+  const parts: StreamPart[][] = [];
   let textIndex = 0;
 
   for (const part of result.content) {
     if (part.type === "text") {
       const id = `mock-text-${textIndex}`;
       textIndex += 1;
-      chunks.push({ id, type: "text-start" });
+      const group: StreamPart[] = [{ id, type: "text-start" }];
       if (part.text.length > 0) {
-        chunks.push({ delta: part.text, id, type: "text-delta" });
+        group.push({ delta: part.text, id, type: "text-delta" });
       }
-      chunks.push({ id, type: "text-end" });
+      group.push({ id, type: "text-end" });
+      parts.push(group);
       continue;
     }
 
     if (part.type === "tool-call") {
-      chunks.push(part);
+      parts.push(
+        delay === undefined
+          ? [part]
+          : [
+              { id: part.toolCallId, toolName: part.toolName, type: "tool-input-start" },
+              { delta: part.input, id: part.toolCallId, type: "tool-input-delta" },
+              { id: part.toolCallId, type: "tool-input-end" },
+              part,
+            ],
+      );
     }
   }
 
-  chunks.push({
+  const finish: StreamPart = {
     finishReason: result.finishReason,
     type: "finish",
     usage: result.usage,
-  });
+  };
+
+  if (delay === undefined) {
+    return {
+      stream: new ReadableStream<StreamPart>({
+        start(controller) {
+          for (const chunk of [...head, ...parts.flat(), finish]) {
+            controller.enqueue(chunk);
+          }
+          controller.close();
+        },
+      }),
+    };
+  }
 
   return {
     stream: new ReadableStream<StreamPart>({
-      start(controller) {
-        for (const chunk of chunks) {
-          controller.enqueue(chunk);
+      async start(controller) {
+        try {
+          for (const chunk of head) controller.enqueue(chunk);
+          for (const [index, group] of parts.entries()) {
+            await sleep(
+              index === 0 ? (delay.firstChunkMs ?? 0) : (delay.betweenPartsMs ?? 0),
+              abortSignal,
+            );
+            for (const chunk of group) controller.enqueue(chunk);
+          }
+          if (parts.length === 0) await sleep(delay.firstChunkMs ?? 0, abortSignal);
+          controller.enqueue(finish);
+          controller.close();
+        } catch (error) {
+          controller.error(error);
         }
-        controller.close();
       },
     }),
   };
+}
+
+function responseDelay(response: MockModelResponse | string): MockModelDelay | undefined {
+  return typeof response === "string" ? undefined : response.delay;
+}
+
+function totalDelayMs(delay: MockModelDelay, parts: number): number {
+  return (delay.firstChunkMs ?? 0) + Math.max(0, parts - 1) * (delay.betweenPartsMs ?? 0);
+}
+
+function sleep(ms: number, abortSignal?: AbortSignal): Promise<void> {
+  if (!(ms > 0)) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (abortSignal?.aborted) {
+      reject(abortSignal.reason);
+      return;
+    }
+    const timer = setTimeout(() => {
+      abortSignal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortSignal?.reason);
+    };
+    abortSignal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function countUserMessages(options: GenerateOptions): number {
