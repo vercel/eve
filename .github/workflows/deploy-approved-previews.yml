@@ -49,11 +49,12 @@ jobs:
         with:
           script: |
             const { pull_request: pr, repository } = context.payload;
-            const { data: current } = await github.rest.pulls.get({ ...context.repo, pull_number: pr.number });
-            if (current.state !== 'open' || current.head.sha !== pr.head.sha || current.base.ref !== pr.base.ref || current.head.ref !== pr.head.ref) {
-              core.notice('PR closed, retargeted or superseded');
-              return;
-            }
+            const isCurrent = async () => {
+              const { data: current } = await github.rest.pulls.get({ ...context.repo, pull_number: pr.number });
+              return current.state === 'open' && current.head.sha === pr.head.sha &&
+                current.base.ref === pr.base.ref && current.head.ref === pr.head.ref;
+            };
+            if (!await isCurrent()) return core.notice('PR closed, retargeted or superseded');
             const { PROJECT: project, NAME: name } = process.env;
             const team = 'team_nLlpyC6REAqxydlFKbrMDlud';
             let token, renewAt = 0;
@@ -110,10 +111,17 @@ jobs:
                   const artifact = await fetch(`https://pkg.eve.dev/${pr.head.sha}/eve.tgz`, {
                     method: 'HEAD', signal: AbortSignal.timeout(30000),
                   });
+                  if (artifact.status === 404 && !await isCurrent()) {
+                    return core.notice('PR closed, retargeted or superseded during the build');
+                  }
                   if (!artifact.ok) throw new Error(`Missing PR tarball: HTTP ${artifact.status}`);
                 }
                 core.info(`Ready: https://${deployment.url}`);
                 return;
+              }
+              if (name === 'eve-docs' && deployment.readyState === 'CANCELED' &&
+                  ['IGNORE_STEP', 'EARLY_IGNORE_STEP'].includes(deployment.readyStateReason)) {
+                return core.notice('Docs preview skipped by the ignored build step');
               }
               if (['ERROR', 'CANCELED'].includes(deployment.readyState)) {
                 throw new Error(`Deployment ${id}: ${deployment.readyState} (${deployment.errorCode})`);
