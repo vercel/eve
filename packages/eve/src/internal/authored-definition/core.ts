@@ -24,6 +24,7 @@ import {
   AGENT_WORKFLOW_RETENTION_VALUES,
   type PublicAgentStaticModelDefinition,
   type SessionUsageLimit,
+  type SessionUsageLimitSetting,
 } from "#shared/agent-definition.js";
 import { assertDynamicSentinelKeys, isDynamicSentinel } from "#dynamic/definition.js";
 import { isDefinedModel } from "#models/definition.js";
@@ -169,6 +170,25 @@ function expectPositiveIntegerOrFalse(value: unknown, message: string): number |
   return expectPositiveInteger(value, message);
 }
 
+function normalizeSessionUsageLimitDefinition(
+  value: unknown,
+  message: string,
+): SessionUsageLimitSetting {
+  if (typeof value === "function") {
+    return value as SessionUsageLimit;
+  }
+  const record = expectObjectRecord(value, message);
+  expectOnlyKnownKeys(record, ["limit", "onExceed"], message);
+  const limit = expectFunction<SessionUsageLimit>(record.limit, message);
+  if (record.onExceed === undefined) {
+    return { limit };
+  }
+  if (record.onExceed !== "ask" && record.onExceed !== "fail") {
+    throw new Error(message);
+  }
+  return { limit, onExceed: record.onExceed };
+}
+
 function normalizeAgentLimitsDefinition(
   value: unknown,
   message: string,
@@ -187,7 +207,7 @@ function normalizeAgentLimitsDefinition(
     normalizedDefinition.sessionUsage =
       record.sessionUsage === false
         ? false
-        : expectFunction<SessionUsageLimit>(record.sessionUsage, message);
+        : normalizeSessionUsageLimitDefinition(record.sessionUsage, message);
   }
   return normalizedDefinition;
 }

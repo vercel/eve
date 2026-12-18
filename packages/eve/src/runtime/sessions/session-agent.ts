@@ -14,7 +14,7 @@ import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-
 import type {
   AgentReasoningDefinition,
   AgentWorkflowRetentionDefinition,
-  SessionUsageLimit,
+  SessionUsageLimitSetting,
 } from "#shared/agent-definition.js";
 import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";
 
@@ -27,7 +27,7 @@ export interface SessionAgentSettings {
   readonly reasoning?: AgentReasoningDefinition;
   readonly limits?: {
     readonly sessionTimeoutMs?: number | false;
-    readonly sessionUsage?: SessionUsageLimit;
+    readonly sessionUsage?: SessionUsageLimitSetting;
   };
   readonly modelCallsPerStep?: number;
   readonly retention?: AgentWorkflowRetentionDefinition;

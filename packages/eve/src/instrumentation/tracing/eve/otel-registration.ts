@@ -11,10 +11,22 @@ import {
   type TracerProvider,
 } from "#compiled/@opentelemetry/api/index.js";
 import { registerOTel } from "#compiled/@vercel/otel/index.js";
-import type { Configuration, SpanProcessor, SpanProcessorOrName } from "./otel-configuration.js";
+import { coreHost } from "#context/core-host.js";
+import {
+  applySpanAttributeRedactor,
+  markSpanInPlaceRedacted,
+  setActiveSpanAttributeRedactor,
+  withSpanAttributeRedactor,
+} from "#instrumentation/tracing/eve/content-span-processor.js";
+import type {
+  Configuration,
+  OtelConfiguration,
+  SpanAttributeRedactor,
+  SpanProcessor,
+  SpanProcessorOrName,
+} from "./otel-configuration.js";
 
 import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
-import type { OtelConfiguration } from "./otel-configuration.js";
 import { type Attributes } from "#compiled/@vercel/agent-runs/index.js";
 import { invocationName } from "#compiled/@vercel/agent-runs/otel.js";
 export type SamplingOperation = { readonly name: string; readonly attributes?: Attributes };
@@ -189,7 +201,10 @@ export function registerOtelPipeline(input: {
   const optionalPeerTracerProxy = captureOptionalPeerTracerProxy();
   const idGenerator = new AgentSpanIdGenerator();
   const markerPropagator = new RegistrationMarkerPropagator();
-  const spanProcessors = privateSpanProcessors(pipeline.spanProcessors);
+  const hostTelemetry = coreHost().telemetry;
+  const redactSpanAttributes =
+    pipeline.redactSpanAttributes ?? hostTelemetry?.redactSpanAttributes?.bind(hostTelemetry);
+  const spanProcessors = privateSpanProcessors(pipeline.spanProcessors, redactSpanAttributes);
   const configuration: Configuration = {
     attributes: pipeline.resource,
     autoDetectResources: false,
@@ -242,6 +257,7 @@ export function registerOtelPipeline(input: {
   }
   optionalPeerTracerProxy?.setDelegate(provider);
   const meterProvider = runtimeMeterProvider();
+  setActiveSpanAttributeRedactor(redactSpanAttributes);
   return {
     provider: trace.getTracerProvider() as TracerProvider,
     forceFlush: async () => {
@@ -250,26 +266,58 @@ export function registerOtelPipeline(input: {
     idGenerator,
     samplesTrace: (traceId, operation) => samplerAdmitsTrace(idGenerator, traceId, operation),
     shutdown: async () => {
+      setActiveSpanAttributeRedactor(undefined);
       disableInstrumentations(pipeline.instrumentations);
       await Promise.all([provider.shutdown!(), meterProvider.shutdown?.()]);
     },
   };
 }
 
-function privateSpanProcessors(processors: readonly SpanProcessorOrName[]): SpanProcessorOrName[] {
+function inPlaceRedactingProcessor(redact: SpanAttributeRedactor): SpanProcessor {
+  return {
+    forceFlush: async () => {},
+    onEnd: (span) => {
+      if (typeof span !== "object" || span === null) return;
+      const record = span as {
+        readonly attributes?: Record<string, unknown>;
+        readonly name?: unknown;
+      };
+      if (typeof record.attributes !== "object" || record.attributes === null) return;
+      const spanName = typeof record.name === "string" ? record.name : "";
+      for (const [key, value] of Object.entries(record.attributes)) {
+        const redacted = applySpanAttributeRedactor(redact, key, value, spanName);
+        if (redacted === undefined) {
+          delete record.attributes[key];
+        } else if (redacted !== value) {
+          record.attributes[key] = redacted;
+        }
+      }
+      markSpanInPlaceRedacted(span);
+    },
+    onStart: () => {},
+    shutdown: async () => {},
+  };
+}
+
+function privateSpanProcessors(
+  processors: readonly SpanProcessorOrName[],
+  redactSpanAttributes?: SpanAttributeRedactor,
+): SpanProcessorOrName[] {
   const concrete = processors.filter(isSpanProcessor);
-  if (concrete.length === 0) return [...processors];
-  const filtering = new PrivateSpanFilteringProcessor(concrete, replayDeduplicationRegistry());
+  const named = processors.filter((processor) => !isSpanProcessor(processor));
   const result: SpanProcessorOrName[] = [];
-  let inserted = false;
-  for (const processor of processors) {
-    if (!isSpanProcessor(processor)) {
-      result.push(processor);
-      continue;
+  if (concrete.length > 0) {
+    const downstream =
+      redactSpanAttributes === undefined
+        ? concrete
+        : concrete.map((processor) => withSpanAttributeRedactor(processor, redactSpanAttributes));
+    result.push(new PrivateSpanFilteringProcessor(downstream, replayDeduplicationRegistry()));
+  }
+  if (named.length > 0) {
+    if (redactSpanAttributes !== undefined) {
+      result.push(inPlaceRedactingProcessor(redactSpanAttributes));
     }
-    if (inserted) continue;
-    inserted = true;
-    result.push(filtering);
+    result.push(...named);
   }
   return result;
 }

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { withCoreHost } from "#context/core-host.js";
+import { contentFilteringProcessor } from "./content-span-processor.js";
 import { registerOtelPipeline } from "./otel-registration.js";
 
 const { registerOTel } = vi.hoisted(() => ({ registerOTel: vi.fn() }));
@@ -247,6 +249,160 @@ describe("OTel registration", () => {
     }
 
     expect(downstream.onEnd).toHaveBeenCalledTimes(overflow);
+  });
+
+  it("wires OtelConfiguration.redactSpanAttributes across concrete destinations once per span", () => {
+    const first = {
+      forceFlush: vi.fn(async () => {}),
+      onEnd: vi.fn(),
+      onStart: vi.fn(),
+      shutdown: vi.fn(async () => {}),
+    };
+    const second = {
+      forceFlush: vi.fn(async () => {}),
+      onEnd: vi.fn(),
+      onStart: vi.fn(),
+      shutdown: vi.fn(async () => {}),
+    };
+    const redactSpanAttributes = vi.fn(
+      (key: string, value: unknown, { spanName }: { readonly spanName: string }) => {
+        if (spanName === "tool.run" && key === "secret") return undefined;
+        if (key === "email") return "[redacted]";
+        return value as string;
+      },
+    );
+    registerOTel.mockImplementation(() => undefined);
+
+    expect(() =>
+      registerOtelPipeline({
+        otel: { redactSpanAttributes, spanProcessors: [first, second] },
+        serviceName: "weather",
+      }),
+    ).toThrow();
+
+    const configuration = registerOTel.mock.calls.at(-1)![0] as {
+      spanProcessors: { onEnd(span: unknown): void }[];
+    };
+    const processor = configuration.spanProcessors[0]!;
+    processor.onEnd({
+      attributes: { email: "ada@example.com", ok: "yes", secret: "top-secret" },
+      name: "tool.run",
+      spanContext: () => ({ spanId: "9".repeat(16), traceId: "1".repeat(32) }),
+    });
+
+    expect(redactSpanAttributes).toHaveBeenCalledTimes(6);
+    expect((first.onEnd.mock.calls[0]![0] as { attributes: unknown }).attributes).toEqual({
+      email: "[redacted]",
+      ok: "yes",
+    });
+    expect((second.onEnd.mock.calls[0]![0] as { attributes: unknown }).attributes).toEqual({
+      email: "[redacted]",
+      ok: "yes",
+    });
+  });
+
+  it("evaluates destination exportPolicy before global redactSpanAttributes", () => {
+    const downstream = {
+      forceFlush: vi.fn(async () => {}),
+      onEnd: vi.fn(),
+      onStart: vi.fn(),
+      shutdown: vi.fn(async () => {}),
+    };
+    const policyProcessor = contentFilteringProcessor(downstream, {
+      span: ({ attributes }) => ({ emit: attributes["customer.id"] !== "do-not-export" }),
+    });
+    const redactSpanAttributes = vi.fn((key: string, value: unknown) =>
+      key === "customer.id" ? "[redacted]" : (value as string),
+    );
+    registerOTel.mockImplementation(() => undefined);
+
+    expect(() =>
+      registerOtelPipeline({
+        otel: { redactSpanAttributes, spanProcessors: [policyProcessor] },
+        serviceName: "weather",
+      }),
+    ).toThrow();
+
+    const configuration = registerOTel.mock.calls.at(-1)![0] as {
+      spanProcessors: { onEnd(span: unknown): void }[];
+    };
+    configuration.spanProcessors[0]!.onEnd({
+      attributes: { "customer.id": "do-not-export", payload: "private" },
+      name: "tool.run",
+      spanContext: () => ({ spanId: "9".repeat(16), traceId: "1".repeat(32) }),
+    });
+
+    expect(downstream.onEnd).not.toHaveBeenCalled();
+  });
+
+  it("inserts an in-place redacting processor ahead of 'auto' span processors", () => {
+    registerOTel.mockImplementation(() => undefined);
+
+    expect(() =>
+      registerOtelPipeline({
+        otel: {
+          redactSpanAttributes: (key, value) =>
+            key === "secret" ? undefined : key === "email" ? "[redacted]" : value,
+          spanProcessors: ["auto"],
+        },
+        serviceName: "weather",
+      }),
+    ).toThrow();
+
+    const configuration = registerOTel.mock.calls.at(-1)![0] as {
+      spanProcessors: ({ onEnd(span: unknown): void } | string)[];
+    };
+    expect(configuration.spanProcessors).toHaveLength(2);
+    expect(configuration.spanProcessors[1]).toBe("auto");
+    const span = {
+      attributes: { email: "ada@example.com", ok: "yes", secret: "sk-123" } as Record<
+        string,
+        unknown
+      >,
+      name: "tool.run",
+    };
+    (configuration.spanProcessors[0] as { onEnd(s: unknown): void }).onEnd(span);
+    expect(span.attributes).toEqual({ email: "[redacted]", ok: "yes" });
+  });
+
+  it("falls back to CoreHost.telemetry.redactSpanAttributes when OtelConfiguration omits one", () => {
+    const downstream = {
+      forceFlush: vi.fn(async () => {}),
+      onEnd: vi.fn(),
+      onStart: vi.fn(),
+      shutdown: vi.fn(async () => {}),
+    };
+    registerOTel.mockImplementation(() => undefined);
+
+    withCoreHost(
+      {
+        telemetry: {
+          recordErrorOnActiveSpan: () => {},
+          redactSpanAttributes: (key, value) => (key === "token" ? undefined : value),
+        },
+      },
+      () => {
+        expect(() =>
+          registerOtelPipeline({
+            otel: { spanProcessors: [downstream] },
+            serviceName: "weather",
+          }),
+        ).toThrow();
+      },
+    );
+
+    const configuration = registerOTel.mock.calls.at(-1)![0] as {
+      spanProcessors: { onEnd(span: unknown): void }[];
+    };
+    configuration.spanProcessors[0]!.onEnd({
+      attributes: { ok: "yes", token: "bearer-secret" },
+      name: "http.request",
+      spanContext: () => ({ spanId: "8".repeat(16), traceId: "1".repeat(32) }),
+    });
+
+    expect((downstream.onEnd.mock.calls[0]![0] as { attributes: unknown }).attributes).toEqual({
+      ok: "yes",
+    });
   });
 });
 

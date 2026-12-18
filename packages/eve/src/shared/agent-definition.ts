@@ -217,17 +217,21 @@ export interface AgentLimitsDefinition {
    * each model call; returning `true` pauses the turn on a continuation prompt,
    * or fails it when nobody can answer. Approving starts a new window.
    *
+   * Pass `{ limit, onExceed: "fail" }` to fail the session immediately without
+   * requesting human approval, even when input can be requested.
+   *
    * Subagent sessions without their own `sessionUsage` use the root agent's.
    * Set `sessionUsage: false` to leave sessions uncapped.
    *
    * @default ({ window }) => window.inputTokens - window.cacheReadTokens >= 40_000_000
    */
-  readonly sessionUsage?: SessionUsageLimit | false;
+  readonly sessionUsage?: SessionUsageLimit | SessionUsageLimitConfig | false;
 }
 
 /**
- * Usage limit check for one session. `inputTokens` includes cache reads and
- * writes. Usage counts what the session's subagents spent once they reply.
+ * Predicate that decides whether a session has reached its usage limit.
+ * `inputTokens` includes cache reads and writes. Usage counts what the
+ * session's subagents spent once they reply.
  */
 export type SessionUsageLimit = (usage: {
   /** Everything the session has spent. */
@@ -235,6 +239,30 @@ export type SessionUsageLimit = (usage: {
   /** What the session has spent since the last approved continuation. */
   readonly window: TokenUsage;
 }) => boolean;
+
+/**
+ * Action taken when {@link SessionUsageLimit} returns `true`: `"ask"`
+ * pauses the turn on a continuation prompt when input can be requested, while
+ * `"fail"` immediately fails the session without asking.
+ */
+export type SessionUsageExceedPolicy = "ask" | "fail";
+
+/**
+ * Structured session usage limit pairing a {@link SessionUsageLimit}
+ * predicate with an explicit {@link SessionUsageExceedPolicy}.
+ */
+export interface SessionUsageLimitConfig {
+  /** Predicate that returns `true` once the session has reached its limit. */
+  readonly limit: SessionUsageLimit;
+  /**
+   * Action taken when `limit` returns `true`.
+   *
+   * @default "ask"
+   */
+  readonly onExceed?: SessionUsageExceedPolicy;
+}
+
+export type SessionUsageLimitSetting = SessionUsageLimit | SessionUsageLimitConfig;
 
 /**
  * Experimental, opt-in agent capabilities authored in `agent.ts`.
