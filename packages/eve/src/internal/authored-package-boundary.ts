@@ -11,6 +11,7 @@ import {
   resolvePackageRoot,
   resolveWorkflowModulePath,
 } from "#internal/application/package.js";
+import { matchesExtensionSpecifier } from "#internal/bundler/extension-mount-plugin.js";
 import { prefixRegex } from "#internal/bundler/filters.js";
 import { hasEsmModuleSyntaxWithRolldown } from "#internal/bundler/rolldown.js";
 import { matchesHostTracedDependency } from "#internal/host-traced-dependencies.js";
@@ -121,7 +122,7 @@ export function createGenerationPackageBoundaryPlugin(input: {
         return undefined;
       }
 
-      if (input.extensionSpecifiers?.has(source)) return undefined;
+      if (matchesExtensionSpecifier(input.extensionSpecifiers, source)) return undefined;
       if (isFrameworkRuntimeImport(source, importer)) {
         return {
           external: true,
@@ -236,7 +237,7 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
         return undefined;
       }
 
-      if (input.extensionSpecifiers?.has(source) === true) return undefined;
+      if (matchesExtensionSpecifier(input.extensionSpecifiers, source)) return undefined;
       if (isFrameworkRuntimeImport(source, importer)) {
         return {
           external: true,
