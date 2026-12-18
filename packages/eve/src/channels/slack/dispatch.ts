@@ -515,27 +515,25 @@ export async function deliverSlackMessage(input: {
     await input.acknowledged;
 
     input.applyConversationKind(conversationKind);
-    const modelInput =
+    const shared = {
+      botUserId: input.botUserId,
+      guidance: input.result.guidance,
+      isMentioned: input.isMentioned,
+      message,
+    };
+    const modelInput = slackModelInput(
       edit === undefined
-        ? slackModelInput({
-            botUserId: input.botUserId,
-            guidance: input.result.guidance,
+        ? {
+            ...shared,
             history: input.result.history,
-            isMentioned: input.isMentioned,
-            message,
             thread: {
               messages: priorMessages,
               startsSession: existingSession === undefined,
               users,
             },
-          })
-        : slackModelInput({
-            botUserId: input.botUserId,
-            edit,
-            guidance: input.result.guidance,
-            isMentioned: input.isMentioned,
-            message,
-          });
+          }
+        : { ...shared, edit },
+    );
     const { history } = modelInput;
     const turnMessage = buildSlackTurnMessage(modelInput.message, fileParts);
 

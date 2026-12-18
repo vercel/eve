@@ -2488,12 +2488,7 @@ describe("slackModelInput", () => {
           ],
           ok: true,
         });
-      if (url.includes("users.info")) {
-        const userId = new URLSearchParams(
-          String(fetchMock.mock.calls.at(-1)?.[1]?.body ?? ""),
-        ).get("user");
-        return Response.json({ ok: true, user: { id: userId, profile } });
-      }
+      if (url.includes("users.info")) return Response.json({ ok: true, user: { profile } });
       if (url.includes("conversations.info"))
         return Response.json({ channel: { is_private: false }, ok: true });
       return Response.json({ ok: true, ts: "1700000001.000001" });

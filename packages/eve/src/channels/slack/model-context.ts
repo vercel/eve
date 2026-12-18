@@ -1,10 +1,5 @@
 import { createContextTagNeutralizer } from "#channel/context-block.js";
-import type {
-  SlackAuthor,
-  SlackInboundContext,
-  SlackMessage,
-  SlackMessageEdit,
-} from "#channels/slack/inbound.js";
+import type { SlackMessage } from "#channels/slack/inbound.js";
 import { slackMrkdwnToGfm } from "#channels/slack/mrkdwn.js";
 import type { SlackUserInfo } from "#channels/slack/user-info.js";
 import { diffLines } from "#shared/line-diff.js";
@@ -79,32 +74,169 @@ function neutralizeBlockTags(value: string): string {
   return slackTag.block(value);
 }
 
-export function formatSlackInboundMessage(
-  context: SlackInboundContext,
-  message: InboundMessageInput,
-): string {
-  return formatSlackModelMessage(inboundModelMessage(context, message));
+/**
+ * An inbound Slack message as {@link slackModelInput} reads it. A {@link SlackMessage} fits.
+ */
+export interface SlackModelMessage extends Pick<
+  SlackMessage,
+  "channelId" | "text" | "threadTs" | "ts"
+> {
+  readonly teamId?: string | undefined;
+  /** The author. eve gives the model `display_name`, `real_name`, and `email` when they are set. */
+  readonly author?:
+    | {
+        readonly userId: string;
+        readonly displayName?: string | undefined;
+        readonly fullName?: string | undefined;
+        readonly email?: string | undefined;
+      }
+    | undefined;
 }
 
-export function formatSlackInboundMessageEdit(
-  context: SlackInboundContext,
-  edit: InboundMessageInput & {
-    readonly previousText: string | undefined;
+/**
+ * An earlier message in the Slack thread. A `SlackThreadMessage` from
+ * `loadThreadContextMessages()` fits.
+ */
+export interface SlackModelThreadMessage {
+  /** Message text in Slack mrkdwn. */
+  readonly text: string;
+  readonly ts: string;
+  readonly threadTs: string;
+  /** Slack user id of a person's message. */
+  readonly user?: string | undefined;
+  /** Slack bot id of an app's message. */
+  readonly botId?: string | undefined;
+  /** Whether the agent's own Slack app posted the message. The model reads it as its own reply. */
+  readonly isMe: boolean;
+}
+
+/** Earlier messages in the thread of an inbound message. */
+export interface SlackModelThread {
+  /** Messages before the inbound message, oldest first. */
+  readonly messages: readonly SlackModelThreadMessage[];
+  /** Profile fields of thread message authors, by Slack user id. */
+  readonly users?: ReadonlyMap<string, SlackUserInfo> | undefined;
+  /**
+   * Whether the inbound message starts the thread's session. A new session starts from the
+   * earlier messages as history. A message to an existing session carries them in a
+   * `<slack_thread_context>` block before its own block.
+   */
+  readonly startsSession: boolean;
+}
+
+/** Input to {@link slackModelInput} for a new message. */
+export interface SlackModelInputOptions {
+  /** The inbound message. */
+  readonly message: SlackModelMessage;
+  /** Slack user id of the receiving app. */
+  readonly botUserId?: string | undefined;
+  /** Whether the message mentions the receiving app. */
+  readonly isMentioned: boolean;
+  /** The `guidance` from the message hook's result. */
+  readonly guidance?: string | undefined;
+  readonly edit?: undefined;
+  /** Earlier thread messages, as the channel's `threadContext` option loads them. */
+  readonly thread?: SlackModelThread | undefined;
+  /** The `history` from the message hook's result. Replaces the history from {@link thread}. */
+  readonly history?: readonly SessionHistoryMessage[] | undefined;
+}
+
+/**
+ * Input to {@link slackModelInput} for an edit. `message` holds the edited text. eve adds
+ * neither thread context nor history to an edit.
+ */
+export interface SlackModelInputEditOptions extends Omit<
+  SlackModelInputOptions,
+  "edit" | "history" | "thread"
+> {
+  readonly edit: {
+    /** Slack ts of the edit. */
     readonly editedTs: string;
-  },
-): string {
-  const content = slackModelContent(edit.text);
+    /** The text before the edit (mrkdwn). Omit it when Slack didn't include it. */
+    readonly previousText?: string | undefined;
+  };
+  readonly thread?: undefined;
+  readonly history?: undefined;
+}
+
+/** What eve's Slack channel gives the model for one inbound message. */
+export interface SlackModelInput {
+  /** The turn's message text, ending with the `<slack_message>` or `<slack_message_edit>` block. */
+  readonly message: string;
+  /** History the new session starts from. */
+  readonly history?: readonly SessionHistoryMessage[];
+}
+
+/**
+ * Builds the model input eve's Slack channel sends for one inbound message, without calling
+ * Slack. The Slack channel builds every inbound message with this function, so a test or eval
+ * can send an agent the same input over another channel.
+ *
+ * The result leaves out the message's attached files and the hook's `context`, which the Slack
+ * channel sends beside the message.
+ */
+export function slackModelInput(
+  input: SlackModelInputOptions | SlackModelInputEditOptions,
+): SlackModelInput {
+  if (input.edit !== undefined) {
+    return { message: formatSlackModelMessage(inboundEditModelMessage(input, input.edit)) };
+  }
+
+  const attributed = formatSlackModelMessage(inboundModelMessage(input));
+  const priorMessages = (input.thread?.messages ?? []).map(threadModelMessage);
+  const users = input.thread?.users;
+  const seedsHistory =
+    priorMessages.length > 0 && input.history === undefined && input.thread?.startsSession === true;
+  if (seedsHistory) {
+    return { message: attributed, history: threadSessionHistory(priorMessages, users) };
+  }
+  const message =
+    priorMessages.length === 0
+      ? attributed
+      : `${formatThreadContext(priorMessages, users)}\n\n${attributed}`;
+  return input.history === undefined ? { message } : { message, history: input.history };
+}
+
+function inboundModelMessage(
+  input: SlackModelInputOptions | SlackModelInputEditOptions,
+): SlackModelMessageInput {
+  const { message } = input;
+  const { author } = message;
+  const senderInfo: SlackUserInfo = {
+    ...(author?.displayName && { displayName: author.displayName }),
+    ...(author?.fullName && { realName: author.fullName }),
+    ...(author?.email && { email: author.email }),
+  };
+  return {
+    botUserId: input.botUserId,
+    channelId: message.channelId,
+    content: slackModelContent(message.text),
+    guidance: input.guidance,
+    isMentioned: input.isMentioned,
+    senderId: author?.userId || undefined,
+    senderInfo,
+    senderType: author?.userId ? "user" : "unknown",
+    teamId: message.teamId,
+    threadTs: message.threadTs,
+    ts: message.ts,
+  };
+}
+
+function inboundEditModelMessage(
+  input: SlackModelInputEditOptions,
+  edit: SlackModelInputEditOptions["edit"],
+): SlackModelMessageInput {
+  const model = inboundModelMessage(input);
   const diff =
     edit.previousText === undefined
       ? undefined
-      : changedLines(slackModelContent(edit.previousText), content);
+      : changedLines(slackModelContent(edit.previousText), model.content);
   const reason =
     edit.previousText === undefined
       ? "unavailable, Slack did not include the text before the edit"
       : "omitted, the message is too long to compare";
-  return formatSlackModelMessage({
-    ...inboundModelMessage(context, edit),
-    content,
+  return {
+    ...model,
     editLines: [
       "<edit>",
       `edited_ts: ${edit.editedTs}`,
@@ -112,36 +244,6 @@ export function formatSlackInboundMessageEdit(
       "</edit>",
       ...(diff === undefined ? [] : ["<diff>", neutralizeBlockTags(diff), "</diff>"]),
     ],
-  });
-}
-
-interface InboundMessageInput {
-  readonly text: string;
-  readonly ts: string;
-  readonly guidance?: string;
-}
-
-function inboundModelMessage(
-  context: SlackInboundContext,
-  message: InboundMessageInput,
-): SlackModelMessageInput {
-  const senderInfo: SlackUserInfo = {
-    ...(context.displayName && { displayName: context.displayName }),
-    ...(context.fullName && { realName: context.fullName }),
-    ...(context.email && { email: context.email }),
-  };
-  return {
-    botUserId: context.botUserId,
-    channelId: context.channelId,
-    content: slackModelContent(message.text),
-    guidance: message.guidance,
-    isMentioned: context.isMentioned,
-    senderId: context.userId || undefined,
-    senderInfo,
-    senderType: context.userId ? "user" : "unknown",
-    teamId: context.teamId,
-    threadTs: context.threadTs,
-    ts: message.ts,
   };
 }
 
@@ -170,192 +272,55 @@ function slackModelContent(input: string): string {
   return markdown;
 }
 
-export function formatSlackThreadContext(
-  messages: readonly SlackModelThreadMessage[],
-  users?: ReadonlyMap<string, SlackUserInfo>,
-): string | undefined {
-  if (messages.length === 0) return undefined;
+interface ThreadModelMessage {
+  readonly message: SlackModelThreadMessage;
+  readonly markdown: string;
+}
 
+function threadModelMessage(message: SlackModelThreadMessage): ThreadModelMessage {
+  return { message, markdown: slackMrkdwnToGfm(message.text) };
+}
+
+function formatThreadContext(
+  messages: readonly ThreadModelMessage[],
+  users: ReadonlyMap<string, SlackUserInfo> | undefined,
+): string {
   return [
     "<slack_thread_context>",
-    ...messages.map((message) => formatSlackThreadMessage(message, users)),
+    ...messages.map((message) => formatThreadMessage(message, users)),
     "</slack_thread_context>",
   ].join("\n");
 }
 
-function formatSlackThreadMessage(
-  message: SlackModelThreadMessage,
+function formatThreadMessage(
+  { message, markdown }: ThreadModelMessage,
   users: ReadonlyMap<string, SlackUserInfo> | undefined,
 ): string {
   return formatSlackModelMessage({
-    content: slackMrkdwnToGfm(message.text),
+    content: markdown,
     senderId: message.user ?? message.botId,
     senderInfo: message.user ? users?.get(message.user) : undefined,
-    senderType: slackThreadSenderType(message),
+    senderType: threadSenderType(message),
     threadTs: message.threadTs,
     ts: message.ts,
   });
 }
 
-function slackThreadSenderType(
-  message: SlackModelThreadMessage,
-): SlackModelMessageInput["senderType"] {
+function threadSenderType(message: SlackModelThreadMessage): SlackModelMessageInput["senderType"] {
   if (message.isMe) return "agent";
   if (message.botId) return "bot";
   if (message.user) return "user";
   return "unknown";
 }
 
-function slackThreadSessionHistory(
-  messages: readonly SlackModelThreadMessage[],
-  users?: ReadonlyMap<string, SlackUserInfo>,
-): SessionHistoryMessage[] {
-  return messages.flatMap((message) => slackThreadHistoryMessage(message, users) ?? []);
-}
-
-function slackThreadHistoryMessage(
-  message: SlackModelThreadMessage,
+function threadSessionHistory(
+  messages: readonly ThreadModelMessage[],
   users: ReadonlyMap<string, SlackUserInfo> | undefined,
-): SessionHistoryMessage | undefined {
-  const markdown = slackMrkdwnToGfm(message.text);
-  if (markdown.trim().length === 0) return undefined;
-  if (message.isMe) return { id: message.ts, role: "assistant", text: markdown };
-  return { id: message.ts, role: "user", text: formatSlackThreadMessage(message, users) };
-}
-
-/**
- * An inbound Slack message as {@link slackModelInput} reads it. A {@link SlackMessage} from a
- * message hook fits.
- */
-export interface SlackModelMessage extends Pick<
-  SlackMessage,
-  "channelId" | "text" | "threadTs" | "ts"
-> {
-  readonly teamId?: string;
-  /** The author. eve gives the model `display_name`, `real_name`, and `email` when they are set. */
-  readonly author?: Pick<SlackAuthor, "displayName" | "email" | "userId"> & {
-    readonly fullName?: string;
-  };
-}
-
-/**
- * An earlier message in the Slack thread. A `SlackThreadMessage` from
- * `loadThreadContextMessages()` fits.
- */
-export interface SlackModelThreadMessage {
-  /** Message text in Slack mrkdwn. */
-  readonly text: string;
-  readonly ts: string;
-  readonly threadTs: string;
-  /** Slack user id of a person's message. */
-  readonly user?: string;
-  /** Slack bot id of an app's message. */
-  readonly botId?: string;
-  /** Whether the agent's own Slack app posted the message. The model reads it as its own reply. */
-  readonly isMe: boolean;
-}
-
-/** Earlier messages in the thread of an inbound message. */
-export interface SlackModelThread {
-  /** Messages before the inbound message, oldest first. */
-  readonly messages: readonly SlackModelThreadMessage[];
-  /** Profile fields of thread message authors, by Slack user id. */
-  readonly users?: ReadonlyMap<string, SlackUserInfo>;
-  /**
-   * Whether the inbound message starts the thread's session. A new session starts from the
-   * earlier messages as history. A message to an existing session carries them in a
-   * `<slack_thread_context>` block before its own block.
-   */
-  readonly startsSession: boolean;
-}
-
-/** Input to {@link slackModelInput} for a new message. */
-export interface SlackModelInputOptions {
-  /** The inbound message. */
-  readonly message: SlackModelMessage;
-  /** Slack user id of the receiving app. */
-  readonly botUserId?: string;
-  /** Whether the message mentions the receiving app. */
-  readonly isMentioned: boolean;
-  /** The `guidance` from the message hook's result. */
-  readonly guidance?: string;
-  readonly edit?: undefined;
-  /** Earlier thread messages, as the channel's `threadContext` option loads them. */
-  readonly thread?: SlackModelThread;
-  /** The `history` from the message hook's result. Replaces the history from {@link thread}. */
-  readonly history?: readonly SessionHistoryMessage[];
-}
-
-/**
- * Input to {@link slackModelInput} for an edit. `message` holds the edited text. eve adds
- * neither thread context nor history to an edit.
- */
-export interface SlackModelInputEditOptions extends Omit<
-  SlackModelInputOptions,
-  "edit" | "history" | "thread"
-> {
-  readonly edit: Pick<SlackMessageEdit, "editedTs" | "previousText">;
-  readonly thread?: undefined;
-  readonly history?: undefined;
-}
-
-/** What eve's Slack channel gives the model for one inbound message. */
-export interface SlackModelInput {
-  /** The turn's message text, ending with the `<slack_message>` or `<slack_message_edit>` block. */
-  readonly message: string;
-  /** History the new session starts from. */
-  readonly history?: readonly SessionHistoryMessage[];
-}
-
-/**
- * Builds the model input eve's Slack channel sends for one inbound message, without calling
- * Slack. The Slack channel builds every inbound message with this function, so a test or eval
- * can send an agent the same input over another channel.
- *
- * The result leaves out the message's attached files and the hook's `context`, which the Slack
- * channel sends beside the message.
- */
-export function slackModelInput(
-  input: SlackModelInputOptions | SlackModelInputEditOptions,
-): SlackModelInput {
-  const { message } = input;
-  const context: SlackInboundContext = {
-    botUserId: input.botUserId,
-    channelId: message.channelId,
-    displayName: message.author?.displayName,
-    email: message.author?.email,
-    fullName: message.author?.fullName,
-    isMentioned: input.isMentioned,
-    teamId: message.teamId,
-    threadTs: message.threadTs,
-    userId: message.author?.userId ?? "",
-  };
-  if (input.edit !== undefined) {
-    return {
-      message: formatSlackInboundMessageEdit(context, {
-        editedTs: input.edit.editedTs,
-        guidance: input.guidance,
-        previousText: input.edit.previousText,
-        text: message.text,
-        ts: message.ts,
-      }),
-    };
-  }
-
-  const attributed = formatSlackInboundMessage(context, {
-    guidance: input.guidance,
-    text: message.text,
-    ts: message.ts,
+): SessionHistoryMessage[] {
+  return messages.flatMap((entry): SessionHistoryMessage[] => {
+    if (entry.markdown.trim().length === 0) return [];
+    if (entry.message.isMe)
+      return [{ id: entry.message.ts, role: "assistant", text: entry.markdown }];
+    return [{ id: entry.message.ts, role: "user", text: formatThreadMessage(entry, users) }];
   });
-  const priorMessages = input.thread?.messages ?? [];
-  const users = input.thread?.users;
-  const seedsHistory =
-    priorMessages.length > 0 && input.history === undefined && input.thread?.startsSession === true;
-  const threadContext = seedsHistory ? undefined : formatSlackThreadContext(priorMessages, users);
-  const history =
-    input.history ?? (seedsHistory ? slackThreadSessionHistory(priorMessages, users) : undefined);
-  return {
-    message: threadContext === undefined ? attributed : `${threadContext}\n\n${attributed}`,
-    ...(history !== undefined && { history }),
-  };
 }

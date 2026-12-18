@@ -204,9 +204,11 @@ Slack sends edits only through the `message.channels`, `message.groups`, `messag
 import { slackModelInput } from "eve/channels/slack";
 import { defineEval } from "eve/evals";
 
+const threadTs = "1700000000.000001";
+
 export default defineEval({
   async test(t) {
-    const { message, history } = slackModelInput({
+    const { message } = slackModelInput({
       botUserId: "U07654321",
       isMentioned: false,
       guidance: "This reply doesn't mention you. Answer only if it's meant for you.",
@@ -215,33 +217,33 @@ export default defineEval({
         channelId: "C01234567",
         teamId: "T01234567",
         text: "Can someone roll back *web*?",
-        threadTs: "1700000000.000001",
+        threadTs,
         ts: "1700000000.000004",
       },
       thread: {
         messages: [
-          {
-            isMe: false,
-            text: "Is the deploy green?",
-            threadTs: "1700000000.000001",
-            ts: "1700000000.000001",
-            user: "U01234567",
-          },
-          {
-            isMe: true,
-            text: "Yes, all checks passed.",
-            threadTs: "1700000000.000001",
-            ts: "1700000000.000002",
-            user: "U07654321",
-          },
+          { isMe: false, text: "Is the deploy green?", threadTs, ts: threadTs, user: "U01234567" },
+          { isMe: true, text: "Yes, all checks passed.", threadTs, ts: "1700000000.000002" },
         ],
-        startsSession: true,
+        startsSession: false,
       },
     });
-    const session = await t.session({ history });
-    await session.send(message);
+    await t.send(message);
   },
 });
 ```
 
-Pass the `guidance` and `history` your hook returns, and `thread` with the messages the channel's `threadContext` option loads. With `startsSession: true`, the earlier messages become the new session's `history`, which [`t.session()` takes](/docs/evals/cases#starting-from-fixed-history); otherwise they go into a `<slack_thread_context>` block before the message. For an edit, pass `edit` with `editedTs` and `previousText`, and `message` with the edited text. The result leaves out attached files and the hook's `context`.
+With `startsSession: false`, the input matches a message to a thread that already has a session: the earlier messages go into a `<slack_thread_context>` block before the message. With `startsSession: true`, it matches a message that starts the thread's session: the earlier messages become `history`. Starting an eval session from history requires a target with dev routes, such as local `eve eval`; see [Starting from fixed history](/docs/evals/cases#starting-from-fixed-history):
+
+```ts
+const { message, history } = slackModelInput({
+  ...options,
+  thread: { ...thread, startsSession: true },
+});
+const session = await t.session(history === undefined ? {} : { history });
+await session.send(message);
+```
+
+Pass the `guidance` and `history` your hook returns, and `thread` with the messages the channel's `threadContext` option loads. For an edit, pass `edit` with `editedTs` and `previousText`, which you omit when Slack didn't include it, and `message` with the edited text. The result leaves out attached files and the hook's `context`.
+
+A hook's `SlackMessage` fits `message`. With `messageContext.users`, eve adds the author's profile to a mention, a direct message, or an edit before the hook runs. For a channel message that doesn't mention the app, eve adds the profile after the hook runs, so the hook's message lacks `displayName`, `fullName`, and `email`. Add them to match the Slack channel's input.
