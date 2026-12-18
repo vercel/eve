@@ -103,13 +103,11 @@ export async function compileAgentConfig(
           promptCache: def.modelOptions?.promptCache,
         },
       );
-  const summaryModel = def.compaction?.model;
-  const dynamicCompactionModel = isDynamicSentinel(summaryModel);
   const compactionModel =
-    summaryModel === undefined || dynamicCompactionModel
+    def.compaction?.model === undefined
       ? undefined
-      : await resolveModel(summaryModel, "the compaction summary model", {
-          contextWindowTokens: def.compaction?.modelContextWindowTokens,
+      : await resolveModel(def.compaction.model, "the compaction summary model", {
+          contextWindowTokens: def.compaction.modelContextWindowTokens,
           sourceField: "compaction.model",
         });
   const stripRouting = (m: InternalAgentModelDefinition & { readonly routing: ModelRouting }) => {
@@ -129,7 +127,6 @@ export async function compileAgentConfig(
       },
     }),
     compaction: {
-      ...(dynamicCompactionModel && { dynamicModel: true }),
       ...(compactionModel !== undefined && { model: stripRouting(compactionModel) }),
       ...(def.compaction?.threshold !== undefined && {
         thresholdPercent: def.compaction.threshold,
