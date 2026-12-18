@@ -196,6 +196,10 @@ policy: {
 },
 ```
 
+For a named agent such as `/eve/support`, set `verification.smoke.agent` to `"support"`, not a URL. Omit it for `/eve/v1`. If the application must claim the session before it can start a turn, set `verification.smoke.createSessionFirst: true`. The verifier waits for the idle session before sending the message to that session. A failed create does not fall back to a combined request. Other hosts continue to send the first message during creation.
+
+The verifier calls `authHeaders(environment, target)` after checking the deployment. `target` gives the actual HTTPS `origin`, `deploymentId` and source `sha`. This lets a host scope an isolated test identity to a specific deployment and supply the matching `Origin` when required. Existing one-argument callbacks still work. Return a nonempty `Authorization`, `Cookie` or `X-API-Key` header. Never forward a person's session or infrastructure credentials. Redirects are refused. Only the named tool's matching completed result in the smoke message's turn counts. Missing authentication, a refused request or an unrelated result cannot unlock recovery.
+
 The verification/report callbacks supply project-specific **evidence**. Their types are exported from `@eve/self-improvement/core`:
 
 - For an inferred association or a later proposal on a tool with retained history, `recovery({ target, baseline, head, previousHeads, previous, preview })` supplies a `RecoveryPanel` with the development IDs, a fresh challenge roster, every prior regression and a trusted evaluator. See [Test recovery decisions](https://eve.dev/docs/extensions/self-improvement#test-recovery-decisions). The controller validates the host's paired outcomes against this roster before it can mark the proposal verified. Keep fixtures and grades in an independent host-owned store, keyed by tool and the previous roster digest. A commit to the controller ledger atomically advances the tool checkpoint with the experiment. Never let the candidate select or grade the cases.

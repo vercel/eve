@@ -115,6 +115,13 @@ export const configSchema = z
             message: z.string().min(1),
             toolName: z.string().min(1),
             expectedOutput: z.unknown(),
+            agent: z
+              .string()
+              .max(128)
+              .regex(/^[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?$/u)
+              .refine((name) => name !== "v1", "v1 is the default route, not a named agent")
+              .optional(),
+            createSessionFirst: z.boolean().optional(),
           })
           .optional(),
         recovery:
