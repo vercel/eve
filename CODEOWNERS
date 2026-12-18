@@ -9,6 +9,14 @@ CLAUDE.md @vercel/eve
 .vercel.approvers @vercel/eve
 /.github/ @vercel/eve
 /.githooks/ @vercel/eve
+turbo.json @vercel/eve
+turbo.jsonc @vercel/eve
+/scripts/install-ci-tools.mjs @vercel/eve
+/scripts/guard-* @vercel/eve
+/scripts/comment-policy.mjs @vercel/eve
+/apps/package-artifacts/lib/package.mjs @vercel/eve
+/scripts/check-docs-budget.mjs @vercel/eve
+/scripts/safety-mutations* @vercel/eve
 
 # Dependencies and releases
 package.json @vercel/eve
@@ -19,16 +27,21 @@ npm-shrinkwrap.json @vercel/eve
 yarn.lock @vercel/eve
 bun.lock* @vercel/eve
 .npmrc @vercel/eve
+/.nvmrc @vercel/eve
 /patches/ @vercel/eve
 /.changeset/config.json @vercel/eve
 /.changeset/*.mjs @vercel/eve
+/scripts/changeset-*.mjs @vercel/eve
 /scripts/*release* @vercel/eve
 /scripts/*publish* @vercel/eve
 /scripts/version-packages.mjs @vercel/eve
 /scripts/stage-package.mjs @vercel/eve
+/scripts/package-catalog.mjs @vercel/eve
 /scripts/public-exports.mjs @vercel/eve
-/packages/eve/scripts/build*.mjs @vercel/eve
-/packages/eve/scripts/prune-declarations.mjs @vercel/eve
+/scripts/sandbox-image-tag.mjs @vercel/eve
+/packages/eve/Dockerfile* @vercel/eve
+/packages/eve/src/sandbox/runtime/bindings/eve-image.ts @vercel/eve
+/packages/eve/scripts/ @vercel/eve
 
 # Public API snapshots and package entrypoints
 /packages/*/public-api/ @vercel/eve
