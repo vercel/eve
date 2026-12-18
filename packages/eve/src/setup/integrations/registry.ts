@@ -4,6 +4,7 @@ import { GITHUB_SETUP } from "./github/setup.js";
 import { LINEAR_SETUP } from "./linear/setup.js";
 import { LINQ_SETUP } from "./linq/setup.js";
 import { PHOTON_SETUP } from "./photon/setup.js";
+import { RESEND_SETUP } from "./resend/setup.js";
 import {
   SELF_MODIFICATION_PRODUCTION_SETUP,
   SELF_MODIFICATION_SETUP,
@@ -26,6 +27,7 @@ const SETUP_INTEGRATIONS: readonly SetupIntegration[] = [
   PHOTON_SETUP,
   TEAMS_SETUP,
   TELEGRAM_SETUP,
+  RESEND_SETUP,
   SHOPIFY_SETUP,
   SELF_MODIFICATION_SETUP,
   SELF_MODIFICATION_PRODUCTION_SETUP,
