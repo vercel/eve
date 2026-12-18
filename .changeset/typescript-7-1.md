@@ -2,4 +2,4 @@
 "eve": patch
 ---
 
-`eve init` and `eve extension init` now scaffold projects with TypeScript 7.1.2.
+`eve init`, `eve extension init` and the Next.js Web Chat channel now scaffold projects with TypeScript 7.1.2.
