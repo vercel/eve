@@ -155,7 +155,7 @@ Important defaults and limits:
 
 ## Access the repository
 
-Before the first model call, each turn checks out the relevant ref into the sandbox, so file and shell tools run against the real tree. The installation token never enters the sandbox; GitHub auth is added at the network firewall, which needs a firewall-capable sandbox such as Vercel's. On a pull request, the PR metadata and changed-file patch are already in the agent's context.
+Before the first model call, each turn checks out the relevant ref into the sandbox, so file and shell tools run against the real tree. By default (`checkout: { delivery: "firewall" }`), the installation token never enters the sandbox because the sandbox firewall adds auth on outbound requests (requires a firewall-capable sandbox such as Vercel's). On Docker, Host, or custom sandboxes, pass `checkout: { delivery: "command" }` so eve passes the authorization header only in the `git fetch` process environment without writing it to `.git/config`, or pass `checkout: false` to skip automatic checkout. On GitHub Enterprise Server or `*.ghe.com`, set `api: { apiBaseUrl, webBaseUrl }` so REST calls and Git checkouts target your host. On a pull request, the PR metadata and changed-file patch are already in the agent's context.
 
 For any GitHub API the channel doesn't wrap, call `ctx.github.request({ method, path, body })` with the installation token. Outside a handler, such as in a tool or schedule, call [`callGitHubApi`](/docs/channels/github/reference#arbitrary-api-calls) from `eve/channels/github`.
 

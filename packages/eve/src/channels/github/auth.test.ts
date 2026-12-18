@@ -98,19 +98,45 @@ describe("GitHub App auth helpers", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("resolves a function-form installation token without an installationId", async () => {
+  it("resolves a function-form installation token with optional repository context", async () => {
     const fetchMock = vi.fn();
     const installationToken = vi.fn().mockResolvedValue("ghs_lazy");
 
     await expect(
       resolveGitHubInstallationToken({
-        api: { apiBaseUrl: "https://github.test", fetch: fetchMock },
+        api: { apiBaseUrl: "https://github.test/", fetch: fetchMock },
         credentials: { installationToken },
         installationId: undefined,
+        repository: { owner: "acme", repo: "web" },
       }),
     ).resolves.toBe("ghs_lazy");
     expect(installationToken).toHaveBeenCalledTimes(1);
+    expect(installationToken).toHaveBeenCalledWith({ owner: "acme", repo: "web" });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("strips trailing slashes from apiBaseUrl when minting installation tokens", async () => {
+    const { privateKey } = keyPair();
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          expires_at: "2099-06-01T01:00:00Z",
+          token: "ghs_ghes",
+        }),
+      ),
+    );
+
+    const token = await createGitHubInstallationToken({
+      api: { apiBaseUrl: "https://github.acme.internal/api/v3/", fetch: fetchMock },
+      appId: 7,
+      installationId: 101,
+      privateKey,
+    });
+
+    expect(token).toBe("ghs_ghes");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      "https://github.acme.internal/api/v3/app/installations/101/access_tokens",
+    );
   });
 
   it("requires an installationId when no installation token is supplied", async () => {
