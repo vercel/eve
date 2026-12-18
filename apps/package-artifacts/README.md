@@ -34,7 +34,7 @@ Moving routes redirect to immutable `/<sha>/<package>.tgz` artifacts. The packag
 
 ## Publishing
 
-Vercel deploys `main` to Production and same-repository pull requests to Preview. The build derives the source SHA and PR number from Vercel system environment variables, builds and packs every package in `packages/` whose `package.json` is not `private`, verifies that the source still represents the current branch or pull-request head, and writes the following objects:
+Vercel deploys `main` to Production. Keep automatic Git previews disabled on `eve-pkg` and `eve-docs`. The [preview workflow](../../.github/workflows/preview-deployments.yml) requests previews for same-repository pull requests at their exact head SHA. RoboEve changes wait for a maintainer to approve that revision on a PR targeting `main`. The build derives the source SHA and PR number from Vercel system environment variables, builds and packs every package in `packages/` whose `package.json` is not `private`, verifies that the source still represents the current branch or pull-request head, and writes the following objects:
 
 ```text
 packages/<sha>/<package>.tgz
