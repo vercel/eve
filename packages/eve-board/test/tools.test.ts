@@ -1117,6 +1117,23 @@ test("profile: null writes as the deployment principal with no profile", async (
   } finally {
     extension({});
   }
+
+  assert.throws(
+    () =>
+      extension({
+        multiTenant: { session: () => null },
+        profile: null,
+      }),
+    /Cannot combine `profile: null` with `multiTenant\.session`/u,
+  );
+  assert.throws(
+    () =>
+      extension({
+        boards: { ops: { name: "ops", profile: null } },
+        multiTenant: { session: () => null },
+      }),
+    /Cannot combine `profile: null` with `multiTenant\.session`/u,
+  );
 });
 
 test("authorizeTool thread scope confines thread tools, blocks escapes, and fails closed for non-thread tools", async () => {

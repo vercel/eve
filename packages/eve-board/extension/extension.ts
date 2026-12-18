@@ -186,6 +186,14 @@ export default defineExtension({
           "Cannot combine `multiTenant.accept` with a pinned `url`: tenant boards are Vercel boards addressed by ID.",
         );
       }
+      const needsWatchProfile =
+        value.multiTenant?.session !== undefined && value.multiTenant.resolve === undefined;
+      if (needsWatchProfile && value.profile === null) {
+        fail(
+          ["profile"],
+          "Cannot combine `profile: null` with `multiTenant.session` unless `multiTenant.resolve` supplies a profile per match.",
+        );
+      }
       if (value.boards === undefined) return;
       if (value.id !== undefined || value.name !== undefined || value.url !== undefined) {
         fail(
@@ -209,6 +217,12 @@ export default defineExtension({
         }
         if (entry.configurers !== undefined)
           fail(["boards", key, "configurers"], CONFIGURERS_REMOVED);
+        if (needsWatchProfile && entry.profile === null) {
+          fail(
+            ["boards", key, "profile"],
+            "Cannot combine `profile: null` with `multiTenant.session` unless `multiTenant.resolve` supplies a profile per match.",
+          );
+        }
         if (key === "*") {
           discoveryEnabled = true;
           if (entry.id !== undefined || entry.name !== undefined || entry.url !== undefined) {
