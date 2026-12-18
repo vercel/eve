@@ -13,10 +13,12 @@ import brightdataConnection from "../../registry/connections/brightdata";
 import attioConnection from "../../registry/connections/attio";
 import cloudflareConnection from "../../registry/connections/cloudflare";
 import firefliesConnection from "../../registry/connections/fireflies";
+import flyConnection from "../../registry/connections/fly";
 import gitlabConnection from "../../registry/connections/gitlab";
 import inkboxConnection from "../../registry/connections/inkbox";
 import incidentIoConnection from "../../registry/connections/incident-io";
 import jiraConnection from "../../registry/connections/jira";
+import parallelConnection from "../../registry/connections/parallel";
 import resendConnection from "../../registry/connections/resend";
 import sentConnection from "../../registry/connections/sent";
 import tinyfish from "../../registry/connections/tinyfish";
@@ -79,6 +81,41 @@ describe("Context7 connection setup", () => {
 
     expect(quickStart).toContain(source.trim());
     expect(quickStart).toContain('tools: { allow: ["resolve-library-id", "query-docs"] }');
+  });
+});
+
+describe("Parallel connection setup", () => {
+  it("installs with an API key instead of Connect, matches the installed file, and limits tools to search and fetch", () => {
+    const integration = getIntegration("parallel")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/parallel.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(buildConnectionInstall(integration)).toContain("eve add connection/parallel");
+    expect(markdown).not.toContain("vercel connect create");
+    expect(integration.quickStart).toContain(source.trim());
+    expect(parallelConnection.url).toBe("https://mcp.parallel.ai/mcp?tools=web_search,web_fetch");
+    expect(parallelConnection.tools).toEqual({ allow: ["web_search", "web_fetch"] });
+  });
+
+  it("sends PARALLEL_API_KEY as the bearer token and falls back to the free tier without one", async () => {
+    try {
+      vi.stubEnv("PARALLEL_API_KEY", "");
+      vi.resetModules();
+      const anonymous = (await import("../../registry/connections/parallel")).default;
+      expect(anonymous.auth).toBeUndefined();
+
+      vi.stubEnv("PARALLEL_API_KEY", "test-parallel-key");
+      vi.resetModules();
+      const keyed = (await import("../../registry/connections/parallel")).default;
+      const auth = keyed.auth as { getToken: () => Promise<{ token: string }> };
+      await expect(auth.getToken()).resolves.toEqual({ token: "test-parallel-key" });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 });
 
@@ -388,6 +425,43 @@ describe("Fireflies connection setup", () => {
   });
 });
 
+describe("Fly.io connection setup", () => {
+  it("uses host-based MCP Connect setup and requires approval for mutations and unknown tools", () => {
+    const integration = getIntegration("fly")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/fly.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/fly");
+    expect(markdown).toContain("vercel connect create mcp.fly.io --name fly");
+    expect(markdown).toContain(source.trim());
+
+    const { approval } = flyConnection;
+    if (typeof approval !== "function") {
+      throw new Error("Fly.io requires a per-tool approval policy.");
+    }
+    expect(approval({ toolName: "fly__get_fly_context" } as never)).toBe("not-applicable");
+    expect(approval({ toolName: "fly__file_read" } as never)).toBe("not-applicable");
+    for (const toolName of [
+      "fly__file_write",
+      "fly__file_delete",
+      "fly__exec",
+      "fly__exec_kill",
+      "fly__service_stop",
+      "fly__checkpoint_create",
+      "fly__create_sprite",
+      "fly__uncordon_machine",
+      "fly__start_machine",
+      "fly__create_postgres_database",
+      "fly__future_tool",
+    ]) {
+      expect(approval({ toolName } as never), toolName).toBe("user-approval");
+    }
+  });
+});
+
 describe("GitLab connection setup", () => {
   it("registers the MCP server URL, matches the installed file, and gates tools that are not read-only", () => {
     const integration = getIntegration("gitlab")!;
@@ -439,6 +513,20 @@ describe("Sanity connection setup", () => {
     expect(setup.variants["mcp:user"]).toContain('auth: connect("sanity/sanity")');
     expect(integrationMarkdown(integration)).toContain(
       "vercel connect create sanity --name sanity --connection-method mcp",
+    );
+  });
+});
+
+describe("Klaviyo connection setup", () => {
+  it("connects Klaviyo's remote MCP server through a host-keyed Connect connector", () => {
+    const integration = getIntegration("klaviyo")!;
+    const setup = buildConnectionSetup(integration);
+
+    expect(buildConnectionInstall(integration)).toContain("eve add connection/klaviyo");
+    expect(setup.variants["mcp:user"]).toContain('url: "https://mcp.klaviyo.com/mcp"');
+    expect(setup.variants["mcp:user"]).toContain('auth: connect("klaviyo")');
+    expect(setup.configureVariants["mcp:user"]).toContain(
+      "vercel connect create mcp.klaviyo.com --name klaviyo",
     );
   });
 });
@@ -551,6 +639,42 @@ describe("Jira connection setup", () => {
   });
 });
 
+describe("Keenable connection setup", () => {
+  it("pins the MCP Connect method and limits tools to search and fetch", () => {
+    const integration = getIntegration("keenable")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/keenable.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/keenable");
+    expect(markdown).toContain(
+      "vercel connect create keenable --name keenable --connection-method mcp",
+    );
+    expect(markdown).toContain(source.trim());
+    expect(markdown).toContain('tools: { allow: ["search_web_pages", "fetch_page_content"] }');
+  });
+});
+
+describe("Search1API connection setup", () => {
+  it("pins the MCP Connect method, matches the installed file, and gates credit-spending calls", () => {
+    const integration = getIntegration("search1api")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/search1api.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/search1api");
+    expect(markdown).toContain(
+      "vercel connect create search1api --name search1api --connection-method mcp",
+    );
+    expect(markdown).toContain(source.trim());
+    expect(markdown).toContain("approval: always()");
+  });
+});
+
 describe("Inkbox connection setup", () => {
   it("pins the MCP Connect method, matches the installed file, and gates outbound and unknown tools", () => {
     const integration = getIntegration("inkbox")!;
@@ -636,6 +760,22 @@ describe("Shopify connection setup", () => {
     expect(integration.quickStart).not.toContain("process.env.NODE_ENV");
     expect(integration.configure).toContain("SHOPIFY_STORE_DOMAIN");
     expect(integration.configure).not.toContain("UCP_AGENT_PROFILE_URL");
+  });
+});
+
+describe("SpecStream connection setup", () => {
+  it("uses the native Vercel Connect service, matches the installed file, and gates billable calls", () => {
+    const integration = getIntegration("specstream")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/specstream.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/specstream");
+    expect(markdown).toContain("vercel connect create specstream --name specstream");
+    expect(markdown).toContain(source.trim());
+    expect(markdown).toContain("approval: always()");
   });
 });
 

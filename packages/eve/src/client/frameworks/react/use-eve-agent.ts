@@ -18,6 +18,7 @@ import type { ClientSession } from "#client/session.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type {
   ClientAuth,
+  ClientCredentialsPolicy,
   HeadersValue,
   RespondTurnOptions,
   SendTurnOptions,
@@ -105,6 +106,8 @@ export interface UseEveAgentOptions<
   readonly agent?: string;
   readonly auth?: ClientAuth;
   readonly headers?: HeadersValue;
+  /** Fetch credentials mode for agent requests, including stream reconnects. */
+  readonly credentials?: ClientCredentialsPolicy;
   /**
    * Base URL for eve client requests. Do not combine with `agent`.
    *
@@ -190,6 +193,7 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
     }
     storeRef.current = new SessionStore<TData>({
       auth: options.auth,
+      credentials: options.credentials,
       headers: options.headers,
       baseUrl: resolveEveAgentBaseUrl({ agent: options.agent, baseUrl: options.baseUrl }),
       initialEvents: options.initialEvents,

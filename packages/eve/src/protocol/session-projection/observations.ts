@@ -109,6 +109,7 @@ export interface RunObservation extends ObservationTiming {
   readonly turnId?: string;
   readonly status: "requested" | "running" | "settled";
   readonly modelId?: string;
+  readonly responseModelId?: string;
   readonly outcome?: ModelOutcome;
   readonly finishReason?: string;
   readonly error?: ErrorInfo;

@@ -8,9 +8,9 @@ import type {
 } from "#compiled/@standard-schema/spec/index.js";
 
 import type { Approval } from "#approval/definition.js";
-import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
+import type { CrossChannelToFn } from "#shared/channel-context.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
-import type { SessionAuthContext } from "#channel/types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { AlsContext } from "#context/container.js";
 import type { SessionContext } from "#context/session-context.js";
 import { stampDefinitionKey } from "#internal/authored-definition/source-identity.js";
@@ -18,7 +18,7 @@ import type { JsonObject } from "#shared/json.js";
 import type { TokenResult } from "#shared/connection-types.js";
 import type { ToolAuthOptions, ToolAuthProvider } from "#tools/auth.js";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
-import { TOOL_BRAND } from "#tools/dynamic.js";
+import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import type { ToolModelOutput, ToolModelOutputContext } from "#tools/model-output.js";
 
 type ApprovalContextInput<TInput> = 0 extends 1 & TInput
@@ -270,6 +270,14 @@ export interface ApprovalResponder extends SessionAuthContext {
    */
   getToken(provider: ToolAuthProvider, options?: ToolAuthOptions): Promise<TokenResult>;
 }
+
+/**
+ * One tool a dynamic resolver returns, created with `defineTool()`, or a `defineWorkflowTool()`
+ * that a top-level `const` holds. A single returned entry is named after the file; entries of a
+ * returned map are named by their keys, prefixed with the mount namespace for an extension's
+ * resolver.
+ */
+export type DynamicToolEntry = Pick<ToolDefinition, "description" | "inputSchema">;
 
 /**
  * Public tool definition authored in `agent/tools/*.ts`.

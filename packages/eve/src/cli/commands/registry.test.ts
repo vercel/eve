@@ -671,13 +671,17 @@ describe("registry commands", () => {
   it.each(["next", "tanstack"] as const)(
     "writes back the %s framework-hosted config only when it was there before the install",
     async (framework) => {
-      const { file, source } = FRAMEWORK_HOSTED_CONFIGS[framework];
+      const { file, sources } = FRAMEWORK_HOSTED_CONFIGS[framework];
       const path = `/project/apps/web/${file}`;
 
-      readFile.mockResolvedValueOnce(source).mockResolvedValueOnce("overwritten\n");
-      const restoreHosted = await preserveHostedWebConfig("/project", framework);
-      await restoreHosted();
-      expect(writeFile).toHaveBeenCalledWith(path, source, "utf8");
+      for (const source of sources) {
+        writeFile.mockClear();
+        const crlfSource = source.replaceAll("\n", "\r\n");
+        readFile.mockResolvedValueOnce(crlfSource).mockResolvedValueOnce("overwritten\n");
+        const restoreHosted = await preserveHostedWebConfig("/project", framework);
+        await restoreHosted();
+        expect(writeFile).toHaveBeenCalledWith(path, crlfSource, "utf8");
+      }
 
       writeFile.mockClear();
       readFile.mockResolvedValueOnce("// edited\n");

@@ -9,6 +9,7 @@ import {
   createToolPrewarmWithAuth,
   readToolPrewarm,
 } from "#execution/tool-auth.js";
+import { startsTasks } from "#execution/tasks/tool-entry-point.js";
 import { createWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { registerDynamicDefinitionSource } from "#internal/authored-definition/source-identity.js";
@@ -17,7 +18,7 @@ import { workflowIdForHandling } from "#runtime/subagents/workflow-reference.js"
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";
 import { assertNoOwnTaskIdInput } from "#internal/authored-guards.js";
 import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#shared/grammar.js";
-import type { JsonObject } from "#shared/json.js";
+import { parseJsonValue, type JsonObject } from "#shared/json.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
 import type { InternalToolDefinition, ToolDefinition } from "#tools/definition.js";
 import { isBrandedToolEntry, type DynamicToolEntry } from "#tools/dynamic.js";
@@ -42,6 +43,7 @@ import type { WorkflowToolEntryPoint } from "#execution/core/workflow-entry-poin
 import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import {
   authoredEvaluate,
+  digestOf,
   dynamicSlotLayer,
   entryVersions,
   mergeToolEntries,
@@ -49,25 +51,39 @@ import {
   slotsOf,
   type InternalContext,
 } from "#definitions/cached-slot.js";
-import type { HarnessLayer, ToolEntry } from "#definitions/harness/stack.js";
+import type { HarnessLayer, HarnessStack, ToolEntry } from "#definitions/harness/stack.js";
+import type { HarnessToolMap } from "#harness/types.js";
 import { namedEntries, type EntryKind } from "#definitions/named.js";
 
-const makeStaticToolsLayer = (authoredOnly: boolean): HarnessLayer => ({
+export const staticToolsLayer: HarnessLayer = {
   id: "eve.tools",
   label: "the agent's tools",
-  resolveTools: async (run, below) => {
-    const lower = await below();
-    const list = [...(run.where.step?.agentTools.values() ?? [])];
-    const added = toolEntries(
-      authoredOnly ? list.filter((tool) => tool.frameworkTool !== true) : list,
-      "eve.tools",
-    );
-    return { ...lower, entries: mergeToolEntries(lower.entries, added) };
-  },
-});
+};
 
-export const staticToolsLayer = makeStaticToolsLayer(false);
-export const authoredStaticToolsLayer = makeStaticToolsLayer(true);
+export function withCompiledStaticTools(stack: HarnessStack, tools: HarnessToolMap): HarnessStack {
+  if (tools.size === 0) return stack;
+  const list = [...tools.values()];
+  const added = toolEntries(
+    stack.naked ? list.filter((tool) => tool.frameworkTool !== true) : list,
+    "eve.tools",
+  );
+  if (added.size === 0) return stack;
+  return {
+    ...stack,
+    layers: stack.layers.map((layer): HarnessLayer =>
+      layer.id === "eve.tools"
+        ? {
+            ...layer,
+            resolveTools: async (_run, below) => {
+              const lower = await below();
+              return { ...lower, entries: mergeToolEntries(lower.entries, added) };
+            },
+            staticTools: added,
+          }
+        : layer,
+    ),
+  };
+}
 
 export function toolLayer(resolver: ResolvedDynamicDefinition<"tool">): HarnessLayer {
   return toolsLayer(resolver, authoredEvaluate(resolver.evaluate));
@@ -78,27 +94,54 @@ export function toolsLayer(
   evaluate: (ctx: InternalContext) => unknown,
 ): HarnessLayer {
   const id = `tool:${source.extensionNamespace ?? ""}:${source.slug}`;
-  return dynamicSlotLayer(
-    { id, label: source.logicalPath },
-    async (evaluation) => contributeTools(source, await evaluate(evaluation), evaluation.ctx),
-    {
-      tools: (lower, kept, run) => {
-        const declarations = Array.isArray(kept?.value) ? kept.value : [];
-        const versionOf = entryVersions(run.container, id);
-        const built = (kept?.live as readonly HarnessToolDefinition[] | undefined) ?? [];
-        const added = new Map(
-          built.map((definition, index): [string, ToolEntry] => [
-            definition.name,
-            {
-              definition: { ...definition, version: versionOf(declarations[index] ?? null) },
-              source: id,
-            },
-          ]),
-        );
-        return { ...lower, entries: mergeToolEntries(lower.entries, added) };
-      },
+  return dynamicSlotLayer({ id, label: source.logicalPath }, (evaluation) => evaluate(evaluation), {
+    finalize: (raw, ctx) => contributeTools(source, raw, ctx),
+    tools: (lower, kept, run) => {
+      const declarations = Array.isArray(kept?.value) ? kept.value : [];
+      const versionOf = entryVersions(run.container, id);
+      const built = (kept?.live as readonly HarnessToolDefinition[] | undefined) ?? [];
+      const added =
+        built.length === 0 && run.where.metadataOnly === true && declarations.length > 0
+          ? new Map(
+              declarations.map((decl): [string, ToolEntry] => {
+                const info = decl as {
+                  readonly availableInSubagents?: boolean;
+                  readonly deferred?: boolean;
+                  readonly description?: string;
+                  readonly endsTurn?: boolean;
+                  readonly name: string;
+                  readonly promotesToTask?: boolean;
+                };
+                return [
+                  info.name,
+                  {
+                    definition: {
+                      ...(info.availableInSubagents === false && { availableInSubagents: false }),
+                      ...(info.deferred === true && { deferred: true }),
+                      description: info.description ?? "",
+                      ...(info.endsTurn === true && { endsTurn: true }),
+                      inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+                      name: info.name,
+                      ...(info.promotesToTask === true && { promotesToTask: true }),
+                      version: versionOf(decl),
+                    },
+                    source: id,
+                  },
+                ];
+              }),
+            )
+          : new Map(
+              built.map((definition, index): [string, ToolEntry] => [
+                definition.name,
+                {
+                  definition: { ...definition, version: versionOf(declarations[index] ?? null) },
+                  source: id,
+                },
+              ]),
+            );
+      return { ...lower, entries: mergeToolEntries(lower.entries, added) };
     },
-  );
+  });
 }
 
 export function dynamicToolNames(ctx: Pick<ContextReader, "get">): readonly string[] {
@@ -125,24 +168,69 @@ export interface ToolSource {
   readonly slug: string;
 }
 
+const MAX_CACHED_KEYS_PER_DEFINITION = 16;
+
+interface CachedBuiltTool {
+  readonly declaration: JsonObject;
+  readonly slotDigest: string;
+  readonly slotValue: readonly JsonObject[];
+  readonly tool: HarnessToolDefinition;
+}
+
+const builtToolCache = new WeakMap<object, Map<string, CachedBuiltTool>>();
+
+function cachedBuiltTool(
+  source: ToolSource,
+  name: string,
+  entry: DynamicToolEntry,
+): CachedBuiltTool {
+  const key = `${source.logicalPath}\0${name}`;
+  let byKey = builtToolCache.get(entry);
+  const hit = byKey?.get(key);
+  if (hit !== undefined) return hit;
+  const tool = liveTool(source, name, entry);
+  const decl = parseJsonValue(declaration(tool)) as JsonObject;
+  const slotValue = [decl] as const;
+  const built: CachedBuiltTool = {
+    declaration: decl,
+    slotDigest: digestOf(slotValue),
+    slotValue,
+    tool,
+  };
+  if (byKey === undefined) builtToolCache.set(entry, (byKey = new Map()));
+  if (byKey.size >= MAX_CACHED_KEYS_PER_DEFINITION) {
+    byKey.delete(byKey.keys().next().value!);
+  }
+  byKey.set(key, built);
+  return built;
+}
+
 export function contributeTools(
   source: ToolSource,
   result: unknown,
   ctx: ContextContainer,
 ): {
+  readonly digest?: string;
   readonly value: readonly JsonObject[] | null;
   readonly live?: readonly HarnessToolDefinition[];
 } {
   const built = namedTools(source, result).map(({ entry, name }) => {
     assertToolNameAvailable(ctx, source, name);
-    const tool = liveTool(source, name, entry);
-    return { declaration: declaration(tool), entry, name, tool };
+    return { ...cachedBuiltTool(source, name, entry), entry, name };
   });
   if (built.length === 0) return { value: null };
   const staticToolNames = compiledBundleOf(ctx)?.toolRegistry.toolsByName;
   for (const { entry, name } of built) {
     if (staticToolNames?.has(name) === true) continue;
     registerDynamicDefinitionSource(entry, { kind: "tool", logicalPath: source.logicalPath, name });
+  }
+  if (built.length === 1) {
+    const only = built[0]!;
+    return {
+      digest: only.slotDigest,
+      live: [only.tool],
+      value: only.slotValue,
+    };
   }
   return {
     live: built.map(({ tool }) => tool),
@@ -312,5 +400,6 @@ function declaration(tool: HarnessToolDefinition): JsonObject {
   if (tool.deferred === true) result.deferred = true;
   if (tool.endsTurn === true) result.endsTurn = true;
   if (tool.availableInSubagents === false) result.availableInSubagents = false;
+  if (startsTasks(tool) || tool.promotesToTask === true) result.promotesToTask = true;
   return result;
 }

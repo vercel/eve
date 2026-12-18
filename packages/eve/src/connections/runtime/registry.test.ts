@@ -117,10 +117,116 @@ describe("ConnectionRegistryImpl", () => {
     expect(pool.size).toBe(0);
   });
 
-  it("keeps dynamic connections out of the shared pool", async () => {
+  it("pools dynamic MCP connections by semantic key across registries and refreshes live definitions in place", async () => {
+    const pool = new McpClientPool();
+    const first = new ConnectionRegistryImpl([], { pool, scope: "turn-1" });
+    await first.replaceDynamicConnections(
+      new Map([["resolver", [makeConnection("linear")]]]),
+      new Map([["linear", "v1"]]),
+    );
+    const client = first.getClient("linear");
+    const close = vi.spyOn(client, "close");
+
+    await first.replaceDynamicConnections(
+      new Map([["resolver", [makeConnection("linear")]]]),
+      new Map([["linear", "v1"]]),
+    );
+    expect(first.getClient("linear")).toBe(client);
+    expect(close).not.toHaveBeenCalled();
+
+    await first.dispose();
+    expect(close).not.toHaveBeenCalled();
+    expect(pool.size).toBe(1);
+
+    const second = new ConnectionRegistryImpl([], { pool, scope: "turn-1" });
+    const hoisted = makeConnection("linear");
+    await second.replaceDynamicConnections(
+      new Map([["resolver", [hoisted]]]),
+      new Map([["linear", "v1"]]),
+    );
+    expect(second.getClient("linear")).toBe(client);
+
+    await second.replaceDynamicConnections(
+      new Map([["resolver", [hoisted]]]),
+      new Map([["linear", "v2"]]),
+    );
+    expect(close).toHaveBeenCalledOnce();
+    expect(second.getClient("linear")).not.toBe(client);
+    await second.dispose();
+  });
+
+  it("isolates dynamic MCP pool keys by static headers even when mixed with callback headers, and avoids mutating active concurrent leases", async () => {
+    const pool = new McpClientPool();
+    const tenantA = new ConnectionRegistryImpl([], { pool, scope: "turn-1" });
+    await tenantA.replaceDynamicConnections(
+      new Map([
+        [
+          "resolver",
+          [
+            {
+              ...makeConnection("linear"),
+              headers: { "x-tenant": "acme", "x-trace": () => "t1" },
+            },
+          ],
+        ],
+      ]),
+    );
+    const clientA = tenantA.getClient("linear");
+    await tenantA.dispose();
+
+    const tenantB = new ConnectionRegistryImpl([], { pool, scope: "turn-1" });
+    await tenantB.replaceDynamicConnections(
+      new Map([
+        [
+          "resolver",
+          [
+            {
+              ...makeConnection("linear"),
+              headers: { "x-tenant": "globex", "x-trace": () => "t2" },
+            },
+          ],
+        ],
+      ]),
+    );
+    const clientB = tenantB.getClient("linear");
+    expect(clientB).not.toBe(clientA);
+
+    const concurrent = new ConnectionRegistryImpl([], { pool, scope: "turn-1" });
+    const concurrentDef = {
+      ...makeConnection("linear"),
+      headers: { "x-tenant": "globex", "x-trace": () => "t3" },
+    };
+    await concurrent.replaceDynamicConnections(new Map([["resolver", [concurrentDef]]]));
+    const clientConcurrent = concurrent.getClient("linear");
+    expect(clientConcurrent).not.toBe(clientB);
+
+    const closeB = vi.spyOn(clientB, "close");
+    await tenantB.dispose();
+    expect(closeB).toHaveBeenCalledOnce();
+    await concurrent.dispose();
+  });
+
+  it("keeps dynamic connections with experimental_events out of the shared pool", async () => {
     const pool = new McpClientPool();
     const registry = new ConnectionRegistryImpl([], { pool, scope: "turn-1" });
-    await registry.replaceDynamicConnections(new Map([["resolver", [makeConnection("linear")]]]));
+    await registry.replaceDynamicConnections(
+      new Map([
+        [
+          "resolver",
+          [
+            {
+              ...makeConnection("linear"),
+              experimental_events: {
+                authorization: { getToken: async () => ({ token: "t" }), principalType: "app" },
+                backend: {} as never,
+                callbacks: {} as never,
+                connector: "linear",
+              },
+            },
+          ],
+        ],
+      ]),
+    );
     const close = vi.spyOn(registry.getClient("linear"), "close");
 
     await registry.dispose();

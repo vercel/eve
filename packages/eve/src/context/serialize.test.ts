@@ -12,8 +12,8 @@ import {
   compiledBundleOf,
   SessionAgentKey,
 } from "#runtime/sessions/runtime-context-keys.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { deserializeContext, serializeContext } from "#context/serialize.js";
+import { fromAgentGraph, fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
 import * as manifestLoader from "#runtime/loaders/bundled-artifacts.js";
 
 const BaseKey = new ContextKey<string>("test.deserialize.base");
@@ -284,5 +284,24 @@ describe("ChannelKey codec", () => {
     );
 
     expect(adapter).toEqual({ kind: "http", state: {} });
+  });
+
+  it("serializes only durable SessionAgentKey entries, ignoring virtual overrides", async () => {
+    const { graph: durableGraph } = await compileFromMemory({ model: "openai/gpt-5.4" });
+    const { graph: virtualGraph } = await compileFromMemory({ model: "openai/gpt-5.4" });
+    const durableAgent = fromAgentGraph(durableGraph, { runtimeReferenceId: "durable-agent" });
+    const virtualAgent = fromAgentGraph(virtualGraph, { runtimeReferenceId: "virtual-agent" });
+
+    const virtualOnly = new ContextContainer();
+    virtualOnly.setVirtualContext(SessionAgentKey, virtualAgent);
+    expect(serializeContext(virtualOnly)).toEqual({});
+
+    const shadowed = new ContextContainer();
+    shadowed.set(SessionAgentKey, durableAgent);
+    shadowed.setVirtualContext(SessionAgentKey, virtualAgent);
+    expect(serializeContext(shadowed)).toEqual({
+      [SessionAgentKey.name]: { id: "durable-agent", kind: "runtime" },
+      "eve.stateLayout": 1,
+    });
   });
 });

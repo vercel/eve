@@ -72,6 +72,23 @@ mock.module("../../extension/lib/store.js", {
     }),
   },
 });
+const requests: {
+  state: unknown;
+  providerOptions: unknown;
+  maxRetries: number;
+  signal: AbortSignal;
+}[] = [];
+let choice = "ignored_constraint";
+mock.module("eve/ai", {
+  exports: {
+    decide: async (input: (typeof requests)[number]) => {
+      requests.push(input);
+      if (choice === "hang") return new Promise(() => {});
+      if (choice === "throw") throw new Error("PRIVATE provider error");
+      return { answers: { pattern: { choice } } };
+    },
+  },
+});
 const hook = (await import("../../extension/hooks/observe.js")).default;
 const { pseudonym } = await import("../../extension/lib/observe.js");
 const facts = [
@@ -478,6 +495,7 @@ test("call.settled records delegated subagent targets for observations and expli
   assert.equal(samples.length, 1);
   assert.equal(samples[0].target, "analyst");
   assert.equal(samples[0].outcome, "failed");
+  assert.equal(samples[0].attributes?.errorTextMissing, true);
 });
 
 test("observation hooks skip recording on non-production Vercel deployments", async () => {
@@ -551,6 +569,116 @@ test("thrown errors keep their class and code but never their message", async ()
   assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
 });
 
+test("declared failures reach the model and classifier without provider content; uncertainty is not a diagnosis", async () => {
+  const { toolFailure, blockedInput } = await import("../../extension/lib/failure.js");
+  const { toolFailureCategory } = await import("../../extension/lib/classify.js");
+  samples.length = 0;
+  const err = toolFailure("lease_timeout");
+  assert.match(err.message, /did not start/);
+  assert.equal(toolFailureCategory({ name: "read", error: err }), "lease_timeout");
+  assert.throws(() => toolFailure("PRIVATE" as never), /Unknown tool failure/);
+  for (const { name, message } of [
+    err,
+    toolFailure("outcome_unknown"),
+    toolFailure("invalid_input"),
+    blockedInput(),
+    { name: err.name, message: "PRIVATE" },
+  ]) {
+    await settle(
+      viewWith(
+        { outcome: "failed", error: { name, message, code: "ACTION_RESULT_FAILED" } },
+        "read",
+      ),
+      "failed",
+    );
+  }
+  assert.deepEqual(
+    samples.map((s) => [s.attributes?.failure, s.attributes?.stage, s.attributes?.recovery]),
+    [
+      ["read:lease_timeout", "acquire", "wait"],
+      ["read:other", "execution", "verify_outcome"],
+      ["read:invalid_input", "input", "change_input"],
+      ["read:repeat_blocked", "input", "change_input"],
+      ["read:other", undefined, undefined],
+    ],
+  );
+  assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+});
+
+test("provider codes mirrored by settlement are keyed, not treated as explanations", async () => {
+  samples.length = 0;
+  for (const code of ["PRIVATE_CODE", "PRIVATE_DIFFERENT", "PRIVATE_CODE", "ACCESS_DENIED"]) {
+    const output = { code, message: "PRIVATE" };
+    await settle(
+      viewWith({ outcome: "failed", output, error: { ...output } }, "catalog"),
+      "failed",
+    );
+  }
+  const { uncategorizedFailures } = await import("../../extension/lib/analyze.js");
+  const coverage = uncategorizedFailures(samples);
+  assert.equal(coverage.uncategorized, 3);
+  assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+  assert.ok(samples[0].diagnostic?.key);
+  assert.equal(samples[0].diagnostic?.key, samples[2].diagnostic?.key);
+  assert.notEqual(samples[0].diagnostic?.key, samples[1].diagnostic?.key);
+  assert.equal(samples[3].attributes?.errorCategory, "permission");
+});
+
+test("only the host classifier sees an opaque provider code, even for oversized serialized results", async () => {
+  samples.length = 0;
+  const seen: string[] = [];
+  activeConfig = config({
+    telemetry: {
+      classify: ({ error }: { error?: { code: string } }) => {
+        if (error) seen.push(error.code);
+        return undefined;
+      },
+    },
+  });
+  try {
+    const output = { code: "PRIVATE_CODE", message: "x".repeat(8000) };
+    for (const result of [output, JSON.stringify(output)])
+      await settle(
+        viewWith({ outcome: "failed", error: output, output: result }, "search"),
+        "failed",
+      );
+    assert.deepEqual(seen, ["PRIVATE_CODE", "PRIVATE_CODE"]);
+    assert.equal(samples.length, 2);
+    assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+    assert.ok(samples.every((o) => o.classification === "unresolved"));
+  } finally {
+    activeConfig = c;
+  }
+});
+
+test("a guarded repeat is not another failed execution even if the host has a more specific category", async () => {
+  samples.length = 0;
+  const { blockedInput, toolFailure } = await import("../../extension/lib/failure.js");
+  const { failureStudy, rankFindings } = await import("../../extension/lib/analyze.js");
+  const { evidence } = await import("./fixtures.js");
+  activeConfig = config({
+    telemetry: { classify: () => ({ attributes: { errorCategory: "schema" } }) },
+  });
+  try {
+    for (const { name, message } of [toolFailure("invalid_input"), blockedInput()]) {
+      await settle(
+        viewWith(
+          { outcome: "failed", error: { code: "ACTION_RESULT_FAILED", name, message } },
+          "lookup",
+          { x: 1 },
+        ),
+        "failed",
+      );
+    }
+    const window = evidence(samples);
+    assert.equal(failureStudy(window)?.summary.blocked, 1);
+    assert.ok(!rankFindings(window).some((f) => f.metric === "failure"));
+    assert.equal(samples[1].attributes?.errorCategory, "schema");
+  } finally {
+    activeConfig = c;
+  }
+});
+
 test("a host classifier sees a failed call's message but only its category is stored", async () => {
   samples.length = 0;
   const seen: { error?: { message?: string } }[] = [];
@@ -613,6 +741,252 @@ test("a non-zero exit code is a degraded result that is written immediately with
   assert.deepEqual(attributes, { exitCode: 1, status: "done", failure: "git__gh:other" });
   assert.match(String(errorShape), /^[0-9a-f]{12}$/);
   assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+});
+
+test("fallback categories preserve flags and distinguish missing error text from unknown messages", async () => {
+  samples.length = 0;
+  activeConfig = config({
+    telemetry: {
+      classify: () => ({
+        attributes: {
+          program: "gh",
+          subcommand: "run view",
+          flags: "--log",
+          errorCategory: "other",
+          failure: "gh run view --log:other",
+        },
+      }),
+    },
+  });
+  try {
+    for (const [exitCode, stderr] of [
+      [1, "HTTP 503"],
+      [124, ""],
+      [1, "  \n"],
+      [1, "PRIVATE unexpected"],
+    ] as const) {
+      await settle(
+        viewWith({ outcome: "completed", output: { exitCode, stderr, stdout: "PRIVATE" } }),
+        "completed",
+      );
+    }
+    assert.deepEqual(
+      samples.map((s) => s.attributes?.failure),
+      [
+        "gh run view --log:unavailable",
+        "gh run view --log:timeout",
+        "gh run view --log:other",
+        "gh run view --log:other",
+      ],
+    );
+    assert.equal(samples[2].attributes?.errorTextMissing, true);
+    assert.equal(samples[2].attributes?.errorShape, undefined);
+    assert.match(String(samples[3].attributes?.errorShape), /^[0-9a-f]{12}$/);
+    assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+  } finally {
+    activeConfig = c;
+  }
+});
+
+test("settled failures compare structured causes with the message fallback without retaining payloads", async () => {
+  samples.length = 0;
+  await settle(
+    viewWith({
+      outcome: "failed",
+      error: { name: "SandboxLeaseTimeoutError", code: "ACTION_RESULT_FAILED", message: "PRIVATE" },
+    }),
+    "failed",
+  );
+  await settle(
+    viewWith(
+      {
+        outcome: "failed",
+        error: { code: "CALL_FAILED", message: "The call failed." },
+        output: { error: { code: "ETIMEDOUT", message: "PRIVATE" } },
+      },
+      "lookup",
+    ),
+    "failed",
+  );
+  await settle(
+    viewWith(
+      {
+        outcome: "failed",
+        error: { code: "ACTION_RESULT_FAILED", message: "forbidden" },
+        output: { statusCode: 429, message: "PRIVATE" },
+      },
+      "lookup",
+    ),
+    "failed",
+  );
+  await settle(
+    viewWith(
+      { outcome: "failed", error: { code: "CALL_FAILED", message: "The call failed." } },
+      "workflow",
+    ),
+    "failed",
+  );
+  await settle(
+    viewWith({ outcome: "completed", output: { exitCode: 1, stderr: "HTTP 404" } }),
+    "completed",
+  );
+  assert.deepEqual(
+    samples.map((s) => s.attributes?.failure),
+    [
+      "git__gh:lease_timeout",
+      "lookup:timeout",
+      "lookup:rate_limit",
+      "workflow:other",
+      "git__gh:not_found",
+    ],
+  );
+  assert.equal(samples[2].attributes?.httpStatus, 429);
+  assert.equal(samples[3].attributes?.errorTextMissing, true);
+  assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+  const { uncategorizedFailures } = await import("../../extension/lib/analyze.js");
+  const coverage = uncategorizedFailures([
+    ...samples,
+    { ...samples[0], classification: undefined },
+  ]);
+  assert.equal(coverage.uncategorized, 1);
+  assert.deepEqual(coverage.comparison, {
+    compared: 5,
+    resolved: 2,
+    changed: 1,
+    lost: 0,
+    unresolved: 1,
+  });
+});
+
+test("serialized failures use error fields, not log or stdout text, even when the envelope is too large", async () => {
+  samples.length = 0;
+  const noisy = { stdout: "PRIVATE HTTP 403", logs: ["timeout"] };
+  for (const [name, output] of [
+    ["workflow", { ...noisy, error: "ReferenceError: PRIVATE is not defined (line 2)" }],
+    [
+      "git__gh",
+      {
+        ...noisy,
+        stderr: "too many API requests needed to fetch logs; try narrowing down to a specific job",
+      },
+    ],
+    ["lookup", { ...noisy, error: { message: "HTTP 503" } }],
+    ["lookup", { ...noisy, stdout: "HTTP 403 ".repeat(1000) }],
+  ] as const) {
+    await settle(
+      viewWith(
+        {
+          outcome: "failed",
+          error: { code: "ACTION_RESULT_FAILED", message: JSON.stringify(output) },
+          output,
+        },
+        name,
+      ),
+      "failed",
+    );
+  }
+  assert.deepEqual(
+    samples.map((s) => s.attributes?.failure),
+    [
+      "workflow:reference_error",
+      "git__gh:actions_log_fanout",
+      "lookup:unavailable",
+      "lookup:other",
+    ],
+  );
+  assert.equal(samples[3].attributes?.errorTextMissing, true);
+  assert.equal(samples[3].classification, "lost");
+  assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+});
+
+test("only explicit diagnostics refine a host's unknown result, never flags, arbitrary reasons or stdout", async () => {
+  samples.length = 0;
+  activeConfig = config({
+    telemetry: {
+      classify: ({ name }: { name: string }) =>
+        name === "search"
+          ? { degraded: true }
+          : {
+              attributes: {
+                program: "gh",
+                subcommand: "api",
+                flags: "--jq",
+                failure: "gh api --jq:other",
+                errorCategory: "other",
+              },
+            },
+    },
+  });
+  try {
+    for (const reason of [
+      "This request has no service search permission for PRIVATE",
+      "Search permission for this message expired.",
+      "PRIVATE",
+    ]) {
+      await settle(
+        viewWith({ outcome: "completed", output: { status: "unavailable", reason } }, "search"),
+        "completed",
+      );
+    }
+    for (const stderr of [
+      "expected a string for object key but got: string (PRIVATE HTTP 404)",
+      "variable not defined: $PRIVATE",
+      "gh: HTTP 403",
+      "",
+    ]) {
+      await settle(
+        viewWith({
+          outcome: "completed",
+          output: { exitCode: 1, stderr, stdout: "HTTP 403 PRIVATE" },
+        }),
+        "completed",
+      );
+    }
+    assert.deepEqual(
+      samples.map((s) => s.attributes?.failure),
+      [
+        "search:permission",
+        "search:permission_expired",
+        "search:other",
+        "gh api --jq:jq_runtime",
+        "gh api --jq:jq_compile",
+        "gh api --jq:permission",
+        "gh api --jq:other",
+      ],
+    );
+    assert.ok(samples[2].attributes?.errorShape);
+    assert.equal(samples[3].attributes?.httpStatus, undefined);
+    assert.equal(samples[6].attributes?.errorTextMissing, true);
+    assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+  } finally {
+    activeConfig = c;
+  }
+});
+
+test("the host category survives the attribute budget and takes priority over a conflicting output", async () => {
+  samples.length = 0;
+  activeConfig = config({
+    telemetry: {
+      classify: () => ({
+        attributes: {
+          ...Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`field${i}`, i])),
+          errorCategory: "quota",
+        },
+      }),
+    },
+  });
+  try {
+    await settle(
+      viewWith({ outcome: "completed", output: { exitCode: 1, statusCode: 503 } }),
+      "completed",
+    );
+    assert.equal(samples[0].attributes?.errorCategory, "quota");
+    assert.equal(samples[0].attributes?.failure, "git__gh:quota");
+    assert.equal(samples[0].classification, "unchanged");
+    assert.equal(Object.keys(samples[0].attributes ?? {}).length, 16);
+  } finally {
+    activeConfig = c;
+  }
 });
 
 test("host classification adds bounded attributes and can override degraded", async () => {
@@ -838,7 +1212,8 @@ test("observeBatch stops waiting on a slow purge when the flush signal aborts", 
 });
 
 test("default failure attributes categorize errors, record HTTP status and group unknown errors", async () => {
-  const { failureAttributes } = await import("../../extension/lib/classify.js");
+  const { failureAttributes: classify } = await import("../../extension/lib/classify.js");
+  const failureAttributes = (...args: Parameters<typeof classify>) => classify(...args).attributes;
   const secret = "s".repeat(32);
   const facts = (error: string, extra: Record<string, unknown> = {}) => ({
     name: "git__gh",
@@ -848,6 +1223,15 @@ test("default failure attributes categorize errors, record HTTP status and group
     ...extra,
   });
   const categorize = (error: string) => failureAttributes(facts(error), {}, secret).errorCategory;
+  assert.deepEqual(failureAttributes(facts("Action failed."), {}, secret), {
+    failure: "git__gh:other",
+    errorTextMissing: true,
+  });
+  assert.equal(
+    failureAttributes(facts("Action failed.", { output: { stderr: "HTTP 503" } }), {}, secret)
+      .errorCategory,
+    "unavailable",
+  );
   assert.deepEqual(
     failureAttributes(
       facts("gh: Not Found (HTTP 404) PRIVATE repo"),
@@ -859,7 +1243,12 @@ test("default failure attributes categorize errors, record HTTP status and group
   assert.deepEqual(
     failureAttributes(
       facts("You have exceeded a secondary rate limit"),
-      { service: "weather", capability: "forecast", errorCategory: "other" },
+      {
+        service: "weather",
+        capability: "forecast",
+        errorCategory: "other",
+        failure: "weather.forecast:other",
+      },
       secret,
     ),
     { errorCategory: "rate_limit", failure: "weather.forecast:rate_limit" },
@@ -878,6 +1267,18 @@ test("default failure attributes categorize errors, record HTTP status and group
     { errorCategory: "command_not_found", failure: "pnpmx:command_not_found" },
     "a fixed shell exit code wins over error text",
   );
+  assert.deepEqual(
+    failureAttributes(facts("HTTP 503"), { program: "gh", failure: "custom:other" }, secret),
+    { httpStatus: 503, errorCategory: "unavailable" },
+    "a custom signature is not a placeholder for the observed command",
+  );
+  const longCommand = "x".repeat(92);
+  const refined = failureAttributes(
+    facts("HTTP 503"),
+    { program: longCommand, failure: `${longCommand}:other` },
+    secret,
+  );
+  assert.equal(refined.failure, `${"x".repeat(88)}:unavailable`);
   assert.equal(categorize("Request failed with status code 503"), "unavailable");
   assert.deepEqual(
     failureAttributes(facts("upstream said no"), { httpStatus: 403 }, secret),
@@ -890,6 +1291,17 @@ test("default failure attributes categorize errors, record HTTP status and group
     "a bare number is not an HTTP status",
   );
   assert.equal(categorize("log line 429: build failed"), undefined);
+  assert.equal(categorize("[upstream] HTTP 503"), "unavailable");
+  assert.equal(
+    categorize(JSON.stringify({ stdout: "HTTP 403", error: { code: "ETIMEDOUT" } })),
+    "timeout",
+  );
+  assert.equal(categorize(JSON.stringify({ stdout: "HTTP 403" })), undefined);
+  assert.equal(
+    failureAttributes(facts("Action failed.", { output: { status: 429 } }), {}, secret)
+      .errorCategory,
+    "rate_limit",
+  );
   assert.equal(categorize("Invalid API key provided"), "auth");
   assert.equal(categorize("invalid token"), "auth");
   assert.equal(categorize("Could not resolve host: github.com"), "network");
@@ -919,4 +1331,150 @@ test("default failure attributes categorize errors, record HTTP status and group
     { failure: "git__gh:permission" },
     "a host category wins",
   );
+});
+
+test("transcript review limits model input to the selected request and reply and keeps only a validated label", async () => {
+  const current = {
+    authenticator: "basic",
+    principalType: "user",
+    principalId: "PRIVATE-user",
+    attributes: {},
+  };
+  async function settle(
+    sender = current.principalId,
+    request = "PRIVATE question",
+    abortSignal = new AbortController().signal,
+    sessionId = "session",
+  ) {
+    const events = [
+      facts[0],
+      {
+        type: "delivery.admitted",
+        data: {
+          deliveryId: "delivery",
+          source: { channel: "chat" },
+          principal: { type: "user", id: sender },
+        },
+      },
+      facts[1],
+      {
+        type: "delivery.consumed",
+        data: {
+          turnId: "turn",
+          deliveryId: "delivery",
+          parts: [{ kind: "text", text: request }],
+          history: [{ role: "user", text: "PRIVATE history" }],
+        },
+      },
+      { type: "model.requested", data: { runId: "run", owner: { turnId: "turn" } } },
+      {
+        type: "content.completed",
+        data: {
+          runId: "run",
+          partId: "other",
+          kind: "text",
+          phase: "commentary",
+          value: "PRIVATE aside",
+        },
+      },
+      {
+        type: "content.completed",
+        data: {
+          runId: "run",
+          partId: "answer",
+          kind: "text",
+          phase: "reply",
+          value: "PRIVATE reply",
+        },
+      },
+      { type: "model.settled", data: { runId: "run", outcome: "completed" } },
+      { type: "turn.settled", data: { turnId: "turn", outcome: "completed", reply: ["answer"] } },
+    ];
+    const snapshot = foldEvents(
+      emptySessionView(),
+      events.map((fact, line) => ({
+        ...fact,
+        meta: { position: { line, index: 0 }, at: "2026-11-20T00:00:00Z", endOfLine: true },
+      })) as ReceivedEvent[],
+    );
+    await hook.events!["turn.settled"]!(
+      events.at(-1) as never,
+      {
+        view: snapshot,
+        now: new Date(),
+        session: { id: sessionId, auth: { current } },
+        occurrence: { idempotencyKey: "turn", abortSignal },
+      } as never,
+    );
+  }
+  samples.length = 0;
+  requests.length = 0;
+  try {
+    await settle();
+    activeConfig = config({ telemetry: { transcripts: { model: "fixture/reviewer" } } });
+    await settle("other");
+    await settle(undefined, "x".repeat(10000));
+    activeConfig = config({
+      telemetry: {
+        transcripts: {
+          model: "fixture/reviewer",
+          selectRequest: ({ channel, text }: { channel: string; text: string }) =>
+            channel === "chat" && text.startsWith("wrapper: ") ? text.slice(9) : undefined,
+        },
+      },
+    });
+    await settle();
+    assert.equal(requests.length, 0);
+    await settle(undefined, "wrapper: PRIVATE question");
+    assert.equal(requests.length, 1);
+    assert.deepEqual(requests[0].state, { request: "PRIVATE question", reply: "PRIVATE reply" });
+    assert.deepEqual(requests[0].providerOptions, {
+      gateway: { transcripts: false, zeroDataRetention: true },
+    });
+    assert.equal(requests[0].maxRetries, 0);
+    assert.ok(requests[0].signal instanceof AbortSignal);
+    activeConfig = config({ telemetry: { transcripts: { model: "fixture/reviewer" } } });
+    choice = "PRIVATE invented label";
+    await settle();
+    choice = "throw";
+    await settle();
+    choice = "hang";
+    const controller = new AbortController();
+    const pending = settle(undefined, undefined, controller.signal);
+    await new Promise((resolve) => setImmediate(resolve));
+    controller.abort();
+    await pending;
+    assert.equal(requests.length, 4);
+    assert.equal(requests.at(-1)?.signal.aborted, true);
+    assert.deepEqual(
+      samples.map((s) => s.transcript),
+      [
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "ignored_constraint",
+        "unavailable",
+        "unavailable",
+        "unavailable",
+      ],
+    );
+    assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+    assert.ok(samples.every((s) => s.kind === "turn" && s.outcome === "completed"));
+    samples.length = 0;
+    choice = "none";
+    activeConfig = config({
+      telemetry: { transcripts: { model: "fixture/reviewer", sampleRate: 0.5 } },
+    });
+    for (let i = 0; i < 20; i++) await settle(undefined, undefined, undefined, `session-${i}`);
+    const sampled = samples.filter((s) => s.transcript === "none").length;
+    assert.ok(
+      sampled > 0 && sampled < 20,
+      `expected session-scoped sampling for shared turnId, got ${sampled}/20`,
+    );
+  } finally {
+    activeConfig = c;
+    choice = "ignored_constraint";
+    samples.length = 0;
+  }
 });

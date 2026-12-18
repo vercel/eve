@@ -199,3 +199,34 @@ test("overhead fields are validated one by one, so a bad field is unavailable wi
     { modelSteps: 1 },
   );
 });
+
+test("compaction metrics are parsed whole and dropped when any required field is invalid", () => {
+  const compaction = {
+    count: 2,
+    failed: 1,
+    triggerTokens: [90_000, 91_500],
+    latencyMs: [1200, 800.5],
+    postCompaction: { steps: 7, inputTokens: 40_000, cachedTokens: 12_000 },
+    overflowErrors: 0,
+  };
+  assert.deepEqual(parseAgentTelemetry({ compaction }).compaction, compaction);
+  const withMalformed = { ...compaction, malformedEvents: 2 };
+  assert.deepEqual(parseAgentTelemetry({ compaction: withMalformed }).compaction, withMalformed);
+  const invalid = [
+    { ...compaction, malformedEvents: -1 },
+    { ...compaction, count: -1 },
+    { ...compaction, failed: 1.5 },
+    { ...compaction, triggerTokens: [1.5] },
+    { ...compaction, triggerTokens: "90000" },
+    { ...compaction, latencyMs: [-1] },
+    { ...compaction, latencyMs: [Number.POSITIVE_INFINITY] },
+    { ...compaction, triggerTokens: Array.from({ length: 10_001 }, () => 1) },
+    { ...compaction, postCompaction: { steps: 7, inputTokens: 1 } },
+    { ...compaction, postCompaction: null },
+    { ...compaction, overflowErrors: undefined },
+  ];
+  for (const value of invalid) {
+    assert.deepEqual(parseAgentTelemetry({ compaction: value }), {}, JSON.stringify(value));
+  }
+  assert.deepEqual(parseAgentTelemetry({ compaction: [] }), {});
+});

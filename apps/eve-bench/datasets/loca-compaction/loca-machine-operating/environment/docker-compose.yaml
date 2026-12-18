@@ -1,0 +1,30 @@
+services:
+  main:
+    depends_on:
+      google-cloud:
+        condition: service_healthy
+    volumes:
+      - workspace:/workspace
+
+  google-cloud:
+    build:
+      context: .
+      dockerfile: loca/Dockerfile
+    # The server uploads files by path, so it reads the agent's workspace.
+    volumes:
+      - workspace:/workspace
+    expose:
+      - "8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+
+volumes:
+  workspace:

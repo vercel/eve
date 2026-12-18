@@ -316,6 +316,15 @@ const agent = useEveAgent({
 });
 ```
 
+For cookie authentication across origins, pass `credentials: "include"` instead of setting an auth header. All four framework bindings and `SessionStore` pass the mode to the client for sends, session controls, and stream reconnects. See [Cross-origin cookies](/docs/guides/client#cross-origin-cookies) for server requirements.
+
+```tsx
+const agent = useEveAgent({
+  baseUrl: "https://agent.example.com",
+  credentials: "include",
+});
+```
+
 When your app mounts several named agents, select one with `agent` instead:
 
 ```tsx

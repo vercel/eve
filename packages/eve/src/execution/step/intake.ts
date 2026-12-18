@@ -10,12 +10,11 @@ import {
   createFrameworkUserMessage,
   createImportedHistoryMessages,
   createUserMessage,
-  followsToolResults,
   frameworkMessageKindForStepInput,
   type HarnessModelMessage,
+  mergeUploadPolicies,
   normalizeMessage,
   userContentOf,
-  TOOL_RESULT_BOUNDARY,
   type UserModelMessage,
 } from "#harness/messages.js";
 import { finishRun, settle } from "#harness/session-machine/transitions.js";
@@ -26,17 +25,18 @@ import type { HarnessStepInput } from "#harness/types.js";
 import { readClientContext } from "#shared/client-context.js";
 import { nextTaskHold } from "#kernel/session-state.js";
 import { resolveRuntimeActionResultsForCallIds } from "#shared/action-results.js";
+import { workingTaskIds } from "#execution/core/background-tasks.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
-export function consumeTaskWake(runtime: StepRuntime, store: SessionStore): boolean {
+export function consumeTaskWake(store: SessionStore): boolean {
   const session = store.session();
   const hold = nextTaskHold.read(session.state);
   if (hold === undefined) return false;
   store.setSession({ ...session, state: nextTaskHold.write(session.state, undefined) });
   if (hold.turnId !== store.position().turnId) return false;
   if (hold.woke === true) return true;
-  const working = runtime.hostPorts.backgroundTasks.workingTaskIds(session);
+  const working = workingTaskIds(session);
   return hold.taskIds.some((taskId) => !working.includes(taskId));
 }
 
@@ -148,7 +148,10 @@ export async function prepareTurnInput(
   options: { readonly consumedMessage: boolean; readonly ctx: AlsContext },
 ): Promise<TurnInput> {
   if (input?.uploadPolicy !== undefined) {
-    options.ctx.setVirtualContext(UploadPolicyKey, input.uploadPolicy);
+    options.ctx.setVirtualContext(
+      UploadPolicyKey,
+      mergeUploadPolicies(options.ctx.get(UploadPolicyKey), input.uploadPolicy)!,
+    );
   }
   const turnId = activeTurnId(store.position());
   const session = store.session();
@@ -175,9 +178,6 @@ export async function prepareTurnInput(
       ? await coreAttachments().stageAttachmentsToSandbox(userContentOf(content), options.ctx)
       : undefined;
   const hasUserMessage = staged !== undefined && kind === undefined;
-  if (hasUserMessage && followsToolResults(imported)) {
-    messages.splice(imported.length, 0, { content: TOOL_RESULT_BOUNDARY, role: "assistant" });
-  }
   if (staged !== undefined) {
     if (isContinuation(store, input)) {
       messages.push(
@@ -220,11 +220,4 @@ function isContinuation(
       return source !== undefined && "hook" in source && source.hook !== undefined;
     })
   );
-}
-
-export function followingToolResults(turn: TurnInput): HarnessModelMessage[] {
-  return [
-    ...(turn.hasUserMessage ? [{ content: TOOL_RESULT_BOUNDARY, role: "assistant" } as const] : []),
-    ...turn.messages,
-  ];
 }

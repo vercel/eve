@@ -15,7 +15,7 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the component map, data flow, and
 ## Setup & commands
 
 ```bash
-pnpm install        # install dependencies (Node >= 24)
+pnpm install        # install dependencies (Node 26.x)
 pnpm dev            # eve dev — local TUI; run /model once to link a model provider
 pnpm typecheck      # tsc (TypeScript, no emit)
 pnpm check          # ultracite (Biome) lint + format check

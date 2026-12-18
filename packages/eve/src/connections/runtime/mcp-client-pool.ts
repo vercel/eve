@@ -32,16 +32,28 @@ export class McpClientPool {
   acquire(
     scope: string,
     connection: ResolvedConnectionDefinition,
-    options?: { readonly catalogCache?: McpToolCatalogCache },
+    options?: { readonly catalogCache?: McpToolCatalogCache; readonly key?: string },
   ): McpConnectionClient {
-    const key = `${this.#connectionId(connection)}:${scope}`;
+    const identity =
+      options?.key !== undefined ? `k:${options.key}` : `r:${this.#connectionId(connection)}`;
+    const key = `${identity}:${scope}`;
     let entry = this.#entries.get(key);
     if (entry !== undefined) {
       const reusable = entry.client.reusable;
-      if (entry.state.status === "idle" && (entry.state.expiresAt <= this.#now() || !reusable)) {
+      const sameConnection = entry.client.hasConnection(connection);
+      const canReuseDynamic =
+        options?.key === undefined || sameConnection || entry.client.canRefreshConnection;
+      if (
+        entry.state.status === "idle" &&
+        (entry.state.expiresAt <= this.#now() || !reusable || !canReuseDynamic)
+      ) {
         void this.#evict(entry);
         entry = undefined;
-      } else if (!reusable) {
+      } else if (
+        !reusable ||
+        !canReuseDynamic ||
+        (options?.key !== undefined && entry.state.status === "leased" && !sameConnection)
+      ) {
         this.#retireLeased(entry);
         entry = undefined;
       }
@@ -54,6 +66,9 @@ export class McpClientPool {
       };
       this.#entries.set(key, entry);
     } else {
+      if (options?.key !== undefined && entry.state.status === "idle") {
+        entry.client.setConnection(connection);
+      }
       entry.state = transitionPoolEntry(entry.state, { type: "acquire" });
     }
     this.#leased.set(entry.client, entry);

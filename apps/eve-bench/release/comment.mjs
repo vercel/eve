@@ -9,6 +9,7 @@ import {
   taskLosses,
 } from "../src/core/dimension-tables.ts";
 import { formatModelVersion } from "../src/core/model-version.ts";
+import { renderCompactionTable } from "../src/core/compaction.ts";
 import { renderOverheadTable } from "../src/core/overhead.ts";
 import { escapeReportText } from "../src/core/report.ts";
 import { summarizeWorkerFailure } from "../src/core/worker-failure.ts";
@@ -426,6 +427,8 @@ export function commentMarkdown(report) {
     // Every column, even with contenders: overhead has no winner, and the point is the cross-harness view.
     const overhead = renderOverheadTable(columns);
     if (overhead) lines.push("", "## Overhead", "", overhead);
+    const compaction = renderCompactionTable(columns);
+    if (compaction) lines.push("", "## Compaction", "", compaction);
   }
   const compared = renderComparedInputs(report);
   if (compared.length) lines.push("", ...compared);

@@ -238,6 +238,58 @@ describe("getInputTokenCount", () => {
     ).toBe(estimateTokens(messages) + 3_000);
   });
 
+  it("keeps dense tool output in the calibrated count after the provider reading is lost", () => {
+    const prose: ModelMessage[] = [
+      {
+        role: "user",
+        content: "Review the account notes and look up the remaining records. ".repeat(3_000),
+      },
+      {
+        role: "assistant",
+        content: [{ type: "tool-call", toolCallId: "lookup", toolName: "lookup", input: {} }],
+      },
+    ];
+    const messages: ModelMessage[] = [
+      ...prose,
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "lookup",
+            toolName: "lookup",
+            output: {
+              type: "json",
+              value: Array.from({ length: 1_500 }, (_, i) => ({
+                id: 339731 + i,
+                value: 584113 + i * 113,
+              })),
+            },
+          },
+        ],
+      },
+    ];
+    const estimateRatio = 1.3;
+    const envelope = 600;
+    const providerCount = Math.ceil(
+      (Math.ceil(Buffer.byteLength(JSON.stringify(prose)) / 4) + envelope) * estimateRatio,
+    );
+    const incremental = getInputTokenCount(
+      messages,
+      {
+        ...config,
+        estimateRatio,
+        lastKnownInputTokens: providerCount,
+        lastKnownPromptMessageCount: prose.length,
+      },
+      envelope,
+      envelope,
+    );
+    const full = getInputTokenCount(messages, { ...config, estimateRatio }, envelope);
+
+    expect(Math.abs(full - incremental)).toBeLessThanOrEqual(3);
+  });
+
   it("scales appended message estimates by calibrated estimateRatio capped at 1.6", () => {
     const messages: ModelMessage[] = [
       { role: "user", content: "initial" },

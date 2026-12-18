@@ -60,6 +60,7 @@ import {
 } from "#channels/github/state.js";
 import type { GitHubPullRequestContextConfig } from "#channels/github/pr-context.js";
 import { verifyGitHubRequest } from "#channels/github/verify.js";
+import { filterStatusByPullRequest } from "#channels/github/status-pulls.js";
 import { defineChannel, POST, type Channel } from "#definitions/authoring/channel.js";
 import { readNonEmptyString } from "#shared/guards.js";
 
@@ -267,7 +268,10 @@ export function githubChannel(config: GitHubChannelConfig = {}): GitHubChannel {
   const subscriptionEvents =
     subscriptionsOnEvent === undefined
       ? undefined
-      : githubEventDefinitions(config.experimental?.subscriptions?.events);
+      : githubEventDefinitions(config.experimental?.subscriptions?.events, {
+          api: config.api,
+          credentials: config.credentials,
+        });
   const dispatchOptions = { botName };
   const mergedEvents: GitHubChannelEvents = {
     ...createDefaultEvents({
@@ -285,7 +289,7 @@ export function githubChannel(config: GitHubChannelConfig = {}): GitHubChannel {
     experimental: subscriptionsOnEvent &&
       subscriptionEvents && {
         subscriptions: {
-          onEvent: subscriptionsOnEvent,
+          onEvent: filterStatusByPullRequest(subscriptionsOnEvent),
           onSubscribe: async (subscriber) => {
             const grant = await config.experimental?.subscriptions?.onSubscribe?.(subscriber);
             await requireAppReceivesWebhook({

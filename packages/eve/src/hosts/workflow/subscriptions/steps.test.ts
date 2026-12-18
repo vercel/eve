@@ -1,4 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { SCOPE_RESOLUTION, SubscriptionRetryError } from "#shared/channel-subscriptions.js";
+import { RetryableError } from "#hosts/workflow/retryable-error.js";
 
 import type { SessionAuthContext } from "#channel/types.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -31,7 +33,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("#channel/session.js", () => ({ createAttachSessionFn: mocks.attachFactory }));
-vi.mock("#context/serialize.js", () => ({
+vi.mock("#runtime/sessions/serialize-context.js", () => ({
   deserializeContext: async (data: { bundle: unknown; auth: SessionAuthContext | null }) => {
     const ctx = new ContextContainer();
     ctx.setVirtualContext(SessionAgentKey, { compiled: data.bundle } as never);
@@ -67,6 +69,7 @@ vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
 vi.mock("./published-outcome.js", () => ({ readFirstPublished: mocks.readFirstPublished }));
 vi.mock("#compiled/@workflow/core/index.js", () => ({
   getWorkflowMetadata: () => ({ workflowRunId: "owner-run" }),
+  getStepMetadata: () => ({ attempt: 2 }),
   getWritable: ({ namespace }: { namespace: string }) => ({
     getWriter: () => ({
       write: async (value: unknown) => {
@@ -218,6 +221,36 @@ it("runs onEvent inside the subscriber's context", async () => {
   expect(seen).toEqual(subscriberAuth);
 });
 
+it("retries a throttled shared scope lookup without dispatching a subscriber", async () => {
+  const retryAfter = new Date(Date.now() + 90_000);
+  const resolve = vi.fn().mockRejectedValue(new SubscriptionRetryError("Throttled", retryAfter));
+  const catalog = [{ name: "status", [SCOPE_RESOLUTION]: { resolve } }];
+  mocks.bundles.set("/virtual", {
+    resolvedAgent: { channels: [{ name: "github", definition: { catalog } }] },
+  });
+  const result = dispatchSubscriptionStep({
+    channelName: "github",
+    event: { id: "e1", origin: origin(), data: {}, resolveEvent: "status" },
+  });
+  await expect(result).rejects.toBeInstanceOf(RetryableError);
+  await expect(result).rejects.toMatchObject({ retryAfter });
+  expect(mocks.send).not.toHaveBeenCalled();
+});
+
+it("backs off to two minutes on the second attempt without a retry hint", async () => {
+  vi.useFakeTimers({ now: 1700000000000 });
+  try {
+    useSubscriptions(() => {
+      throw new SubscriptionRetryError("Throttled", null);
+    });
+    await expect(dispatchSubscriptionStep(delivery("e1"))).rejects.toMatchObject({
+      retryAfter: new Date(Date.now() + 120_000),
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("sends nothing when onEvent returns null", async () => {
   useSubscriptions(() => null);
   await dispatchSubscriptionStep(delivery("e1"));
@@ -246,6 +279,16 @@ it("lets onEvent filter by event name", async () => {
 it("sends nothing once the channel no longer defines onEvent", async () => {
   useSubscriptions(undefined);
   await dispatchSubscriptionStep(delivery("e1"));
+  expect(mocks.send).not.toHaveBeenCalled();
+});
+
+it("retires only the matching subscription without waking the session when onEvent requests it", async () => {
+  useSubscriptions(() => ({ retire: true }));
+  mocks.hooks.add(subscriptionHookToken(binding.id));
+  await dispatchSubscriptionStep(delivery("e1"));
+  expect(mocks.resumeHook).toHaveBeenCalledExactlyOnceWith(subscriptionHookToken(binding.id), {
+    kind: "retire",
+  });
   expect(mocks.send).not.toHaveBeenCalled();
 });
 

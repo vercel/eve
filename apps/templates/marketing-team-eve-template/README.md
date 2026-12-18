@@ -80,7 +80,7 @@ Verify a sending domain and create at least one segment in the [Resend dashboard
 | Layer                             | Technology                                                                     |
 | --------------------------------- | ------------------------------------------------------------------------------ |
 | Agent framework                   | [eve](https://eve.dev)                                                         |
-| Language                          | TypeScript (strict, ESM), Node 24.x                                            |
+| Language                          | TypeScript (strict, ESM), Node 26.x                                            |
 | Chat surfaces                     | Slack via Vercel Connect, the eve dev TUI                                      |
 | Long-form deliverables and briefs | Notion (MCP)                                                                   |
 | Social publishing                 | Typefully (MCP)                                                                |

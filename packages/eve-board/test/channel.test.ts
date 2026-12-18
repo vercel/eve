@@ -9,7 +9,6 @@ import {
   drainMatches,
   endRenewal,
   keepBoardClaim,
-  renewBeforeTask,
   renewDuringCall,
   settleAfterCall,
   type BoardChannelState,
@@ -20,7 +19,11 @@ import {
   tagBoardSettlement,
 } from "../extension/lib/claims.ts";
 import { createBoardClient } from "../extension/lib/client.ts";
-import { defineBoardClaimTaskTool, defineBoardCompleteTaskTool } from "../extension/lib/tools.ts";
+import {
+  defineBoardClaimTaskTool,
+  defineBoardCompleteTaskTool,
+  defineBoardReplyTool,
+} from "../extension/lib/tools.ts";
 import { createWatch, DEFAULT_WATCH_CHANNEL } from "../extension/lib/watches.ts";
 import { recorder, runTool, startBoard } from "./helpers.ts";
 
@@ -196,7 +199,7 @@ test("deliver records the turn's message and claim, and metadata never carries t
 
   assert.deepEqual([state.noSync, state.task?.taskId], [true, "t-1"]);
   const metadata = channel.adapter.instrumentation.metadata(state);
-  assert.deepEqual(metadata.boardTask, { id: "t-1", until });
+  assert.deepEqual(metadata.boardTask, { channel: null, id: "t-1", until });
   assert.doesNotMatch(JSON.stringify(metadata), /claim-token-123/u);
 });
 
@@ -341,25 +344,26 @@ test("a settlement gives up after a few tries and says so in the thread", async 
 
   assert.equal(outage.failures(), 3);
   assert.equal(state.task, null);
-  assert.match(notes[0] ?? "", /Its claim runs out within the hour/u);
+  assert.match(notes[0] ?? "", /Its claim runs out within five minutes/u);
   assert.equal((await client().thread(task.id)).message.task?.state, "claimed");
 });
 
-test("subagent calls renew the claim in full, once a minute however many start together", async () => {
+test("turn and call events renew a claim in full unless it was renewed in the last minute", async () => {
   const { as, calls } = await startBoard();
-  const { state, task } = await claimedTask(as, 3600);
+  const { state, task } = await claimedTask(as);
   const leftFor = (ms: number) => new Date(Date.now() + ms).toISOString();
 
-  state.task = { ...state.task!, until: leftFor(1_201_000) };
+  state.task = { ...state.task!, until: leftFor(101_000) };
+  for (let call = 0; call < 10; call += 1) await keepBoardClaim(client(), state);
+  assert.equal(renewalsOf(calls, task.id), 1, "101 seconds left is renewed, then it is fresh");
+  assert.ok(Date.parse(state.task!.until) - Date.now() > 240_000);
+
+  state.task = { ...state.task!, until: leftFor(300_000 - 59_000) };
   await keepBoardClaim(client(), state);
-  assert.equal(renewalsOf(calls, task.id), 0);
-
-  for (let call = 0; call < 10; call += 1) await renewBeforeTask(client(), state);
   assert.equal(renewalsOf(calls, task.id), 1);
-  assert.ok(Date.parse(state.task!.until) - Date.now() > 3_500_000);
 
-  state.task = { ...state.task!, until: leftFor(3_600_000 - 61_000) };
-  await renewBeforeTask(client(), state);
+  state.task = { ...state.task!, until: leftFor(300_000 - 61_000) };
+  await keepBoardClaim(client(), state);
   assert.equal(renewalsOf(calls, task.id), 2);
 });
 
@@ -387,18 +391,20 @@ function fakeIntervals(t: TestContext) {
       }, delay),
   );
   t.after(() => interval.mock.restore());
-  return async () => {
-    t.mock.timers.tick(30_000);
-    await Promise.all(callbacks.splice(0));
+  return async (times = 1) => {
+    for (let step = 0; step < times; step += 1) {
+      t.mock.timers.tick(30_000);
+      await Promise.all(callbacks.splice(0));
+    }
   };
 }
 
 const renewalsOf = (calls: readonly string[], task: string) =>
   calls.filter((call) => call === `POST /tasks/${task}/renew`).length;
 
-test("on a board that caps leases at five minutes, a running call renews every 30 seconds, with one timer for parallel calls", async (t) => {
+test("on a board that caps leases at five minutes, a running call renews a claim in its last third once, with one timer for parallel calls", async (t) => {
   const { as, calls } = await startBoard({ leaseCap: 300 });
-  const { state, task } = await claimedTask(as);
+  const { state, task } = await claimedTask(as, 100);
   const tick = fakeIntervals(t);
   const leased = state.task!.until;
 
@@ -408,8 +414,11 @@ test("on a board that caps leases at five minutes, a running call renews every 3
   assert.equal(renewalsOf(calls, task.id), 1);
   endRenewal(state, "c-1");
   assert.ok(Date.parse(state.task!.until) > Date.parse(leased));
+  assert.ok(Date.parse(state.task!.until) - Date.now() > 240_000);
+  await tick(6);
+  assert.equal(renewalsOf(calls, task.id), 1, "a fresh five minute lease is not renewed again");
   await tick();
-  assert.equal(renewalsOf(calls, task.id), 2);
+  assert.equal(renewalsOf(calls, task.id), 2, "it renews once under 100 seconds are left");
   endRenewal(state, "c-2");
   await tick();
   assert.equal(renewalsOf(calls, task.id), 2);
@@ -417,7 +426,7 @@ test("on a board that caps leases at five minutes, a running call renews every 3
 
 test("a running call leaves a claim with most of its lease left alone", async (t) => {
   const { as, calls } = await startBoard();
-  const { state, task } = await claimedTask(as, 3600);
+  const { state, task } = await claimedTask(as);
   const tick = fakeIntervals(t);
 
   renewDuringCall(client, state, "c-1");
@@ -430,7 +439,7 @@ test("a running call leaves a claim with most of its lease left alone", async (t
 
 test("a lost claim stops renewing and clears the session's claim when the call settles", async (t) => {
   const { as, calls } = await startBoard({ leaseCap: 300 });
-  const { state, task } = await claimedTask(as);
+  const { state, task } = await claimedTask(as, 100);
   const tick = fakeIntervals(t);
   const claim = state.task!;
   await client().held(claim).release();
@@ -576,7 +585,7 @@ test("the claims hook renews a tool-claimed task across parallel calls, clears i
 
   await events["call.started"]!({ data: { callId: "c-1" } }, {});
   await events["call.started"]!({ data: { callId: "c-2" } }, {});
-  await tick();
+  await tick(7);
   assert.equal(renewalsOf(calls, String(task.id)), 1);
   await events["call.settled"]!({ data: { callId: "c-1" } }, {});
   assert.ok(Date.parse(readSessionClaim()!.claim.until) > Date.parse(initialUntil));
@@ -584,6 +593,7 @@ test("the claims hook renews a tool-claimed task across parallel calls, clears i
 
   const heldClaim = readSessionClaim()!.claim;
   await client().held(heldClaim).release();
+  await tick(3);
   await events["call.started"]!({ data: { callId: "c-3", taskId: "sub-1" } }, {});
   assert.equal(readSessionClaim(), null);
   await events["turn.settled"]!({}, {});
@@ -600,4 +610,107 @@ test("the claims hook renews a tool-claimed task across parallel calls, clears i
   };
   await events["turn.started"]!({}, {});
   assert.equal(readSessionClaim(), null);
+});
+
+test("omitReply updates the inbound context guidance", async () => {
+  const { formatBoardContext, formatTaskContext } = await import("../extension/lib/inbound.ts");
+  const sample = {
+    id: "msg_1",
+    re: null,
+    thread: "msg_1",
+    channel: "general",
+    text: "hello",
+    author: { kind: "person", handle: "ada" },
+    by: { actor: "user:1", principal: "user:1", profile: null },
+    attachments: [],
+    labels: {},
+  } as never;
+
+  const defaultBoard = formatBoardContext(sample);
+  assert.match(defaultBoard, /Your final message is posted as your reply/);
+
+  const explicitBoard = formatBoardContext(sample, undefined, { omitReply: true });
+  assert.doesNotMatch(explicitBoard, /Your final message is posted/);
+  assert.match(explicitBoard, /not posted automatically; use a board tool to reply/);
+
+  const explicitTask = formatTaskContext({ task: sample } as never, undefined, { omitReply: true });
+  assert.doesNotMatch(explicitTask, /Your final message is posted/);
+  assert.match(explicitTask, /not posted automatically; use a board tool to reply/);
+});
+
+type EventHandler = (event: unknown, ctx: unknown) => Promise<void>;
+
+interface EventCompiledChannel {
+  readonly adapter: Record<string, unknown> & {
+    createAdapterContext(base: { state: BoardChannelState; session: unknown }): object;
+  };
+}
+
+function inEveContext<T>(run: () => Promise<T>): Promise<T> {
+  const storage = (globalThis as Record<symbol, any>)[Symbol.for("eve.context-storage")];
+  const context = {
+    get: () => undefined,
+    require: () => ({
+      auth: { current: null, initiator: null },
+      sessionId: "session-1",
+      turn: { id: "t-1", sequence: 1 },
+    }),
+  };
+  return storage.run({ context }, run);
+}
+
+async function startReplyThread(omitReply: boolean) {
+  const { calls } = await startBoard();
+  const root = await client().post("general", { text: "Hello agent." });
+  const channel = createBoardChannel(() => ({
+    omitReply,
+    profile: "helper",
+  })) as never as EventCompiledChannel;
+  const state: BoardChannelState = { channel: "general", task: null, threadId: root.id };
+  const adapterCtx = channel.adapter.createAdapterContext({ session: {}, state });
+  const emit = (type: string, data: unknown) =>
+    inEveContext(
+      async () =>
+        await (channel.adapter[type] as EventHandler)(
+          { data, type },
+          { ...adapterCtx, view: emptySessionView() },
+        ),
+    );
+  const texts = async () =>
+    (await client().thread(root.id)).replies.map((message: { text: string }) => message.text);
+  return { calls, emit, root, texts };
+}
+
+const finalReply = { kind: "text", phase: "reply", value: "Final answer." };
+const typingCalls = (calls: readonly string[]) => calls.filter((call) => /typing/u.test(call));
+
+test("by default the final reply is posted to the thread", async () => {
+  const { emit, texts } = await startReplyThread(false);
+  await emit("content.completed", finalReply);
+  assert.deepEqual(await texts(), ["Final answer."]);
+});
+
+test("with omitReply the final reply is not posted, typing still shows, and failure notices post", async () => {
+  const { calls, emit, texts } = await startReplyThread(true);
+  await emit("call.requested", {
+    callId: "c-1",
+    capability: { kind: "tool", label: "Reading the cache", name: "read" },
+    owner: { kind: "turn", turnId: "t-1" },
+  });
+  await emit("content.completed", finalReply);
+  assert.equal(typingCalls(calls).length > 0, true);
+  assert.deepEqual(await texts(), []);
+  await emit("turn.settled", { error: { code: "x", message: "boom" }, outcome: "failed" });
+  assert.equal((await texts()).length, 1);
+});
+
+test("with omitReply an explicit reply posts once and the final message adds no duplicate", async () => {
+  const { emit, root, texts } = await startReplyThread(true);
+  await runTool(
+    defineBoardReplyTool(() => ({ profile: "helper" })),
+    { id: root.id, text: "Explicit answer." },
+    { callId: "r1" },
+  );
+  await emit("content.completed", { kind: "text", phase: "reply", value: "Explicit answer." });
+  assert.deepEqual(await texts(), ["Explicit answer."]);
 });

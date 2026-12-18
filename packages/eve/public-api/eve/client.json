@@ -28,6 +28,7 @@
   "Client",
   "ClientAgentSession",
   "ClientAuth",
+  "ClientCredentialsPolicy",
   "ClientError",
   "ClientErrorCode",
   "ClientOptions",

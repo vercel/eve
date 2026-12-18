@@ -523,6 +523,19 @@ it("acknowledges its first subscription and fans each event out to every member"
   await run;
 });
 
+it("starts one shared scope lookup instead of fanning an unresolved event out to members", async () => {
+  const run = keyRun("a", "ack-a");
+  await watching(keyToken);
+  const unresolved = { ...event("e1"), resolveEvent: "status" };
+  world.resume(keyToken, { kind: "join", bindingId: "b", ackId: "ack-b" });
+  world.resume(keyToken, { kind: "emit", event: unresolved });
+  world.resume(keyToken, { kind: "leave", bindingId: "a" });
+  world.resume(keyToken, { kind: "leave", bindingId: "b" });
+  await run;
+  expect(world.start).toHaveBeenCalledExactlyOnceWith({ channelName: "github", event: unresolved });
+  expect(world.fanOut).not.toHaveBeenCalled();
+});
+
 it("indexes its key before acknowledging the first join, and drops it while the hook is still held when the last member leaves", async () => {
   const run = keyRun("a", "ack-a");
   await watching(keyToken);

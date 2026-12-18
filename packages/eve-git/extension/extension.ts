@@ -30,8 +30,10 @@ const githubBase = {
   connector: z.string().min(1),
   broker: fn<GitHubLeaseBroker>(),
   /**
-   * Resolves the person each turn publishes for. Their
-   * `Co-authored-by` trailer ends signed commits and new pull requests.
+   * Resolves the person each turn publishes for. Their `Co-authored-by`
+   * trailer ends signed commits, pull requests, and (when `commentFooter` is
+   * omitted) comments and reviews; when `commentFooter` is set, it ends
+   * comments, reviews, and review replies instead.
    */
   attribution: fn<GitHubAttribution>().optional(),
 };

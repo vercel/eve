@@ -2,7 +2,7 @@ import { isRemoteAgentDefinition } from "#compiler/normalize-subagent.js";
 import { assertNotConnectionOwned } from "#shared/connection-ownership.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
-import type { DurableDynamicSubagentSelection } from "#context/keys.js";
+import type { DurableDynamicSubagentSelection } from "#execution/agent-sessions/target.js";
 import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
@@ -37,14 +37,14 @@ export function subagentLayer(resolver: ResolvedDynamicSubagentResolver): Harnes
   const evaluate = authoredEvaluate(resolver.evaluate);
   return dynamicSlotLayer(
     { id, label: resolver.logicalPath },
-    async (evaluation) => {
-      const result = await evaluate(evaluation);
-      if (result === null || result === undefined) return null;
-      const { credentials, selection } = await selectionOf(evaluation.ctx, resolver, result);
-      const value = parseJsonValue(JSON.parse(JSON.stringify(selection)));
-      return credentials === undefined ? { value } : { live: credentials, value };
-    },
+    (evaluation) => evaluate(evaluation),
     {
+      finalize: async (result, ctx) => {
+        if (result === null || result === undefined) return null;
+        const { credentials, selection } = await selectionOf(ctx, resolver, result);
+        const value = parseJsonValue(JSON.parse(JSON.stringify(selection)));
+        return credentials === undefined ? { value } : { live: credentials, value };
+      },
       tools: (lower, kept, run) => {
         const tool = subagentTool(run.container, id, kept?.value ?? null);
         return tool === undefined

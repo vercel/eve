@@ -97,6 +97,19 @@ describe("normalizeAgentDefinition", () => {
     expect(definition.modelOptions).toEqual({ promptCache: { anthropic: { ttl: "1h" } } });
   });
 
+  it("validates the independent cache-aware waits opt-in", () => {
+    const config = (experimentalCacheAwareWaits: unknown) =>
+      normalizeAgentDefinition(
+        {
+          model: "anthropic/claude-sonnet-4-5",
+          modelOptions: { experimentalCacheAwareWaits },
+        },
+        FAILURE_MESSAGE,
+      );
+    expect(config(true).modelOptions).toEqual({ experimentalCacheAwareWaits: true });
+    expect(() => config("true")).toThrow("experimentalCacheAwareWaits");
+  });
+
   it("rejects an unsupported Anthropic prompt cache TTL", () => {
     expect(() =>
       normalizeAgentDefinition(

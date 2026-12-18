@@ -15,13 +15,36 @@ import { bytesToBase64 } from "#shared/bytes.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 
 const dirs: string[] = [];
+const runtimes: ReturnType<typeof createRuntime>[] = [];
 const mktemp = (prefix: string) => {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   dirs.push(dir);
   return dir;
 };
 
-afterEach(() => {
+function trackRuntime(runtime: ReturnType<typeof createRuntime>): void {
+  runtimes.push(runtime);
+}
+
+function readPersistedRows(
+  dbPath: string,
+): { readonly key: string; readonly len: number; readonly value: string }[] {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    return db
+      .prepare(
+        "SELECT key, length(value) AS len, value FROM eve_kv WHERE key LIKE 'session:%' OR key LIKE 'chunk:%'",
+      )
+      .all() as { readonly key: string; readonly len: number; readonly value: string }[];
+  } finally {
+    db.close();
+  }
+}
+
+afterEach(async () => {
+  for (const runtime of runtimes.splice(0).reverse()) {
+    await runtime.close().catch(() => undefined);
+  }
   for (const dir of dirs.splice(0)) rmSync(dir, { force: true, recursive: true });
 });
 
@@ -60,12 +83,19 @@ function createSpyBlobStore() {
 async function waitForSettled(
   runtime: ReturnType<typeof createRuntime>,
   sessionId: string,
+  afterTurnId?: string,
 ): Promise<void> {
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
     const snap = await runtime.session(sessionId).snapshot();
     const latest = snap.view.session.latestTurnId;
-    if (latest !== undefined && snap.view.turns[latest]?.status === "settled") return;
+    if (
+      latest !== undefined &&
+      latest !== afterTurnId &&
+      snap.view.turns[latest]?.status === "settled"
+    ) {
+      return;
+    }
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   throw new Error(`Timed out waiting for session "${sessionId}" to settle.`);
@@ -88,6 +118,7 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
       }),
       sessions: sqlite(dbPath, { blobs: spyBlobs.store }),
     });
+    trackRuntime(rt);
 
     const handler = createFetchHandler(rt, {
       authorize: (req) => {
@@ -180,19 +211,65 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
     const downloaded = new Uint8Array(await ownerRes.arrayBuffer());
     expect(downloaded).toEqual(payload);
 
-    const db = new DatabaseSync(dbPath, { readOnly: true });
-    const rows = db
-      .prepare(
-        "SELECT key, length(value) AS len FROM eve_kv WHERE key LIKE 'session:%' OR key LIKE 'chunk:%'",
-      )
-      .all() as { readonly key: string; readonly len: number }[];
-    db.close();
+    const rows = readPersistedRows(dbPath);
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
       expect(row.len).toBeLessThan(8 * 1024);
     }
 
+    const persistedMessages = rows
+      .filter((row) => row.key.startsWith("chunk:"))
+      .flatMap(
+        (row) =>
+          JSON.parse(row.value) as readonly {
+            readonly content?: unknown;
+            readonly role?: unknown;
+          }[],
+      );
+    const persistedFilePart = persistedMessages
+      .filter((message) => message.role === "user" && Array.isArray(message.content))
+      .flatMap((message) => message.content as readonly Record<string, unknown>[])
+      .find((part) => part.type === "file");
+    expect(persistedFilePart?.source).toEqual({
+      kind: "blob",
+      ref: expect.stringMatching(/^eve-blob:\/\/attachment\/alice-s1\//),
+    });
+
+    const turn1Id = (await rt.session("alice-s1").snapshot()).view.session.latestTurnId;
     await rt.close();
+
+    const reloadedScripted = createScriptedModel(["Still have your diagram."]);
+    const reloadedRt = createRuntime({
+      agent: defineAgent({
+        instructions: "Inspect uploaded attachments.",
+        model: reloadedScripted.model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: sqlite(dbPath, { blobs: spyBlobs.store }),
+    });
+    trackRuntime(reloadedRt);
+    const reloadedHandler = createFetchHandler(reloadedRt, { public: true });
+    const turn2Res = await reloadedHandler(
+      new Request("https://app.test/eve/v1/session/alice-s1", {
+        body: JSON.stringify({ message: "Confirm you can still read the diagram." }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      }),
+    );
+    expect(turn2Res.status).toBe(202);
+    await waitForSettled(reloadedRt, "alice-s1", turn1Id);
+
+    const reloadedUserMsg = (reloadedScripted.calls[0]?.prompt ?? []).find(
+      (m) => m.role === "user",
+    );
+    const reloadedFilePart = (
+      Array.isArray(reloadedUserMsg?.content) ? reloadedUserMsg.content : []
+    ).find((part) => part.type === "file");
+    const reloadedData =
+      reloadedFilePart?.data.type === "data" && reloadedFilePart.data.data instanceof Uint8Array
+        ? reloadedFilePart.data.data
+        : undefined;
+    expect(reloadedData).toEqual(payload);
   });
 
   it("spills >64KB JSON image/file parts on vercel({ dataDir }) via worldStreamBlobs and rejects oversized uploads with 413", async () => {
@@ -209,6 +286,7 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
       }),
       sessions: vercel({ dataDir }),
     });
+    trackRuntime(rt);
 
     const handler = createFetchHandler(rt, {
       attachments: {
@@ -308,8 +386,6 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
       }),
     );
     expect(forgedInternalUri.status).toBe(400);
-
-    await rt.close();
   });
 
   it("sandboxes active HTML/SVG blob responses as attachments to prevent stored XSS", async () => {
@@ -320,6 +396,7 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
       }),
       sessions: sqlite(":memory:"),
     });
+    trackRuntime(rt);
     const handler = createFetchHandler(rt, { public: true });
 
     const svgBytes = new TextEncoder().encode("<svg onload=alert(1)></svg>");
@@ -339,7 +416,6 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
     expect(blobRes.headers.get("content-security-policy")).toBe("sandbox");
     expect(blobRes.headers.get("content-disposition")).toContain("attachment");
     expect(blobRes.headers.get("x-content-type-options")).toBe("nosniff");
-    await rt.close();
   });
 
   it("rejects remote URL attachments on createFetchHandler so attachment byte limits cannot be bypassed", async () => {
@@ -351,6 +427,7 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
       }),
       sessions: sqlite(":memory:"),
     });
+    trackRuntime(rt);
     const handler = createFetchHandler(rt, {
       attachments: { maxFileBytes: 128, maxTotalBytes: 256 },
       public: true,
@@ -372,6 +449,5 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
       }),
     );
     expect(res.status).toBe(400);
-    await rt.close();
   });
 });

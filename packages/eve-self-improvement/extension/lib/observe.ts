@@ -1,3 +1,4 @@
+import { canonicalInput } from "./input-identity.js";
 import { createHmac } from "node:crypto";
 import { defineState } from "eve/context";
 import {
@@ -8,6 +9,7 @@ import {
   type Config,
 } from "./config.js";
 import { store, storageBackend, type Storage } from "./store.js";
+import type { FrictionIssue, FrictionPattern } from "./friction-types.js";
 import type { Observation } from "./types.js";
 
 const PURGE_INTERVAL_MS = 3_600_000;
@@ -35,6 +37,7 @@ export const feedbackScope = defineState<{
   currentTargets: string[];
   previousTargets: string[];
   pendingObservations?: Observation[];
+  friction?: { answer: "previous" | "current"; issue?: FrictionIssue; pattern?: FrictionPattern };
 }>("feedback-scope", () => ({
   current: null,
   previous: null,
@@ -58,8 +61,9 @@ export async function ensurePseudonymKey(c: Config): Promise<void> {
 export function pseudonym(c: Config, value: string): string {
   return createHmac("sha256", hmacSecret(c)).update(value).digest("hex").slice(0, 32);
 }
-export function fingerprint(c: Config, input: unknown): string {
-  return pseudonym(c, JSON.stringify(input) ?? "undefined");
+export function fingerprint(c: Config, input: unknown): string | undefined {
+  const json = canonicalInput(input);
+  return json === undefined ? undefined : pseudonym(c, json);
 }
 export function pseudonymizeObservation(
   c: Config,
@@ -100,7 +104,7 @@ export type ObserveBatchResult = {
   readonly unwritten: number;
 };
 
-function awaitChunkWithSignal<T>(
+export function awaitChunkWithSignal<T>(
   work: Promise<T>,
   signal: AbortSignal | undefined,
 ): Promise<{ readonly aborted: true } | { readonly aborted: false; readonly value: T }> {

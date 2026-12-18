@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 
 import type { NitroEventHandler } from "nitro/types";
 
-import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
+import { isBuiltInHealthHandler } from "#eve-channel/support.js";
 import { normalizeRoutePattern } from "#compiler/channel-route-plan.js";
 import type { ChannelRoutePlan } from "#shared/host-metadata.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
@@ -26,6 +27,7 @@ import {
   renderHostHandler,
   renderRouteConfigModule,
   renderScheduleTaskModule,
+  renderWorkflowBacklogHandler,
   renderWorkflowFileHandler,
   ROUTE_CONFIG_ID,
 } from "#internal/nitro/host/route-handlers.js";
@@ -37,6 +39,10 @@ import {
 import type { WorkflowArtifacts } from "#internal/workflow-build/builder.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
 import { deriveEveWorkflowQueuePrefix } from "#hosts/workflow/queue.js";
+import { createLogger } from "#context/logging.js";
+import { WORKFLOW_BACKLOG_PATH, WORLD_POSTGRES_PACKAGE } from "#shared/postgres-chart.js";
+
+const backlogLog = createLogger("build.workflow-backlog");
 
 export type HostRouteVercelFunction = "schedule-queue" | "workflow-queue";
 
@@ -45,14 +51,14 @@ type HostRoute =
       readonly kind: "channel";
       readonly method: ChannelRouteMethod;
       readonly path: string;
-      readonly cors?: NormalizedChannelCorsOptions;
+      readonly builtInHealth?: boolean;
+      readonly channelName?: string;
       readonly allow?: readonly string[];
     }
   | {
       readonly kind: "channel-preflight";
       readonly method: "OPTIONS";
       readonly path: string;
-      readonly cors: NormalizedChannelCorsOptions;
     }
   | {
       readonly kind: "connection-event";
@@ -68,6 +74,7 @@ type HostRoute =
       readonly path: string;
       readonly vercelFunction: "schedule-queue";
     }
+  | { readonly kind: "workflow-backlog"; readonly method: "GET"; readonly path: string }
   | {
       readonly kind: "workflow";
       readonly method: "ALL";
@@ -99,15 +106,27 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
   const rootAgent = graph.root.agent;
   const agentName = rootAgent.config?.name ?? "agent";
   const development = input.mode === "development";
+  const builtInHealthKeys = new Set(
+    (Array.isArray(graph.root.channels) ? graph.root.channels : [])
+      .filter(
+        (channel) =>
+          (channel.method.toUpperCase() === "GET" || channel.method.toUpperCase() === "HEAD") &&
+          isBuiltInHealthHandler(channel.handler),
+      )
+      .map((channel) => `${channel.method.toUpperCase()} ${channel.urlPath}`),
+  );
   const routes: HostRoute[] = [
-    ...channelRoutes.effective.map((route): HostRoute => ({
-      cors: route.cors,
-      kind: "channel",
-      method: route.method,
-      path: route.urlPath,
-    })),
+    ...channelRoutes.effective.map((route): HostRoute => {
+      const routeKey = `${route.method} ${route.urlPath}`;
+      const builtInHealth = route.cors === undefined && builtInHealthKeys.has(routeKey);
+      return {
+        ...(builtInHealth && { builtInHealth: true, channelName: route.name }),
+        kind: "channel",
+        method: route.method,
+        path: route.urlPath,
+      };
+    }),
     ...channelRoutes.preflight.map((route): HostRoute => ({
-      cors: route.cors,
       kind: "channel-preflight",
       method: "OPTIONS",
       path: route.urlPath,
@@ -149,6 +168,9 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
       path: staticVercelFunctionPath(EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH),
       vercelFunction: "schedule-queue",
     });
+  }
+  if (servesWorkflowBacklog(input)) {
+    routes.push({ kind: "workflow-backlog", method: "GET", path: `${WORKFLOW_BACKLOG_PATH}/**` });
   }
   routes.push({
     kind: "workflow",
@@ -192,6 +214,11 @@ function hasDirectWorkflowQueue(input: HostRouteTableInput): boolean {
   return input.mode === "production" && !input.vercel && configuredWorld !== undefined;
 }
 
+function servesWorkflowBacklog(input: HostRouteTableInput): boolean {
+  const configuredWorld = input.graph.root.agent.config?.experimental?.workflow?.world;
+  return hasDirectWorkflowQueue(input) && configuredWorld === WORLD_POSTGRES_PACKAGE;
+}
+
 function withHeadAllow(route: HostRoute, routes: readonly HostRoute[]): HostRoute {
   if (route.kind !== "channel" || (route.method !== "GET" && route.method !== "WEBSOCKET")) {
     return route;
@@ -226,6 +253,7 @@ export interface HostNitroRoutes {
 export async function renderHostRoutes(
   table: HostRouteTable,
   input: {
+    readonly appRoot: string;
     readonly artifactsConfig: ProductionNitroArtifactsConfig;
     readonly artifactsConfigPath: string;
     readonly workflowArtifacts: WorkflowArtifacts;
@@ -289,7 +317,10 @@ export async function renderHostRoutes(
           name,
           renderChannelHandler({
             allow: route.allow,
-            cors: route.cors,
+            ...(route.builtInHealth === true && {
+              builtInHealth: true,
+              ...(route.channelName !== undefined && { channelName: route.channelName }),
+            }),
             routeKey,
             ...(websocketRouteKey !== undefined && { websocketRouteKey }),
           }),
@@ -300,7 +331,7 @@ export async function renderHostRoutes(
       case "channel-preflight":
         addVirtualHandler(
           `channel/OPTIONS ${route.path}`,
-          renderChannelPreflightHandler({ cors: route.cors }),
+          renderChannelPreflightHandler({ urlPath: route.path }),
           { method: "OPTIONS", route: route.path },
         );
         break;
@@ -328,6 +359,19 @@ export async function renderHostRoutes(
           { method: route.method, route: route.path },
         );
         break;
+      case "workflow-backlog": {
+        const modulePaths = resolveWorkflowBacklogModulePaths(input.appRoot);
+        if (modulePaths === undefined) break;
+        addVirtualHandler(
+          `route${WORKFLOW_BACKLOG_PATH}`,
+          renderWorkflowBacklogHandler(modulePaths),
+          {
+            method: route.method,
+            route: route.path,
+          },
+        );
+        break;
+      }
       case "workflow":
         handlers.push({
           handler: await writeWorkflowFileHandler(route, input),
@@ -360,6 +404,26 @@ export async function renderHostRoutes(
     virtual,
     ...(table.scheduleTasks.length > 0 && { experimental: { tasks: true } }),
   };
+}
+
+function resolveWorkflowBacklogModulePaths(
+  appRoot: string,
+): { readonly kubernetesModulePath: string; readonly pgModulePath: string } | undefined {
+  try {
+    const kubernetesModulePath = createRequire(join(appRoot, "package.json")).resolve(
+      `${WORLD_POSTGRES_PACKAGE}/kubernetes`,
+    );
+    return {
+      kubernetesModulePath,
+      pgModulePath: createRequire(kubernetesModulePath).resolve("pg"),
+    };
+  } catch (error) {
+    backlogLog.warn(
+      `Not serving the workflow backlog at ${WORKFLOW_BACKLOG_PATH}: ${WORLD_POSTGRES_PACKAGE}/kubernetes or pg can't be resolved from the app. KEDA and the Helm chart's prune job need it.`,
+      { error: error instanceof Error ? error.message : String(error) },
+    );
+    return undefined;
+  }
 }
 
 export function workflowHandlerPath(workflowArtifacts: WorkflowArtifacts): string {

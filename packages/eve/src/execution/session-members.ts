@@ -1,18 +1,28 @@
 import type { RunInput, SessionAuthContext } from "#channel/types.js";
 import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { readInProcessRun } from "#execution/hosts.js";
+import { SESSION_AGENT_ATTRIBUTE } from "#execution/request-agent.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { invocationOwnerKey } from "#execution/invocation/metadata.js";
 import { readWorldRun } from "#hosts/workflow/invocation/owned-run.js";
+import { EVE_ATTRIBUTE_VALUE_MAX_BYTES } from "#shared/normalize-attributes.js";
 
 export const SESSION_MEMBERS_ATTRIBUTE = "$eve.session_readers";
+export const SESSION_ADDRESS_ATTRIBUTE = "$eve.session_address";
+
+export const SESSION_ADDRESS_UNRECORDED = "-";
 
 const NO_MEMBERS = "-";
 const FIRST_SESSION_MEMBERS_VERSION: readonly [number, number, number] = [1, 10, 0];
 const SEMVER_PREFIX = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/;
 
 export type SessionMembers =
-  | { readonly kind: "members"; includes(auth: SessionAuthContext): boolean }
+  | {
+      readonly kind: "members";
+      readonly agent: string | undefined;
+      readonly address: string | undefined;
+      includes(auth: SessionAuthContext): boolean;
+    }
   | { readonly kind: "legacy" }
   | { readonly kind: "denied" };
 
@@ -33,26 +43,47 @@ export function sessionMembersAttribute(
   return keys.size === 0 ? NO_MEMBERS : [...keys].join(" ");
 }
 
+export function sessionAddressAttributes(
+  continuationToken: string | undefined,
+): Record<string, string> {
+  if (continuationToken === undefined || continuationToken === "") return {};
+  return {
+    [SESSION_ADDRESS_ATTRIBUTE]:
+      new TextEncoder().encode(continuationToken).length > EVE_ATTRIBUTE_VALUE_MAX_BYTES
+        ? SESSION_ADDRESS_UNRECORDED
+        : continuationToken,
+  };
+}
+
 export async function readSessionMembers(sessionId: string): Promise<SessionMembers> {
   const inProcess = readInProcessRun(sessionId);
   if (inProcess !== undefined) {
     const attribute = inProcess.attributes[SESSION_MEMBERS_ATTRIBUTE];
-    return attribute === undefined ? { kind: "denied" } : sessionMembers(attribute);
+    return attribute === undefined
+      ? { kind: "denied" }
+      : sessionMembers(attribute, inProcess.attributes);
   }
   const run = await readWorldRun(sessionId, { resolveData: "none" });
   if (run === undefined) return { kind: "denied" };
   const attribute = run.attributes?.[SESSION_MEMBERS_ATTRIBUTE];
-  if (attribute !== undefined) return sessionMembers(attribute);
+  if (attribute !== undefined) {
+    return sessionMembers(attribute, run.attributes ?? {});
+  }
   return isLegacySessionRun(run) ? { kind: "legacy" } : { kind: "denied" };
 }
 
-function sessionMembers(attribute: string): SessionMembers {
+function sessionMembers(
+  attribute: string,
+  attributes: Readonly<Record<string, string | undefined>>,
+): SessionMembers {
   const creators =
     attribute === NO_MEMBERS || attribute.length === 0
       ? new Set<string>()
       : new Set(attribute.split(" "));
   return {
     kind: "members",
+    agent: attributes[SESSION_AGENT_ATTRIBUTE],
+    address: attributes[SESSION_ADDRESS_ATTRIBUTE],
     includes: (auth) => creators.has(invocationOwnerKey(auth)),
   };
 }

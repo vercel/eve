@@ -44,7 +44,7 @@
     "drizzle-orm": "0.45.2",
     "eve": "1.11.0",
     "lucide-react": "1.33.0",
-    "next": "16.4.1",
+    "next": "16.5.1",
     "radix-ui": "1.6.7",
     "react": "19.2.8",
     "react-dom": "19.2.8",
@@ -66,5 +66,5 @@
   "engines": {
     "node": "26.x"
   },
-  "packageManager": "pnpm@12.28.0"
+  "packageManager": "pnpm@12.29.0"
 }

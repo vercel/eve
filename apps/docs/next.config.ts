@@ -30,6 +30,7 @@ const config: NextConfig = {
   experimental: {
     globalNotFound: true,
     turbopackFileSystemCacheForDev: true,
+    turbopackDetectGlobalVirtualStore: true,
   },
 
   images: {

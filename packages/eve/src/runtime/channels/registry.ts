@@ -24,6 +24,7 @@ const ADAPTER_NON_EVENT_FIELDS: ReadonlySet<string> = new Set([
   "createAdapterContext",
   "fetchFile",
   "instrumentation",
+  "preserveAuthAttributes",
   "uploadPolicy",
 ]);
 
@@ -115,6 +116,10 @@ function carriesAdapterBehavior(adapter: ChannelAdapter): boolean {
   }
 
   if (adapter.fetchFile !== undefined) {
+    return true;
+  }
+
+  if (adapter.preserveAuthAttributes !== undefined) {
     return true;
   }
 

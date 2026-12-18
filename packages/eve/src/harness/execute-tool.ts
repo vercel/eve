@@ -10,7 +10,7 @@ import type {
 } from "#tools/definition.js";
 import type { JsonValue } from "#shared/json.js";
 import type { PreparedToolBehavior } from "#tools/behavior.js";
-import type { WorkflowProgramOptions } from "#tools/workflow-program-input.js";
+import type { WorkflowProgramOptions } from "#execution/core/workflow-entry-point.js";
 
 export interface HarnessToolDefinition {
   readonly agentApprovalIncluded?: boolean;
@@ -40,4 +40,14 @@ export interface HarnessToolDefinition {
   readonly version?: string;
   readonly workflowId?: string;
   readonly workflowProgram?: WorkflowProgramOptions;
+}
+
+export function isRootOnlyTool(
+  tool: Pick<HarnessToolDefinition, "rootOnly" | "availableInSubagents" | "behavior">,
+): boolean {
+  return (
+    tool.rootOnly === true ||
+    tool.availableInSubagents === false ||
+    tool.behavior?.availability.includes("root-session") === true
+  );
 }

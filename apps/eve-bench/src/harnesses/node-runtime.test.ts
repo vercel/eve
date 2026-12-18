@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { buildBundle, hashInputs, listFiles } from "./bundle.ts";
-import { parseShasums } from "./node-runtime.ts";
+import { NODE_VERSION, parseShasums } from "./node-runtime.ts";
 
 test("hashInputs is stable for a fixture directory", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "eve-bench-hash-"));
@@ -26,11 +26,11 @@ test("parseShasums accepts the official checksum formats", () => {
   const first = "a".repeat(64);
   const second = "B".repeat(64);
   const parsed = parseShasums(
-    `${first}  node-v24.19.0-linux-x64.tar.xz\n${second} *node-v24.19.0-linux-arm64.tar.xz\ninvalid\n`,
+    `${first}  node-v${NODE_VERSION}-linux-x64.tar.xz\n${second} *node-v${NODE_VERSION}-linux-arm64.tar.xz\ninvalid\n`,
   );
 
-  assert.equal(parsed.get("node-v24.19.0-linux-x64.tar.xz"), first);
-  assert.equal(parsed.get("node-v24.19.0-linux-arm64.tar.xz"), second.toLowerCase());
+  assert.equal(parsed.get(`node-v${NODE_VERSION}-linux-x64.tar.xz`), first);
+  assert.equal(parsed.get(`node-v${NODE_VERSION}-linux-arm64.tar.xz`), second.toLowerCase());
   assert.equal(parsed.size, 2);
 });
 

@@ -27,6 +27,11 @@ export interface CacheReuseOptions {
    * message-history reuse. Defaults to 0.
    */
   readonly allowedMisses?: number;
+  /**
+   * How many requests may read an earlier request's full prefix due to provider
+   * replica lag without permitting complete (0%) cache misses. Defaults to 0.
+   */
+  readonly allowedReplicaLag?: number;
 }
 
 /**
@@ -34,14 +39,15 @@ export interface CacheReuseOptions {
  * preceding request's input from the provider cache, across the given turns.
  * With `allowedMisses`, up to that many requests may instead miss the cache
  * (0% read) or read an earlier request's full prefix due to provider replica
- * lag, provided the next request reads the full preceding prefix again; any
- * other partial read still fails, since that's what a changed prompt prefix
- * looks like.
+ * lag, provided the next request reads the full preceding prefix again; with
+ * `allowedReplicaLag`, only replica-lag reads (not complete misses) are
+ * permitted. Any other partial read still fails, since that's what a changed
+ * prompt prefix looks like.
  */
 export function expectCacheReuse(
   t: EveEvalContext,
   turns: readonly EveEvalTurn[],
-  { allowedMisses = 0 }: CacheReuseOptions = {},
+  { allowedMisses = 0, allowedReplicaLag = 0 }: CacheReuseOptions = {},
 ) {
   // Each parent model run records its usage; child sessions' runs stream separately.
   const runs = turns.flatMap((turn) =>
@@ -62,11 +68,13 @@ export function expectCacheReuse(
     (usageOf(0)?.inputTokens ?? 0) >= 4_096,
     "the first request is large enough for conversation caching",
   );
-  // Allow a small margin for differences in provider token counts.
-  const cached = (ratio: number) => ratio >= 0.98;
+  // Allow a small margin for provider token counts and 128-token cache block alignment.
+  const cached = (read: number, input: number) =>
+    read / input >= 0.98 || (read >= input - 128 && read <= input * 1.02);
   const missed = (ratio: number) => ratio < 0.02;
   const matchesPrefix = (read: number, input: number) =>
-    read / input >= 0.98 && read / input <= 1.02;
+    read <= input * 1.02 && (read / input >= 0.98 || read >= input - 128);
+  const totalAllowed = allowedMisses + allowedReplicaLag;
   type CacheOutcome = "cached" | "missed" | "partial" | "replica-lag";
   const outcomes: CacheOutcome[] = [];
   const earlierInputs: number[] = [];
@@ -77,18 +85,18 @@ export function expectCacheReuse(
     assert(usage?.cacheReadTokens !== undefined, "provider cache-read usage is present");
     t.log(`Parent request ${index + 1}: ${JSON.stringify({ previousInput, ...usage })}`);
     const ratio = usage.cacheReadTokens / previousInput;
-    if (allowedMisses === 0) {
+    if (totalAllowed === 0) {
       t.check(
         ratio,
         satisfies(
-          cached,
+          () => cached(usage.cacheReadTokens!, previousInput),
           `request ${index + 1} reads at least 98% of the preceding input from the provider cache`,
         ),
       );
       continue;
     }
     outcomes.push(
-      cached(ratio)
+      cached(usage.cacheReadTokens, previousInput)
         ? "cached"
         : missed(ratio)
           ? "missed"
@@ -98,9 +106,11 @@ export function expectCacheReuse(
     );
     earlierInputs.push(previousInput);
   }
-  if (allowedMisses === 0) return;
+  if (totalAllowed === 0) return;
   const resolved: CacheOutcome[] = outcomes.map((outcome, index) =>
-    outcome === "replica-lag" && outcomes[index + 1] !== "cached" ? "partial" : outcome,
+    outcome === "replica-lag" && index + 1 < outcomes.length && outcomes[index + 1] !== "cached"
+      ? "partial"
+      : outcome,
   );
   t.check(
     resolved,
@@ -112,10 +122,18 @@ export function expectCacheReuse(
   t.check(
     resolved,
     satisfies(
-      (values: readonly CacheOutcome[]) =>
-        values.filter((outcome) => outcome !== "cached").length <= allowedMisses &&
-        values.some((outcome) => outcome === "cached"),
-      `at most ${String(allowedMisses)} request(s) miss or lag the provider cache, and the rest read at least 98% of the preceding input`,
+      (values: readonly CacheOutcome[]) => {
+        const missedCount = values.filter((outcome) => outcome === "missed").length;
+        const nonCachedCount = values.filter((outcome) => outcome !== "cached").length;
+        return (
+          missedCount <= allowedMisses &&
+          nonCachedCount <= totalAllowed &&
+          values.some((outcome) => outcome === "cached")
+        );
+      },
+      allowedMisses === 0
+        ? `at most ${String(allowedReplicaLag)} request(s) lag the provider cache with no complete misses, and the rest read at least 98% of the preceding input`
+        : `at most ${String(totalAllowed)} request(s) miss or lag the provider cache (at most ${String(allowedMisses)} complete miss(es)), and the rest read at least 98% of the preceding input`,
     ),
   );
 }

@@ -68,6 +68,7 @@ export async function createHostNitro(spec: HostSpec): Promise<Nitro> {
     stagingDirectory: join(locations.buildDir, "eve-skill-files"),
   });
   const routes = await renderHostRoutes(spec.routes, {
+    appRoot: locations.appRoot,
     artifactsConfig: createProductionNitroArtifactsConfig(locations.appRoot),
     artifactsConfigPath: join(locations.buildDir, "eve-route-config.json"),
     workflowArtifacts,
@@ -166,7 +167,11 @@ function toNitroConfig(
       EVE_RUNTIME_PLUGIN_ID,
       ...spec.runtimePlugins.map((plugin) => resolveRuntimePluginPath(plugin, compiledArtifacts)),
     ],
-    preset: spec.preset,
+    preset:
+      spec.preset ??
+      (process.env.VERCEL && !process.env.NITRO_PRESET && !process.env.SERVER_PRESET
+        ? "node-server"
+        : undefined),
     publicAssets: [],
     renderer: false,
     rolldownConfig: {

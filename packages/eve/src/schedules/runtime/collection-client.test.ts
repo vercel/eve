@@ -72,6 +72,91 @@ describe("dynamic schedules client", () => {
     });
   });
 
+  it("returns editable inputs from get without leaking prepared data and supports read-edit-replace", async () => {
+    const { definition, client: plain, provider } = setup();
+    const prepared = createScheduleCollectionClient(
+      defineDynamicSchedules({
+        provider,
+        inputSchema: definition.inputSchema,
+        preparePayload: (editable) => ({ editable, privateDestination: "captured-channel" }),
+        auth: () => null,
+        run: () => {},
+      }),
+      callContext,
+    );
+    const created = await prepared.create(input);
+    await expect(prepared.list()).resolves.toEqual({ cursor: null, data: [created] });
+
+    const current = await prepared.get(created.name);
+    expect(current).toEqual({ ...created, payload });
+    await prepared.update(created.name, { payload: { ...current!.payload!, task: "Be concise." } });
+    await expect(prepared.get(created.name)).resolves.toMatchObject({
+      payload: { ...payload, task: "Be concise." },
+    });
+
+    const plainCreated = await plain.create(input);
+    await expect(plain.get(plainCreated.name)).resolves.toEqual({ ...plainCreated, payload });
+
+    const legacy = await plain.create(input);
+    await expect(prepared.get(legacy.name)).resolves.toEqual(legacy);
+
+    const { getPayload: _getPayload, ...metadataOnlyProvider } = provider;
+    const withoutGetPayload = createScheduleCollectionClient(
+      { ...definition, provider: metadataOnlyProvider },
+      callContext,
+    );
+    await expect(withoutGetPayload.get(plainCreated.name)).resolves.toEqual(plainCreated);
+  });
+
+  it("snapshots editable input before mutating preparePayload hooks and preserves custom provider receivers", async () => {
+    const nestedSchema = z
+      .object({
+        task: z.string().min(1),
+        options: z.object({ tags: z.array(z.string()) }).strict(),
+      })
+      .strict();
+    const backing = inMemoryScheduleProvider();
+    class BoundProvider {
+      readonly kind = "bound";
+      private readonly inner = backing;
+      create: typeof backing.create = (context, schedule) => this.inner.create(context, schedule);
+      list: typeof backing.list = (context, query) => this.inner.list(context, query);
+      get: typeof backing.get = (context, name) => this.inner.get(context, name);
+      update: typeof backing.update = (context, name, patch) =>
+        this.inner.update(context, name, patch);
+      enable: typeof backing.enable = (context, name) => this.inner.enable(context, name);
+      disable: typeof backing.disable = (context, name) => this.inner.disable(context, name);
+      invoke: typeof backing.invoke = (context, name) => this.inner.invoke(context, name);
+      delete: typeof backing.delete = (context, name) => this.inner.delete(context, name);
+      getPayload(context: Parameters<typeof backing.get>[0], name: string) {
+        return this.inner.getPayload!(context, name);
+      }
+    }
+    const client = createScheduleCollectionClient(
+      defineDynamicSchedules({
+        provider: new BoundProvider(),
+        inputSchema: nestedSchema,
+        preparePayload: (editable) => {
+          editable.options.tags.push("private-tag");
+          return Object.assign(editable, { privateDestination: "captured-channel" });
+        },
+        auth: () => null,
+        run: () => {},
+      }),
+      callContext,
+    );
+    const editablePayload = { task: "Check alerts.", options: { tags: ["ops"] } };
+    const created = await client.create({
+      name: "alerts",
+      expression: { type: "delay", minutes: 5 },
+      payload: editablePayload,
+    });
+    await expect(client.get(created.name)).resolves.toEqual({
+      ...created,
+      payload: { task: "Check alerts.", options: { tags: ["ops"] } },
+    });
+  });
+
   it("asks the provider to validate timing before it prepares a create or a timing update", async () => {
     const { definition, provider, create } = setup();
     const prepare = vi.fn(
@@ -196,7 +281,7 @@ describe("dynamic schedules client", () => {
       client.update(created.name, { expression: { type: "delay", minutes: 0 } }),
     ).rejects.toThrow();
     expect(update).not.toHaveBeenCalled();
-    await expect(client.get(created.name)).resolves.toEqual(created);
+    await expect(client.get(created.name)).resolves.toEqual({ ...created, payload });
   });
 
   it("tells preparePayload the timing a write leaves the schedule with", async () => {

@@ -142,6 +142,7 @@ describe("convertHtmlToMarkdown", () => {
     for (const html of inputs) {
       const started = performance.now();
       convertHtmlToMarkdown(html);
+      // @timing-ok: linear-time guard over deliberately hostile markup; slower paths hang for minutes
       expect(performance.now() - started).toBeLessThan(15_000);
     }
     expect(convertHtmlToMarkdown("<div>".repeat(1_000) + "deep")).toBe("deep");

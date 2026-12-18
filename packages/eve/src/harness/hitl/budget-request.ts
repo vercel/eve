@@ -1,4 +1,4 @@
-import { APPROVE_OPTION_ID, DENY_OPTION_ID } from "#shared/input.js";
+import { APPROVE_OPTION_ID, DENY_OPTION_ID } from "#protocol/interaction-options.js";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
 import type { ResponseValue } from "#protocol/session-events/families/response.js";
 import type { JsonObject } from "#shared/json.js";

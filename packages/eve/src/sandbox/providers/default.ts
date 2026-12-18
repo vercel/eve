@@ -1,4 +1,5 @@
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import type { DockerSandboxEnvironmentOptions } from "#sandbox/contracts/docker-sandbox.js";
 import type { SandboxSession } from "#public/sandbox/index.js";
 import type { JustBashSandboxCreateOptions } from "#sandbox/contracts/just-bash-sandbox.js";
@@ -211,7 +212,7 @@ export const DefaultSandbox: SandboxProvider<
 });
 
 async function selectProvider(): Promise<SelectedProvider | null> {
-  if (process.env.VERCEL?.trim()) return "vercel";
+  if (isVercelEnvironment()) return "vercel";
   const { isLinuxDockerDaemonAvailableSync } = await import("#sandbox/runtime/bindings/local.js");
   if (isLinuxDockerDaemonAvailableSync()) return "docker";
   return isEveDevEnvironment() ? "just-bash" : null;

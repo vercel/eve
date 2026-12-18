@@ -1,3 +1,21 @@
+import type { ScheduleOperation } from "#schedules/subscription.js";
+
+const operations: Record<ScheduleOperation, true> = {
+  create: true,
+  get: true,
+  list: true,
+  update: true,
+  enable: true,
+  disable: true,
+  invoke: true,
+  delete: true,
+};
+
+export function isScheduleCollectionTool(slot: string, name: string): boolean {
+  const prefix = `${slot}__`;
+  return name.startsWith(prefix) && Object.hasOwn(operations, name.slice(prefix.length));
+}
+
 export function scheduleCollectionToolPrefix(collection: string): string {
   return `schedule__${collection.replaceAll("/", "-")}`;
 }

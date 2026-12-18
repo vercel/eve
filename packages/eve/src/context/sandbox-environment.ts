@@ -2,11 +2,19 @@ import { ContextContainer, contextStorage, type AlsContext } from "#context/cont
 import type { SessionAuth, SessionParent, SessionTurn } from "#context/keys.js";
 import type { SandboxProviderRuntime } from "#sandbox/provider.js";
 import { eveGlobal } from "#shared/eve-global.js";
-import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
+import {
+  SANDBOX_ENVIRONMENT_SYMBOL as ENVIRONMENT,
+  SANDBOX_PROVIDER_RUNTIME_SYMBOL as PROVIDER_RUNTIME,
+  type RuntimeSandboxSession,
+  type SandboxEnvironment,
+  type SandboxEnvironmentIdentity,
+  type SandboxOpenArguments,
+  type SandboxSession,
+} from "#shared/sandbox-session.js";
 
-const ENVIRONMENT = Symbol.for("eve.sandbox-environment");
-const PROVIDER_RUNTIME = Symbol.for("eve.sandbox-provider-runtime");
 const SELECTOR_ENVIRONMENT = Symbol.for("eve.sandbox-selector-environment");
+
+export type { SandboxEnvironment, SandboxEnvironmentIdentity, SandboxOpenArguments };
 
 /** What eve passes to a {@link SandboxSelector}: the session the sandbox is opened for. */
 export interface SandboxSelectorContext {
@@ -25,31 +33,6 @@ export interface SandboxSelectorContext {
 export type SandboxSelector = (
   context: SandboxSelectorContext,
 ) => Promise<RuntimeSandboxSession> | RuntimeSandboxSession;
-
-/** The arguments `open()` accepts for an environment's open options: none, optional, or required. */
-export type SandboxOpenArguments<Options> = Options extends undefined
-  ? []
-  : Record<never, never> extends Options
-    ? [options?: Options]
-    : [options: Options];
-
-export interface SandboxEnvironmentIdentity {
-  readonly [ENVIRONMENT]: true;
-  /** A {@link SandboxProviderRuntime}, opaque so the public type does not carry core internals. */
-  readonly [PROVIDER_RUNTIME]: unknown;
-  readonly provider: string;
-}
-
-/**
- * A configured sandbox environment from a provider, such as `DefaultSandbox.environment()`. Call
- * `open()` inside `defineSandbox()` to open the session's sandbox.
- */
-export interface SandboxEnvironment<
-  Options extends object | undefined = object,
-  Session extends SandboxSession = SandboxSession,
-> extends SandboxEnvironmentIdentity {
-  open(...args: SandboxOpenArguments<Options>): Promise<RuntimeSandboxSession<Session>>;
-}
 
 interface ConstructorRuntime {
   open(input: {

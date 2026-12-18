@@ -1,4 +1,4 @@
-import { deserializeContext } from "#context/serialize.js";
+import { deserializeContext } from "#runtime/sessions/serialize-context.js";
 import { sessionAgent } from "#definitions/agent.js";
 import { resolveSessionSandboxTarget } from "#execution/coordination-dispatch-shared.js";
 import {

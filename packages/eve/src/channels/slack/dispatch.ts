@@ -16,8 +16,10 @@ import {
   slackCodeChannelContinuationToken,
   slackContinuationToken,
   slackSessionToken,
+  type SlackThreadCache,
 } from "#channels/slack/api.js";
-import { buildSlackAuthContext, slackUserIdFromAuthContext } from "#channels/slack/auth.js";
+import { slackUserIdFromAuthContext } from "#channels/slack/auth.js";
+import { defaultSlackAuth } from "#channels/slack/defaults.js";
 import {
   createSlackCodeChannel,
   isSlackCodeChannel,
@@ -60,6 +62,7 @@ import type {
   SlackChannelState,
   SlackCodeChannelTarget,
   SlackContext,
+  SlackDelivery,
   SlackInboundEventContext,
   SlackInboundMessageContext,
   SlackInboundResult,
@@ -80,7 +83,22 @@ const PRIVATE_SLACK_RUN_TITLE = "Private message";
 export type SlackMessageKind = "app_mention" | "channel_message" | "direct_message";
 
 export function mentionsBot(text: string | undefined, botUserId: string | undefined): boolean {
-  return botUserId !== undefined && text !== undefined && text.includes(`<@${botUserId}`);
+  return (
+    botUserId !== undefined &&
+    text !== undefined &&
+    (text.includes(`<@${botUserId}>`) || text.includes(`<@${botUserId}|`))
+  );
+}
+
+export function messageMentionsBot(message: SlackMessage, botUserId: string | undefined): boolean {
+  return mentionsBot(
+    typeof message.raw.text === "string" ? message.raw.text : undefined,
+    botUserId,
+  );
+}
+
+export function slackMentionKey(message: SlackMessage): string {
+  return `slack-mention:${message.channelId}:${message.ts}`;
 }
 
 export interface SlackCodeChannelOnly {
@@ -106,6 +124,7 @@ export async function dispatchSlackMessage(input: {
   readonly received: SlackRenderChain["received"];
   readonly resolvesTypedInput: boolean;
   readonly threadContext: LoadThreadContextMessagesOptions | undefined;
+  readonly threadCache?: SlackThreadCache;
   readonly uploadPolicy: UploadPolicy;
   readonly userResolver: SlackUserResolver | undefined;
   readonly conversationKindReader: SlackConversationKindReader;
@@ -169,6 +188,7 @@ export async function dispatchSlackMessage(input: {
     threadHasReplies: isThreadReply,
     installationTeamId: input.installationTeamId,
     teamId: input.message.teamId,
+    threadCache: input.threadCache,
   });
   const channelState: SlackChannelState = {
     channelId: input.message.channelId,
@@ -180,20 +200,7 @@ export async function dispatchSlackMessage(input: {
     ...(codeChannel && { codeChannel: true, replyThreadTs }),
     ...(edit !== undefined && { quiet: true }),
   };
-  const sessionDefaultAuth =
-    author === undefined
-      ? null
-      : buildSlackAuthContext({
-          channelId: input.message.channelId,
-          email: author.email,
-          fullName: author.fullName,
-          installationTeamId: input.installationTeamId,
-          isBot: author.isBot,
-          teamId: input.message.teamId,
-          threadTs,
-          userId: author.userId,
-          userName: author.userName,
-        });
+  const sessionDefaultAuth = defaultSlackAuth(message, { slack, thread });
   const sessionOperations = bindSlackSessionOperations({
     address: continuationToken,
     defaultAuth: sessionDefaultAuth,
@@ -231,7 +238,7 @@ export async function dispatchSlackMessage(input: {
   };
   const isMentionedNow =
     (input.kind === "app_mention" && edit === undefined) ||
-    mentionsBot(input.message.text, input.botUserId);
+    messageMentionsBot(input.message, input.botUserId);
   const isBotMentioned = isMentionedNow || mentionsBot(edit?.previousText, input.botUserId);
 
   if (edit !== undefined && (await sessionOperations.resolveSession()) === undefined) return;
@@ -562,10 +569,10 @@ export async function deliverSlackMessage(input: {
       input.resolvesTypedInput && edit === undefined
         ? slackTypedText(message.text, input.botUserId)
         : "";
+    const idempotencyKey = deliveryKey(input.kind, rawMessage, edit, input.eventId);
     const sendOptions: SlackSendOptions = {
       auth: input.result.auth,
-      ...(input.eventId !== undefined &&
-        input.eventId.length > 0 && { idempotencyKey: input.eventId }),
+      ...(idempotencyKey !== undefined && { idempotencyKey }),
       ...(input.result.turnPolicy !== undefined && { turnPolicy: input.result.turnPolicy }),
       ...(channelContext.length > 0 && { context: channelContext }),
       ...(edit === undefined && { title, ...(history !== undefined && { history }) }),
@@ -587,6 +594,16 @@ export function slackTypedText(text: string, botUserId: string | undefined): str
   return text.replace(new RegExp(`<@${botUserId}(?:\\|[^>]*)?>`, "gu"), "").trim();
 }
 
+function deliveryKey(
+  kind: string,
+  message: SlackMessage,
+  edit: SlackMessageEdit | undefined,
+  eventId: string | undefined,
+): string | undefined {
+  if (kind === "app_mention" && edit === undefined) return slackMentionKey(message);
+  return eventId !== undefined && eventId.length > 0 ? eventId : undefined;
+}
+
 export function threadlessIdentityFromKey(idempotencyKey: string): string {
   return `key-${createHash("sha256").update(idempotencyKey).digest("hex").slice(0, 32)}`;
 }
@@ -599,7 +616,7 @@ export async function receiveInNewCodeChannel(
     readonly installationTeamId: string | undefined;
     readonly originChannelId: string;
   },
-): Promise<Delivery> {
+): Promise<SlackDelivery> {
   const { codeChannel, installationTeamId, originChannelId } = target;
   const { request } = buildSlackWorkspaceHandle({
     api: deps.api,
@@ -618,9 +635,10 @@ export async function receiveInNewCodeChannel(
     triggeringUserId: deps.triggeringUserId ?? slackUserIdFromAuthContext(input.auth),
   });
   const { message, target: _target, ...send } = input;
-  return await deps
+  const delivery = await deps
     .from(opened.address)
     .send(message, { ...send, auth: opened.auth, state: opened.state });
+  return withSlackChannelId(delivery, opened.channelId);
 }
 
 export async function openSlackCodeChannel(input: {
@@ -685,7 +703,7 @@ export async function receiveOnSlack(
     readonly teamId?: string;
     readonly triggeringUserId?: string;
   },
-): Promise<Delivery> {
+): Promise<SlackDelivery> {
   const { message, target, ...send } = input;
   const receiveTarget = target as Partial<SlackReceiveTarget>;
   const channelId = receiveTarget.channelId;
@@ -771,7 +789,12 @@ export async function receiveOnSlack(
     state.audience = audience;
   }
 
-  return deps
+  const delivery = await deps
     .from(slackContinuationToken({ channelId: channelId, threadTs: continuationThreadTs }))
     .send(message, { ...send, state });
+  return withSlackChannelId(delivery, channelId);
+}
+
+function withSlackChannelId(delivery: Delivery, channelId: string): SlackDelivery {
+  return Object.assign(delivery, { channelId });
 }

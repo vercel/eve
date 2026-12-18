@@ -57,9 +57,17 @@ export function collectTrialMeasurement(input: {
   readonly error?: string;
 }): Pick<
   TrialResult,
-  "agent" | "reward" | "usage" | "sessionMetrics" | "overhead" | "models" | "reachedModel" | "error"
+  | "agent"
+  | "reward"
+  | "usage"
+  | "sessionMetrics"
+  | "overhead"
+  | "compaction"
+  | "models"
+  | "reachedModel"
+  | "error"
 > {
-  const { status, failure, usage, sessionMetrics, overhead, models } = input.telemetry;
+  const { status, failure, usage, sessionMetrics, overhead, compaction, models } = input.telemetry;
   const benchmarkFailed = failure !== undefined && isBenchmarkFailure(failure.type);
   const reportedFailure = status === "failed" || failure !== undefined;
   // The agent step records what the harness reported, not only its exit code: some CLIs exit 0
@@ -91,6 +99,7 @@ export function collectTrialMeasurement(input: {
     usage?: TrialResult["usage"];
     sessionMetrics?: TrialResult["sessionMetrics"];
     overhead?: TrialResult["overhead"];
+    compaction?: TrialResult["compaction"];
     models?: TrialResult["models"];
     reachedModel?: true;
     error?: string;
@@ -101,6 +110,7 @@ export function collectTrialMeasurement(input: {
   if (usage) measurement.usage = usage;
   if (sessionMetrics) measurement.sessionMetrics = sessionMetrics;
   if (overhead) measurement.overhead = overhead;
+  if (compaction) measurement.compaction = compaction;
   if (models) measurement.models = models;
   if (input.telemetry.reachedModel) measurement.reachedModel = true;
   if (error) measurement.error = sanitizeDiagnostic(error, input.forwardEnv);

@@ -10,13 +10,30 @@ import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { DynamicDefinitionKind } from "#runtime/types.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { createModelMetadata } from "#internal/model-catalog.js";
-import { evaluateValues, stepDraft, stepMessages } from "#definitions/harness/stack.js";
+import { sessionHarness } from "#definitions/agent.js";
+import {
+  evaluateStepValues,
+  stepDraft,
+  stepMessages,
+  type ValueRun,
+} from "#definitions/harness/stack.js";
 import type { CatalogSkill } from "#execution/catalog/skills.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+
+export const evaluateValues = async (ctx: ContextContainer, run: ValueRun) =>
+  evaluateStepValues(
+    {
+      config: { harness: await sessionHarness(ctx) },
+      ctx,
+      finalReplyOnly: false,
+      session: { rootSessionId: ctx.get(SessionIdKey) ?? "" },
+    },
+    run,
+  );
 
 type Evaluate = (ctx: DynamicContext) => unknown;
 
@@ -167,7 +184,12 @@ export async function announcedNext(ctx: ContextContainer): Promise<readonly str
       record: [],
     };
     const draft = await stepDraft(
-      { config: { tools: new Map() }, ctx, finalReplyOnly: false, session: { rootSessionId: "" } },
+      {
+        config: { harness: await sessionHarness(ctx) },
+        ctx,
+        finalReplyOnly: false,
+        session: { rootSessionId: "" },
+      },
       call,
     );
     const { historyState, record } = await stepMessages(draft, { call, project: (r) => [...r] });
@@ -190,7 +212,7 @@ export async function callSkills(
 ): Promise<ReadonlyMap<string, CatalogSkill>> {
   return await contextStorage.run(ctx, async () => {
     const draft = await stepDraft({
-      config: { tools: new Map() },
+      config: { harness: await sessionHarness(ctx) },
       ctx,
       finalReplyOnly: false,
       session: { rootSessionId: "" },
@@ -202,7 +224,7 @@ export async function callSkills(
 export async function dynamicTools(ctx: ContextContainer): Promise<HarnessToolDefinition[]> {
   const tools = await contextStorage.run(ctx, async () => {
     const draft = await stepDraft({
-      config: { tools: new Map() },
+      config: { harness: await sessionHarness(ctx) },
       ctx,
       finalReplyOnly: false,
       session: { rootSessionId: "" },

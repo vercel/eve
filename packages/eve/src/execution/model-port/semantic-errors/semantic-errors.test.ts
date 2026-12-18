@@ -57,10 +57,56 @@ describe("summarizeKnownError (catalog table)", () => {
       id: "gateway-credit-check-throttled",
     },
     {
+      title: "gateway user budget exhausted by upstream type and message",
+      error: gatewayUpstreamBillingError(
+        "quota_for_entity_exceeded",
+        "User budget exceeded. Current spend: $50.01, limit: $50.00.",
+      ),
+      id: "gateway-user-budget-exhausted",
+    },
+    {
+      title: "gateway user budget exhausted when message only appears in response body",
+      error: Object.assign(new Error("[object Object]"), {
+        data: {
+          error: {
+            message: "User budget exceeded. Current spend: $50.01, limit: $50.00.",
+            type: "quota_for_entity_exceeded",
+          },
+        },
+        name: "AI_APICallError",
+        statusCode: 402,
+      }),
+      id: "gateway-user-budget-exhausted",
+    },
+    {
+      title: "gateway team budget exhausted by upstream type and message",
+      error: gatewayUpstreamBillingError(
+        "quota_for_entity_exceeded",
+        "Team budget exceeded. Current spend: $500.01, limit: $500.00.",
+      ),
+      id: "gateway-team-budget-exhausted",
+    },
+    {
       title: "gateway project budget exhausted by upstream type",
       error: gatewayUpstreamBillingError(
         "quota_for_entity_exceeded",
         "Project budget exceeded. Current spend: $1.01, limit: $1.00. Please contact your administrator to increase the budget.",
+      ),
+      id: "gateway-project-budget-exhausted",
+    },
+    {
+      title: "gateway api key budget exhausted by upstream type",
+      error: gatewayUpstreamBillingError(
+        "quota_for_entity_exceeded",
+        "API key budget exceeded. Current spend: $10.01, limit: $10.00.",
+      ),
+      id: "gateway-api-key-budget-exhausted",
+    },
+    {
+      title: "gateway unspecified entity budget exhausted by upstream type",
+      error: gatewayUpstreamBillingError(
+        "quota_for_entity_exceeded",
+        "Budget limit reached for this entity.",
       ),
       id: "gateway-budget-exhausted",
     },
@@ -73,12 +119,28 @@ describe("summarizeKnownError (catalog table)", () => {
       id: "gateway-credit-exhausted",
     },
     {
+      title: "gateway user budget exhausted by message fallback",
+      error: gatewayUpstreamBillingError(
+        undefined,
+        "User budget exceeded. Current spend: $50.01, limit: $50.00.",
+      ),
+      id: "gateway-user-budget-exhausted",
+    },
+    {
+      title: "gateway team budget exhausted by message fallback",
+      error: gatewayUpstreamBillingError(
+        undefined,
+        "Team budget exceeded. Current spend: $500.01, limit: $500.00.",
+      ),
+      id: "gateway-team-budget-exhausted",
+    },
+    {
       title: "gateway project budget exhausted by message fallback",
       error: gatewayUpstreamBillingError(
         undefined,
         "Project budget exceeded. Current spend: $1.01, limit: $1.00. Please contact your administrator to increase the budget.",
       ),
-      id: "gateway-budget-exhausted",
+      id: "gateway-project-budget-exhausted",
     },
     {
       title: "gateway free-tier model restriction",
@@ -402,6 +464,7 @@ describe("summarizeKnownError (catalog table)", () => {
 
   it("returns null for unrecognized errors and non-error throwables", () => {
     expect(summarizeKnownError(new Error("something else went wrong"))).toBeNull();
+    expect(summarizeKnownError(new Error("Team budget exceeded in custom hook"))).toBeNull();
     expect(summarizeKnownError("string throw")).toBeNull();
     expect(summarizeKnownError(null)).toBeNull();
     expect(summarizeKnownError(undefined)).toBeNull();

@@ -2,7 +2,7 @@ import { emptySessionView, foldEvents, calls } from "eve/events";
 import type { SessionStreamEvent } from "eve/client";
 import { defineEval } from "eve/evals";
 
-import { FANOUT_BARRIER_SERVER_URL } from "./shared";
+import { FANOUT_BARRIER_PORT_PATH } from "./shared";
 
 const BASH_TOOL = "bash";
 const MINIMUM_CURL_CALLS = 10;
@@ -55,11 +55,9 @@ export default defineEval({
 });
 
 function commandFor(request: (typeof REQUESTS)[number]): string {
-  const url = new URL(FANOUT_BARRIER_SERVER_URL);
-  url.searchParams.set("label", request.label);
-  url.searchParams.set("q", request.query);
+  const params = new URLSearchParams({ label: request.label, q: request.query });
 
-  return `curl -fsS --max-time 30 '${url.href}'`;
+  return `curl -fsS --max-time 30 "http://127.0.0.1:$(cat ${FANOUT_BARRIER_PORT_PATH})/barrier?${params.toString()}"`;
 }
 
 function curlCallsReachBarrier(input: {

@@ -26,7 +26,7 @@
     "@icons-pack/react-simple-icons": "13.15.1",
     "@streamdown/code": "2.0.0",
     "@vercel/analytics": "2.0.1",
-    "@vercel/geistdocs": "3.1.7",
+    "@vercel/geistdocs": "4.0.0",
     "@vercel/speed-insights": "2.1.0",
     "clsx": "2.1.1",
     "feed": "6.0.0",
@@ -82,7 +82,7 @@
     "@vercel/connect": "catalog:",
     "@vercel/otel": "catalog:",
     "braintrust": "3.44.0",
-    "chat": "4.45.0",
+    "chat": "4.47.0",
     "claude-mem": "17.1.1",
     "eve": "workspace:*",
     "mdast-util-mdx-jsx": "3.2.1",
@@ -93,5 +93,8 @@
     "tsx": "^4.23.15",
     "typescript": "6.0.3",
     "vitest": "catalog:"
+  },
+  "engines": {
+    "node": "26.x"
   }
 }

@@ -13,7 +13,7 @@ When the user asks you to set up the project, follow [`docs/setup-for-agents.md`
 When the user asks for automated investigations, follow [`docs/automate-investigations.md`](./docs/automate-investigations.md) only after Slack replies work.
 
 ```bash
-pnpm install          # Node 24.x (see .nvmrc)
+pnpm install          # Node 26.x (see .nvmrc)
 pnpm dev              # eve TUI; run /model once to link a provider
 pnpm typecheck        # tsc (TypeScript, no emit)
 pnpm check            # ultracite (Biome) lint + format check

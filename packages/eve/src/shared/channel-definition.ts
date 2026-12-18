@@ -78,6 +78,18 @@ export interface GenericChannelDefinition<
   /** Policy used by message sends that do not provide an explicit override. */
   readonly turnPolicy?: TurnPolicy;
   /**
+   * `SessionAuthContext.attributes` keys to carry forward from the active turn's
+   * auth when a same-principal steering message or coalesced delivery omits them.
+   * By default, each incoming `SessionAuthContext` replaces the previous snapshot
+   * wholesale so revoked authorization claims (such as removed JWT/OIDC roles or
+   * groups) are dropped immediately.
+   *
+   * List only ephemeral per-event metadata omitted on follow-ups (such as Slack's
+   * `action_token`), never authorization claims. Anonymous callers never inherit
+   * attributes, and `"eve:forwarded-by"` cannot be preserved.
+   */
+  readonly preserveAuthAttributes?: readonly string[];
+  /**
    * Return a replacement delivery, or void to deliver the original payload unchanged. A
    * replacement carries no `state`; change durable channel state through `ctx.state`.
    */

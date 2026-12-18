@@ -6,14 +6,21 @@ import { requesterKey } from "./delegation.js";
 import { ensurePseudonymKey, pseudonym } from "./observe.js";
 import {
   describeFinding,
+  failureStudy,
   overview,
   rankFindings,
   summarizeUsage,
   telemetryGaps,
   uncategorizedFailures,
   withObservedPrincipals,
+  withoutRoots,
 } from "./analyze.js";
+import { recoveryCheck, verifyRecovery, readCheckpoint } from "./recovery.js";
+import type { RecoveryWrite } from "./storage.js";
+import { significantGap } from "./failure-cases.js";
+import { frictionFindings } from "./friction.js";
 import { readAgentRuns } from "./agent-runs.js";
+import { transcriptInsights } from "./transcripts.js";
 import { readTraces, traceFindings } from "./traces.js";
 import { allPassed } from "./gates.js";
 import { createHostedRunner } from "./hosted.js";
@@ -69,7 +76,7 @@ const reviewDecision = z.object({
 const hostFinding = z.object({
   id: z.string().min(1).max(128),
   target: z.string().min(1).max(128),
-  metric: z.enum(["correction", "failure", "latency", "redundancy"]),
+  metric: z.enum(["correction", "friction", "classification", "failure", "latency", "redundancy"]),
   count: z.number().int().positive(),
   samples: z.number().int().nonnegative(),
   principals: z.number().int().nonnegative(),
@@ -153,6 +160,8 @@ function reportFor(
         }
       : undefined,
   };
+  if (experiment?.failureCoverage) report.failureCoverage = experiment.failureCoverage;
+  if (experiment?.transcripts) report.transcripts = experiment.transcripts;
   if (experiment?.window) report.window = experiment.window;
   return report;
 }
@@ -161,11 +170,11 @@ function analysisStorageKey(report: Report): string {
     ? `analysis:run:${report.id.slice(report.id.lastIndexOf(":") + 1)}`
     : `analysis:${report.date}`;
 }
-async function save(c: Config, active: Active): Promise<void> {
+async function save(c: Config, active: Active, recovery?: RecoveryWrite): Promise<void> {
   if (active.experiment?.feedback)
     active.experiment.feedback = boundFeedback(active.experiment.feedback);
   if (active.experiment) active.experiment.updatedAt = Date.now();
-  await store(c).save(active.lease, active.experiment);
+  await store(c).save(active.lease, active.experiment, recovery);
 }
 export async function prepare(
   ctx: Pick<ToolContext, "session" | "toolName" | "callId" | "conversation">,
@@ -270,7 +279,7 @@ export async function prepare(
         payload:
           action === "analyze"
             ? analysisPayload(active.experiment)
-            : JSON.stringify(active.experiment),
+            : codingPayload(active.experiment),
       };
     }
     const existing = await db.get<Report>(analysisId);
@@ -352,6 +361,11 @@ export async function prepare(
       }
     }
     let extraFindings: Finding[] = traces ? traceFindings(traces) : [];
+    const transcripts = c.telemetry.transcripts
+      ? transcriptInsights(withoutRoots(evidence.observations, excludedRoots))
+      : undefined;
+    if (transcripts) extraFindings.push(...transcripts.patterns);
+    if (evidence.complete) extraFindings.push(...(await frictionFindings(c)));
     let signalCount = 0;
     let signalsCheck: Check | undefined;
     if (c.signals) {
@@ -381,12 +395,28 @@ export async function prepare(
         `${gaps} observation(s) could not be written; counts are lower bounds and rates may be overstated`,
       );
     const unexplained = uncategorizedFailures(evidence.observations, excludedRoots);
-    if (unexplained.uncategorized >= 5 && unexplained.uncategorized * 4 >= unexplained.failures)
+    const { failures, uncategorized, comparison } = unexplained;
+    const study = failureStudy(evidence, baseline, excludedRoots);
+    const failureCoverage =
+      failures || study?.summary.blocked
+        ? { failures, uncategorized, comparison, ...(study && { learning: study.summary }) }
+        : undefined;
+    if (significantGap(uncategorized, failures)) {
+      const { withShape, missingText, unrecorded } = unexplained;
       evidence.reasons.push(
-        `${unexplained.uncategorized} of ${unexplained.failures} tool failures have no error category${unexplained.shapes.length ? `; most common unknown error shapes: ${unexplained.shapes.map(({ shape, count }) => `${shape} (${count})`).join(", ")}` : ""}`,
+        `${uncategorized} of ${failures} tool failures have no error category: ${withShape} with an error shape, ${missingText} without usable error text, ${unrecorded} with neither signal recorded`,
       );
-    const findings = rankFindings(evidence, baseline, extraFindings, excludedRoots);
+    }
     const base = await new GitHub(c).main();
+    const attempted = new Set(history.filter((e) => e.base === base).map((e) => e.finding.id));
+    const findings = rankFindings(
+      evidence,
+      baseline,
+      extraFindings,
+      excludedRoots,
+      attempted,
+      study,
+    );
     let selected;
     for (const finding of findings)
       if (!(await db.get(`experiment:${digest([finding.id, base]).slice(0, 24)}`))) {
@@ -403,9 +433,7 @@ export async function prepare(
         {
           name: "Agent Runs metadata",
           status: evidence.complete ? "passed" : "unavailable",
-          reason:
-            evidence.reasons.join("; ") ||
-            "Complete fixed-window metadata query; no transcripts fetched",
+          reason: evidence.reasons.join("; ") || "Complete fixed-window metadata query",
         },
         {
           name: "UX/turn evidence",
@@ -416,14 +444,19 @@ export async function prepare(
       if (tracesCheck) reportChecks.push(tracesCheck);
       if (signalsCheck) reportChecks.push(signalsCheck);
       const report = reportFor(null, status, reportChecks, findings, runId);
+      if (transcripts) report.transcripts = transcripts;
+      if (failureCoverage) report.failureCoverage = failureCoverage;
       report.usage = summarizeUsage(evidence);
       report.window = evidence.window;
       await db.put(analysisId, report);
       await db.release(active.lease);
       return { action: "done", report };
     }
-    const findingEvidence = describeFinding(evidence, selected, baseline, excludedRoots);
-    selected = withObservedPrincipals(selected, findingEvidence);
+    const findingEvidence =
+      selected.metric === "friction"
+        ? undefined
+        : describeFinding(evidence, selected, baseline, excludedRoots, study);
+    if (findingEvidence) selected = withObservedPrincipals(selected, findingEvidence);
     active.experiment = {
       id: digest([selected.id, base]).slice(0, 24),
       createdAt: Date.now(),
@@ -433,7 +466,9 @@ export async function prepare(
       window: evidence.window,
       base,
       finding: selected,
-      evidence: findingEvidence,
+      ...(findingEvidence && { evidence: findingEvidence }),
+      ...(failureCoverage && { failureCoverage }),
+      ...(transcripts && { transcripts }),
       ...(traces && { traces }),
       context: {
         source: {
@@ -443,7 +478,10 @@ export async function prepare(
           reasons: evidence.reasons,
           checks: [tracesCheck, signalsCheck].filter((check) => check !== undefined),
         },
-        overview: overview(evidence, excludedRoots),
+        overview: {
+          ...overview(evidence, excludedRoots),
+          ...(unexplained.failures > 0 && { failureCoverage: unexplained }),
+        },
         otherFindings: findings.filter((f) => f.id !== selected.id),
         history: history.map((e) => ({
           id: e.id,
@@ -500,8 +538,11 @@ async function current(c: Config, lease: Lease): Promise<Active & { experiment: 
   await store(c).renew(lease);
   return active as Active & { experiment: Experiment };
 }
+export function codingPayload(e: Experiment) {
+  return JSON.stringify({ ...e, recoveryRounds: undefined });
+}
 export function analysisPayload(e: Experiment): string {
-  const { context, ...experiment } = e;
+  const { context, ...experiment } = { ...e, recoveryRounds: undefined };
   return JSON.stringify({ experiment, ...context });
 }
 export async function acceptAnalysis(lease: Lease, text: string): Promise<Action> {
@@ -532,7 +573,7 @@ export async function acceptAnalysis(lease: Lease, text: string): Promise<Action
   e.writerSession = undefined;
   e.attempts++;
   await save(c, active);
-  return { action: "code", lease, payload: JSON.stringify(e) };
+  return { action: "code", lease, payload: codingPayload(e) };
 }
 export async function codingComplete(lease: Lease, reply: string): Promise<void> {
   const c = extension.config,
@@ -569,7 +610,7 @@ export async function acceptReview(lease: Lease, text: string): Promise<Action> 
       e.reason =
         "Review feedback is missing, omitted or truncated; reconcile complete evidence before automatic acceptance";
       await save(c, active);
-      return { action: "done", lease, payload: JSON.stringify(e) };
+      return { action: "done", lease, payload: codingPayload(e) };
     }
     e.reviewedDigest = e.reviewDigest;
   } else e.reason = decision.reason;
@@ -577,7 +618,7 @@ export async function acceptReview(lease: Lease, text: string): Promise<Action> 
   return {
     action: nextAction(e, { kind: "review", decision: decision.action }),
     lease,
-    payload: JSON.stringify(e),
+    payload: codingPayload(e),
   };
 }
 export async function advance(lease: Lease): Promise<Action> {
@@ -648,6 +689,22 @@ export async function advance(lease: Lease): Promise<Action> {
       ),
     };
   }
+  const key = `recovery:${digest(e.finding.target)}`;
+  const stored = await store(c).get(key);
+  let checkpoint: ReturnType<typeof readCheckpoint>;
+  try {
+    checkpoint = readCheckpoint(stored);
+  } catch {
+    e.previewHead = undefined;
+    e.status = "blocked";
+    e.reason = "Invalid recovery checkpoint. Reconcile the trusted ledger before continuing.";
+    await save(c, active);
+    return { action: "done", lease };
+  }
+  const rounds = e.recoveryRounds ?? [];
+  const last = rounds.at(-1);
+  const requiresReview = Boolean(e.evidence?.failureCase?.candidate || checkpoint || last);
+  const canShip = c.policy.mode === "ship" && !requiresReview;
   if (
     e.status === "deploying" ||
     e.status === "merging" ||
@@ -661,7 +718,7 @@ export async function advance(lease: Lease): Promise<Action> {
         throw new Error("Uncertain merge does not match the verified candidate/signature");
       e.release.sha = pr.merge_commit_sha;
     } else if (e.status === "merging") {
-      if (c.policy.mode !== "ship") {
+      if (!canShip) {
         e.reason = "Release paused: current policy permits proposals, not new merges";
         await save(c, active);
         return { action: "done", lease };
@@ -721,7 +778,7 @@ export async function advance(lease: Lease): Promise<Action> {
     e.status = "deploying";
     await save(c, active);
     if (deployed.sha !== e.release.sha) {
-      if (c.policy.mode !== "ship") {
+      if (!canShip) {
         e.reason = "Release paused: current policy permits proposals, not new deployments";
         await save(c, active);
         return { action: "done", lease };
@@ -789,7 +846,7 @@ export async function advance(lease: Lease): Promise<Action> {
           await save(c, active);
           return { action: "done", lease };
         }
-        if (c.policy.mode !== "ship") return { action: "done", lease };
+        if (!canShip) return { action: "done", lease };
         intent.startedAt = Date.now();
         intent.attempts++;
         await save(c, active);
@@ -815,10 +872,22 @@ export async function advance(lease: Lease): Promise<Action> {
     await save(c, active);
     return { action: "done", lease };
   }
+  if (checkpoint && last && (checkpoint.head !== last.head || checkpoint.seal !== last.seal)) {
+    e.previewHead = undefined;
+    e.status = "blocked";
+    e.reason =
+      "A newer recovery checkpoint exists for this tool. Reconcile it before verifying this proposal.";
+    await save(c, active);
+    return { action: "done", lease };
+  }
+  const replayPassed =
+    last?.check.status === "passed" && last.head === candidate.head && last.base === candidate.base;
+  if (requiresReview && !replayPassed) e.previewHead = undefined;
   if (inspection.pr.merged) {
     const sha = inspection.pr.merge_commit_sha;
     const verified =
       e.verifiedHead === candidate.head &&
+      (!requiresReview || e.previewHead === candidate.head) &&
       inspection.pr.head?.sha === candidate.head &&
       /^[a-f0-9]{40}$/.test(sha ?? "") &&
       (await git.api(`/repos/${git.repo}/commits/${sha}`)).commit?.verification?.verified === true;
@@ -836,7 +905,62 @@ export async function advance(lease: Lease): Promise<Action> {
     await save(c, active);
   }
   if (e.verifiedHead === candidate.head && e.previewHead !== candidate.head) {
-    const checks = await verifyChange(c, candidate, platform);
+    const checks = await verifyChange(
+      c,
+      candidate,
+      platform,
+      requiresReview
+        ? async (preview) => {
+            const prepare = c.verification.recovery;
+            if (!prepare)
+              return {
+                name: recoveryCheck,
+                status: "unavailable",
+                reason: "Learned proposals require a trusted recovery challenge",
+              };
+            const { base, head } = candidate;
+            const previous = checkpoint ?? last;
+            const previousHeads = checkpoint?.heads ?? rounds.map((r) => r.head);
+            if (last?.head !== head && previousHeads.includes(head))
+              return {
+                name: recoveryCheck,
+                status: "failed",
+                reason: "This tool has already been evaluated on this head",
+              };
+            let expected = checkpoint?.revision ?? null;
+            return verifyRecovery({
+              base,
+              head,
+              rounds,
+              inherited: checkpoint,
+              load: () =>
+                prepare({
+                  target: e.finding.target,
+                  baseline: base,
+                  head,
+                  previousHeads: [...previousHeads],
+                  ...(previous && {
+                    previous: { head: previous.head, seal: previous.seal, count: previous.count },
+                  }),
+                  preview,
+                }),
+              save: async (round) => {
+                const revision = digest([expected, head, round.seal, round.check.status]);
+                const value = {
+                  head,
+                  revision,
+                  seal: round.seal,
+                  count: round.count,
+                  heads: [...previousHeads, head],
+                };
+                e.recoveryRounds = [...rounds, round];
+                await save(c, active, { key, expected, value });
+                expected = revision;
+              },
+            });
+          }
+        : undefined,
+    );
     e.checks = [
       ...e.checks.filter(
         (check) =>
@@ -845,6 +969,7 @@ export async function advance(lease: Lease): Promise<Action> {
             "fresh authenticated tool",
             "change-specific regression",
             "measured improvement",
+            recoveryCheck,
           ].includes(check.name),
       ),
       ...checks,
@@ -862,7 +987,12 @@ export async function advance(lease: Lease): Promise<Action> {
     await markReady(git, inspection.pr);
   }
   e.checks = [
-    ...new Map([...e.checks, ...inspection.checks].map((check) => [check.name, check])).values(),
+    ...new Map(
+      [
+        ...e.checks,
+        ...inspection.checks.filter((check) => !requiresReview || check.name !== recoveryCheck),
+      ].map((check) => [check.name, check]),
+    ).values(),
   ];
   e.reviewDigest = reviewFingerprint(candidate, inspection);
   const evidence = reviewPayload(candidate, inspection, e.checks);
@@ -870,7 +1000,7 @@ export async function advance(lease: Lease): Promise<Action> {
     await save(c, active);
     return { action: "review", lease, payload: evidence };
   }
-  if (c.policy.mode === "ship") {
+  if (canShip) {
     const main = await git.main();
     if (main !== candidate.base && e.verifiedHead === candidate.head) {
       e.baseUpdate = {
@@ -896,7 +1026,7 @@ export async function advance(lease: Lease): Promise<Action> {
     e.reason = "Awaiting exact-head checks, review resolution or missing executable evidence";
     await save(c, active);
     const proposalSettled =
-      c.policy.mode !== "ship" &&
+      !canShip &&
       e.verifiedHead === candidate.head &&
       e.reviewedDigest === e.reviewDigest &&
       e.checks.every((check) => check.status === "passed" || check.name === "up-to-date branch");
@@ -910,8 +1040,10 @@ export async function advance(lease: Lease): Promise<Action> {
     };
   }
   e.status = "ready";
-  if (c.policy.mode !== "ship") {
-    e.reason = "Verified proposal ready; this installation is configured for proposals";
+  if (!canShip) {
+    e.reason = requiresReview
+      ? "Learned failure association requires human review; no automatic merge or deployment"
+      : "Verified proposal ready; this installation is configured for proposals";
     await save(c, active);
     return { action: "done", lease };
   }
