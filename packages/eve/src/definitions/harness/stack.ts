@@ -1446,8 +1446,8 @@ async function layerModel(
   const liveKey = liveSessionKeyOf(run.container, sessionId);
   const cache = purpose === "turn" ? (run.container.get(ModelCacheKey) ?? {}) : undefined;
   const existing = cache?.[id];
-  if (purpose === "turn" && run.mode === "read") {
-    if (existing?.reference == null) return await loadBelow();
+  if (run.mode === "read") {
+    if (purpose !== "turn" || existing?.reference == null) return await loadBelow();
     if (existing.live !== true) return { reference: existing.reference };
     const entries = liveModels.get(liveKey);
     const live = entries?.get(id);

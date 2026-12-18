@@ -102,8 +102,9 @@ eve picks the summary model in this order:
 
 1. A model the [compaction strategy](/docs/experimental/compaction) passes itself, such as
    `textCompaction({ model })`.
-2. What a dynamic `compaction.model` returns. eve runs it only when its own compaction runs, so a
-   strategy that never calls `below()` never runs it.
+2. What a dynamic `compaction.model` returns, composed through any `defineHarness({ model })`
+   layer for `purpose: "compaction"`. eve runs it only when a compaction call has no explicit
+   `model`.
 3. A static `compaction.model`, or the turn model when `null` came back or none is set.
 
 See [Default harness](/docs/concepts/default-harness#compaction) for how the loop applies it.

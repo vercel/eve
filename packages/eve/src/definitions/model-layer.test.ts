@@ -16,7 +16,12 @@ import { agent } from "#public/tools/agent.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { readAgentToolModels } from "#tools/agent-models.js";
 import { forgetSessionLive } from "./cached-slot.js";
-import { compactionModelLayer, parentModelLayer } from "#compiler/stack/compiled-stack.js";
+import {
+  compactionModelLayer,
+  dynamicCompactionModelLayer,
+  parentModelLayer,
+} from "#compiler/stack/compiled-stack.js";
+import { defineDynamic } from "#dynamic/definition.js";
 import { chooseModel, currentModel, stackOf } from "./harness/stack.js";
 import { defineHarness } from "#shared/harness-definition.js";
 
@@ -471,5 +476,124 @@ describe("chooseModel with purpose: compaction", () => {
       id: "custom-live-turn",
       providerOptions: { custom: { compacted: true } },
     });
+  });
+
+  it("composes user defineHarness({ model }) over dynamicCompactionModelLayer without overwriting ChosenModelKey", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "s-dynamic-compaction-model");
+    enterSessionProjection(ctx, undefined);
+    let selectResult: { readonly model: string; readonly modelContextWindowTokens: number } | null =
+      { model: "anthropic/claude-haiku-4.5", modelContextWindowTokens: 200_000 };
+    const dynamicSeen: string[] = [];
+    const harnessSeen: { readonly below: unknown; readonly purpose: string }[] = [];
+
+    const dynamicLayer = dynamicCompactionModelLayer({
+      modelMetadata: async () => createModelMetadata(null),
+      resolvedAgent: {
+        config: {
+          compaction: {
+            dynamicModel: defineDynamic((dynCtx) => {
+              dynamicSeen.push(dynCtx.model.id);
+              return selectResult;
+            }),
+          },
+          source: { logicalPath: "agent.ts" },
+        },
+      },
+    } as never)!;
+
+    const userHarness = stackOf([
+      {
+        harness: defineHarness({
+          model: async (modelCtx, below) => {
+            const lower = await below();
+            harnessSeen.push({ below: lower, purpose: modelCtx.purpose });
+            if (
+              modelCtx.purpose === "compaction" &&
+              typeof lower === "object" &&
+              lower !== null &&
+              "model" in lower &&
+              lower.model === "anthropic/claude-haiku-4.5"
+            ) {
+              return "openai/gpt-5-mini";
+            }
+            return lower;
+          },
+        }),
+        label: "user",
+      },
+    ]);
+
+    const stack = {
+      activeStages: userHarness.activeStages,
+      layers: [
+        parentModelLayer,
+        ...userHarness.layers,
+        dynamicLayer,
+        {
+          id: "eve.model",
+          label: "agent.ts#model",
+          resolveModel: (
+            run: { readonly where: { readonly model?: { readonly purpose: string } } },
+            below: () => Promise<unknown>,
+          ) =>
+            run.where.model?.purpose === "compaction"
+              ? (below() as never)
+              : { reference: { id: "anthropic/claude-sonnet-4.6" } },
+        },
+      ],
+      naked: false,
+    };
+
+    const turnChoice = await chooseModel(stack, ctx, {
+      container: ctx,
+      mode: "evaluate",
+      where: { history: [] },
+    });
+    expect(turnChoice?.reference.id).toBe("anthropic/claude-sonnet-4.6");
+    expect(dynamicSeen).toEqual([]);
+
+    const readCompaction = await chooseModel(stack, ctx, {
+      container: ctx,
+      mode: "read",
+      where: {
+        history: [],
+        model: { purpose: "compaction", turnModel: turnChoice!.reference },
+      },
+    });
+    expect(readCompaction).toBeUndefined();
+    expect(dynamicSeen).toEqual([]);
+
+    const overridden = await chooseModel(stack, ctx, {
+      container: ctx,
+      mode: "evaluate",
+      where: {
+        history: [],
+        model: { purpose: "compaction", turnModel: turnChoice!.reference },
+      },
+    });
+    expect(overridden?.reference.id).toBe("openai/gpt-5-mini");
+    expect(currentModel(ctx)?.id).toBe("anthropic/claude-sonnet-4.6");
+
+    selectResult = null;
+    const fellBack = await chooseModel(stack, ctx, {
+      container: ctx,
+      mode: "evaluate",
+      where: {
+        history: [],
+        model: { purpose: "compaction", turnModel: turnChoice!.reference },
+      },
+    });
+    expect(fellBack).toBeUndefined();
+    expect(currentModel(ctx)?.id).toBe("anthropic/claude-sonnet-4.6");
+    expect(dynamicSeen).toEqual(["anthropic/claude-sonnet-4.6", "anthropic/claude-sonnet-4.6"]);
+    expect(harnessSeen).toEqual([
+      { below: "anthropic/claude-sonnet-4.6", purpose: "turn" },
+      {
+        below: { model: "anthropic/claude-haiku-4.5", modelContextWindowTokens: 200_000 },
+        purpose: "compaction",
+      },
+      { below: "anthropic/claude-sonnet-4.6", purpose: "compaction" },
+    ]);
   });
 });

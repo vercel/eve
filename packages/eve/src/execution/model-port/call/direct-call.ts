@@ -120,6 +120,9 @@ export async function createDirectModelCaller(
               runtime.hostPorts.modelCredentials,
             );
   const profile = resolveModelProfile(model);
+  if (reference?.providerOptions?.gateway?.zeroDataRetention === true && !profile.gateway) {
+    throw new Error("Use AI Gateway for zero-data-retention compaction.");
+  }
   const stack = runtime.config.harness;
   const headers = buildGatewayAttributionHeaders(profile, config.runtimeIdentity);
   const agentTag = gatewayAgentTag(

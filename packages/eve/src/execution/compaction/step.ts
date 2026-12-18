@@ -203,19 +203,20 @@ export async function decideHistory(
     }
     return undefined;
   }
+  const compactionWhere = {
+    history: before,
+    model: {
+      purpose: "compaction" as const,
+      ...(input.turnLiveModel !== undefined && { turnLiveModel: input.turnLiveModel }),
+      turnModel: input.turnReference,
+    },
+    signal: runtime.config.abortSignal,
+  };
   const compactionChoice = once(() =>
     chooseModel(stack, runtime.ctx, {
       container: runtime.ctx,
       mode: "evaluate",
-      where: {
-        history: before,
-        model: {
-          purpose: "compaction",
-          ...(input.turnLiveModel !== undefined && { turnLiveModel: input.turnLiveModel }),
-          turnModel: input.turnReference,
-        },
-        signal: runtime.config.abortSignal,
-      },
+      where: compactionWhere,
     }),
   );
   const cachedPrefixes = new Map<LanguageModel, Promise<RequestPrefix>>();
@@ -239,7 +240,7 @@ export async function decideHistory(
   ): Promise<HarnessCompactionCallResult> => {
     callFailures.forEach(throwIfSessionStreamDead);
     await openChange();
-    const defaultChoice = await compactionChoice();
+    const defaultChoice = request.model === undefined ? await compactionChoice() : undefined;
     const executor =
       executors.get(request.model) ??
       createDirectModelCaller(runtime, store, {
@@ -317,14 +318,17 @@ export async function decideHistory(
       (choice.model === undefined || !isDefinedModel(choice.model)));
   const turnIdentity = async () => modelIdentity((await turnModel()).model);
   const identity = once(async () => {
-    if (input.betweenTurns !== true) {
-      return {
-        ...(await turnIdentity()),
-        isNativeEnabled: async () => allowsNative(await compactionChoice()),
-      };
-    }
-    const choice = await compactionChoice();
-    if (choice === undefined) return { allowNative: true, ...(await turnIdentity()) };
+    const lazy = async () => ({
+      ...(await turnIdentity()),
+      isNativeEnabled: async () => allowsNative(await compactionChoice()),
+    });
+    if (input.betweenTurns !== true) return await lazy();
+    const choice = await chooseModel(stack, runtime.ctx, {
+      container: runtime.ctx,
+      mode: "read",
+      where: compactionWhere,
+    });
+    if (choice === undefined) return await lazy();
     const allowNative = allowsNative(choice);
     if (choice.model !== undefined && !isDefinedModel(choice.model)) {
       return { allowNative, ...modelIdentity(choice.model) };
