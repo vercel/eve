@@ -255,11 +255,35 @@ export function dynamicCompactionModelLayer(bundle: CompiledBundle): HarnessLaye
     async resolveModel(run, below) {
       if (run.where.model?.purpose !== "compaction" || run.mode === "read") return await below();
       const turn = run.where.model.turnModel;
+      const turnLiveModel = run.where.model.turnLiveModel;
       const kept = await cachedSlot(run, spec, async (evaluation) => {
         let choice: ModelChoice;
         try {
           const result = await choose(evaluation);
-          if (result == null) return { value: null };
+          if (result == null) {
+            if (turn === undefined) return { value: null };
+            const gateway = defaults?.gateway;
+            const turnGateway = turn.providerOptions?.gateway;
+            const keepZdr =
+              gateway?.zeroDataRetention === true && turnGateway?.zeroDataRetention !== true;
+            const reference: RuntimeModelReference = {
+              ...turn,
+              ...(keepZdr && {
+                providerOptions: {
+                  ...turn.providerOptions,
+                  gateway: { ...turnGateway, zeroDataRetention: true },
+                },
+              }),
+              sourceField: "compaction.model",
+            };
+            return {
+              value: null,
+              live: {
+                ...(turnLiveModel !== undefined && { model: turnLiveModel }),
+                reference,
+              },
+            };
+          }
           ({ choice } = await resolveEveDynamicModel(
             result as PublicAgentDynamicModelResult,
             bundle,

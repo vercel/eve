@@ -553,14 +553,21 @@ describe("chooseModel with purpose: compaction", () => {
     expect(turnChoice?.reference.id).toBe("anthropic/claude-sonnet-4.6");
     expect(dynamicSeen).toEqual([]);
 
-    const readCompaction = await chooseModel(stack, ctx, {
-      container: ctx,
-      mode: "read",
-      where: {
-        history: [],
-        model: { purpose: "compaction", turnModel: turnChoice!.reference },
+    const readCtx = new ContextContainer();
+    readCtx.set(SessionIdKey, "s-dynamic-compaction-model-read");
+    enterSessionProjection(readCtx, undefined);
+    const readCompaction = await chooseModel(
+      { activeStages: 0, layers: [parentModelLayer, dynamicLayer], naked: false },
+      readCtx,
+      {
+        container: readCtx,
+        mode: "read",
+        where: {
+          history: [],
+          model: { purpose: "compaction", turnModel: turnChoice!.reference },
+        },
       },
-    });
+    );
     expect(readCompaction).toBeUndefined();
     expect(dynamicSeen).toEqual([]);
 
@@ -584,7 +591,10 @@ describe("chooseModel with purpose: compaction", () => {
         model: { purpose: "compaction", turnModel: turnChoice!.reference },
       },
     });
-    expect(fellBack).toBeUndefined();
+    expect(fellBack?.reference).toMatchObject({
+      id: "anthropic/claude-sonnet-4.6",
+      sourceField: "compaction.model",
+    });
     expect(currentModel(ctx)?.id).toBe("anthropic/claude-sonnet-4.6");
     expect(dynamicSeen).toEqual(["anthropic/claude-sonnet-4.6", "anthropic/claude-sonnet-4.6"]);
     expect(harnessSeen).toEqual([

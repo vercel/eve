@@ -203,22 +203,22 @@ export async function decideHistory(
     }
     return undefined;
   }
-  const compactionWhere = {
-    history: before,
-    model: {
-      purpose: "compaction" as const,
-      ...(input.turnLiveModel !== undefined && { turnLiveModel: input.turnLiveModel }),
-      turnModel: input.turnReference,
-    },
-    signal: runtime.config.abortSignal,
-  };
-  const compactionChoice = once(() =>
+  const pickChoice = (mode: "evaluate" | "read") =>
     chooseModel(stack, runtime.ctx, {
       container: runtime.ctx,
-      mode: "evaluate",
-      where: compactionWhere,
-    }),
-  );
+      mode,
+      where: {
+        history: before,
+        model: {
+          purpose: "compaction",
+          turnLiveModel: input.turnLiveModel,
+          turnModel: input.turnReference,
+        },
+        signal: runtime.config.abortSignal,
+      },
+    });
+  const compactionChoice = once(() => pickChoice("evaluate"));
+  const readChoice = hasStage(stack, "model") ? compactionChoice : once(() => pickChoice("read"));
   const cachedPrefixes = new Map<LanguageModel, Promise<RequestPrefix>>();
   const requestOf = (model: LanguageModel): Promise<RequestPrefix> => {
     if (input.request !== undefined) return Promise.resolve(input.request);
@@ -240,7 +240,12 @@ export async function decideHistory(
   ): Promise<HarnessCompactionCallResult> => {
     callFailures.forEach(throwIfSessionStreamDead);
     await openChange();
-    const defaultChoice = request.model === undefined ? await compactionChoice() : undefined;
+    const defaultChoice =
+      request.model === undefined
+        ? await compactionChoice()
+        : typeof request.model === "string"
+          ? await readChoice()
+          : undefined;
     const executor =
       executors.get(request.model) ??
       createDirectModelCaller(runtime, store, {
@@ -318,27 +323,20 @@ export async function decideHistory(
       (choice.model === undefined || !isDefinedModel(choice.model)));
   const turnIdentity = async () => modelIdentity((await turnModel()).model);
   const identity = once(async () => {
-    const lazy = async () => ({
-      ...(await turnIdentity()),
-      isNativeEnabled: async () => allowsNative(await compactionChoice()),
-    });
-    if (input.betweenTurns !== true) return await lazy();
-    const choice = await chooseModel(stack, runtime.ctx, {
-      container: runtime.ctx,
-      mode: "read",
-      where: compactionWhere,
-    });
-    if (choice === undefined) return await lazy();
+    const choice = input.betweenTurns === true ? await readChoice() : undefined;
+    if (choice === undefined) {
+      return {
+        ...(await turnIdentity()),
+        isNativeEnabled: async () => allowsNative(await compactionChoice()),
+      };
+    }
     const allowNative = allowsNative(choice);
     if (choice.model !== undefined && !isDefinedModel(choice.model)) {
       return { allowNative, ...modelIdentity(choice.model) };
     }
-    if (allowNative) return { allowNative: true, ...(await turnIdentity()) };
-    return {
-      allowNative: false,
-      modelId: choice.reference.id,
-      provider: "compaction.model",
-    };
+    return allowNative
+      ? { allowNative: true, ...(await turnIdentity()) }
+      : { allowNative: false, modelId: choice.reference.id, provider: "compaction.model" };
   });
   const loadSnapshot = once(async (): Promise<CompactionStageSnapshot> => {
     if (input.snapshot !== undefined) return input.snapshot;

@@ -1,3 +1,5 @@
+import type { LanguageModel } from "ai";
+
 import { compactionConfig } from "#execution/compaction/config.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { decideHistory, lazyChange } from "#execution/compaction/step.js";
@@ -59,6 +61,8 @@ export async function compactHistory(
       betweenTurns: true,
       change,
       messages,
+      turnLiveModel:
+        turnReference.credentialed === true ? undefined : (resolvedModel.model as LanguageModel),
       turnModel: () => credentialedModelOf(resolvedModel.model, runtime.hostPorts.modelCredentials),
       turnReference,
       promptMessages: messages,

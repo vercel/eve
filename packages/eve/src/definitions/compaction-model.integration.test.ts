@@ -200,4 +200,131 @@ describe("a dynamic compaction model", () => {
     expect(log).not.toContain("pinned:summary");
     expect(log.some((entry) => entry.startsWith("choose:"))).toBe(false);
   }, 90_000);
+
+  it("summarizes as text on a native-capable turn model when dynamic compaction.model returns null", async () => {
+    const log: string[] = [];
+    const turnModel = scriptedModel(log, "gpt-5.4", "openai.responses");
+    const runtime = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          compaction: {
+            model: defineDynamic(() => {
+              log.push("choose:null");
+              return null;
+            }),
+          },
+          model: turnModel,
+          modelContextWindowTokens: 200_000,
+        }),
+        name: "compaction-model-null-native",
+      },
+      hooks: {
+        observe: defineHook({
+          events: {
+            "context.settled": (fact) => {
+              log.push(`context:${fact.data.outcome}`);
+            },
+            "delivery.settled": ({ data }) => {
+              log.push(`delivery:${data.deliveryId}:${data.outcome}`);
+            },
+            "turn.settled": () => {
+              log.push("turn:settled");
+            },
+          },
+        }),
+      },
+    });
+    const continuationToken = "http:compaction-model-null-native";
+    await runtime.run(async () => {
+      const run = await startTestSession("in-process", {
+        input: { message: "Hello." },
+        kind: "initial",
+        ownerDeploymentId: "dpl_inline",
+        serializedContext: buildSerializedContext({
+          auth: { ...ALICE },
+          channelKind: "http",
+          continuationToken,
+        }),
+      });
+      try {
+        await until(log, "turn:settled");
+        await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
+          auth: ALICE,
+          deliveryId: "compact",
+          kind: "compact",
+        });
+        await until(log, "delivery:compact:applied", "delivery:compact:failed");
+        expect(log).toContain("context:completed");
+      } finally {
+        await run.cancel().catch(() => {});
+      }
+    });
+
+    expect(log).toContain("choose:null");
+    expect(log).toContain("gpt-5.4:summary");
+  }, 90_000);
+
+  it("preserves static compaction.model Gateway options when textCompaction repeats the same model ID", async () => {
+    const gatewayId = "openai/gpt-5.4";
+    const calls: string[] = [];
+    const resolver = vi
+      .spyOn(mockAdapter, "resolveMockAuthoredRuntimeModel")
+      .mockReturnValue(scriptedModel(calls, gatewayId, "gateway"));
+    try {
+      const log: string[] = [];
+      const runtime = await createTestRuntime({
+        agent: {
+          definition: defineAgent({
+            compaction: { model: gatewayId },
+            experimental: { compaction: textCompaction({ model: gatewayId }) },
+            model: gatewayId,
+            modelContextWindowTokens: 200_000,
+            modelOptions: { providerOptions: { gateway: { zeroDataRetention: true } } },
+          }),
+          name: "compaction-model-static-zdr",
+        },
+        hooks: {
+          observe: defineHook({
+            events: {
+              "delivery.settled": ({ data }) => {
+                log.push(`delivery:${data.deliveryId}:${data.outcome}`);
+              },
+              "turn.settled": () => {
+                log.push("turn:settled");
+              },
+            },
+          }),
+        },
+      });
+      const continuationToken = "http:compaction-model-static-zdr";
+      await runtime.run(async () => {
+        const run = await startTestSession("in-process", {
+          input: { message: "Hello." },
+          kind: "initial",
+          ownerDeploymentId: "dpl_inline",
+          serializedContext: buildSerializedContext({
+            auth: { ...ALICE },
+            channelKind: "http",
+            continuationToken,
+          }),
+        });
+        try {
+          await until(log, "turn:settled");
+          await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
+            auth: ALICE,
+            deliveryId: "compact",
+            kind: "compact",
+          });
+          await until(log, "delivery:compact:applied", "delivery:compact:failed");
+        } finally {
+          await run.cancel().catch(() => {});
+        }
+      });
+
+      expect(calls).toContain(`${gatewayId}:summary`);
+      expect(calls).toContain(`${gatewayId}:zero-data-retention`);
+    } finally {
+      resolver.mockRestore();
+    }
+  }, 90_000);
 });
