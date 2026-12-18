@@ -10,7 +10,7 @@
     "test:smoke": "node scripts/check-smoke.mjs"
   },
   "dependencies": {
-    "@vercel/blob": "2.9.0"
+    "@vercel/blob": "3.0.0"
   },
   "devDependencies": {
     "@eve/agent-browser": "workspace:*",
