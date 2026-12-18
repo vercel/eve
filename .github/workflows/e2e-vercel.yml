@@ -9,25 +9,25 @@ permissions:
   contents: read
 
 jobs:
-  approve-bot-pr:
-    name: approve bot PR
-    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'roboeve[bot]'
-    runs-on: ubuntu-latest
-    environment:
-      name: bot-pr-approval
-      deployment: false
-    steps:
-      - run: echo "Maintainer approved privileged CI for bot PR."
-
   gate:
-    needs: [approve-bot-pr]
-    if: ${{ !cancelled() && (needs.approve-bot-pr.result == 'success' || needs.approve-bot-pr.result == 'skipped') && github.event_name == 'pull_request' }}
+    if: github.event_name == 'pull_request'
     uses: ./.github/workflows/pr-run-gate.yml
     permissions:
       contents: read
       actions: write
     with:
       workflow-file: e2e-vercel.yml
+
+  approve-bot-pr:
+    name: approve bot PR
+    needs: [gate]
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && github.event_name == 'pull_request' && (github.event.pull_request.user.login == 'roboeve[bot]' || github.actor == 'roboeve[bot]' || github.triggering_actor == 'roboeve[bot]') }}
+    runs-on: ubuntu-latest
+    environment:
+      name: bot-pr-approval
+      deployment: false
+    steps:
+      - run: echo "Maintainer approved privileged CI for bot PR."
 
   # The e2e matrix jobs are required status checks, so they must report on
   # every PR. An `on.pull_request.paths` filter would leave them permanently
@@ -37,8 +37,8 @@ jobs:
   # count as satisfied.
   changes:
     name: changes
-    needs: [approve-bot-pr, gate]
-    if: ${{ !cancelled() && (needs.approve-bot-pr.result == 'success' || needs.approve-bot-pr.result == 'skipped') && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' }}
+    needs: [gate, approve-bot-pr]
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && (needs.approve-bot-pr.result == 'success' || needs.approve-bot-pr.result == 'skipped') }}
     runs-on: ubuntu-latest
     outputs:
       relevant: ${{ steps.filter.outputs.relevant }}

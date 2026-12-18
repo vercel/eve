@@ -74,19 +74,8 @@ permissions:
   contents: read
 
 jobs:
-  approve-bot-pr:
-    name: approve bot PR
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && github.event.pull_request.user.login == 'roboeve[bot]'
-    runs-on: ubuntu-latest
-    environment:
-      name: bot-pr-approval
-      deployment: false
-    steps:
-      - run: echo "Maintainer approved privileged CI for bot PR."
-
   gate:
-    needs: [approve-bot-pr]
-    if: ${{ !cancelled() && (needs.approve-bot-pr.result == 'success' || needs.approve-bot-pr.result == 'skipped') && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled' }}
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled'
     uses: ./.github/workflows/pr-run-gate.yml
     permissions:
       contents: read
@@ -94,8 +83,19 @@ jobs:
     with:
       workflow-file: bundle-analysis.yml
 
+  approve-bot-pr:
+    name: approve bot PR
+    needs: [gate]
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && (github.event.action != 'labeled' || github.event.label.name == 'acknowledge-bundle-warning') && (github.event.pull_request.user.login == 'roboeve[bot]' || github.actor == 'roboeve[bot]' || github.triggering_actor == 'roboeve[bot]') }}
+    runs-on: ubuntu-latest
+    environment:
+      name: bot-pr-approval
+      deployment: false
+    steps:
+      - run: echo "Maintainer approved privileged CI for bot PR."
+
   head-bundle:
-    needs: [approve-bot-pr, gate]
+    needs: [gate, approve-bot-pr]
     if: ${{ !cancelled() && (needs.approve-bot-pr.result == 'success' || needs.approve-bot-pr.result == 'skipped') && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled')) }}
     runs-on: ubuntu-latest
     env:
