@@ -22,8 +22,14 @@ export async function installWorkflowWorld(input: ValidateWorkflowWorldInput): P
     reconnectAbortStreams(guardStrandedSessionReplay(input.world)),
   );
   setWorld(world);
-  await getWorld();
-  await world.start?.();
+  try {
+    await getWorld();
+    await world.start?.();
+  } catch (error) {
+    setWorld(undefined);
+    await closeWorld(world);
+    throw error;
+  }
   installedWorld = world;
   registerWorkflowWorldCloser(closeWorkflowWorld);
 }
@@ -32,9 +38,7 @@ let installedWorld: World | undefined;
 
 const WORKFLOW_WORLD_CLOSE_TIMEOUT_MS = 5_000;
 
-export async function closeWorkflowWorld(): Promise<void> {
-  const world = installedWorld;
-  installedWorld = undefined;
+async function closeWorld(world: World | undefined): Promise<void> {
   if (world?.close === undefined) return;
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -52,4 +56,10 @@ export async function closeWorkflowWorld(): Promise<void> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function closeWorkflowWorld(): Promise<void> {
+  const world = installedWorld;
+  installedWorld = undefined;
+  await closeWorld(world);
 }
