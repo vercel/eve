@@ -51,6 +51,8 @@ The build also reads an optional `GITHUB_TOKEN`, a read-only token for `vercel/e
 
 ## Project setup
 
+Set `EVE_PREVIEW_DEPLOY_TOKEN` in the GitHub `eve-ci` environment. The workflow needs to create and read preview deployments for `eve-pkg` and `eve-docs` on the `vercel` team. Use a dedicated credential scoped to those projects, not a production Blob token.
+
 The `eve-pkg` Vercel project must:
 
 - use this directory as its project root;
