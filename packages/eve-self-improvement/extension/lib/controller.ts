@@ -15,7 +15,8 @@ import {
   withObservedPrincipals,
   withoutRoots,
 } from "./analyze.js";
-import { recoveryCheck, verifyRecovery } from "./recovery.js";
+import { recoveryCheck, verifyRecovery, readCheckpoint } from "./recovery.js";
+import type { RecoveryWrite } from "./storage.js";
 import { significantGap } from "./failure-cases.js";
 import { frictionFindings } from "./friction.js";
 import { readAgentRuns } from "./agent-runs.js";
@@ -169,11 +170,11 @@ function analysisStorageKey(report: Report): string {
     ? `analysis:run:${report.id.slice(report.id.lastIndexOf(":") + 1)}`
     : `analysis:${report.date}`;
 }
-async function save(c: Config, active: Active): Promise<void> {
+async function save(c: Config, active: Active, recovery?: RecoveryWrite): Promise<void> {
   if (active.experiment?.feedback)
     active.experiment.feedback = boundFeedback(active.experiment.feedback);
   if (active.experiment) active.experiment.updatedAt = Date.now();
-  await store(c).save(active.lease, active.experiment);
+  await store(c).save(active.lease, active.experiment, recovery);
 }
 export async function prepare(
   ctx: Pick<ToolContext, "session" | "toolName" | "callId" | "conversation">,
@@ -537,11 +538,11 @@ async function current(c: Config, lease: Lease): Promise<Active & { experiment: 
   await store(c).renew(lease);
   return active as Active & { experiment: Experiment };
 }
-function codingPayload(e: Experiment) {
+export function codingPayload(e: Experiment) {
   return JSON.stringify({ ...e, recoveryRounds: undefined });
 }
 export function analysisPayload(e: Experiment): string {
-  const { context, ...experiment } = e;
+  const { context, ...experiment } = { ...e, recoveryRounds: undefined };
   return JSON.stringify({ experiment, ...context });
 }
 export async function acceptAnalysis(lease: Lease, text: string): Promise<Action> {
@@ -626,8 +627,6 @@ export async function advance(lease: Lease): Promise<Action> {
     e = active.experiment,
     git = new GitHub(c),
     platform = new Vercel(c);
-  const requiresReview = Boolean(e.evidence?.failureCase?.candidate);
-  const canShip = c.policy.mode === "ship" && !requiresReview;
   if (e.status === "rolled-back") {
     let revert;
     try {
@@ -690,6 +689,22 @@ export async function advance(lease: Lease): Promise<Action> {
       ),
     };
   }
+  const key = `recovery:${digest(e.finding.target)}`;
+  const stored = await store(c).get(key);
+  let checkpoint: ReturnType<typeof readCheckpoint>;
+  try {
+    checkpoint = readCheckpoint(stored);
+  } catch {
+    e.previewHead = undefined;
+    e.status = "blocked";
+    e.reason = "Invalid recovery checkpoint. Reconcile the trusted ledger before continuing.";
+    await save(c, active);
+    return { action: "done", lease };
+  }
+  const rounds = e.recoveryRounds ?? [];
+  const last = rounds.at(-1);
+  const requiresReview = Boolean(e.evidence?.failureCase?.candidate || checkpoint || last);
+  const canShip = c.policy.mode === "ship" && !requiresReview;
   if (
     e.status === "deploying" ||
     e.status === "merging" ||
@@ -857,8 +872,14 @@ export async function advance(lease: Lease): Promise<Action> {
     await save(c, active);
     return { action: "done", lease };
   }
-  const rounds = e.recoveryRounds ?? [];
-  const last = rounds.at(-1);
+  if (checkpoint && last && (checkpoint.head !== last.head || checkpoint.seal !== last.seal)) {
+    e.previewHead = undefined;
+    e.status = "blocked";
+    e.reason =
+      "A newer recovery checkpoint exists for this tool. Reconcile it before verifying this proposal.";
+    await save(c, active);
+    return { action: "done", lease };
+  }
   const replayPassed =
     last?.check.status === "passed" && last.head === candidate.head && last.base === candidate.base;
   if (requiresReview && !replayPassed) e.previewHead = undefined;
@@ -898,20 +919,43 @@ export async function advance(lease: Lease): Promise<Action> {
                 reason: "Learned proposals require a trusted recovery challenge",
               };
             const { base, head } = candidate;
+            const previous = checkpoint ?? last;
+            const previousHeads = checkpoint?.heads ?? rounds.map((r) => r.head);
+            if (last?.head !== head && previousHeads.includes(head))
+              return {
+                name: recoveryCheck,
+                status: "failed",
+                reason: "This tool has already been evaluated on this head",
+              };
+            let expected = checkpoint?.revision ?? null;
             return verifyRecovery({
               base,
               head,
               rounds,
+              inherited: checkpoint,
               load: () =>
                 prepare({
+                  target: e.finding.target,
                   baseline: base,
                   head,
-                  previousHeads: rounds.map((r) => r.head),
+                  previousHeads: [...previousHeads],
+                  ...(previous && {
+                    previous: { head: previous.head, seal: previous.seal, count: previous.count },
+                  }),
                   preview,
                 }),
               save: async (round) => {
+                const revision = digest([expected, head, round.seal, round.check.status]);
+                const value = {
+                  head,
+                  revision,
+                  seal: round.seal,
+                  count: round.count,
+                  heads: [...previousHeads, head],
+                };
                 e.recoveryRounds = [...rounds, round];
-                await save(c, active);
+                await save(c, active, { key, expected, value });
+                expected = revision;
               },
             });
           }

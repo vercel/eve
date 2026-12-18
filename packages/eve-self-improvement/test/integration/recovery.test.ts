@@ -201,3 +201,162 @@ test("a lost result leaves a sealed, non-rerunnable attempt", async () => {
   assert.equal((await run()).status, "unavailable");
   assert.equal(calls, 1);
 });
+
+test("a new experiment on a different base must replay the same tool's earlier promises, not its earlier verdict", async () => {
+  const previous = harness();
+  const first = fixture();
+  const old = await first.evaluate();
+  const rejected = await previous.run({
+    ...first,
+    evaluate: async () => ({
+      ...old,
+      results: old.results.map((r, i) => (i === 8 ? { ...r, after: "wrong" as const } : r)),
+    }),
+  });
+  assert.equal(rejected.status, "failed");
+  const stored = previous.rounds.at(-1)!;
+  const inherited = { head: stored.head, seal: stored.seal };
+  const floor = old.results.map((r) => ({ id: r.id, before: r.after }));
+  const nextHead = "d".repeat(40);
+  async function next(regressions: RecoveryCase[], change = false) {
+    const current = fixture(nextHead, cases("unseen"), regressions);
+    let evaluated = false;
+    const check = await verifyRecovery({
+      base: MERGED,
+      head: nextHead,
+      rounds: [],
+      inherited,
+      save: async () => {},
+      load: async () => ({
+        ...current,
+        evaluate: async () => {
+          evaluated = true;
+          const data = await current.evaluate();
+          return {
+            ...data,
+            base: MERGED,
+            results: data.results.map((r, i) =>
+              i === current.challenge.length + 1 && change ? { ...r, after: "miss" as const } : r,
+            ),
+          };
+        },
+      }),
+    });
+    return [check.status, evaluated];
+  }
+  assert.deepEqual(await next([]), ["failed", false]);
+  assert.deepEqual(await next([...first.challenge]), ["failed", false]);
+  assert.deepEqual(await next(floor, true), ["failed", true]);
+  assert.deepEqual(await next(floor), ["passed", true]);
+});
+
+test("three independent rounds can exceed ten thousand cumulative tasks without dropping regressions", async () => {
+  const { run } = harness();
+  const retained: RecoveryCase[] = [];
+  for (const prefix of ["1", "2", "3"]) {
+    const newCases = Array.from({ length: 3600 }, (_, i) => ({
+      id: `${prefix}-${i}`,
+      before: i === 6 ? ("abstain" as const) : ("miss" as const),
+    }));
+    const head = prefix.repeat(40);
+    const panel = fixture(head, newCases, retained);
+    const result = await run(panel, head);
+    assert.equal(result.status, "passed", result.reason);
+    retained.push(
+      ...newCases.map((row, i) => (i < 6 ? { ...row, before: "solved" as const } : row)),
+    );
+  }
+  const incomplete = await run(fixture(HEAD, cases("new"), retained.slice(1)), HEAD);
+  assert.equal(incomplete.status, "failed");
+});
+
+test("a baseline mistake corrected by abstaining is preserved, but is not a solved task", async () => {
+  const { run } = harness();
+  const challenge = cases("ambiguous");
+  challenge[7] = { id: challenge[7].id, before: "wrong" };
+  const panel = fixture(HEAD, challenge);
+  const data = await panel.evaluate();
+  const result = await run({
+    ...panel,
+    evaluate: async () => ({
+      ...data,
+      results: data.results.map((r, i) => (i === 7 ? { ...r, after: "abstain" as const } : r)),
+    }),
+  });
+  assert.equal(result.status, "passed");
+  assert.match(result.reason, /6 rescues/);
+  assert.match(result.reason, /1 corrected abstention/);
+});
+
+test("competing against an existing solver means matching its wins before claiming five new ones", async () => {
+  const { run } = harness();
+  const trial = fixture();
+  const challenge = trial.challenge.map((r, i) => ({
+    ...r,
+    reference: i >= 1 && i < 6 ? ("solved" as const) : r.before,
+  }));
+  const decision = await run({ ...trial, challenge });
+  assert.equal(decision.status, "unavailable");
+  assert.match(decision.reason, /1 rescues vs both references/);
+});
+
+test("an incomplete reference is not evidence and a comparator-only win becomes a regression requirement", async () => {
+  const old = fixture();
+  const compared = old.challenge.map((r, i) => ({
+    ...r,
+    reference: i === 7 ? ("solved" as const) : r.before,
+  }));
+  const incomplete = compared.map((r, i) => (i === 2 ? { ...r, reference: undefined } : r));
+  const incompleteRun = harness();
+  assert.equal((await incompleteRun.run({ ...old, challenge: incomplete })).status, "failed");
+  assert.equal(incompleteRun.rounds.length, 0);
+  const history = harness();
+  const check = await history.run({ ...old, challenge: compared });
+  assert.equal(check.status, "failed");
+  assert.match(check.reason, /1 disallowed change/);
+});
+
+test("an oversized panel signals capacity without discarding evidence or invoking an evaluator", async () => {
+  const { run, rounds } = harness();
+  const first = fixture();
+  let attempted = false;
+  const result = await run({
+    ...first,
+    regressions: Array(50000).fill(first.challenge[0]),
+    evaluate: async () => {
+      attempted = true;
+      return first.evaluate();
+    },
+  });
+  assert.equal(result.status, "unavailable");
+  assert.match(result.reason, /capacity/);
+  assert.equal(attempted, false);
+  assert.equal(rounds.length, 0);
+});
+
+test("a relative gain cannot hide unchanged wrong answers in the reported fresh outcomes", async () => {
+  const { run } = harness();
+  const challenge = Array.from({ length: 1000 }, (_, i) => ({
+    id: `sensitive-root-${i}`,
+    before: i === 0 ? ("abstain" as const) : ("wrong" as const),
+    reference: i === 0 ? ("abstain" as const) : i === 1 ? ("solved" as const) : ("wrong" as const),
+  }));
+  const decision = await run({
+    ...fixture(),
+    challenge,
+    evaluate: async () => ({
+      base: BASE,
+      head: HEAD,
+      results: challenge.map(({ id, before }, i) => ({
+        id,
+        after: i > 0 && i <= 6 ? ("solved" as const) : before,
+      })),
+    }),
+  });
+  assert.equal(decision.status, "passed");
+  assert.match(decision.reason, /5 rescues vs both references/);
+  assert.match(decision.reason, /baseline 0 solved, 999 wrong/);
+  assert.match(decision.reason, /reference 1 solved, 998 wrong/);
+  assert.match(decision.reason, /candidate 6 solved, 993 wrong/);
+  assert.doesNotMatch(decision.reason, /sensitive-root/);
+});

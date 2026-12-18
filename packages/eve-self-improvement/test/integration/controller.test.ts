@@ -10,6 +10,7 @@ import {
   HEAD,
   MERGED,
 } from "./fixtures.js";
+import type { RecoveryWrite } from "../../extension/lib/storage.js";
 import type { Active, Experiment, ReviewFeedback } from "../../extension/lib/types.js";
 
 const c = config();
@@ -60,7 +61,8 @@ const db = {
     if (key === "release:last" && failJournal) throw new Error("Journal unavailable");
     records.set(key, structuredClone(value));
   },
-  async save(_lease: unknown, value: Experiment | null) {
+  async save(_lease: unknown, value: Experiment | null, recovery?: RecoveryWrite) {
+    if (recovery) records.set(recovery.key, structuredClone(recovery.value));
     active.experiment = structuredClone(value);
   },
   async release() {
@@ -1657,4 +1659,123 @@ test("cycles can select an approved weekly problem without disclosing the privat
   } finally {
     c.telemetry.friction = undefined;
   }
+});
+
+test("a new experiment after a base change must defend the prior tool's wins even without a new inferred association", async (t) => {
+  const { describeFinding } = await import("../../extension/lib/analyze.js");
+  const e = experiment();
+  e.finding.metric = "classification";
+  e.evidence = {
+    ...describeFinding(evidence(), e.finding),
+    failureCase: {
+      unknowns: 6,
+      roots: 5,
+      repeatedFailures: 2,
+      recovered: 0,
+      candidate: { category: "permission", trainingRoots: 3, validationRoots: 2 },
+    },
+  };
+  reset({
+    ...e,
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: HEAD,
+    reviewedDigest: "reviewed",
+  });
+  const laterHead = "d".repeat(40);
+  previewChecks = [{ name: "exact preview", status: "passed", reason: "verified" }];
+  inspectionChecks = [{ name: "ci", status: "passed", reason: "verified" }];
+  t.after(() => {
+    delete c.verification.recovery;
+  });
+  const roster = (prefix: string) =>
+    Array.from({ length: 20 }, (_, i) => ({
+      id: `private-${prefix}-${i}`,
+      before: i === 0 ? ("abstain" as const) : ("miss" as const),
+    }));
+  const old = roster("one");
+  const retained = old.map((r) => ({
+    ...r,
+    before: r.before === "miss" ? ("solved" as const) : r.before,
+  }));
+  let include = false,
+    executed = 0;
+  const history: string[][] = [];
+  c.verification.recovery = async ({ baseline, head, previousHeads }) => {
+    history.push([...previousHeads]);
+    const challenge = head === HEAD ? old : roster("two");
+    const regressions = include ? retained : [];
+    return {
+      used: [],
+      challenge,
+      regressions,
+      evaluate: async () => {
+        executed++;
+        return {
+          base: baseline,
+          head,
+          results: [...challenge, ...regressions].map((r) => ({
+            id: r.id,
+            after: r.before === "miss" ? ("solved" as const) : r.before,
+          })),
+        };
+      },
+    };
+  };
+  await advance(active.lease);
+  assert.equal(active.experiment?.status, "ready");
+  const former = active.experiment!;
+  active.experiment = {
+    ...experiment(),
+    id: "other-experiment",
+    base: MERGED,
+    status: "review",
+    finding: { ...e.finding, id: "different-diagnostic", metric: "failure" },
+    candidate: { ...candidate(), base: MERGED, head: laterHead },
+    verifiedHead: laterHead,
+    reviewedDigest: "reviewed",
+  };
+  await advance(active.lease);
+  assert.equal(active.experiment.status, "review");
+  assert.equal(executed, 1, "missing prior regressions must fail before scoring");
+  assert.equal(active.experiment.previewHead, undefined);
+  include = true;
+  await advance(active.lease);
+  assert.equal(executed, 2);
+  assert.equal(active.experiment.previewHead, laterHead);
+  assert.deepEqual(history, [[], [HEAD], [HEAD]]);
+  assert.ok(!JSON.stringify([...records.values()]).includes("private-"));
+  active.experiment = former;
+  await advance(active.lease);
+  assert.equal(
+    active.experiment.previewHead,
+    undefined,
+    "a stale experiment may not replace a newer commitment",
+  );
+  assert.equal(executed, 2);
+  assert.deepEqual(writes, []);
+});
+
+test("a damaged tool checkpoint blocks release without discarding the original record or replaying", async () => {
+  const { digest } = await import("../../extension/lib/config.js");
+  reset({
+    ...experiment(),
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: HEAD,
+    previewHead: HEAD,
+    reviewedDigest: "reviewed",
+  });
+  c.policy.mode = "ship";
+  const key = `recovery:${digest(active.experiment!.finding.target)}`;
+  const damaged = { head: HEAD, seal: "invalid", revision: "private-ledger", count: 0 };
+  records.set(key, damaged);
+  const outcome = await advance(active.lease);
+  assert.equal(outcome.action, "done");
+  assert.equal(active.experiment!.status, "blocked");
+  assert.equal(active.experiment!.previewHead, undefined);
+  assert.match(active.experiment!.reason!, /checkpoint/);
+  assert.doesNotMatch(JSON.stringify(outcome), /private-ledger/);
+  assert.deepEqual(records.get(key), damaged);
+  assert.deepEqual(writes, []);
 });

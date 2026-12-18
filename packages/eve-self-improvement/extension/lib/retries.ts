@@ -11,7 +11,7 @@ export function retryOutcomes(calls: readonly Observation[]) {
   const repeatedFailures = new Set<Observation>();
   const groups = new Map<string, Observation[]>();
   for (const call of calls) {
-    if (call.kind !== "tool" || !call.fingerprint) continue;
+    if (call.kind !== "tool" || !call.fingerprint || blocked(call)) continue;
     const { target, session, turn, principal, fingerprint } = call;
     const key = JSON.stringify([target, session, turn, principal, fingerprint]);
     const group = groups.get(key);
@@ -27,10 +27,13 @@ export function retryOutcomes(calls: readonly Observation[]) {
       const duration = call.durationMs ?? -1;
       const timed = Number.isFinite(duration) && duration >= 0;
       const start = timed ? call.at - duration : call.at;
-      const isolated = call.at < earliestStart && (!earlier || earlier.at < start);
+      const isolated =
+        call.at <= earliestStart &&
+        group[i - 1]?.at !== call.at &&
+        (!earlier || (earlier.at < call.at && earlier.at <= start));
       earliestStart = Math.min(earliestStart, start);
       const executed = call.outcome === "completed" || call.outcome === "failed";
-      if (!timed || !isolated || !executed || blocked(call)) {
+      if (!timed || !isolated || !executed) {
         next = undefined;
         continue;
       }

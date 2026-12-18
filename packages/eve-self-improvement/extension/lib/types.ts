@@ -553,7 +553,11 @@ export interface SelfImprovementOptions {
     recovery?: (input: {
       baseline: string;
       head: string;
+      /** Fully qualified tool. Successes are retained per tool in the current installation. */
+      target: string;
       previousHeads: readonly string[];
+      /** Last sealed roster for this tool, including any earlier experiments within ledger retention. */
+      previous?: { head: string; seal: string; count: number };
       preview: Deployment;
     }) => Promise<RecoveryPanel>;
     change?: (input: {

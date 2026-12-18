@@ -2,7 +2,7 @@ import type { Pool } from "pg";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import type { FrictionReport } from "./friction-types.js";
-import type { Storage } from "./storage.js";
+import type { RecoveryWrite, Storage } from "./storage.js";
 import { getVercelOidcToken } from "@vercel/oidc";
 import { namespace, type Config } from "./config.js";
 import type { Active, Experiment, Lease, Observation } from "./types.js";
@@ -29,6 +29,9 @@ const pools = new Map<string, Promise<Pool>>();
 const requirePg = createRequire(import.meta.url);
 const clients = new Map<string, Sql>();
 const initialized = new WeakMap<object, Promise<unknown>>();
+function isRecoveryKey(key: string) {
+  return key.startsWith("recovery:");
+}
 export class PostgresStore implements Storage {
   constructor(
     readonly sql: Sql,
@@ -65,6 +68,7 @@ export class PostgresStore implements Storage {
     return rows[0]?.value ?? null;
   }
   async put(key: string, value: unknown, days = this.ledgerDays): Promise<void> {
+    if (isRecoveryKey(key)) throw new Error("Use fenced save for recovery pointers");
     await this.init();
     await this.sql.query(
       `INSERT INTO eve_evolution_records(namespace,key,value,expires_at) VALUES($1,$2,$3,clock_timestamp()+$4*interval '1 day')
@@ -160,20 +164,68 @@ export class PostgresStore implements Storage {
       experiment: rows[0].value,
     };
   }
-  async save(lease: Lease, experiment: Experiment | null): Promise<void> {
+  async save(lease: Lease, experiment: Experiment | null, recovery?: RecoveryWrite): Promise<void> {
+    if (recovery && !isRecoveryKey(recovery.key))
+      throw new Error("Recovery ledger writes require a recovery: key");
     await this.init();
-    const { rowCount } = await this.sql.query(
-      `WITH saved AS (
-      UPDATE eve_evolution_records SET value=$4::jsonb WHERE namespace=$1 AND key='active' AND lease_owner=$2 AND fence=$3 AND lease_until>clock_timestamp() RETURNING value
-    ) INSERT INTO eve_evolution_records(namespace,key,value,expires_at)
-      SELECT $1,CASE WHEN value IS NULL OR value='null'::jsonb THEN 'last-idle' ELSE 'experiment:'||(value->>'id') END,value,clock_timestamp()+$5*interval '1 day' FROM saved
-      ON CONFLICT(namespace,key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at`,
-      [this.scope, lease.owner, lease.fence, JSON.stringify(experiment), this.ledgerDays],
+    if (!recovery) {
+      const { rowCount } = await this.sql.query(
+        `WITH saved AS (
+        UPDATE eve_evolution_records SET value=$4::jsonb WHERE namespace=$1 AND key='active' AND lease_owner=$2 AND fence=$3 AND lease_until>clock_timestamp() RETURNING value
+      ) INSERT INTO eve_evolution_records(namespace,key,value,expires_at)
+        SELECT $1,CASE WHEN value IS NULL OR value='null'::jsonb THEN 'last-idle' ELSE 'experiment:'||(value->>'id') END,value,clock_timestamp()+$5*interval '1 day' FROM saved
+        ON CONFLICT(namespace,key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at`,
+        [this.scope, lease.owner, lease.fence, JSON.stringify(experiment), this.ledgerDays],
+      );
+      if (!rowCount)
+        throw new Error(
+          "Self-improvement lease expired or was superseded; reconcile before retrying",
+        );
+      return;
+    }
+    const { rows } = await this.sql.query(
+      `WITH held AS (
+        SELECT 1 FROM eve_evolution_records WHERE namespace=$1 AND key='active'
+          AND lease_owner=$2 AND fence=$3 AND lease_until>clock_timestamp() FOR UPDATE
+      ), created AS (
+        INSERT INTO eve_evolution_records(namespace,key,value,expires_at)
+        SELECT $1,$6,$7::jsonb,clock_timestamp()+$5*interval '1 day' FROM held WHERE $8::text IS NULL
+        ON CONFLICT(namespace,key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at
+        WHERE eve_evolution_records.expires_at<=clock_timestamp()
+        RETURNING 1
+      ), advanced AS (
+        UPDATE eve_evolution_records SET value=$7::jsonb, expires_at=clock_timestamp()+$5*interval '1 day'
+        WHERE namespace=$1 AND key=$6 AND value->>'revision'=$8 AND EXISTS (SELECT 1 FROM held)
+          AND (expires_at IS NULL OR expires_at>clock_timestamp())
+        RETURNING 1
+      ), saved AS (
+        UPDATE eve_evolution_records SET value=$4::jsonb WHERE namespace=$1 AND key='active'
+          AND (EXISTS (SELECT 1 FROM created) OR EXISTS (SELECT 1 FROM advanced))
+        RETURNING value
+      ), history AS (
+        INSERT INTO eve_evolution_records(namespace,key,value,expires_at)
+        SELECT $1,CASE WHEN value='null'::jsonb THEN 'last-idle' ELSE 'experiment:'||(value->>'id') END,
+          value,clock_timestamp()+$5*interval '1 day' FROM saved
+        ON CONFLICT(namespace,key) DO UPDATE SET value=excluded.value,expires_at=excluded.expires_at
+        RETURNING 1
+      ) SELECT EXISTS (SELECT 1 FROM held) AS leased, EXISTS (SELECT 1 FROM history) AS saved`,
+      [
+        this.scope,
+        lease.owner,
+        lease.fence,
+        JSON.stringify(experiment),
+        this.ledgerDays,
+        recovery.key,
+        JSON.stringify(recovery.value),
+        recovery.expected,
+      ],
     );
-    if (!rowCount)
+    if (!rows[0]?.leased)
       throw new Error(
         "Self-improvement lease expired or was superseded; reconcile before retrying",
       );
+    if (!rows[0].saved)
+      throw new Error("Self-improvement recovery pointer changed; reconcile before retrying");
   }
   async renew(lease: Lease, leaseMs = 3_600_000): Promise<void> {
     const { rowCount } = await this.sql.query(

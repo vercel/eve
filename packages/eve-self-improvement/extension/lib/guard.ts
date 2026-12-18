@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { isProxy } from "node:util/types";
+import { canonicalInput } from "./input-identity.js";
 import { defineState } from "eve/context";
 import type { ToolContext } from "eve/tools";
 import { blockedInput, isInputFailure } from "./failure.js";
@@ -13,36 +13,6 @@ const rejected = defineState<{
   key: randomBytes(32).toString("hex"),
   entries: [],
 }));
-
-function plainJson(input: unknown): boolean {
-  let remaining = 65_536;
-  const seen = new WeakSet<object>();
-  function visit(value: unknown, depth: number): boolean {
-    if (depth > 32 || --remaining < 0) return false;
-    if (value === null || typeof value === "boolean") return true;
-    if (typeof value === "string") {
-      remaining -= value.length;
-      return remaining >= 0;
-    }
-    if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0);
-    if (typeof value !== "object" || isProxy(value) || seen.has(value)) return false;
-    seen.add(value);
-    const array = Array.isArray(value);
-    if (Object.getPrototypeOf(value) !== (array ? Array.prototype : Object.prototype)) return false;
-    const keys = Reflect.ownKeys(value);
-    if (array && (keys.pop() !== "length" || keys.length !== value.length)) return false;
-    if (keys.length > remaining) return false;
-    for (const key of keys) {
-      if (typeof key !== "string" || key.length > remaining) return false;
-      remaining -= key.length;
-      const property = Object.getOwnPropertyDescriptor(value, key);
-      if (!property?.enumerable || !("value" in property) || !visit(property.value, depth + 1))
-        return false;
-    }
-    return true;
-  }
-  return visit(input, 0);
-}
 
 /**
  * After authorization, guard an ordinary tool against fresh calls repeating a deterministic
@@ -64,10 +34,12 @@ export async function guardToolInput<T>(
     !session.id ||
     !session.turn.id ||
     !toolName ||
-    !callId ||
-    !plainJson(input)
+    !callId
   )
     return execute();
+
+  const canonical = canonicalInput(input);
+  if (canonical === undefined) return execute();
 
   const { key, entries } = rejected.get();
   const digest = (...parts: unknown[]) =>
@@ -82,7 +54,7 @@ export async function guardToolInput<T>(
     caller.issuer,
     caller.principalType,
     caller.principalId,
-    input,
+    canonical,
   );
   const matches = entries.filter((entry) => entry.fingerprint === fingerprint);
   if (matches.some((entry) => entry.call === call)) return execute();

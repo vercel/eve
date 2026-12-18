@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { BlobNotFoundError, BlobPreconditionFailedError, del, get, list, put } from "@vercel/blob";
 import type { FrictionReport } from "./friction-types.js";
 import { digest } from "./config.js";
-import type { Storage } from "./storage.js";
+import type { RecoveryWrite, Storage } from "./storage.js";
 import type { Active, Experiment, Lease, Observation } from "./types.js";
 
 export interface BlobObject {
@@ -171,6 +171,16 @@ const initial = (): Control => ({
   experiment: null,
   records: {},
 });
+function isRecoveryKey(key: string) {
+  return key.startsWith("recovery:");
+}
+function activeRecoveryRevision(entry: Entry | undefined, now: number): string | null | undefined {
+  if (!entry || entry.expiresAt <= now) return null;
+  const value = entry.value as { revision?: unknown } | null;
+  return value && typeof value === "object" && typeof value.revision === "string"
+    ? value.revision
+    : undefined;
+}
 
 export class BlobStore implements Storage {
   readonly prefix: string;
@@ -233,6 +243,7 @@ export class BlobStore implements Storage {
   }
   async put(key: string, value: unknown, days = this.ledgerDays): Promise<void> {
     if (key === "active") throw new Error("Use fenced save for the active experiment");
+    if (isRecoveryKey(key)) throw new Error("Use fenced save for recovery pointers");
     await this.change((state) => {
       Object.defineProperty(state.records, key, {
         value: { value, expiresAt: this.now() + days * DAY },
@@ -276,13 +287,22 @@ export class BlobStore implements Storage {
       };
     });
   }
-  async save(lease: Lease, experiment: Experiment | null): Promise<void> {
+  async save(lease: Lease, experiment: Experiment | null, recovery?: RecoveryWrite): Promise<void> {
+    if (recovery && !isRecoveryKey(recovery.key))
+      throw new Error("Recovery ledger writes require a recovery: key");
     await this.change((state) => {
       this.checkLease(state, lease);
+      const expiresAt = this.now() + this.ledgerDays * DAY;
+      if (recovery) {
+        const currentRevision = activeRecoveryRevision(state.records[recovery.key], this.now());
+        if (currentRevision !== recovery.expected)
+          throw new Error("Self-improvement recovery pointer changed; reconcile before retrying");
+        state.records[recovery.key] = { value: recovery.value, expiresAt };
+      }
       state.experiment = experiment;
       state.records[experiment ? `experiment:${experiment.id}` : "last-idle"] = {
         value: experiment,
-        expiresAt: this.now() + this.ledgerDays * DAY,
+        expiresAt,
       };
       return { value: undefined, write: true };
     });

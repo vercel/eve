@@ -43,6 +43,13 @@ const reject = async () => {
 };
 const accept = async () => "ok";
 
+function permutations<T>(items: readonly T[]): T[][] {
+  if (items.length <= 1) return [Array.from(items)];
+  return items.flatMap((item, index) =>
+    permutations(items.filter((_, current) => current !== index)).map((rest) => [item, ...rest]),
+  );
+}
+
 test("a declared rejection survives a checkpoint, blocks a fresh call, and allows replay", async () => {
   const execute = mock.fn(reject);
   await assert.rejects(guardToolInput(first, input, execute), (error) => error === invalid);
@@ -60,6 +67,7 @@ test("a declared rejection survives a checkpoint, blocks a fresh call, and allow
 test("changed arguments, fully qualified tool, principal, session or turn still execute", async () => {
   await assert.rejects(guardToolInput(first, input, reject), invalid);
   assert.equal(await guardToolInput(next, { ...input, filters: [true, null, 4] }, accept), "ok");
+  assert.equal(await guardToolInput(next, { ...input, filters: [null, true, 3] }, accept), "ok");
   assert.equal(await guardToolInput({ ...next, toolName: "two__lookup" }, input, accept), "ok");
   for (const change of [
     { principalId: "other" },
@@ -126,6 +134,55 @@ test("ambiguous callers and lossy or unsafe JSON never seed a block", async () =
   }
   assert.equal(getter.mock.callCount(), 0);
   assert.equal(saved, undefined);
+});
+
+test("canonicalizes dictionary key order before matching a rejected input", async () => {
+  const entries = [
+    ["alpha", 1],
+    ["bravo", "two"],
+    ["charlie", true],
+    ["delta", null],
+    ["echo", [1, 2, 3]],
+  ] as const;
+  const execute = mock.fn(reject);
+  await assert.rejects(
+    guardToolInput(first, Object.fromEntries(entries), execute),
+    (error) => error === invalid,
+  );
+
+  for (const permuted of permutations(entries)) {
+    await assert.rejects(guardToolInput(next, Object.fromEntries(permuted), execute), {
+      name: "EveToolFailure.repeat_blocked",
+    });
+  }
+
+  assert.equal(execute.mock.callCount(), 1);
+});
+
+test("canonicalizes nested dictionaries without changing array order", async () => {
+  const nested = [
+    ["left", 1],
+    ["middle", 2],
+    ["right", 3],
+  ] as const;
+  await assert.rejects(
+    guardToolInput(first, { filters: Object.fromEntries(nested), values: [1, 2, 3] }, reject),
+    invalid,
+  );
+
+  for (const permuted of permutations(nested)) {
+    await assert.rejects(
+      guardToolInput(next, { filters: Object.fromEntries(permuted), values: [1, 2, 3] }, accept),
+      {
+        name: "EveToolFailure.repeat_blocked",
+      },
+    );
+  }
+
+  assert.equal(
+    await guardToolInput(next, { filters: Object.fromEntries(nested), values: [3, 2, 1] }, accept),
+    "ok",
+  );
 });
 
 test("only a bounded window of rejected inputs stays blocked", async () => {

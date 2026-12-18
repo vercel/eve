@@ -301,7 +301,14 @@ test("HMAC pseudonyms are stable per key without raw identifiers/arguments", () 
     });
   assert.equal(pseudonym(c, "user@example.com"), pseudonym(c, "user@example.com"));
   assert.notEqual(pseudonym(c, "user@example.com"), pseudonym(other, "user@example.com"));
-  assert.ok(!fingerprint(c, { password: "fixture-private" }).includes("fixture-private"));
+  const key = fingerprint(c, { password: "fixture-private" });
+  assert.ok(key && !key.includes("fixture-private"));
+  assert.equal(
+    fingerprint(c, { args: { a: 1, b: [2, 3] } }),
+    fingerprint(c, { args: { b: [2, 3], a: 1 } }),
+  );
+  assert.notEqual(fingerprint(c, [1, 2]), fingerprint(c, [2, 1]));
+  assert.equal(fingerprint(c, { args: undefined }), undefined);
 });
 
 test("Agent Runs pagination reads past 25 pages by default for high-traffic windows", async () => {

@@ -48,15 +48,11 @@ test("retries require the same tool, session, turn, caller and nonempty fingerpr
 
 test("uncertain or unexecuted attempts cannot bridge a failure to a later success", () => {
   for (const barrier of [
-    attempt(20, {
-      outcome: "failed",
-      repeatBlocked: true,
-    }),
     attempt(20, { outcome: "rejected" }),
     attempt(20, { outcome: "abandoned" }),
     attempt(20, { outcome: "interrupted", degraded: true }),
     attempt(20, { durationMs: undefined }),
-    attempt(20, { durationMs: 10 }),
+    attempt(20, { durationMs: 11 }),
   ]) {
     const calls = [attempt(10, { outcome: "failed" }), barrier, attempt(30)];
     assert.equal(retryOutcomes(calls).retried.size, 0);
@@ -80,4 +76,31 @@ test("tied or overlapping attempts cannot receive or confer retry credit", () =>
   const { retried, recovered } = retryOutcomes(calls);
   assert.deepEqual([...retried], [last]);
   assert.ok(recovered.has(last));
+});
+
+test("a blocked repeat is not an execution and cannot hide the next real retry", () => {
+  const first = attempt(10, { outcome: "failed" });
+  const suppressed = attempt(15, { outcome: "failed", repeatBlocked: true });
+  assert.equal(retryOutcomes([first, suppressed]).retried.size, 0);
+  const result = retryOutcomes([first, suppressed, attempt(20)]);
+  assert.deepEqual([...result.recovered], [first]);
+  assert.equal(result.repeatedFailures.size, 0);
+});
+
+test("back-to-back executions can recover, but equal completion timestamps cannot establish order", () => {
+  const failed = attempt(10, { outcome: "failed" });
+  const retried = attempt(20, { durationMs: 10, outcome: "failed" });
+  const result = retryOutcomes([attempt(30, { durationMs: 10 }), failed, retried]);
+  assert.deepEqual([...result.repeatedFailures], [failed]);
+  assert.deepEqual([...result.recovered], [retried]);
+  const tied = attempt(10, { durationMs: 0 });
+  for (const calls of [
+    [tied, failed],
+    [failed, tied],
+  ]) {
+    assert.equal(
+      retryOutcomes([attempt(5, { outcome: "failed" }), ...calls, attempt(20)]).retried.size,
+      0,
+    );
+  }
 });
