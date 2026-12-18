@@ -190,13 +190,21 @@ describe("public destination HTTP/HTTPS transport", () => {
         ),
       ).rejects.toMatchObject({ code: "ZSTD_error_frameParameter_windowTooLarge" });
 
-      await expect(
-        requestPublicDestination(
-          `${baseUrl}/gzip-bomb`,
-          { allowLoopback: true },
-          { maxResponseSize: 16 * 1024 },
-        ),
-      ).rejects.toBeInstanceOf(ResponseTooLargeError);
+      const uncaughtOnOverflow: unknown[] = [];
+      process.setUncaughtExceptionCaptureCallback((error) => uncaughtOnOverflow.push(error));
+      try {
+        await expect(
+          requestPublicDestination(
+            `${baseUrl}/gzip-bomb`,
+            { allowLoopback: true },
+            { maxResponseSize: 16 * 1024 },
+          ),
+        ).rejects.toBeInstanceOf(ResponseTooLargeError);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(uncaughtOnOverflow).toEqual([]);
+      } finally {
+        process.setUncaughtExceptionCaptureCallback(null);
+      }
 
       await expect(
         requestPublicDestination(

@@ -257,10 +257,17 @@ async function readBoundedNodeBody(
 
       const replay = Readable.from(replayChunks(firstChunk, iterator, maxResponseSize));
       const decoders = encodings.map((encoding) => DECODERS[encoding]!());
+      replay.on("error", IGNORE_ERROR);
+      for (const decoder of decoders) {
+        decoder.on("error", IGNORE_ERROR);
+      }
       ownedStreams.push(replay, ...decoders);
       stream = replay;
-      for (const decoder of decoders) {
-        stream = compose(stream, decoder);
+      for (let index = 0; index < decoders.length; index += 1) {
+        stream = compose(stream, decoders[index]!);
+        if (index + 1 < decoders.length) {
+          stream.on("error", IGNORE_ERROR);
+        }
         ownedStreams.push(stream);
       }
     }
@@ -270,11 +277,13 @@ async function readBoundedNodeBody(
 
     for await (const rawChunk of stream) {
       if (signal?.aborted) {
+        destroyQuietly(...ownedStreams, req);
         throw abortReason(signal);
       }
       const chunk = toUint8Array(rawChunk);
       byteLength += chunk.byteLength;
       if (byteLength > maxResponseSize) {
+        destroyQuietly(...ownedStreams, req);
         throw new ResponseTooLargeError(maxResponseSize);
       }
       chunks.push(chunk);
@@ -439,10 +448,13 @@ function toUint8Array(value: unknown): Uint8Array {
   return new Uint8Array(Buffer.from(String(value)));
 }
 
+const IGNORE_ERROR = () => {};
+
 function destroyQuietly(...targets: ReadonlyArray<Readable | Transform | ClientRequest>): void {
   for (const target of targets) {
+    target.off("error", IGNORE_ERROR);
+    target.on("error", IGNORE_ERROR);
     if (!target.destroyed) {
-      target.on("error", () => {});
       target.destroy();
     }
   }
