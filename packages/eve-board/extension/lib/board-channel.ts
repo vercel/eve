@@ -57,6 +57,7 @@ import {
   type BoardMatch,
   type BoardMessage,
   type BoardPostOptions,
+  type BoardReaction,
   type BoardSettings,
 } from "./client.ts";
 import {
@@ -64,14 +65,17 @@ import {
   boardSessionAddress,
   boardThreadId,
   defaultBoardAuth,
+  defaultReactionAuth,
   fetchBoardAttachment,
   formatBoardContext,
+  formatReactionContext,
   formatTaskContext,
   formatTaskFollowUpContext,
   formatWatchContext,
   withoutChannelAttributes,
 } from "./inbound.ts";
 import type {
+  BoardReactionResolver,
   BoardSessionResolver,
   BoardTarget,
   BoardTargetResolver,
@@ -338,6 +342,7 @@ export function createBoardChannel(
           from,
           omitReply: omitReply(),
           resolve: settings().multiTenant?.resolve,
+          resolveReaction: settings().multiTenant?.resolveReaction,
           session: settings().multiTenant?.session,
           wakeContext: options.wakeContext,
         }),
@@ -814,6 +819,7 @@ interface Wake {
   readonly name: string | undefined;
   readonly profile: string;
   readonly resolve: BoardTargetResolver | undefined;
+  readonly resolveReaction: BoardReactionResolver | undefined;
   readonly scoped: boolean;
   readonly team: string | undefined;
   readonly tenant: BoardTenant;
@@ -832,6 +838,7 @@ export async function drainMatches(
         readonly from: ChannelFrom<BoardChannelState>;
         readonly wait?: number;
         readonly resolve?: BoardTargetResolver;
+        readonly resolveReaction?: BoardReactionResolver;
         readonly session?: BoardSessionResolver;
         readonly wakeContext?: BoardChannelConfig["wakeContext"];
       }
@@ -842,6 +849,7 @@ export async function drainMatches(
         readonly from: ChannelFrom<BoardChannelState>;
         readonly wait?: number;
         readonly resolve?: BoardTargetResolver;
+        readonly resolveReaction?: BoardReactionResolver;
         readonly session?: BoardSessionResolver;
         readonly wakeContext?: BoardChannelConfig["wakeContext"];
       },
@@ -856,6 +864,9 @@ export async function drainMatches(
     options.session ?? ("settings" in options ? options.settings.multiTenant?.session : undefined);
   const resolve =
     options.resolve ?? ("settings" in options ? options.settings.multiTenant?.resolve : undefined);
+  const resolveReaction =
+    options.resolveReaction ??
+    ("settings" in options ? options.settings.multiTenant?.resolveReaction : undefined);
   const tenant = boardTenant(target);
   const sessionFor = async (resolved: {
     readonly profile: string;
@@ -915,6 +926,7 @@ export async function drainMatches(
     name: target.name,
     profile: watchProfile,
     resolve,
+    resolveReaction,
     scoped: target.tenant !== undefined || session !== undefined,
     team: target.tenant?.team ?? undefined,
     tenant,
@@ -974,6 +986,7 @@ interface Delivery {
   readonly watch?: string;
   readonly task?: BoardClaim;
   readonly releaseOnIdle?: boolean;
+  readonly reaction?: BoardReaction;
   readonly attributes?: Readonly<Record<string, string>>;
   readonly text?: string;
   readonly answerText?: string;
@@ -990,6 +1003,24 @@ async function deliverMatch(wake: Wake, match: BoardMatch): Promise<boolean> {
       profile: wake.profile,
     });
     return false;
+  }
+  if (event.type === "reaction.added") {
+    if (wake.resolveReaction === undefined) return false;
+    const message = event.message;
+    const reaction = event.reaction;
+    if (message === undefined || message.deleted || reaction === undefined) return false;
+    const deliveries = await resolvedReactionDeliveries(
+      wake,
+      wake.resolveReaction,
+      match,
+      message,
+      reaction,
+    );
+    let delivered = false;
+    for (const delivery of deliveries) {
+      if (await deliver(wake, message, delivery)) delivered = true;
+    }
+    return delivered;
   }
   if (event.type !== "message.posted") {
     return wake.resolve === undefined
@@ -1143,6 +1174,59 @@ async function resolvedDeliveries(
       ...(target.authAttributes !== undefined && { attributes: target.authAttributes }),
       ...(target.text !== undefined && { text: target.text }),
       ...(target.answerText !== undefined && { answerText: target.answerText }),
+    });
+  }
+  return deliveries;
+}
+
+async function resolvedReactionDeliveries(
+  wake: Wake,
+  resolveReaction: BoardReactionResolver,
+  match: BoardMatch,
+  message: BoardMessage,
+  reaction: BoardReaction,
+): Promise<readonly Delivery[]> {
+  let root: Promise<BoardMessage> | undefined;
+  const targets = await resolveReaction({
+    actor: reaction.actor,
+    by: reaction.by,
+    emoji: reaction.emoji,
+    kind: "reaction",
+    matchId: match.id,
+    message,
+    self: wake.self,
+    tenant: wake.tenant,
+    thread: () =>
+      (root ??= wake.deployment
+        .thread(message.re ?? message.id, { limit: 1 })
+        .then((thread) => thread.message)),
+    watcher: match.watcher,
+  });
+  const reactor = reaction.actor?.name ?? reaction.actor?.handle ?? reaction.by.actor;
+  const defaultText = `${reactor} reacted :${reaction.emoji}: to message #${message.id} in board thread #${boardThreadId(message)}.`;
+  const deliveries: Delivery[] = [];
+  for (const target of targets) {
+    if (reaction.by.actor === profileActor(wake.self, target.profile)) continue;
+    const grants = await wake.sessionFor(target);
+    if (grants === null) {
+      log.warn("a resolved session may no longer act on this board; skipped it", {
+        profile: target.profile,
+      });
+      continue;
+    }
+    deliveries.push({
+      address: sessionAddress(wake, target.sessionAddress),
+      can: grants.can,
+      context: [
+        formatReactionContext(message, reaction, wake.boardKey, { omitReply: wake.omitReply }),
+      ],
+      idempotencyKey: `${keyPrefix(wake)}:reaction:${match.id}:${target.profile}`,
+      profile: target.profile,
+      reaction,
+      reply: false,
+      text: target.text ?? defaultText,
+      typing: grants.model,
+      ...(target.authAttributes !== undefined && { attributes: target.authAttributes }),
     });
   }
   return deliveries;
@@ -1315,14 +1399,24 @@ async function deliver(wake: Wake, message: BoardMessage, delivery: Delivery): P
   const recipient =
     delivery.profile === undefined ? wake.self.actor : profileActor(wake.self, delivery.profile);
   const selfSchedule =
-    delivery.reply && message.by.actor === recipient && message.schedule !== undefined;
-  const defaults = defaultBoardAuth(message, {
-    key: wake.key,
-    name: wake.name,
-    selfSchedule,
-    shorthand: wake.shorthand,
-    ...(delivery.watch !== undefined && { watch: delivery.watch }),
-  });
+    delivery.reaction === undefined &&
+    delivery.reply &&
+    message.by.actor === recipient &&
+    message.schedule !== undefined;
+  const defaults =
+    delivery.reaction !== undefined
+      ? defaultReactionAuth(message, delivery.reaction, {
+          key: wake.key,
+          name: wake.name,
+          shorthand: wake.shorthand,
+        })
+      : defaultBoardAuth(message, {
+          key: wake.key,
+          name: wake.name,
+          selfSchedule,
+          shorthand: wake.shorthand,
+          ...(delivery.watch !== undefined && { watch: delivery.watch }),
+        });
   if (delivery.typing !== undefined && !selfSchedule) {
     await delivery.typing
       .typing(boardThreadId(message), THINKING_STATUS, { lease: WAKE_TYPING_LEASE_SECONDS })
@@ -1331,7 +1425,7 @@ async function deliver(wake: Wake, message: BoardMessage, delivery: Delivery): P
   const state: BoardChannelState = {
     ...(boardKey !== undefined && { board: boardKey }),
     channel: message.channel,
-    incomingMessageId: message.id,
+    ...(delivery.reaction === undefined && { incomingMessageId: message.id }),
     noSync: message.noSync === true,
     ...(delivery.profile !== undefined && { profile: delivery.profile }),
     ...(wake.team !== undefined && { team: wake.team }),
@@ -1357,6 +1451,7 @@ async function deliver(wake: Wake, message: BoardMessage, delivery: Delivery): P
     context: extra === undefined || extra === "" ? delivery.context : [...delivery.context, extra],
     idempotencyKey: delivery.idempotencyKey,
     notice: delivery.typing ?? wake.model,
+    plainText: delivery.reaction !== undefined,
     reply: delivery.reply,
     selfSchedule,
     state,
@@ -1380,6 +1475,7 @@ async function deliverToSession(
     readonly text?: string;
     readonly answerText?: string;
     readonly notice: BoardClient;
+    readonly plainText?: boolean;
   },
 ) {
   const { auth, idempotencyKey, state } = input;
@@ -1399,10 +1495,13 @@ async function deliverToSession(
     }
     return true;
   }
-  const content = boardMessageContent(
-    input.text === undefined ? message : { ...message, text: input.text },
-    input.boardKey,
-  );
+  const content =
+    input.plainText === true
+      ? (input.text ?? "")
+      : boardMessageContent(
+          input.text === undefined ? message : { ...message, text: input.text },
+          input.boardKey,
+        );
   return sendRecovering(source, content, {
     auth,
     context: [...input.context],

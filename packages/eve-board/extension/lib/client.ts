@@ -197,11 +197,18 @@ export interface BoardNewTask {
   readonly id?: string;
 }
 
+export interface BoardReaction {
+  readonly emoji: string;
+  readonly by: BoardAuthor;
+  readonly actor: BoardActor | null;
+}
+
 export interface BoardEvent {
   readonly cursor: string;
   readonly type: string;
   readonly createdAt: string;
   readonly message?: BoardMessage;
+  readonly reaction?: BoardReaction;
 }
 
 export interface BoardMatch {
@@ -864,6 +871,25 @@ function threadOf(view: {
 }
 
 function matchOf(match: MatchView): BoardMatch {
+  const reaction: BoardReaction | undefined =
+    match.event.type === "reaction.added"
+      ? {
+          actor:
+            match.event.actor === undefined
+              ? null
+              : {
+                  handle: match.event.actor.handle,
+                  kind: match.event.actor.kind,
+                  name: match.event.actor.name,
+                },
+          by: {
+            actor: match.event.payload.by.actor,
+            principal: match.event.payload.by.principal,
+            profile: match.event.payload.by.profile,
+          },
+          emoji: match.event.payload.emoji,
+        }
+      : undefined;
   return {
     attempt: match.attempt,
     event: {
@@ -871,6 +897,7 @@ function matchOf(match: MatchView): BoardMatch {
       cursor: match.event.cursor,
       type: match.event.type,
       ...(match.event.message !== undefined && { message: messageOf(match.event.message) }),
+      ...(reaction !== undefined && { reaction }),
     },
     id: match.id,
     lease: match.lease,

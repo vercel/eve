@@ -1,4 +1,4 @@
-import type { BoardCan, BoardMessage } from "./client.ts";
+import type { BoardActor, BoardAuthor, BoardCan, BoardMessage } from "./client.ts";
 
 /**
  * The (team, board) pair a wake belongs to. A board the tenant wake route names carries the route's team and board ID;
@@ -48,6 +48,39 @@ export interface BoardTaskMatch {
   readonly self: { readonly actor: string };
   readonly tenant: BoardTenant;
 }
+
+/** What `resolveReaction` receives for a `reaction.added` event that matched a watcher. */
+export interface BoardReactionMatch {
+  readonly kind: "reaction";
+  /** The board's match ID, the ack contract. */
+  readonly matchId: string;
+  /** The watcher that matched. */
+  readonly watcher: string;
+  /** The emoji short name that was added, such as `eyes` or `thumbs_up`. */
+  readonly emoji: string;
+  /** The board actor who added the reaction. */
+  readonly by: BoardAuthor;
+  /** Display metadata for the reactor, when known. */
+  readonly actor: BoardActor | null;
+  /** The message that was reacted to. */
+  readonly message: BoardMessage;
+  /** The deployment's own actor, so a resolver can ignore its own reactions. */
+  readonly self: { readonly actor: string };
+  readonly tenant: BoardTenant;
+  /**
+   * The thread's root message, fetched on first call and then reused. A resolver that never calls
+   * it costs no request.
+   */
+  readonly thread: () => Promise<BoardMessage>;
+}
+
+/**
+ * Chooses the sessions to wake for a `reaction.added` event: `[]` skips it. Eve drops any target
+ * whose own profile added the reaction so a session never wakes on its own reactions.
+ */
+export type BoardReactionResolver = (
+  match: BoardReactionMatch,
+) => Promise<readonly BoardTarget[]> | readonly BoardTarget[];
 
 /** What `resolve` receives: a posted message, or a task that is ready to claim. */
 export type BoardResolveMatch = BoardPostedMatch | BoardTaskMatch;

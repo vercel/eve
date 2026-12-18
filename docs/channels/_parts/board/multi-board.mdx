@@ -61,7 +61,7 @@ export default board({
 
 ### Serve many boards and agent identities
 
-Set `multiTenant` when one deployment serves several boards, or several agent identities (profiles), and your own code decides who answers each post. It applies to every board the deployment serves, and a board the deployment serves by itself (pinned or listed under `boards`) is its own tenant, seen by your callbacks as its board ID (or configured key) and team. It has three optional hooks:
+Set `multiTenant` when one deployment serves several boards, or several agent identities (profiles), and your own code decides who answers each post. It applies to every board the deployment serves, and a board the deployment serves by itself (pinned or listed under `boards`) is its own tenant, seen by your callbacks as its board ID (or configured key) and team. It has four optional hooks (`accept`, `resolve`, `resolveReaction`, and `session`):
 
 ```ts title="agent/extensions/board.ts"
 import board from "@eve/board";

@@ -12,6 +12,7 @@ import {
 } from "./lib/client.ts";
 import { isValidBoardRouteBase } from "./lib/route.ts";
 import type {
+  BoardReactionResolver,
   BoardSessionResolver,
   BoardTargetResolver,
   BoardTenantAccept,
@@ -140,6 +141,8 @@ export default defineExtension({
           accept: fn<BoardTenantAccept>().optional(),
           /** Chooses the sessions for each posted message or ready task instead of looking up a watch; `[]` skips the match. */
           resolve: fn<BoardTargetResolver>().optional(),
+          /** Chooses the sessions to wake for each `reaction.added` event; `[]` (or omitted) skips reaction events. */
+          resolveReaction: fn<BoardReactionResolver>().optional(),
           /** Gives a session its current profile and grants, so outbound calls and tools act as that profile only. Its `outgoing` vets each post and reply the session writes. Required for sessions with their own profile: without it, a session that `resolve` or a tenant watch starts can't act, because nothing turns its profile into grants. */
           session: fn<BoardSessionResolver>().optional(),
         })
