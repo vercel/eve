@@ -82,7 +82,8 @@ test("only a current human maintainer approval for the triggering head authorize
     assert.equal(await approved(fixture(options)), false);
 });
 
-test("one approval retries blocked runs, not failed tests, superseded attempts or other PRs", async () => {
+test("one approval retries blocked runs, not failed tests, superseded attempts or other PRs", async (t) => {
+  t.mock.method(globalThis, "setTimeout", (callback) => callback());
   const deps = fixture({
     runs: [
       run,
@@ -92,7 +93,7 @@ test("one approval retries blocked runs, not failed tests, superseded attempts o
       { ...run, workflow_id: 4, id: 888, pull_requests: [{ number: 8 }] },
     ],
   });
-  await retryBlocked(deps, async () => {});
+  await retryBlocked(deps);
   assert.deepEqual(deps.retried, [123, 789]);
 });
 
@@ -102,13 +103,49 @@ test("retargeting a non-default base to main cannot authorize the original run",
   assert.equal(await approved(deps), false);
 });
 
-test("an early review retries a gate that reports failure after the review", async () => {
+test("an early review retries a gate that reports failure after the review", async (t) => {
+  t.mock.method(globalThis, "setTimeout", (callback) => callback());
   const deps = fixture({ runs: [{ ...run, status: "in_progress", conclusion: null }] });
   let reads = 0;
   deps.github.rest.actions.listJobsForWorkflowRun = async () => ({
     data: { jobs: reads++ ? [blocked] : [] },
   });
-  await retryBlocked(deps, async () => {});
+  await retryBlocked(deps);
+  assert.deepEqual(deps.retried, [123]);
+});
+
+test("a skipped duplicate does not hide the canonical approval failure", async () => {
+  const deps = fixture({ runs: [{ ...run, id: 124 }, run] });
+  deps.github.rest.actions.listJobsForWorkflowRun = async ({ run_id }) => ({
+    data: {
+      jobs: run_id === 124 ? [{ name: "approve bot PR", conclusion: "skipped" }] : [blocked],
+    },
+  });
+  await retryBlocked(deps);
+  assert.deepEqual(deps.retried, [123]);
+});
+
+test("a newer approved run with a failing test prevents a stale retry", async () => {
+  const deps = fixture({ runs: [{ ...run, id: 124 }, run] });
+  deps.github.rest.actions.listJobsForWorkflowRun = async ({ run_id }) => ({
+    data: { jobs: run_id === 124 ? [{ ...blocked, conclusion: "success" }] : [blocked] },
+  });
+  await retryBlocked(deps);
+  assert.deepEqual(deps.retried, []);
+});
+
+test("approval survives an independent job running for ten more minutes", async (t) => {
+  let elapsed = 0;
+  t.mock.method(globalThis, "setTimeout", (callback, ms) => {
+    elapsed += ms;
+    callback();
+  });
+  const active = { ...run, status: "in_progress", conclusion: null };
+  const deps = fixture({ runs: [active] });
+  deps.github.rest.actions.getWorkflowRun = async () => ({
+    data: elapsed < 600_000 ? active : run,
+  });
+  await retryBlocked(deps);
   assert.deepEqual(deps.retried, [123]);
 });
 
