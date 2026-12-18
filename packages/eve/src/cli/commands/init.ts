@@ -75,6 +75,7 @@ import {
   type PreparedInitProject,
 } from "./init-project.js";
 import { cleanupFreshInitTarget, workspaceFailureNote } from "./init-recovery.js";
+import { scaffoldTemplateProject, parseTemplateSource } from "./init-template.js";
 import { hasInteractiveTerminal } from "./preconditions.js";
 import { resolveInitTarget } from "./init-target.js";
 
@@ -90,6 +91,7 @@ export interface InitCommandDependencies {
   now: () => number;
   runPackageManagerInstall: typeof runPackageManagerInstall;
   scaffoldBaseProject: typeof scaffoldBaseProject;
+  scaffoldTemplateProject?: typeof scaffoldTemplateProject;
   hasInteractiveTerminal: typeof hasInteractiveTerminal;
   spawnPackageManager: typeof spawnPackageManager;
   startGitInitialization: typeof startGitInitialization;
@@ -107,6 +109,7 @@ const defaultDependencies: InitCommandDependencies = {
   now: () => performance.now(),
   runPackageManagerInstall,
   scaffoldBaseProject,
+  scaffoldTemplateProject,
   hasInteractiveTerminal,
   spawnPackageManager,
   startGitInitialization,
@@ -247,6 +250,21 @@ type InitTerminalTracker = (
   failureCode?: EveCliSetupFailureCode,
 ) => void;
 
+function assertValidTemplateOptions(options: InitCommandOptions): void {
+  if (options.template === undefined) return;
+  parseTemplateSource(options.template);
+  const incompatible: string[] = [];
+  if (options.agents !== undefined) incompatible.push("--agents");
+  if (options.model !== undefined) incompatible.push("--model");
+  if (options.reasoning !== undefined) incompatible.push("--reasoning");
+  if (options.channelWebNextjs === true) incompatible.push("--channel-web-nextjs");
+  if (incompatible.length > 0) {
+    throw new Error(
+      `Cannot combine --template with ${incompatible.join(", ")}. Templates define their own agent configuration.`,
+    );
+  }
+}
+
 async function runInitSteps(input: {
   dependencies: InitCommandDependencies;
   logger: InitCliLogger;
@@ -272,7 +290,13 @@ async function runInitSteps(input: {
     startOnboarding,
   } = input;
   const debug = isLogLevelEnabled("debug");
+  assertValidTemplateOptions(options);
   const initTarget = await resolveInitTarget({ parentDirectory, target });
+  if (options.template !== undefined && initTarget.kind === "existing") {
+    throw new Error(
+      `Cannot use --template in existing project "${initTarget.projectPath}". Pass a new directory name, such as \`eve init my-agent --template ${options.template}\`.`,
+    );
+  }
   const evePackage = resolveInitEvePackageOverride();
 
   const startedAt = dependencies.now();
@@ -286,62 +310,118 @@ async function runInitSteps(input: {
   let activeInitStep: EveCliSetupStep = "scaffold";
   let installFailureCode: EveCliSetupFailureCode | undefined;
   try {
-    const scaffoldPhase = initTarget.kind === "fresh" ? "creating agent" : "adding agent";
+    const scaffoldPhase =
+      options.template !== undefined
+        ? "fetching template"
+        : initTarget.kind === "fresh"
+          ? "creating agent"
+          : "adding agent";
     trackStep?.(activeInitStep);
-    progress.update(initTarget.kind === "fresh" ? "Creating agent" : "Adding agent");
+    progress.update(
+      options.template !== undefined
+        ? "Fetching template"
+        : initTarget.kind === "fresh"
+          ? "Creating agent"
+          : "Adding agent",
+    );
     initLog.debug(scaffoldPhase);
     const agentStartedAt = dependencies.now();
     let project: PreparedInitProject;
     if (initTarget.kind === "fresh") {
-      const packageManager = await resolveScaffoldPackageManager(
-        initTarget.projectPath,
-        dependencies,
-      );
-      const workspaceMember = isPackageManagerWorkspaceMember(
-        packageManager,
-        initTarget.projectPath,
-      );
-      let scaffold: Awaited<ReturnType<typeof scaffoldProject>>;
-      try {
-        scaffold = await scaffoldProject(
-          initTarget.projectPath,
-          initTarget.projectName,
-          initTarget.createInPlace,
+      if (options.template !== undefined) {
+        const templateScaffolder = dependencies.scaffoldTemplateProject ?? scaffoldTemplateProject;
+        let projectPath: string;
+        try {
+          const result = await templateScaffolder({
+            createInPlace: initTarget.createInPlace,
+            overwriteExisting: initTarget.overwriteExisting,
+            projectName: initTarget.projectName,
+            projectPath: initTarget.projectPath,
+            template: options.template,
+          });
+          projectPath = result.projectPath;
+        } catch (error) {
+          if (initTarget.failurePolicy === "clear") {
+            const cleaned = await cleanupFreshInitTarget(
+              initTarget.projectPath,
+              initTarget.failurePolicy,
+              initTarget.preservedEntries,
+            );
+            const detail = error instanceof Error ? error.message : String(error);
+            const cleanup = cleaned
+              ? `eve restored "${initTarget.projectPath}" to its original state.`
+              : `eve could not completely clean "${initTarget.projectPath}".`;
+            throw new Error(`${detail}\n\n${cleanup}`);
+          }
+          throw error;
+        }
+        const detected = await dependencies.detectPackageManager(projectPath);
+        const packageManager =
+          detected.source === "default"
+            ? await resolveScaffoldPackageManager(projectPath, dependencies)
+            : detected.kind;
+        const workspaceMember = isPackageManagerWorkspaceMember(packageManager, projectPath);
+        project = {
+          failurePolicy: initTarget.failurePolicy,
+          kind: "created",
           packageManager,
-          options,
+          preservedTargetEntries: initTarget.preservedEntries,
+          projectPath,
+          retryCommand: `eve init ${initTarget.projectPath} --template ${options.template}`,
+          workspaceMember,
+          workspaceRootMutations: [],
+        };
+      } else {
+        const packageManager = await resolveScaffoldPackageManager(
+          initTarget.projectPath,
           dependencies,
-          evePackage,
-          initTarget.overwriteExisting,
         );
-      } catch (error) {
-        if (initTarget.failurePolicy === "clear") {
-          const cleaned = await cleanupFreshInitTarget(
+        const workspaceMember = isPackageManagerWorkspaceMember(
+          packageManager,
+          initTarget.projectPath,
+        );
+        let scaffold: Awaited<ReturnType<typeof scaffoldProject>>;
+        try {
+          scaffold = await scaffoldProject(
             initTarget.projectPath,
-            initTarget.failurePolicy,
-            initTarget.preservedEntries,
+            initTarget.projectName,
+            initTarget.createInPlace,
+            packageManager,
+            options,
+            dependencies,
+            evePackage,
+            initTarget.overwriteExisting,
           );
-          const detail = error instanceof Error ? error.message : String(error);
-          const cleanup = cleaned
-            ? `eve restored "${initTarget.projectPath}" to its original state.`
-            : `eve could not completely clean "${initTarget.projectPath}".`;
-          throw new Error(`${detail}\n\n${cleanup}${workspaceFailureNote(workspaceMember)}`);
+        } catch (error) {
+          if (initTarget.failurePolicy === "clear") {
+            const cleaned = await cleanupFreshInitTarget(
+              initTarget.projectPath,
+              initTarget.failurePolicy,
+              initTarget.preservedEntries,
+            );
+            const detail = error instanceof Error ? error.message : String(error);
+            const cleanup = cleaned
+              ? `eve restored "${initTarget.projectPath}" to its original state.`
+              : `eve could not completely clean "${initTarget.projectPath}".`;
+            throw new Error(`${detail}\n\n${cleanup}${workspaceFailureNote(workspaceMember)}`);
+          }
+          if (initTarget.failurePolicy === "remove" && workspaceMember) {
+            const detail = error instanceof Error ? error.message : String(error);
+            throw new Error(`${detail}${workspaceFailureNote(true)}`);
+          }
+          throw error;
         }
-        if (initTarget.failurePolicy === "remove" && workspaceMember) {
-          const detail = error instanceof Error ? error.message : String(error);
-          throw new Error(`${detail}${workspaceFailureNote(true)}`);
-        }
-        throw error;
+        project = {
+          failurePolicy: initTarget.failurePolicy,
+          kind: "created",
+          packageManager,
+          preservedTargetEntries: initTarget.preservedEntries,
+          projectPath: scaffold.projectPath,
+          retryCommand: `eve init ${initTarget.projectPath}`,
+          workspaceMember,
+          workspaceRootMutations: scaffold.workspaceRootMutations,
+        };
       }
-      project = {
-        failurePolicy: initTarget.failurePolicy,
-        kind: "created",
-        packageManager,
-        preservedTargetEntries: initTarget.preservedEntries,
-        projectPath: scaffold.projectPath,
-        retryCommand: `eve init ${initTarget.projectPath}`,
-        workspaceMember,
-        workspaceRootMutations: scaffold.workspaceRootMutations,
-      };
     } else {
       const addition = await addToExistingProject(
         initTarget.projectPath,
@@ -403,6 +483,7 @@ async function runInitSteps(input: {
       bypassMinimumReleaseAge: true,
       progressDetails: false,
       skipPeerDependencyResolution:
+        options.template === undefined &&
         project.kind === "created" &&
         !project.workspaceMember &&
         project.workspaceRootMutations.length === 0,
@@ -562,6 +643,7 @@ export async function runInitCommand(
       }
     : undefined;
   try {
+    assertValidTemplateOptions(options);
     if (
       await addAgentsToWorkspace(
         logger,

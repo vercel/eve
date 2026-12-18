@@ -139,6 +139,10 @@ export function createCliProgram(
       "Set reasoning (provider-default|none|minimal|low|medium|high|xhigh)",
       parseReasoningOption,
     )
+    .option(
+      "-t, --template <template>",
+      "Start from a template name, owner/repo[/path], or GitHub URL",
+    )
     .option("-y, --yes", "Accepted for compatibility; has no effect")
     .action(
       async (
@@ -149,6 +153,7 @@ export function createCliProgram(
           model?: string;
           reasoning?: AgentReasoningDefinition;
           nonInteractive?: boolean;
+          template?: string;
           yes?: boolean;
         },
       ) => {
@@ -167,6 +172,7 @@ export function createCliProgram(
             model: options.model,
             reasoning: options.reasoning,
             nonInteractive: options.nonInteractive,
+            template: options.template,
           },
           undefined,
           (step) => {
