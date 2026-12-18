@@ -1,5 +1,7 @@
 # e2e
 
+<!-- Temporary human PR smoke test for #8010. -->
+
 End-to-end coverage is fixture-owned `eve eval` runs. The suite only runs
 fixture eval files from the fixture directory.
 
