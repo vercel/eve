@@ -1,6 +1,23 @@
+import {
+  pairedInterval,
+  pairedResolveInterval,
+  pairedTInterval,
+  pairedWilcoxonInterval,
+  studentT975,
+  type PairedTIntervalOptions,
+} from "./comparison-statistics.ts";
 import { isEfficiencySample, isMeasured } from "./measurement.ts";
 import { escapeReportText } from "./report.ts";
 import type { JobResult } from "./result.ts";
+
+export {
+  pairedInterval,
+  pairedResolveInterval,
+  pairedTInterval,
+  pairedWilcoxonInterval,
+  studentT975,
+  type PairedTIntervalOptions,
+};
 
 /** One column of the per-dimension comparison: the tested revision, a stored baseline, a store reference, or another live harness. */
 export interface ComparisonColumn {
@@ -280,170 +297,6 @@ export function passAtK(
       }),
     ) / counts.length
   );
-}
-
-/** Below this, task-level intervals are too erratic to read. */
-const MIN_INTERVAL_TASKS = 5;
-
-/** Two-sided 95% Student's t critical values t_{0.975, df} for df = 1..30 (exact NIST tables). */
-const STUDENT_T_975: readonly number[] = [
-  0, 12.7062, 4.3027, 3.1824, 2.7764, 2.5706, 2.4469, 2.3646, 2.306, 2.2622, 2.2281, 2.201, 2.1788,
-  2.1604, 2.1448, 2.1314, 2.1199, 2.1098, 2.1009, 2.093, 2.086, 2.0796, 2.0739, 2.0687, 2.0639,
-  2.0595, 2.0555, 2.0518, 2.0484, 2.0452, 2.0423,
-];
-
-/** Two-sided 95% Student's t critical value for `df >= 1`; Cornish-Fisher expansion above 30. */
-export function studentT975(df: number): number {
-  if (df <= 30) return STUDENT_T_975[Math.max(1, Math.round(df))]!;
-  const z = 1.959963984540054;
-  return z + (z ** 3 + z) / (4 * df) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * df * df);
-}
-
-/**
- * Exact 1-based lower order statistic k into the M(M+1)/2 sorted Walsh averages for a two-sided
- * 95% Wilcoxon signed-rank confidence interval, for M = 6..20. Above 20 uses the normal
- * approximation.
- */
-const WILCOXON_95_K: Readonly<Record<number, number>> = {
-  6: 1,
-  7: 3,
-  8: 4,
-  9: 6,
-  10: 9,
-  11: 11,
-  12: 14,
-  13: 18,
-  14: 22,
-  15: 26,
-  16: 30,
-  17: 35,
-  18: 41,
-  19: 47,
-  20: 53,
-};
-
-export interface PairedTIntervalOptions {
-  /** Multiplier applied to the mean per-task difference (1 for rates/averages, M for totals). */
-  readonly scale?: number;
-  /** Lower bound on the squared SE of the mean difference (e.g. Jeffreys within-task binomial variance). */
-  readonly minVariance?: number;
-  /** Optional [min, max] clamp (e.g. [-1, 1] for resolve-rate differences). */
-  readonly clamp?: readonly [number, number];
-}
-
-/**
- * Two-sided 95% paired Student-t confidence interval over shared tasks (`row - winner`).
- *
- * Uses the task as the sampling unit (clustered SE = s_d / sqrt(M)) with exact finite-sample
- * t_{0.975, M-1} quantiles, avoiding the ~25% small-sample false-positive rate of naive
- * percentile bootstrapping when several tasks tie at zero. An optional `minVariance` floor
- * prevents zero-width intervals when few tasks happen to share identical observed differences.
- */
-export function pairedTInterval(
-  row: ReadonlyMap<string, number>,
-  winner: ReadonlyMap<string, number>,
-  options: PairedTIntervalOptions = {},
-): readonly [number, number] | null {
-  const tasks = [...row.keys()].filter((task) => winner.has(task)).sort();
-  const m = tasks.length;
-  if (m < MIN_INTERVAL_TASKS) return null;
-  const diffs = tasks.map((task) => row.get(task)! - winner.get(task)!);
-  const meanDiff = sum(diffs) / m;
-  const sampleVar = sum(diffs.map((d) => (d - meanDiff) ** 2)) / (m - 1);
-  const seMean = Math.sqrt(Math.max(sampleVar / m, options.minVariance ?? 0));
-  const scale = options.scale ?? 1;
-  const half = studentT975(m - 1) * seMean * scale;
-  const center = meanDiff * scale;
-  const low = options.clamp ? Math.max(options.clamp[0], center - half) : center - half;
-  const high = options.clamp ? Math.min(options.clamp[1], center + half) : center + half;
-  return [low, high];
-}
-
-/**
- * Paired 95% interval for resolve-rate differences: clustered paired t-interval over tasks with a
- * Jeffreys-smoothed within-task binomial variance floor so boundary tasks (`0/n`, `n/n`) and
- * identical task diffs never claim zero uncertainty.
- */
-export function pairedResolveInterval(
-  row: ReadonlyMap<
-    string,
-    { readonly resolved: number; readonly attempts: number; readonly rewardSum?: number }
-  >,
-  winner: ReadonlyMap<
-    string,
-    { readonly resolved: number; readonly attempts: number; readonly rewardSum?: number }
-  >,
-): readonly [number, number] | null {
-  const tasks = [...row.keys()].filter((task) => winner.has(task)).sort();
-  const m = tasks.length;
-  if (m < MIN_INTERVAL_TASKS) return null;
-  const rowRates = new Map<string, number>();
-  const winnerRates = new Map<string, number>();
-  let withinVar = 0;
-  for (const task of tasks) {
-    const a = row.get(task)!;
-    const b = winner.get(task)!;
-    const aScore = a.rewardSum ?? a.resolved;
-    const bScore = b.rewardSum ?? b.resolved;
-    rowRates.set(task, aScore / a.attempts);
-    winnerRates.set(task, bScore / b.attempts);
-    const pa = (aScore + 0.5) / (a.attempts + 1);
-    const pb = (bScore + 0.5) / (b.attempts + 1);
-    withinVar += (pa * (1 - pa)) / a.attempts + (pb * (1 - pb)) / b.attempts;
-  }
-  return pairedTInterval(rowRates, winnerRates, {
-    minVariance: withinVar / (m * m),
-    clamp: [-1, 1],
-  });
-}
-
-/**
- * Nonparametric 95% paired Wilcoxon signed-rank (Walsh-average) interval over shared tasks,
- * immune to single-task latency outliers; falls back to paired t at M = 5 where exact Wilcoxon
- * has minimum two-sided p = 0.0625.
- */
-export function pairedWilcoxonInterval(
-  row: ReadonlyMap<string, number>,
-  winner: ReadonlyMap<string, number>,
-): readonly [number, number] | null {
-  const tasks = [...row.keys()].filter((task) => winner.has(task)).sort();
-  const m = tasks.length;
-  if (m < MIN_INTERVAL_TASKS) return null;
-  if (m === 5) return pairedTInterval(row, winner);
-  const diffs = tasks.map((task) => row.get(task)! - winner.get(task)!);
-  const walsh: number[] = [];
-  for (let i = 0; i < m; i++) {
-    for (let j = i; j < m; j++) walsh.push((diffs[i]! + diffs[j]!) / 2);
-  }
-  walsh.sort((a, b) => a - b);
-  const k =
-    WILCOXON_95_K[m] ??
-    Math.max(
-      1,
-      Math.floor(
-        (m * (m + 1)) / 4 - 1.959963984540054 * Math.sqrt((m * (m + 1) * (2 * m + 1)) / 24) + 0.5,
-      ),
-    );
-  return [walsh[k - 1]!, walsh[walsh.length - k]!];
-}
-
-/**
- * Backwards-compatible paired 95% interval helper over per-task values (`row` vs `winner`).
- * Uses the exact paired t-interval for mean/sum statistics (detecting scaling via `aggregate`),
- * avoiding the small-sample undercoverage of naive percentile bootstrapping.
- */
-export function pairedInterval(
-  row: ReadonlyMap<string, number>,
-  winner: ReadonlyMap<string, number>,
-  aggregate: (values: readonly number[]) => number,
-): readonly [number, number] | null {
-  const tasks = [...row.keys()].filter((task) => winner.has(task)).sort();
-  const m = tasks.length;
-  if (m < MIN_INTERVAL_TASKS) return null;
-  const unitScale = aggregate(Array.from({ length: m }, () => 1));
-  return pairedTInterval(row, winner, {
-    scale: Number.isFinite(unitScale) && unitScale > 0 ? unitScale : 1,
-  });
 }
 
 const tokenCell = (totals: TokenTotals) =>

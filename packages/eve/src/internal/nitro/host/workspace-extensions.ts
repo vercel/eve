@@ -5,7 +5,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import {
   EXTENSION_COMPATIBILITY_MANIFEST_FILENAME,
   readExtensionCompatibilityManifest,
-} from "#compiler/extension-compatibility.js";
+} from "#shared/extension-compatibility.js";
 import {
   discoverExtensionMountDeclarations,
   type ExtensionMountDescriptor,

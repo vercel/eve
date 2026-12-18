@@ -4,8 +4,8 @@ import {
   EVE_NAMESPACE_NAMES,
   EVE_NAMESPACE_RESERVATION,
   NAMES_OUTSIDE_EVE_NAMESPACE,
-} from "../internal/testing/catalog-fixtures.js";
-import { buildMemoryAgentProject } from "../internal/testing/memory-agent-source.js";
+} from "../testing/catalog-fixtures.js";
+import { buildMemoryAgentProject } from "../testing/memory-agent-source.js";
 import {
   createExtensionNameDiagnostic,
   discoverNamedSourceDirectory,

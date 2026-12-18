@@ -10,7 +10,7 @@ import {
   turnUsage,
 } from "#harness/session-usage.js";
 import type { HarnessSession } from "#harness/types.js";
-import { acceptSessionBudget, withSessionUsage } from "#internal/testing/session-usage.js";
+import { acceptSessionBudget, withSessionUsage } from "#testing/session-usage.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { emptySessionView, foldLine } from "#protocol/session-projection/fold.js";
 

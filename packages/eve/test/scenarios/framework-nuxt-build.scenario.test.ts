@@ -3,14 +3,18 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { createNuxtEveServiceDescriptor } from "../../src/internal/testing/scenario-apps/nuxt-eve-service.js";
-import { useScenarioApp } from "../../src/internal/testing/scenario-app.js";
-import { runPnpmCommand } from "../../src/internal/testing/run-pnpm-command.js";
+import { createNuxtEveServiceDescriptor } from "#testing/scenario-apps/nuxt-eve-service.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 
 const scenarioApp = useScenarioApp();
 
 const NUXT_EVE_SERVICE_DESCRIPTOR = createNuxtEveServiceDescriptor({
   installDependencies: true,
+});
+const NUXT_EVE_REMOTE_DESCRIPTOR = createNuxtEveServiceDescriptor({
+  installDependencies: true,
+  remote: "https://agent.example.com",
 });
 
 async function readVercelOutputConfig(outputRoot: string): Promise<{
@@ -55,24 +59,25 @@ function isFilesystemHandle(route: unknown): boolean {
   );
 }
 
+async function buildForVercel(appRoot: string): ReturnType<typeof readVercelOutputConfig> {
+  await runPnpmCommand({
+    args: ["exec", "nuxt", "build"],
+    cwd: appRoot,
+    env: {
+      ...process.env,
+      NITRO_PRESET: "vercel",
+      VERCEL: "1",
+      VERCEL_ENV: "production",
+    },
+  });
+
+  return await readVercelOutputConfig(join(appRoot, ".vercel", "output"));
+}
+
 describe("framework-nuxt build", () => {
   it("emits the eve service and route into the Vercel Build Output", async () => {
     const app = await scenarioApp(NUXT_EVE_SERVICE_DESCRIPTOR);
-
-    await runPnpmCommand({
-      args: ["exec", "nuxt", "build"],
-      cwd: app.appRoot,
-      env: {
-        ...process.env,
-        NITRO_PRESET: "vercel",
-        VERCEL: "1",
-        VERCEL_ENV: "production",
-      },
-    });
-
-    const { routes, services } = await readVercelOutputConfig(
-      join(app.appRoot, ".vercel", "output"),
-    );
+    const { routes, services } = await buildForVercel(app.appRoot);
     const eveRouteIndex = routes.findIndex(isEveServiceRoute);
     const filesystemIndex = routes.findIndex(isFilesystemHandle);
 
@@ -91,5 +96,16 @@ describe("framework-nuxt build", () => {
         root: ".eve/vercel-services/eve",
       }),
     );
+  }, 300_000);
+
+  it("rewrites eve transport to a remote agent ahead of every other route", async () => {
+    const app = await scenarioApp(NUXT_EVE_REMOTE_DESCRIPTOR);
+    const { routes, services } = await buildForVercel(app.appRoot);
+
+    expect(routes[0]).toEqual({
+      dest: "https://agent.example.com/eve/v1/$1",
+      src: "^/eve/v1/(.*)$",
+    });
+    expect(services).toEqual({});
   }, 300_000);
 });

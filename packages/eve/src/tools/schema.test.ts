@@ -7,6 +7,7 @@ import {
   UNSPECIFIED_INPUT_SCHEMA,
   defineJsonSchema,
   isToolSchema,
+  resolveModelSchema,
   serializeInputSchema,
   serializeOutputSchema,
   toInputSchema,
@@ -14,7 +15,7 @@ import {
   toOutputSchema,
 } from "#tools/schema.js";
 import { serializeModelInputSchema } from "#tools/schema.js";
-import { callableJsonSchema } from "#internal/testing/callable-schema.js";
+import { callableJsonSchema } from "#testing/callable-schema.js";
 
 const AI_SDK_SCHEMA = Symbol.for("vercel.ai.schema");
 
@@ -463,6 +464,56 @@ describe("toModelSchema", () => {
     expect(toModelSchema(lazy, "input")).toBe(lazy);
     expect(toModelSchema(undefined, "output")).toBeUndefined();
   });
+
+  it("reuses the lowered model schema across calls for the same source and direction", async () => {
+    const emitInput = vi.fn(() => ({ properties: { query: { type: "string" } }, type: "object" }));
+    const source = {
+      "~standard": {
+        jsonSchema: { input: emitInput, output: () => ({ type: "object" }) },
+        validate: (value: unknown) => ({ value }),
+        vendor: "test",
+        version: 1 as const,
+      },
+    };
+
+    const first = toModelSchema(source, "input");
+    const second = toModelSchema(source, "input");
+    const output = toModelSchema(source, "output");
+
+    expect(second).toBe(first);
+    expect(output).not.toBe(first);
+    expect(await asSchema(first).jsonSchema).toEqual(await asSchema(second).jsonSchema);
+    expect(emitInput).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolves Standard, async, AI SDK, and lazy schemas for validation without asSchema", async () => {
+    const asyncStandard = {
+      "~standard": {
+        jsonSchema: { input: () => ({ type: "object" }), output: () => ({ type: "object" }) },
+        validate: async (value: unknown) =>
+          typeof (value as { readonly count?: unknown })?.count === "number"
+            ? { value }
+            : { issues: [{ message: "count must be a number", path: ["count"] }] },
+        vendor: "async-test",
+        version: 1 as const,
+      },
+    };
+    const native = jsonSchema({ type: "object" });
+
+    await expect(
+      resolveModelSchema(asyncStandard, "input")?.validate?.({ count: 3 }),
+    ).resolves.toEqual({ success: true, value: { count: 3 } });
+    await expect(
+      resolveModelSchema(asyncStandard, "input")?.validate?.({ count: "bad" }),
+    ).resolves.toMatchObject({ success: false });
+    expect(resolveModelSchema(native, "input")).toBe(native);
+    expect(resolveModelSchema(() => native, "input")).toBe(native);
+    await expect(
+      resolveModelSchema(() => asyncStandard as never, "input")?.validate?.({ count: 7 }),
+    ).resolves.toEqual({ success: true, value: { count: 7 } });
+    expect(resolveModelSchema(undefined, "input")).toBeUndefined();
+    expect(() => resolveModelSchema({ type: "object" } as never, "input")).toThrow(TypeError);
+  });
 });
 
 describe("tool schema conversion", () => {
@@ -577,6 +628,31 @@ describe("tool schema conversion", () => {
     expect(isToolSchema(UNSPECIFIED_INPUT_SCHEMA)).toBe(true);
     expect(isToolSchema({ type: "object" })).toBe(false);
     expect(isToolSchema(null)).toBe(false);
+  });
+
+  it("caches Standard Schema JSON emission per schema instance while returning fresh copies", () => {
+    let calls = 0;
+    const schema = {
+      "~standard": {
+        jsonSchema: {
+          input: () => {
+            calls += 1;
+            return { properties: { q: { type: "string" } }, type: "object" };
+          },
+          output: () => ({ type: "string" }),
+        },
+        validate: (value: unknown) => ({ value }),
+        vendor: "test",
+        version: 1 as const,
+      },
+    };
+
+    const first = serializeInputSchema(schema) as Record<string, unknown>;
+    first.type = "mutated";
+    const second = serializeInputSchema(schema);
+
+    expect(calls).toBe(1);
+    expect(second).toEqual({ properties: { q: { type: "string" } }, type: "object" });
   });
 
   it("accepts any input via UNSPECIFIED_INPUT_SCHEMA", () => {

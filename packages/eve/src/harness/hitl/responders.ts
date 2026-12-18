@@ -3,16 +3,15 @@ import {
   requesterOnlyResponse,
   sameResponder,
 } from "#approval/requester-only.js";
-import { isSteeredApprovalPolicy } from "#tools/approval/policies.js";
+import { isSteeredApprovalPolicy, markSteeredResponseContext } from "#approval/steered-marker.js";
+import { isTurnSteered } from "#context/turn-authority.js";
 import { transition } from "#harness/session-machine/commit.js";
-import type { SessionAuthContext } from "#channel/types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
-import { contextStorage } from "#context/container.js";
+import type { ContextReader } from "#context/key.js";
 import { AuthKey, SessionKey } from "#context/keys.js";
-import {
-  buildApprovalResponseAuth,
-  handleApprovalResponsePolicyError,
-} from "#execution/tool-auth.js";
+import { coreHost } from "#context/core-host.js";
+import type { ApprovalResponseAuth } from "#approval/definition.js";
 import {
   getAuthorizationResult,
   isAuthorizationSignal,
@@ -21,13 +20,14 @@ import {
 import { responseAdmitted, responseSettled } from "#harness/interaction-facts.js";
 import type { Transition } from "#harness/session-machine/commit.js";
 import {
-  stepForRequest,
+  batchForRequest,
   type ApprovalAsk,
+  type Batch,
   type SessionView,
-  type SuspendedStep,
 } from "#harness/session-machine/view.js";
+import { workApprovalAsk } from "#harness/session-machine/suspended-steps.js";
 import type { HarnessStepInput, HarnessToolLookup } from "#harness/types.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { Answer } from "#shared/input.js";
 import { snapshotValue } from "#shared/value-delta.js";
@@ -62,6 +62,7 @@ export function checkResponders(
   view: SessionView,
   delivery: HarnessStepInput | undefined,
   now: number,
+  ctx: ContextReader | undefined,
 ): ResponderCheck {
   const admit: string[] = [];
   const refused: { responseId?: string; reason: string }[] = [];
@@ -72,9 +73,8 @@ export function checkResponders(
     if (seen.has(responseId)) continue;
     seen.add(responseId);
     if (view.projection.view.responses[responseId] !== undefined) continue;
-    const step = stepForRequest(view, response.interactionId);
-    const request = step?.requests.find((asked) => asked.interactionId === response.interactionId);
-    if (step === undefined || request === undefined) {
+    const found = batchForRequest(view, response.interactionId);
+    if (found?.work.phase.kind !== "awaiting_approval") {
       if (responseId !== undefined) admit.push(responseId);
       continue;
     }
@@ -83,10 +83,10 @@ export function checkResponders(
       refused.push({ reason: INVALID_FEEDBACK, responseId });
       continue;
     }
-    const gated = step.responseAuthRequiredRequestIds?.includes(request.interactionId) === true;
+    const gated = found.work.phase.approval.responseAuth === true;
     if (!gated) {
-      const responder = auth !== undefined ? auth : currentResponder();
-      const requester = step.requester ?? null;
+      const responder = auth !== undefined ? auth : currentResponder(ctx);
+      const requester = found.batch.requester ?? null;
       if (requester !== null && responder === null) {
         refused.push({ reason: UNAUTHENTICATED_FEEDBACK, responseId });
         continue;
@@ -99,7 +99,7 @@ export function checkResponders(
       continue;
     }
     if (responseId === undefined) continue;
-    const responder = auth !== undefined ? auth : buildCallbackContext().session.auth.current;
+    const responder = auth !== undefined ? auth : buildCallbackContext(ctx).session.auth.current;
     if (responder === null) {
       refused.push({ reason: UNAUTHENTICATED_FEEDBACK, responseId });
       continue;
@@ -118,6 +118,7 @@ export interface WeighedResponders extends Transition {
 export async function weighResponders(
   view: SessionView,
   input: {
+    readonly ctx: ContextReader | undefined;
     readonly now: number;
     readonly tools: () => Promise<HarnessToolLookup>;
   },
@@ -144,19 +145,20 @@ export async function weighResponders(
     }
     if (
       (pending.challenges?.length ?? 0) > 0 &&
-      !pending.challenges!.some((challenge) => getAuthorizationResult(challenge.name) !== undefined)
+      !challengesResolved(input.ctx, pending.challenges!)
     )
       continue;
-    const step = stepForRequest(view, row.interactionId);
-    const request = step?.requests.find((asked) => asked.interactionId === row.interactionId);
+    const found = batchForRequest(view, row.interactionId);
+    const request = found === undefined ? undefined : workApprovalAsk(found.callId, found.work);
     const decision = row.value?.optionId === "approve" ? "approve" : "deny";
-    if (step === undefined || request === undefined) continue;
+    if (found === undefined || request === undefined) continue;
     const weighed = await weigh({
+      batch: found.batch,
+      ctx: input.ctx,
       decision,
       pending,
       request,
       responseId,
-      step,
       tools: input.tools,
     });
     switch (weighed.kind) {
@@ -240,11 +242,12 @@ type Weighed =
   | { readonly kind: "sign-in"; readonly challenges: readonly AuthorizationChallenge[] };
 
 async function weigh(input: {
+  readonly batch: Batch;
+  readonly ctx: ContextReader | undefined;
   readonly decision: "approve" | "deny";
   readonly pending: PendingResponder;
   readonly request: ApprovalAsk;
   readonly responseId: string;
-  readonly step: SuspendedStep;
   readonly tools: () => Promise<HarnessToolLookup>;
 }): Promise<Weighed> {
   let tools: HarnessToolLookup;
@@ -262,12 +265,13 @@ async function weigh(input: {
   const policy =
     approval !== undefined && typeof approval !== "function" ? approval.response : undefined;
   if (policy === undefined) return { kind: "failed", reason: TEMPORARILY_UNAVAILABLE_REASON };
+  const authorization = coreHost().authorization;
   try {
-    const context = buildCallbackContext();
+    const context = buildCallbackContext(input.ctx);
     const requestContext = {
       callId: input.request.call.callId,
       interactionId: input.request.interactionId,
-      principal: input.step.requester ?? null,
+      principal: input.batch.requester ?? null,
       toolInput: snapshotValue(input.request.call.input),
       toolName: input.request.call.toolName,
     };
@@ -287,36 +291,60 @@ async function weigh(input: {
         return { kind: "refused", reason: callerOnly.reason };
       }
     }
-    const outcome = await withTimeout(
-      policy({
-        auth: buildApprovalResponseAuth({
+    const policyContext = {
+      auth:
+        authorization?.buildApprovalResponseAuth({
           responder: input.pending.responder,
           scope: input.responseId,
-        }),
-        request: requestContext,
-        response: responseContext,
-        session: {
-          id: context.session.id,
-          initiator: context.session.auth.initiator,
-          parent: context.session.parent,
-          turn: context.session.turn,
-        },
-      }),
-    );
+        }) ?? STANDALONE_RESPONSE_AUTH,
+      request: requestContext,
+      response: responseContext,
+      session: {
+        id: context.session.id,
+        initiator: context.session.auth.initiator,
+        parent: context.session.parent,
+        turn: context.session.turn,
+      },
+    };
+    if (input.ctx !== undefined && isTurnSteered(input.ctx)) {
+      markSteeredResponseContext(policyContext);
+    }
+    const outcome = await withTimeout(policy(policyContext));
     if (outcome.status === "rejected") return { kind: "refused", reason: outcome.reason ?? "" };
     if (outcome.status !== "allowed") return { kind: "failed", reason: FAILED_REASON };
     return { kind: "allowed" };
   } catch (error) {
-    const authorization = await handleApprovalResponsePolicyError(error).catch(() => undefined);
-    if (isAuthorizationSignal(authorization))
-      return { challenges: authorization.challenges, kind: "sign-in" };
+    const result =
+      authorization === undefined
+        ? error
+        : await authorization.handleAuthorizationError(error).catch(() => undefined);
+    if (isAuthorizationSignal(result)) return { challenges: result.challenges, kind: "sign-in" };
     return { kind: "failed", reason: FAILED_REASON };
   }
 }
 
-function currentResponder(): SessionAuthContext | null {
-  const context = contextStorage.getStore();
-  return context?.get(AuthKey) ?? context?.get(SessionKey)?.auth.current ?? null;
+const STANDALONE_RESPONSE_AUTH_MESSAGE =
+  "Responder OAuth tokens need the full eve host; this approval response policy can only read the responder's identity.";
+
+const STANDALONE_RESPONSE_AUTH: ApprovalResponseAuth = {
+  getToken: () => Promise.reject(new Error(STANDALONE_RESPONSE_AUTH_MESSAGE)),
+  requireAuth: () => {
+    throw new Error(STANDALONE_RESPONSE_AUTH_MESSAGE);
+  },
+};
+
+function challengesResolved(
+  ctx: ContextReader | undefined,
+  challenges: readonly AuthorizationChallenge[],
+): boolean {
+  return (
+    ctx !== undefined &&
+    challenges.some((challenge) => getAuthorizationResult(ctx, challenge.name) !== undefined)
+  );
+}
+
+function currentResponder(ctx: ContextReader | undefined): SessionAuthContext | null {
+  return ctx?.get(AuthKey) ?? ctx?.get(SessionKey)?.auth.current ?? null;
 }
 
 function decisionOf(response: Answer): "approve" | "deny" | undefined {

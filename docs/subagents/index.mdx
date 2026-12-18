@@ -156,9 +156,9 @@ After it answers, a child waits with its conversation intact. To continue it in 
 
 - **Correct work in progress:** call with the `taskId` of a working child. The message joins the child's current turn, or starts its next turn if the current one ends first, and one reply answers both calls.
 - **Cancel:** call `eve__task_cancel` with the `taskId`, or cancel the turn that called the child. Start a new task to delegate again.
-- **Find a child:** a `[Tasks]` note in the conversation lists working and idle tasks by `taskId` and tool.
+- **Find a child:** a `[Tasks]` note in the conversation lists working and idle tasks by `taskId` and tool, and marks a child paused on the person's answer as `waiting_on_person`.
 
-Each message runs with the sender's auth. eve shuts down each child when the parent session ends or the task is cancelled. Shutdown is best effort: an unreachable child can keep running. For [remote agents](/docs/guides/remote-agents), continuing and shutting down a child need both deployments to run an eve version that supports them.
+Each message runs with the sender's auth. eve shuts down each child when the parent session ends, the task is cancelled, or an idle parent session moves to a new deployment (a same-deployment compaction handoff keeps idle children alive). Shutdown is best effort: an unreachable child can keep running. For [remote agents](/docs/guides/remote-agents), continuing and shutting down a child need both deployments to run an eve version that supports them.
 
 See [Tasks](/docs/tools/tasks) for how the model waits for, corrects, and cancels tasks.
 
@@ -190,7 +190,7 @@ The root session gets an `agent` tool by default. It starts a copy of the root a
 
 A copy uses the root's instructions, connections, auth, tools (except `agent`), and sandbox, so the root sees its file writes immediately. It starts with an empty conversation and state. Several copies can run at once, so give parallel copies separate files to write.
 
-Only the root session has `agent`: copies and declared subagents can't call it. To run a copy on another model, call it from a workflow with [`ctx.agent("agent", { model })`](/docs/tools/workflows#delegate-work-ctxagent), or export [`agent({ models })`](/docs/concepts/built-in-tools#agent) from `agent/tools/agent.ts`, which lets the model choose one of the models you list.
+Only the root session has `agent`: copies and declared subagents can't call it. To run a copy on another model or reasoning effort, call it from a workflow with [`ctx.agent("agent", { model, reasoning })`](/docs/tools/workflows#delegate-work-ctxagent), or export [`agent({ models })`](/docs/concepts/built-in-tools#agent) from `agent/tools/agent.ts` with listed models, `"*"`, or a resolver callback.
 
 To turn the tool off, set `tool: false` on the root agent:
 

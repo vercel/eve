@@ -1,6 +1,6 @@
 import type { MessageContent } from "#shared/message-content.js";
 import type { Delivery } from "#shared/delivery.js";
-import { commandDelivery } from "#channel/delivery.js";
+import { commandDelivery, getAttachedCommandDelivery } from "#channel/delivery.js";
 
 import { type ChannelAdapter, seedChannelState } from "#channel/adapter.js";
 import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
@@ -14,10 +14,10 @@ import {
   prepareSessionHistory,
   serializeFilePartsInMessage,
 } from "#channel/send-input.js";
-import { attachInputText, readInputText } from "#internal/input-text.js";
+import { attachInputText, readInputText } from "#shared/input-text.js";
 import { createSession, sessionCallbackToTurnCaller, type Session } from "#channel/session.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
-import { describeStrandedSession, SessionStrandedError } from "#channel/session-stranded-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
+import { describeStrandedSession, SessionStrandedError } from "#shared/session-stranded-error.js";
 import type {
   RunInput,
   Runtime,
@@ -28,7 +28,7 @@ import type {
 } from "#channel/types.js";
 import { controlCommand, DEFAULT_TURN_POLICY, storedTurnPolicy } from "#channel/types.js";
 import type { SessionControlOptions } from "#channel/types.js";
-import { isReservedSessionCommandToken } from "#execution/session-inbox/address.js";
+import { isReservedSessionCommandToken } from "#shared/session-inbox-address.js";
 import { contextStorage } from "#context/container.js";
 import { readSessionSchedule } from "#context/session-schedule.js";
 
@@ -108,6 +108,12 @@ export function createChannelAddress<TState = undefined>(input: {
   if (isReservedSessionCommandToken(namespacedToken)) {
     throw new Error(`Channel address "${namespacedToken}" uses eve's reserved session namespace.`);
   }
+  const toSession = (sessionId: string) =>
+    createSession(sessionId, input.runtime, {
+      ...metadata,
+      preserveAuthAttributes: input.adapter.preserveAuthAttributes,
+      turnPolicy: input.turnPolicy,
+    });
 
   return {
     continuationToken: input.continuationToken,
@@ -122,6 +128,7 @@ export function createChannelAddress<TState = undefined>(input: {
       const caller = sessionCallbackToTurnCaller(options.callback);
       const store = contextStorage.getStore();
       const schedule = store === undefined ? undefined : readSessionSchedule(store);
+      const preserveAuthAttributes = input.adapter.preserveAuthAttributes;
       const commandWithoutCaller = {
         ...(schedule !== undefined && { schedule }),
         idempotencyKey: options.idempotencyKey,
@@ -132,6 +139,8 @@ export function createChannelAddress<TState = undefined>(input: {
           ...payload,
           message: serializeFilePartsInMessage(payload.message),
         },
+        ...(preserveAuthAttributes !== undefined &&
+          preserveAuthAttributes.length > 0 && { preserveAuthAttributes }),
         requestId: metadata.requestId,
         ...(payload.message === undefined
           ? { turnPolicy: undefined }
@@ -183,6 +192,8 @@ export function createChannelAddress<TState = undefined>(input: {
         throw new SessionNotActiveError();
       }
       const started = await input.runtime.createSession(runInput);
+      const attached = getAttachedCommandDelivery(started);
+      if (attached !== undefined) return attached;
       return commandDelivery(
         input.runtime,
         { status: "accepted", sessionId: started.sessionId },
@@ -191,8 +202,6 @@ export function createChannelAddress<TState = undefined>(input: {
     },
     async create(options) {
       const history = prepareSessionHistory(options.history);
-      const toSession = (sessionId: string) =>
-        createSession(sessionId, input.runtime, { ...metadata, turnPolicy: input.turnPolicy });
       let owner: { readonly sessionId: string } | undefined;
       try {
         owner = await input.runtime.resolveContinuation(namespacedToken, { runnable: true });
@@ -273,12 +282,7 @@ export function createChannelAddress<TState = undefined>(input: {
     },
     async resolveSession() {
       const owner = await input.runtime.resolveContinuation(namespacedToken);
-      return owner === undefined
-        ? undefined
-        : createSession(owner.sessionId, input.runtime, {
-            ...metadata,
-            turnPolicy: input.turnPolicy,
-          });
+      return owner === undefined ? undefined : toSession(owner.sessionId);
     },
   };
 }

@@ -2,7 +2,7 @@ import type { ChannelAdapter } from "#channel/adapter.js";
 import { getAdapterKind, seedChannelState } from "#channel/adapter.js";
 import { HTTP_ADAPTER } from "#channel/http.js";
 import { SCHEDULE_ADAPTER } from "#channel/schedule.js";
-import { SUBAGENT_ADAPTER } from "#subagents/adapter.js";
+import { SUBAGENT_ADAPTER } from "#hosts/workflow/subagents/adapter.js";
 import type { RuntimeRegistryEntryLocation } from "#internal/runtime-registry.js";
 import { RuntimeRegistryError } from "#internal/runtime-registry.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
@@ -24,6 +24,7 @@ const ADAPTER_NON_EVENT_FIELDS: ReadonlySet<string> = new Set([
   "createAdapterContext",
   "fetchFile",
   "instrumentation",
+  "preserveAuthAttributes",
   "uploadPolicy",
 ]);
 
@@ -115,6 +116,10 @@ function carriesAdapterBehavior(adapter: ChannelAdapter): boolean {
   }
 
   if (adapter.fetchFile !== undefined) {
+    return true;
+  }
+
+  if (adapter.preserveAuthAttributes !== undefined) {
     return true;
   }
 

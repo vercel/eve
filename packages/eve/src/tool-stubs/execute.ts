@@ -1,10 +1,73 @@
 import { findStubTarget, stubCallId } from "#tool-stubs/target.js";
+import type { StubScope } from "#tool-stubs/types.js";
 import { toolStubOutput } from "#tool-stubs/output.js";
-import { contextStorage } from "#context/container.js";
+import { contextStorage, type AlsContext } from "#context/container.js";
 import { SessionKey, ToolStubsKey } from "#context/keys.js";
-import { ToolStubPlaybackKey, type ToolStubPlayback } from "#context/providers/tool-stubs-key.js";
+import {
+  ToolStubPlaybackKey,
+  type ToolStubPlayback,
+} from "#execution/session/step-scope/providers/tool-stubs-key.js";
+import { normalizeToolModelOutput } from "#execution/tool-port/tool-model-output.js";
+import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
+import { defineJsonSchema } from "#tools/schema.js";
+
+const stubWrappedTools = new WeakSet<HarnessToolDefinition>();
+const observedStubErrors = new WeakSet<object>();
+
+const WEB_SEARCH_STUB_INPUT = defineJsonSchema({
+  type: "object",
+  properties: { query: { type: "string", description: "What to search for." } },
+  required: ["query"],
+  additionalProperties: false,
+});
+
+export function withToolStub(
+  tool: HarnessToolDefinition,
+  scope: StubScope | undefined,
+): HarnessToolDefinition {
+  if (scope === undefined || stubWrappedTools.has(tool)) return tool;
+  const providerTool = tool.behavior?.handling?.kind === "provider-tool";
+  if (providerTool && findStubTarget(scope, tool.name) === undefined) return tool;
+  const definition = providerTool ? stubbedWebSearchTool(tool) : tool;
+  const rawExecute = definition.execute;
+  const rawToModelOutput = definition.toModelOutput;
+  if (rawExecute === undefined && rawToModelOutput === undefined) return definition;
+  const wrapped: HarnessToolDefinition = {
+    ...definition,
+    ...(rawExecute !== undefined && {
+      execute: (input: unknown, options: ToolExecuteOptions) =>
+        executeWithToolStub(definition.name, input, options, () => rawExecute(input, options)),
+    }),
+    ...(rawToModelOutput !== undefined && {
+      toModelOutput: (output, context) =>
+        observeToolOutput(definition.name, [{ callId: context.callId }], async () => {
+          const projected = await rawToModelOutput(output, context);
+          normalizeToolModelOutput({
+            output: projected,
+            toolCallId: context.callId,
+            toolName: definition.name,
+          });
+          return projected;
+        }),
+    }),
+  };
+  stubWrappedTools.add(wrapped);
+  return wrapped;
+}
+
+function stubbedWebSearchTool(tool: HarnessToolDefinition): HarnessToolDefinition {
+  return {
+    ...tool,
+    inputSchema: WEB_SEARCH_STUB_INPUT,
+    execute: () => {
+      throw new Error(
+        `Tool stubs for "${tool.name}" must be unconditional: the model provider runs it, so a rule with match can't answer this call. Remove match or set it to {}.`,
+      );
+    },
+  };
+}
 
 export function executeWithToolStub(
   tool: string,
@@ -12,7 +75,7 @@ export function executeWithToolStub(
   options: ToolExecuteOptions,
   execute: () => unknown,
 ): unknown {
-  const stub = contextStubCall(tool, input, options.toolCallId);
+  const stub = contextStubCall(tool, input, options.toolCallId, options.ctx);
   if (stub === undefined) return execute();
   return executeStubbedTool(stub.playback, stub.call, options, execute);
 }
@@ -35,14 +98,18 @@ async function* executeStubbedTool(
   else yield output;
 }
 
-function contextStubCall(tool: string, input: unknown, callId: string) {
-  const context = contextStorage.getStore();
-  if (context === undefined) return undefined;
-  const target = findStubTarget(context.get(ToolStubsKey), tool);
+function contextStubCall(
+  tool: string,
+  input: unknown,
+  callId: string,
+  ctx: AlsContext | undefined,
+) {
+  if (ctx === undefined) return undefined;
+  const target = findStubTarget(ctx.get(ToolStubsKey), tool);
   if (target === undefined) return undefined;
-  const session = context.require(SessionKey);
+  const session = ctx.require(SessionKey);
   return {
-    playback: context.require(ToolStubPlaybackKey),
+    playback: ctx.require(ToolStubPlaybackKey),
     call: {
       tool: target.tool,
       input,
@@ -78,14 +145,19 @@ export async function observeToolOutput<T>(
   try {
     return await project();
   } catch (error) {
-    try {
-      for (const call of calls) await recordToolStubFailure(tool, call.callId, call.turnId);
-    } catch (reportingError) {
-      throw new AggregateError(
-        [error, reportingError],
-        "Tool output processing and failure reporting failed.",
-        { cause: error },
-      );
+    const alreadyObserved =
+      typeof error === "object" && error !== null && observedStubErrors.has(error);
+    if (!alreadyObserved) {
+      if (typeof error === "object" && error !== null) observedStubErrors.add(error);
+      try {
+        for (const call of calls) await recordToolStubFailure(tool, call.callId, call.turnId);
+      } catch (reportingError) {
+        throw new AggregateError(
+          [error, reportingError],
+          "Tool output processing and failure reporting failed.",
+          { cause: error },
+        );
+      }
     }
     if (recover !== undefined) return recover(error);
     throw error;

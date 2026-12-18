@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { buildMemoryAgentProject } from "#internal/testing/memory-agent-source.js";
+import { buildMemoryAgentProject } from "#testing/memory-agent-source.js";
 import { createAgentSourceManifest } from "#discover/manifest.js";
 import {
   DISCOVER_SKILL_COLLISION,

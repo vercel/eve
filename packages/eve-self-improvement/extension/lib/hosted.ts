@@ -1,4 +1,4 @@
-import { VercelSandbox } from "eve/sandbox/vercel";
+import { VercelSandbox, type VercelSandboxNetworkPolicyOptions } from "eve/sandbox/vercel";
 import type { SandboxSession, SandboxNetworkPolicy } from "eve/sandbox";
 import { Sandbox, type NetworkPolicy } from "@vercel/sandbox";
 import { credential, type Config } from "./config.js";
@@ -9,7 +9,10 @@ export const quote = (value: string): string => `'${value.replaceAll("'", "'\"'\
 export const repositoryPath = "/workspace/repository";
 export const environment = VercelSandbox.environment({ timeout: 1_800_000 });
 export type WorkingSandbox = Pick<SandboxSession, "run" | "readBinaryFile"> & {
-  setNetworkPolicy(policy: SandboxNetworkPolicy): Promise<void>;
+  setNetworkPolicy(
+    policy: SandboxNetworkPolicy,
+    options?: VercelSandboxNetworkPolicyOptions,
+  ): Promise<void>;
 };
 
 export async function openIndependent(
@@ -90,13 +93,16 @@ export function validationCommands(c: Config, baselineManifest: any): string[] {
 export async function checkout(
   c: Config,
   sandbox: Pick<SandboxSession, "run"> & {
-    setNetworkPolicy?: (policy: SandboxNetworkPolicy) => Promise<void>;
+    setNetworkPolicy?: (
+      policy: SandboxNetworkPolicy,
+      options?: VercelSandboxNetworkPolicyOptions,
+    ) => Promise<void>;
   },
   sha: string,
 ): Promise<void> {
   if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error("Checkout needs an immutable source SHA");
-  const mutable = sandbox as SandboxSession & { setNetworkPolicy?: (policy: any) => Promise<void> };
-  if (!mutable.setNetworkPolicy)
+  const setNetworkPolicy = sandbox.setNetworkPolicy?.bind(sandbox);
+  if (!setNetworkPolicy)
     throw new Error("Hosted self-improvement requires Vercel Sandbox firewall credential delivery");
   try {
     const repo = `/${c.repository.owner}/${c.repository.name}.git`.replace(
@@ -105,20 +111,23 @@ export async function checkout(
     );
     const authorization = `Basic ${Buffer.from(`x-access-token:${await credential(c, "github")}`).toString("base64")}`;
 
-    await mutable.setNetworkPolicy!({
-      allow: {
-        "github.com": [
-          {
-            match: {
-              method: ["GET", "POST"],
-              path: { regex: `^${repo}/(?:info/refs|git-upload-pack)$` },
+    await setNetworkPolicy(
+      {
+        allow: {
+          "github.com": [
+            {
+              match: {
+                method: ["GET", "POST"],
+                path: { regex: `^${repo}/(?:info/refs|git-upload-pack)$` },
+              },
+              transform: [{ headers: { authorization } }],
             },
-            transform: [{ headers: { authorization } }],
-          },
-        ],
-        "*": [],
+          ],
+          "*": [],
+        },
       },
-    });
+      { persist: false },
+    );
     const result = await sandbox.run({
       command: [
         "set -e",
@@ -132,7 +141,7 @@ export async function checkout(
     if (result.exitCode !== 0)
       throw new Error("Repository checkout failed; credential diagnostics withheld");
   } finally {
-    await mutable.setNetworkPolicy("allow-all");
+    await setNetworkPolicy("allow-all", { persist: false });
   }
 }
 export function createHostedRunner(c: Config, git = new GitHub(c)): HostedRunner {

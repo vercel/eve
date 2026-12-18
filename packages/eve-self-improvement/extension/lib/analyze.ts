@@ -1,7 +1,11 @@
+import { retryOutcomes, isFailure, blocked } from "./retries.js";
+import { studyFailures, unexplained } from "./failure-cases.js";
+import { refineFailureSignature } from "./classify.js";
 import { digest } from "./config.js";
 import { metricPriority } from "./gates.js";
 import type {
   Evidence,
+  FailureCoverage,
   Finding,
   FindingEvidence,
   Observation,
@@ -13,7 +17,6 @@ const isNegativeFeedback = (o: Observation): boolean =>
   o.kind === "feedback" &&
   (o.feedback === "correction" || o.feedback === "failure") &&
   (o.confidence ?? 0) >= 0.8;
-const isFailure = (o: Observation): boolean => o.outcome === "failed" || o.degraded === true;
 const isCall = (o: Observation): boolean => o.kind === "tool" || o.kind === "turn";
 export function withoutRoots(
   observations: readonly Observation[],
@@ -23,22 +26,39 @@ export function withoutRoots(
     (o) => !excludedRoots.has(o.session) && !(o.delegated && excludedRoots.has(o.delegated.root)),
   );
 }
+export function failureStudy(
+  evidence: Evidence,
+  baseline?: Evidence,
+  excludedRoots: ReadonlySet<string> = new Set(),
+) {
+  const eligible = (window: Evidence) => {
+    if (!window.complete || !window.observationsComplete) return;
+    const observations = withoutRoots(window.observations, excludedRoots);
+    return observations.some((o) => o.kind === "gap") ? undefined : observations;
+  };
+  const observations = eligible(evidence);
+  if (!observations) return;
+  const prior =
+    baseline && baseline.window.to <= evidence.window.from ? eligible(baseline) : undefined;
+  return studyFailures(observations, prior);
+}
+
 export function rankFindings(
   evidence: Evidence,
   baseline?: Evidence,
   extraFindings: readonly Finding[] = [],
   excludedRoots: ReadonlySet<string> = new Set(),
+  attempted: ReadonlySet<string> = new Set(),
+  study = failureStudy(evidence, baseline, excludedRoots),
 ): Finding[] {
   if (!evidence.complete) return [];
-  const findings: Finding[] = [];
+  const findings: Finding[] = [...(study?.findings ?? [])];
   const observations = withoutRoots(evidence.observations, excludedRoots);
   const targets = new Set(
     observations.filter((o) => o.kind === "tool" || o.kind === "turn").map((o) => o.target),
   );
   for (const target of targets) {
-    const calls = observations.filter(
-      (o) => o.target === target && (o.kind === "tool" || o.kind === "turn"),
-    );
+    const calls = observations.filter((o) => o.target === target && isCall(o) && !blocked(o));
     const turnKey = (o: Observation) => `${o.session}:${o.turn}`;
     const turns = new Set(calls.map(turnKey));
     const feedback = observations.filter(
@@ -49,13 +69,18 @@ export function rankFindings(
     );
     const corrected = new Set(feedback.map(turnKey));
     const principals = new Set(feedback.map((o) => o.principal));
-    const finding = (metric: Finding["metric"], count: number, summary: string): Finding => ({
+    const finding = (
+      metric: Finding["metric"],
+      count: number,
+      summary: string,
+      principalCount = principals.size,
+    ): Finding => ({
       id: digest([target, metric]).slice(0, 24),
       target,
       metric,
       count,
       samples: calls.length,
-      principals: principals.size,
+      principals: principalCount,
       summary,
     });
     if (corrected.size >= 3 && principals.size >= 2)
@@ -66,8 +91,9 @@ export function rankFindings(
           `${corrected.size}/${turns.size} distinct turns corrected or reported failed across ${principals.size} principals`,
         ),
       );
-    const failures = calls.filter(isFailure).length;
-    const degraded = calls.filter((o) => o.degraded === true && o.outcome !== "failed").length;
+    const failed = calls.filter(isFailure);
+    const failures = failed.length;
+    const degraded = failed.filter((o) => o.outcome !== "failed").length;
     if (failures >= 2)
       findings.push(
         finding(
@@ -76,6 +102,7 @@ export function rankFindings(
           degraded
             ? `${failures}/${calls.length} observed executions failed (${failures - degraded} threw, ${degraded} returned a failure result)`
             : `${failures}/${calls.length} observed executions failed`,
+          new Set(failed.map((o) => o.principal)).size,
         ),
       );
 
@@ -83,9 +110,7 @@ export function rankFindings(
 
     if (corrected.size) {
       const priorCalls =
-        baseline?.observations.filter(
-          (o) => o.target === target && (o.kind === "tool" || o.kind === "turn"),
-        ) ?? [];
+        baseline?.observations.filter((o) => o.target === target && isCall(o) && !blocked(o)) ?? [];
       const priorTurns = new Set(priorCalls.map(turnKey));
       const priorCorrections = new Set(
         baseline?.observations
@@ -143,12 +168,15 @@ export function rankFindings(
     });
   const merged = new Map<string, Finding>();
   for (const item of [...findings, ...extraFindings]) {
+    if (attempted.has(item.id)) continue;
     const existing = merged.get(item.id);
     if (!existing || item.count > existing.count) merged.set(item.id, item);
   }
-  return [...merged.values()]
-    .sort((a, b) => metricPriority(b.metric) - metricPriority(a.metric) || b.count - a.count)
-    .slice(0, 3);
+  const ranked = [...merged.values()].sort(
+    (a, b) => metricPriority(b.metric) - metricPriority(a.metric) || b.count - a.count,
+  );
+  const coverage = ranked.find((f) => f.metric === "classification");
+  return ranked.filter((f) => f.metric !== "classification" || f === coverage).slice(0, 3);
 }
 export function summarizeUsage(evidence: Evidence) {
   const runs = evidence.runs.filter((r) => !r.scheduled);
@@ -181,7 +209,18 @@ function errorKey(o: Observation): string | undefined {
   return undefined;
 }
 function callsFor(observations: readonly Observation[], target: string): Observation[] {
-  return observations.filter((o) => isCall(o) && o.target === target);
+  return observations
+    .filter((o) => isCall(o) && o.target === target)
+    .map((o) => {
+      if (!isFailure(o) || !o.attributes) return o;
+      const failure = refineFailureSignature(target, o.attributes);
+      return failure === undefined ? o : { ...o, attributes: { ...o.attributes, failure } };
+    });
+}
+
+export function withObservedPrincipals(finding: Finding, evidence: FindingEvidence): Finding {
+  const principals = finding.metric === "failure" ? evidence.failedPrincipals : evidence.principals;
+  return finding.principals === 0 && principals > 0 ? { ...finding, principals } : finding;
 }
 
 export function describeFinding(
@@ -189,9 +228,13 @@ export function describeFinding(
   finding: Finding,
   baseline?: Evidence,
   excludedRoots: ReadonlySet<string> = new Set(),
+  study = finding.metric === "classification"
+    ? failureStudy(evidence, baseline, excludedRoots)
+    : undefined,
 ): FindingEvidence {
   const observations = withoutRoots(evidence.observations, excludedRoots);
-  const calls = callsFor(observations, finding.target).sort((a, b) => a.at - b.at);
+  const attempts = callsFor(observations, finding.target);
+  const calls = attempts.filter((o) => !blocked(o));
   const failed = calls.filter(isFailure);
   const turnOutcomes = new Map<string, string>();
   for (const o of observations)
@@ -226,13 +269,12 @@ export function describeFinding(
     const outcome = turnOutcomes.get(key) ?? "unknown";
     turnImpact[outcome] = (turnImpact[outcome] ?? 0) + 1;
   }
-  let recoveredInTurn = 0,
-    retriedSameInput = 0;
-  for (const o of failed) {
-    const later = calls.filter((c) => c.at >= o.at && c !== o && turnKey(c) === turnKey(o));
-    if (later.some((c) => c.outcome === "completed" && c.degraded !== true)) recoveredInTurn++;
-    if (o.fingerprint && later.some((c) => c.fingerprint === o.fingerprint)) retriedSameInput++;
-  }
+  const available =
+    evidence.complete &&
+    evidence.observationsComplete &&
+    !observations.some((o) => o.kind === "gap");
+  const retries = retryOutcomes(available ? attempts : []);
+  const { recovered } = retries;
   const revisions = new Map<string, { calls: number; failures: number }>();
   for (const o of calls) {
     const key = o.revision ? o.revision.slice(0, 12) : "unknown";
@@ -260,9 +302,39 @@ export function describeFinding(
       else if (o.feedback === "success") feedback.successes++;
     }
   const prior = baseline
-    ? callsFor(withoutRoots(baseline.observations, excludedRoots), finding.target)
+    ? callsFor(withoutRoots(baseline.observations, excludedRoots), finding.target).filter(
+        (o) => !blocked(o),
+      )
     : [];
+  const failureCase =
+    finding.metric === "classification" ? study?.cases.get(finding.id) : undefined;
   const delegatedCalls = calls.filter((o) => o.delegated);
+  const signatureOf = (o: Observation) =>
+    typeof o.attributes?.failure === "string" ? o.attributes.failure : undefined;
+  const priorSignatures = new Map<string, number>();
+  for (const o of prior.filter(isFailure)) {
+    const signature = signatureOf(o);
+    if (signature) priorSignatures.set(signature, (priorSignatures.get(signature) ?? 0) + 1);
+  }
+  const bySignature = new Map<string, Observation[]>();
+  for (const o of failed) {
+    const signature = signatureOf(o);
+    if (signature) {
+      const group = bySignature.get(signature) ?? [];
+      group.push(o);
+      bySignature.set(signature, group);
+    }
+  }
+  const signatures = top(bySignature, MAX_ATTRIBUTE_VALUES, (group) => group.length).map(
+    ([signature, group]) => ({
+      signature,
+      failures: group.length,
+      sessions: new Set(group.map((o) => o.session)).size,
+      principals: new Set(group.map((o) => o.principal)).size,
+      unrecovered: group.filter((o) => !recovered.has(o)).length,
+      ...(baseline && prior.length && { baselineFailures: priorSignatures.get(signature) ?? 0 }),
+    }),
+  );
   return {
     target: finding.target,
     metric: finding.metric,
@@ -272,6 +344,7 @@ export function describeFinding(
     sessions: new Set(calls.map((o) => o.session)).size,
     turns: turns.size,
     principals: new Set(calls.map((o) => o.principal)).size,
+    failedPrincipals: new Set(failed.map((o) => o.principal)).size,
     delegated: { calls: delegatedCalls.length, failures: delegatedCalls.filter(isFailure).length },
     outcomes,
     errors: top(errors, 10, (v) => v).map(([key, count]) => ({ key, count })),
@@ -281,10 +354,14 @@ export function describeFinding(
       topPrincipalShare: share(failed.map((o) => o.principal)),
     },
     turnImpact,
+    ...(failureCase && { failureCase }),
     recovery: {
-      recoveredInTurn,
-      retriedSameInput,
-      unrecovered: failed.length - recoveredInTurn,
+      available,
+      recoveredInTurn: recovered.size,
+      retriedSameInput: retries.retried.size,
+      repeatedFailures: retries.repeatedFailures.size,
+      blockedRepeats: attempts.length - calls.length,
+      unrecovered: failed.length - recovered.size,
     },
     revisions: top(revisions, 5, (v) => v.calls).map(([revision, counts]) => ({
       revision,
@@ -306,7 +383,63 @@ export function describeFinding(
           failures: prior.filter(isFailure).length,
         },
       }),
+    signatures,
     telemetryGaps: telemetryGaps(evidence.observations),
+  };
+}
+
+export function uncategorizedFailures(
+  observations: readonly Observation[],
+  excludedRoots: ReadonlySet<string> = new Set(),
+): FailureCoverage {
+  const failed = withoutRoots(observations, excludedRoots).filter(
+    (o) => o.kind === "tool" && isFailure(o),
+  );
+  const shapes = new Map<string, number>();
+  type Group = FailureCoverage["groups"][number];
+  const groups = new Map<string, Group>();
+  const comparison = { compared: 0, resolved: 0, changed: 0, lost: 0, unresolved: 0 };
+  let uncategorized = 0,
+    withShape = 0,
+    missingText = 0;
+  for (const o of failed) {
+    if (o.classification) {
+      comparison.compared++;
+      if (o.classification !== "unchanged") comparison[o.classification]++;
+    }
+    if (!unexplained(o)) continue;
+    uncategorized++;
+    const { failure, exitCode, status, errorShape, errorTextMissing } = o.attributes ?? {};
+    const group: Omit<Group, "count"> = { target: o.target };
+    if (typeof failure === "string") group.signature = failure;
+    if (typeof exitCode === "number") group.exitCode = exitCode;
+    if (typeof status === "string") group.status = status;
+    if (typeof errorShape === "string") {
+      group.shape = errorShape;
+      withShape++;
+      shapes.set(errorShape, (shapes.get(errorShape) ?? 0) + 1);
+    } else if (errorTextMissing === true) {
+      group.missingText = true;
+      missingText++;
+    }
+    const key = JSON.stringify(group);
+    const existing = groups.get(key);
+    if (existing) existing.count++;
+    else groups.set(key, { ...group, count: 1 });
+  }
+  const common = top(groups, MAX_ATTRIBUTE_VALUES, (group) => group.count).map(
+    ([, group]) => group,
+  );
+  return {
+    failures: failed.length,
+    uncategorized,
+    ...(comparison.compared && { comparison }),
+    withShape,
+    missingText,
+    unrecorded: uncategorized - withShape - missingText,
+    groups: common,
+    remaining: uncategorized - common.reduce((sum, group) => sum + group.count, 0),
+    shapes: top(shapes, 5, (count) => count).map(([shape, count]) => ({ shape, count })),
   };
 }
 
@@ -324,7 +457,7 @@ export function overview(
   const feedback: Record<string, number> = {};
   let rejectedCalls = 0;
   for (const o of observations) {
-    if (o.kind === "tool") {
+    if (o.kind === "tool" && !blocked(o)) {
       const entry = tools.get(o.target) ?? { calls: 0, failures: 0, delegated: 0 };
       entry.calls++;
       if (isFailure(o)) entry.failures++;

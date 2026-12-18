@@ -3,8 +3,9 @@ import {
   GREP_OUTPUT_MODES,
   type GrepToolInput,
   type GrepSearchResult as GrepToolOutput,
-} from "#execution/sandbox/grep-search.js";
-import { toolOutput, type ToolModelOutput } from "#tools/model-output.js";
+} from "#sandbox/runtime/grep-search.js";
+import { toolOutput } from "#tools/model-output-builders.js";
+import type { ToolModelOutput } from "#tools/model-output.js";
 import { toolLabel } from "#tools/tool-label.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
 import { defineJsonSchema } from "#tools/schema.js";

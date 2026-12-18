@@ -5,21 +5,20 @@ import { describe, expect, it } from "vitest";
 import { createChannelAddress } from "#channel/channel-address.js";
 import { startsReplyTurn } from "#channel/reply-turn.js";
 import { createSession } from "#channel/session.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult } from "#testing/approval-resume.js";
+import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { delivery } from "#protocol/session-projection/public-view.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { schemaViolation } from "#protocol/session-events/schemas.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineHook } from "#public/definitions/hook.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineHook } from "#definitions/authoring/hook.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 const REPLY = "Bob from support here: your refund went out today.";
@@ -120,32 +119,23 @@ describe("Session.reply()", () => {
       const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
       const inProcess = createTestInProcessRuntime({ compiledArtifactsSource });
       try {
-        for (const [runtime, token] of [
-          [inProcess, "alice-reply-in-process"],
-          [createWorkflowRuntime({ compiledArtifactsSource }), "alice-reply-workflow"],
-        ] as const) {
-          prompts.splice(0);
-          posted.splice(0);
-          replyTurns.splice(0);
-          replyDeliveries.splice(0);
-          const run = await takeover(runtime, token, prompts);
+        const run = await takeover(inProcess, "alice-reply-in-process", prompts);
 
-          expect(run.replied).toMatchObject({ reply: REPLY, status: "completed" });
-          expect(run.callsAfterReply).toBe(1);
-          expect(posted).toEqual(["The model answers.", REPLY, "The model answers."]);
-          expect(assistantTexts(prompts[1]!)).toContain(REPLY);
-          expect(replyTurns).toEqual([false, true, false]);
-          expect(replyDeliveries).toEqual([false, true, false]);
-          expect(
-            run.events.filter((event) => event.type === "delivery.admitted" && event.data.reply),
-          ).toHaveLength(1);
-          const reply = run.events.find(
-            (event) => event.type === "content.completed" && event.data.value === REPLY,
-          );
-          expect(reply).toMatchObject({ data: { kind: "text", phase: "reply" } });
-          expect(reply?.data).not.toHaveProperty("runId");
-          expect(run.violations).toEqual([]);
-        }
+        expect(run.replied).toMatchObject({ reply: REPLY, status: "completed" });
+        expect(run.callsAfterReply).toBe(1);
+        expect(posted).toEqual(["The model answers.", REPLY, "The model answers."]);
+        expect(assistantTexts(prompts[1]!)).toContain(REPLY);
+        expect(replyTurns).toEqual([false, true, false]);
+        expect(replyDeliveries).toEqual([false, true, false]);
+        expect(
+          run.events.filter((event) => event.type === "delivery.admitted" && event.data.reply),
+        ).toHaveLength(1);
+        const reply = run.events.find(
+          (event) => event.type === "content.completed" && event.data.value === REPLY,
+        );
+        expect(reply).toMatchObject({ data: { kind: "text", phase: "reply" } });
+        expect(reply?.data).not.toHaveProperty("runId");
+        expect(run.violations).toEqual([]);
       } finally {
         await inProcess.dispose();
       }

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ runJsProgram: vi.fn() }));
-vi.mock("#execution/dynamic-workflow/workflow.js", async (importOriginal) => ({
+vi.mock("#hosts/workflow/dynamic-workflow/workflow.js", async (importOriginal) => ({
   ...(await importOriginal()),
   runJsProgram: mocks.runJsProgram,
 }));
@@ -9,7 +9,7 @@ vi.mock("#execution/dynamic-workflow/workflow.js", async (importOriginal) => ({
 import {
   runWorkflowProgramExecute,
   runWorkflowProgramTask,
-} from "#execution/dynamic-workflow/tool.js";
+} from "#hosts/workflow/dynamic-workflow/tool.js";
 import { normalizeToolDefinition } from "#internal/authored-definition/schema-backed.js";
 import { workflow } from "#tools/provided/workflow.js";
 import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
@@ -101,8 +101,22 @@ describe("workflow", () => {
     );
   });
 
+  it("accepts exclusions only for tool-calling programs and requires exact names", () => {
+    expect(() =>
+      // @ts-expect-error: agent-only programs cannot exclude tools.
+      workflow({ mode: "execute", exclude: ["reviewer"] }),
+    ).toThrow("tools: true");
+    for (const exclude of ["reviewer", [42], [""], [" reviewer"], ["desk__*"]]) {
+      expect(() => workflow({ mode: "execute", tools: true, exclude: exclude as never })).toThrow(
+        "exclude",
+      );
+    }
+  });
+
   it("supports opt-in tool calling with mode: execute and tools: true", () => {
-    const definition = workflow({ maxSubagents: 6, mode: "execute", tools: true });
+    const exclude = ["reviewer", "desk__record", "reviewer"];
+    const definition = workflow({ maxSubagents: 6, mode: "execute", tools: true, exclude });
+    exclude.length = 0;
 
     expect(isWorkflowToolDefinition(definition)).toBe(true);
     expect(definition.execute).toBe(runWorkflowProgramExecute);
@@ -110,7 +124,9 @@ describe("workflow", () => {
     expect(definition.description).toContain("search({ query })");
     expect(definition.description).toContain("ctx.agent(name, { message, outputSchema? })");
     expect(definition.description).toContain("at most 6 agents");
-    expect(readWorkflowProgramOptions(definition)).toEqual({ maxSubagents: 6, tools: true });
+    expect(
+      readWorkflowProgramOptions(workflow({ mode: "execute", tools: true, exclude: [] })),
+    ).toEqual({ maxSubagents: 100, tools: true });
 
     const previousWorkflowId = Reflect.get(runWorkflowProgramExecute, "workflowId");
     Reflect.set(runWorkflowProgramExecute, "workflowId", "workflow//test//execute-tools");
@@ -120,7 +136,7 @@ describe("workflow", () => {
         kind: "tool",
         definition: {
           workflow: { entryPoint: "execute" },
-          workflowProgram: { maxSubagents: 6, tools: true },
+          workflowProgram: { maxSubagents: 6, tools: true, exclude: ["reviewer", "desk__record"] },
         },
       });
     } finally {

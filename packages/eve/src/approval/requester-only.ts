@@ -1,5 +1,5 @@
 import type { ApprovalResponseContext, ApprovalResponseDecision } from "#approval/definition.js";
-import type { SessionAuthContext } from "#channel/types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 
 export const REQUESTER_ONLY_FEEDBACK =
   "Only the person who requested this action can respond to this approval.";

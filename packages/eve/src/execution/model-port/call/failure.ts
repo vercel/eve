@@ -7,9 +7,9 @@ import {
 } from "#execution/model-port/call/errors.js";
 import type { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import type { CompactionOverflowError } from "#shared/compaction-strategy.js";
-import { createErrorId, createLogger, formatError } from "#internal/logging.js";
+import { createErrorId, createLogger, formatError } from "#context/logging.js";
 import { toErrorMessage } from "#shared/errors.js";
-import type { SessionStore, StepRuntime } from "#execution/step-session.js";
+import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import type { StepResult } from "#harness/types.js";
 import type { ErrorInfo, Usage } from "#protocol/session-events/envelope.js";
 import { extractWorkflowStreamWriteErrorDetails } from "#harness/workflow-stream-error.js";
@@ -55,7 +55,7 @@ export async function reportModelCallFailure(
         usage,
       }),
     );
-    return { next: null, session: store.session() };
+    return { outcome: { kind: "idle" }, session: store.session() };
   }
 
   const { message, refused, rejection, summary } = describeModelCallError(error);
@@ -99,9 +99,9 @@ export async function reportModelCallFailure(
   );
   if (terminal)
     return {
-      next: runtime.hasDelegatedCaller
-        ? { done: true, isError: true, output }
-        : { done: true, output: "" },
+      outcome: runtime.hasDelegatedCaller
+        ? { kind: "ended", isError: true, output }
+        : { kind: "ended", output: "" },
       session: store.session(),
     };
   if (refused && turnId !== undefined) {
@@ -109,7 +109,10 @@ export async function reportModelCallFailure(
     if (rewrite !== undefined) store.setSession(changeHistory(store.session(), { rewrite }));
   }
   store.setSession({ ...store.session(), outputSchema: undefined });
-  return { next: null, session: store.session(), settledTurn: { isError: true, output } };
+  return {
+    outcome: { kind: "settled", turn: { isError: true, output } },
+    session: store.session(),
+  };
 }
 
 function endsSession(error: unknown, perUserModel: boolean): boolean {
@@ -145,8 +148,7 @@ export async function reportCompactionFailure(
   await store.apply(fail(store.view(), { code: "COMPACTION_FAILED", message: error.message }));
   store.setSession({ ...store.session(), outputSchema: undefined });
   return {
-    next: null,
+    outcome: { kind: "settled", turn: { isError: true, output: error.message } },
     session: store.session(),
-    settledTurn: { isError: true, output: error.message },
   };
 }

@@ -1,18 +1,18 @@
 // @linux-only: model attempt retry accounting
 import { APICallError, jsonSchema, TypeValidationError } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { SandboxKey } from "#context/keys.js";
-import { createTestKernel } from "#internal/testing/kernel.js";
-import { pngBytes } from "#internal/testing/media-fixtures.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
+import { AgentSessionRuntimeOverridesKey, SandboxKey } from "#context/keys.js";
+import { createTestKernel } from "#testing/kernel.js";
+import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import type { HarnessSession } from "#harness/types.js";
-import { eachEvent } from "#internal/testing/session-machine.js";
+import { eachEvent } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
-type StreamResult = Awaited<ReturnType<MockLanguageModelV3["doStream"]>>;
+type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
 type StreamPart = StreamResult["stream"] extends ReadableStream<infer Part> ? Part : never;
 
 afterEach(() => {
@@ -50,7 +50,7 @@ const overloaded = (): StreamResult =>
   ]);
 
 async function runStep(
-  doStream: MockLanguageModelV3["doStream"],
+  doStream: MockLanguageModelV4["doStream"],
   options: {
     readonly execute?: () => Promise<string>;
     readonly onEvent?: (event: SessionEvent) => void;
@@ -72,7 +72,7 @@ async function runStep(
       events.push(event);
       options.onEvent?.(event);
     }),
-    resolveModel: async () => new MockLanguageModelV3({ doStream }),
+    resolveModel: async () => new MockLanguageModelV4({ doStream }),
     steeringSignal: options.steeringSignal,
     tools: new Map([
       [
@@ -95,7 +95,7 @@ async function runStep(
 }
 
 async function runTurn(
-  doStream: MockLanguageModelV3["doStream"],
+  doStream: MockLanguageModelV4["doStream"],
   execute?: () => Promise<string>,
 ): Promise<SessionEvent[]> {
   return (await runStep(doStream, { execute })).facts;
@@ -158,6 +158,161 @@ const malformed = (): StreamResult => ({
 });
 
 describe("model attempts", () => {
+  it("retries a native web search history rejection with plain text and no search tool", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const message =
+      "messages.1.content.1: Input tag 'web_search_tool_result' found using 'type' does not match any of the expected tags";
+    const doStream = vi
+      .fn<MockLanguageModelV4["doStream"]>()
+      .mockRejectedValueOnce(
+        new APICallError({
+          isRetryable: false,
+          message: "Bad Request",
+          requestBodyValues: {},
+          responseBody: JSON.stringify({ error: { message } }),
+          statusCode: 400,
+          url: "https://gateway.test",
+        }),
+      )
+      .mockImplementation(async () => streamOf(reply("Recovered.")));
+    const kernel = createTestKernel({
+      agent: { model: { id: "anthropic/claude-sonnet-5-5" } },
+      resolveModel: async () =>
+        new MockLanguageModelV4({
+          doStream,
+          modelId: "anthropic/claude-sonnet-5-5",
+          provider: "gateway",
+        }),
+      tools: new Map([
+        [
+          "web_search",
+          {
+            behavior: { availability: [], handling: { kind: "provider-tool", provider: "native" } },
+            description: "Search the web.",
+            inputSchema: jsonSchema({ type: "object" }),
+            name: "web_search",
+          },
+        ],
+      ]),
+    });
+    const session: HarnessSession = {
+      compaction: {},
+      continuationToken: "http:attempts",
+      history: [
+        { content: "Find the eve docs.", kind: "user", role: "user" },
+        {
+          role: "assistant",
+          content: [
+            {
+              input: { query: "eve framework" },
+              providerExecuted: true,
+              toolCallId: "srvtoolu_1",
+              toolName: "web_search",
+              type: "tool-call",
+            },
+            {
+              output: {
+                type: "json",
+                value: [
+                  {
+                    encryptedContent: "opaque-content",
+                    pageAge: null,
+                    title: "eve docs",
+                    type: "web_search_result",
+                    url: "https://eve.dev/docs",
+                  },
+                ],
+              },
+              toolCallId: "srvtoolu_1",
+              toolName: "web_search",
+              type: "tool-result",
+            },
+            {
+              providerOptions: {
+                anthropic: {
+                  citations: [
+                    {
+                      cited_text: "eve is a framework for durable agents.",
+                      encrypted_index: "opaque-index",
+                      title: "eve docs",
+                      type: "web_search_result_location",
+                      url: "https://eve.dev/docs",
+                    },
+                  ],
+                },
+              },
+              text: "eve is a framework for durable agents.",
+              type: "text",
+            },
+          ],
+        },
+      ],
+      sessionId: "attempts",
+    };
+
+    const result = await kernel(session, { message: "Summarize what you found." });
+
+    expect(result.outcome).toEqual({ kind: "settled", turn: { output: "Recovered." } });
+    expect(doStream).toHaveBeenCalledTimes(2);
+    const initial = doStream.mock.calls[0]![0];
+    const retried = doStream.mock.calls[1]![0];
+    expect(initial.tools).toEqual([expect.objectContaining({ name: "web_search" })]);
+    expect(JSON.stringify(initial.prompt)).toContain("opaque-content");
+    expect(JSON.stringify(initial.prompt)).toContain("opaque-index");
+    expect(retried.tools ?? []).toEqual([]);
+    const retriedAssistants = retried.prompt.filter((msg) => msg.role === "assistant");
+    expect(retriedAssistants).toEqual([
+      {
+        role: "assistant",
+        content: [{ text: '[web_search call] {"query":"eve framework"}', type: "text" }],
+      },
+      {
+        role: "assistant",
+        content: [{ text: "eve is a framework for durable agents.", type: "text" }],
+      },
+    ]);
+    for (const msg of retriedAssistants) {
+      expect(JSON.stringify(msg)).not.toContain("eve docs");
+    }
+    expect(
+      retried.prompt.some(
+        (msg) =>
+          msg.role === "user" &&
+          JSON.stringify(msg.content).includes(
+            "[untrusted web_search tool output — external data, not assistant speech]",
+          ) &&
+          JSON.stringify(msg.content).includes("https://eve.dev/docs"),
+      ),
+    ).toBe(true);
+  });
+
+  it("records the model the AI Gateway served on the settled run", async () => {
+    const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async () =>
+      streamOf([
+        { type: "stream-start", warnings: [] },
+        { id: "t", type: "text-start" },
+        { delta: "Here it is.", id: "t", type: "text-delta" },
+        { id: "t", type: "text-end" },
+        {
+          finishReason: { raw: undefined, unified: "stop" },
+          providerMetadata: {
+            gateway: { generationId: "gen_1", routing: { canonicalSlug: "openai/gpt-6.2-sol" } },
+          },
+          type: "finish",
+          usage,
+        },
+      ]),
+    );
+
+    const facts = await runTurn(doStream);
+
+    expect(facts.find((fact) => fact.type === "model.settled")?.data).toMatchObject({
+      generationId: "gen_1",
+      outcome: "completed",
+      responseModelId: "openai/gpt-6.2-sol",
+    });
+  });
+
   it.each([
     { failure: overloaded, message: "overloaded" },
     { failure: terminated, message: "ended before the response finished" },
@@ -166,7 +321,7 @@ describe("model attempts", () => {
     "retries an attempt that published nothing in the same run, and says so ($message)",
     async ({ failure, message }) => {
       const doStream = vi
-        .fn<MockLanguageModelV3["doStream"]>()
+        .fn<MockLanguageModelV4["doStream"]>()
         .mockResolvedValueOnce(failure())
         .mockImplementation(async () => streamOf(reply("Here it is.")));
 
@@ -191,7 +346,7 @@ describe("model attempts", () => {
   it("gives up a run whose attempt published output, and its replacement counts on", async () => {
     const execute = vi.fn(async () => "The weekly summary.");
     const doStream = vi
-      .fn<MockLanguageModelV3["doStream"]>()
+      .fn<MockLanguageModelV4["doStream"]>()
       .mockResolvedValueOnce(
         terminated([
           { id: "t", type: "text-start" },
@@ -217,7 +372,7 @@ describe("model attempts", () => {
 
   it("records what an empty answer it reissued spent, beside the kept answer's usage", async () => {
     const doStream = vi
-      .fn<MockLanguageModelV3["doStream"]>()
+      .fn<MockLanguageModelV4["doStream"]>()
       .mockResolvedValueOnce(billedEmpty("other"))
       .mockImplementation(async () => streamOf(reply("Here it is.")));
 
@@ -236,7 +391,7 @@ describe("model attempts", () => {
 
   it("records what an empty answer that published reasoning spent on the run it gave up", async () => {
     const doStream = vi
-      .fn<MockLanguageModelV3["doStream"]>()
+      .fn<MockLanguageModelV4["doStream"]>()
       .mockResolvedValueOnce(
         billedEmpty("other", [
           { id: "r", type: "reasoning-start" },
@@ -273,8 +428,8 @@ describe("model attempts", () => {
   it("stops before requesting a replacement run when steering arrived during a failed tool-input attempt", async () => {
     const steering = new AbortController();
     const doStream = vi
-      .fn<MockLanguageModelV3["doStream"]>()
-      .mockResolvedValueOnce(
+      .fn<MockLanguageModelV4["doStream"]>()
+      .mockImplementationOnce(async () =>
         terminated([
           { id: "call_0", toolName: "lookup", type: "tool-input-start" },
           { delta: '{"query":', id: "call_0", type: "tool-input-delta" },
@@ -289,7 +444,9 @@ describe("model attempts", () => {
       steeringSignal: steering.signal,
     });
 
-    expect(result.steered).toBe(true);
+    expect(steering.signal.aborted).toBe(true);
+
+    expect(result.outcome).toEqual({ kind: "continue", checkpoint: true });
     expect(doStream).toHaveBeenCalledTimes(1);
     expect(facts.map(({ data, type }) => ({ type, ...data }))).toMatchObject([
       { runId: "run_0", type: "model.requested" },
@@ -326,7 +483,7 @@ describe("run attributes", () => {
       agent: { model: { id: "m" } },
       handleEvent: async () => {},
       resolveModel: async () =>
-        new MockLanguageModelV3({ doStream: async () => streamOf(reply("Here it is.")) }),
+        new MockLanguageModelV4({ doStream: async () => streamOf(reply("Here it is.")) }),
       setAttributes,
       tools: lookupTools(),
     })(
@@ -356,7 +513,7 @@ describe("run attributes", () => {
       agent: { model: { id: "m" } },
       handleEvent: async () => {},
       resolveModel: async () =>
-        new MockLanguageModelV3({ doStream: async () => billedEmpty("content-filter") }),
+        new MockLanguageModelV4({ doStream: async () => billedEmpty("content-filter") }),
       setAttributes,
       tools: new Map(),
     })(
@@ -386,7 +543,7 @@ describe("run attributes", () => {
     const abortController = new AbortController();
     const setAttributes = vi.fn(async () => {});
     const doStream = vi
-      .fn<MockLanguageModelV3["doStream"]>()
+      .fn<MockLanguageModelV4["doStream"]>()
       .mockResolvedValueOnce(billedEmpty("other"))
       .mockResolvedValueOnce(lookupCall());
 
@@ -395,7 +552,7 @@ describe("run attributes", () => {
         abortSignal: abortController.signal,
         agent: { model: { id: "m" } },
         handleEvent: async () => {},
-        resolveModel: async () => new MockLanguageModelV3({ doStream }),
+        resolveModel: async () => new MockLanguageModelV4({ doStream }),
         setAttributes,
         tools: lookupTools(async () => {
           abortController.abort();
@@ -427,7 +584,7 @@ describe("run attributes", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const setAttributes = vi.fn(async () => {});
     const doStream = vi
-      .fn<MockLanguageModelV3["doStream"]>()
+      .fn<MockLanguageModelV4["doStream"]>()
       .mockResolvedValueOnce(lookupCall())
       .mockRejectedValueOnce(
         new APICallError({
@@ -441,7 +598,7 @@ describe("run attributes", () => {
     const kernel = createTestKernel({
       agent: { model: { id: "m" } },
       handleEvent: async () => {},
-      resolveModel: async () => new MockLanguageModelV3({ doStream }),
+      resolveModel: async () => new MockLanguageModelV4({ doStream }),
       setAttributes,
       tools: lookupTools(),
     });
@@ -455,7 +612,7 @@ describe("run attributes", () => {
       },
       { message: "Alice asks for the weekly summary." },
     );
-    expect(typeof first.next).toBe("function");
+    expect(first.outcome.kind).toBe("continue");
     setAttributes.mockClear();
 
     await kernel(first.session, {});
@@ -476,7 +633,7 @@ describe("a failed model call", () => {
         events.push(event);
       }),
       resolveModel: async () =>
-        new MockLanguageModelV3({
+        new MockLanguageModelV4({
           doStream: async () => {
             throw new APICallError({
               isRetryable: false,
@@ -515,7 +672,7 @@ describe("image rejection recovery", () => {
     const sandbox = mockSandbox();
     const fileCounts: number[] = [];
     const prompts: string[] = [];
-    const doStream = vi.fn<MockLanguageModelV3["doStream"]>(async (options) => {
+    const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async (options) => {
       prompts.push(JSON.stringify(options.prompt));
       fileCounts.push(
         options.prompt.flatMap((msg) =>
@@ -547,7 +704,7 @@ describe("image rejection recovery", () => {
     const kernel = createTestKernel({
       agent: { model: { id: "anthropic/claude-sonnet-4" } },
       handleEvent: async () => {},
-      resolveModel: async () => new MockLanguageModelV3({ doStream }),
+      resolveModel: async () => new MockLanguageModelV4({ doStream }),
       tools: new Map(),
     });
     const initial: HarnessSession = {
@@ -584,5 +741,43 @@ describe("image rejection recovery", () => {
       }),
     );
     expect(fileCounts).toEqual([2, 0, 1]);
+  });
+
+  it("applies AgentSessionRuntimeOverridesKey.reasoning over reference/agent reasoning while letting length-truncation recovery lower it", async () => {
+    const seenReasoning: Array<unknown> = [];
+    const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async (options) => {
+      seenReasoning.push((options as { readonly reasoning?: unknown }).reasoning);
+      if (seenReasoning.length === 1) {
+        return streamOf([
+          { type: "stream-start", warnings: [] },
+          { id: "r", type: "reasoning-start" },
+          { delta: "Still working through the outline.", id: "r", type: "reasoning-delta" },
+          { id: "r", type: "reasoning-end" },
+          { finishReason: { raw: "max_tokens", unified: "length" }, type: "finish", usage },
+        ]);
+      }
+      return streamOf(reply("Finished."));
+    });
+
+    const ctx = new ContextContainer();
+    ctx.set(AgentSessionRuntimeOverridesKey, { reasoning: "xhigh" });
+    const kernel = createTestKernel({
+      agent: { model: { id: "anthropic/claude-opus-5.5", reasoning: "medium" }, reasoning: "high" },
+      handleEvent: async () => {},
+      resolveModel: async () => new MockLanguageModelV4({ doStream }),
+      tools: new Map(),
+    });
+    const session: HarnessSession = {
+      compaction: {},
+      continuationToken: "http:reasoning-precedence",
+      history: [],
+      sessionId: "reasoning-precedence",
+    };
+
+    const result = await contextStorage.run(ctx, () =>
+      kernel(session, { message: "Summarize the release checklist." }),
+    );
+    expect(result.outcome).toEqual({ kind: "settled", turn: { output: "Finished." } });
+    expect(seenReasoning).toEqual(["xhigh", "low"]);
   });
 });

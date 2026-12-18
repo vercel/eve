@@ -32,6 +32,7 @@ import { workflow } from "eve/tools/workflow";
 export default workflow({
   mode: "execute", // required when tools is true
   tools: true, // exposes tools.<name>, search(), and ctx.agent()
+  exclude: ["researcher", "desk__publish"], // optional, exact catalog names
   maxSubagents: 20, // integer 1–128; omit for 100
 });
 ```
@@ -44,13 +45,13 @@ export default workflow({
 
 When the model calls `workflow({ js })`, eve runs `js` as the body of an `async` function. Supply statements and a `return` value directly without a surrounding function declaration.
 
-| Global                                                | Behavior                                                                                                                       |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `tools.<name>(input)`                                 | Calls a direct tool, deferred tool, connection tool, workflow tool, or subagent by its flat catalog name.                      |
-| `tools["name"](input)`                                | Calls a tool whose catalog name is not a JavaScript identifier, such as `"public-catalog__list_items"`.                        |
-| `search({ query, limit? })`                           | Finds deferred tools, MCP tools, OpenAPI tools, and deferred skills. Returns `{ results, remaining, searched, unavailable? }`. |
-| `ctx.agent(name, { message, outputSchema?, model? })` | Alias for `tools[name](input)`. Pass `outputSchema` for structured JSON and `model` when the target tool declares models.      |
-| `console.log` / `info` / `warn` / `error` / `debug`   | Captures up to 64 KiB of log lines and attaches them as `logs` on the program result.                                          |
+| Global                                                            | Behavior                                                                                                                                  |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `tools.<name>(input)`                                             | Calls a direct tool, deferred tool, connection tool, workflow tool, or subagent by its flat catalog name.                                 |
+| `tools["name"](input)`                                            | Calls a tool whose catalog name is not a JavaScript identifier, such as `"public-catalog__list_items"`.                                   |
+| `search({ query, limit? })`                                       | Finds deferred tools, MCP tools, OpenAPI tools, and deferred skills. Returns `{ results, remaining, searched, unavailable? }`.            |
+| `ctx.agent(name, { message, outputSchema?, model?, reasoning? })` | Alias for `tools[name](input)`. Pass `outputSchema` for structured JSON, plus `model` and `reasoning` when the target tool declares them. |
+| `console.log` / `info` / `warn` / `error` / `debug`               | Captures up to 64 KiB of log lines and attaches them as `logs` on the program result.                                                     |
 
 ```js
 // Find a deferred MCP tool on demand and read its catalog name
@@ -104,7 +105,7 @@ export default defineTool({
 });
 ```
 
-- Non-deferred tools with an `outputSchema` append `In workflow programs, tools.<name>(input) resolves to: <type>` to their tool description. Deferred tools return their full TypeScript signature from `search()`.
+- If a program can call a non-deferred tool with an `outputSchema`, eve appends `In workflow programs, tools.<name>(input) resolves to: <type>` to its description. Deferred tools return their full TypeScript signature from `search()`.
 - Inside a program, eve bypasses `toModelOutput` projections so JavaScript receives raw structured JSON.
 - eve validates completed outputs against declared `outputSchema` definitions for direct tools, MCP tools (except non-text content block lists), and `2xx` OpenAPI responses (excluding `204` and `205`). A mismatch throws a catchable `ToolError` prefixed with `InvalidToolOutput:`.
 
@@ -123,11 +124,20 @@ Return values and call inputs serialize through `JSON.stringify`, and returning 
 Programs have no `fetch`, filesystem access, timers (`setTimeout`), module imports, or `process.env` credentials. App secrets and OAuth tokens stay in the app runtime.
 
 - Await every call before returning. Leaving a call pending, such as the loser of `Promise.race` or `Promise.any`, fails the program.
-- Programs cannot call reserved `eve__*` tools (use `search()` instead of `eve__search`) or another `workflow()` tool.
+- A root agent can call `tools.eve__subscribe` and `tools.eve__subscription_stop({ id })` when those tools are in its tool list. Use the `id` from the subscription receipt. The same approvals and ownership checks apply as for direct calls.
+- Programs cannot call other reserved `eve__*` tools or another `workflow()` tool. Use `search()` for tool discovery. Discover subscription events with `eve__search` outside the program.
 - Programs cannot call tools with `endsTurn: true` or a predicate, provider-executed tools such as `webSearch()`, or non-agent `serve` workflow tools.
 - Programs cannot load skills (use `eve__skill` directly) or call subagents hidden with `tool: false` or `disableTool()`.
 - Each `ctx.agent` call starts a fresh child session and rejects `taskId`.
 - Calling `bash` inside a program runs in the foreground without promoting to a background task; commands still running after the foreground wait return `status: "running"`.
+
+### Reserve a tool for direct calls
+
+Use `exclude` when you need to [follow up with the same subagent](/docs/subagents#agent-messaging). In the example above, the model calls `researcher` directly and can reuse its `taskId` later.
+
+In this workflow, `search()` omits excluded names. Calling one through `tools.<name>`, `tools[name]`, or `ctx.agent()` throws a catchable `ToolError`. Use exact, case-sensitive names, not patterns. Excluding `desk__publish` leaves other `desk` tools available.
+
+Direct calls, `eve__search`, `eve__tool`, and other workflow definitions are unaffected. Use [approvals](/docs/human-in-the-loop) to control whether a call is allowed.
 
 ### Guide the model in instructions
 
@@ -189,6 +199,7 @@ Pass options to `workflow()` from `eve/tools/workflow`:
 | -------------- | --------------------- | -------- | ------------------------------------------------------------------------------------------------------------- |
 | `mode`         | `"task" \| "execute"` | `"task"` | Must be `"execute"` when `tools` is `true`. Runs in the foreground so the turn waits for the result directly. |
 | `tools`        | `boolean`             | `false`  | Set `true` to expose `tools.<name>`, `search()`, and `ctx.agent()`. Omit or set `false` for agent-only mode.  |
+| `exclude`      | `readonly string[]`   | `[]`     | Exact tool and subagent names to omit from this program's search and calls. Requires `tools: true`.           |
 | `maxSubagents` | integer `1`–`128`     | `100`    | Maximum child-agent calls per program before rejecting with `EXECUTE_AGENT_LIMIT_REACHED`.                    |
 
 ### Fixed runtime limits

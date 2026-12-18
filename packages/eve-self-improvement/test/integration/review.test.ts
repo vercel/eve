@@ -1,5 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { GitHub, assertDeployment } from "../../extension/lib/providers.js";
 import { captureFiles } from "../../extension/lib/publish.js";
 import {
@@ -14,8 +19,11 @@ import {
   validationCommands,
   checkout,
   createHostedRunner,
+  repositoryPath,
 } from "../../extension/lib/hosted.js";
 import { config, candidate, BASE, HEAD, MERGED } from "./fixtures.js";
+
+const execFileAsync = promisify(execFile);
 
 class FixtureGit extends GitHub {
   calls: { path: string; method: string; body?: any }[] = [];
@@ -304,11 +312,11 @@ test("truncated PR patches cannot count as inspected full diffs", () => {
   assert.equal(completePatch({ patch: "@@ -1 +1 @@\n-old\n+fixed" }), false);
 });
 test("checkout credential leases cannot authorize GitHub API writes and are cleared afterward", async () => {
-  const policies: any[] = [],
+  const calls: { policy: any; options: unknown }[] = [],
     commands: string[] = [];
   const sandbox: any = {
-    async setNetworkPolicy(policy: any) {
-      policies.push(policy);
+    async setNetworkPolicy(policy: any, options?: unknown) {
+      calls.push({ policy, options });
     },
     async run({ command }: any) {
       commands.push(command);
@@ -316,12 +324,15 @@ test("checkout credential leases cannot authorize GitHub API writes and are clea
     },
   };
   await checkout(config(), sandbox, HEAD);
-  const rule = policies[0].allow["github.com"][0];
+  assert.equal(calls.length, 2);
+  const rule = calls[0].policy.allow["github.com"][0];
   assert.deepEqual(rule.match.method, ["GET", "POST"]);
   assert.ok(new RegExp(rule.match.path.regex).test("/fixture/agent.git/git-upload-pack"));
   assert.ok(!new RegExp(rule.match.path.regex).test("/repos/fixture/agent/git/refs"));
-  assert.ok(!("api.github.com" in policies[0].allow));
-  assert.equal(policies.at(-1), "allow-all");
+  assert.ok(!("api.github.com" in calls[0].policy.allow));
+  assert.deepEqual(calls[0].options, { persist: false });
+  assert.equal(calls[1].policy, "allow-all");
+  assert.deepEqual(calls[1].options, { persist: false });
   assert.ok(!commands.join("\n").includes("fixture-token"));
   assert.ok(commands.join("\n").includes("--depth=2"));
 });
@@ -486,4 +497,59 @@ test("inspectCandidate skips annotation fetches for check runs reporting zero an
       (o) => o.name === "Vercel Agent Review" && o.text.includes("Inline setup diagnostic"),
     ),
   );
+});
+
+test("captureFiles rejects oversized files during the pre-read probe before buffering bytes", async () => {
+  const c = config({ policy: { maxBytes: 16 } });
+  const git = new FixtureGit(c);
+  const readPaths: string[] = [];
+  const dir = await mkdtemp(join(tmpdir(), "eve-si-capture-"));
+  try {
+    await mkdir(join(dir, "agent"), { recursive: true });
+    await writeFile(join(dir, "agent/tool.ts"), "x".repeat(32));
+    const sandbox = {
+      async run({ command }: { command: string }) {
+        try {
+          const { stdout, stderr } = await execFileAsync("bash", [
+            "-lc",
+            command.replaceAll(repositoryPath, dir),
+          ]);
+          return { exitCode: 0, stdout, stderr };
+        } catch (error: any) {
+          return {
+            exitCode: typeof error?.code === "number" ? error.code : 1,
+            stdout: String(error?.stdout ?? ""),
+            stderr: String(error?.stderr ?? ""),
+          };
+        }
+      },
+      async readBinaryFile({ path }: { path: string }) {
+        readPaths.push(path);
+        return Buffer.from("x".repeat(32));
+      },
+    };
+    await assert.rejects(
+      captureFiles(c, { getSandbox: async () => sandbox }, git, BASE, ["agent/tool.ts"]),
+      /byte limit/,
+    );
+    assert.equal(readPaths.length, 0);
+
+    const toctouReads: string[] = [];
+    const toctouSandbox = {
+      async run() {
+        return { exitCode: 0, stdout: "8\n", stderr: "" };
+      },
+      async readBinaryFile({ path }: { path: string }) {
+        toctouReads.push(path);
+        return Buffer.from("x".repeat(32));
+      },
+    };
+    await assert.rejects(
+      captureFiles(c, { getSandbox: async () => toctouSandbox }, git, BASE, ["agent/tool.ts"]),
+      /byte limit/,
+    );
+    assert.equal(toctouReads.length, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

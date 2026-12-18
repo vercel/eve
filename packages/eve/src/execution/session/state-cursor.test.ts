@@ -1,4 +1,4 @@
-import { createTestSessionState } from "#internal/testing/session-state.js";
+import { createTestSessionState } from "#testing/session-state.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { freeze } from "#compiled/immer/index.js";

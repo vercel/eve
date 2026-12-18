@@ -23,7 +23,7 @@ import type { ToolModelOutput, ToolModelOutputContext } from "#tools/model-outpu
 import {
   WORKFLOW_TOOL_ENTRY_POINTS,
   type WorkflowToolEntryPoint,
-} from "#tools/workflow-entry-point.js";
+} from "#execution/core/workflow-entry-point.js";
 
 export type { WorkflowToolEntryPoint };
 
@@ -46,6 +46,8 @@ export type AgentSessionModelSelection =
 export interface AgentSessionOptions {
   /** Override the model for every turn in this local agent session. */
   readonly model?: AgentSessionModelSelection;
+  /** Override the reasoning effort for every turn in this local agent session. */
+  readonly reasoning?: AgentReasoningDefinition;
 }
 
 /**

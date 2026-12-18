@@ -53,6 +53,9 @@ describe("Photon management provisioning", () => {
       userCode: "ABCD-1234",
       verificationUrl: "https://app.photon.codes/device?code=ABCD-1234",
     });
+    for (const [, init] of fetch.mock.calls) {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+    }
     const projectRequest = fetch.mock.calls[2];
     expect(JSON.parse(String(projectRequest?.[1]?.body))).toMatchObject({
       name: "eve · demo",

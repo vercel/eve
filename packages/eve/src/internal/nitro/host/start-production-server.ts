@@ -4,9 +4,10 @@ import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
+import { loadDevelopmentEnvironmentFiles } from "#internal/development-environment.js";
 import type { ProductionServerHandle } from "#internal/nitro/host/types.js";
-import { EVE_SCHEDULES_DISABLED_ENV } from "#internal/schedules/disabled.js";
+import { EVE_SCHEDULES_DISABLED_ENV } from "#schedules/internal/disabled.js";
+import { extendByWorkflowShutdownGrace } from "#shared/postgres-chart.js";
 import {
   BuiltServerPortInUseError,
   readBuiltServerStartFailure,
@@ -18,7 +19,7 @@ const HEALTH_POLL_INTERVAL_MS = 250;
 const HEALTH_TIMEOUT_MS = 60_000;
 const EPHEMERAL_PORT_ATTEMPTS = 3;
 const LISTENING_URL_PATTERN = /Listening on:?\s+(https?:\/\/\S+)/;
-const TERMINATE_GRACE_MS = 25_000;
+export const TERMINATE_GRACE_MS = 25_000;
 const WILDCARD_LISTEN_HOSTNAMES: ReadonlySet<string> = new Set(["[::]", "::", "0.0.0.0"]);
 
 function resolveOutputServerEntry(appRoot: string): string {
@@ -147,7 +148,7 @@ async function terminate(child: ChildProcess): Promise<void> {
 
   const exited = await Promise.race([
     once(child, "exit"),
-    sleep(TERMINATE_GRACE_MS).then(() => "timeout" as const),
+    sleep(extendByWorkflowShutdownGrace(TERMINATE_GRACE_MS)).then(() => "timeout" as const),
   ]);
 
   if (exited === "timeout" && child.exitCode === null) {

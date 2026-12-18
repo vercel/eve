@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import { buildWithRolldown } from "#internal/bundler/rolldown.js";
 import { resolvePackageRoot, resolvePackageSourceFilePath } from "#internal/application/package.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 
@@ -99,11 +99,11 @@ describe("eve dist single-chunk module evaluation", () => {
     await mkdir(outDir, { recursive: true });
 
     const stepSources = [
-      "src/internal/workflow/builtins.ts",
-      "src/subagents/adapter.ts",
+      "src/hosts/workflow/runtime/builtins.ts",
+      "src/hosts/workflow/subagents/adapter.ts",
       "src/execution/session/turn.ts",
-      "src/execution/session/entry.ts",
-      "src/execution/workflow-host/turn-step.ts",
+      "src/hosts/workflow/session/entry.ts",
+      "src/hosts/workflow/host/turn-step.ts",
     ].map((relative) => resolvePackageSourceFilePath(relative));
 
     const entryFile = join(scratch, "entry.mjs");

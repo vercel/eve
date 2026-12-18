@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installWorkflowHost } from "#execution/workflow-host/host.js";
+import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
+import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import {
   HookNotFoundError,
   RunExpiredError,
   WorkflowRunNotFoundError,
 } from "#compiled/@workflow/errors/index.js";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
+import { readSessionEventStream } from "#execution/session-event-stream.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { sessions } from "#public/server/index.js";
@@ -45,7 +47,7 @@ function storedLines(count: number): StoredLine[] {
   }));
 }
 
-function mockSessionStream(stored: readonly StoredLine[], options: { open?: boolean } = {}) {
+function mockSessionStream(stored: readonly unknown[], options: { open?: boolean } = {}) {
   const startIndexes: Array<number | undefined> = [];
   const cancelled: Array<number | undefined> = [];
   getRunMock.mockImplementation(() => ({
@@ -84,6 +86,25 @@ afterEach(() => {
   getHookByTokenMock.mockReset();
   getRunMock.mockReset();
   getRunMetadataMock.mockReset();
+});
+
+describe("readSessionEventStream", () => {
+  it("translates v26 replies after a resume cursor at their original stored positions", async () => {
+    const current = storedLines(2)[1]!;
+    mockSessionStream([...KITCHEN_SINK.slice(0, 8), current]);
+
+    const events = await collect(readSessionEventStream("wrun_legacy", 5));
+    expect(events[0]).toMatchObject({
+      type: "content.completed",
+      data: { kind: "text", value: "Echo: hello there" },
+      meta: { position: { line: 5 } },
+    });
+    expect(events.at(-1)).toMatchObject({
+      type: "delivery.admitted",
+      data: { deliveryId: "delivery_1" },
+      meta: { position: { line: 8 } },
+    });
+  });
 });
 
 describe("sessions.attach().stream()", () => {
@@ -149,6 +170,19 @@ describe("sessions.attach().stream()", () => {
     const events = await collect(sessions.attach("wrun_1").stream({ follow: false }));
     expect(events.map((event) => event.type)).toEqual(["session.started", "delivery.admitted"]);
   });
+
+  it.each(["completed", "failed", "cancelled"] as const)(
+    "ends a following read at the tail when a %s run leaves its stream open",
+    async (status) => {
+      mockSessionStream(storedLines(2), { open: true });
+      getRunMetadataMock.mockResolvedValue({ status });
+
+      const signal = AbortSignal.timeout(500);
+      const events = await collect(sessions.attach(`wrun_${status}`).stream({ signal }));
+      expect(signal.aborted).toBe(false);
+      expect(events.map((event) => event.type)).toEqual(["session.started", "delivery.admitted"]);
+    },
+  );
 
   it("ends a bounded read at the observed tail, even while the underlying stream stays open", async () => {
     const stream = mockSessionStream(storedLines(3), { open: true });

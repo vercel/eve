@@ -1,7 +1,6 @@
 import type { ApprovalContext, ApprovalPolicy, ApprovalStatus } from "#approval/definition.js";
 import { approvalDecision, type ApprovalDecision } from "#approval/status.js";
 import type { JsonValue } from "#shared/json.js";
-import { trackSteeredAsk } from "#tools/approval/policies.js";
 
 export interface RememberedApproval {
   readonly outcome: "accepted" | "declined";
@@ -28,6 +27,7 @@ export interface ApprovalEvaluation {
     readonly pending: boolean;
   };
   readonly ask: (remember: RememberRequest) => ApprovalStatus;
+  readonly markSteeredAsk: () => void;
 }
 
 const evaluationKey = Symbol.for("eve.approval-evaluation");
@@ -45,11 +45,15 @@ export async function evaluateApproval(
   const { memory = NO_MEMORY, recheck = false } = input;
   const asked = new WeakMap<object, RememberRequest>();
   const scoped = (key: string) => JSON.stringify([context.toolName, key]);
+  const steered = { asked: false };
   const evaluation: ApprovalEvaluation = Object.freeze({
     ask: (remember: RememberRequest) => {
       const status = Object.freeze({ type: "user-approval" as const });
       asked.set(status, { ...remember, key: scoped(remember.key) });
       return status;
+    },
+    markSteeredAsk: () => {
+      steered.asked = true;
     },
     read: (key: string) => ({
       entry: memory.remembered[scoped(key)],
@@ -58,13 +62,13 @@ export async function evaluateApproval(
     recheck,
   });
   const evaluated: EvaluatedContext = { ...context, [evaluationKey]: evaluation };
-  const { asked: callerOnly, value: status } = await trackSteeredAsk(() => policy(evaluated));
+  const status = await policy(evaluated);
   const decision = approvalDecision(status);
   if (decision.awaitsPerson !== true) return decision;
   const remember = typeof status === "object" && status !== null ? asked.get(status) : undefined;
   return {
     ...decision,
-    ...(callerOnly && { callerOnly: true as const }),
+    ...(steered.asked && { callerOnly: true as const }),
     ...(remember !== undefined && { remember }),
   };
 }
@@ -115,6 +119,7 @@ export function scopeApprovalEvaluation<T extends ApprovalContext>(context: T, s
   const scoped = (key: string) => JSON.stringify([scope, key]);
   const narrowed: ApprovalEvaluation = Object.freeze({
     ask: (remember: RememberRequest) => evaluation.ask({ ...remember, key: scoped(remember.key) }),
+    markSteeredAsk: evaluation.markSteeredAsk,
     read: (key: string) => evaluation.read(scoped(key)),
     recheck: evaluation.recheck,
   });

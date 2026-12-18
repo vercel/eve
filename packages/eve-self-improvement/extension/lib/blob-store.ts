@@ -1,8 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { BlobNotFoundError, BlobPreconditionFailedError, del, get, list, put } from "@vercel/blob";
+import type { FrictionReport } from "./friction-types.js";
 import { digest } from "./config.js";
-import type { Storage } from "./storage.js";
+import type { RecoveryWrite, Storage } from "./storage.js";
 import type { Active, Experiment, Lease, Observation } from "./types.js";
 
 export interface BlobObject {
@@ -97,6 +98,9 @@ export function blobObjects(
 
 const DAY = 86400000;
 const MAX_PURGE_OBJECTS = 2000;
+const HOUR = 3600000;
+const MAX_OBSERVATIONS = 50000;
+const MAX_OBJECT_READS = 10000;
 interface Entry {
   value: unknown;
   expiresAt: number;
@@ -110,10 +114,14 @@ interface Control {
   experiment: Experiment | null;
   records: Record<string, Entry>;
 }
-interface Sample {
-  value: Observation;
+interface Batch {
+  values: Observation[];
   expiresAt: number;
   index: string;
+}
+function failureName(error: unknown): string {
+  if (!(error instanceof Error)) return "UnknownError";
+  return error.name !== "Error" ? error.name : error.constructor.name;
 }
 function parseIndexPath(path: string): { at: number; expiry: number; hash: string } | null {
   const filename = path.split("/").at(-1);
@@ -127,22 +135,31 @@ function parseIndexPath(path: string): { at: number; expiry: number; hash: strin
     return null;
   return { at, expiry, hash };
 }
-function parseSample(text: string): Sample | null {
+function parseBatch(text: string): Batch | null {
   try {
-    const parsed = JSON.parse(text) as Partial<Sample> | null;
+    const parsed = JSON.parse(text) as Partial<Batch> | null;
     if (
       !parsed ||
       typeof parsed !== "object" ||
       typeof parsed.expiresAt !== "number" ||
       !Number.isFinite(parsed.expiresAt) ||
       typeof parsed.index !== "string" ||
-      !parsed.value ||
-      typeof parsed.value !== "object"
+      !Array.isArray(parsed.values) ||
+      !parsed.values.length ||
+      parsed.values.some((value) => !value || typeof value !== "object")
     )
       return null;
-    return parsed as Sample;
+    return parsed as Batch;
   } catch {
     return null;
+  }
+}
+function isLegacySample(text: string): boolean {
+  try {
+    const parsed = JSON.parse(text) as { value?: unknown; values?: unknown } | null;
+    return !!parsed && typeof parsed === "object" && "value" in parsed && !("values" in parsed);
+  } catch {
+    return false;
   }
 }
 const initial = (): Control => ({
@@ -154,6 +171,16 @@ const initial = (): Control => ({
   experiment: null,
   records: {},
 });
+function isRecoveryKey(key: string) {
+  return key.startsWith("recovery:");
+}
+function activeRecoveryRevision(entry: Entry | undefined, now: number): string | null | undefined {
+  if (!entry || entry.expiresAt <= now) return null;
+  const value = entry.value as { revision?: unknown } | null;
+  return value && typeof value === "object" && typeof value.revision === "string"
+    ? value.revision
+    : undefined;
+}
 
 export class BlobStore implements Storage {
   readonly prefix: string;
@@ -216,6 +243,7 @@ export class BlobStore implements Storage {
   }
   async put(key: string, value: unknown, days = this.ledgerDays): Promise<void> {
     if (key === "active") throw new Error("Use fenced save for the active experiment");
+    if (isRecoveryKey(key)) throw new Error("Use fenced save for recovery pointers");
     await this.change((state) => {
       Object.defineProperty(state.records, key, {
         value: { value, expiresAt: this.now() + days * DAY },
@@ -259,13 +287,22 @@ export class BlobStore implements Storage {
       };
     });
   }
-  async save(lease: Lease, experiment: Experiment | null): Promise<void> {
+  async save(lease: Lease, experiment: Experiment | null, recovery?: RecoveryWrite): Promise<void> {
+    if (recovery && !isRecoveryKey(recovery.key))
+      throw new Error("Recovery ledger writes require a recovery: key");
     await this.change((state) => {
       this.checkLease(state, lease);
+      const expiresAt = this.now() + this.ledgerDays * DAY;
+      if (recovery) {
+        const currentRevision = activeRecoveryRevision(state.records[recovery.key], this.now());
+        if (currentRevision !== recovery.expected)
+          throw new Error("Self-improvement recovery pointer changed; reconcile before retrying");
+        state.records[recovery.key] = { value: recovery.value, expiresAt };
+      }
       state.experiment = experiment;
       state.records[experiment ? `experiment:${experiment.id}` : "last-idle"] = {
         value: experiment,
-        expiresAt: this.now() + this.ledgerDays * DAY,
+        expiresAt,
       };
       return { value: undefined, write: true };
     });
@@ -312,32 +349,78 @@ export class BlobStore implements Storage {
         }
       : null;
   }
-  private samplePath(id: string) {
-    return `${this.prefix}observations/${digest(id)}.json`;
-  }
-  private indexPath(value: Observation, expiresAt: number) {
-    return `${this.prefix}index/${new Date(value.at).toISOString().slice(0, 10)}/${value.at}_${expiresAt}_${digest(value.id)}.json`;
-  }
   private ttl(expiresAt: number) {
     return Math.max(1, Math.ceil((expiresAt - this.now()) / DAY) + 1);
   }
-  private async index(sample: Sample) {
+  private async index(sample: { expiresAt: number; index: string }) {
     if (sample.expiresAt > this.now())
       await this.objects.write(sample.index, "{}", null, this.ttl(sample.expiresAt) + 1);
   }
-  async observe(value: Observation): Promise<void> {
-    const sample: Sample = { value, expiresAt: value.at + this.retentionDays * DAY, index: "" };
-    if (sample.expiresAt <= this.now()) return;
-    const path = this.samplePath(value.id);
-    sample.index = this.indexPath(value, sample.expiresAt);
-
-    if (await this.objects.write(path, JSON.stringify(sample), null, this.ttl(sample.expiresAt))) {
-      await this.index(sample);
-      return;
+  async markFriction(week: number, marks: readonly string[]): Promise<void> {
+    const prefix = `${this.prefix}friction/${week}/`;
+    const ttl = this.ttl(week * 1000 + 14 * DAY);
+    await Promise.all(
+      marks.map(async (mark) => {
+        const path = prefix + mark;
+        if (!(await this.objects.write(path, "{}", null, ttl)) && !(await this.objects.read(path)))
+          throw new Error("Friction membership was not recorded");
+      }),
+    );
+  }
+  async frictionMarks(week: number, limit: number): Promise<string[]> {
+    const prefix = `${this.prefix}friction/${week}/`;
+    const marks: string[] = [];
+    for await (const page of this.pages(prefix)) {
+      for (const item of page) {
+        marks.push(item.path.slice(prefix.length));
+        if (marks.length >= limit) return marks;
+      }
     }
-    const saved = await this.objects.read(path);
-    if (!saved) throw new Error("Observation write was not confirmed");
-    await this.index(JSON.parse(saved.text) as Sample);
+    return marks;
+  }
+  async sealFriction(report: FrictionReport): Promise<FrictionReport> {
+    const key = `friction:${report.window.from}`;
+    return this.change<FrictionReport>((state) => {
+      const saved = state.records[key];
+      if (saved) return { value: saved.value as FrictionReport, write: false };
+      state.records[key] = { value: report, expiresAt: this.now() + this.ledgerDays * DAY };
+      return { value: report, write: true };
+    });
+  }
+  async observe(value: Observation): Promise<void> {
+    await this.observeMany([value]);
+  }
+  async observeMany(values: readonly Observation[]): Promise<void> {
+    const hours = new Map<number, Observation[]>();
+    for (const value of values) {
+      if (value.at + this.retentionDays * DAY <= this.now()) continue;
+      const hour = Math.floor(value.at / HOUR);
+      const group = hours.get(hour);
+      if (group) group.push(value);
+      else hours.set(hour, [value]);
+    }
+    await Promise.all(
+      [...hours.values()].map(async (group) => {
+        group.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+        const first = group[0]!;
+        const key = digest(["batch", ...group.map((value) => value.id)]);
+        const expiresAt = first.at + this.retentionDays * DAY;
+        const batch: Batch = {
+          values: group,
+          expiresAt,
+          index: `${this.prefix}index/${new Date(first.at).toISOString().slice(0, 10)}/${first.at}_${expiresAt}_${key}.json`,
+        };
+        const path = `${this.prefix}observations/${key}.json`;
+        if (await this.objects.write(path, JSON.stringify(batch), null, this.ttl(expiresAt))) {
+          await this.index(batch);
+          return;
+        }
+        const saved = await this.objects.read(path);
+        const parsed = saved && parseBatch(saved.text);
+        if (!parsed) throw new Error("Observation batch write was not confirmed");
+        await this.index(parsed);
+      }),
+    );
   }
 
   private async *pages(prefix: string) {
@@ -360,9 +443,11 @@ export class BlobStore implements Storage {
   async observations(
     from: number,
     to: number,
-  ): Promise<{ values: Observation[]; complete: boolean }> {
+  ): Promise<{ values: Observation[]; complete: boolean; reasons?: string[] }> {
     if (to <= from) return { values: [], complete: true };
-    const first = Math.floor(from / DAY),
+    const started = Date.now();
+    const earliest = from - HOUR;
+    const first = Math.floor(earliest / DAY),
       last = Math.floor((to - 1) / DAY);
 
     const prefixes =
@@ -373,56 +458,77 @@ export class BlobStore implements Storage {
               `${this.prefix}index/${new Date((first + i) * DAY).toISOString().slice(0, 10)}/`,
           )
         : [`${this.prefix}index/`];
-    const values: Observation[] = [],
-      seen = new Set<string>();
-    let complete = true;
+    const markers: { path: string; at: number; hash: string }[] = [];
     for (const prefix of prefixes)
-      for await (const page of this.pages(prefix)) {
-        const markers = page.filter((object) => {
+      for await (const page of this.pages(prefix))
+        for (const object of page) {
           const parsed = parseIndexPath(object.path);
-          return (
-            parsed !== null && parsed.at >= from && parsed.at < to && parsed.expiry > this.now()
-          );
-        });
-        for (let i = 0; i < markers.length; i += 16) {
-          const settled = await Promise.allSettled(
-            markers.slice(i, i + 16).map(async (marker) => {
-              const parsed = parseIndexPath(marker.path)!;
-              const object = await this.readWithRetry(`${this.prefix}observations/${parsed.hash}`);
-              if (!object) {
-                complete = false;
-                return null;
-              }
-              const sample = parseSample(object.text);
-              if (!sample || sample.index !== marker.path) {
-                complete = false;
-                return null;
-              }
-              return sample;
-            }),
-          );
-          for (const outcome of settled) {
-            if (outcome.status !== "fulfilled") {
-              complete = false;
-              continue;
-            }
-            const sample = outcome.value;
-            if (
-              sample &&
-              sample.expiresAt > this.now() &&
-              sample.value.at >= from &&
-              sample.value.at < to &&
-              !seen.has(sample.value.id)
-            ) {
-              seen.add(sample.value.id);
-              values.push(sample.value);
-            }
-          }
-          if (values.length > 10000)
-            return { values: values.sort((a, b) => a.at - b.at).slice(0, 10000), complete: false };
+          if (parsed && parsed.at >= earliest && parsed.at < to && parsed.expiry > this.now())
+            markers.push({ path: object.path, at: parsed.at, hash: parsed.hash });
         }
+    markers.sort((a, b) => b.at - a.at);
+    const values: Observation[] = [],
+      seen = new Set<string>(),
+      failures = new Map<string, number>();
+    const fail = (reason: string): null => {
+      failures.set(reason, (failures.get(reason) ?? 0) + 1);
+      return null;
+    };
+    let read = 0;
+    while (read < markers.length && read < MAX_OBJECT_READS && values.length < MAX_OBSERVATIONS) {
+      const chunk = markers.slice(read, Math.min(read + 16, MAX_OBJECT_READS));
+      read += chunk.length;
+      const settled = await Promise.allSettled(
+        chunk.map(async (marker) => {
+          const object = await this.readWithRetry(`${this.prefix}observations/${marker.hash}`);
+          if (!object) return fail("missing body");
+          const sample = parseBatch(object.text);
+          if (!sample && isLegacySample(object.text))
+            return fail("single-observation object from before batching");
+          if (!sample || sample.index !== marker.path) return fail("unmatched body");
+          return sample;
+        }),
+      );
+      for (const outcome of settled) {
+        if (outcome.status !== "fulfilled") {
+          fail(failureName(outcome.reason));
+          continue;
+        }
+        const sample = outcome.value;
+        if (!sample || sample.expiresAt <= this.now()) continue;
+        for (const value of sample.values)
+          if (value.at >= from && value.at < to && !seen.has(value.id)) {
+            seen.add(value.id);
+            values.push(value);
+          }
       }
-    return { values: values.sort((a, b) => a.at - b.at), complete };
+    }
+    const reasons: string[] = [];
+    if (read < markers.length)
+      reasons.push(
+        `Turn telemetry read ${values.length} observations from the newest ${read} of ${markers.length} stored objects; objects before ${new Date(markers[read - 1]!.at).toISOString()} were not read`,
+      );
+    const failed = [...failures.values()].reduce((sum, count) => sum + count, 0);
+    if (failed) {
+      const byReason = [...failures.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .map(([reason, count]) => `${count}× ${reason}`);
+      reasons.push(
+        `Turn telemetry could not read ${failed} of ${read} stored objects: ${byReason.join(", ")}`,
+      );
+    }
+    if (reasons.length)
+      console.warn("[self-improvement] observation reads incomplete:", {
+        listed: markers.length,
+        read,
+        failed: Object.fromEntries(failures),
+        durationMs: Date.now() - started,
+      });
+    return {
+      values: values.sort((a, b) => a.at - b.at),
+      complete: reasons.length === 0,
+      ...(reasons.length && { reasons }),
+    };
   }
   async secret(): Promise<string> {
     const path = `${this.prefix}secret.json`;
@@ -506,7 +612,7 @@ export class BlobStore implements Storage {
 
     await runBatches(takeBudget(markersToCheck), async ({ hash, markers }) => {
       const body = await this.objects.read(`${this.prefix}observations/${hash}`);
-      const sample = body ? parseSample(body.text) : null;
+      const sample = body ? parseBatch(body.text) : null;
       const canonical = sample && sample.expiresAt > now ? sample.index : null;
       for (const marker of markers)
         if (marker.path !== canonical)
@@ -520,7 +626,7 @@ export class BlobStore implements Storage {
     await runBatches(takeBudget(unindexedBodies), async (item) => {
       const object = await this.objects.read(item.path);
       if (!object) return;
-      const sample = parseSample(object.text);
+      const sample = parseBatch(object.text);
       if (sample && sample.expiresAt <= now && (await this.objects.remove(item.path, object.etag)))
         removed++;
     });

@@ -11,7 +11,7 @@ import { Conversation, conversationOf } from "#client/conversation.js";
 import type { EveMessagePart, EveToolPart } from "#client/message-types.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { InteractionOrigin } from "#protocol/session-events/families/interaction.js";
-import { stampTestEvent } from "#internal/testing/events.js";
+import { stampTestEvent } from "#testing/events.js";
 import { eventsOfLine, linesOf } from "#protocol/session-lines.js";
 
 const turnId = "turn_0";
@@ -407,20 +407,39 @@ describe("the conversation", () => {
     ).toEqual(["budget_0"]);
   });
 
-  it("shows a relayed approval on the call that waits for it", () => {
+  it("shows every parallel relayed approval on a single agent call", () => {
+    const agentCall: SessionEvent = {
+      ...requested,
+      data: { ...requested.data, capability: { kind: "agent", name: "writer" } },
+    };
     const conversation = observe([
       ...started,
-      requested,
+      agentCall,
       approval("child:approval_0", {
-        call: { callId: "child_call", name: "rm" },
+        call: { callId: "child_call_0", name: "save", input: { id: "first" } },
         sessionId: "child",
         interactionId: "approval_0",
       }),
+      approval("child:approval_1", {
+        call: { callId: "child_call_1", name: "save", input: { id: "second" } },
+        sessionId: "child",
+        interactionId: "approval_1",
+      }),
     ]);
     expect(tool(conversation)?.interaction).toMatchObject({
-      call: { callId: "child_call", name: "rm" },
-      interactionId: "child:approval_0",
+      call: { callId: "child_call_1", name: "save" },
+      interactionId: "child:approval_1",
+      status: "open",
     });
+    expect(
+      assistantParts(conversation).filter((part) => part.type === "interaction"),
+    ).toMatchObject([
+      {
+        call: { callId: "child_call_0", name: "save" },
+        interactionId: "child:approval_0",
+        status: "open",
+      },
+    ]);
   });
 
   it.each(["receipt-first", "stream-first"])(

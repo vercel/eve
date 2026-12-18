@@ -14,23 +14,23 @@ Run `eve info` first when something behaves unexpectedly. It shows which files e
 
 `eve info --json` prints one JSON object, so scripts and CI checks don't need to read files under `.eve/`:
 
-| Field              | Type             | Description                                                                               |
-| ------------------ | ---------------- | ----------------------------------------------------------------------------------------- |
-| `appRoot`          | string           | Application root                                                                          |
-| `agentRoot`        | string or `null` | Agent directory, or `null` when the project could not be compiled                         |
-| `layout`           | string or `null` | Project layout                                                                            |
-| `status`           | string           | Compile status, such as `ready` or `failed`; `unavailable` when nothing compiled          |
-| `diagnostics`      | object or `null` | Discovery diagnostic counts: `{ errors, warnings }`                                       |
-| `model`            | string or `null` | Root agent model id                                                                       |
-| `instructions`     | string or `null` | Static instruction files with their roles                                                 |
-| `skills`           | string[]         | Static skill names                                                                        |
-| `tools`            | string[]         | Root agent tool names                                                                     |
-| `toolInputSchemas` | object           | Each tool's input schema as eve sends it to the model (see below)                         |
-| `subagents`        | string[]         | Declared subagent names                                                                   |
-| `schedules`        | string[]         | Schedule names                                                                            |
-| `channels`         | object[]         | Effective channel routes: `{ name, kind, method, urlPath }`                               |
-| `messaging`        | object           | Session route patterns: `{ create, messages, stream }`                                    |
-| `artifacts`        | object or `null` | Paths to the compiled manifest, discovery manifest, diagnostics, module map, and metadata |
+| Field              | Type             | Description                                                                      |
+| ------------------ | ---------------- | -------------------------------------------------------------------------------- |
+| `appRoot`          | string           | Application root                                                                 |
+| `agentRoot`        | string or `null` | Agent directory, or `null` when the project could not be compiled                |
+| `layout`           | string or `null` | Project layout                                                                   |
+| `status`           | string           | Compile status, such as `ready` or `failed`; `unavailable` when nothing compiled |
+| `diagnostics`      | object or `null` | Discovery diagnostic counts: `{ errors, warnings }`                              |
+| `model`            | string or `null` | Root agent model id                                                              |
+| `instructions`     | string or `null` | Static instruction files with their roles                                        |
+| `skills`           | string[]         | Static skill names                                                               |
+| `tools`            | string[]         | Root agent tool names                                                            |
+| `toolInputSchemas` | object           | Each tool's input schema as eve sends it to the model (see below)                |
+| `subagents`        | string[]         | Declared subagent names                                                          |
+| `schedules`        | string[]         | Schedule names                                                                   |
+| `channels`         | object[]         | Effective channel routes: `{ name, kind, method, urlPath }`                      |
+| `messaging`        | object           | Session route patterns: `{ create, messages, stream }`                           |
+| `artifacts`        | object or `null` | Artifact paths: `{ agentEntry, discoveryManifest, diagnostics, metadata }`       |
 
 `toolInputSchemas.root` maps each root agent tool name, including namespaced extension tools, to its JSON Schema. `toolInputSchemas.subagents` holds the same map for each declared subagent, keyed by its path from the root. For example, a `reviewer` that `forecaster` declares is `forecaster/reviewer`.
 
@@ -106,13 +106,12 @@ Builds can run while a dev server is active and alongside other builds. A failed
 
 Inspection and development flows write these stable artifacts under `.eve/`:
 
-| Artifact                                       | Description                                        |
-| ---------------------------------------------- | -------------------------------------------------- |
-| `.eve/discovery/agent-discovery-manifest.json` | What eve found on disk                             |
-| `.eve/discovery/diagnostics.json`              | Authored-shape errors and warnings                 |
-| `.eve/compile/compiled-agent-manifest.json`    | The compiled agent definition eve loads at runtime |
-| `.eve/compile/compile-metadata.json`           | Build-time metadata and paths                      |
-| `.eve/compile/module-map.mjs`                  | Compiled module entrypoints eve imports at runtime |
+| Artifact                                       | Description                                   |
+| ---------------------------------------------- | --------------------------------------------- |
+| `.eve/discovery/agent-discovery-manifest.json` | What eve found on disk                        |
+| `.eve/discovery/diagnostics.json`              | Authored-shape errors and warnings            |
+| `.eve/compile/agent-entry.mjs`                 | The compiled agent entry eve loads at runtime |
+| `.eve/compile/compile-metadata.json`           | Build-time metadata and paths                 |
 
 ## `eve start`
 

@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import { summarizeTurnEvents } from "#client/session-utils.js";
-import { workflowEntry } from "#execution/session/entry.js";
-import { captureTurnEvents, filterEventsByType } from "#internal/testing/events.js";
-import { deployServiceWorkflow } from "#internal/testing/workflow-tool-fixtures.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
+import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
+import { deployServiceWorkflow } from "#testing/workflow-tool-fixtures.js";
 import {
   buildWorkflowToolSerializedContext,
   createWorkflowToolRuntime,
-} from "#internal/testing/workflow-tool-run-harness.js";
-import { startSessionOwner } from "#internal/testing/workflow-test-helpers.js";
+} from "#testing/workflow-fixtures/workflow-tool-run-harness.js";
+import { startSessionOwner } from "#testing/workflow-test-helpers.js";
 
 describe("a workflow tool's endsTurn", () => {
   it("settles the turn on the call's result, with no second model call and no reply", async () => {

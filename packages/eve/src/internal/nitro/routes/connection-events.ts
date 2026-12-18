@@ -3,8 +3,8 @@ import {
   connectionEventAttributes,
   connectionEventError,
   connectionEventTraceContext,
-} from "#tracing/eve/connection-events.js";
-import { createLogger, logError } from "#internal/logging.js";
+} from "#instrumentation/tracing/eve/connection-events.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
@@ -63,7 +63,12 @@ export async function handleConnectionEventRequest(
       for (const [key, value] of Object.entries(identifiers)) span?.setAttribute(key, value);
       stage = "handler";
       const requestTraceContext = connectionEventTraceContext(span?.spanContext());
-      const owners = installedSubscriptionOwners?.() ?? installedDurableHost()?.subscriptions;
+      let owners = installedSubscriptionOwners?.() ?? installedDurableHost()?.subscriptions;
+      if (owners === undefined && input.artifactsConfig.kind === "production") {
+        const { installWorkflowHost } = await import("#internal/nitro/routes/runtime-stack.js");
+        installWorkflowHost();
+        owners = installedDurableHost()?.subscriptions;
+      }
       if (owners === undefined) throw new Error("This host keeps no subscriptions.");
       const delivered = await owners.deliver(
         origin.bindingId,

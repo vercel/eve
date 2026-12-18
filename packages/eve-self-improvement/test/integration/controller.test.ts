@@ -10,6 +10,7 @@ import {
   HEAD,
   MERGED,
 } from "./fixtures.js";
+import type { RecoveryWrite } from "../../extension/lib/storage.js";
 import type { Active, Experiment, ReviewFeedback } from "../../extension/lib/types.js";
 
 const c = config();
@@ -60,7 +61,8 @@ const db = {
     if (key === "release:last" && failJournal) throw new Error("Journal unavailable");
     records.set(key, structuredClone(value));
   },
-  async save(_lease: unknown, value: Experiment | null) {
+  async save(_lease: unknown, value: Experiment | null, recovery?: RecoveryWrite) {
+    if (recovery) records.set(recovery.key, structuredClone(recovery.value));
     active.experiment = structuredClone(value);
   },
   async release() {
@@ -146,7 +148,23 @@ const verification = await import("../../extension/lib/verify.js");
 mock.module("../../extension/lib/verify.js", {
   exports: {
     ...verification,
-    verifyChange: async () => structuredClone(previewChecks),
+    verifyChange: async (
+      _config: unknown,
+      _candidate: unknown,
+      _platform: unknown,
+      recovery?: Parameters<typeof verification.verifyChange>[3],
+    ) => {
+      const checks = structuredClone(previewChecks);
+      if (recovery && checks.length && checks.every((check) => check.status === "passed"))
+        checks.push(
+          await recovery({
+            ...released().release!.baseline,
+            environment: "preview" as const,
+            sha: HEAD,
+          }),
+        );
+      return checks;
+    },
     verifyRelease: async (_config: unknown, deployment: { id: string }) => {
       verifiedBaselines.push(deployment.id);
       return { checks: [{ name: "baseline", status: "passed", reason: "Healthy fixture" }] };
@@ -1155,6 +1173,14 @@ test("a selected finding carries its pseudonymous breakdown into the ledger and 
       observation(4, { at: now - 800, session: "s", turn: "t", target: "git__gh" }),
       observation(5, { at: now - 700, session: "s", turn: "t", kind: "turn", target: "agent" }),
       observation(6, { at: now - 600, kind: "gap", target: "telemetry", count: 4 }),
+      ...[7, 8].map((i) =>
+        observation(i, {
+          at: now - 500 + i,
+          target: "bash",
+          degraded: true,
+          attributes: { failure: "rg:other", exitCode: 1, errorTextMissing: true },
+        }),
+      ),
     ],
   };
   t.mock.method(GitHub.prototype, "main", async () => BASE);
@@ -1167,15 +1193,210 @@ test("a selected finding carries its pseudonymous breakdown into the ledger and 
   assert.equal(e.evidence?.telemetryGaps, 4);
   assert.deepEqual(e.evidence?.errors[0], { key: "degraded:8", count: 3 });
   assert.equal(e.evidence?.attributes.subcommand?.[0]?.failures, 3);
-  assert.equal(e.evidence?.recovery.recoveredInTurn, 4);
+  assert.equal(
+    e.evidence?.recovery.recoveredInTurn,
+    0,
+    "a different successful request cannot explain four failures",
+  );
   assert.deepEqual(e.evidence?.turnImpact, { completed: 1 });
   const payload = JSON.parse(result.payload!);
   assert.equal(payload.overview.tools[0].target, "git__gh");
+  assert.match(
+    payload.source.reasons.join(" "),
+    /5 of 6 tool failures have no error category: 0 with an error shape, 2 without usable error text, 3 with neither signal recorded/,
+  );
+  assert.deepEqual(payload.overview.failureCoverage.groups[1], {
+    target: "bash",
+    signature: "rg:other",
+    exitCode: 1,
+    missingText: true,
+    count: 2,
+  });
   assert.match(payload.source.reasons.join(" "), /4 observation\(s\) could not be written/);
   assert.equal(payload.experiment.context, undefined);
   assert.equal(e.context?.overview.tools[0]?.target, "git__gh");
   const { analysisPayload } = await import("../../extension/lib/controller.js");
   assert.deepEqual(JSON.parse(analysisPayload(e)), payload);
+});
+
+test("recurring code evidence reaches coding and the report only gets aggregate counts", async (t) => {
+  reset(experiment());
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const to = Math.floor(now / 1000) - 120;
+  metadata.window = { from: to - 86400, to };
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const { classifyCall } = await import("../../extension/lib/classify.js");
+  const failure = (i: number, status?: number) => {
+    const { attributes, diagnostic } = classifyCall(c, {
+      name: "search",
+      delegated: false,
+      outcome: "failed",
+      output: { code: "PRIVATE_CODE", statusCode: status },
+    });
+    return observation(i, { outcome: "failed", attributes, diagnostic });
+  };
+  const current = [...[1, 2, 3, 4, 5].map((i) => failure(i)), failure(6, 429), failure(7, 429)];
+  let reads = 0;
+  t.mock.method(db, "observations", async () => ({
+    complete: true,
+    values: reads++ ? [11, 12, 13].map((i) => failure(i, 429)) : current,
+  }));
+  const action = await prepare(ctx);
+  assert.equal(action.action, "analyze");
+  const { experiment: analysis } = JSON.parse(action.payload!);
+  assert.equal(analysis.evidence.failureCase.candidate.category, "rate_limit");
+  assert.equal(analysis.failureCoverage.learning.candidates, 1);
+  assert.equal(analysis.failureCoverage.uncategorized, 5);
+  const next = await acceptAnalysis(
+    active.lease,
+    JSON.stringify({
+      findingId: analysis.finding.id,
+      hypothesis: "Ambiguous responses lack a normalized status.",
+      change: "Preserve a status if available.",
+      regression: "Check the status and the ambiguous control.",
+    }),
+  );
+  assert.equal(next.action, "code");
+  assert.deepEqual(JSON.parse(next.payload!).evidence.failureCase, analysis.evidence.failureCase);
+  const summary = await finish(action.lease);
+  assert.equal(summary.failureCoverage?.learning?.candidates, 1);
+  assert.ok(!JSON.stringify(summary).includes("EXAMPLE_CODE"));
+  for (const payload of [action.payload!, next.payload!, JSON.stringify(summary)]) {
+    assert.ok(!payload.includes("PRIVATE_CODE"));
+    assert.ok(!payload.includes(current[0].diagnostic!.key));
+  }
+});
+
+test("a learned association stays proposal-only even with shipping enabled", async (t) => {
+  const { describeFinding } = await import("../../extension/lib/analyze.js");
+  const e = experiment();
+  e.finding.metric = "classification";
+  e.evidence = {
+    ...describeFinding(evidence(), e.finding),
+    failureCase: {
+      unknowns: 5,
+      roots: 3,
+      repeatedFailures: 1,
+      recovered: 0,
+      candidate: { category: "rate_limit", trainingRoots: 3, validationRoots: 2 },
+    },
+  };
+  reset({
+    ...e,
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: HEAD,
+    previewHead: HEAD,
+    reviewedDigest: "reviewed",
+  });
+  c.policy.mode = "ship";
+  previewChecks = [{ name: "exact preview", status: "passed", reason: "verified" }];
+  inspectionChecks = [{ name: "ci", status: "passed", reason: "ok" }];
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  t.mock.method(Vercel.prototype, "deployment", async () => released().release!.baseline);
+  assert.equal((await advance(active.lease)).action, "done");
+  assert.equal(
+    active.experiment?.status,
+    "review",
+    "an older preview stamp cannot substitute for a challenge",
+  );
+  assert.equal(active.experiment?.previewHead, undefined);
+  assert.deepEqual(writes, []);
+  const challenge = Array.from({ length: 22 }, (_, i) => ({
+    id: `private-case-${i}`,
+    before: i === 0 ? ("abstain" as const) : ("miss" as const),
+  }));
+  t.after(() => {
+    delete c.verification.recovery;
+  });
+  c.verification.recovery = async () => ({
+    used: [],
+    challenge,
+    regressions: [],
+    evaluate: async () => ({
+      base: BASE,
+      head: HEAD,
+      results: challenge.map((r) => ({
+        id: r.id,
+        after: r.before === "miss" ? ("solved" as const) : ("abstain" as const),
+      })),
+    }),
+  });
+  assert.equal((await advance(active.lease)).action, "done");
+  assert.ok(!JSON.stringify(active.experiment?.recoveryRounds).includes("private-case"));
+  assert.equal(active.experiment?.recoveryRounds?.[0]?.check.status, "passed");
+  assert.equal(active.experiment?.status, "ready");
+  assert.match(active.experiment?.reason ?? "", /human review/);
+  assert.deepEqual(writes, []);
+});
+
+test("a classification gap survives a no-action decision as paired counts without error shapes in the report", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  observationWindow = {
+    complete: true,
+    values: Array.from({ length: 6 }, (_, i) =>
+      observation(i, {
+        outcome: "failed",
+        error: { code: "CALL_FAILED" },
+        classification: i === 0 ? "resolved" : "unresolved",
+        attributes: i === 0 ? { errorCategory: "timeout" } : { errorShape: "private-shape" },
+      }),
+    ),
+  };
+  const action = await prepare(ctx);
+  assert.equal(action.action, "analyze");
+  const payload = JSON.parse(action.payload!);
+  const { finding } = payload.experiment;
+  assert.equal(finding.metric, "classification");
+  assert.equal(payload.overview.failureCoverage.groups[0].count, 5);
+  await acceptAnalysis(
+    active.lease,
+    JSON.stringify({
+      findingId: finding.id,
+      decision: "no-action",
+      reason: "Cannot distinguish the remaining causes.",
+    }),
+  );
+  const report = await finish(action.lease);
+  assert.deepEqual(report.failureCoverage, {
+    failures: 6,
+    uncategorized: 5,
+    comparison: { compared: 6, resolved: 1, changed: 0, unresolved: 5, lost: 0 },
+    learning: {
+      recurring: 1,
+      candidates: 0,
+      retried: 0,
+      repeatedFailures: 0,
+      recovered: 0,
+      blocked: 0,
+    },
+  });
+  assert.ok(!JSON.stringify(report).includes("private-shape"));
+});
+
+test("a coverage warning without a new experiment reports counts, not keyed fingerprints", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  observationWindow = {
+    complete: true,
+    values: Array.from({ length: 5 }, (_, i) =>
+      observation(i, {
+        target: `tool${i}`,
+        outcome: "failed",
+        error: { code: "CALL_FAILED" },
+        attributes: { errorShape: "private-shape" },
+      }),
+    ),
+  };
+  const action = await prepare(ctx);
+  assert.equal(action.action, "done");
+  assert.equal(action.report?.failureCoverage?.uncategorized, 5);
+  assert.ok(!JSON.stringify(action.report).includes("private-shape"));
 });
 
 test("the analyst can close a finding without inventing a change", async () => {
@@ -1197,6 +1418,75 @@ test("the analyst can close a finding without inventing a change", async () => {
       JSON.stringify({ findingId: "other", decision: "no-action", reason: "x" }),
     ),
   );
+});
+
+test("a long no-action reason is accepted and stored truncated", async () => {
+  reset({ ...experiment(), status: "analyzing", attempts: 0 });
+  const result = await acceptAnalysis(
+    active.lease,
+    JSON.stringify({
+      findingId: "failure-fixture",
+      decision: "no-action",
+      reason: "evidence ".repeat(1000),
+    }),
+  );
+  assert.equal(result.action, "done");
+  assert.equal(active.experiment!.status, "rejected");
+  assert.ok(
+    active.experiment!.reason!.length <= 4000 + "No change justified by the evidence: ".length,
+  );
+  reset({ ...experiment(), status: "analyzing", attempts: 0 });
+  await assert.rejects(
+    acceptAnalysis(
+      active.lease,
+      JSON.stringify({ findingId: "failure-fixture", decision: "no-action", reason: "" }),
+    ),
+    /no-action decision needs findingId and a non-empty reason/,
+  );
+});
+
+test("recurring transcript patterns reach the analyst and report without counting as explicit feedback", async (t) => {
+  reset(experiment());
+  active.experiment = null;
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  const turn = (index: number, transcript: string, principal = `PRIVATE-${index}`) => ({
+    ...observation(index, { kind: "turn", target: "agent", outcome: "completed", principal }),
+    transcript,
+  });
+  const { pseudonym } = await import("../../extension/lib/observe.js");
+  const values = [
+    turn(1, "ignored_constraint"),
+    turn(2, "ignored_constraint"),
+    turn(3, "ignored_constraint"),
+    { ...turn(1, "ignored_constraint"), turn: "retry" },
+    turn(4, "none"),
+    turn(5, "unavailable"),
+    ...[6, 7, 8].map((i) => turn(i, "excessive_detail", "PRIVATE-one")),
+    { ...turn(9, "ignored_constraint"), session: pseudonym(c, ctx.session.id) },
+    turn(10, "PRIVATE injected label"),
+  ];
+  observationWindow = { complete: true, values };
+  try {
+    c.telemetry.transcripts = { model: "fixture/reviewer", sampleRate: 1 };
+    const action = await prepare(ctx);
+    assert.equal(action.action, "analyze");
+    const payload = JSON.parse(action.payload!);
+    const { finding, transcripts } = payload.experiment;
+    assert.equal(finding.target, "transcript:ignored_constraint");
+    assert.equal(finding.metric, "friction");
+    assert.deepEqual([finding.count, finding.samples, finding.principals], [3, 7, 3]);
+    assert.deepEqual(transcripts.patterns, [finding]);
+    assert.deepEqual(
+      [transcripts.completed, transcripts.reviewed, transcripts.unavailable],
+      [10, 8, 2],
+    );
+    assert.deepEqual(payload.overview.feedback, {});
+    assert.ok(!action.payload!.includes("PRIVATE"));
+    assert.ok(!action.payload!.includes("excessive_detail"));
+    assert.deepEqual((await finish(action.lease)).transcripts, transcripts);
+  } finally {
+    c.telemetry.transcripts = undefined;
+  }
 });
 
 test("trace insights add findings and travel with the experiment when trace reading is on", async (t) => {
@@ -1309,4 +1599,183 @@ test("resuming in another session keeps earlier cycle roots excluded from eviden
   const result = await prepare(ctx);
   list.mock.restore();
   assert.equal(result.action, "done");
+});
+
+test("revert publication failure logs errorSummary and returns revert-blocked", async (t) => {
+  reset({
+    ...released(),
+    status: "rolled-back",
+    release: {
+      ...released().release!,
+      sha: "not-a-sha",
+      rollback: { deployment: released().release!.baseline, checks: [] },
+    },
+  });
+  const logged: unknown[][] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => {
+    logged.push(args);
+  });
+  const result = await advance(active.lease);
+  assert.equal(result.action, "done");
+  assert.equal(result.report?.status, "revert-blocked");
+  assert.equal(logged.length, 1);
+  assert.deepEqual(logged[0], [
+    "[self-improvement] revert publication failed:",
+    { error: "Error" },
+  ]);
+});
+
+test("cycles can select an approved weekly problem without disclosing the private digest", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-11-24T12:00:00Z"));
+  t.mock.method(GitHub.prototype, "main", async () => BASE);
+  reset(experiment());
+  active.experiment = null;
+  const from = Date.parse("2026-11-16T00:00:00Z") / 1000;
+  records.set(`friction:${from}`, {
+    window: { from, to: from + 604800 },
+    status: "ready",
+    people: 40,
+    top: [
+      { issue: "wrong_scope", people: 12, percent: 30 },
+      { issue: "asked_again", people: 8, percent: 20 },
+    ],
+    discovery: [{ pattern: "repeat_request:action", people: 6 }],
+    unlinked: [],
+  });
+  c.telemetry.friction = {
+    include: () => true,
+    authorize: () => false,
+    shareWithCycles: ["asked_again"],
+  };
+  try {
+    const prepared = await prepare(ctx);
+    assert.equal(prepared.action, "analyze");
+    const selected = active.experiment!.finding;
+    assert.equal(selected.target, "friction:asked_again");
+    assert.equal(selected.principals, 8);
+    assert.equal(selected.samples, 40);
+    assert.match(selected.summary, /2026-11-16/);
+    assert.doesNotMatch(prepared.payload!, /wrong_scope|repeat_request/);
+  } finally {
+    c.telemetry.friction = undefined;
+  }
+});
+
+test("a new experiment after a base change must defend the prior tool's wins even without a new inferred association", async (t) => {
+  const { describeFinding } = await import("../../extension/lib/analyze.js");
+  const e = experiment();
+  e.finding.metric = "classification";
+  e.evidence = {
+    ...describeFinding(evidence(), e.finding),
+    failureCase: {
+      unknowns: 6,
+      roots: 5,
+      repeatedFailures: 2,
+      recovered: 0,
+      candidate: { category: "permission", trainingRoots: 3, validationRoots: 2 },
+    },
+  };
+  reset({
+    ...e,
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: HEAD,
+    reviewedDigest: "reviewed",
+  });
+  const laterHead = "d".repeat(40);
+  previewChecks = [{ name: "exact preview", status: "passed", reason: "verified" }];
+  inspectionChecks = [{ name: "ci", status: "passed", reason: "verified" }];
+  t.after(() => {
+    delete c.verification.recovery;
+  });
+  const roster = (prefix: string) =>
+    Array.from({ length: 20 }, (_, i) => ({
+      id: `private-${prefix}-${i}`,
+      before: i === 0 ? ("abstain" as const) : ("miss" as const),
+    }));
+  const old = roster("one");
+  const retained = old.map((r) => ({
+    ...r,
+    before: r.before === "miss" ? ("solved" as const) : r.before,
+  }));
+  let include = false,
+    executed = 0;
+  const history: string[][] = [];
+  c.verification.recovery = async ({ baseline, head, previousHeads }) => {
+    history.push([...previousHeads]);
+    const challenge = head === HEAD ? old : roster("two");
+    const regressions = include ? retained : [];
+    return {
+      used: [],
+      challenge,
+      regressions,
+      evaluate: async () => {
+        executed++;
+        return {
+          base: baseline,
+          head,
+          results: [...challenge, ...regressions].map((r) => ({
+            id: r.id,
+            after: r.before === "miss" ? ("solved" as const) : r.before,
+          })),
+        };
+      },
+    };
+  };
+  await advance(active.lease);
+  assert.equal(active.experiment?.status, "ready");
+  const former = active.experiment!;
+  active.experiment = {
+    ...experiment(),
+    id: "other-experiment",
+    base: MERGED,
+    status: "review",
+    finding: { ...e.finding, id: "different-diagnostic", metric: "failure" },
+    candidate: { ...candidate(), base: MERGED, head: laterHead },
+    verifiedHead: laterHead,
+    reviewedDigest: "reviewed",
+  };
+  await advance(active.lease);
+  assert.equal(active.experiment.status, "review");
+  assert.equal(executed, 1, "missing prior regressions must fail before scoring");
+  assert.equal(active.experiment.previewHead, undefined);
+  include = true;
+  await advance(active.lease);
+  assert.equal(executed, 2);
+  assert.equal(active.experiment.previewHead, laterHead);
+  assert.deepEqual(history, [[], [HEAD], [HEAD]]);
+  assert.ok(!JSON.stringify([...records.values()]).includes("private-"));
+  active.experiment = former;
+  await advance(active.lease);
+  assert.equal(
+    active.experiment.previewHead,
+    undefined,
+    "a stale experiment may not replace a newer commitment",
+  );
+  assert.equal(executed, 2);
+  assert.deepEqual(writes, []);
+});
+
+test("a damaged tool checkpoint blocks release without discarding the original record or replaying", async () => {
+  const { digest } = await import("../../extension/lib/config.js");
+  reset({
+    ...experiment(),
+    status: "review",
+    candidate: candidate(),
+    verifiedHead: HEAD,
+    previewHead: HEAD,
+    reviewedDigest: "reviewed",
+  });
+  c.policy.mode = "ship";
+  const key = `recovery:${digest(active.experiment!.finding.target)}`;
+  const damaged = { head: HEAD, seal: "invalid", revision: "private-ledger", count: 0 };
+  records.set(key, damaged);
+  const outcome = await advance(active.lease);
+  assert.equal(outcome.action, "done");
+  assert.equal(active.experiment!.status, "blocked");
+  assert.equal(active.experiment!.previewHead, undefined);
+  assert.match(active.experiment!.reason!, /checkpoint/);
+  assert.doesNotMatch(JSON.stringify(outcome), /private-ledger/);
+  assert.deepEqual(records.get(key), damaged);
+  assert.deepEqual(writes, []);
 });

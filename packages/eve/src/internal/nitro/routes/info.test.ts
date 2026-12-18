@@ -4,14 +4,17 @@ const mocks = vi.hoisted(() => ({
   buildAgentInfoResponse: vi.fn(() => ({ kind: "eve-agent-info", version: 6 })),
   getVercelOidcToken: vi.fn(),
   refreshChatGptState: vi.fn(async () => ({ kind: "ready" as const })),
-  loadAgentInfoManifestData: vi.fn(async (): Promise<unknown> => ({
-    manifest: {
-      config: {
-        model: {
-          routing: { kind: "gateway", target: "openai" },
+  loadAgentInfoData: vi.fn(async (): Promise<unknown> => ({
+    graph: {
+      root: {
+        agent: {
+          config: {
+            modelRouting: { kind: "gateway", target: "openai" },
+          },
         },
       },
     },
+    hostMetadata: {},
     schedules: [],
   })),
   resolveNitroCompiledArtifactsSource: vi.fn(() => ({
@@ -24,7 +27,7 @@ vi.mock("#compiled/@vercel/oidc/index.js", () => ({
   getVercelOidcToken: mocks.getVercelOidcToken,
 }));
 
-vi.mock("#public/models/openai/chatgpt/token-broker.js", () => ({
+vi.mock("#models/openai/chatgpt/token-broker.js", () => ({
   getDefaultCodexTokenBroker: () => ({ refreshState: mocks.refreshChatGptState }),
 }));
 
@@ -33,7 +36,7 @@ vi.mock("#internal/nitro/routes/agent-info/build-agent-info-response.js", () => 
 }));
 
 vi.mock("#internal/nitro/routes/agent-info/load-agent-info-data.js", () => ({
-  loadAgentInfoManifestData: mocks.loadAgentInfoManifestData,
+  loadAgentInfoData: mocks.loadAgentInfoData,
 }));
 
 vi.mock("#internal/nitro/routes/runtime-artifacts.js", () => ({
@@ -43,35 +46,40 @@ vi.mock("#internal/nitro/routes/runtime-artifacts.js", () => ({
 const ROUTE_INPUT = {
   appRoot: "/tmp/app",
   kind: "development",
-  moduleMapLoaderPath: "/tmp/eve/src/internal/authored-module-map-loader.ts",
 } as const;
 
-const GATEWAY_MANIFEST_DATA = {
-  manifest: {
-    config: {
-      model: {
-        routing: { kind: "gateway" as const, target: "openai" },
+const GATEWAY_INFO_DATA = {
+  graph: {
+    root: {
+      agent: {
+        config: {
+          modelRouting: { kind: "gateway" as const, target: "openai" },
+        },
       },
     },
   },
+  hostMetadata: { nodes: {} },
   schedules: [],
 };
 
-const CHATGPT_MANIFEST_DATA = {
-  manifest: {
-    config: {
-      model: {
-        routing: { kind: "external" as const, provider: "codex" },
+const CHATGPT_INFO_DATA = {
+  graph: {
+    root: {
+      agent: {
+        config: {
+          modelRouting: { kind: "external" as const, provider: "codex" },
+        },
       },
     },
   },
+  hostMetadata: { nodes: {} },
   schedules: [],
 };
 
 async function requestAgentInfo(): Promise<Response> {
   const { handleAgentInfoRequest } = await import("#internal/nitro/routes/info.js");
 
-  return await handleAgentInfoRequest(ROUTE_INPUT);
+  return await handleAgentInfoRequest(ROUTE_INPUT, { appRoot: "/tmp/app", kind: "disk" });
 }
 
 describe("handleAgentInfoRequest", () => {
@@ -82,8 +90,8 @@ describe("handleAgentInfoRequest", () => {
     mocks.getVercelOidcToken.mockReset();
     mocks.getVercelOidcToken.mockRejectedValue(new Error("not linked"));
     mocks.refreshChatGptState.mockClear();
-    mocks.loadAgentInfoManifestData.mockReset();
-    mocks.loadAgentInfoManifestData.mockResolvedValue(GATEWAY_MANIFEST_DATA);
+    mocks.loadAgentInfoData.mockReset();
+    mocks.loadAgentInfoData.mockResolvedValue(GATEWAY_INFO_DATA);
     mocks.resolveNitroCompiledArtifactsSource.mockClear();
   });
 
@@ -91,22 +99,31 @@ describe("handleAgentInfoRequest", () => {
     vi.unstubAllEnvs();
   });
 
-  it("resolves info from the dev runtime artifact source", async () => {
+  it("loads info from the artifact source it is given", async () => {
     const response = await requestAgentInfo();
 
     expect(response.status).toBe(200);
-    expect(mocks.resolveNitroCompiledArtifactsSource).toHaveBeenCalledWith(ROUTE_INPUT);
-    expect(mocks.loadAgentInfoManifestData).toHaveBeenCalledWith({
+    expect(mocks.loadAgentInfoData).toHaveBeenCalledWith({
       compiledArtifactsSource: {
         appRoot: "/tmp/app",
         kind: "disk",
       },
     });
-    expect(mocks.buildAgentInfoResponse).toHaveBeenCalledWith(GATEWAY_MANIFEST_DATA, {
+    expect(mocks.buildAgentInfoResponse).toHaveBeenCalledWith(GATEWAY_INFO_DATA, {
       mode: "development",
       gatewayCredentials: { apiKey: false, oidc: false },
     });
     expect(mocks.getVercelOidcToken).toHaveBeenCalledOnce();
+  });
+
+  it("builds info from the selected agent's artifacts, not the host's", async () => {
+    const { handleAgentInfoRequest } = await import("#internal/nitro/routes/info.js");
+    const served = { appRoot: "/tmp/served", kind: "disk" } as const;
+
+    await handleAgentInfoRequest(ROUTE_INPUT, served);
+
+    expect(mocks.loadAgentInfoData).toHaveBeenCalledWith({ compiledArtifactsSource: served });
+    expect(mocks.resolveNitroCompiledArtifactsSource).not.toHaveBeenCalled();
   });
 
   it("reports linked-project OIDC resolved by the Vercel SDK", async () => {
@@ -115,7 +132,7 @@ describe("handleAgentInfoRequest", () => {
     const response = await requestAgentInfo();
 
     expect(response.status).toBe(200);
-    expect(mocks.buildAgentInfoResponse).toHaveBeenCalledWith(GATEWAY_MANIFEST_DATA, {
+    expect(mocks.buildAgentInfoResponse).toHaveBeenCalledWith(GATEWAY_INFO_DATA, {
       mode: "development",
       gatewayCredentials: { apiKey: false, oidc: true },
     });
@@ -128,7 +145,7 @@ describe("handleAgentInfoRequest", () => {
     const response = await requestAgentInfo();
 
     expect(response.status).toBe(200);
-    expect(mocks.buildAgentInfoResponse).toHaveBeenCalledWith(GATEWAY_MANIFEST_DATA, {
+    expect(mocks.buildAgentInfoResponse).toHaveBeenCalledWith(GATEWAY_INFO_DATA, {
       mode: "development",
       gatewayCredentials: { apiKey: true, oidc: false },
     });
@@ -136,13 +153,13 @@ describe("handleAgentInfoRequest", () => {
   });
 
   it("preflights ChatGPT auth for Codex-backed models", async () => {
-    mocks.loadAgentInfoManifestData.mockResolvedValue(CHATGPT_MANIFEST_DATA);
+    mocks.loadAgentInfoData.mockResolvedValue(CHATGPT_INFO_DATA);
 
     const response = await requestAgentInfo();
 
     expect(response.status).toBe(200);
     expect(mocks.refreshChatGptState).toHaveBeenCalledOnce();
-    expect(mocks.buildAgentInfoResponse).toHaveBeenCalledWith(CHATGPT_MANIFEST_DATA, {
+    expect(mocks.buildAgentInfoResponse).toHaveBeenCalledWith(CHATGPT_INFO_DATA, {
       mode: "development",
       gatewayCredentials: { apiKey: false, oidc: false },
       chatgptAuth: { kind: "ready" },

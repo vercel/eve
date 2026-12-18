@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Client } from "eve/client";
 import type { Config } from "./config.js";
 import { Vercel, assertDeployment } from "./providers.js";
-import { compareMetrics } from "./gates.js";
+import { allPassed, compareMetrics } from "./gates.js";
 import type { Candidate, Check, Deployment, Receipt, RuntimeProof } from "./types.js";
 
 export async function authenticatedSmoke(
@@ -83,6 +83,7 @@ export async function verifyChange(
   c: Config,
   candidate: Candidate,
   platform = new Vercel(c),
+  recovery?: (preview: Deployment) => Promise<Check>,
 ): Promise<Check[]> {
   const preview = await platform.preview(candidate.head);
   if (!preview)
@@ -129,6 +130,7 @@ export async function verifyChange(
     if (proof.metrics)
       checks.push(compareMetrics(proof.metrics.before, proof.metrics.after, proof.metrics.target));
   }
+  if (recovery && allPassed(checks)) checks.push(await recovery(preview));
   await platform.deployment(preview.id, candidate.head, "preview");
   return checks;
 }

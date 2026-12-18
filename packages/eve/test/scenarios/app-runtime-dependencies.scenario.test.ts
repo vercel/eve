@@ -11,7 +11,7 @@ import {
   resolvePackageRoot,
 } from "../../src/internal/application/package.js";
 import { buildApplication } from "../../src/internal/nitro/host.js";
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 vi.mock("../../src/internal/nitro/host/vercel-build-prewarm.js", () => ({
   runVercelBuildPrewarm: async () => true,
@@ -184,7 +184,7 @@ describe("self-hosted production output", () => {
       },
     );
     outputDir = await buildApplication(appRoot, DEPLOYABLE_BUILD_OPTIONS);
-  }, 60_000);
+  });
 
   it("bundles authored app runtime dependencies without traced node_modules copies", async () => {
     const tracedDependencies = await readTracedDependencies(outputDir);
@@ -311,7 +311,7 @@ describe("hosted Vercel output", () => {
     );
     outputDir = await buildApplication(appRoot, DEPLOYABLE_BUILD_OPTIONS);
     vi.unstubAllEnvs();
-  }, 60_000);
+  });
 
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -321,7 +321,7 @@ describe("hosted Vercel output", () => {
     const functionEntries = await readdir(join(outputDir, "functions"), { recursive: true });
     const serverSource = await readJavaScriptSource(join(outputDir, "functions", "__server.func"));
 
-    expect(serverSource).not.toContain("../execution/sandbox/bash.js");
+    expect(serverSource).not.toContain("../sandbox/runtime/bash.js");
     expect(serverSource).not.toContain("../execution/skills/activate.js");
     expect(serverSource).not.toContain("../execution/web-fetch/execute.js");
     for (const bundler of ["esbuild", "rolldown"]) {
@@ -400,7 +400,7 @@ describe("the workflow factory", () => {
       },
     });
     outputDir = await buildApplication(appRoot, DEPLOYABLE_BUILD_OPTIONS);
-  }, 60_000);
+  });
 
   it("bundles the generated JavaScript sandbox inline, never traced", async () => {
     const tracedDependencies = await readTracedDependencies(outputDir);
@@ -435,5 +435,5 @@ describe("a just-bash sandbox config", () => {
 
     expect(await readTracedDependencies(outputDir)).toHaveProperty("just-bash");
     expect(existsSync(join(outputDir, "server", "node_modules", "just-bash"))).toBe(true);
-  }, 60_000);
+  });
 });

@@ -1,4 +1,4 @@
-import { type ChannelCors } from "#channel/cors.js";
+import type { ChannelCors } from "#channel/cors.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { ChannelReceiveContext } from "#channel/channel-operations.js";
 import type { RouteDefinition } from "#channel/routes.js";
@@ -7,12 +7,12 @@ import type { ChannelContext } from "#shared/channel-context.js";
 import type { Delivery } from "#shared/delivery.js";
 import type { TurnPolicy } from "#channel/types.js";
 import type { ChannelDelivery, ChannelDeliveryReplacement } from "#shared/channel-delivery.js";
-import type { UploadPolicyInput } from "#public/channels/upload-policy.js";
+import type { UploadPolicyInput } from "#shared/upload-policy.js";
 import type {
   AudienceContext,
   ConversationSpace,
   ConversationSpaceContext,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import type { ChannelSubscriptionsDefinition } from "#shared/channel-subscriptions.js";
 
@@ -77,6 +77,18 @@ export interface GenericChannelDefinition<
 > {
   /** Policy used by message sends that do not provide an explicit override. */
   readonly turnPolicy?: TurnPolicy;
+  /**
+   * `SessionAuthContext.attributes` keys to carry forward from the active turn's
+   * auth when a same-principal steering message or coalesced delivery omits them.
+   * By default, each incoming `SessionAuthContext` replaces the previous snapshot
+   * wholesale so revoked authorization claims (such as removed JWT/OIDC roles or
+   * groups) are dropped immediately.
+   *
+   * List only ephemeral per-event metadata omitted on follow-ups (such as Slack's
+   * `action_token`), never authorization claims. Anonymous callers never inherit
+   * attributes, and `"eve:forwarded-by"` cannot be preserved.
+   */
+  readonly preserveAuthAttributes?: readonly string[];
   /**
    * Return a replacement delivery, or void to deliver the original payload unchanged. A
    * replacement carries no `state`; change durable channel state through `ctx.state`.

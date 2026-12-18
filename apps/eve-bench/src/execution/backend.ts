@@ -1,4 +1,4 @@
-import type { ReasoningLevel } from "../core/harness.ts";
+import type { CompactionOptions, ReasoningLevel } from "../core/harness.ts";
 import type { JobResult } from "../core/result.ts";
 import type { TaskSelection } from "../options.ts";
 import type { JobStatus } from "../jobs-registry.ts";
@@ -17,6 +17,7 @@ export interface StartJobRequest {
   readonly concurrency: number;
   readonly nativeBuild: boolean;
   readonly reasoning: ReasoningLevel;
+  readonly compaction?: CompactionOptions;
   readonly selection: TaskSelection;
 }
 

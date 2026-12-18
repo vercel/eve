@@ -1,69 +1,56 @@
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
 import { resolveApprovalPolicy, type ApprovalPolicy } from "#approval/definition.js";
-import { withAgentApproval, withAgentApprovalOnEntries } from "#approval/agent.js";
+import {
+  resolveAgentApproval,
+  withAgentApproval,
+  withAgentApprovalOnEntries,
+} from "#approval/agent.js";
 import { normalizeApprovalStatus } from "#approval/status.js";
-import { resolveAgentApproval } from "#execution/effective-agent-config.js";
-import { connectionToolName } from "#connections/ownership.js";
-import { dynamicConnectionVersions } from "#definitions/connections.js";
-import type { Route, ToolTable } from "#definitions/definition.js";
+import { connectionToolName } from "#shared/connection-ownership.js";
+import { dynamicConnectionVersions } from "#definitions/cached-slot.js";
+import type { ToolTable } from "#definitions/harness/stack.js";
+
 import type { ContextReader } from "#context/key.js";
-import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
-import { startsTasks } from "#execution/tasks/tool-entry-point.js";
+import { ToolStubsKey } from "#context/keys.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
+import { isProgramTool, startsTasks } from "#execution/tasks/tool-entry-point.js";
 import { runEntryCall } from "#harness/execute-call.js";
-import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { isProgramTool } from "#execution/code-mode/program-calls.js";
+import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
-import type {
-  CallResolver,
-  HarnessSession,
-  HarnessToolLookup,
-  HarnessToolMap,
-  ToolCallLike,
-} from "#harness/types.js";
-import { SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
-import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
-import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
+import type { Callable as CoreCallable, Route, StepCatalog } from "#shared/step-catalog.js";
+import type { CallResolver, HarnessSession, HarnessToolMap, ToolCallLike } from "#harness/types.js";
+import { CALL_TOOL_NAME, SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
+import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
 import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
-import { refineJsonSchema } from "#tools/schema.js";
+import { withToolStub } from "#tool-stubs/execute.js";
+import { guardSchema, refineJsonSchema } from "#tools/schema-combinators.js";
 
-import { programEntry } from "./catalog-tools.js";
+import { programEntry } from "./program-entry.js";
 import { connectionEntry, connectionSignInEntry } from "./connection-entry.js";
 import { programOutputNote } from "./signatures.js";
-import { createSkillLoader, type CatalogSkill } from "./skills.js";
+import { createSkillLoader } from "./skills.js";
+
+export interface Callable extends CoreCallable {
+  readonly channels: readonly ResolvedChannelDefinition[];
+}
+
+export type {
+  Route,
+  RouteIssue,
+  RouteMiss,
+  RouteTarget,
+  StepCatalog,
+} from "#shared/step-catalog.js";
 
 const ENDS_TURN_TOOL_NOTE =
   "Calling this tool ends your turn once it succeeds, after any other tool calls in the same step finish: do not write a reply, and you will not see those calls' results. If it fails, you will see the error and can continue.";
 
-export interface Callable {
-  readonly agentApproval: ApprovalPolicy | undefined;
-  readonly channels: readonly ResolvedChannelDefinition[];
-  readonly entries: HarnessToolMap;
-  readonly deferred: HarnessToolMap;
-  readonly connections: readonly ResolvedConnectionDefinition[];
-  readonly skills: ReadonlyMap<string, CatalogSkill>;
-  readonly registry: ConnectionRegistry | undefined;
-  readonly subagent: boolean;
-  get(name: string): HarnessToolDefinition | undefined;
-  describe(definition: HarnessToolDefinition): string;
-}
-
-export interface StepCatalog extends HarnessToolLookup {
-  readonly advertised: HarnessToolMap;
-  readonly callable: Callable;
-  readonly channels: readonly ResolvedChannelDefinition[];
-  readonly connections: readonly ResolvedConnectionDefinition[];
-  readonly deferred: HarnessToolMap;
-  readonly entries: HarnessToolMap;
-  readonly skills: ReadonlyMap<string, CatalogSkill>;
-  readonly subagent: boolean;
-  describe(definition: HarnessToolDefinition): string;
-  readonly resolve: CallResolver;
-}
-
 export interface CatalogInput {
   readonly table: ToolTable;
   readonly ctx: ContextReader;
+  readonly defer?: boolean;
   readonly endsTurn: boolean;
   readonly session: Pick<HarnessSession, "rootSessionId">;
 }
@@ -71,13 +58,19 @@ export interface CatalogInput {
 export function callableOf(input: CatalogInput): Callable {
   const { connections, skills } = input.table;
   const bundle = compiledBundleOf(input.ctx);
-  const agentApproval = bundle === undefined ? undefined : resolveAgentApproval(bundle);
+  const agentApproval =
+    bundle !== undefined ? resolveAgentApproval(bundle) : input.table.agentApproval;
+  const wrapIfStubbed = (definition: HarnessToolDefinition): HarnessToolDefinition =>
+    withToolStub(definition, input.ctx.get(ToolStubsKey));
   const rawEntries = new Map(
     [...input.table.entries]
       .filter(
         ([, entry]) => entry.route === undefined && isVisible(entry.definition, input.session),
       )
-      .map(([name, entry]): [string, HarnessToolDefinition] => [name, entry.definition]),
+      .map(([name, entry]): [string, HarnessToolDefinition] => [
+        name,
+        wrapIfStubbed(entry.definition),
+      ]),
   );
   const entries = withAgentApprovalOnEntries(rawEntries, agentApproval);
   if (agentApproval !== undefined) {
@@ -93,20 +86,32 @@ export function callableOf(input: CatalogInput): Callable {
   }
   const registry = input.ctx.get(ConnectionRegistryKey);
   const versions = dynamicConnectionVersions(input.ctx);
-  const hasProgramTool = [...entries.values()].some((definition) => isProgramTool(definition));
+  const programs = [...entries.values()].filter(isProgramTool);
   const callable: Callable = {
     agentApproval,
     channels: bundle?.resolvedAgent.channels ?? [],
     connections,
-    deferred: new Map([...entries].filter(([, definition]) => definition.deferred === true)),
+    deferred:
+      input.defer === false
+        ? new Map()
+        : new Map([...entries].filter(([, definition]) => definition.deferred === true)),
     describe: (definition) =>
-      describeEntry(definition, input.endsTurn, hasProgramTool ? callable : undefined),
+      describeEntry(
+        definition,
+        input.endsTurn,
+        programs.some((program) => !program.workflowProgram?.exclude?.includes(definition.name))
+          ? callable
+          : undefined,
+      ),
     entries,
-    get: (name) =>
-      entries.get(name) ??
-      (registry === undefined
-        ? undefined
-        : connectionEntryNamed(name, registry, connections, versions, agentApproval)),
+    get: (name, excluded) => {
+      const entry =
+        entries.get(name) ??
+        (registry === undefined
+          ? undefined
+          : connectionEntryNamed(name, registry, connections, versions, agentApproval, excluded));
+      return entry === undefined ? undefined : wrapIfStubbed(entry);
+    },
     registry,
     skills,
     subagent: input.session.rootSessionId !== undefined,
@@ -114,8 +119,8 @@ export function callableOf(input: CatalogInput): Callable {
   return callable;
 }
 
-export function buildStepCatalog(input: CatalogInput): StepCatalog {
-  const callable = callableOf(input);
+export function buildStepCatalog(input: CatalogInput, existing?: Callable): StepCatalog {
+  const callable = existing ?? callableOf(input);
   const skillLoader = createSkillLoader(callable.skills);
   const get = (name: string) => (name === SKILL_ENTRY_NAME ? skillLoader : callable.get(name));
   const routes = new Map(
@@ -127,17 +132,21 @@ export function buildStepCatalog(input: CatalogInput): StepCatalog {
   const catalog: StepCatalog = {
     advertised,
     callable,
-    channels: callable.channels,
     connections: callable.connections,
     deferred: callable.deferred,
     describe: callable.describe,
     entries: callable.entries,
     get,
+    narrow: (excluded) => narrowStepCatalog(catalog, excluded),
     resolve: (toolCall) => {
       const route = routes.get(toolCall.toolName);
       if (route === undefined) {
         const definition = advertised.get(toolCall.toolName);
-        return definition === undefined ? undefined : { call: toolCall, definition };
+        if (definition === undefined) return undefined;
+        return {
+          call: toolCall,
+          definition: withToolStub(definition, input.ctx.get(ToolStubsKey)),
+        };
       }
       const target = route.target(toolCall.input);
       if ("issue" in target) return undefined;
@@ -155,11 +164,67 @@ export function buildStepCatalog(input: CatalogInput): StepCatalog {
         advertised.set(name, routeTool(entry.definition, entry.route, catalog));
     } else {
       const definition = callable.entries.get(name);
-      if (definition !== undefined && definition.deferred !== true)
+      if (definition !== undefined && !callable.deferred.has(name))
         advertised.set(name, definition);
     }
   }
   return catalog;
+}
+
+export function narrowStepCatalog(
+  catalog: StepCatalog,
+  excluded: ReadonlySet<string>,
+): StepCatalog {
+  if (excluded.size === 0) return catalog;
+  const withoutExcluded = (map: HarnessToolMap): HarnessToolMap =>
+    new Map([...map].filter(([name]) => !excluded.has(name)));
+  const entries = withoutExcluded(catalog.entries);
+  const deferred = withoutExcluded(catalog.deferred);
+  const advertised = new Map(withoutExcluded(catalog.advertised));
+  const callEntry = advertised.get(CALL_TOOL_NAME);
+  if (callEntry !== undefined) {
+    advertised.set(CALL_TOOL_NAME, {
+      ...callEntry,
+      inputSchema: guardSchema(callEntry.inputSchema, (value) => {
+        if (
+          typeof value === "object" &&
+          value !== null &&
+          typeof (value as { readonly name?: unknown }).name === "string" &&
+          excluded.has((value as { readonly name: string }).name)
+        ) {
+          return failure(
+            [],
+            `${CALL_TOOL_NAME} reaches no entry named "${(value as { readonly name: string }).name}".`,
+          );
+        }
+        return undefined;
+      }),
+    });
+  }
+  const callable: CoreCallable = {
+    ...catalog.callable,
+    deferred,
+    entries,
+    get: (name) => (excluded.has(name) ? undefined : catalog.callable.get(name, excluded)),
+  };
+  const get = (name: string) => (excluded.has(name) ? undefined : catalog.get(name));
+  const resolve: CallResolver = (toolCall) => {
+    if (excluded.has(toolCall.toolName)) return undefined;
+    const resolved = catalog.resolve(toolCall);
+    if (resolved === undefined || excluded.has(resolved.call.toolName)) return undefined;
+    return resolved;
+  };
+  const narrowed: StepCatalog = {
+    ...catalog,
+    advertised,
+    callable,
+    deferred,
+    entries,
+    get,
+    narrow: (more) => narrowStepCatalog(catalog, new Set([...excluded, ...more])),
+    resolve,
+  };
+  return narrowed;
 }
 
 function routeTool(
@@ -248,11 +313,7 @@ function isVisible(
   definition: HarnessToolDefinition,
   session: Pick<HarnessSession, "rootSessionId">,
 ): boolean {
-  const rootOnly =
-    definition.rootOnly === true ||
-    definition.availableInSubagents === false ||
-    definition.behavior?.availability.includes("root-session") === true;
-  return !rootOnly || session.rootSessionId === undefined;
+  return session.rootSessionId === undefined || !isRootOnlyTool(definition);
 }
 
 function connectionEntryNamed(
@@ -261,6 +322,7 @@ function connectionEntryNamed(
   connections: readonly ResolvedConnectionDefinition[],
   versions: ReadonlyMap<string, string>,
   agentApproval: ApprovalPolicy | undefined,
+  excluded?: ReadonlySet<string>,
 ): HarnessToolDefinition | undefined {
   for (const connection of connections) {
     const version = versions.get(connection.connectionName);
@@ -272,7 +334,7 @@ function connectionEntryNamed(
     const prefix = connectionToolName(connection.connectionName, "");
     if (name.length > prefix.length && name.startsWith(prefix)) {
       return versioned(
-        connectionEntry(registry, connection, name.slice(prefix.length), agentApproval),
+        connectionEntry(registry, connection, name.slice(prefix.length), agentApproval, excluded),
       );
     }
   }

@@ -5,7 +5,6 @@ import type { MessageFilePart } from "#shared/message-content.js";
 import type { HarnessStepInput } from "#harness/types.js";
 import { describe, expect, it } from "vitest";
 import {
-  coalesceDeliveries,
   coalesceTurnInputs,
   createFrameworkUserMessage,
   createUserMessage,
@@ -17,11 +16,11 @@ import {
   normalizeModelMessages,
   normalizeMessage,
   resolveAssistantStepText,
-  selectDeliveryPayloads,
   validateHarnessModelMessages,
 } from "#harness/messages.js";
+import { coalesceDeliveries, selectDeliveryPayloads } from "#execution/session/delivery-batches.js";
 import type { StepInput } from "#harness/types.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
 
 function textFilePart(overrides: {
   readonly filename: string;
@@ -151,9 +150,85 @@ describe("coalesceDeliveries", () => {
       { ...metadata("delivery-2"), payloadIndex: 1 },
     ]);
   });
+
+  it("preserves only opted-in auth attributes across same-principal non-anonymous deliveries", () => {
+    const firstAuth = {
+      attributes: { action_token: "tok-1", message_ts: "1.1", role: "admin" },
+      authenticator: "slack-webhook",
+      issuer: "slack:T1",
+      principalId: "slack:T1:U1",
+      principalType: "user",
+    };
+    const followupAuth = { ...firstAuth, attributes: { message_ts: "1.2" } };
+    const deliver = (
+      auth: DeliverHookPayload["auth"],
+      preserveAuthAttributes?: readonly string[],
+    ): DeliverHookPayload => ({
+      auth,
+      kind: "deliver",
+      payloads: [{ message: "m" }],
+      ...(preserveAuthAttributes !== undefined && { preserveAuthAttributes }),
+    });
+
+    const preserved = coalesceDeliveries([
+      deliver(firstAuth, ["action_token"]),
+      deliver(followupAuth, ["action_token"]),
+    ]);
+    expect(preserved.auth?.attributes).toEqual({ action_token: "tok-1", message_ts: "1.2" });
+    expect(preserved.preserveAuthAttributes).toEqual(["action_token"]);
+
+    const authoritative = coalesceDeliveries([
+      deliver(firstAuth, ["action_token"]),
+      deliver(followupAuth),
+    ]);
+    expect(authoritative.auth).toBe(followupAuth);
+    expect(authoritative.preserveAuthAttributes).toBeUndefined();
+
+    const authoritativeFirst = coalesceDeliveries([
+      deliver(followupAuth),
+      deliver(followupAuth, ["action_token"]),
+    ]);
+    expect(authoritativeFirst.preserveAuthAttributes).toBeUndefined();
+
+    const partialOverlap = coalesceDeliveries([
+      deliver(firstAuth, ["action_token", "role"]),
+      deliver(followupAuth, ["action_token", "trace_id"]),
+    ]);
+    expect(partialOverlap.auth?.attributes).toEqual({ action_token: "tok-1", message_ts: "1.2" });
+    expect(partialOverlap.preserveAuthAttributes).toEqual(["action_token"]);
+
+    const anonBatch = coalesceDeliveries([
+      deliver({ ...firstAuth, principalId: "anon-1", principalType: "anonymous" }, [
+        "action_token",
+      ]),
+      deliver({ ...followupAuth, principalId: "anon-2", principalType: "anonymous" }, [
+        "action_token",
+      ]),
+    ]);
+    expect(anonBatch.auth?.attributes).toEqual({ message_ts: "1.2" });
+
+    const crossPrincipal = coalesceDeliveries([
+      deliver(firstAuth, ["action_token"]),
+      deliver({ ...followupAuth, principalId: "slack:T1:U2" }, ["action_token"]),
+    ]);
+    expect(crossPrincipal.auth?.attributes).toEqual({ message_ts: "1.2" });
+  });
 });
 
 describe("coalesceTurnInputs", () => {
+  it("keeps only common upload types when one policy includes parameters", () => {
+    const result = coalesceTurnInputs<HarnessStepInput>(
+      { uploadPolicy: { allowedMediaTypes: ["text/csv", "image/png"], maxBytes: 256 } },
+      {
+        uploadPolicy: {
+          allowedMediaTypes: ["TEXT/CSV; charset=utf-8", "text/plain"],
+          maxBytes: 64,
+        },
+      },
+    );
+    expect(result.uploadPolicy).toEqual({ allowedMediaTypes: ["text/csv"], maxBytes: 64 });
+  });
+
   it("keeps answers that carry their responder", () => {
     const bob = {
       attributes: {},

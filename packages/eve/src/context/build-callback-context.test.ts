@@ -6,7 +6,7 @@ import {
 } from "#context/build-callback-context.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
-import { ConversationContextKey, type ConversationContext } from "#shared/conversation-context.js";
+import { ConversationContextKey, type ConversationContext } from "#context/conversation-context.js";
 
 describe("buildCallbackContext", () => {
   function contextWith(conversation?: ConversationContext): ContextContainer {

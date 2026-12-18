@@ -1,6 +1,4 @@
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
-import { failure } from "#protocol/session-projection/selectors.js";
-import type { SessionView } from "#protocol/session-projection/tables.js";
 import { EveError } from "#shared/eve-error.js";
 
 /**
@@ -42,14 +40,4 @@ export class SessionFailedError extends EveError {
     this.name = info.code;
     this.info = info;
   }
-}
-
-export function recordedFailure(
-  view: SessionView,
-  turnId: string | undefined,
-): TurnFailedError | SessionFailedError | undefined {
-  const info = failure(view, turnId);
-  if (info === undefined) return undefined;
-  const turnFailed = turnId !== undefined && view.turns[turnId]?.outcome === "failed";
-  return turnFailed ? new TurnFailedError(turnId, info) : new SessionFailedError(info);
 }

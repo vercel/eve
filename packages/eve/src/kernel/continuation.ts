@@ -2,10 +2,9 @@ import type { JsonValue } from "#shared/json.js";
 
 export type ContinuationSteerPolicy = "cancel" | "keep";
 
-export interface ContinuationWait {
-  readonly wakeAt?: number;
-  readonly hookTokens?: readonly string[];
-}
+export type ContinuationWait =
+  | { readonly wakeAt: number; readonly hookTokens?: never }
+  | { readonly hookTokens: readonly [string, ...string[]]; readonly wakeAt?: never };
 
 export interface ContinuationSummary {
   readonly callId: string;
@@ -37,18 +36,22 @@ export function nextContinuationForStep(
   continuations: readonly ContinuationSummary[],
   options: { readonly steered: boolean },
 ): ContinuationStepDecision | undefined {
-  if (options.steered) {
-    const cancellable = continuations.find((c) => c.onSteer === "cancel");
-    return cancellable === undefined ? undefined : { action: "cancel", continuation: cancellable };
-  }
+  const cancellable = options.steered
+    ? continuations.find((c) => c.onSteer === "cancel")
+    : undefined;
+  if (cancellable !== undefined) return { action: "cancel", continuation: cancellable };
   const runnable = continuations.find(isRunnableContinuation);
   return runnable === undefined ? undefined : { action: "resume", continuation: runnable };
+}
+
+export function continuationWakeAt({ waiting }: ContinuationSummary): number | undefined {
+  return (waiting?.hookTokens?.length ?? 0) > 0 ? undefined : waiting?.wakeAt;
 }
 
 export function earliestWakeAt(continuations: readonly ContinuationSummary[]): number | undefined {
   let earliest: number | undefined;
   for (const continuation of continuations) {
-    const wakeAt = continuation.waiting?.wakeAt;
+    const wakeAt = continuationWakeAt(continuation);
     if (wakeAt !== undefined && (earliest === undefined || wakeAt < earliest)) {
       earliest = wakeAt;
     }

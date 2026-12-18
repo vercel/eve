@@ -8,8 +8,7 @@ import {
   type ApprovalStatus,
 } from "#approval/definition.js";
 import { evaluateApproval } from "#approval/evaluation.js";
-import { ContextContainer, contextStorage } from "#context/container.js";
-import { SteeredByKey } from "#context/keys.js";
+import { markSteeredResponseContext } from "#approval/steered-marker.js";
 import { always, never, once, steered } from "#tools/approval/policies.js";
 
 const ctx = (toolName: string, toolInput?: Record<string, unknown>) =>
@@ -137,17 +136,19 @@ describe("withAgentApproval", () => {
         session: { id: "s1", initiator: alice, turn: { id: "t1", sequence: 0 } },
       }) as never;
 
-    const unsteered = new ContextContainer();
-    expect(await contextStorage.run(unsteered, () => response(responseCtx(bob)))).toEqual({
+    const unsteered = responseCtx(bob);
+    expect(await response(unsteered)).toEqual({
       status: "allowed",
     });
 
-    const steeredCtx = new ContextContainer();
-    steeredCtx.set(SteeredByKey, [bob]);
-    expect(await contextStorage.run(steeredCtx, () => response(responseCtx(bob)))).toMatchObject({
+    const steeredBob = responseCtx(bob);
+    markSteeredResponseContext(steeredBob);
+    expect(await response(steeredBob)).toMatchObject({
       status: "rejected",
     });
-    expect(await contextStorage.run(steeredCtx, () => response(responseCtx(alice)))).toEqual({
+    const steeredAlice = responseCtx(alice);
+    markSteeredResponseContext(steeredAlice);
+    expect(await response(steeredAlice)).toEqual({
       status: "allowed",
     });
 
@@ -156,9 +157,9 @@ describe("withAgentApproval", () => {
       response: allowTeam,
     });
     const toolResponse = (toolSteered as Exclude<Approval, ApprovalPolicy>).response!;
-    expect(
-      await contextStorage.run(steeredCtx, () => toolResponse(responseCtx(bob))),
-    ).toMatchObject({ status: "rejected" });
+    const steeredToolBob = responseCtx(bob);
+    markSteeredResponseContext(steeredToolBob);
+    expect(await toolResponse(steeredToolBob)).toMatchObject({ status: "rejected" });
 
     const wrappedDecision = await evaluateApproval(
       async (evalCtx) => (await steered()(evalCtx)) ?? "not-applicable",

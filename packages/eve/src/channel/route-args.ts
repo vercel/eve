@@ -20,7 +20,7 @@ import {
   attachRouteSessionCreator,
   attachSkillFileSource,
   type RemoteAgentStreamHeadersResolver,
-} from "#internal/nitro/routes/channel-route-context.js";
+} from "#channel/route-context.js";
 
 export interface ChannelRoutePorts {
   readonly runtime: Runtime;
@@ -51,7 +51,11 @@ export function createChannelRouteArgs(ports: ChannelRoutePorts): RouteHandlerAr
       attachRouteChannelName(
         attachAgentInfoRouteResponse(
           {
-            attachSession: createAttachSessionFn(runtime, { ...deliverySource, turnPolicy }),
+            attachSession: createAttachSessionFn(runtime, {
+              ...deliverySource,
+              preserveAuthAttributes: adapter.preserveAuthAttributes,
+              turnPolicy,
+            }),
             ...createChannelOperations({
               adapter,
               channelName,

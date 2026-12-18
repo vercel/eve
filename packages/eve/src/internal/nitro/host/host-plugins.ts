@@ -1,4 +1,4 @@
-import { posix, relative, win32 } from "node:path";
+import { posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -15,20 +15,21 @@ import {
 } from "#internal/bundler/extension-mount-plugin.js";
 import { createExtensionScopePlugin } from "#internal/bundler/extension-scope-plugin.js";
 import { createPseudoPackagePlugin } from "#internal/bundler/pseudo-packages.js";
-import type { CompiledExtensionMount } from "#compiler/manifest.js";
+import type { ExtensionMountMetadata } from "#shared/host-metadata.js";
 import { escapeRegex, exactRegex, pathsRegex } from "#internal/bundler/filters.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
 import { createHostedGraphPlugin } from "#internal/nitro/host/hosted-graph-plugin.js";
 import { workflowHandlerPath } from "#internal/nitro/host/host-routes.js";
-import type { WorkflowArtifacts } from "#internal/workflow-bundle/builder.js";
+import type { WorkflowArtifacts } from "#internal/workflow-build/builder.js";
 import type { NitroBuildPlugin } from "nitro/types";
-import { applyWorkflowTransform } from "#internal/workflow-bundle/workflow-builders.js";
+import { workflowTransformFilename } from "#internal/workflow-build/workflow-file-identity.js";
+import { applyWorkflowTransform } from "#internal/workflow-build/workflow-builders.js";
 
 export interface HostPluginsInput {
   readonly appRoot: string;
   readonly authoredPackageRoot: string;
   readonly externals: ExternalsPolicy;
-  readonly extensionMounts: readonly CompiledExtensionMount[];
+  readonly extensionMounts: readonly ExtensionMountMetadata[];
   readonly extensionOverridePaths: ReadonlyMap<string, string>;
   readonly instrumentationEntryPlugin?: NitroBuildPlugin;
   readonly instrumentationSourcePaths?: readonly string[];
@@ -53,7 +54,11 @@ export function createHostPlugins(input: HostPluginsInput): NitroBuildPlugin[] {
     ]),
     input.instrumentationEntryPlugin ?? null,
     createPseudoPackagePlugin(),
-    createHostedGraphPlugin({ appRoot: input.appRoot, externals: input.externals }),
+    createHostedGraphPlugin({
+      appRoot: input.appRoot,
+      authoredPackageRoot: input.authoredPackageRoot,
+      externals: input.externals,
+    }),
     createExtensionMountPlugin(input.extensionMounts, input.extensionOverridePaths, {
       bindHandles: true,
     }),
@@ -143,63 +148,6 @@ export function createModulePathMatcher(
   };
 }
 
-function createRelativeTransformFilename(workingDir: string, path: string): string {
-  const packageRelativePath = createPackageRelativeTransformFilename(path);
-  if (packageRelativePath !== undefined) {
-    return packageRelativePath;
-  }
-
-  const normalizedWorkingDir = normalizePath(workingDir).replace(/\/$/, "");
-  const normalizedPath = normalizePath(path);
-  const lowerWorkingDir = normalizedWorkingDir.toLowerCase();
-  const lowerPath = normalizedPath.toLowerCase();
-
-  if (lowerPath.startsWith(`${lowerWorkingDir}/`)) {
-    return normalizedPath.slice(normalizedWorkingDir.length + 1);
-  }
-
-  if (lowerPath === lowerWorkingDir) {
-    return ".";
-  }
-
-  let relativePath = relative(normalizedWorkingDir, normalizedPath).replaceAll("\\", "/");
-
-  if (relativePath.startsWith("../")) {
-    relativePath = relativePath
-      .split("/")
-      .filter((part) => part !== "..")
-      .join("/");
-  }
-
-  if (relativePath.includes(":") || relativePath.startsWith("/")) {
-    const filename = normalizedPath.split("/").pop();
-    return filename === undefined || filename.length === 0 ? "unknown.ts" : filename;
-  }
-
-  return relativePath;
-}
-
-function createPackageRelativeTransformFilename(path: string): string | undefined {
-  const normalizedPackageRoot = normalizePath(resolvePackageRoot()).replace(/\/$/, "");
-  const normalizedPath = normalizePath(path);
-  const lowerPackageRoot = normalizedPackageRoot.toLowerCase();
-  const lowerPath = normalizedPath.toLowerCase();
-  const packageSourcePrefix = `${normalizedPackageRoot}/src/`;
-  const lowerPackageSourcePrefix = `${lowerPackageRoot}/src/`;
-  const packageDistSourcePrefix = `${normalizedPackageRoot}/dist/src/`;
-  const lowerPackageDistSourcePrefix = `${lowerPackageRoot}/dist/src/`;
-
-  if (lowerPath.startsWith(lowerPackageSourcePrefix)) {
-    return `src/${normalizedPath.slice(packageSourcePrefix.length)}`;
-  }
-
-  if (lowerPath.startsWith(lowerPackageDistSourcePrefix)) {
-    return `src/${normalizedPath.slice(packageDistSourcePrefix.length)}`;
-  }
-
-  return undefined;
-}
-
 function createSideEffectModulesPlugin(
   rootDir: string,
   paths: readonly string[],
@@ -248,7 +196,7 @@ function createSideEffectModulesPlugin(
 function createStepTransformPlugin(
   rootDir: string,
   stepTargets: readonly string[],
-  extensionMounts: readonly CompiledExtensionMount[],
+  extensionMounts: readonly ExtensionMountMetadata[],
 ) {
   const { idFilter, match } = createModulePathMatcher(rootDir, stepTargets);
   return {
@@ -260,7 +208,7 @@ function createStepTransformPlugin(
         if (resolvedId === null) return null;
         const extensionMount = resolveExtensionMountForId(id, extensionMounts);
         const result = await applyWorkflowTransform(
-          createRelativeTransformFilename(rootDir, resolvedId),
+          workflowTransformFilename(rootDir, resolvedId, resolvePackageRoot()),
           code,
           "step",
           resolvedId,

@@ -8,7 +8,7 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "test:scenario": "node --test \"test/scenario/*.test.ts\"",
+    "test:scenario": "node --import ../../scripts/node-raw-loader.mjs --test \"test/scenario/*.test.ts\"",
     "typecheck": "tsc"
   },
   "dependencies": {

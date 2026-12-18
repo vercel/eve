@@ -17,7 +17,7 @@ describe("fetchTelegramBotUsername", () => {
     await expect(fetchTelegramBotUsername("123:abc", undefined, { fetch })).resolves.toBe("my_bot");
     expect(fetch).toHaveBeenCalledWith(
       "https://api.telegram.org/bot123:abc/getMe",
-      expect.anything(),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
   });
 

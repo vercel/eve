@@ -47,8 +47,9 @@ recorded at build time. Set it for a model the catalog doesn't list; otherwise t
 rejects.
 
 The selection must contain an AI Gateway model id, because a live AI SDK `LanguageModel` can't be
-saved across waits. A remote agent rejects `model`, because its deployment owns its model
-configuration.
+saved across waits. Set `reasoning` alone (without `model`) to keep the target agent's model while
+overriding its reasoning effort for the child session. A remote agent rejects both `model` and
+`reasoning`, because its deployment owns its model configuration.
 
 The name is an available agent target:
 

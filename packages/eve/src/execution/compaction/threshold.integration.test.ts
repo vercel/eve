@@ -5,11 +5,11 @@ import { describe, expect, it } from "vitest";
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
+import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult } from "#internal/testing/approval-resume.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult } from "#testing/approval-resume.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 async function eventTypes(runtime: Runtime, sessionId: string): Promise<string[]> {

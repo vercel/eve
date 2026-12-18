@@ -1,19 +1,18 @@
 import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
-import type { AgentNodeBundle } from "#runtime/graph.js";
+import type { AgentNodeBundle } from "#runtime/graph-types.js";
 import type {
   SessionAgent,
   SessionAgentReference,
   SessionAgentSettings,
 } from "#runtime/sessions/session-agent.js";
-import { agentDefinitionsOf, type AgentContents } from "./agent-definitions.js";
-import type { Definition } from "./definition.js";
+import type { HarnessStack } from "./harness/stack.js";
 
 export interface SessionAgentInput {
   readonly id: () => string;
   readonly name?: () => string | undefined;
   readonly nodeId?: () => string | undefined;
   readonly reference: () => SessionAgentReference;
-  readonly contents: () => Promise<AgentContents>;
+  readonly harness: () => Promise<HarnessStack>;
   readonly settings: () => SessionAgentSettings;
   readonly revision: SessionAgent["revision"];
   readonly adapters: RuntimeAdapterRegistry;
@@ -27,22 +26,22 @@ export interface SessionAgentInput {
 export function createSessionAgent(input: SessionAgentInput): SessionAgent {
   let reference: SessionAgentReference | undefined;
   let settings: SessionAgentSettings | undefined;
-  let definitions: Promise<readonly Definition[]> | undefined;
+  let harness: Promise<HarnessStack> | undefined;
   return {
     adapters: input.adapters,
     ...(input.compiled !== undefined && { compiled: input.compiled }),
     connections: input.connections,
-    definitions: () => {
-      if (definitions === undefined) {
-        const building = input.contents().then(agentDefinitionsOf);
-        definitions = building;
+    delegates: input.delegates,
+    harness: () => {
+      if (harness === undefined) {
+        const building = input.harness();
+        harness = building;
         building.catch(() => {
-          if (definitions === building) definitions = undefined;
+          if (harness === building) harness = undefined;
         });
       }
-      return definitions;
+      return harness;
     },
-    delegates: input.delegates,
     roster: input.roster,
     revision: input.revision,
     sandbox: input.sandbox,

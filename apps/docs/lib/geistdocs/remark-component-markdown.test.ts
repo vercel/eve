@@ -95,6 +95,25 @@ describe("component Markdown export", () => {
     expect(markdown).not.toContain("<AmbientListeningFlow");
   });
 
+  it("exports the software factory architecture diagrams as Markdown", async () => {
+    const processor = await configuredProcessor();
+    const source = [
+      "<VercelCloudArchitectureDiagram />",
+      "",
+      "<SelfHostedArchitectureDiagram />",
+    ].join("\n");
+    const markdown = toMarkdown(processor.parse(source), {
+      extensions: (processor.data() as { toMarkdownExtensions?: Options[] }).toMarkdownExtensions,
+    });
+
+    expect(markdown).toContain("**AI Gateway**");
+    expect(markdown).toContain("**Agent Runs**");
+    expect(markdown).toContain("**Board (BYO Backend)**");
+    expect(markdown).toContain("**Postgres World**");
+    expect(markdown).not.toContain("<VercelCloudArchitectureDiagram");
+    expect(markdown).not.toContain("<SelfHostedArchitectureDiagram");
+  });
+
   it("renders use case cards as Markdown lists with their titles and links", async () => {
     const processor = await configuredProcessor();
     const source = [

@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { AgentInfoResponseError } from "#client/agent-info-error.js";
 import { ClientError, ClientSessionStrandedError } from "#client/client-error.js";
 import { HealthResponseError } from "#client/health-response-error.js";

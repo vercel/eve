@@ -7,11 +7,13 @@ import type { ToolAuthProvider, ToolContext } from "eve/tools";
 import {
   attributeCommand,
   coAuthorTrailer,
+  commentFooter,
   isAttributable,
+  readSandboxFileWithinLimit,
   type GitHubCoAuthor,
 } from "./attribution.ts";
 import { validateRepositoryRoot } from "./repository-root.ts";
-import { withSandboxLeaseLock } from "./sandbox-lease-lock.ts";
+import { withSessionGitHubLease, type LeaseRules } from "./session-lease-group.ts";
 import { connectUserAuthorization } from "./connect-user-auth.ts";
 import { GITHUB_REPOSITORY_SEGMENT, GITHUB_TARGET } from "./github-shell-schema.ts";
 import { shellQuote } from "./shell.ts";
@@ -44,8 +46,11 @@ export type GitHubAttribution = (
 interface GitHubConfigBase {
   /**
    * Resolves who the current turn publishes for. When it returns a person,
-   * `gh-signed-commit` messages and `gh pr create` bodies end with their
-   * `Co-authored-by` trailer. Return `null` to publish without one. It
+   * Resolves who the current turn publishes for. When it returns a person,
+   * `gh-signed-commit` messages, pull request bodies, and the comments and
+   * reviews it posts end with their `Co-authored-by` trailer—or with their
+   * `commentFooter` on comments, reviews, and review replies when set. Return
+   * `null` to publish without attribution. It
    * receives the `gh` tool's context, so `ctx.getToken` can resolve the
    * requester's linked accounts.
    */
@@ -149,11 +154,24 @@ interface GitHubShellDependencies {
 }
 
 const MAX_OUTPUT_BYTES = 100_000;
-const leaseQueues = new Map<string, Promise<void>>();
 const inFlightAppTokens = new Map<string, Promise<string>>();
 const tokenFetcherIds = new WeakMap<object, number>();
 let nextTokenFetcherId = 1;
 const EXECUTABLES = new Set(["gh", "git", "gh-signed-commit"]);
+const COALESCIBLE_GH_TOP_LEVEL = new Set(["api", "search", "status"]);
+const COALESCIBLE_GH_SUBCOMMANDS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["gist", new Set(["list", "view"])],
+  ["issue", new Set(["comment", "list", "status", "view"])],
+  ["label", new Set(["list"])],
+  ["org", new Set(["list"])],
+  ["pr", new Set(["checks", "comment", "diff", "list", "review", "status", "view"])],
+  ["project", new Set(["field-list", "item-list", "list", "view"])],
+  ["release", new Set(["list", "view"])],
+  ["repo", new Set(["list", "view"])],
+  ["ruleset", new Set(["check", "list", "view"])],
+  ["run", new Set(["list", "view"])],
+  ["workflow", new Set(["list", "view"])],
+]);
 const GITHUB_UNAUTHORIZED = /HTTP 401\b|Bad credentials|Authentication failed for|failed: 401\b/u;
 const GITHUB_USERNAME_UNAVAILABLE =
   /could not read Username for 'https:\/\/github\.com(?:\/[^'\r\n]*)?'/iu;
@@ -255,7 +273,6 @@ export async function executeGitHubShell(
   if (tokenResult.status === "rejected") throw tokenResult.reason;
   const { sandbox, workingDirectory } = sandboxResult.value;
   const token = tokenResult.value;
-  const bodyFile = `/tmp/eve-git-body-${crypto.randomUUID()}.md`;
   const auth = dependencies.auth ?? null;
   if (!token)
     throw new Error(`Connect returned an empty token for ${JSON.stringify(config.connector)}.`);
@@ -272,43 +289,56 @@ export async function executeGitHubShell(
     config.attribution && dependencies.context && isAttributable(argv)
       ? await config.attribution(dependencies.context)
       : null;
-  const commandArgv = coAuthor
-    ? await attributeCommand(argv, coAuthorTrailer(coAuthor), sandbox, workingDirectory, bodyFile)
-    : argv;
-  if (!Array.isArray(commandArgv)) {
-    throw new GitHubCommandInputError(
-      `Pull request body file ${JSON.stringify(commandArgv.missingBodyFile)} not found.`,
-    );
-  }
-  const wroteBodyFile =
-    commandArgv !== argv &&
-    commandArgv.some((arg) => arg === bodyFile || arg.endsWith(`=${bodyFile}`));
-
-  const executable = executablePath(commandArgv[0]!);
-  const command = `mkdir -m 0700 -- "$GH_CONFIG_DIR" && cd ${shellQuote(workingDirectory)} && exec ${shellQuote(executable)} ${commandArgv
-    .slice(1)
-    .map(shellQuote)
-    .join(" ")}`;
   const authorization = `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
   const placeholder = `eve-github-${crypto.randomUUID()}`;
   const githubConfig = `/tmp/eve-code-gh-${crypto.randomUUID()}`;
   const placeholderAuthorization = `Basic ${Buffer.from(`x-access-token:${placeholder}`).toString("base64")}`;
-  const rules = leaseRules(commandArgv[0]!, owner, name, {
-    authorization,
-    placeholder,
-    placeholderAuthorization,
-    token,
-  });
-  const cleanupPaths = wroteBodyFile ? [githubConfig, bodyFile] : [githubConfig];
-  let cleanupPathsRemoved = false;
+  const bodyFiles: string[] = [];
   let ranCommand = false;
   let result: Awaited<ReturnType<SandboxSession["run"]>>;
   try {
-    result = await withGitHubCredentialLease(
-      sandbox,
-      dependencies,
+    const attributed = coAuthor
+      ? await attributeCommand(
+          argv,
+          { footer: commentFooter(coAuthor), trailer: coAuthorTrailer(coAuthor) },
+          {
+            read: (path, maxBytes) =>
+              readSandboxFileWithinLimit(sandbox, path, maxBytes, dependencies.abortSignal),
+            async write(content, nearPath) {
+              const filename = `eve-git-body-${crypto.randomUUID()}.md`;
+              const path = nearPath
+                ? posix.join(posix.dirname(nearPath), `.${filename}`)
+                : `/tmp/${filename}`;
+              await sandbox.writeTextFile({ content, path });
+              bodyFiles.push(path);
+              return path;
+            },
+          },
+          workingDirectory,
+        )
+      : argv;
+    if (!Array.isArray(attributed)) throw new GitHubCommandInputError(attributed.refused);
+    const commandArgv = attributed;
+    const executable = executablePath(commandArgv[0]!);
+    const command = `mkdir -m 0700 -- "$GH_CONFIG_DIR" && cd ${shellQuote(workingDirectory)} && exec ${shellQuote(executable)} ${commandArgv
+      .slice(1)
+      .map(shellQuote)
+      .join(" ")}`;
+    const rules = leaseRules(commandArgv[0]!, owner, name, {
+      authorization,
+      placeholder,
+      placeholderAuthorization,
+      token,
+    });
+    const scopeKey = leaseScopeKey(commandArgv, config, auth, owner, repository);
+    const cleanupPaths = [githubConfig, ...bodyFiles];
+    result = await withSessionGitHubLease({
+      abortSignal: dependencies.abortSignal,
+      broker: config.broker,
+      cleanupPaths,
+      owner: crypto.randomUUID(),
       rules,
-      () => {
+      run: () => {
         ranCommand = true;
         const env: Record<string, string> = {
           GH_CONFIG_DIR: githubConfig,
@@ -332,20 +362,13 @@ export async function executeGitHubShell(
         env.PATH = "/usr/local/bin:/usr/bin:/bin";
         return sandbox.run({ command, env });
       },
-      config.broker,
-      cleanupPaths,
-      () => {
-        cleanupPathsRemoved = true;
-      },
-    );
+      sandbox,
+      ...(scopeKey !== undefined && { scopeKey }),
+      sessionId: dependencies.sessionId,
+    });
   } finally {
-    if (!cleanupPathsRemoved) {
-      if (ranCommand) {
-        await sandbox.removePath({ path: githubConfig, recursive: true, force: true });
-      }
-      if (wroteBodyFile) {
-        await sandbox.removePath({ path: bodyFile, force: true });
-      }
+    if (!ranCommand) {
+      for (const path of bodyFiles) await sandbox.removePath({ path, force: true });
     }
   }
   const outsideLease =
@@ -353,19 +376,24 @@ export async function executeGitHubShell(
     owner !== null &&
     result.exitCode !== 0 &&
     namesOtherRepository(result.stderr, owner, name);
-  if (
+  let diagnostic = "";
+  if (outsideLease) {
+    diagnostic = `This git command's GitHub credential covers only https://github.com/${repository ?? `${owner}/`}. Set repository to the repository it fetches from or pushes to.`;
+  } else if (
     userAuth &&
-    !outsideLease &&
     result.exitCode !== 0 &&
     (GITHUB_UNAUTHORIZED.test(result.stderr) || GITHUB_USERNAME_UNAVAILABLE.test(result.stderr))
   ) {
-    dependencies.requireAuth!(userAuth);
+    const status = await checkGitHubUser(token, dependencies.abortSignal);
+    if (status === 401) dependencies.requireAuth!(userAuth);
+    diagnostic =
+      status === 200
+        ? "GitHub accepted the caller's credential outside the sandbox. Check the sandbox credential policy and repository access before retrying."
+        : "eve could not verify the caller's GitHub credential. Check the command's effects before retrying.";
   }
   const stdout = sanitizeOutput(result.stdout, token, authorization);
   const stderr = sanitizeOutput(
-    outsideLease
-      ? `${result.stderr}\nThis git command's GitHub credential covers only https://github.com/${repository ?? `${owner}/`}. Set repository to the repository it fetches from or pushes to.\n`
-      : result.stderr,
+    diagnostic ? `${result.stderr}\n${diagnostic}\n` : result.stderr,
     token,
     authorization,
   );
@@ -375,6 +403,25 @@ export async function executeGitHubShell(
     stderr: stderr.value,
     truncated: stdout.truncated || stderr.truncated,
   };
+}
+
+async function checkGitHubUser(token: string, signal?: AbortSignal): Promise<number | undefined> {
+  signal?.throwIfAborted();
+  const deadline = AbortSignal.timeout(5000);
+  try {
+    const response = await fetch("https://api.github.com/user", {
+      headers: { authorization: `Bearer ${token}` },
+      cache: "no-store",
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    });
+    void response.body?.cancel().catch(() => {});
+    signal?.throwIfAborted();
+    return response.status;
+  } catch {
+    signal?.throwIfAborted();
+    return undefined;
+  }
 }
 
 function resolveAppTokenSingleflight(
@@ -422,44 +469,47 @@ interface LeaseCredential {
   readonly token: string;
 }
 
-type LeaseRules = Readonly<Record<string, readonly GitHubLeaseRule[]>>;
+function isCoalescibleCommand(argv: readonly string[]): boolean {
+  if (argv[0] !== "gh") return false;
+  const subcommand = argv[1];
+  if (!subcommand || subcommand.startsWith("-")) return false;
+  if (COALESCIBLE_GH_TOP_LEVEL.has(subcommand)) return true;
+  const action = argv[2];
+  if (!action || action.startsWith("-")) return false;
+  return COALESCIBLE_GH_SUBCOMMANDS.get(subcommand)?.has(action) ?? false;
+}
 
-async function withGitHubCredentialLease<T>(
-  sandbox: SandboxSession,
-  { sessionId, abortSignal }: Pick<GitHubShellDependencies, "sessionId" | "abortSignal">,
-  rules: LeaseRules,
-  run: () => PromiseLike<T>,
-  broker: GitHubConfig["broker"],
-  cleanupPaths: readonly string[],
-  onCleanupPathsRemoved: () => void,
-): Promise<T> {
-  const previous = leaseQueues.get(sessionId) ?? Promise.resolve();
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const current = previous.then(() => gate);
-  leaseQueues.set(sessionId, current);
-  await previous;
-  try {
-    return await withSandboxLeaseLock(
-      sandbox,
-      crypto.randomUUID(),
-      async () => {
-        await broker(sandbox, rules);
-        return await run();
-      },
-      {
-        cleanup: () => broker(sandbox, null),
-        cleanupPaths,
-        onCleanupPathsRemoved,
-        ...(abortSignal !== undefined && { signal: abortSignal }),
-      },
-    );
-  } finally {
-    release();
-    if (leaseQueues.get(sessionId) === current) leaseQueues.delete(sessionId);
+function leaseScopeKey(
+  argv: readonly string[],
+  config: GitHubConfig,
+  auth: SessionAuthContext | null,
+  owner: string | null,
+  repository: string | null,
+): string | undefined {
+  if (!isCoalescibleCommand(argv)) return undefined;
+  if (config.principalType === "user") {
+    return JSON.stringify([
+      "user",
+      config.connector,
+      auth
+        ? [
+            auth.authenticator,
+            auth.principalType,
+            auth.principalId,
+            auth.issuer ?? null,
+            auth.subject ?? null,
+          ]
+        : null,
+    ]);
   }
+  const permissions = config.permissions ? [...config.permissions].sort() : null;
+  return JSON.stringify([
+    "app",
+    config.connector,
+    owner?.toLowerCase() ?? null,
+    repository?.toLowerCase() ?? null,
+    permissions,
+  ]);
 }
 
 function leaseRules(

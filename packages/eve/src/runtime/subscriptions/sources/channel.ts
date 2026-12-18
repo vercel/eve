@@ -1,14 +1,18 @@
 import { deliveryIdempotencyKey } from "#runtime/subscriptions/keys.js";
 import { SUBSCRIPTION_CHANNEL_KIND } from "#channel/delivery-metadata.js";
 import { createAttachSessionFn } from "#channel/session.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
-import { installedInProcessRuntime, installedSubscriptionOwners } from "#execution/hosts.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
+import {
+  activeSessionRuntime,
+  installedInProcessRuntime,
+  installedSubscriptionOwners,
+} from "#execution/hosts.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";
 import {
   requireCompiledBundle,
   type CompiledBundle,
 } from "#runtime/sessions/runtime-context-keys.js";
-import { retireSubscriptionOwner } from "#runtime/subscriptions/owner.js";
+import { retireSubscriptionOwner } from "#hosts/workflow/subscriptions/owner.js";
 import type {
   ChannelSubscriptionSource,
   SubscriptionBinding,
@@ -36,6 +40,12 @@ function subscriptionOf(binding: SubscriptionBinding): ChannelSubscription {
     event: source.event,
     input: source.input,
   };
+}
+
+async function retire(bindingId: string): Promise<void> {
+  const owners = installedSubscriptionOwners();
+  if (owners !== undefined) await owners.retire(bindingId);
+  else await retireSubscriptionOwner(bindingId);
 }
 
 export const channelSource: SubscriptionSourceRuntime = {
@@ -70,18 +80,24 @@ export const channelSource: SubscriptionSourceRuntime = {
       subscription: subscriptionOf(binding),
     });
     if (decision === null) return;
+    if (typeof decision === "object" && decision.retire === true) return retire(binding.id);
     if (typeof decision !== "string" || decision === "")
       throw new Error(
-        `The "${source.name}" channel's onEvent must return a message or null, not ${decision === "" ? "an empty string" : typeof decision}.`,
+        `The "${source.name}" channel's onEvent must return a message or null or { retire: true }, not ${decision === "" ? "an empty string" : typeof decision}.`,
       );
-    const runtime = installedInProcessRuntime();
-    if (runtime === undefined && bundle.compiledArtifactsSource.kind === "memory") {
+    if (
+      installedInProcessRuntime() === undefined &&
+      bundle.compiledArtifactsSource.kind === "memory"
+    ) {
       throw new Error(
         `Channel subscription "${source.name}" requires an active in-process runtime for memory-backed agents.`,
       );
     }
     const attach = createAttachSessionFn(
-      runtime ?? createWorkflowRuntime({ compiledArtifactsSource: bundle.compiledArtifactsSource }),
+      activeSessionRuntime({
+        compiledArtifactsSource: bundle.compiledArtifactsSource,
+        createRuntime: createWorkflowRuntime,
+      }),
       {
         turnPolicy: "queue",
         channelKind: SUBSCRIPTION_CHANNEL_KIND,
@@ -97,9 +113,7 @@ export const channelSource: SubscriptionSourceRuntime = {
       });
     } catch (error) {
       if (!SessionNotActiveError.is(error) || error.retryable) throw error;
-      const owners = installedSubscriptionOwners();
-      if (owners !== undefined) await owners.retire(binding.id);
-      else await retireSubscriptionOwner(binding.id);
+      await retire(binding.id);
     }
   },
 };

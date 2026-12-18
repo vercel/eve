@@ -1,61 +1,81 @@
 import { describe, expect, it } from "vitest";
 
 import { buildExternalResourcesSnapshot } from "#internal/external-resources.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+
+function makeGraph(
+  nodes: ReadonlyArray<
+    readonly [string, { readonly channels?: unknown[]; readonly connections?: unknown[] }]
+  >,
+): ResolvedAgentGraphBundle {
+  const map = new Map(
+    nodes.map(([id, n]) => [
+      id,
+      { agent: { channels: n.channels ?? [], connections: n.connections ?? [] } },
+    ]),
+  );
+  return {
+    nodesByNodeId: map as never,
+    root: map.get("__root__") as never,
+  };
+}
 
 describe("external resources", () => {
   it("projects complete connection and channel requirements", () => {
     const snapshot = buildExternalResourcesSnapshot({
       generatorVersion: "1.2.3",
-      manifest: {
-        connections: [
+      graph: makeGraph([
+        [
+          "__root__",
           {
-            connectionName: "linear",
-            logicalPath: "connections/linear.ts",
-            protocol: "mcp",
-            url: "https://mcp.linear.app/mcp",
-            vercelConnect: {
-              connector: "linear/my-agent",
-              requirement: {
-                reference: "connector:linear/my-agent",
-                service: "linear",
-                subjectTypes: ["user"],
-                method: "oauth",
-              },
-            },
-          },
-          {
-            connectionName: "legacy",
-            logicalPath: "connections/legacy.ts",
-            protocol: "mcp",
-            url: "https://example.com/mcp",
-            vercelConnect: { connector: "legacy" },
-          },
-        ],
-        subagents: [],
-        channelRoutes: {
-          effective: [
-            {
-              adapterKind: "slack",
-              logicalPath: "channels/slack.ts",
-              manifest: {
-                $type: "https://docs.slack.dev/reference/app-manifest/",
-                display_information: { name: "slack" },
-              },
-              name: "slack",
-              urlPath: "/eve/v1/slack",
-              vercelConnect: {
-                connector: "slack/my-agent",
-                requirement: {
-                  reference: "connector:slack/my-agent",
-                  service: "slack",
-                  subjectTypes: ["app"],
-                  method: "slack",
+            channels: [
+              {
+                adapterKind: "slack",
+                logicalPath: "channels/slack.ts",
+                manifest: {
+                  $type: "https://docs.slack.dev/reference/app-manifest/",
+                  display_information: { name: "slack" },
+                },
+                name: "slack",
+                urlPath: "/eve/v1/slack",
+                vercelConnect: {
+                  connector: "slack/my-agent",
+                  requirement: {
+                    reference: "connector:slack/my-agent",
+                    service: "slack",
+                    subjectTypes: ["app"],
+                    method: "slack",
+                  },
                 },
               },
-            },
-          ],
-        },
-      } as never,
+            ],
+            connections: [
+              {
+                connectionName: "linear",
+                logicalPath: "connections/linear.ts",
+                protocol: "mcp",
+                url: "https://mcp.linear.app/mcp",
+                vercelConnect: {
+                  connector: "linear/my-agent",
+                  requirement: {
+                    reference: "connector:linear/my-agent",
+                    service: "linear",
+                    subjectTypes: ["user"],
+                    method: "oauth",
+                  },
+                },
+              },
+              {
+                connectionName: "legacy",
+                logicalPath: "connections/legacy.ts",
+                protocol: "mcp",
+                url: "https://example.com/mcp",
+                vercelConnect: { connector: "legacy" },
+              },
+            ],
+          },
+        ],
+      ]),
     });
 
     expect(snapshot).toEqual({
@@ -96,37 +116,38 @@ describe("external resources", () => {
   });
 
   it("prepends the public route prefix to channel routes", () => {
-    const manifest = {
-      channelRoutes: {
-        effective: [
-          {
-            adapterKind: "custom",
-            logicalPath: "channels/slack.ts",
-            manifest: {
-              $type: "https://docs.slack.dev/reference/app-manifest/",
-              display_information: { name: "slack" },
-            },
-            name: "slack",
-            urlPath: "/eve/v1/slack",
-            vercelConnect: {
-              connector: "slack/support",
-              requirement: {
-                reference: "connector:slack/support",
-                service: "slack",
-                subjectTypes: ["app"],
-                method: "slack",
+    const graph = makeGraph([
+      [
+        "__root__",
+        {
+          channels: [
+            {
+              adapterKind: "custom",
+              logicalPath: "channels/slack.ts",
+              manifest: {
+                $type: "https://docs.slack.dev/reference/app-manifest/",
+                display_information: { name: "slack" },
+              },
+              name: "slack",
+              urlPath: "/eve/v1/slack",
+              vercelConnect: {
+                connector: "slack/support",
+                requirement: {
+                  reference: "connector:slack/support",
+                  service: "slack",
+                  subjectTypes: ["app"],
+                  method: "slack",
+                },
               },
             },
-          },
-        ],
-      },
-      connections: [],
-      subagents: [],
-    } as never;
+          ],
+        },
+      ],
+    ]);
 
     const snapshot = buildExternalResourcesSnapshot({
       generatorVersion: "1.2.3",
-      manifest,
+      graph,
       publicRoutePrefix: "/eve/agents/support",
     });
 
@@ -136,28 +157,31 @@ describe("external resources", () => {
   });
 
   it("rejects Connect-backed OpenAPI connections without an explicit baseUrl", () => {
-    const manifest = {
-      channelRoutes: { effective: [] },
-      connections: [
+    const graph = makeGraph([
+      [
+        "__root__",
         {
-          connectionName: "example",
-          logicalPath: "connections/example.ts",
-          protocol: "openapi",
-          url: "",
-          vercelConnect: {
-            connector: "example",
-            requirement: {
-              reference: "connector:example",
-              service: "example",
-              subjectTypes: ["user"],
+          connections: [
+            {
+              connectionName: "example",
+              logicalPath: "connections/example.ts",
+              protocol: "openapi",
+              url: "",
+              vercelConnect: {
+                connector: "example",
+                requirement: {
+                  reference: "connector:example",
+                  service: "example",
+                  subjectTypes: ["user"],
+                },
+              },
             },
-          },
+          ],
         },
       ],
-      subagents: [],
-    } as never;
+    ]);
 
-    expect(() => buildExternalResourcesSnapshot({ generatorVersion: "1.2.3", manifest })).toThrow(
+    expect(() => buildExternalResourcesSnapshot({ generatorVersion: "1.2.3", graph })).toThrow(
       'Connect-backed OpenAPI connection "example" must set baseUrl explicitly.',
     );
   });
@@ -169,30 +193,25 @@ describe("external resources", () => {
       subjectTypes: ["user" as const],
       method: "oauth",
     };
-    const manifest = {
-      channelRoutes: { effective: [] },
-      connections: [],
-      subagents: [
+    const graph = makeGraph([
+      ["__root__", {}],
+      [
+        "subagents/worker",
         {
-          agent: {
-            channelRoutes: { effective: [] },
-            connections: [
-              {
-                connectionName: "linear",
-                logicalPath: "subagents/worker/connections/linear.ts",
-                protocol: "mcp",
-                url: "https://mcp.linear.app/mcp",
-                vercelConnect: { connector: "linear/worker", requirement },
-              },
-            ],
-          },
+          connections: [
+            {
+              connectionName: "linear",
+              logicalPath: "subagents/worker/connections/linear.ts",
+              protocol: "mcp",
+              url: "https://mcp.linear.app/mcp",
+              vercelConnect: { connector: "linear/worker", requirement },
+            },
+          ],
         },
       ],
-    } as never;
+    ]);
 
-    expect(
-      buildExternalResourcesSnapshot({ generatorVersion: "1.2.3", manifest }).resources,
-    ).toEqual([
+    expect(buildExternalResourcesSnapshot({ generatorVersion: "1.2.3", graph }).resources).toEqual([
       {
         protocol: { type: "mcp", url: "https://mcp.linear.app/mcp" },
         credentials: requirement,

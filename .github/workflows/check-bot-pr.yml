@@ -1,0 +1,60 @@
+name: Route privileged CI
+on:
+  workflow_call:
+    inputs:
+      workflow-file:
+        required: true
+        type: string
+    outputs:
+      run:
+        description: Run the suite on this event
+        value: ${{ jobs.check.outputs.run }}
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+
+jobs:
+  check:
+    name: Check reviewed revision
+    if: >-
+      github.event_name != 'pull_request_review' ||
+      (github.event.review.state == 'approved' && github.event.review.user.type == 'User' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.review.commit_id == github.event.pull_request.head.sha)
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.normal.outputs.run || steps.review.outputs.run }}
+    steps:
+      - id: normal
+        if: github.event_name != 'pull_request_review'
+        env:
+          BOT_PR: >-
+            ${{ github.event_name == 'pull_request' && (github.event.pull_request.user.login == 'roboeve[bot]' ||
+                github.actor == 'roboeve[bot]' || github.triggering_actor == 'roboeve[bot]') }}
+        run: |
+          if [ "$BOT_PR" = true ]; then
+            echo 'Waiting for a maintainer to approve this revision.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'run=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name == 'pull_request_review'
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts/bot-pr-approval.mjs
+          sparse-checkout-cone-mode: false
+      - id: review
+        if: github.event_name == 'pull_request_review'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          WORKFLOW_FILE: ${{ inputs.workflow-file }}
+        with:
+          script: |
+            const { approvedReview } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/bot-pr-approval.mjs`);
+            // Until the default branch has this helper, no review can start a suite.
+            if (await approvedReview?.({ github, context, workflow: process.env.WORKFLOW_FILE })) {
+              core.setOutput('run', 'true');
+            }

@@ -75,9 +75,15 @@ Instrumentation belongs to the host because eve extension roots cannot declare i
 
 ### What each observation keeps
 
-Every tool call in the main session and in delegated subagent sessions records its tool name, outcome, duration, an HMAC fingerprint of its input, and pseudonymous session, turn, caller and (for subagents) parent and root sessions. A failed call keeps its error class and code, never the message. A numeric `exitCode` and a short `status` in the output are kept as attributes, and a non-zero `exitCode` marks the call `degraded`: it returned normally but reports a failure, so it counts toward failure findings and is written immediately. The coordinator, analyst and maintainer exclude their own calls from analysis. Observations that cannot be written leave a `gap` record with their count, and reports then call counts lower bounds.
+Every tool call in the main session and in delegated subagent sessions records its tool name, outcome, duration, an HMAC fingerprint of its input, and pseudonymous session, turn, caller and (for subagents) parent and root sessions. A failed call keeps its error class and code, never the message. Unrecognized codes mirrored from structured results are masked rather than treated as known causes. A numeric `exitCode` and a short `status` in the output are kept as attributes, and a non-zero `exitCode` marks the call `degraded`: it returned normally but reports a failure, so it counts toward failure findings and is written immediately. A failed or degraded call also gets content-free failure attributes by default: an `errorCategory` (such as `rate_limit`, `auth`, `permission`, `not_found`, `conflict`, `invalid_request`, `timeout`, `network`, `unavailable`, or a shell exit class like `command_not_found`), an `httpStatus` when the error names one, an `errorShape` hash of the normalized first error line when no category matches, and a `failure` signature such as `gh run view:not_found` that ties the category to the command. A host `errorCategory` other than `other` takes precedence, and the shape hash is keyed with the pseudonymization key. Failed calls use recognized error names, codes, HTTP statuses and tool diagnostics. Generic wrappers such as `CALL_FAILED` do not count as causes. The analyst sees common unknown shapes, not the underlying messages.
 
-Add host-specific attributes with `telemetry.classify`. It runs synchronously for each settled tool call with the tool name, outcome, input, output, error class and code, and whether the call was delegated. Return short, content-free values only: subcommands, capability or service identifiers, status enums, error categories and counts. Never return prompts, arguments, outputs, paths, messages or personal data. Keys must match `[A-Za-z][A-Za-z0-9_.-]{0,39}`; at most 16 attributes are kept, strings are cut to 100 characters, and non-scalar values are dropped. Return `degraded` to override the default exit-code rule.
+Use `toolFailureCategory({ name, error, output })` from `@eve/self-improvement/telemetry` to apply the default rules in tracing adapters before replacing a diagnostic. Supply the original error or failed output. The helper returns a built-in category or `undefined`, never the source message.
+
+`Report.failureCoverage` counts failures and unknown causes. Its optional `comparison` compares the same calls with the previous message-based rules. A `classification` finding identifies a recurring diagnostic within one tool, not a claim that the tool is broken. A private, keyed fingerprint of a returned machine code can link failures across two windows. The analyst can receive a possible category and synthetic probes. These associations never change live labels or decide whether a tool runs. A recovery requires a successful next attempt with the same input, caller, session, turn and tool. Input fingerprints ignore object key order but preserve array order. Oversized or unsupported inputs do not receive retry credit. Tools can opt into `toolFailure` and `guardToolInput` from `@eve/self-improvement/telemetry` for fixed recovery guidance and deterministic input rejection. See [Diagnose unclassified tool failures](https://eve.dev/docs/extensions/self-improvement#diagnose-unclassified-tool-failures) for thresholds and counts.
+
+The coordinator, analyst and maintainer exclude their own calls from analysis. Observations that cannot be written leave a `gap` record with their count, and reports then call counts lower bounds.
+
+Add host-specific attributes with `telemetry.classify`. It runs synchronously for each settled tool call with the tool name, outcome, input, output, error class, code and message (never stored), and whether the call was delegated. Return short, content-free values only: subcommands, capability or service identifiers, status enums, error categories and counts. Never return prompts, arguments, outputs, paths, messages or personal data. Keys must match `[A-Za-z][A-Za-z0-9_.-]{0,39}`; at most 16 attributes are kept, strings are cut to 100 characters, and non-scalar values are dropped. Return `degraded` to override the default exit-code rule.
 
 ```ts
 telemetry: {
@@ -89,11 +95,58 @@ telemetry: {
 },
 ```
 
+### Weekly chat friction
+
+Set `telemetry.friction` on the mount to measure common problems even on successful turns. Omit it to disable collection and reporting. No transcript backfill or model call runs. Keep each instance and its store scoped to one population.
+
+```ts
+telemetry: {
+  friction: {
+    include: (caller) => caller.attributes.frictionOptIn === "yes",
+    authorize: (caller) => caller.attributes.frictionReviewer === "yes",
+    fileTool: "send_file",
+  },
+},
+```
+
+Use attributes assigned by your authenticator. `include(caller, conversation)` must synchronously confirm consent before analysis. The extension checks completed production root turns from one authenticated user in private direct spaces or private HTTP sessions without a space. It skips child sessions, schedules, mixed authors, and unknown audiences. Map linked accounts to the same authenticator, issuer, and user ID before admission. The report measures accounts with eligible short text replies or categorized feedback, not delivery receipts or all active users.
+
+- The built-in English checks look for a request to move to a DM in a direct conversation and a false attachment claim. The second requires one completed call to `fileTool` with `success: false`. Only set this option for a tool where that result means delivery definitely failed. Missing receipts and retries don't qualify.
+- `classify({ reply, direct })` can return an additional `issue` or `pattern` locally. Only a single uninterrupted, inline text reply of at most 4,096 characters reaches this callback. Never log, persist, or forward that text. Use synchronous, bounded code and abstain when unsure. No message history, tool arguments, or reasoning goes to the callback.
+- `self-improvement__feedback` accepts optional `issue` and `repair` (symptom and stage) fields for explicit corrections and failures with confidence at least 0.8. A report without a matching answer counts separately in `unlinked`, not against an invented previous answer. `discovery` groups symptom and stage pairs, such as `repeat_request:handoff`. Don't infer a problem from silence. `FrictionIssue`, `FrictionPattern`, `FrictionOptions`, and `FrictionReport` are available from `@eve/self-improvement/core`.
+
+Ask for `self-improvement__status` with `friction: true` in a private conversation. It requires both status permission and `friction.authorize(caller)`. The only window is the last completed UTC calendar week starting Monday. Each list returns up to three categories by distinct people, then code. A person counts once per category and may appear in several. Percentages use all measured people. Below 20 participants the result is `withheld`. Categories require at least five people with and five without the signal. `unavailable` includes the first five minutes of Monday, missing days, recorded write gaps, failed reads, and more than 50,000 membership and coverage markers. These checks don't prove full coverage: undetected outages and unsupported phrasing can undercount. A missing category does not mean no one had the problem.
+
+The private store keeps separate weekly HMAC membership keys per category, including the denominator, with no turn or session references. These keys are pseudonymous, not anonymous. They expire two weeks after the start of the measured week (Blob TTL rounds up with a one-day buffer). This fixed lifetime is separate from observation retention. Keep the HMAC secret stable throughout a week. The first successful read seals the aggregate, including withheld results, for `privacy.ledgerDays`. No custom date ranges or person filters are available.
+
+By default the digest stays out of cycle results. `shareWithCycles: ["redundant_dm_redirect"]` explicitly allows this issue's count and cohort size, if in the top three, into normal ranking as a correction signal. **Cycle readers, delegated agents, report recipients, and proposals can then see the shared finding**, independently of private digest access. Its summary names the week, not the rolling cycle window. Unlinked reports and discovery patterns never enter ranking. Verify a signal with synthetic examples before changing behavior.
+
 ### Trace aggregates
 
 Set `telemetry: { traces: { maxRuns: 200, concurrency: 6 } }` to read the Agent Runs trace of up to `maxRuns` of the newest runs in each window with the configured Vercel credential. The token needs Agent Runs observability read access to the project. Each trace is reduced as it arrives to content-free aggregates: run status, trigger, model, framework version and commit; turn status, error code, duration, step count, finish reasons, caller type and session-limit stops; per-tool call statuses, error codes, durations, maximum calls per turn, turns with 8+ calls of one tool and subagent dispatches; decision outcomes by purpose; and token usage, cache hit ratio and cost per turn. Messages, reasoning, tool inputs and outputs, error messages and principal IDs are discarded and never stored. The aggregates become findings (tool failures, tool-call bursts, failed turns by error code, output-length stops, session-limit stops, failed decisions), travel with the experiment as `traces`, and appear as the `Agent Runs traces` check in reports and `doctor`, with how many traces were read, unavailable or failed.
 
-Each selected finding stores a pseudonymous roll-up with the experiment: outcomes, error codes, attribute values with their failure counts, session and caller concentration, how the affected turns ended, failures recovered later in the same turn, same-input retries, revisions, latency, explicit feedback and the prior window. It keeps no individual calls or timestamps; Agent Runs remains the durable record of each run. The analyst also receives an overview of every tool, turn outcomes, declined calls and Agent Runs statuses. When the evidence does not support a reproducible change, the analyst closes the finding with `{"findingId": "...", "decision": "no-action", "reason": "..."}` and the experiment ends as `rejected` with that reason instead of producing a PR.
+Each selected finding stores a pseudonymous roll-up with the experiment: outcomes, error codes, attribute values with their failure counts, session and caller concentration, how the affected turns ended, failures recovered later in the same turn, same-input retries, revisions, latency, explicit feedback and the prior window. It keeps no individual calls or timestamps; Agent Runs remains the durable record of each run. The analyst also receives an overview of every tool, turn outcomes, declined calls and Agent Runs statuses.
+
+If missing evidence prevents diagnosis, the analyst can target the collection gap itself. For example, the maintainer can use `telemetry.classify` to distinguish failures previously grouped as `other`, test the distinction with synthetic inputs and open a draft PR in the configured repository without asking again. When neither a behavior change nor a collection fix is justified, the analyst closes the finding with `{"findingId": "...", "decision": "no-action", "reason": "..."}` and the experiment ends as `rejected` with that reason instead of producing a PR.
+
+### Learn from completed conversations
+
+Set `telemetry.transcripts` on the host to review new exchanges as turns finish. This is independent of `telemetry.traces`: it works with `privateTelemetry` and never fetches saved chats or changes trace capture. It is off by default.
+
+```ts
+telemetry: {
+  transcripts: {
+    model: "typesafe-ai/jev",
+    sampleRate: 0.25,
+  },
+},
+```
+
+Each sampled exchange adds one [decision model](https://eve.dev/docs/guides/decide) call at turn settlement. It can add cost and latency. The extension passes a 2.5-second abort signal, disables retries and requests zero data retention and no transcripts from AI Gateway. The host's model routing and instrumentation policies still apply. Sampling is stable per turn and defaults to all eligible exchanges.
+
+The model sees one authenticated user's text request and the final text reply, each at most 6,000 characters. The extension skips mixed senders, multiple deliveries, attachments, schedules, delegated turns and missing replies. It does not include tool calls, reasoning or prior messages. Channel text can contain a wrapper. Use `selectRequest({ channel, caller, text })` to strip it or return `undefined` to skip a channel or sender. The hook ignores inputs over 32,000 characters before selection.
+
+The private observation keeps only the selected label or an unavailable marker, not the exchange. Each cycle reports review coverage and counts a pattern once per session. It takes at least three sessions and two distinct callers to rank a `friction` finding. These are possible problems, not explicit feedback: missed intent, ignored constraints, redundant questions, unfulfilled actions or excessive detail. The analyst must reproduce a problem before proposing a change.
 
 ## Verify setup
 
@@ -145,6 +198,7 @@ policy: {
 
 The verification/report callbacks supply project-specific **evidence**. Their types are exported from `@eve/self-improvement/core`:
 
+- For an inferred association or a later proposal on a tool with retained history, `recovery({ target, baseline, head, previousHeads, previous, preview })` supplies a `RecoveryPanel` with the development IDs, a fresh challenge roster, every prior regression and a trusted evaluator. See [Test recovery decisions](https://eve.dev/docs/extensions/self-improvement#test-recovery-decisions). The controller validates the host's paired outcomes against this roster before it can mark the proposal verified. Keep fixtures and grades in an independent host-owned store, keyed by tool and the previous roster digest. A commit to the controller ledger atomically advances the tool checkpoint with the experiment. Never let the candidate select or grade the cases.
 - `change({ baseline, candidate, preview })` returns `{ head, status, reason }`, optionally real before/after `metrics`. It must exercise the claimed behavior on the exact verified preview. A reproducible bug can use a deterministic regression; population claims need at least 20 comparable samples per cohort.
 - `runtime({ deployment, baseline })` returns `{ deploymentId, status, reason, causedByRelease? }` after inspecting actual runtime errors and changed behavior. An unrelated provider failure is insufficient for `causedByRelease: true`.
 - `publisher({ sha, deployment })` verifies the publisher/repository snapshot against the merged source and returns a `Check`.

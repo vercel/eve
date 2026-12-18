@@ -118,12 +118,13 @@ const agent = useEveAgent({
 
 ## Lifecycle callbacks
 
-| Callback                   | When it fires                                                                                                                                       |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `onEvent(event)`           | For each stream event as it arrives                                                                                                                 |
-| `onError(error)`           | When session creation, streaming, resume, or a live turn fails, or a prewarm fails with no send waiting. Restored historical failures don't fire it |
-| `onFinish(snapshot)`       | When a live turn ends, after its last events are visible. Catch-up never fires it                                                                   |
-| `onSessionChange(session)` | When a session is created, its cursor advances, or `newSession()` clears it                                                                         |
+| Callback                   | When it fires                                                                                                                                                       |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `onData(data)`             | When a live `data.emitted` event arrives (`{ kind, id?, value, scope? }`). Catch-up never fires it; read durable data from `latestData(view, kind)` or `data(view)` |
+| `onEvent(event)`           | For each stream event as it arrives                                                                                                                                 |
+| `onError(error)`           | When session creation, streaming, resume, or a live turn fails, or a prewarm fails with no send waiting. Restored historical failures don't fire it                 |
+| `onFinish(snapshot)`       | When a live turn ends, after its last events are visible. Catch-up never fires it                                                                                   |
+| `onSessionChange(session)` | When a session is created, its cursor advances, or `newSession()` clears it                                                                                         |
 
 To read the result of one delivery, use `receipt.result()` instead of `onFinish`. A delivery can finish while its turn still waits for input.
 

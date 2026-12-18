@@ -1,7 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { setTimeout } from "node:timers/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { Pool } from "pg";
 import { Store, databaseConnection, type Sql } from "../../extension/lib/store.js";
@@ -18,6 +17,22 @@ const makeStore = () => {
   scopes.push(scope);
   return new Store(sql, scope, 7, 90);
 };
+function recoveryKey(fill = "a") {
+  return `recovery:${fill.repeat(64).slice(0, 64)}`;
+}
+function recoveryWrite(revision: string, expected: string | null, key = recoveryKey()) {
+  return {
+    key,
+    expected,
+    value: {
+      revision,
+      head: HEAD,
+      heads: [HEAD],
+      seal: BASE,
+      count: revision.length,
+    },
+  };
+}
 before(async () => {
   if (process.env.EVE_SELF_IMPROVEMENT_TEST_DATABASE_URL) {
     const pool = new Pool({
@@ -140,6 +155,88 @@ test("concurrent claims execute only one experiment; releases allow later recove
   assert.equal(resumed!.experiment!.id, "fixture");
   assert.ok(resumed!.lease.fence > winner.lease.fence);
 });
+test("Postgres recovery pointers are fenced, reserved and reject missing expected revisions without side effects", async () => {
+  const db = makeStore();
+  const key = recoveryKey("a");
+  const missing = recoveryKey("b");
+  const active = (await db.acquire("runner"))!;
+  await db.save(active.lease, experiment(), recoveryWrite("rev-1", null, key));
+  assert.deepEqual(await db.get(key), recoveryWrite("rev-1", null, key).value);
+  await assert.rejects(db.put(key, { revision: "unfenced" }), /fenced save/);
+  const beforeActive = structuredClone((await db.active())!.experiment);
+  const beforeHistory = structuredClone((await db.get("experiment:fixture"))!);
+  await assert.rejects(
+    db.save(
+      active.lease,
+      { ...experiment(), status: "review" },
+      recoveryWrite("rev-2", "rev-1", missing),
+    ),
+    /recovery pointer changed/,
+  );
+  assert.deepEqual((await db.active())!.experiment, beforeActive);
+  assert.deepEqual(await db.get("experiment:fixture"), beforeHistory);
+  assert.deepEqual(await db.get(key), recoveryWrite("rev-1", null, key).value);
+  assert.equal(await db.get(missing), null);
+  await db.release(active.lease);
+  const resumed = (await db.acquire("resumed"))!;
+  await assert.rejects(
+    db.save(
+      active.lease,
+      { ...experiment(), status: "rejected" },
+      recoveryWrite("rev-3", "rev-1", key),
+    ),
+    /lease/,
+  );
+  await db.save(resumed.lease, { ...experiment(), status: "review" });
+  assert.equal((await db.active())!.lease.owner, "resumed");
+  assert.deepEqual(await db.get(key), recoveryWrite("rev-1", null, key).value);
+  await sql.query(
+    "UPDATE eve_evolution_records SET expires_at=clock_timestamp()-interval '1 day' WHERE namespace=$1 AND key=$2",
+    [db.scope, key],
+  );
+  assert.equal(await db.get(key), null);
+  await assert.rejects(
+    db.save(resumed.lease, experiment(), recoveryWrite("rev-2", "rev-1", key)),
+    /recovery pointer changed/,
+  );
+  const fresh = recoveryWrite("fresh", null, key);
+  await db.save(resumed.lease, experiment(), fresh);
+  assert.deepEqual(await db.get(key), fresh.value);
+});
+
+test("same-revision Postgres recovery races have exactly one winner", async () => {
+  const db = makeStore();
+  const key = recoveryKey("c");
+  const active = (await db.acquire("runner"))!;
+  await db.save(active.lease, experiment(), recoveryWrite("rev-1", null, key));
+  const review = { ...experiment(), status: "review" as const, updatedAt: 2 };
+  const rejected = {
+    ...experiment(),
+    status: "rejected" as const,
+    updatedAt: 3,
+    reason: "same-revision race",
+  };
+  const results = await Promise.allSettled([
+    db.save(active.lease, review, recoveryWrite("rev-2a", "rev-1", key)),
+    db.save(active.lease, rejected, recoveryWrite("rev-2b", "rev-1", key)),
+  ]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(results.filter((result) => result.status === "rejected").length, 1);
+  const loser = results.find((result) => result.status === "rejected") as PromiseRejectedResult;
+  assert.match(String(loser.reason), /recovery pointer changed/);
+  const savedRecovery = (await db.get<{ revision: string }>(key))!;
+  const current = (await db.active())!.experiment!;
+  const history = (await db.get<{ status: string }>("experiment:fixture"))!;
+  if (savedRecovery.revision === "rev-2a") {
+    assert.equal(current.status, "review");
+    assert.equal(history.status, "review");
+    return;
+  }
+  assert.equal(savedRecovery.revision, "rev-2b");
+  assert.equal(current.status, "rejected");
+  assert.equal(history.status, "rejected");
+});
+
 test("feedback completeness survives Postgres JSONB storage without hiding omitted evidence", async () => {
   const db = makeStore(),
     active = (await db.acquire("reviewer"))!;
@@ -184,8 +281,7 @@ test("feedback completeness survives Postgres JSONB storage without hiding omitt
 });
 test("expired holders cannot save or release a newer fenced claim", async () => {
   const db = makeStore(),
-    first = (await db.acquire("old", 60))!;
-  await setTimeout(85);
+    first = (await db.acquire("old", 0))!;
   const second = (await db.acquire("new"))!;
   await assert.rejects(db.save(first.lease, experiment()), /lease/);
   await db.release(first.lease);
@@ -397,4 +493,46 @@ test("a lost signed-commit response reconciles its branch/PR without a second co
     false,
   );
   assert.equal(git.prs, 1);
+});
+
+test("Postgres writes a batch of observations in one statement and ignores duplicates", async () => {
+  const db = makeStore();
+  const now = Date.now();
+  const values = [observation(1, { at: now - 2000 }), observation(2, { at: now - 1000 })];
+  await db.observeMany(values);
+  await db.observeMany([...values, observation(3, { at: now - 500 })]);
+  await db.observeMany([]);
+  const result = await db.observations(now - 10_000, now);
+  assert.equal(result.complete, true);
+  assert.deepEqual(
+    result.values.map((value) => value.id),
+    [observation(1).id, observation(2).id, observation(3).id],
+  );
+});
+
+test("Postgres deduplicates friction membership, expires it by week and keeps the first sealed snapshot", async () => {
+  const db = makeStore();
+  const week = Math.floor(Date.now() / 1000) - 604800;
+  const person = `people.${"a".repeat(32)}`;
+  await db.markFriction(week, [person, "day-1"]);
+  await db.markFriction(week, [person]);
+  await db.markFriction(week - 2 * 604800, [person]);
+  assert.deepEqual((await db.frictionMarks(week, 10)).sort(), ["day-1", person]);
+  assert.equal((await db.frictionMarks(week, 1)).length, 1);
+  assert.deepEqual(await db.frictionMarks(week - 2 * 604800, 10), []);
+  const window = { from: week, to: week + 604800 };
+  const original = await db.sealFriction({ window, status: "withheld" });
+  assert.deepEqual(
+    await db.sealFriction({
+      window,
+      status: "ready",
+      people: 22,
+      top: [],
+      unlinked: [],
+      discovery: [],
+    }),
+    original,
+  );
+  assert.deepEqual(await db.get(`friction:${week}`), original);
+  assert.equal(await db.purge(), 1);
 });

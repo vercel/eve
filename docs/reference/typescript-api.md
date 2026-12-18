@@ -94,6 +94,8 @@ Tool-wide helpers and types such as `defineTool`, `defineWorkflowTool`, `defineD
 - `webSearch` from `eve/tools/web_search`, `agentRouter` from `eve/tools/agent_router`, `sleep` from `eve/tools/sleep`, and `noReply` from `eve/tools/no_reply`.
 - Approval policies and types from `eve/tools/approval`.
 
+`compilePortableBundle`, `BUNDLE_FORMAT_VERSION`, and `IncompatibleBundleFormatError` come from `eve/bundle`; see [Portable bundles](../guides/portable-bundles).
+
 The route verbs `GET`/`HEAD`/`POST`/`PUT`/`PATCH`/`DELETE`/`OPTIONS`/`WS` and `disableRoute` come from `eve/channels`, and the channel auth helpers `localDev`/`vercelOidc`/`placeholderAuth` from `eve/channels/auth`.
 
 `eve` exports `AgentReasoningDefinition` for `defineAgent({ reasoning })`, `AgentLimitsDefinition` for `defineAgent({ limits })`, and `AgentWorkflowDefinition`, `AgentWorkflowRetentionDefinition`, and `AgentWorkflowWorldDefinition` for `defineAgent({ experimental: { workflow } })`. `WebSearchToolInput` and `WebSearchProvider` are exported from `eve/tools/web_search`.

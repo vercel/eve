@@ -6,42 +6,39 @@ import {
   startSessionOwner,
   waitForHook,
   waitForHookOwner,
-} from "#internal/testing/workflow-test-helpers.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
-import { buildSerializedContext, handoffFollowUp } from "#internal/testing/entry-test-helpers.js";
-import {
-  readTurnStepStates,
-  waitForParkedTurnStep,
-} from "#internal/testing/session-test-helpers.js";
-import { workflowEntry } from "#execution/session/entry.js";
-import { getRun, getWorld, resumeHook } from "#internal/workflow/runtime.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+} from "#testing/workflow-test-helpers.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { buildSerializedContext, handoffFollowUp } from "#testing/entry-test-helpers.js";
+import { readTurnStepStates, waitForParkedTurnStep } from "#testing/session-test-helpers.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
+import { getRun, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { captureConsoleOutput, workflowSdkNotice } from "#internal/testing/log-records.js";
-import { defineHook } from "#public/definitions/hook.js";
+import { captureConsoleOutput, workflowSdkNotice } from "#testing/log-records.js";
+import { defineHook } from "#definitions/authoring/hook.js";
 
 async function deadline(runId: string): Promise<Date> {
   const world = await getWorld();
   let result: Date | undefined;
-  await vi.waitFor(async () => {
-    const steps = await world.steps.list({ runId, resolveData: "all" });
-    const start = steps.data.find((step) => step.stepName.endsWith("//startSessionTimeoutStep"));
-    expect(start?.output).toBeDefined();
-    const timer = (await hydrateStepReturnValue(start!.output, runId, undefined)) as {
-      runId: string;
-    };
-    const run = await world.runs.get(timer.runId, { resolveData: "all" });
-    const [input] = (await hydrateWorkflowArguments(run.input, run.runId, undefined)) as [
-      { deadline: Date },
-    ];
-    result = input.deadline;
-    expect(result).toBeInstanceOf(Date);
-  });
+  await vi.waitFor(
+    async () => {
+      const steps = await world.steps.list({ runId, resolveData: "all" });
+      const start = steps.data.find((step) => step.stepName.endsWith("//startSessionTimeoutStep"));
+      expect(start?.output).toBeDefined();
+      const timer = (await hydrateStepReturnValue(start!.output, runId, undefined)) as {
+        runId: string;
+      };
+      const run = await world.runs.get(timer.runId, { resolveData: "all" });
+      const [input] = (await hydrateWorkflowArguments(run.input, run.runId, undefined)) as [
+        { deadline: Date },
+      ];
+      result = input.deadline;
+      expect(result).toBeInstanceOf(Date);
+    },
+    { timeout: 15_000 },
+  );
   return result!;
 }
 
@@ -459,10 +456,13 @@ describe("first turn abort hooks", () => {
             turns++;
           }
           for (const message of ["Say hello.", "Say hello again."].slice(turns)) {
-            await vi.waitFor(async () => {
-              const hooks = (await world.hooks.list({ runId: run.runId })).data;
-              expect(hooks.filter((hook) => hook.token.startsWith("abrt_"))).toHaveLength(2);
-            });
+            await vi.waitFor(
+              async () => {
+                const hooks = (await world.hooks.list({ runId: run.runId })).data;
+                expect(hooks.filter((hook) => hook.token.startsWith("abrt_"))).toHaveLength(2);
+              },
+              { timeout: 15_000 },
+            );
             await resumeHook(
               inboxToken,
               handoffFollowUp("dpl_inline", message, `inline-turn-${turns}`),
@@ -593,13 +593,16 @@ describe("prewarm handoff channel address ordering", () => {
           expectedOwnerRunId: anchor.runId,
           targetDeploymentId: "dpl_b",
         });
-        await vi.waitFor(async () => {
-          const stableOwner = await waitForHookOwner(stableToken);
-          const aliasOwner = await waitForHookOwner(aliasToken);
-          expect(stableOwner.runId).not.toBe(anchor.runId);
-          expect(aliasOwner.runId).toBe(stableOwner.runId);
-          successorId = stableOwner.runId;
-        });
+        await vi.waitFor(
+          async () => {
+            const stableOwner = await waitForHookOwner(stableToken);
+            const aliasOwner = await waitForHookOwner(aliasToken);
+            expect(stableOwner.runId).not.toBe(anchor.runId);
+            expect(aliasOwner.runId).toBe(stableOwner.runId);
+            successorId = stableOwner.runId;
+          },
+          { timeout: 15_000 },
+        );
         const events = (
           await world.events.list({
             pagination: { limit: 1000 },

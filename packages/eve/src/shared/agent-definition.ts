@@ -1,3 +1,4 @@
+import type { LanguageModel } from "ai";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
@@ -5,10 +6,10 @@ import type { ModuleSourceRef } from "#shared/source-ref.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { DefinedModel } from "#models/definition.js";
 import {
-  isDynamicSentinel,
+  hasDynamicSentinel,
   type DynamicModelContext,
   type DynamicSentinel,
-} from "#dynamic/definition.js";
+} from "#shared/dynamic-sentinel.js";
 
 /**
  * Optional overrides that eve forwards to the AI SDK model runtime call for
@@ -18,11 +19,20 @@ export interface AgentModelOptionsDefinition {
   readonly providerOptions?: Record<string, JsonObject>;
   /** Prompt-cache breakpoints eve places for this model. */
   readonly promptCache?: AgentPromptCacheDefinition;
+  /** Experimental: announce the active model's Anthropic prompt-cache wait budget in user-role context messages whenever model caching state changes. Off by default. */
+  readonly experimentalCacheAwareWaits?: boolean;
+  /**
+   * Adds an `agent:<name>` tag to `providerOptions.gateway.tags` on this model's AI Gateway
+   * calls, so AI Gateway can report spend per agent when several agents share a project. The
+   * name is the agent name eve sends as the `x-title` header. Your own tags come first; eve
+   * skips the tag when they already hold it or fill AI Gateway's limit of 10, or when it would
+   * exceed AI Gateway's 64-character tag limit.
+   */
+  readonly gatewayAgentTag?: boolean;
 }
 
 /**
- * Prompt-cache breakpoints eve places for a model it calls directly. AI Gateway models cache
- * through `providerOptions.gateway.caching` instead and reject this option.
+ * Prompt caching for direct models and Anthropic models on AI Gateway.
  */
 export interface AgentPromptCacheDefinition {
   /**
@@ -46,18 +56,12 @@ export type AnthropicPromptCacheTtl = "5m" | "1h";
 
 export const ANTHROPIC_PROMPT_CACHE_TTLS: readonly AnthropicPromptCacheTtl[] = ["5m", "1h"];
 
-/**
- * Provider-agnostic reasoning effort forwarded to the AI SDK model call.
- * The AI SDK's `max` level is not supported yet: eve's manifest and agent info list the levels.
- */
-export type AgentReasoningDefinition =
-  | "provider-default"
-  | "none"
-  | "minimal"
-  | "low"
-  | "medium"
-  | "high"
-  | "xhigh";
+import type { AgentReasoningDefinition } from "#shared/reasoning.js";
+export {
+  EXPLICIT_REASONING_LEVELS,
+  type AgentReasoningDefinition,
+  type ExplicitReasoningLevel,
+} from "#shared/reasoning.js";
 
 export type ModelRouting =
   | { kind: "gateway"; target: string; byok?: string }
@@ -70,10 +74,23 @@ export type InternalAgentModelDefinition = {
   source?: ModuleSourceRef;
   sourceField?: "compaction.model";
   sourceModelOption?: string;
+  sourceModelResolver?: true;
   providerOptions?: Record<string, JsonObject>;
   promptCache?: AgentPromptCacheDefinition;
+  experimentalCacheAwareWaits?: boolean;
   credentialed?: true;
+  gatewayAgentTag?: boolean;
 };
+
+export type RuntimeModel = LanguageModel | DefinedModel;
+
+export type RuntimeModelReference = Readonly<
+  InternalAgentModelDefinition & {
+    liveModelId?: string;
+    reasoning?: AgentReasoningDefinition;
+    sourceNodeId?: string;
+  }
+>;
 
 /**
  * A language model instance eve calls directly, such as one returned by `anthropic()` or
@@ -133,7 +150,7 @@ export type PublicAgentDynamicModelDefinition = DynamicSentinel<
 export function isDynamicModelDefinition(
   value: unknown,
 ): value is PublicAgentDynamicModelDefinition {
-  return isDynamicSentinel(value);
+  return hasDynamicSentinel(value);
 }
 
 /**
@@ -231,6 +248,27 @@ export interface AgentExperimentalDefinition {
    * Return the history to keep, or `undefined` to keep it as it is.
    */
   readonly compaction?: CompactionStrategy;
+  /**
+   * Starts auto-approved inline tool calls eagerly as each `tool-call` part
+   * arrives in the model stream instead of waiting for stream completion.
+   *
+   * Tools that require approval, are denied, declare `endsTurn`, or run as
+   * workflow tools continue waiting for stream completion. Inline tools that
+   * may promote to background tasks (such as `bash`) also run eagerly; if one
+   * promotes, it hands off after stream completion or is cancelled if the
+   * stream fails or ends early. Because execution begins before the finish
+   * reason is known, auto-approved inline tool calls emitted before a response
+   * ends early (`length`, `content-filter`, or a mid-stream failure) may
+   * already have executed. When an attempt fails mid-stream after an eager call
+   * has started, eve settles in-flight calls (cancelling any promoted tasks) and
+   * appends an interrupted-attempt note listing the executed calls and their
+   * completion status (without raw tool outputs) to session history so retries
+   * and later turns do not repeat completed side effects, suppressing automatic
+   * retries only if settlement fails or an eager call triggered authorization.
+   *
+   * @default false
+   */
+  readonly eagerToolExecution?: boolean;
   /**
    * Durable Workflow runtime configuration.
    */
@@ -464,3 +502,8 @@ export type PublicAgentDefinition = PublicAgentDefinitionBase &
         readonly modelOptions?: never;
       }
   );
+
+export interface AgentSessionRuntimeOverrides {
+  readonly model?: RuntimeModelReference;
+  readonly reasoning?: AgentReasoningDefinition;
+}

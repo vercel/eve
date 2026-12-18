@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { EveProjectContext } from "#internal/project-context.js";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import { headlessAsker, interactiveAsker, withAnswers } from "#setup/ask.js";
 import { integrationSetupEnvironment } from "../shared/environment.js";
 import { createSetupContexts } from "../shared/ui.js";
+import { FRAMEWORK_HOSTED_CONFIGS } from "./hosted-config.js";
 import { applyWebSetup, prepareWebSetup, type WebSetupDeps } from "./setup.js";
 
 function deps(): WebSetupDeps {
@@ -100,32 +101,95 @@ describe("Web setup", () => {
     expect(resolveVercelProject).not.toHaveBeenCalled();
   });
 
-  it("keeps Next.js hosting for an app an earlier install set up to host the agent", async () => {
-    const effects = withFiles(deps(), {
-      "/project/apps/web/next.config.ts": `import type { NextConfig } from "next";
-import { withEve } from "eve/next";
-import { fileURLToPath } from "node:url";
+  it.each([
+    ["current", FRAMEWORK_HOSTED_CONFIGS.next.sources[0]],
+    ["legacy", FRAMEWORK_HOSTED_CONFIGS.next.sources[1]],
+  ] as const)(
+    "keeps Next.js hosting for an app with a %s hosted next.config.ts",
+    async (_label, hostedConfig) => {
+      const effects = withFiles(deps(), {
+        "/project/apps/web/next.config.ts": hostedConfig,
+      });
+      const ctx = createSetupContexts({
+        appRoot: "/project",
+        asker: withAnswers({ "web-authentication": "custom" })(headlessAsker()),
+        environment: integrationSetupEnvironment("cli-missing", { kind: "unresolved" }),
+        prompter: createFakePrompter().prompter,
+        resolveVercelProject: async () => ({ orgId: "team", projectId: "project" }),
+      });
 
-const nextConfig: NextConfig = {};
-const eveRoot = fileURLToPath(new URL("../..", import.meta.url));
+      await expect(prepareWebSetup(ctx.prepare, effects)).resolves.toEqual({
+        framework: "next",
+        hosting: "next",
+        packageManager: "pnpm",
+      });
+    },
+  );
 
-export default withEve(nextConfig, { eveRoot });
-`,
-    });
-    const ctx = createSetupContexts({
-      appRoot: "/project",
-      asker: withAnswers({ "web-authentication": "custom" })(headlessAsker()),
-      environment: integrationSetupEnvironment("cli-missing", { kind: "unresolved" }),
-      prompter: createFakePrompter().prompter,
-      resolveVercelProject: async () => ({ orgId: "team", projectId: "project" }),
-    });
-
-    await expect(prepareWebSetup(ctx.prepare, effects)).resolves.toEqual({
-      framework: "next",
-      hosting: "next",
-      packageManager: "pnpm",
-    });
-  });
+  it.each([
+    [
+      "declared next < 16.5.0 keeps legacy config",
+      {
+        "/project/apps/web/next.config.ts": FRAMEWORK_HOSTED_CONFIGS.next.sources[1],
+        "/project/package.json": '{"dependencies":{"next":"16.4.6"}}\n',
+      },
+      false,
+    ],
+    [
+      "declared next >= 16.5.0 upgrades legacy config",
+      {
+        "/project/apps/web/next.config.ts": FRAMEWORK_HOSTED_CONFIGS.next.sources[1],
+        "/project/package.json": '{"dependencies":{"next":"16.5.1"}}\n',
+      },
+      true,
+    ],
+    [
+      "installed next >= 16.5.0 overrides broader package.json range",
+      {
+        "/project/apps/web/next.config.ts": FRAMEWORK_HOSTED_CONFIGS.next.sources[1],
+        "/project/package.json": '{"dependencies":{"next":"^16.4.6"}}\n',
+        "/project/node_modules/next/package.json": '{"version":"16.5.1"}\n',
+      },
+      true,
+    ],
+    [
+      "installed next < 16.5.0 overrides package.json range",
+      {
+        "/project/apps/web/next.config.ts": FRAMEWORK_HOSTED_CONFIGS.next.sources[1],
+        "/project/package.json": '{"dependencies":{"next":"^16.5.0"}}\n',
+        "/project/node_modules/next/package.json": '{"version":"16.4.6"}\n',
+      },
+      false,
+    ],
+    [
+      "non-semver next specifier preserves existing legacy config",
+      {
+        "/project/apps/web/next.config.ts": FRAMEWORK_HOSTED_CONFIGS.next.sources[1],
+        "/project/package.json": '{"dependencies":{"next":"catalog:"}}\n',
+      },
+      false,
+    ],
+  ] as const)(
+    "gates turbopackDetectGlobalVirtualStore in next.config.ts: %s",
+    async (_label, files, expectFlag) => {
+      const effects = withFiles(deps(), files);
+      await applyWebSetup(
+        { framework: "next", hosting: "next", packageManager: "pnpm" },
+        contexts().apply,
+        effects,
+      );
+      const nextConfigWrite = vi
+        .mocked(effects.writeTextFile)
+        .mock.calls.find(([path]) => path === "/project/apps/web/next.config.ts");
+      expect(nextConfigWrite).toBeDefined();
+      const written = nextConfigWrite?.[1] ?? "";
+      if (expectFlag) {
+        expect(written).toContain("turbopackDetectGlobalVirtualStore: true");
+      } else {
+        expect(written).not.toContain("turbopackDetectGlobalVirtualStore");
+      }
+    },
+  );
 
   it("rejects an unselected workspace before writing an agent directory", async () => {
     const effects = deps();
@@ -358,7 +422,11 @@ export default withEve(nextConfig, { eveRoot });
     );
   });
 
-  it.each([SERVICES_VERCEL_CONFIG, LEGACY_SERVICES_VERCEL_CONFIG])(
+  it.each([
+    SERVICES_VERCEL_CONFIG,
+    LEGACY_SERVICES_VERCEL_CONFIG,
+    SERVICES_VERCEL_CONFIG.replaceAll("\n", "\r\n"),
+  ])(
     "removes the installer's Vercel services config when switching to Next.js hosting",
     async (vercelConfig) => {
       const effects = withFiles(deps(), {

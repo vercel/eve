@@ -61,7 +61,7 @@ All fields are optional.
   eveVite({ eveBuildCommand: "npm run build:eve" });
   ```
 
-- **Other hosts.** A self-hosted production server doesn't mount the eve routes. Run the eve service on its own origin, and either forward `/eve/` and `/.well-known/workflow/` to it or pass `baseUrl` directly to `useEveAgent`:
+- **Other hosts.** A self-hosted production server doesn't mount the eve routes. Run the eve service on its own origin. [Forward the routes for your world](../deployment/self-hosting#configure-proxy-routes) or pass `baseUrl` directly to `useEveAgent`:
 
   ```ts
   const agent = useEveAgent({

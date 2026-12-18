@@ -1,6 +1,6 @@
 import { decodeJwt } from "#compiled/jose/index.js";
 
-import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#channel/principal-identity.js";
+import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#shared/principal-identity.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import {
   isEveDevEnvironment,
@@ -9,8 +9,8 @@ import {
 import {
   isLocalMachineAddress,
   readTrustedDevelopmentPeer,
-} from "#internal/nitro/dev-client-address.js";
-import { createLogger } from "#internal/logging.js";
+} from "#internal/http/dev-client-address.js";
+import { createLogger } from "#context/logging.js";
 import {
   authenticateHttpBasicStrategy,
   isHttpBasicStrategyConfigured,

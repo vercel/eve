@@ -16,20 +16,22 @@ import {
   subagentTool,
   toolMap,
   workflowTool,
-} from "#internal/testing/catalog-fixtures.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+} from "#testing/catalog-fixtures.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
-import { writeDefinitionsState } from "#definitions/state.js";
-import { evaluateStepValues } from "#definitions/step.js";
+import { writeDefinitionsState } from "#definitions/cached-slot.js";
+import { sessionHarness } from "#definitions/agent.js";
+import { withCompiledStaticTools } from "#compiler/stack/tools.js";
+import { evaluateStepValues } from "#definitions/harness/stack.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
-import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { defineJsonSchema, serializeInputSchema, type ToolSchemaSource } from "#tools/schema.js";
 import { always } from "#tools/approval/policies.js";
 
 import type { StepCatalog } from "./step-catalog.js";
-import { labelCallbacks } from "#internal/testing/tool-labels.js";
+import { labelCallbacks } from "#testing/tool-labels.js";
 
 const CHILD = { rootSessionId: "root-session" };
 
@@ -215,7 +217,12 @@ describe("buildStepCatalog", () => {
       enterSessionProjection(ctx, undefined);
       await evaluateStepValues(
         {
-          config: { tools: toolMap(inlineTool("refund_invoice", { deferred: true })) },
+          config: {
+            harness: withCompiledStaticTools(
+              await sessionHarness(ctx),
+              toolMap(inlineTool("refund_invoice", { deferred: true })),
+            ),
+          },
           ctx,
           finalReplyOnly: false,
           session: {},
@@ -819,7 +826,11 @@ describe("buildStepCatalog", () => {
         signIn,
         connect: () =>
           context.run(() =>
-            signIn.definition.execute!(signIn.call.input, { messages: [], toolCallId: "connect" }),
+            signIn.definition.execute!(signIn.call.input, {
+              ctx: context.ctx,
+              messages: [],
+              toolCallId: "connect",
+            }),
           ),
         finishSignIn: () =>
           context.ctx.set(PendingAuthorizationResultKey, [
@@ -914,9 +925,18 @@ describe("buildStepCatalog", () => {
         withoutProgram.catalog.describe(withoutProgram.catalog.advertised.get("lookup_order")!),
       ).toBe("Look up one order.");
 
+      const restricted = {
+        ...workflowTool("report"),
+        workflowProgram: { maxSubagents: 10, tools: true as const, exclude: ["lookup_order"] },
+      };
+      const directOnly = await catalogContext({ tools: [lookup, restricted] });
+      expect(directOnly.catalog.describe(directOnly.catalog.advertised.get("lookup_order")!)).toBe(
+        "Look up one order.",
+      );
+
       const withProgram = await catalogContext({
         approval: always(),
-        tools: [lookup, programTool],
+        tools: [lookup, restricted, programTool],
       });
       expect(
         withProgram.catalog.describe(withProgram.catalog.advertised.get("lookup_order")!),

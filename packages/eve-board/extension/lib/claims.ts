@@ -2,23 +2,65 @@ import { defineState } from "eve/context";
 import type { HookDefinition } from "eve/hooks";
 import { createLogger } from "eve/internal/channels";
 
-import { selectBoardAsync } from "./boards.ts";
-import { boardErrorCode, type BoardClaim, type BoardClient, type BoardSettings } from "./client.ts";
+import { selectSessionBoard } from "./boards.ts";
+import {
+  boardAllows,
+  boardErrorCode,
+  boardProfileName,
+  type BoardClaim,
+  type BoardClient,
+  type BoardSettings,
+} from "./client.ts";
+import { BoardSessionLookupError, type BoardSessionRef } from "./tenancy.ts";
 import { boardClients } from "./watches.ts";
 
 const log = createLogger("board.claims");
 
-export const CLAIM_LEASE_SECONDS = 3600;
+export const CLAIM_LEASE_SECONDS = 300;
 export const CLAIM_WATCH_LABEL = "eve-claim-watch";
+export const releasedByLabel = (profile: string): string =>
+  `eve-released-by-${boardProfileName(profile)}`;
+export const BOARD_TASK_SETTLEMENT_TAG = "eve.board.task_settlement" as const;
+export const BOARD_TASK_SETTLEMENT_TOOL_META = Symbol.for("eve.board.task-settlement-tool");
 const RENEW_EVERY_MS = 30_000;
 const RECENT_RENEWAL_MS = 60_000;
 const SETTLE_ATTEMPTS = 3;
 const SETTLE_BACKOFF_MS = 500;
-const SETTLEMENTS = new Set(["completed", "failed", "blocked"]);
+const SETTLEMENTS = new Set<WatchSettlementKind>(["completed", "failed", "blocked"]);
 const SETTLE_TOOL = /^(?:.+__)?(?:complete|fail|block)_task$/u;
+
+export type WatchSettlementKind = "completed" | "failed" | "blocked";
+
+export interface BoardTaskSettlementToolMeta {
+  readonly settlesWatchClaim: true;
+  readonly settlement: WatchSettlementKind;
+}
+
+export function tagTaskSettlementTool<T extends object>(
+  tool: T,
+  settlement: WatchSettlementKind,
+): T {
+  Object.defineProperty(tool, BOARD_TASK_SETTLEMENT_TOOL_META, {
+    enumerable: false,
+    value: Object.freeze<BoardTaskSettlementToolMeta>({
+      settlement,
+      settlesWatchClaim: true,
+    }),
+  });
+  return tool;
+}
+
+export function taskSettlementMetaOf(tool: unknown): BoardTaskSettlementToolMeta | undefined {
+  if (typeof tool !== "object" || tool === null) return undefined;
+  return Reflect.get(tool, BOARD_TASK_SETTLEMENT_TOOL_META) as
+    | BoardTaskSettlementToolMeta
+    | undefined;
+}
 
 export interface SessionBoardClaim {
   readonly board: string;
+  readonly team?: string;
+  readonly profile?: string;
   readonly channel: string;
   readonly claim: BoardClaim;
 }
@@ -52,16 +94,41 @@ export interface BoardSettlement {
   readonly kind?: string;
 }
 
+export interface TaggedBoardSettlement extends BoardSettlement {
+  readonly _eveBoardSettlement: typeof BOARD_TASK_SETTLEMENT_TAG;
+}
+
+export function tagBoardSettlement<T extends BoardSettlement>(
+  settlement: T,
+): T & { readonly _eveBoardSettlement: typeof BOARD_TASK_SETTLEMENT_TAG } {
+  return { ...settlement, _eveBoardSettlement: BOARD_TASK_SETTLEMENT_TAG };
+}
+
 export function settlementOf(
   output: unknown,
   taskId: string,
-  capability: { readonly kind: string; readonly name: string },
+  capability: { readonly kind: string; readonly name?: string; readonly tool?: unknown },
 ): BoardSettlement | undefined {
-  if (capability.kind !== "tool" || !SETTLE_TOOL.test(capability.name)) return undefined;
+  if (capability.kind !== "tool") return undefined;
+  const meta = taskSettlementMetaOf(capability.tool);
+  const allowedTool =
+    meta?.settlesWatchClaim === true ||
+    (capability.name !== undefined && SETTLE_TOOL.test(capability.name));
+  if (!allowedTool) return undefined;
   if (typeof output !== "object" || output === null) return undefined;
-  const settlement = output as Partial<BoardSettlement>;
-  if (settlement.task !== taskId || !SETTLEMENTS.has(settlement.settled ?? "")) return undefined;
-  return settlement as BoardSettlement;
+  const record = output as Partial<TaggedBoardSettlement>;
+  if (record._eveBoardSettlement !== BOARD_TASK_SETTLEMENT_TAG) return undefined;
+  if (record.task !== taskId || !SETTLEMENTS.has(record.settled as WatchSettlementKind)) {
+    return undefined;
+  }
+  if (meta !== undefined && record.settled !== meta.settlement) return undefined;
+  return {
+    settled: record.settled as BoardSettlement["settled"],
+    task: record.task,
+    ...(record.result !== undefined && { result: record.result }),
+    ...(record.reason !== undefined && { reason: record.reason }),
+    ...(record.kind !== undefined && { kind: record.kind }),
+  };
 }
 
 function temporaryBoardFailure(error: unknown): boolean {
@@ -157,15 +224,10 @@ export function endClaimRenewal(slot: ClaimSlot, callId?: string): void {
 
 export async function keepClaimInSlot(client: BoardClient, slot: ClaimSlot): Promise<void> {
   const claim = slot.get();
-  if (claim != null && claimDue(claim)) await renewSlot(client, slot);
+  if (claim != null && !renewedRecently(claim)) await renewClaimInSlot(client, slot);
 }
 
-export async function renewClaimBeforeTask(client: BoardClient, slot: ClaimSlot): Promise<void> {
-  const claim = slot.get();
-  if (claim != null && !renewedRecently(claim)) await renewSlot(client, slot);
-}
-
-async function renewSlot(client: BoardClient, slot: ClaimSlot): Promise<void> {
+export async function renewClaimInSlot(client: BoardClient, slot: ClaimSlot): Promise<void> {
   const claim = slot.get();
   if (claim == null) return;
   const renewed = await renewClaim(client, claim);
@@ -204,7 +266,7 @@ export async function settleClaim(
       }
       return {
         errorId: id,
-        problem: `eve couldn't ${verb} on the board (error id ${id}). Its claim runs out within the hour, and the task goes back to the queue.`,
+        problem: `eve couldn't ${verb} on the board (error id ${id}). Its claim runs out within five minutes, and the task goes back to the queue.`,
       };
     }
   }
@@ -221,22 +283,41 @@ function sessionSlot(): ClaimSlot {
   };
 }
 
+export function keepsClaim(error: unknown): boolean {
+  return boardErrorCode(error) !== undefined || error instanceof BoardSessionLookupError;
+}
+
+export async function heldTaskClient(
+  settings: BoardSettings,
+  held: BoardSessionRef & { readonly channel: string | null },
+): Promise<BoardClient> {
+  const resolved = await selectSessionBoard(settings, undefined, held);
+  if (held.channel !== null && !boardAllows(resolved.can, held.channel, "label")) {
+    throw new Error(`This session may no longer work tasks in "${held.channel}" on the board.`);
+  }
+  return boardClients(resolved).deployment;
+}
+
 export function createBoardClaimsHook(settings: () => BoardSettings): HookDefinition {
-  const resolveClient = async (boardKey: string): Promise<BoardClient | null> => {
+  const resolveClient = async (held: SessionBoardClaim): Promise<BoardClient | null> => {
+    const boardKey = held.board;
     try {
-      return boardClients(await selectBoardAsync(settings(), undefined, boardKey)).deployment;
+      return await heldTaskClient(settings(), held);
     } catch (error) {
-      if (boardErrorCode(error) !== undefined) {
+      if (keepsClaim(error)) {
         log.warn("couldn't resolve the held task's board; keeping the claim", {
           board: boardKey,
           error,
         });
         return null;
       }
-      log.warn("board task claim's board is no longer configured; clearing the session claim", {
-        board: boardKey,
-        error,
-      });
+      log.warn(
+        "board task claim's board is gone or its grants were withdrawn; clearing the session claim",
+        {
+          board: boardKey,
+          error,
+        },
+      );
       clearSessionClaim();
       return null;
     }
@@ -247,37 +328,35 @@ export function createBoardClaimsHook(settings: () => BoardSettings): HookDefini
       async "turn.started"() {
         const held = readSessionClaim();
         if (held === null) return;
-        const client = await resolveClient(held.board);
+        const client = await resolveClient(held);
         if (client !== null) await keepClaimInSlot(client, sessionSlot());
       },
       async "call.requested"() {
         const held = readSessionClaim();
         if (held === null) return;
-        const client = await resolveClient(held.board);
+        const client = await resolveClient(held);
         if (client !== null) await keepClaimInSlot(client, sessionSlot());
       },
       async "call.started"(event) {
         const held = readSessionClaim();
         if (held === null) return;
-        const boardKey = held.board;
         if (event.data.taskId === undefined) {
-          if ((await resolveClient(boardKey)) === null) return;
+          if ((await resolveClient(held)) === null) return;
           renewClaimDuringCall(
-            async () =>
-              boardClients(await selectBoardAsync(settings(), undefined, boardKey)).deployment,
+            () => heldTaskClient(settings(), held),
             held.claim,
             event.data.callId,
           );
         } else {
-          const client = await resolveClient(boardKey);
-          if (client !== null) await renewClaimBeforeTask(client, sessionSlot());
+          const client = await resolveClient(held);
+          if (client !== null) await renewClaimInSlot(client, sessionSlot());
         }
       },
       async "call.settled"(event) {
         endClaimRenewal(sessionSlot(), event.data.callId);
         const held = readSessionClaim();
         if (held === null) return;
-        const client = await resolveClient(held.board);
+        const client = await resolveClient(held);
         if (client !== null) await keepClaimInSlot(client, sessionSlot());
       },
       "turn.settled"() {

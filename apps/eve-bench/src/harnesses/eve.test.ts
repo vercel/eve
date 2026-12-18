@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { assertInstalledEve, createEveHarness, eveSettings, runnerFiles } from "./eve/index.ts";
 import { RUNNER_PROTOCOL } from "./eve/runner-protocol.ts";
+import { NODE_VERSION } from "./node-runtime.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -15,14 +16,84 @@ test("eve settings record the runner protocol and reasoning level", () => {
   assert.deepEqual(eveSettings("installed@1.5.0", "high"), {
     eve: "installed@1.5.0",
     reasoning: "high",
-    nodeVersion: "24.19.0",
+    nodeVersion: NODE_VERSION,
     runnerProtocol: RUNNER_PROTOCOL,
   });
   assert.deepEqual(eveSettings("prebuilt"), {
     eve: "prebuilt",
-    nodeVersion: "24.19.0",
+    nodeVersion: NODE_VERSION,
     runnerProtocol: RUNNER_PROTOCOL,
   });
+});
+
+test("eve settings record the compaction option only when set, so strategies are different contenders", () => {
+  const authored = eveSettings("prebuilt", "high");
+  assert.equal("compaction" in authored, false);
+  assert.deepEqual(eveSettings("prebuilt", "high", { strategy: "text" }), {
+    ...authored,
+    compaction: "text",
+  });
+  assert.deepEqual(
+    eveSettings("prebuilt", "high", {
+      strategy: "reference",
+      contextWindowTokens: 200_000,
+      threshold: 0.5,
+    }),
+    {
+      ...authored,
+      compaction: "reference",
+      contextWindowTokens: 200_000,
+      compactionThreshold: 0.5,
+    },
+  );
+  assert.notDeepEqual(
+    eveSettings("prebuilt", "high", { strategy: "text" }),
+    eveSettings("prebuilt", "high", { strategy: "text-bottom" }),
+  );
+});
+
+test("eve harness sets compaction env vars only for the options present", () => {
+  const ctx = {
+    model: "anthropic/claude-sonnet-5.5",
+    installDir: "/installed-agent",
+    instructionPath: "/installed-agent/instruction.md",
+    taskWorkdir: "/app",
+    logsDir: "/logs/agent",
+    mcpServers: [],
+  };
+  const env = (compaction?: Parameters<typeof createEveHarness>[0]["compaction"]) =>
+    createEveHarness({ agentDir: "/tmp/my-agent", eve: { kind: "installed" }, compaction }).env(
+      ctx,
+    );
+  const authored = env();
+  assert.equal("EVE_BENCH_COMPACTION_STRATEGY" in authored, false);
+  assert.equal("EVE_BENCH_CONTEXT_WINDOW_TOKENS" in authored, false);
+  assert.equal("EVE_BENCH_COMPACTION_THRESHOLD" in authored, false);
+  const strategyOnly = env({ strategy: "text-bottom" });
+  assert.equal(strategyOnly.EVE_BENCH_COMPACTION_STRATEGY, "text-bottom");
+  assert.equal("EVE_BENCH_CONTEXT_WINDOW_TOKENS" in strategyOnly, false);
+  const full = env({ strategy: "default", contextWindowTokens: 64_000, threshold: 0.75 });
+  assert.equal(full.EVE_BENCH_COMPACTION_STRATEGY, "default");
+  assert.equal(full.EVE_BENCH_CONTEXT_WINDOW_TOKENS, "64000");
+  assert.equal(full.EVE_BENCH_COMPACTION_THRESHOLD, "0.75");
+});
+
+test("eve harness rejects MCP server names that eve cannot use as connection names", async () => {
+  const harness = createEveHarness({
+    agentDir: "/tmp/my-agent",
+    eve: { kind: "installed" },
+  });
+  await assert.rejects(
+    harness.prepare({
+      model: "openai/gpt-5.4",
+      cacheDir: "/tmp/unused",
+      taskDirs: [],
+      mcpServers: [
+        { name: "google_sheet", transport: "streamable-http", url: "http://x/mcp", args: [] },
+      ],
+    }),
+    /rename MCP server "google_sheet"/u,
+  );
 });
 
 test("eve harness passes standard benchmark env vars without EVE_DEV", () => {

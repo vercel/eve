@@ -1,6 +1,7 @@
 export const ANONYMOUS_PRINCIPAL = "anonymous";
 
 export interface PrincipalAuth {
+  readonly attributes?: Readonly<Record<string, string | readonly string[]>>;
   readonly authenticator: string;
   readonly issuer?: string;
   readonly principalId: string;
@@ -24,15 +25,35 @@ export function principalOf(auth: PrincipalAuth | null | undefined): string {
 export function continueTurnAuth<
   T extends PrincipalAuth | null | undefined,
   U extends PrincipalAuth | null | undefined = T,
->(turnAuth: T, auth: U | undefined, policy?: TurnPrincipalPolicy): T | U {
+>(
+  turnAuth: T,
+  auth: U | undefined,
+  policy?: TurnPrincipalPolicy,
+  preserveAttributes?: readonly string[],
+): T | U {
   if (auth === undefined) return turnAuth;
-  if (principalOf(auth) !== principalOf(turnAuth)) {
-    if (policy === "retain") return turnAuth;
+  const incoming = principalOf(auth);
+  if (incoming !== principalOf(turnAuth)) {
+    if (policy === "retain" && auth !== null && incoming !== ANONYMOUS_PRINCIPAL) {
+      return turnAuth;
+    }
     throw new Error(
       "A message from another principal cannot join a running turn. Gate it with isSteeringDelivery so it waits for the turn to end.",
     );
   }
-  return auth;
+  const prev = turnAuth?.attributes;
+  if (!prev || !auth || incoming === ANONYMOUS_PRINCIPAL || !preserveAttributes?.length) {
+    return auth;
+  }
+  const next = auth.attributes;
+  let preserved: Record<string, string | readonly string[]> | undefined;
+  for (const key of preserveAttributes) {
+    if (key === "__proto__" || key === "eve:forwarded-by" || !Object.hasOwn(prev, key)) continue;
+    const value = prev[key];
+    if (value === undefined || (next && Object.hasOwn(next, key))) continue;
+    (preserved ??= { ...next })[key] = value;
+  }
+  return preserved ? { ...auth, attributes: preserved } : auth;
 }
 
 export function steeredByAfter<A extends PrincipalAuth, S extends PrincipalAuth = A>(
@@ -53,6 +74,7 @@ export interface TurnPrincipalContext<A extends PrincipalAuth> {
   readonly deliveryAuth: A | null | undefined;
   readonly deliverySteeredBy: readonly A[] | undefined;
   readonly hasDelivery: boolean;
+  readonly preserveAuthAttributes?: readonly string[];
   readonly principalPolicy: TurnPrincipalPolicy | undefined;
   readonly previousAuth: A | null | undefined;
   readonly previousSteeredBy: readonly A[] | undefined;
@@ -83,7 +105,13 @@ export function resolvePreDeliverPrincipal<A extends PrincipalAuth>(
       turnAuth = input.deliveryAuth ?? null;
       setInitiator = input.deliveryAuth ?? null;
     } else if (input.hasMessagePayload && sameAsPrevious) {
-      turnAuth = input.deliveryAuth ?? null;
+      turnAuth =
+        continueTurnAuth(
+          input.previousAuth,
+          input.deliveryAuth,
+          undefined,
+          input.preserveAuthAttributes,
+        ) ?? null;
     }
   }
 
@@ -123,7 +151,12 @@ export function resolvePostDeliverPrincipal<A extends PrincipalAuth>(
       ? input.previousAuth
       : input.hasDelivery && !input.startedBetweenTurns
         ? input.resolvedHasMessage
-          ? continueTurnAuth(input.previousAuth, input.deliveryAuth, input.principalPolicy)
+          ? continueTurnAuth(
+              input.previousAuth,
+              input.deliveryAuth,
+              input.principalPolicy,
+              input.preserveAuthAttributes,
+            )
           : input.previousAuth
         : input.currentAuth;
 

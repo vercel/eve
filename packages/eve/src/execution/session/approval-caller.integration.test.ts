@@ -1,36 +1,41 @@
 // @linux-only: approval requester identity; in-process
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { MockLanguageModelV4 } from "ai/test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import {
   textStreamResult,
   toolCallStreamResult,
   toolCallsStreamResult,
-} from "#internal/testing/approval-resume.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineHook } from "#public/definitions/hook.js";
-import { defineDynamic } from "#public/definitions/model.js";
+} from "#testing/approval-resume.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineHook } from "#definitions/authoring/hook.js";
+import { defineDynamic } from "#definitions/authoring/model.js";
 import type { Approval, ApprovalResponsePolicy } from "#approval/definition.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
+import { registerInProcessRun, resumeRoutedHook } from "#execution/hosts.js";
 import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext, withTimeout } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents, filterEventsByType } from "#internal/testing/events.js";
-import { resumeRoutedHook } from "#execution/hosts.js";
+  SESSION_MEMBERS_ATTRIBUTE,
+  sessionAddressAttributes,
+  sessionMembersAttribute,
+} from "#execution/session-members.js";
+import { eveChannel } from "#eve-channel/index.js";
+import { EVE_SESSION_STREAM_ROUTE_PATTERN } from "#protocol/routes.js";
+import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
+import type { RouteHandlerArgs } from "#channel/routes.js";
+import type { SessionAuthContext } from "#channel/types.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 import {
   type WorkflowExecuteToolDefinition,
   defineWorkflowTool,
 } from "#tools/workflow-definition.js";
-import {
-  reportCallerBody,
-  reportCallerWorkflow,
-} from "#internal/testing/workflow-tool-fixtures.js";
+import { reportCallerBody, reportCallerWorkflow } from "#testing/workflow-tool-fixtures.js";
 import { STUB_CONTEXT_KEY, type ToolStub } from "#tool-stubs/types.js";
 
 const scriptedModel = markMockModel(
@@ -122,6 +127,8 @@ interface ChainRun {
   ) => Promise<Stage>;
   readonly send: (auth: User, message: string) => Promise<Stage>;
   readonly stages: Stage[];
+  readonly runId: string;
+  readonly continuationToken: string;
 }
 
 async function withChainRun(
@@ -130,6 +137,7 @@ async function withChainRun(
   options: {
     readonly firstApproval?: Approval;
     readonly message?: string;
+    readonly scheduleInstance?: string;
     readonly stubs?: readonly ToolStub[];
     readonly model?: MockLanguageModelV4;
     readonly hooks?: Readonly<Record<string, unknown>>;
@@ -175,8 +183,7 @@ async function withChainRun(
   const stages: Stage[] = [];
 
   await runtime.run(async () => {
-    const run = await startTestSession(
-      "in-process",
+    const run = await startInProcessTestSession(
       {
         kind: "initial",
         ownerDeploymentId: "dpl_inline",
@@ -188,6 +195,10 @@ async function withChainRun(
             ...buildSerializedContext({ auth: ALICE, channelKind: "http", continuationToken }),
             "eve.capabilities": { requestInput: true },
           };
+          if (options.scheduleInstance !== undefined) {
+            context["eve.scheduleId"] = "workflows";
+            context["eve.scheduleInstance"] = options.scheduleInstance;
+          }
           if (options.stubs !== undefined) {
             context[STUB_CONTEXT_KEY] = { token: `${name}-stubs`, rules: options.stubs };
           }
@@ -208,6 +219,8 @@ async function withChainRun(
       await body({
         next,
         stages,
+        runId: run.runId,
+        continuationToken,
         async approve(approver, toolName, until) {
           const request = approvalsIn(stages)
             .filter((entry) => toolName === undefined || entry.toolName === toolName)
@@ -300,6 +313,38 @@ function outputsOf(stages: readonly Stage[], callId: string) {
 }
 
 describe("approval caller", () => {
+  it("asks a person who continues a schedule-started session for approval", async () => {
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async ({ prompt }) => {
+          const last = JSON.stringify(prompt.findLast((message) => message.role === "user"));
+          const ran = prompt.some((message) => message.role === "tool");
+          return last.includes("deploy_change") && !ran
+            ? toolCallStreamResult({
+                input: "{}",
+                toolCallId: "call-deploy_change",
+                toolName: "deploy_change",
+              })
+            : textStreamResult("All done.");
+        },
+        modelId: "scripted-model",
+        provider: "eve-test",
+      }),
+    );
+
+    const { approvedBy, seen } = await withChainRun(
+      "approval-caller-schedule-continued",
+      async (run) => {
+        await run.send(BOB, "Use deploy_change.");
+        await run.approve(BOB);
+      },
+      { message: "Summarize the day.", model, scheduleInstance: "daily-summary" },
+    );
+
+    expect(seen).toEqual([{ tool: "deploy_change", caller: "bob" }]);
+    expect(approvedBy).toEqual([{ tool: "deploy_change", responder: "bob" }]);
+  });
+
   it.each([false, true])(
     "runs a call another person approves as its requester (unmatched stub: %s)",
     async (withStub) => {
@@ -613,5 +658,102 @@ describe("approval caller", () => {
 
     expect(outputsOf(stages, "call-repeated")).toEqual([{ caller: "alice" }]);
     expect(outputsOf(stages, "call-repeated_2")).toEqual([{ caller: "alice" }]);
+  }, 60_000);
+
+  it("leaves the turn's caller unchanged when another person reads the stream mid-turn", async () => {
+    const principalOf = (auth: SessionAuthContext | null | undefined) =>
+      auth == null
+        ? null
+        : {
+            authenticator: auth.authenticator,
+            issuer: auth.issuer,
+            principalId: auth.principalId,
+            principalType: auth.principalType,
+          };
+    const turnCallers: Array<{ tool: string; current: unknown; initiator: unknown }> = [];
+    const probe = (name: string, approval?: Approval) =>
+      defineTool({
+        approval,
+        description: `Run ${name}.`,
+        execute: async (_input, ctx) => {
+          turnCallers.push({
+            tool: name,
+            current: principalOf(ctx.session.auth.current),
+            initiator: principalOf(ctx.session.auth.initiator),
+          });
+          return { ran: name };
+        },
+        inputSchema: {},
+      });
+    const attached: string[] = [];
+    const sessionAccess = vi.fn(() => true);
+
+    await withChainRun(
+      "approval-caller-stream-read",
+      async (run) => {
+        const unregister = registerInProcessRun(run.runId, () => ({
+          attributes: {
+            [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute({ auth: ALICE }),
+            ...sessionAddressAttributes(run.continuationToken),
+          },
+          createdAt: new Date(),
+          runId: run.runId,
+          status: "running",
+        }));
+        try {
+          const route = eveChannel({ auth: () => BOB, sessionAccess }).routes!.find(
+            (candidate) =>
+              candidate.method === "GET" && candidate.path === EVE_SESSION_STREAM_ROUTE_PATTERN,
+          )!;
+          const args = {
+            ...mockAgentRouteArgs(),
+            ...mockChannelContext(() => {
+              throw new Error("Unexpected channel dispatch.");
+            }),
+            params: { sessionId: run.runId },
+            waitUntil: () => undefined,
+            requestIp: "127.0.0.1",
+            attachSession: (id: string) => {
+              attached.push(id);
+              return {
+                id,
+                getLineStream: async () => new ReadableStream({ start: (c) => c.close() }),
+                getStreamTailIndex: async () => -1,
+              } as never;
+            },
+            to: () => {
+              throw new Error("Unexpected remote dispatch.");
+            },
+          } satisfies RouteHandlerArgs;
+          const response = (await route.handler(
+            new Request(`http://localhost/sessions/${run.runId}/stream`),
+            args,
+          )) as Response;
+          expect(response.status).toBe(200);
+        } finally {
+          unregister();
+        }
+        await run.approve(BOB);
+      },
+      {
+        message: "Use read_notes, then deploy_change.",
+        tools: {
+          deploy_change: probe("deploy_change", { request: always(), response: anyoneResponds }),
+          read_notes: probe("read_notes"),
+        },
+      },
+    );
+
+    expect(attached).toEqual([expect.any(String)]);
+    expect(sessionAccess).toHaveBeenCalledTimes(1);
+    expect(sessionAccess.mock.calls[0]).toEqual([
+      BOB,
+      expect.objectContaining({ channelAddress: expect.anything() }),
+    ]);
+    const alice = principalOf(ALICE);
+    expect(turnCallers).toEqual([
+      { tool: "read_notes", current: alice, initiator: alice },
+      { tool: "deploy_change", current: alice, initiator: alice },
+    ]);
   }, 60_000);
 });

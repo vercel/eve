@@ -58,9 +58,10 @@ export type BoardClaimAuthorize = (
   request: BoardClaimAuthorizeRequest,
 ) => boolean | Promise<boolean>;
 
-/** Every board tool name gated by `authorizeTool` (excludes Eve's `no_reply` control tool). */
+/** Every board tool name gated by `authorizeTool` (excludes eve's `no_reply` control tool). */
 export const BOARD_TOOL_NAMES = [
   "actors",
+  "assign_task",
   "block_task",
   "boards",
   "cancel_schedule",

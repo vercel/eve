@@ -8,7 +8,7 @@ import {
 } from "#harness/messages.js";
 import { keptAnnouncements } from "#harness/announcements.js";
 import { announce, placeAnchored } from "./messages.js";
-import type { CallRecord } from "./definition.js";
+import type { CallRecord } from "./harness/stack.js";
 
 function input(content: string, turnId: string): UserModelMessage {
   return anchorToTurn({ content, kind: "user", role: "user" }, turnId);
@@ -95,6 +95,28 @@ describe("a call's messages", () => {
       "summary",
       "memory A",
       "memory C",
+      "latest request",
+    ]);
+  });
+
+  it("keeps a bottom checkpoint and its summary together and puts unanchored recall first", () => {
+    const latest = input("latest request", "turn_5");
+    const compacted: HarnessModelMessage[] = [
+      input("kept request", "turn_4"),
+      said("kept answer"),
+      { content: "checkpoint", kind: "context.compaction", role: "user" },
+      said("summary"),
+      latest,
+    ];
+
+    const { view } = call(compacted, [latest], [{ content: "memory A", turnId: "turn_0" }]);
+
+    expect(texts(view)).toEqual([
+      "memory A",
+      "kept request",
+      "kept answer",
+      "checkpoint",
+      "summary",
       "latest request",
     ]);
   });

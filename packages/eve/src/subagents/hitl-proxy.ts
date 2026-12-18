@@ -1,4 +1,4 @@
-import type { SessionInboxAddress } from "#execution/session-inbox/address.js";
+import type { SessionInboxAddress } from "#shared/session-inbox-address.js";
 import type { DeliverPayload } from "#channel/types.js";
 import { promptQueueHead } from "#protocol/session-projection/reader.js";
 import { storedProjection } from "#harness/session-machine/view.js";
@@ -7,9 +7,9 @@ import { readHitlState } from "#harness/hitl/index.js";
 import type { Relay, WorkflowAskRoute } from "#harness/hitl/relays.js";
 import type { SessionStateMap } from "#harness/types.js";
 import type { Answer } from "#shared/input.js";
-import { answerFromText } from "#channel/resolve-text.js";
-import { inputTextKey, readAnswerText } from "#internal/input-text.js";
-import { DENY_OPTION_ID } from "#shared/input.js";
+import { answerFromText } from "#shared/resolve-text.js";
+import { inputTextKey, readAnswerText } from "#shared/input-text.js";
+import { DENY_OPTION_ID } from "#protocol/interaction-options.js";
 
 export interface RoutedChildDelivery {
   readonly workflowAsk?: WorkflowAskRoute;

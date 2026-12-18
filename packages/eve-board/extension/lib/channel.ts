@@ -26,6 +26,20 @@ export type {
   BoardToolName,
 } from "./authorize.ts";
 export type {
+  BoardOutgoing,
+  BoardOutgoingPost,
+  BoardPostedMatch,
+  BoardResolveMatch,
+  BoardSessionRef,
+  BoardSessionResolver,
+  BoardSessionScope,
+  BoardTarget,
+  BoardTargetResolver,
+  BoardTaskMatch,
+  BoardTenant,
+  BoardTenantAccept,
+} from "./tenancy.ts";
+export type {
   BoardChannel,
   BoardChannelConfig,
   BoardChannelMetadata,

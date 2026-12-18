@@ -2,6 +2,7 @@ import type { ModelMessage } from "ai";
 
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type { CompactionState, PromptMeasurement } from "#harness/types.js";
+import { isUsageReading } from "#shared/token-usage-math.js";
 
 const DEFAULT_ESTIMATE_RATIO = 1.6;
 
@@ -34,26 +35,19 @@ export function getInputTokenCount(
     priorCount < 0 ||
     priorCount > messages.length
   ) {
-    return Math.ceil((estimateTokens(messages) + requestEnvelopeTokens) * scale);
+    return Math.ceil(estimateTokens(messages, scale) + requestEnvelopeTokens * scale);
   }
 
   const appended = messages.slice(priorCount);
   return (
     prior +
-    (appended.length === 0 ? 0 : Math.ceil(estimateTokens(appended) * scale)) +
+    (appended.length === 0 ? 0 : Math.ceil(estimateTokens(appended, scale))) +
     Math.max(0, requestEnvelopeTokens - previousEnvelopeTokens)
   );
 }
 
-export function withoutPromptMeasurement(config: CompactionState): CompactionState {
-  const {
-    lastKnownInputTokens: _input,
-    lastKnownPromptMessageCount: _count,
-    measurementsByModel: _byModel,
-    ...rest
-  } = config;
-  return rest;
-}
+import { withoutPromptMeasurement } from "#harness/session-machine/history.js";
+export { withoutPromptMeasurement };
 
 export function withPromptMeasurement(
   config: CompactionState,
@@ -71,16 +65,16 @@ export function withPromptMeasurement(
     ...next
   } = withoutPromptMeasurement(config);
   const { measurementsByModel } = config;
-  if (measured.inputTokens === undefined || measured.promptMessageCount === undefined) {
+  const { inputTokens } = measured;
+  if (!isUsageReading(inputTokens) || measured.promptMessageCount === undefined) {
     return measurementsByModel === undefined ? next : { ...next, measurementsByModel };
   }
-  const { inputTokens } = measured;
   const estimatedTokens =
     measured.promptMessages === undefined
       ? undefined
       : estimateTokens(measured.promptMessages) + (measured.requestEnvelopeTokens ?? 0);
   const measurement: PromptMeasurement = {
-    inputTokens: measured.inputTokens,
+    inputTokens,
     promptMessageCount: measured.promptMessageCount,
     ...(measured.requestEnvelopeTokens !== undefined && {
       requestEnvelopeTokens: measured.requestEnvelopeTokens,

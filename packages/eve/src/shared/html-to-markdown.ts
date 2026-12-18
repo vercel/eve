@@ -95,8 +95,16 @@ const BLOCK_ELEMENTS = new Set([
 
 const LIST_ELEMENTS = new Set(["dir", "menu", "ol", "ul"]);
 
+interface LinePrefix {
+  readonly blank: string;
+  readonly cont: string;
+  first: string;
+}
+
 export function convertHtmlToMarkdown(html: string): string {
-  return renderBlocks(parseHtml(html).children, 0, []).join("\n\n");
+  return renderBlocks(parseHtml(html).children, 0, [], { blank: "", cont: "", first: "" }).join(
+    "\n\n",
+  );
 }
 
 function parseHtml(html: string): ElementNode {
@@ -264,12 +272,24 @@ function readAttribute(attrs: string, wanted: string): string | undefined {
   return undefined;
 }
 
-function renderBlocks(nodes: readonly Node[], depth: number, out: string[]): string[] {
+function pushBlock(out: string[], text: string, prefix: LinePrefix): void {
+  if (!text) return;
+  const first = prefix.first;
+  prefix.first = prefix.cont;
+  out.push(applyPrefix(text, first, prefix.cont, prefix.blank));
+}
+
+function renderBlocks(
+  nodes: readonly Node[],
+  depth: number,
+  out: string[],
+  prefix: LinePrefix,
+): string[] {
   let inline: Node[] = [];
 
   const flush = () => {
     const text = normalizeInline(renderInline(inline));
-    if (text) out.push(text);
+    pushBlock(out, text, prefix);
     inline = [];
   };
 
@@ -279,7 +299,7 @@ function renderBlocks(nodes: readonly Node[], depth: number, out: string[]): str
       continue;
     }
     flush();
-    renderBlockElement(node, depth, out);
+    renderBlockElement(node, depth, out, prefix);
   }
   flush();
   return out;
@@ -289,7 +309,12 @@ function rendersAsBlock(node: ElementNode): boolean {
   return BLOCK_ELEMENTS.has(node.name) || (node.hasBlock && node.name !== "a");
 }
 
-function renderBlockElement(node: ElementNode, depth: number, out: string[]): void {
+function renderBlockElement(
+  node: ElementNode,
+  depth: number,
+  out: string[],
+  prefix: LinePrefix,
+): void {
   switch (node.name) {
     case "h1":
     case "h2":
@@ -298,39 +323,47 @@ function renderBlockElement(node: ElementNode, depth: number, out: string[]): vo
     case "h5":
     case "h6": {
       const text = normalizeInline(renderInline(node.children)).replace(/\n+/g, " ");
-      if (text) out.push(`${"#".repeat(Number(node.name[1]))} ${text}`);
+      if (text) pushBlock(out, `${"#".repeat(Number(node.name[1]))} ${text}`, prefix);
       return;
     }
     case "hr":
-      out.push("---");
+      pushBlock(out, "---", prefix);
       return;
     case "pre":
-      out.push(renderCodeBlock(node));
+      pushBlock(out, renderCodeBlock(node), prefix);
       return;
     case "blockquote": {
       if (depth >= MAX_PREFIX_DEPTH) {
-        renderBlocks(node.children, depth, out);
+        renderBlocks(node.children, depth, out, prefix);
         return;
       }
-      const content = renderBlocks(node.children, depth + 1, []).join("\n\n");
-      if (content) out.push(prefixLines(content, "> ", ">"));
+      const innerPrefix: LinePrefix = {
+        blank: `${prefix.cont}>`,
+        cont: `${prefix.cont}> `,
+        first: `${prefix.first}> `,
+      };
+      const blocks = renderBlocks(node.children, depth + 1, [], innerPrefix);
+      if (blocks.length > 0) {
+        prefix.first = prefix.cont;
+        out.push(blocks.join(`\n${innerPrefix.blank}\n`));
+      }
       return;
     }
     case "ol":
     case "ul":
     case "dir":
     case "menu":
-      renderList(node, depth, out);
+      renderList(node, depth, out, prefix);
       return;
     case "table":
-      renderTable(node, depth, out);
+      renderTable(node, depth, out, prefix);
       return;
     default:
-      renderBlocks(node.children, depth, out);
+      renderBlocks(node.children, depth, out, prefix);
   }
 }
 
-function renderList(node: ElementNode, depth: number, out: string[]): void {
+function renderList(node: ElementNode, depth: number, out: string[], prefix: LinePrefix): void {
   const start = node.name === "ol" ? readAttribute(node.attrs, "start") : undefined;
   let index = start !== undefined && /^\d{1,9}$/.test(start) ? Number(start) : 1;
   const items: string[] = [];
@@ -340,21 +373,34 @@ function renderList(node: ElementNode, depth: number, out: string[]): void {
     const marker = node.name === "ol" ? `${index}. ` : "- ";
 
     if (depth >= MAX_PREFIX_DEPTH) {
+      const itemPrefix: LinePrefix = {
+        blank: prefix.blank,
+        cont: prefix.cont,
+        first: `${prefix.first}${marker}`,
+      };
       const first = out.length;
-      renderBlocks(content, depth, out);
+      renderBlocks(content, depth, out, itemPrefix);
       if (out.length > first) {
-        out[first] = marker + out[first];
+        prefix.first = prefix.cont;
         index++;
       }
       continue;
     }
 
-    const text = renderBlocks(content, depth + 1, []).join("\n");
-    if (!text) continue;
+    const itemPrefix: LinePrefix = {
+      blank: prefix.blank,
+      cont: `${prefix.cont}${" ".repeat(marker.length)}`,
+      first: `${items.length === 0 ? prefix.first : prefix.cont}${marker}`,
+    };
+    const itemBlocks = renderBlocks(content, depth + 1, [], itemPrefix);
+    if (itemBlocks.length === 0) continue;
     index++;
-    items.push(marker + prefixLines(text, " ".repeat(marker.length), "", true));
+    items.push(itemBlocks.join("\n"));
   }
-  if (items.length > 0) out.push(items.join("\n"));
+  if (items.length > 0) {
+    prefix.first = prefix.cont;
+    out.push(items.join("\n"));
+  }
 }
 
 function renderCodeBlock(node: ElementNode): string {
@@ -371,7 +417,7 @@ function renderCodeBlock(node: ElementNode): string {
   return `${fence}${language}\n${text}\n${fence}`;
 }
 
-function renderTable(node: ElementNode, depth: number, out: string[]): void {
+function renderTable(node: ElementNode, depth: number, out: string[], prefix: LinePrefix): void {
   const rows: ElementNode[][] = [];
   const captions: ElementNode[] = [];
 
@@ -395,12 +441,14 @@ function renderTable(node: ElementNode, depth: number, out: string[]): void {
   visit(node.children);
 
   if (rows.some((row) => row.some((cell) => cell.hasBlock))) {
-    renderBlocks(node.children, depth, out);
+    renderBlocks(node.children, depth, out, prefix);
     return;
   }
 
   const blocks: string[] = [];
-  for (const caption of captions) renderBlocks(caption.children, depth, blocks);
+  for (const caption of captions) {
+    renderBlocks(caption.children, depth, blocks, { blank: "", cont: "", first: "" });
+  }
 
   const width = rows.reduce((max, row) => Math.max(max, row.length), 0);
   if (width > 0) {
@@ -417,7 +465,7 @@ function renderTable(node: ElementNode, depth: number, out: string[]): void {
       ),
     );
   }
-  if (blocks.length > 0) out.push(blocks.join("\n\n"));
+  if (blocks.length > 0) pushBlock(out, blocks.join("\n\n"), prefix);
 }
 
 function renderInline(nodes: readonly Node[]): string {
@@ -516,11 +564,12 @@ function normalizeInline(text: string): string {
     .trim();
 }
 
-function prefixLines(text: string, prefix: string, blankPrefix: string, skipFirst = false): string {
-  return text
-    .split("\n")
-    .map((line, i) => (skipFirst && i === 0 ? line : line ? prefix + line : blankPrefix))
-    .join("\n");
+function applyPrefix(text: string, first: string, cont: string, blank: string): string {
+  if (!first && !cont && !blank) return text;
+  let body = text.replace(/\n(?=[^\n])/g, `\n${cont}`);
+  if (blank !== "") body = body.replace(/\n(?=\n|$)/g, `\n${blank}`);
+  if (body.length === 0) return blank;
+  return body.charCodeAt(0) === 10 ? blank + body : first + body;
 }
 
 function escapeUrl(url: string): string {

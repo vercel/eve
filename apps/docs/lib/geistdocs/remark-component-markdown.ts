@@ -10,6 +10,10 @@ import {
   renderCodeModeLifecycleExplorerMarkdown,
   renderCodeModeLoopCompareMarkdown,
 } from "./code-mode-diagrams";
+import {
+  renderSelfHostedArchitectureMarkdown,
+  renderVercelCloudArchitectureMarkdown,
+} from "./software-factory-diagrams";
 
 type CardProps = Partial<Record<string, string>>;
 
@@ -54,6 +58,10 @@ export function remarkComponentMarkdown(this: { data(): unknown }): void {
       mdxJsxFlowElement(node: MdxJsxFlowElement, parent, state, info) {
         if (node.name === "AgentRuntimeDiagram") return renderAgentRuntimeDiagramMarkdown();
         if (node.name === "AmbientListeningFlow") return renderAmbientListeningFlowMarkdown();
+        if (node.name === "VercelCloudArchitectureDiagram")
+          return renderVercelCloudArchitectureMarkdown();
+        if (node.name === "SelfHostedArchitectureDiagram")
+          return renderSelfHostedArchitectureMarkdown();
         if (node.name === "CodeModeLoopCompare") return renderCodeModeLoopCompareMarkdown();
         if (node.name === "CodeModeLifecycleExplorer")
           return renderCodeModeLifecycleExplorerMarkdown();

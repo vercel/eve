@@ -1,26 +1,22 @@
 import { mintClearance, requireClearance, type Clearance } from "#harness/clearance.js";
-import { type ToolSet, tool } from "ai";
+import type { ToolSet } from "ai";
 
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { isObject } from "#shared/guards.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { resolveApprovalPolicy } from "#approval/definition.js";
-import {
-  resolveWebSearchBackend,
-  resolveWebSearchProviderTool,
-} from "#execution/model-port/provider-tools.js";
+import { resolvedCoreHost } from "#context/core-host.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import { isAuthorizationSignal } from "#harness/authorization.js";
 import { type ApprovalMemory, evaluateApproval } from "#approval/evaluation.js";
 import type { ApprovalDecision } from "#approval/status.js";
 import { toModelSchema } from "#tools/schema.js";
-import { normalizeToolJsonOutput } from "#execution/tool-port/tool-model-output.js";
-import { createLogger } from "#internal/logging.js";
+import { normalizeToolJsonOutput } from "#shared/tool-output-serialization.js";
+import { createLogger } from "#context/logging.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import type { JsonObject } from "#shared/json.js";
-import { executeWithToolStub } from "#tool-stubs/execute.js";
 import { isTaskPromotion, readTaskPromotionCancel } from "#tools/task-handoff.js";
 import { snapshotValue } from "#shared/value-delta.js";
 
@@ -38,12 +34,12 @@ export function buildToolSet(input: {
     if (disabled?.has(definition.name)) {
       continue;
     }
-    tools[definition.name] = tool({
+    tools[definition.name] = {
       description: input.describe(definition),
       inputSchema: toModelSchema(definition.inputSchema, "input"),
       strict: false,
       outputSchema: toModelSchema(definition.outputSchema, "output"),
-    });
+    };
   }
 
   return tools as ToolSet;
@@ -69,7 +65,7 @@ export function invokeTool(
   let output: unknown;
   try {
     requireClearance(clearance, options.toolCallId);
-    output = executeWithToolStub(definition.name, input, options, () => execute(input, options));
+    output = execute(input, options);
   } catch (error) {
     return Promise.reject(error);
   }
@@ -132,12 +128,9 @@ export async function buildToolSetWithProviderTools(input: {
 
   for (const definition of input.tools.values()) {
     const handling = definition.behavior?.handling;
-    if (
-      handling?.kind === "provider-tool" &&
-      definition.execute === undefined &&
-      !disabled?.has(definition.name)
-    ) {
-      const backend = resolveWebSearchBackend(input.profile, handling);
+    if (handling?.kind === "provider-tool" && !disabled?.has(definition.name)) {
+      const { webSearchProvider } = resolvedCoreHost();
+      const backend = webSearchProvider.resolveWebSearchBackend(input.profile, handling);
       if (backend === null) {
         log.debug("model has no web search backend; leaving the tool out", {
           gateway: input.profile.gateway,
@@ -146,8 +139,8 @@ export async function buildToolSetWithProviderTools(input: {
           tool: definition.name,
         });
         delete tools[definition.name];
-      } else {
-        tools[definition.name] = await resolveWebSearchProviderTool(backend);
+      } else if (definition.execute === undefined) {
+        tools[definition.name] = await webSearchProvider.resolveWebSearchProviderTool(backend);
       }
     }
   }

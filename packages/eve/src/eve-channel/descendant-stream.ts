@@ -1,5 +1,5 @@
 import { internalSession, type Session } from "#channel/session.js";
-import { v26ChildStarted } from "#execution/v26-history.js";
+import { v26ChildStarted } from "#backcompat/v26/history.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { eventsOfLine } from "#protocol/session-lines.js";
 import {

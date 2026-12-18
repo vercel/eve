@@ -39,11 +39,11 @@
     "@tanstack/react-start": "^1.168.60",
     "@tanstack/react-table": "^9.2.8",
     "@vitejs/plugin-react": "^6.1.1",
-    "ai": "^7.0.173",
+    "ai": "^7.1.4",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
-    "eve": "1.2.0",
+    "eve": "1.18.0",
     "lucide-react": "^1.16.0",
     "motion": "^12.40.0",
     "nanoid": "^5.1.11",
@@ -62,7 +62,7 @@
   },
   "devDependencies": {
     "@shadcn/lint": "^0.2.1",
-    "@types/node": "^24.19.2",
+    "@types/node": "26.x",
     "@types/react": "^19.2.15",
     "@types/react-dom": "^19.2.3",
     "eslint-plugin-jsdoc": "^65.3.0",
@@ -78,7 +78,7 @@
     "vitest": "^5.1.0"
   },
   "engines": {
-    "node": "24.x"
+    "node": "26.x"
   },
-  "packageManager": "pnpm@12.21.0"
+  "packageManager": "pnpm@12.29.0"
 }

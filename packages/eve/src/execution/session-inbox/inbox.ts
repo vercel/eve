@@ -1,4 +1,4 @@
-import type { SessionPrewarmPayload } from "#execution/session-prewarm.js";
+import type { SessionPrewarmPayload } from "#execution/session-inbox/prewarm-payload.js";
 import type { DeliverPayload, HookPayload, SessionCommand } from "#channel/types.js";
 import type {
   WorkflowToolRunMessage,

@@ -7,8 +7,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   existsSync: vi.fn(() => true),
   loadDevelopmentEnvironmentFiles: vi.fn(),
+  sleep: vi.fn<(ms: number) => Promise<void> | undefined>(() => undefined),
   spawn: vi.fn(),
 }));
+
+vi.mock("node:timers/promises", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:timers/promises")>();
+  return {
+    ...original,
+    setTimeout: (ms: number) => mocks.sleep(ms) ?? original.setTimeout(ms),
+  };
+});
 
 vi.mock("node:fs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs")>()),
@@ -20,7 +29,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
   spawn: mocks.spawn,
 }));
 
-vi.mock("#cli/dev/environment.js", () => ({
+vi.mock("#internal/development-environment.js", () => ({
   loadDevelopmentEnvironmentFiles: mocks.loadDevelopmentEnvironmentFiles,
 }));
 
@@ -49,6 +58,8 @@ function createChildProcess(): ChildProcess {
 
   return child;
 }
+
+import { WORKFLOW_SHUTDOWN_GRACE_ENV } from "#shared/postgres-chart.js";
 
 describe("startProductionServer", () => {
   const originalFetch = globalThis.fetch;
@@ -119,6 +130,28 @@ describe("startProductionServer", () => {
     await server.close();
 
     expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+  });
+
+  it("waits the Postgres world's shutdown grace on top of its own before killing the built server", async () => {
+    const shutdownGraceMs = 40_000;
+    vi.stubEnv(WORKFLOW_SHUTDOWN_GRACE_ENV, String(shutdownGraceMs));
+    const { startProductionServer, TERMINATE_GRACE_MS } =
+      await import("./start-production-server.js");
+    const child = createChildProcess();
+    const exit = child.kill;
+    child.kill = vi.fn((signal?: NodeJS.Signals | number) =>
+      signal === "SIGTERM" ? true : exit(signal),
+    );
+    (child.stdout as PassThrough).write("Listening on http://127.0.0.1:4321/\n");
+    mocks.spawn.mockReturnValueOnce(child);
+    const server = await startProductionServer("/tmp/app", {});
+
+    mocks.sleep.mockImplementationOnce(async () => undefined);
+    await server.close();
+
+    expect(mocks.sleep).toHaveBeenCalledWith(TERMINATE_GRACE_MS + shutdownGraceMs);
+    expect(child.kill).toHaveBeenNthCalledWith(1, "SIGTERM");
+    expect(child.kill).toHaveBeenNthCalledWith(2, "SIGKILL");
   });
 
   it("stops a built server that stays alive after its port turned out to be taken", async () => {

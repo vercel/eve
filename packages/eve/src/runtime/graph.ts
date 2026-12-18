@@ -1,73 +1,29 @@
-import type { CompiledChannelRoutePlan } from "#compiler/manifest.js";
-import type { CompiledModuleMap } from "#compiler/module-map.js";
-import type { ModelMetadata } from "#internal/model-catalog.js";
-import { createResolvedRuntimeTurnAgent, type RuntimeTurnAgent } from "#runtime/agent/bootstrap.js";
-import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import {
-  createRuntimeSandboxRegistry,
-  type RuntimeSandboxRegistry,
-} from "#runtime/sandbox/registry.js";
-import {
-  createRuntimeSubagentRegistry,
-  type RuntimeSubagentRegistry,
-} from "#runtime/subagents/registry.js";
-import { createRuntimeToolRegistry, type RuntimeToolRegistry } from "#runtime/tools/registry.js";
+import { createResolvedRuntimeTurnAgent } from "#runtime/agent/bootstrap.js";
+import type {
+  AgentGraph,
+  AgentNodeBundle,
+  ResolvedAgentGraphBundle,
+  ResolvedRuntimeAgentNode,
+} from "#runtime/graph-types.js";
+import { createRuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
+import { createRuntimeSubagentRegistry } from "#runtime/subagents/registry.js";
+import { createRuntimeToolRegistry } from "#runtime/tools/registry.js";
 import type {
   ResolvedAgent,
   ResolvedChannelDefinition,
   ResolvedRuntimeDelegationNode,
 } from "#runtime/types.js";
-import type { WorkspaceRuntimeSpec } from "#runtime/workspace/types.js";
-import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
+import type { WorkspaceRuntimeSpec } from "#sandbox/workspace-types.js";
 
-export const ROOT_RUNTIME_AGENT_NODE_ID = "__root__";
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 
-export interface ResolvedRuntimeAgentNode {
-  readonly agent: ResolvedAgent;
-  readonly channels: readonly ResolvedChannelDefinition[];
-  readonly nodeId: string;
-  readonly sandboxRegistry: RuntimeSandboxRegistry;
-  readonly sourceId?: string;
-  readonly subagentRegistry: RuntimeSubagentRegistry;
-  readonly toolRegistry: RuntimeToolRegistry;
-  readonly turnAgent: RuntimeTurnAgent;
-}
-
-export interface ResolvedAgentGraphBundle {
-  readonly nodesByNodeId: ReadonlyMap<string, ResolvedRuntimeAgentNode>;
-  readonly root: ResolvedRuntimeAgentNode;
-}
-
-export interface AgentGraph extends ResolvedAgentGraphBundle {
-  readonly adapterRegistry: RuntimeAdapterRegistry;
-  readonly appRoot: string;
-  readonly channelRoutes?: CompiledChannelRoutePlan;
-  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
-  readonly id: string;
-  readonly modelMetadata: () => Promise<ModelMetadata>;
-  readonly moduleMap?: CompiledModuleMap;
-  readonly prepareSandboxes?: () => Promise<void>;
-  readonly sandboxPreparedArtifacts?: () => SandboxPreparedArtifactsManifest | null;
-}
-
-export interface AgentNodeBundle {
-  readonly adapterRegistry: RuntimeAdapterRegistry;
-  readonly agentGraph?: AgentGraph;
-  readonly appRoot?: string;
-  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
-  readonly graph: ResolvedAgentGraphBundle;
-  readonly modelMetadata: () => Promise<ModelMetadata>;
-  readonly moduleMap?: CompiledModuleMap;
-  readonly node?: ResolvedRuntimeAgentNode;
-  readonly nodeId?: string;
-  readonly prepareSandboxes?: () => Promise<void>;
-  readonly resolvedAgent: ResolvedAgent;
-  readonly sandboxPreparedArtifacts?: () => SandboxPreparedArtifactsManifest | null;
-  readonly subagentRegistry: RuntimeSubagentRegistry;
-  readonly toolRegistry: RuntimeToolRegistry;
-  readonly turnAgent: RuntimeTurnAgent;
-}
+export type {
+  AgentGraph,
+  AgentNodeBundle,
+  ResolvedAgentGraphBundle,
+  ResolvedRuntimeAgentNode,
+} from "#runtime/graph-types.js";
+export { ROOT_RUNTIME_AGENT_NODE_ID };
 
 export function getResolvedRuntimeAgentNode(
   bundle: ResolvedAgentGraphBundle,
@@ -90,9 +46,10 @@ export function createAgentNodeBundle(
     agentGraph: graph,
     appRoot: graph.appRoot,
     compiledArtifactsSource: graph.compiledArtifactsSource,
+    ...(graph.extensionMounts !== undefined && { extensionMounts: graph.extensionMounts }),
     graph: { nodesByNodeId: graph.nodesByNodeId, root: node },
+    ...(graph.hostMetadata !== undefined && { hostMetadata: graph.hostMetadata }),
     modelMetadata: graph.modelMetadata,
-    ...(graph.moduleMap !== undefined && { moduleMap: graph.moduleMap }),
     node,
     ...(nodeId !== ROOT_RUNTIME_AGENT_NODE_ID && { nodeId }),
     ...(graph.prepareSandboxes !== undefined && { prepareSandboxes: graph.prepareSandboxes }),

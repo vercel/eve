@@ -17,14 +17,30 @@ const [typescript, nodeTypes, schemaTypes] = await Promise.all([
   developmentVersion("@types/json-schema", createRequire(development.resolve("eve/package.json"))),
 ]);
 const directory = await mkdtemp(path.join(tmpdir(), "eve-self-improvement-consumer-"));
-const run = (command, args, cwd) =>
+const isolatedEnv = (() => {
+  const next = { ...process.env };
+  delete next.NODE_PATH;
+  if (typeof next.NODE_OPTIONS === "string") {
+    const filtered = next.NODE_OPTIONS.split(/\s+/u)
+      .filter(
+        (token) => token.length > 0 && !/^--import=data:text\/javascript,.*NODE_PATH/u.test(token),
+      )
+      .join(" ");
+    if (filtered.length === 0) delete next.NODE_OPTIONS;
+    else next.NODE_OPTIONS = filtered;
+  }
+  return next;
+})();
+const run = (command, args, cwd, env = process.env) =>
   execFileSync(command, args, {
     cwd,
     encoding: "utf8",
+    env,
     maxBuffer: 16 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
-const npm = (args, cwd = directory) => run("npx", ["--yes", "npm@11.6.2", ...args], cwd);
+const npm = (args, cwd = directory) =>
+  run(process.platform === "win32" ? "npm.cmd" : "npm", args, cwd);
 let passed = false;
 try {
   const tarball = path.join(directory, "self-improvement.tgz");
@@ -75,7 +91,7 @@ try {
   );
   await writeFile(
     path.join(directory, "agent", "agent.ts"),
-    'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-6.1-sol-fast" });\n',
+    'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-6.1-sol-fast", modelContextWindowTokens: 200_000 });\n',
   );
   await writeFile(
     path.join(directory, "agent", "instructions.md"),
@@ -98,8 +114,24 @@ export default selfImprovement({
   );
   await writeFile(
     path.join(directory, "public-api.ts"),
-    `import type { Report, SelfImprovementOptions } from "@eve/self-improvement/core";
+    `import type { FrictionOptions, FrictionReport, RecoveryPanel, Report, SelfImprovementOptions } from "@eve/self-improvement/core";
+import { guardToolInput, toolFailure, toolFailureCategory } from "@eve/self-improvement/telemetry";
+import type { ToolContext } from "eve/tools";
+export const checked = (ctx: ToolContext, input: number): Promise<number> => guardToolInput(ctx, input, async()=>{
+  if (input < 0) throw toolFailure("invalid_input");
+  return input;
+});
+export const learning = (report: Report) => report.failureCoverage?.learning?.repeatedFailures;
+export const category = (error: Error): string | undefined => toolFailureCategory({ name: "git__gh", error });
+export const coverage = (report: Report) => report.failureCoverage?.comparison?.compared;
+export const friction: FrictionOptions = {
+  include: caller => caller.attributes.optIn === "yes",
+  authorize: caller => caller.attributes.reviewer === "yes",
+  classify: ({ reply }) => reply === "Repeat" ? { pattern: "repeat_request:handoff" } : undefined,
+};
+export const frictionTop = (report: FrictionReport) => report.status === "ready" ? report.top : [];
 export const reportStatus = (report: Report) => report.status;
+export const replay = async (panel: RecoveryPanel) => (await panel.evaluate()).results.map(row => row.after);
 export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verification"]>["publisher"]> = async ({ sha, deployment }) => ({ name: "publisher identity", status: sha === deployment.sha ? "passed" : "failed", reason: "Compared the actual published source" });
 `,
   );
@@ -118,15 +150,32 @@ export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verifica
       include: ["agent/**/*.ts", "public-api.ts"],
     }),
   );
-  npm(["install", "--package-lock-only", "--ignore-scripts"]);
-  npm(["ci", "--ignore-scripts"]);
-  const consumer = createRequire(path.join(directory, "package.json"));
-  assert.throws(
-    () => consumer.resolve("pg"),
-    { code: "MODULE_NOT_FOUND" },
-    "Blob installation pulled in the optional Postgres driver",
+  npm(["install", "--package-lock-only", "--ignore-scripts", "--prefer-offline", "--no-fund"]);
+  npm(["ci", "--ignore-scripts", "--prefer-offline", "--no-fund"]);
+  run(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { toolFailure, toolFailureCategory } from "@eve/self-improvement/telemetry";
+assert.equal(toolFailureCategory({ name: "lookup", error: toolFailure("invalid_input") }), "invalid_input");
+const failure = Object.assign(new Error("PRIVATE"), { name: "SandboxLeaseTimeoutError" });
+assert.equal(toolFailureCategory({ name: "git__gh", error: failure }), "lease_timeout");
+assert.equal(toolFailureCategory({ name: "git__gh", error: new Error("PRIVATE") }), undefined);
+const consumer = createRequire(path.join(process.cwd(), "package.json"));
+assert.throws(() => consumer.resolve("pg"), { code: "MODULE_NOT_FOUND" }, "Blob installation pulled in the optional Postgres driver");`,
+    ],
+    directory,
+    isolatedEnv,
   );
-  npm(["exec", "--", "tsc", "--noEmit"]);
+  run(
+    path.join(directory, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc"),
+    ["--noEmit"],
+    directory,
+  );
   const audit = JSON.parse(npm(["audit", "--audit-level=high", "--omit=dev", "--json"]));
   assert.equal(
     audit.metadata.vulnerabilities.high + audit.metadata.vulnerabilities.critical,
@@ -141,6 +190,7 @@ export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verifica
       ...(process.env.EVE_SELF_IMPROVEMENT_HOSTED_CONSUMER ? [] : ["--skip-sandbox-prewarm"]),
     ],
     directory,
+    isolatedEnv,
   );
   const manifest = JSON.parse(
     await readFile(path.join(directory, ".eve", "agent-summary.json"), "utf8"),
@@ -177,6 +227,7 @@ await assert.rejects(store(config).get("fixture"), /Install pg@/);
 await closeStores();`,
     ],
     directory,
+    isolatedEnv,
   );
   console.log(
     JSON.stringify({

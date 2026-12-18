@@ -6,16 +6,13 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import { Client } from "../../src/client/client.js";
 import { buildApplication } from "../../src/internal/nitro/host.js";
-import {
-  countLocalWorldActiveSteps,
-  readLocalWorldWaits,
-} from "../../src/internal/testing/local-world-database.js";
-import { materializeScenarioApp } from "../../src/internal/testing/scenario-app.js";
-import { resolveLocalWorkflowWorldDataDirectory } from "../../src/internal/workflow/local-world-data-directory.js";
+import { countLocalWorldActiveSteps, readLocalWorldWaits } from "#testing/local-world-database.js";
+import { materializeScenarioApp } from "#testing/scenario-app.js";
+import { resolveLocalWorkflowWorldDataDirectory } from "../../src/hosts/workflow/runtime/local-world-data-directory.js";
 import { startPackagedEveStart } from "./eve-start-harness.js";
 
 const AUTH = { basic: { username: "alice", password: "fixture" } };
-const SLEEP_SECONDS = 15;
+const SLEEP_SECONDS = 5;
 
 let app: Awaited<ReturnType<typeof materializeScenarioApp>>;
 

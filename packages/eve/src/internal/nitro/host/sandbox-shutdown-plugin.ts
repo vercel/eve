@@ -1,5 +1,5 @@
-import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 
 const SANDBOX_SHUTDOWN_TIMEOUT_MS = 15_000;
 
@@ -16,7 +16,7 @@ export function shouldInstallSandboxShutdown(env: Record<string, string | undefi
   if (env.EVE_DEVELOPMENT_SANDBOX_RUN_ID !== undefined) {
     return false;
   }
-  if (env.VERCEL !== undefined) {
+  if (isVercelEnvironment(env)) {
     return false;
   }
   return true;
@@ -33,6 +33,8 @@ export async function runSandboxShutdown(log: (message: string) => void): Promis
   });
 
   try {
+    const { shutdownActiveSandboxConnections } =
+      await import("#sandbox/runtime/active-connections.js");
     await Promise.race([shutdownActiveSandboxConnections({ log }), deadline]);
   } finally {
     clearTimeout(timer);

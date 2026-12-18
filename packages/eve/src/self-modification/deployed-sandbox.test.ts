@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createSandboxEnvironmentHarness } from "#internal/testing/sandbox-provider-harness.js";
+import { createSandboxEnvironmentHarness } from "#testing/sandbox/sandbox-provider-harness.js";
 import {
   getBoundSandboxEnvironment,
   type SandboxSelectorContext,
-} from "#shared/sandbox-environment.js";
+} from "#context/sandbox-environment.js";
 
 import type { DeployedSelfModificationConfig } from "./remote/config.js";
 import { defineDeployedSelfModificationSandbox } from "./deployed-sandbox.js";

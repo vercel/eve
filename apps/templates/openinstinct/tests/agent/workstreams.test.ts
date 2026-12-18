@@ -415,9 +415,9 @@ describe("workstream memory", () => {
 });
 
 function context(sessionId: string, authenticator = "authjs") {
-  return {
+  const value = {
     abortSignal: new AbortController().signal,
-    channel: { kind: "channel:eve", metadata: {} },
+    channel: { kind: "channel:eve" as const, metadata: {} },
     getToken() {
       throw new Error("Token access is outside this test.");
     },
@@ -426,6 +426,9 @@ function context(sessionId: string, authenticator = "authjs") {
     },
     async getSandbox() {
       throw new Error("Sandbox access is outside this test.");
+    },
+    emitData() {
+      throw new Error("Custom data emission is outside this test.");
     },
     to() {
       throw new Error("Cross-channel delivery is outside this test.");
@@ -448,13 +451,16 @@ function context(sessionId: string, authenticator = "authjs") {
           attributes: { workspaceId: alice.workspaceId },
           authenticator,
           principalId: alice.userId,
-          principalType: "user",
+          principalType: "user" as NonNullable<
+            ToolContext["session"]["auth"]["current"]
+          >["principalType"],
         },
         initiator: null,
       },
     },
     turn: { id: "turn", input: [], sequence: 1 },
-  } satisfies MemoryTurnStartedContext &
+  };
+  return value satisfies MemoryTurnStartedContext &
     MemoryToolsContext &
     MemoryScopeContext &
     Pick<ToolContext, "getToken" | "requireAuth" | "to">;

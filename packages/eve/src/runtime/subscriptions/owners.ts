@@ -19,7 +19,7 @@ export interface SubscriptionOwners {
   retire(bindingId: string): Promise<boolean>;
   emit(
     channelName: string,
-    key: string,
+    keys: readonly string[],
     occurrence: SubscriptionOccurrence,
     source: RuntimeCompiledArtifactsSource,
   ): Promise<boolean>;

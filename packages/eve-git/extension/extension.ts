@@ -18,7 +18,7 @@ export type {
   GitHubUserAuthorizeRequest,
 } from "./lib/github-shell.ts";
 /**
- * Callback that installs GitHub credential header rules into the sandbox's network policy for one command, then receives `null` to remove them.
+ * Callback that installs GitHub credential header rules into the sandbox's network policy for one command or a coalesced batch of concurrent same-session `gh` commands, then receives `null` to remove them.
  * It must preserve the consumer's other network rules.
  */
 export type GitHubLeaseBroker = GitHubConfig["broker"];
@@ -30,8 +30,10 @@ const githubBase = {
   connector: z.string().min(1),
   broker: fn<GitHubLeaseBroker>(),
   /**
-   * Resolves the person each turn publishes for. Their
-   * `Co-authored-by` trailer ends signed commits and new pull requests.
+   * Resolves the person each turn publishes for. Their `Co-authored-by`
+   * trailer ends signed commits, pull requests, and (when `commentFooter` is
+   * omitted) comments and reviews; when `commentFooter` is set, it ends
+   * comments, reviews, and review replies instead.
    */
   attribution: fn<GitHubAttribution>().optional(),
 };

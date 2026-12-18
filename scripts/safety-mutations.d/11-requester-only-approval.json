@@ -1,0 +1,9 @@
+{
+  "id": "11-requester-only-approval",
+  "invariant": "A requester-only approval rejects any responder whose principal or issuer differs from the original requester.",
+  "file": "packages/eve/src/approval/requester-only.ts",
+  "find": "return requester === null || sameResponder(requester, context.response.principal)",
+  "replace": "return true",
+  "test": "src/approval/requester-only.test.ts",
+  "filter": "allows the requester and rejects any other responder or issuer"
+}

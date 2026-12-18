@@ -1,13 +1,12 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { workflowEntryReference } from "#execution/workflow-references.js";
+import { workflowEntryReference } from "#hosts/workflow/references.js";
 import {
-  resolveInstalledPackageInfo,
   resolvePackageRoot,
   resolvePackageSourceDirectoryPath,
 } from "#internal/application/package.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 
 export {
   EVE_INTERNAL_BUILD_OUTPUT_DIRECTORY_ENV,
@@ -30,40 +29,9 @@ function getWorkflowBuildCacheKey(appRoot: string): string {
   return createHash("sha256").update(appRoot).digest("hex").slice(0, 12);
 }
 
-function isVercelBuildEnvironment(): boolean {
-  return Boolean(process.env.VERCEL);
-}
-
 export function resolveWorkflowBuildDirectory(appRoot: string): string {
   const workflowCacheRoot = join(resolvePackageRoot(), ".eve", "workflow-cache");
-  pruneStaleWorkflowCacheSiblings(workflowCacheRoot);
   return join(workflowCacheRoot, getWorkflowBuildCacheKey(appRoot));
-}
-
-function pruneStaleWorkflowCacheSiblings(workflowCacheRoot: string): void {
-  if (!existsSync(workflowCacheRoot)) {
-    return;
-  }
-  const currentVersion = resolveInstalledPackageInfo().version;
-  let entries: string[];
-  try {
-    entries = readdirSync(workflowCacheRoot);
-  } catch {
-    return;
-  }
-  for (const entry of entries) {
-    const entryPath = join(workflowCacheRoot, entry);
-    const metadataPath = join(entryPath, "eve-cache.json");
-    if (!existsSync(metadataPath)) {
-      continue;
-    }
-    try {
-      const parsed = JSON.parse(readFileSync(metadataPath, "utf8")) as { eveVersion?: unknown };
-      if (typeof parsed.eveVersion === "string" && parsed.eveVersion !== currentVersion) {
-        rmSync(entryPath, { force: true, recursive: true });
-      }
-    } catch {}
-  }
 }
 
 export function resolveSandboxCacheDirectory(appRoot: string): string {
@@ -71,7 +39,7 @@ export function resolveSandboxCacheDirectory(appRoot: string): string {
 }
 
 export function resolveOutputDirectory(appRoot: string): string {
-  if (isVercelBuildEnvironment()) {
+  if (isVercelEnvironment()) {
     return join(appRoot, ".vercel", "output");
   }
 

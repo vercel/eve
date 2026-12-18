@@ -9,12 +9,9 @@ import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { promptQueue, type PromptQueueState } from "#channel/prompt-queue.js";
 import { settleSignIn, showSignIn, type SignInSurface } from "#channel/sign-in.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type {
-  ChannelEventContext,
-  ChannelEventOf,
-  CommittedLine,
-} from "#public/definitions/channel.js";
-import { failureNotice, replyTextOf } from "#public/channels/reply.js";
+import type { CommittedLine } from "#channel/adapter.js";
+import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
+import { failureNotice, replyTextOf } from "#channel/reply.js";
 import { startsReplyTurn } from "#channel/reply-turn.js";
 
 export interface ChannelSurface<TChannel> {
@@ -22,6 +19,7 @@ export interface ChannelSurface<TChannel> {
   post(channel: TChannel, text: string): Promise<unknown>;
   readonly restart: string;
   readonly requests: ButtonRequests<TChannel> | TextRequests<TChannel>;
+  readonly omitReply?: boolean | ((channel: TChannel) => boolean);
   signIns(channel: TChannel): SignInSurface;
 }
 
@@ -98,7 +96,10 @@ export function surfaceEvents<TChannel extends { readonly state: object }>(
       await settleSignIn(view, event.data, surface.signIns(channel));
     },
     async "content.completed"({ data }, { channel }) {
-      await post(channel, replyTextOf(data));
+      const { omitReply = false } = surface;
+      if (!(typeof omitReply === "function" ? omitReply(channel) : omitReply)) {
+        await post(channel, replyTextOf(data));
+      }
     },
     async "turn.settled"({ data }, { channel }) {
       await post(channel, failureNotice(data, "turn"));

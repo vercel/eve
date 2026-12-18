@@ -6,29 +6,28 @@ import type { InvokeToolOptions, InvokeToolResult } from "#channel/invoke-tool.j
 import {
   compiledToolOwner,
   type CompiledToolBindings,
+  type InvocableToolCandidate,
   isInvocableCompiledTool,
 } from "#channel/tool-eligibility.js";
-import { isAnonymousPrincipal } from "#channel/principal-identity.js";
+import { isAnonymousPrincipal } from "#shared/principal-identity.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import type { CompiledToolDefinition } from "#compiler/manifest.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey, SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
-import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
+import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
 import { deriveToolSessionId, validateToolSessionKey } from "#execution/tool-session/id.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { isAuthorizationSignal, modelFacingAuthorizationOutput } from "#harness/authorization.js";
 import {
   AuthorizationHookKey,
   CallbackBaseUrlKey,
-  isAuthorizationSignal,
-  modelFacingAuthorizationOutput,
-} from "#harness/authorization.js";
+} from "#execution/hitl/authorization-attempts.js";
 import { checkToolCallInput, toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import { normalizeToolJsonOutput } from "#execution/tool-port/tool-model-output.js";
 import type { HarnessToolMap } from "#harness/types.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { AgentNodeBundle } from "#runtime/graph.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { AgentSandboxTemplate } from "#runtime/sessions/session-agent.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { compiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
@@ -42,33 +41,25 @@ import {
   type InvokeToolObserver,
   type InvokeToolTraceOrigin,
   withInvokeToolSpan,
-} from "#tracing/eve/invoke-tool-span.js";
+} from "#instrumentation/tracing/eve/invoke-tool-span.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
 
 const log = createLogger("invoke-tool");
 
-export interface InvokeToolRuntime {
-  readonly appRoot?: string;
+export interface InvokeToolRuntime extends AgentSandboxTemplate {
   readonly bundle?: AgentNodeBundle;
   readonly callbackBaseUrl: string;
-  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
   readonly manifest: InvokeToolManifest;
   readonly nodeId: string;
   readonly agentName: string;
   readonly origin?: InvokeToolTraceOrigin;
-  readonly preparedArtifacts?: () =>
-    | import("#shared/sandbox-prepared-artifacts.js").SandboxPreparedArtifactsManifest
-    | null;
   readonly sandboxRegistry: RuntimeSandboxRegistry;
   readonly tools: HarnessToolMap;
 }
 
 export interface InvokeToolManifest extends CompiledToolBindings {
-  readonly tools: readonly Pick<
-    CompiledToolDefinition,
-    "behavior" | "hasExecute" | "name" | "sourceId"
-  >[];
+  readonly tools: readonly InvocableToolCandidate[];
 }
 
 function ineligibility(
@@ -129,7 +120,12 @@ export async function invokeTool(
       const sessionId =
         key === undefined
           ? runSessionId
-          : deriveToolSessionId({ current: options.auth, forwardedBy: options.forwardedBy, key });
+          : deriveToolSessionId({
+              current: options.auth,
+              forwardedBy: options.forwardedBy,
+              key,
+              servedAgent: runtime.compiledArtifactsSource?.agentId,
+            });
       return await runInvocation({
         callId,
         definition,
@@ -162,10 +158,8 @@ async function runInvocation(input: {
   }
   if (validated.kind === "invalid") return failed(validated.message, "INVALID_INPUT");
 
-  const sandbox =
-    options.key === undefined
-      ? await callSandbox(runtime, sessionId)
-      : await keyedSandbox(runtime, sessionId);
+  const sandboxOutlivesCall = options.key !== undefined;
+  const sandbox = await callSandbox(runtime, sessionId, sandboxOutlivesCall);
   const context = createCallContext({
     auth: options.auth,
     initiator: options.initiator ?? options.auth,
@@ -182,10 +176,11 @@ async function runInvocation(input: {
     return await contextStorage.run(context, () =>
       runCall({
         callId,
+        ctx: context,
         definition,
         input: validated.value,
         observer,
-        sandboxOutlivesCall: options.key !== undefined,
+        sandboxOutlivesCall,
         signal: options.signal,
       }),
     );
@@ -201,36 +196,24 @@ interface CallSandbox {
   release(): Promise<void>;
 }
 
-async function keyedSandbox(runtime: InvokeToolRuntime, sessionId: string): Promise<CallSandbox> {
+async function callSandbox(
+  runtime: InvokeToolRuntime,
+  sessionId: string,
+  sandboxOutlivesCall: boolean,
+): Promise<CallSandbox> {
   const access = await ensureSandboxAccess({
-    ...(runtime.appRoot !== undefined && { appRoot: runtime.appRoot }),
+    appRoot: runtime.appRoot,
     compiledArtifactsSource: runtime.compiledArtifactsSource,
     nodeId: runtime.nodeId,
-    ownsSandbox: false,
-    ...(runtime.preparedArtifacts !== undefined && {
-      preparedArtifacts: runtime.preparedArtifacts,
-    }),
+    ownsSandbox: !sandboxOutlivesCall,
+    prepareSandboxes: runtime.prepareSandboxes,
+    preparedArtifacts: runtime.preparedArtifacts,
     registry: runtime.sandboxRegistry,
     sessionId,
-    shutdownTracking: "call",
+    shutdownTracking: sandboxOutlivesCall ? "call" : "session",
     state: null,
   });
-  return { access, release: () => access.release() };
-}
-
-async function callSandbox(runtime: InvokeToolRuntime, sessionId: string): Promise<CallSandbox> {
-  const access = await ensureSandboxAccess({
-    ...(runtime.appRoot !== undefined && { appRoot: runtime.appRoot }),
-    compiledArtifactsSource: runtime.compiledArtifactsSource,
-    nodeId: runtime.nodeId,
-    ownsSandbox: true,
-    ...(runtime.preparedArtifacts !== undefined && {
-      preparedArtifacts: runtime.preparedArtifacts,
-    }),
-    registry: runtime.sandboxRegistry,
-    sessionId,
-    state: null,
-  });
+  if (sandboxOutlivesCall) return { access, release: () => access.release() };
   let requested = false;
   return {
     access: {
@@ -269,6 +252,7 @@ function createCallContext(input: {
 
 async function runCall(input: {
   readonly callId: string;
+  readonly ctx: ContextContainer;
   readonly definition: HarnessToolDefinition;
   readonly input: JsonObject;
   readonly observer: InvokeToolObserver;
@@ -300,6 +284,8 @@ async function runCall(input: {
 
   const executeOptions: ToolExecuteOptions = {
     abortSignal: signal,
+    allowTaskPromotion: false,
+    ctx: input.ctx,
     messages: [],
     toolCallId: callId,
   };
@@ -353,7 +339,7 @@ async function runCall(input: {
 
   try {
     return {
-      modelOutput: (await toolCallModelOutput(definition, json, callId, {
+      modelOutput: (await toolCallModelOutput(input.ctx, definition, json, callId, {
         sandboxOutlivesCall: input.sandboxOutlivesCall,
       })) as ToolModelOutput,
       output: json,

@@ -269,7 +269,7 @@ const BRAINTRUST_PACKAGE = "braintrust";
 
 async function loadBraintrustSdk(): Promise<BraintrustSdk> {
   try {
-    return (await import(BRAINTRUST_PACKAGE)) as unknown as BraintrustSdk;
+    return (await import(BRAINTRUST_PACKAGE)) as BraintrustSdk;
   } catch {
     throw new Error(
       [

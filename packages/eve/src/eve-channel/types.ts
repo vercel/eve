@@ -3,8 +3,8 @@ import type { MessageContent } from "#shared/message-content.js";
 
 import type { SessionAuthContext, TurnMode, TurnPolicy } from "#channel/types.js";
 import type { TrustedForwarders } from "#channel/forwarded-principal.js";
-import type { AuthFn, AuthResult } from "#public/channels/auth.js";
-import type { UploadPolicyInput } from "#public/channels/upload-policy.js";
+import type { AuthFn, AuthResult } from "#channel/auth/definitions.js";
+import type { UploadPolicyInput } from "#channel/upload-policy.js";
 import type { FetchFileFunction } from "#shared/channel-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type {
@@ -12,7 +12,7 @@ import type {
   Channel,
   ChannelContinuationOps,
   ChannelEvents,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 
@@ -115,10 +115,32 @@ export function defaultEveAuth(ctx: EveMessageContext): SessionAuthContext | nul
   return ctx.eve.caller;
 }
 
+/** The channel address a session was created with. */
+export interface EveSessionChannelAddress {
+  /** The name of the channel that owns the address, such as `slack` or `board`. */
+  readonly channel: string;
+  /** The channel's own address, without the channel name. */
+  readonly address: string;
+}
+
 /** Request details passed to {@link EveChannelConfig.sessionAccess}. */
 export interface EveSessionAccessContext {
   /** The session the request names. */
   readonly sessionId: string;
+  /**
+   * The channel address the session was created with, so a rule can check that the caller owns
+   * what the session is attached to. eve records it once, when the session is created, and never
+   * updates it. A channel that later moves the session to another address with
+   * `continuation.alias()` (Slack, Discord, Teams and Telegram do) is not reflected here. A
+   * session started from a scheduled send carries a placeholder address, such as
+   * `eve-scheduled-send:<hash>`, instead of a thread. A rule must deny any address it does not
+   * recognise.
+   *
+   * Absent for a session created without an address, one created before eve recorded addresses,
+   * and one whose recorded address is not in the form `<channel>:<address>`. An address longer
+   * than 256 bytes cannot be recorded; eve then refuses non-members and does not call the rule.
+   */
+  readonly channelAddress?: EveSessionChannelAddress;
   readonly request: Request;
 }
 

@@ -6,7 +6,7 @@ import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
 import { createAgent } from "#embed/create-agent.js";
 import { mockModel } from "#evals/mock-model.js";
 import { startRemoteAgentSession } from "#execution/agent-sessions/remote.js";
-import { eveChannel } from "#public/channels/eve.js";
+import { eveChannel } from "#channels/eve.js";
 import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import type { RuntimeRemoteAgentDispatchRequest } from "#shared/action-types.js";

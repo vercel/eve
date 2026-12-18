@@ -2,6 +2,8 @@
 
 The eve channel sends no CORS headers by default. When browser clients call the channel directly, pass `cors: true` for permissive CORS with preflight handling, or an options object to narrow origins, methods, and headers. Route auth still runs on the session requests.
 
+For cross-origin cookies, set `credentials: "include"` on the [client](/docs/guides/client#cross-origin-cookies) and use `cors.credentials: true` with an explicit frontend origin, not `"*"`. Expose the response headers the client reads by name; the `exposeHeaders: "*"` wildcard does not work with credentialed requests.
+
 ```ts title="agent/channels/eve.ts"
 import { eveChannel } from "eve/channels/eve";
 import { localDev, vercelOidc } from "eve/channels/auth";
@@ -10,8 +12,16 @@ export default eveChannel({
   auth: [vercelOidc(), localDev()],
   cors: {
     origin: "https://app.example.com",
+    credentials: true,
     methods: ["GET", "POST"],
     allowHeaders: ["authorization", "content-type"],
+    exposeHeaders: [
+      "x-eve-session-id",
+      "x-eve-delivery-id",
+      "x-eve-stream-version",
+      "x-eve-stream-tail-index",
+      "x-eve-observation-key",
+    ],
   },
 });
 ```

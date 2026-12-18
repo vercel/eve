@@ -1,7 +1,8 @@
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
-import type { DockerSandboxEnvironmentOptions } from "#public/sandbox/docker-sandbox.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
+import type { DockerSandboxEnvironmentOptions } from "#sandbox/contracts/docker-sandbox.js";
 import type { SandboxSession } from "#public/sandbox/index.js";
-import type { JustBashSandboxCreateOptions } from "#public/sandbox/just-bash-sandbox.js";
+import type { JustBashSandboxCreateOptions } from "#sandbox/contracts/just-bash-sandbox.js";
 import {
   defineSandboxProvider,
   SandboxSessionGoneError,
@@ -11,10 +12,10 @@ import {
   type SandboxProvider,
   type SandboxProviderImplementation,
 } from "#public/sandbox/provider.js";
-import type { VercelSandboxCreateOptions } from "#public/sandbox/vercel-sandbox.js";
+import type { VercelSandboxCreateOptions } from "#sandbox/contracts/vercel-sandbox.js";
 import { withAdoptedSandboxSessionStates, withRecordedSandboxProvider } from "#sandbox/state.js";
 import { isObject } from "#shared/guards.js";
-import { getSandboxEnvironmentRuntime } from "#shared/sandbox-environment.js";
+import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
 import type {
   SandboxNetworkOptions,
   SandboxNetworkPolicy,
@@ -211,8 +212,8 @@ export const DefaultSandbox: SandboxProvider<
 });
 
 async function selectProvider(): Promise<SelectedProvider | null> {
-  if (process.env.VERCEL?.trim()) return "vercel";
-  const { isLinuxDockerDaemonAvailableSync } = await import("#execution/sandbox/bindings/local.js");
+  if (isVercelEnvironment()) return "vercel";
+  const { isLinuxDockerDaemonAvailableSync } = await import("#sandbox/runtime/bindings/local.js");
   if (isLinuxDockerDaemonAvailableSync()) return "docker";
   return isEveDevEnvironment() ? "just-bash" : null;
 }
@@ -224,7 +225,7 @@ async function createEnvironment(
   switch (name) {
     case "docker": {
       const { createDockerSandboxProvider, DOCKER_PROVIDER_NAME } =
-        await import("#execution/sandbox/bindings/local.js");
+        await import("#sandbox/runtime/bindings/local.js");
       return defineSandboxProvider({
         name: DOCKER_PROVIDER_NAME,
         environment: (dockerOptions: Omit<DockerSandboxEnvironmentOptions, "idleTimeoutMs">) =>
@@ -233,7 +234,7 @@ async function createEnvironment(
     }
     case "just-bash": {
       const { createJustBashSandboxProvider, JUST_BASH_PROVIDER_NAME } =
-        await import("#execution/sandbox/bindings/local.js");
+        await import("#sandbox/runtime/bindings/local.js");
       return defineSandboxProvider({
         name: JUST_BASH_PROVIDER_NAME,
         environment: (justBashOptions: JustBashSandboxCreateOptions) =>

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createInitialSessionValues } from "#execution/initial-session-values.js";
 import { finalizeSession } from "#execution/session/finalization.js";
-import { prewarmSessionStep } from "#execution/session/prewarm-step.js";
+import { prewarmSessionStep } from "#hosts/workflow/session/prewarm-step.js";
 import {
   runPreparedSession,
   type SessionBoot,
@@ -14,19 +14,19 @@ import {
   type SessionInboxHandle,
   type SessionInboxPayload,
 } from "#execution/session-inbox/inbox.js";
-import type { SessionTimeoutControl } from "#execution/session/timeout-control.js";
+import type { SessionTimeoutControl } from "#execution/session/timeout.js";
 
 vi.mock("./finalization.js", () => ({
   finalizeSession: vi.fn(async () => ({ output: "" })),
 }));
 
-vi.mock("#subagents/parent-notification.js", () => ({
+vi.mock("#hosts/workflow/subagents/parent-notification.js", () => ({
   notifyCancelledTaskCallerStep: vi.fn(),
   notifyTurnCallerStep: vi.fn(),
   resolveInitialTurnCallerStep: vi.fn(),
 }));
 
-vi.mock("#execution/session/prewarm-step.js", () => ({
+vi.mock("#hosts/workflow/session/prewarm-step.js", () => ({
   prewarmSessionStep: vi.fn(async () => ({ stateDelta: {} })),
 }));
 

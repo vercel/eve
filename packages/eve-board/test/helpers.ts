@@ -4,8 +4,11 @@ import { afterEach } from "node:test";
 import { local } from "@vercel/board/backend-local";
 import type { ChannelFrom, ChannelSendOptions } from "eve/channels";
 
+import { ContextContainer, contextStorage } from "../../eve/dist/src/context/container.js";
+import { SessionKey } from "../../eve/dist/src/context/keys.js";
+
 import type {
-  BoardChannelContext,
+  BoardEventContext,
   BoardChannelState,
   BoardReceiveTarget,
 } from "../extension/lib/board-channel.ts";
@@ -340,6 +343,8 @@ export async function startTeamBoards(seeds: readonly TeamBoardSeed[]) {
   };
 }
 
+type EventContext = BoardEventContext & { continuation: undefined; view: unknown };
+
 export interface CompiledMultiBoardChannel {
   readonly routes: readonly {
     readonly method: string;
@@ -358,13 +363,26 @@ export interface CompiledMultiBoardChannel {
     ctx: { from: ChannelFrom<BoardChannelState> },
   ): Promise<unknown>;
   readonly adapter: {
-    createAdapterContext(base: { state: BoardChannelState; session: unknown }): BoardChannelContext;
+    createAdapterContext(base: { state: BoardChannelState; session: unknown }): BoardEventContext;
     fetchFile(
       url: string,
       context?: { readonly state: Readonly<Record<string, unknown>> },
     ): Promise<{ bytes: Buffer; mediaType?: string } | null>;
     readonly instrumentation: { metadata(state: BoardChannelState): Record<string, unknown> };
+    "turn.settled"(event: unknown, ctx: EventContext): Promise<void>;
+    "call.started"(event: unknown, ctx: EventContext): Promise<void>;
+    "call.settled"(event: unknown, ctx: EventContext): Promise<void>;
   };
+}
+
+export async function inEveContext<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
+  const ctx = new ContextContainer();
+  ctx.setVirtualContext(SessionKey, {
+    auth: { current: null, initiator: null },
+    sessionId,
+    turn: { id: "turn_0", sequence: 0 },
+  });
+  return await contextStorage.run(ctx, run);
 }
 
 export const compiledChannel = (channel: unknown) => channel as CompiledMultiBoardChannel;
@@ -433,24 +451,35 @@ export interface Delivery {
   readonly address: string;
   readonly message: unknown;
   readonly options: ChannelSendOptions<BoardChannelState>;
+  readonly via: "respond" | "send";
 }
 
 export function fakeFrom(
-  send: (address: string, message: unknown, options: Delivery["options"]) => void,
+  send: (
+    address: string,
+    message: unknown,
+    options: Delivery["options"],
+    via: Delivery["via"],
+  ) => void,
 ): ChannelFrom<BoardChannelState> {
   return ((address: string) => ({
     async end() {},
+    async respond(answers: unknown, options: Delivery["options"]) {
+      send(address, answers, options, "respond");
+      return { id: "delivery" };
+    },
     async send(message: unknown, options: Delivery["options"]) {
-      send(address, message, options);
+      send(address, message, options, "send");
       return { id: "delivery" };
     },
   })) as never;
 }
 
-export function recorder() {
+export function recorder(failRespondWith?: unknown) {
   const deliveries: Delivery[] = [];
-  const from = fakeFrom((address, message, options) => {
-    deliveries.push({ address, message, options });
+  const from = fakeFrom((address, message, options, via) => {
+    deliveries.push({ address, message, options, via });
+    if (via === "respond" && failRespondWith !== undefined) throw failRespondWith;
   });
   return { deliveries, from };
 }

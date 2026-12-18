@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { ClientError, createClientError } from "#client/client-error.js";
+import * as clientErrors from "#client/errors.js";
+import * as client from "#client/index.js";
 
 describe("ClientError", () => {
   it("uses structured eve JSON error bodies as the public message", () => {
@@ -56,5 +58,16 @@ describe("ClientError", () => {
     expect(error.headers).toEqual({
       location: "https://vercel.com/sso-api?url=https://eve.test",
     });
+  });
+
+  it("re-exports the same client error constructors from eve/client/errors and eve/client", () => {
+    expect(clientErrors.AgentInfoResponseError).toBe(client.AgentInfoResponseError);
+    expect(clientErrors.ClientError).toBe(client.ClientError);
+    expect(clientErrors.ClientSessionStrandedError).toBe(client.ClientSessionStrandedError);
+    expect(clientErrors.EveError).toBe(client.EveError);
+    expect(clientErrors.HealthResponseError).toBe(client.HealthResponseError);
+    expect(clientErrors.SessionFailedError).toBe(client.SessionFailedError);
+    expect(clientErrors.SessionNotActiveError).toBe(client.SessionNotActiveError);
+    expect(clientErrors.TurnFailedError).toBe(client.TurnFailedError);
   });
 });

@@ -14,11 +14,11 @@
     "dev": "next dev apps/web",
     "dev:all": "vercel dev --local",
     "dev:eve": "eve dev",
-    "typecheck": "next typegen apps/web && tsgo --noEmit -p apps/web/tsconfig.json"
+    "typecheck": "next typegen apps/web && tsgo --noEmit -p apps/web/tsconfig.json && tsgo --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "@ai-sdk/openai": "4.0.118",
-    "@ai-sdk/react": "4.0.177",
+    "@ai-sdk/react": "4.0.200",
     "@neondatabase/serverless": "1.1.0",
     "@shadcn/react": "0.3.1",
     "@streamdown/cjk": "1.0.3",
@@ -27,14 +27,14 @@
     "@streamdown/mermaid": "1.0.2",
     "@tailwindcss/postcss": "4.3.3",
     "@upstash/redis": "1.38.2",
-    "ai": "7.0.173",
+    "ai": "7.1.4",
     "better-auth": "1.7.7",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "drizzle-orm": "0.45.2",
-    "eve": "1.2.0",
+    "eve": "1.18.0",
     "lucide-react": "1.33.0",
-    "next": "16.4.1",
+    "next": "16.5.1",
     "radix-ui": "1.4.3",
     "react": "19.2.8",
     "react-dom": "19.2.8",
@@ -57,5 +57,5 @@
   "engines": {
     "node": "26.x"
   },
-  "packageManager": "pnpm@12.21.0"
+  "packageManager": "pnpm@12.29.0"
 }

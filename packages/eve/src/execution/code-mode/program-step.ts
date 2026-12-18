@@ -22,12 +22,12 @@ import {
   programSearch,
 } from "#execution/catalog/catalog-tools.js";
 import { connectionToolOutputSchema } from "#execution/catalog/connection-entry.js";
-import type { StepCatalog } from "#execution/catalog/step-catalog.js";
-import { stepCatalog } from "#definitions/step.js";
+import { narrowStepCatalog, type StepCatalog } from "#execution/catalog/step-catalog.js";
+import { stepCatalog } from "#definitions/harness/stack.js";
 import {
   createPresentedRuntimeActionRequestFromToolCall,
   projectToolLabel,
-} from "#harness/action-presentation.js";
+} from "#execution/tool-port/action-presentation.js";
 import { createRuntimeToolResultFromValue } from "#harness/action-result-helpers.js";
 import {
   approvalRequest,
@@ -45,12 +45,13 @@ import {
   collectProgramWorkflowCalls,
   programCallKind,
   splitProgramAgentInput,
-  withoutModelOutput,
 } from "#execution/code-mode/program-calls.js";
+import { withoutModelOutput } from "#execution/tasks/tool-entry-point.js";
 import { requestCall, settleCall, startCall } from "#harness/session-machine/calls.js";
 import {
   batchCall,
   batchMessages,
+  interruptedProgramCall,
   programAsContinuation,
   programCallId,
   programResultOf,
@@ -62,7 +63,6 @@ import type { ApprovalAsk } from "#harness/session-machine/view.js";
 import type { ToolResultPart } from "#harness/session-machine/suspended-steps.js";
 import {
   endContinuation,
-  interruptedProgramCall,
   saveContinuations,
   settle,
   suspendStep,
@@ -72,14 +72,14 @@ import {
   stepSourceOf,
   type SessionStore,
   type StepRuntime,
-} from "#execution/step-session.js";
+} from "#execution/core/step-session.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import { decideApproval, isRunnableTool } from "#harness/tools.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { StepResult } from "#harness/types.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
-import { isMcpContentBlockList } from "#runtime/connections/tool-result.js";
+import { isMcpContentBlockList } from "#connections/runtime/tool-result.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
@@ -104,13 +104,29 @@ export async function runProgramStep(
   store: SessionStore,
   program: ProgramRun,
 ): Promise<StepResult> {
-  const catalog = await stepCatalog(stepSourceOf(runtime, store));
+  const baseCatalog = await stepCatalog(stepSourceOf(runtime, store));
+  const excludedTools =
+    program.excludedTools !== undefined && program.excludedTools.length > 0
+      ? new Set(program.excludedTools)
+      : undefined;
+  const catalog =
+    excludedTools !== undefined ? narrowStepCatalog(baseCatalog, excludedTools) : baseCatalog;
   runtime.setFrameworkTools(frameworkToolNames(catalog));
-  await startProgram(runtime, store, program, catalog);
+  await startProgram(runtime, store, program, baseCatalog);
 
   let current = program;
   const parked = new Map<number, ParkedCall>();
   const inline = createLimiter(PROGRAM_MAX_INLINE_CALLS);
+  const programEnd = new AbortController();
+  const abortSignal = runtime.config.abortSignal
+    ? AbortSignal.any([runtime.config.abortSignal, programEnd.signal])
+    : programEnd.signal;
+  const pendingExecutions = new Set<Promise<unknown>>();
+  const trackExecution = (execution: Promise<unknown>) => {
+    pendingExecutions.add(execution);
+    const remove = () => pendingExecutions.delete(execution);
+    void execution.then(remove, remove);
+  };
   const telemetry = attemptTelemetry(runtime, store, program.callId);
   const steering = runtime.config.steeringSignal;
   const stopped = () => steering?.aborted === true;
@@ -143,6 +159,13 @@ export async function runProgramStep(
     if (stopped()) throw new ProgramCallError(PROGRAM_STEERED_MESSAGE);
     if (request.index > PROGRAM_MAX_CALLS) throw new ProgramCallError(callLimitMessage(name));
 
+    if (
+      excludedTools?.has(name) &&
+      baseCatalog.get(program.toolName)?.workflowProgram?.exclude?.includes(name) &&
+      baseCatalog.callable.get(name) !== undefined
+    ) {
+      throw new ProgramCallError(`"${name}" is unavailable in this program; call it directly.`);
+    }
     const resolved = programEntry(catalog.callable, name);
     if ("issue" in resolved) throw new ProgramCallError(resolved.issue);
     const { entry } = resolved;
@@ -205,9 +228,15 @@ export async function runProgramStep(
       return await executeToolCall(
         action,
         {
-          abortSignal: runtime.config.abortSignal,
+          abortSignal,
+          trackExecution,
           approvalMemory: humanInputContext(store).approvalMemory,
+          beforeToolStart: async () => {
+            await runtime.config.checkpoint?.(store.session());
+          },
+          ctx: runtime.ctx,
           definition: withoutModelOutput(entry),
+          excludedTools: program.excludedTools,
           messages: store.session().history,
           publish: store.publish,
           telemetry,
@@ -258,6 +287,9 @@ export async function runProgramStep(
     }
     if (stopped()) throw new ProgramCallError(PROGRAM_STEERED_MESSAGE);
     if (request.index > PROGRAM_MAX_CALLS) throw new ProgramCallError(callLimitMessage("search"));
+    if (excludedTools?.has(SEARCH_TOOL_NAME)) {
+      throw new ProgramCallError(`"${SEARCH_TOOL_NAME}" is not available in this call.`);
+    }
 
     const searchEntry = catalog.get(SEARCH_TOOL_NAME);
     if (
@@ -274,9 +306,15 @@ export async function runProgramStep(
         return await executeToolCall(
           action,
           {
-            abortSignal: runtime.config.abortSignal,
+            abortSignal,
+            trackExecution,
             approvalMemory: humanInputContext(store).approvalMemory,
+            beforeToolStart: async () => {
+              await runtime.config.checkpoint?.(store.session());
+            },
+            ctx: runtime.ctx,
             definition: withoutModelOutput(searchEntry),
+            excludedTools: program.excludedTools,
             messages: store.session().history,
             publish: store.publish,
             telemetry,
@@ -307,7 +345,9 @@ export async function runProgramStep(
     }
 
     try {
-      return toJsonValue(await programSearch(catalog.callable, input));
+      return toJsonValue(
+        await programSearch(catalog.callable, input, runtime.ctx, program.excludedTools),
+      );
     } catch (error) {
       throw new ProgramCallError(toErrorMessage(error));
     }
@@ -346,13 +386,16 @@ export async function runProgramStep(
   } catch (error) {
     throwIfTurnAborted(runtime.config.abortSignal);
     throw error;
+  } finally {
+    programEnd.abort();
+    if (pendingExecutions.size > 0) await drainCancelledCalls(pendingExecutions);
   }
   throwIfTurnAborted(runtime.config.abortSignal);
 
   if (outcome.status !== "interrupted")
-    return finishProgram(runtime, store, catalog, current, outcome);
+    return finishProgram(runtime, store, baseCatalog, current, outcome);
   if (stopped())
-    return finishProgram(runtime, store, catalog, current, { error: PROGRAM_STEERED_MESSAGE });
+    return finishProgram(runtime, store, baseCatalog, current, { error: PROGRAM_STEERED_MESSAGE });
   return parkProgram(runtime, store, catalog, current, outcome, parked);
 }
 
@@ -468,6 +511,7 @@ async function parkProgram(
   );
   const batch = {
     event: program.event,
+    excludedTools: program.excludedTools,
     messages: batchMessages(calls.map(({ call }) => call)),
     program: { callId: program.callId },
     tasks: signIn === undefined ? collectProgramWorkflowCalls(dispatchCalls, catalog) : [],
@@ -494,7 +538,9 @@ async function parkProgram(
     signInInterrupt === undefined
       ? parkSession(runtime, store)
       : await stopForSignIn(runtime, store, signInInterrupt);
-  return { ...result, checkpoint: true };
+  return result.outcome.kind === "continue"
+    ? { ...result, outcome: { kind: "continue", checkpoint: true } }
+    : result;
 }
 
 async function finishProgram(
@@ -545,8 +591,8 @@ async function finishProgram(
     toolName: program.toolName,
     type: "tool-result",
   };
-  await store.apply(settle(store.view(), { results: [{ part }] }));
-  return { checkpoint: true, next: runtime.runStep, session: store.session() };
+  await store.apply(settle(store.view(), { results: [{ part }] }, runtime.config.continuations));
+  return { outcome: { kind: "continue", checkpoint: true }, session: store.session() };
 }
 
 function modelOutput(output: JsonObject, failed: boolean): ToolResultPart["output"] {
@@ -661,6 +707,16 @@ function attemptTelemetry(runtime: StepRuntime, store: SessionStore, callId: str
     stepIndex: run.step,
     turnId: runTurn(view, run.runId),
   }).telemetry;
+}
+
+async function drainCancelledCalls(pending: Set<Promise<unknown>>): Promise<void> {
+  const deadline = Promise.withResolvers<void>();
+  const timer = setTimeout(deadline.resolve, 5_000);
+  try {
+    await Promise.race([Promise.allSettled(pending), deadline.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function createLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T> {

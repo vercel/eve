@@ -29,9 +29,9 @@
     "@browserbasehq/sdk": "2.18.0",
     "@browserbasehq/stagehand": "4.3.0",
     "@stripe/link-integrations-eve": "0.5.0",
-    "ai": "7.0.172",
-    "eve": "1.2.0",
-    "next": "16.4.3",
+    "ai": "7.1.4",
+    "eve": "1.18.0",
+    "next": "16.5.1",
     "pg": "8.23.1",
     "playwright-core": "1.62.1",
     "react": "19.3.0",
@@ -40,17 +40,17 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/node": "24.19.0",
+    "@types/node": "26.x",
     "@types/pg": "8.23.1",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "eslint": "9.39.5",
-    "eslint-config-next": "16.4.3",
+    "eslint-config-next": "16.5.1",
     "typescript": "6.0.3",
     "vitest": "4.1.12"
   },
   "engines": {
-    "node": "24.x"
+    "node": "26.x"
   },
-  "packageManager": "pnpm@12.21.0"
+  "packageManager": "pnpm@12.29.0"
 }
