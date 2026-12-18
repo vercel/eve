@@ -87,7 +87,6 @@ export function capLineLength(line: string): string {
     return line;
   }
   let end = MAX_LINE_LENGTH;
-  // Don't cut between the two halves of a surrogate pair.
   const last = line.charCodeAt(end - 1);
   if (last >= 0xd800 && last <= 0xdbff) {
     end -= 1;
