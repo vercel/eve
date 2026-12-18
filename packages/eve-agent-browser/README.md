@@ -63,7 +63,7 @@ export default browser({
 
   // Installation
   autoInstall: true,
-  installSpec: undefined, // defaults to agent-browser@0.45.1; must match its minor
+  installSpec: undefined, // defaults to agent-browser@0.45.1; same minor, at least 0.45.1
   installBrowser: true,
   installSystemDependencies: true,
 
@@ -130,7 +130,7 @@ export default disableTool();
 
 Each tool runs one `agent-browser mcp call` process in the sandbox returned by `ctx.getSandbox()`. Browser state lives in the session daemon inside that sandbox. Calls pass the tool context's cancellation signal to sandbox commands and have a 180-second response deadline for sandbox acquisition, installation, version probes, and command execution. A deadline reports failure; it does not confirm that the underlying process stopped. Inspect the live page before repeating a state-changing action after a timeout.
 
-With auto-install enabled, the extension probes the CLI on every call. A missing or different-minor default install is replaced. An installed custom binary or custom install spec with a mismatched version produces an install hint instead. Responses carrying another minor version are rejected even when auto-install is disabled. Snapshot retries once after a reported CDP error.
+With auto-install enabled, the extension probes the CLI on every call. A missing, different-minor, or older-patch default install is replaced. An installed custom binary or custom install spec with an incompatible version produces an install hint instead. Responses carrying an incompatible version (another minor or a patch older than 0.45.1) are rejected even when auto-install is disabled. Snapshot retries once after a reported CDP error.
 
 ## Develop
 

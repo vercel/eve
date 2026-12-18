@@ -11,6 +11,15 @@ const { default: catalog } = await import("../extension/lib/mcp-tools.json", {
   with: { type: "json" },
 });
 
+const [TARGET_MAJOR, TARGET_MINOR, TARGET_PATCH] =
+  AGENT_BROWSER_SANDBOX_VERSION.split(".").map(Number);
+const NEWER_PATCH_VERSION = `${TARGET_MAJOR}.${TARGET_MINOR}.${TARGET_PATCH + 1}`;
+const DOUBLE_DIGIT_PATCH_VERSION = `${TARGET_MAJOR}.${TARGET_MINOR}.${TARGET_PATCH + 10}`;
+const OLDER_PATCH_VERSION =
+  TARGET_PATCH > 0
+    ? `${TARGET_MAJOR}.${TARGET_MINOR}.${TARGET_PATCH - 1}`
+    : `${AGENT_BROWSER_SANDBOX_VERSION}-rc.1`;
+
 const OK = (data, version = AGENT_BROWSER_SANDBOX_VERSION) =>
   JSON.stringify({
     _meta: { agentBrowserVersion: version },
@@ -232,7 +241,41 @@ test("reinstalls when the sandbox has another agent-browser minor", async () => 
   resetConfig();
 });
 
-function versionSandbox(versions) {
+test("reinstalls when the sandbox has an older patch in the same minor", async () => {
+  resetConfig({ installSystemDependencies: false });
+  const sandbox = versionSandbox([OLDER_PATCH_VERSION, AGENT_BROWSER_SANDBOX_VERSION]);
+  await tools.click.execute({ selector: "@e1", observe: true }, fakeCtx(sandbox));
+  assert.ok(
+    sandbox.commands.some((command) =>
+      command.includes(`npm install -g agent-browser@${AGENT_BROWSER_SANDBOX_VERSION}`),
+    ),
+  );
+  assert.equal(parseCall(sandbox.commands.at(-1)).args.observe, true);
+  resetConfig();
+});
+
+test("accepts a newer patch or build metadata in the same minor without reinstalling", async () => {
+  resetConfig({ installSystemDependencies: false });
+  for (const version of [
+    NEWER_PATCH_VERSION,
+    DOUBLE_DIGIT_PATCH_VERSION,
+    `${AGENT_BROWSER_SANDBOX_VERSION}+build.1`,
+  ]) {
+    const sandbox = versionSandbox([version], { responseVersion: version });
+    await tools.close.execute({}, fakeCtx(sandbox));
+    assert.ok(
+      !sandbox.commands.some((command) => command.includes("npm install -g")),
+      `${version} should not trigger reinstall`,
+    );
+    assert.ok(
+      sandbox.commands.some((command) => command.includes(" mcp call ")),
+      `${version} should execute the tool call`,
+    );
+  }
+  resetConfig();
+});
+
+function versionSandbox(versions, { responseVersion = AGENT_BROWSER_SANDBOX_VERSION } = {}) {
   const commands = [];
   return {
     commands,
@@ -244,7 +287,7 @@ function versionSandbox(versions) {
           ? { exitCode: 127, stdout: "", stderr: "" }
           : { exitCode: 0, stdout: `agent-browser ${version}\n`, stderr: "" };
       }
-      return { exitCode: 0, stdout: OK({}), stderr: "" };
+      return { exitCode: 0, stdout: OK({}, responseVersion), stderr: "" };
     },
   };
 }
@@ -260,6 +303,19 @@ test("fails with a config error when the install still has another minor", async
   resetConfig();
 });
 
+test("fails with a config error when the install still has an older patch in the same minor", async () => {
+  resetConfig({ installSystemDependencies: false });
+  const sandbox = versionSandbox([OLDER_PATCH_VERSION, OLDER_PATCH_VERSION]);
+  await assert.rejects(
+    () => tools.close.execute({}, fakeCtx(sandbox)),
+    new RegExp(
+      `agent-browser ${OLDER_PATCH_VERSION.replaceAll(".", "\\.")} in the sandbox does not match @eve/agent-browser \\(requires ${TARGET_MAJOR}\\.${TARGET_MINOR}\\.x >= ${AGENT_BROWSER_SANDBOX_VERSION.replaceAll(".", "\\.")}\\)`,
+    ),
+  );
+  assert.ok(!sandbox.commands.some((command) => command.includes(" mcp call ")));
+  resetConfig();
+});
+
 test("does not reinstall a custom installSpec on a version mismatch", async () => {
   resetConfig({ installSpec: "agent-browser@0.1.0", installSystemDependencies: false });
   const sandbox = versionSandbox(["0.1.0"]);
@@ -268,6 +324,25 @@ test("does not reinstall a custom installSpec on a version mismatch", async () =
     /agent-browser 0\.1\.0 in the sandbox does not match/,
   );
   assert.ok(!sandbox.commands.some((command) => command.includes("npm install -g")));
+  resetConfig();
+});
+
+test("does not reinstall a user-owned install on an older patch in the same minor", async () => {
+  for (const overrides of [
+    { installSpec: `agent-browser@${OLDER_PATCH_VERSION}`, installSystemDependencies: false },
+    { binary: "/opt/agent-browser/bin/agent-browser", installSystemDependencies: false },
+  ]) {
+    resetConfig(overrides);
+    const sandbox = versionSandbox([OLDER_PATCH_VERSION]);
+    await assert.rejects(
+      () => tools.close.execute({}, fakeCtx(sandbox)),
+      new RegExp(
+        `agent-browser ${OLDER_PATCH_VERSION.replaceAll(".", "\\.")} in the sandbox does not match`,
+      ),
+    );
+    assert.ok(!sandbox.commands.some((command) => command.includes("npm install -g")));
+    assert.ok(!sandbox.commands.some((command) => command.includes(" mcp call ")));
+  }
   resetConfig();
 });
 
@@ -439,6 +514,30 @@ test("fails loudly when the sandbox runs another agent-browser minor", async () 
     () => tools.close.execute({}, fakeCtx(sandbox)),
     /agent-browser 9\.9\.0 in the sandbox does not match @eve\/agent-browser/,
   );
+});
+
+test("rejects older patches, target prereleases, other minors, and invalid versions in response metadata", async () => {
+  resetConfig({ autoInstall: false });
+  const incompatible = [
+    OLDER_PATCH_VERSION,
+    `${AGENT_BROWSER_SANDBOX_VERSION}-rc.1`,
+    `${TARGET_MAJOR}.${TARGET_MINOR + 1}.0`,
+    `${TARGET_MAJOR + 1}.${TARGET_MINOR}.${TARGET_PATCH}`,
+    ...(TARGET_MINOR > 0 ? [`${TARGET_MAJOR}.${TARGET_MINOR - 1}.9`] : []),
+    `${TARGET_MAJOR}.${TARGET_MINOR}`,
+    `${TARGET_MAJOR}.${TARGET_MINOR}.x`,
+    "not-a-version",
+    "",
+  ];
+  for (const version of incompatible) {
+    const sandbox = fakeSandbox({ respond: () => ({ stdout: OK({}, version) }) });
+    await assert.rejects(
+      () => tools.close.execute({}, fakeCtx(sandbox)),
+      /in the sandbox does not match @eve\/agent-browser \(requires /,
+      `expected ${JSON.stringify(version)} to be rejected`,
+    );
+  }
+  resetConfig();
 });
 
 test("shows the install hint when another minor rejects the call", async () => {
