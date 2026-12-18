@@ -27,10 +27,6 @@ vi.mock("#compiled/@vercel/oidc/index.js", () => ({
 
 vi.mock("#compiled/@vercel/sandbox/index.js", () => ({ Sandbox: {}, Snapshot: {} }));
 
-/**
- * A fake Vercel sandbox whose `runCommand` executes the binding's real `bash`
- * argv on the host, with `HOME` pointed at a directory the test controls.
- */
 function createHostBashSandbox(name: string, home: string) {
   const session = {
     createdAt: new Date(),
@@ -119,7 +115,6 @@ describe("Vercel sandbox login shell", () => {
 
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), "eve-bash-logout-"));
-    // Ubuntu's default ~/.bash_logout runs `clear_console`, which fails without a TTY.
     writeFileSync(join(home, ".bash_logout"), "false\n");
   });
 
@@ -127,7 +122,6 @@ describe("Vercel sandbox login shell", () => {
     rmSync(home, { force: true, recursive: true });
   });
 
-  // Regression for #7892: a failing ~/.bash_logout replaced the command's exit code.
   it.fails("returns the command's own exit code when ~/.bash_logout fails", async () => {
     const handle = await openHostBashSession(home);
 
