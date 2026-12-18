@@ -203,6 +203,7 @@ export async function dispatchSlackMessage(input: {
     author === undefined
       ? null
       : buildSlackAuthContext({
+          actionToken: input.message.actionToken,
           channelId: input.message.channelId,
           email: author.email,
           fullName: author.fullName,

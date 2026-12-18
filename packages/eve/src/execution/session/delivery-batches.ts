@@ -4,6 +4,7 @@ import type {
   SessionAuthContext,
   TurnCaller,
 } from "#channel/types.js";
+import { continueTurnAuth, principalOf } from "#kernel/principal.js";
 
 interface DeliverLike {
   readonly auth?: SessionAuthContext | null;
@@ -30,7 +31,10 @@ export function coalesceDeliveries<T extends DeliverLike>(items: readonly T[]): 
   for (const item of rest) {
     const payloadOffset = payloads.length;
     if (item.auth !== undefined) {
-      auth = item.auth;
+      auth =
+        auth != null && item.auth != null && principalOf(auth) === principalOf(item.auth)
+          ? continueTurnAuth(auth, item.auth)
+          : item.auth;
     }
     if (item.caller !== undefined) {
       if (caller !== undefined && caller.callId !== item.caller.callId) {

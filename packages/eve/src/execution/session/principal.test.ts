@@ -16,6 +16,15 @@ describe("continueTurnAuth", () => {
     expect(continueTurnAuth(alice, refreshed)).toBe(refreshed);
   });
 
+  it("preserves prior attributes absent from a same-principal steering delivery", () => {
+    const withToken = { ...alice, attributes: { action_token: "tok-1", message_ts: "1.1" } };
+    const followup = { ...alice, attributes: { message_ts: "1.2" } };
+    expect(continueTurnAuth(withToken, followup)).toEqual({
+      ...alice,
+      attributes: { action_token: "tok-1", message_ts: "1.2" },
+    });
+  });
+
   it("keeps the turn's identity for input without auth", () => {
     expect(continueTurnAuth(alice, undefined)).toBe(alice);
   });

@@ -1,10 +1,26 @@
 export const ANONYMOUS_PRINCIPAL = "anonymous";
 
 export interface PrincipalAuth {
+  readonly attributes?: Readonly<Record<string, string | readonly string[]>>;
   readonly authenticator: string;
   readonly issuer?: string;
   readonly principalId: string;
   readonly principalType: string;
+}
+
+function mergePrincipalAuth<T extends PrincipalAuth, U extends PrincipalAuth>(
+  previous: T,
+  incoming: U,
+): U {
+  const prev = previous.attributes;
+  if (!prev) return incoming;
+  const next = incoming.attributes;
+  for (const key in prev) {
+    if (Object.hasOwn(prev, key) && (!next || !Object.hasOwn(next, key))) {
+      return { ...incoming, attributes: { ...prev, ...next } };
+    }
+  }
+  return incoming;
 }
 
 export type TurnPrincipalPolicy = "match" | "retain";
@@ -34,7 +50,8 @@ export function continueTurnAuth<
       "A message from another principal cannot join a running turn. Gate it with isSteeringDelivery so it waits for the turn to end.",
     );
   }
-  return auth;
+  if (turnAuth == null || auth == null) return auth;
+  return mergePrincipalAuth(turnAuth, auth);
 }
 
 export function steeredByAfter<A extends PrincipalAuth, S extends PrincipalAuth = A>(
@@ -85,7 +102,7 @@ export function resolvePreDeliverPrincipal<A extends PrincipalAuth>(
       turnAuth = input.deliveryAuth ?? null;
       setInitiator = input.deliveryAuth ?? null;
     } else if (input.hasMessagePayload && sameAsPrevious) {
-      turnAuth = input.deliveryAuth ?? null;
+      turnAuth = continueTurnAuth(input.previousAuth, input.deliveryAuth) ?? null;
     }
   }
 
